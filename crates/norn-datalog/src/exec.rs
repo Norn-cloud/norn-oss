@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::table::{ColumnIndex, PackedRows, PackedTable, RowHashSet, as_usize, to_u32};
+use crate::table::{PackedRows, PackedTable, RowHashSet, as_usize, to_u32};
 use crate::validate::{constant_texts, refusal};
 use crate::{
     Atom, Budget, Code, Diagnostic, Literal, Program, RelationKind, Rule, Term, Value, validate,
@@ -468,7 +468,7 @@ fn load(
             .index_cost(table.rows.count)
             .ok_or_else(|| exhausted(None))?;
         meter.work(idx_work, None)?;
-        table.rebuild_indexes()?;
+        table.index_from(0)?;
     }
     Ok(tables)
 }
@@ -548,7 +548,7 @@ struct Pass<'s, 'r> {
     rule: &'s CompiledRule<'r>,
     plan: &'s [CompiledAtom],
     full: &'s [PackedTable],
-    delta_first: Option<&'s PackedTable>,
+    delta_first: bool,
 }
 
 impl Pass<'_, '_> {
@@ -575,18 +575,13 @@ impl Pass<'_, '_> {
         let Some(atom) = self.plan.get(position) else {
             return self.head(state);
         };
-        let table = if position == 0
-            && let Some(delta_table) = self.delta_first
-        {
-            delta_table
-        } else {
-            self.full.get(atom.relation).ok_or_else(broken)?
-        };
+        let table = self.full.get(atom.relation).ok_or_else(broken)?;
+        let delta = position == 0 && self.delta_first;
         if table.rows.count == 0 {
             return Ok(());
         }
         let mark = state.scratch.values.len();
-        if let Some(index_id) = atom.index_id {
+        let index = if let Some(index_id) = atom.index_id {
             for &col in &atom.lookup {
                 let val = match atom.slots.get(col) {
                     Some(Slot::Constant(v)) => *v,
@@ -602,13 +597,7 @@ impl Pass<'_, '_> {
             }
             let key = state.scratch.values.get(mark..).unwrap_or(&[]);
             state.meter.work(key.len(), Some(self.rule.id))?;
-            let index = table.indexes.get(index_id).ok_or_else(broken)?;
-            let range = index.lookup_range(&table.rows, key);
-            state.scratch.values.truncate(mark);
-            for &row_id in index.order.get(range).unwrap_or(&[]) {
-                let row = table.rows.row(as_usize(row_id));
-                self.step_row(atom, position, row, state)?;
-            }
+            table.indexes.get(index_id).ok_or_else(broken)?
         } else {
             for slot in &atom.slots {
                 let fixed = match slot {
@@ -618,14 +607,13 @@ impl Pass<'_, '_> {
                 let Some(v) = fixed else { break };
                 state.scratch.values.push(v);
             }
-            let range = table
-                .rows
-                .prefix_range(state.scratch.values.get(mark..).unwrap_or(&[]));
-            state.scratch.values.truncate(mark);
-            for row_idx in range {
-                let row = table.rows.row(row_idx);
-                self.step_row(atom, position, row, state)?;
-            }
+            &table.primary
+        };
+        let key = state.scratch.values.get(mark..).unwrap_or_default();
+        let ids = index.lookup(&table.rows, key, delta);
+        state.scratch.values.truncate(mark);
+        for &row_id in ids {
+            self.step_row(atom, position, table.rows.row(as_usize(row_id)), state)?;
         }
         Ok(())
     }
@@ -680,42 +668,29 @@ impl Pass<'_, '_> {
 }
 
 fn absorb(
-    pending: Pending,
+    pending: &mut Pending,
     full: &mut [PackedTable],
+    delta: &mut [bool],
     meter: &mut Meter,
-) -> Result<BTreeMap<usize, PackedTable>, Diagnostic> {
-    let mut delta = BTreeMap::new();
-    for (relation, (mut rows, _)) in pending.relations.into_iter().enumerate() {
+) -> Result<bool, Diagnostic> {
+    pending.values = 0;
+    let mut changed = false;
+    for (relation, (rows, seen)) in pending.relations.iter_mut().enumerate() {
+        *delta.get_mut(relation).ok_or_else(broken)? = rows.count != 0;
         if rows.count == 0 {
             continue;
         }
-        rows.sort_and_dedup();
+        changed = true;
         let table = full.get_mut(relation).ok_or_else(broken)?;
         let merge_work = table
             .index_cost(rows.count)
             .ok_or_else(|| exhausted(None))?;
         meter.work(merge_work, None)?;
-        table.merge(&rows)?;
-        let mut recent = PackedTable {
-            rows,
-            lookup_set: RowHashSet::default(),
-            indexes: table
-                .indexes
-                .iter()
-                .map(|idx| ColumnIndex {
-                    columns: idx.columns.clone(),
-                    order: Vec::new(),
-                })
-                .collect(),
-        };
-        let recent_work = recent
-            .index_cost(recent.rows.count)
-            .ok_or_else(|| exhausted(None))?;
-        meter.work(recent_work, None)?;
-        recent.rebuild_indexes()?;
-        delta.insert(relation, recent);
+        table.append_fresh(rows)?;
+        meter.work(merge_work, None)?;
+        seen.clear();
     }
-    Ok(delta)
+    Ok(changed)
 }
 
 fn saturate(
@@ -730,21 +705,24 @@ fn saturate(
             .saturating_add(rule.positive.len())
             .saturating_add(rule.negative.len())
     });
-    let mut delta: Option<BTreeMap<usize, PackedTable>> = None;
+    let mut delta = vec![false; full.len()];
+    let mut initial = true;
     let mut scratch = Scratch::default();
+    let mut pending = Pending {
+        relations: domain
+            .arities
+            .iter()
+            .map(|&a| (PackedRows::new(a), RowHashSet::default()))
+            .collect(),
+        values: 0,
+    };
+    let mut binding = Vec::new();
     loop {
         meter.work(overhead, None)?;
         meter.usage.rounds = meter.usage.rounds.saturating_add(1);
-        let mut pending = Pending {
-            relations: domain
-                .arities
-                .iter()
-                .map(|&a| (PackedRows::new(a), RowHashSet::default()))
-                .collect(),
-            values: 0,
-        };
         for rule in rules {
-            let mut binding = vec![None; rule.variables];
+            binding.clear();
+            binding.resize(rule.variables, None);
             let mut state = EvalState {
                 binding: &mut binding,
                 scratch: &mut scratch,
@@ -752,34 +730,32 @@ fn saturate(
                 pending: &mut pending,
                 meter,
             };
-            match &delta {
-                None => Pass {
+            if initial {
+                Pass {
                     rule,
                     plan: &rule.positive,
-                    full: &*full,
-                    delta_first: None,
+                    full,
+                    delta_first: false,
                 }
-                .join(0, &mut state)?,
-                Some(recent) => {
-                    for (delta_rel, plan) in &rule.delta_plans {
-                        if let Some(delta_table) = recent.get(delta_rel) {
-                            Pass {
-                                rule,
-                                plan,
-                                full: &*full,
-                                delta_first: Some(delta_table),
-                            }
-                            .join(0, &mut state)?;
+                .join(0, &mut state)?;
+            } else {
+                for (delta_rel, plan) in &rule.delta_plans {
+                    if *delta.get(*delta_rel).ok_or_else(broken)? {
+                        Pass {
+                            rule,
+                            plan,
+                            full,
+                            delta_first: true,
                         }
+                        .join(0, &mut state)?;
                     }
                 }
             }
         }
-        let next = absorb(pending, full, meter)?;
-        if next.is_empty() {
+        if !absorb(&mut pending, full, &mut delta, meter)? {
             return Ok(());
         }
-        delta = Some(next);
+        initial = false;
     }
 }
 
@@ -801,8 +777,8 @@ fn render(
         }
         let table = full.get(*relation).ok_or_else(broken)?;
         let mut tuples = Vec::with_capacity(table.rows.count);
-        for row_idx in 0..table.rows.count {
-            let row = table.rows.row(row_idx);
+        for &row_idx in table.primary.lookup(&table.rows, &[], false) {
+            let row = table.rows.row(as_usize(row_idx));
             let mut tuple = Tuple::with_capacity(row.len());
             for &number in row {
                 tuple.push(

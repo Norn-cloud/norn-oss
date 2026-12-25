@@ -164,6 +164,72 @@ fn expect_json(resp: &HttpResponse, status: u16) -> Test<Value> {
     Ok(serde_json::from_str(&resp.body)?)
 }
 
+#[test]
+fn search_batch_matches_governed_reads_and_rejects_invalid_requests() -> Test {
+    use norn_api::live::LiveCell as _;
+    let cell = VaultCell::seeded()?;
+    let runtime = cell.runtime(&[])?;
+    let mut reader = operator();
+    reader.roles.push("viewer".to_owned());
+    let verified = reader.clone().attested();
+    let denied = LocalActor::new("other@demo", vec!["viewer".to_owned()]).attested();
+    let project = |actor: &LocalActor, query: &str, body: &str| {
+        let request = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/v2/search/projections".to_owned(),
+            query: query.to_owned(),
+            body: body.to_owned(),
+            ..HttpRequest::default()
+        };
+        runtime
+            .project_batch(&request, Some(actor))
+            .unwrap_or_else(|error| HttpResponse::refusal(&error))
+    };
+    let keys = r#"[["treasury.Vault","v1"],["treasury.Vault","missing"]]"#;
+    let batch = expect_json(&project(&verified, DEMO_QUERY, keys), 200)?;
+    let rules = runtime.rules();
+    assert_eq!(
+        batch.pointer("/0"),
+        Some(&json!([
+            runtime.head_commit_seq(),
+            rules.model,
+            rules.policy
+        ]))
+    );
+    let single = expect_json(
+        &dispatch(
+            &runtime,
+            "GET",
+            VAULT_OBJECT_PATH,
+            Some(&verified),
+            NO_HEADERS,
+            "",
+        ),
+        200,
+    )?;
+    assert_eq!(single.pointer("/values/balance"), Some(&Value::Null));
+    assert_eq!(
+        single.pointer("/masked/balance/revealable"),
+        Some(&json!(false))
+    );
+    assert_eq!(batch.pointer("/1"), Some(&json!([single, null])));
+    let hidden = expect_json(&project(&denied, DEMO_QUERY, keys), 200)?;
+    assert_eq!(hidden.pointer("/1"), Some(&json!([null, null])));
+    assert_eq!(project(&reader, DEMO_QUERY, keys).status, 403);
+    assert_eq!(
+        project(&operator().attested(), DEMO_QUERY, keys).status,
+        403
+    );
+    assert_eq!(
+        project(&verified, "orgId=org_demo&environmentId=other", keys).status,
+        403
+    );
+    assert_eq!(project(&verified, DEMO_QUERY, "[]").status, 400);
+    let many = serde_json::to_string([("treasury.Vault", "v1"); 65].as_slice())?;
+    assert_eq!(project(&verified, DEMO_QUERY, &many).status, 400);
+    Ok(())
+}
+
 fn assert_revealed(
     runtime: &CellRuntime<NativeEngine>,
     path: &str,

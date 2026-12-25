@@ -8,9 +8,12 @@ use norn_api::authz::{AccessRequest, Authorizer, Operation};
 use norn_api::http_server::PrincipalResolver;
 use norn_api::objects::NornQueriedRecord;
 use norn_api::route_table::{AuthzPolicy, lookup};
+use norn_api::runtime::{MAX_PROJECTION_KEYS, ProjectionRevision, valid_projection_key};
 use norn_api::scope::CellScope;
 use norn_api::{HttpRequest, LocalActor, PolicyEngine};
-use norn_cell::search::{SearchMode, SearchQuery, StoredDocFields, VisibilitySet};
+use norn_cell::search::{
+    LiveDocRef, SearchError, SearchMode, SearchQuery, StoredDocFields, VisibilitySet,
+};
 use rivetkit::client::{Client, GetOrCreateOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -211,20 +214,129 @@ impl SearchDisclosure {
     }
 }
 
-pub(crate) async fn search_disclosure(
+pub(crate) const PROJECTIONS: &str = "/v2/search/projections";
+type Projections = (ProjectionRevision, Vec<Option<NornQueriedRecord>>);
+type Readable = BTreeMap<(usize, u32), SearchDisclosure>;
+
+type Candidate = ((String, String), LiveDocRef);
+
+fn projection_request(
+    candidates: &[Candidate],
+    offset: usize,
+) -> Result<(std::ops::Range<usize>, Vec<u8>), ()> {
+    let mut end = offset;
+    let mut body = Vec::new();
+    body.push(b'[');
+    for (key, _) in candidates
+        .get(offset..)
+        .ok_or(())?
+        .iter()
+        .take(MAX_PROJECTION_KEYS)
+    {
+        let start = body.len();
+        if end != offset {
+            body.push(b',');
+        }
+        norn_canonical::meter_json_verbatim(&mut body, key).map_err(|_err| ())?;
+        if body.len() >= norn_api::route_table::DEFAULT_MAX_BODY_BYTES {
+            body.truncate(start);
+            break;
+        }
+        end = end.checked_add(1).ok_or(())?;
+    }
+    if end == offset {
+        return Err(());
+    }
+    body.push(b']');
+    Ok((offset..end, body))
+}
+
+pub(crate) async fn search_disclosures(
     scope: &CellScope,
     headers: &HeaderMap,
-    ty: &str,
-    id: &str,
+    latest: BTreeMap<(String, String), LiveDocRef>,
+    query: &SearchQuery,
+) -> Result<Readable, SearchError> {
+    let unavailable = || SearchError::Storage("cell disclosure unavailable".to_owned());
+    if latest.is_empty()
+        || !scope_part(&scope.org_id, 128)
+        || !scope_part(&scope.environment_id, 64)
+    {
+        return Ok(BTreeMap::new());
+    }
+    let (_, client, _) = ACCESS.get().ok_or_else(unavailable)?;
+    let handle = client
+        .get_or_create(
+            CELL_ACTOR,
+            vec![cell_key(scope)],
+            GetOrCreateOptions::default(),
+        )
+        .map_err(|_err| unavailable())?;
+    let path = format!(
+        "{PROJECTIONS}?orgId={}&environmentId={}",
+        scope.org_id, scope.environment_id
+    );
+    let auth = crate::git_actor::build_governance_headers(headers, scope);
+    let scope_key = scope.key();
+    let candidates: Vec<_> = latest
+        .into_iter()
+        .filter(|((ty, id), _)| valid_projection_key(ty, id))
+        .collect();
+    'attempt: for _ in 0..3 {
+        let mut readable = BTreeMap::new();
+        let mut pin = None;
+        let mut offset = 0;
+        while offset < candidates.len() {
+            let (range, body) =
+                projection_request(&candidates, offset).map_err(|()| unavailable())?;
+            let response = handle
+                .fetch(&path, Method::POST, auth.clone(), Some(body.into()))
+                .await
+                .map_err(|_err| unavailable())?;
+            if response.status() == StatusCode::FORBIDDEN {
+                return Ok(BTreeMap::new());
+            }
+            if response.status() == StatusCode::CONFLICT {
+                continue 'attempt;
+            }
+            if response.status() != StatusCode::OK {
+                return Err(unavailable());
+            }
+            let bytes = response.bytes().await.map_err(|_err| unavailable())?;
+            let (revision, rows): Projections =
+                serde_json::from_slice(&bytes).map_err(|_err| unavailable())?;
+            offset = range.end;
+            let batch = candidates.get(range).ok_or_else(unavailable)?;
+            if rows.len() != batch.len() {
+                return Err(unavailable());
+            }
+            if pin.as_ref().is_some_and(|prior| prior != &revision) {
+                continue 'attempt;
+            }
+            pin = Some(revision);
+            for (((ty, id), live), row) in batch.iter().zip(rows) {
+                let Some(row) = row.filter(|r| matches_projection(r, &scope_key, ty, id)) else {
+                    continue;
+                };
+                let location = (live.segment_idx, live.doc_id);
+                if let Some(disclosure) = search_disclosure(row, live.version, location, query) {
+                    readable.insert(location, disclosure);
+                }
+            }
+        }
+        return Ok(readable);
+    }
+    Err(SearchError::SnapshotMoved)
+}
+
+fn search_disclosure(
+    row: NornQueriedRecord,
     version: u64,
     location: (usize, u32),
     query: &SearchQuery,
-) -> Result<Option<SearchDisclosure>, ()> {
-    let Some(row) = read_projection(scope, headers, ty, id).await? else {
-        return Ok(None);
-    };
+) -> Option<SearchDisclosure> {
     if row.version != Some(version) || row.values.is_none() {
-        return Ok(None);
+        return None;
     }
     let restricted: BTreeSet<_> = row
         .withheld_properties
@@ -239,14 +351,14 @@ pub(crate) async fn search_disclosure(
                 .iter()
                 .any(|predicate| restricted.contains(predicate.field())))
     {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(SearchDisclosure {
+    Some(SearchDisclosure {
         row,
         restricted,
         version,
         location,
-    }))
+    })
 }
 
 pub(crate) async fn read_object(
@@ -266,8 +378,7 @@ async fn read_projection(
     ty: &str,
     id: &str,
 ) -> Result<Option<NornQueriedRecord>, ()> {
-    if matches!(ty, "" | "." | "..")
-        || matches!(id, "" | "." | "..")
+    if !valid_projection_key(ty, id)
         || !scope_part(&scope.org_id, 128)
         || !scope_part(&scope.environment_id, 64)
     {
@@ -304,12 +415,15 @@ async fn read_projection(
     }
     let bytes = response.bytes().await.map_err(|_err| ())?;
     let row: NornQueriedRecord = serde_json::from_slice(&bytes).map_err(|_err| ())?;
-    Ok((row.object_type == ty
+    Ok(matches_projection(&row, &scope.key(), ty, id).then_some(row))
+}
+
+fn matches_projection(row: &NornQueriedRecord, scope: &str, ty: &str, id: &str) -> bool {
+    row.object_type == ty
         && row.id == id
-        && row.scope == scope.key()
+        && row.scope == scope
         && row.version.is_some()
-        && !row.withheld)
-        .then_some(row))
+        && !row.withheld
 }
 
 #[cfg(test)]

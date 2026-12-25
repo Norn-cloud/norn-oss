@@ -286,6 +286,8 @@ pub enum SearchError {
     PinMismatch(String),
     #[error("search codec error: {0}")]
     Codec(String),
+    #[error("cell revision changed during search; retry the query")]
+    SnapshotMoved,
     #[error("search storage error: {0}")]
     Storage(String),
 }

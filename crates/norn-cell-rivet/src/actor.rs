@@ -309,7 +309,9 @@ impl CellActor {
             return into_rivet_response(HttpResponse::refusal(&norn_api::authz::read_denied()))
                 .into();
         }
-        let is_mutating = method != "GET" && method != "HEAD";
+        let is_mutating = method != "GET"
+            && method != "HEAD"
+            && !(method == "POST" && raw_path == crate::access::PROJECTIONS);
         let http_req = HttpRequest {
             method,
             path: raw_path,
@@ -441,7 +443,13 @@ fn dispatch_on_slot(
     }
     let writer = actor.map(|actor| actor.user_id.as_str());
     let resp = waking(live, runtime, writer, |runtime| {
-        runtime.dispatch(http_req, actor)
+        if http_req.method == "POST" && http_req.path == crate::access::PROJECTIONS {
+            runtime
+                .project_batch(http_req, actor)
+                .unwrap_or_else(|error| HttpResponse::refusal(&error))
+        } else {
+            runtime.dispatch(http_req, actor)
+        }
     });
     let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
         let next = runtime.next_timer_wake().unwrap_or_else(|_refusal| {

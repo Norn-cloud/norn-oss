@@ -127,10 +127,111 @@ pub fn propagate<'a>(
     edges: impl IntoIterator<Item = (&'a str, &'a str)>,
     budget: ExecBudget,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, Diagnostic> {
-    let mut graph = load_graph(seeds, edges, budget)?;
-    let mut derived_facts = 0_usize;
-    let mut derived_values = 0_usize;
-    let mut result_bytes = 0_usize;
+    let graph = load_graph(seeds, edges, budget)?;
+    let mut meter = FlowMeter {
+        budget,
+        work: graph.work,
+        facts: 0,
+        bytes: 0,
+        values: 0,
+    };
+    if graph.label_names.len() <= crate::table::as_usize(u64::BITS) {
+        propagate_masks(&graph, &mut meter)
+    } else {
+        propagate_sparse(&graph, &mut meter)
+    }
+}
+
+struct FlowMeter {
+    budget: ExecBudget,
+    work: usize,
+    facts: usize,
+    bytes: usize,
+    values: usize,
+}
+
+impl FlowMeter {
+    fn visit(&mut self, node: &str, label: &str, degree: usize) -> Result<(), Diagnostic> {
+        charge(&mut self.facts, 1, self.budget.max_derived_facts)?;
+        charge(&mut self.values, 2, self.budget.max_derived_values)?;
+        let bytes = node.len().saturating_add(label.len()).saturating_add(4);
+        charge(&mut self.bytes, bytes, self.budget.max_result_bytes)?;
+        charge(
+            &mut self.work,
+            degree.saturating_add(1),
+            self.budget.max_work,
+        )
+    }
+}
+
+fn invariant() -> Diagnostic {
+    refusal(Code::ExecutorInvariant, None, None)
+}
+
+fn propagate_masks(
+    graph: &FlowGraph<'_>,
+    meter: &mut FlowMeter,
+) -> Result<BTreeMap<String, BTreeSet<String>>, Diagnostic> {
+    let mut masks = vec![0_u64; graph.node_names.len()];
+    let mut queued = vec![false; masks.len()];
+    let mut queue = VecDeque::new();
+    for (pos, seeds) in graph.seeds_by_label.iter().enumerate() {
+        let bit = 1_u64
+            .checked_shl(u32::try_from(pos).map_err(|_err| invariant())?)
+            .ok_or_else(invariant)?;
+        for &seed in seeds {
+            let idx = crate::table::as_usize(seed);
+            let mask = masks.get_mut(idx).ok_or_else(invariant)?;
+            if *mask == 0 {
+                queue.push_back(idx);
+                *queued.get_mut(idx).ok_or_else(invariant)? = true;
+            }
+            *mask |= bit;
+        }
+    }
+    let mut result = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut record = |idx: usize, mut bits: u64| -> Result<(), Diagnostic> {
+        let name = *graph.node_names.get(idx).ok_or_else(invariant)?;
+        let degree = graph.outgoing.get(idx).ok_or_else(invariant)?.len();
+        let labels = result.entry(name.to_owned()).or_default();
+        while bits != 0 {
+            let pos = crate::table::as_usize(bits.trailing_zeros());
+            bits &= bits.saturating_sub(1);
+            let label = *graph.label_names.get(pos).ok_or_else(invariant)?;
+            meter.visit(name, label, degree)?;
+            labels.insert(label.to_owned());
+        }
+        Ok(())
+    };
+    for &idx in &queue {
+        record(idx, *masks.get(idx).ok_or_else(invariant)?)?;
+    }
+    while let Some(idx) = queue.pop_front() {
+        *queued.get_mut(idx).ok_or_else(invariant)? = false;
+        let mask = *masks.get(idx).ok_or_else(invariant)?;
+        let edges = graph.outgoing.get(idx).ok_or_else(invariant)?;
+        for &target in edges {
+            let next = crate::table::as_usize(target);
+            let dest = masks.get_mut(next).ok_or_else(invariant)?;
+            let fresh = mask & !*dest;
+            if fresh != 0 {
+                record(next, fresh)?;
+                *dest |= mask;
+                let pending = queued.get_mut(next).ok_or_else(invariant)?;
+                if !*pending {
+                    *pending = true;
+                    queue.push_back(next);
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn propagate_sparse(
+    graph: &FlowGraph<'_>,
+    meter: &mut FlowMeter,
+) -> Result<BTreeMap<String, BTreeSet<String>>, Diagnostic> {
     let mut seen = vec![0_u32; graph.node_names.len()];
     let mut stamp = 0_u32;
     let mut queue = VecDeque::new();
@@ -160,22 +261,8 @@ pub fn propagate<'a>(
                 .node_names
                 .get(idx)
                 .ok_or_else(|| refusal(Code::ExecutorInvariant, None, None))?;
-            charge(&mut derived_facts, 1, budget.max_derived_facts)?;
-            charge(&mut derived_values, 2, budget.max_derived_values)?;
-            let row_bytes = node_name
-                .len()
-                .saturating_add(label_name.len())
-                .saturating_add(4);
-            charge(&mut result_bytes, row_bytes, budget.max_result_bytes)?;
-            let adj = graph
-                .outgoing
-                .get(idx)
-                .ok_or_else(|| refusal(Code::ExecutorInvariant, None, None))?;
-            charge(
-                &mut graph.work,
-                adj.len().saturating_add(1),
-                budget.max_work,
-            )?;
+            let adj = graph.outgoing.get(idx).ok_or_else(invariant)?;
+            meter.visit(node_name, label_name, adj.len())?;
             labels
                 .entry(node_name.to_owned())
                 .or_default()
