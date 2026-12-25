@@ -96,6 +96,7 @@ fn run_steps(fixture: &str, steps: &[Step]) -> TestResult {
                 world: World::Main,
                 consumes: None,
             },
+            seen: norn_kernel::SeenRecords::NotGiven,
         };
         let res: Result<ActionOutcome, _> =
             commit_action(&mut cell, &types, &request, &AllowV2(&policy));

@@ -112,6 +112,11 @@
     "same_cell": "result => ensures\n    result == cell_pair(org@, env@, bound_org@, bound_env@),",
     "same_reader": "result => ensures\n    result == reader(opened, current),"
   },
+  "crates/norn-cell/src/companion_core.rs": {
+    "@specification": "d360f2ad6dc2c5f1807a62971ab90f4d6534bcb6fa584d3aba0244f662991174",
+    "padding": "result => ensures\n    result matches Some(padding) ==> used + padding <= usize::MAX\n        && step((used + padding) as nat)\n        && (used + padding == 65_536 || (used + padding) / 2 < used),",
+    "within": "result => ensures\n    result == part_within(from, to, through),\n    result matches Some(end) ==> from <= end && end <= to && end <= through,"
+  },
   "crates/norn-cell/src/count_groups.rs": {
     "@specification": "217c1d6a53328ba771d990ed2932b54ca5c60fba7b45f0ff21572409c2b2ad9c",
     "count_after_write": "r => ensures\n    (r is Some) == (0 <= moved_count(count as int, was_here, is_here) <= u64::MAX && (!was_here || count > 0)),\n    r matches Some(next) ==> next as int == moved_count(count as int, was_here, is_here),",
@@ -133,13 +138,14 @@
     "storage_root": "result => ensures\n    result.is_some() <==> (chain@.len() > 0 && chain@.last()@ == requested@),\n    result.is_some() ==> result.unwrap()@ == chain@[0]@,"
   },
   "crates/norn-cell/src/marking_evidence.rs": {
-    "@specification": "8108df5a2975723052c47d2b969a9f0ec7caca6cb85b918f88b891b49f4c0c7d",
+    "@specification": "a14686b0e52b679ef1085a7f956a91126299251a7ad7c486bd7f81160b9ef526",
     "Snapshot::accept_slot": "r => ensures\n        r matches Some(s) ==> s.revision() == self.revision()\n            && advance(self.revision(), self.slots_left(), (version, nonempty)) == Some(s.slots_left()),\n        (r is None) == (advance(self.revision(), self.slots_left(), (version, nonempty)) is None),",
     "Snapshot::bind_snapshot": "r => ensures\n        (r is Some) == (exact_fact(requested, fact) && exact_fact(requested, marked)),\n        r matches Some(s) ==> s.revision() == requested.version && s.slots_left() == count,",
     "Snapshot::is_complete": "r => ensures r == (self.slots_left() == 0)",
     "legacy_sparse_allowed": "r => ensures\n    r == legacy_sparse_allowed_spec(commit_seq, adopted_through, current_seq, has_marking_slots),",
     "proof:complete_read_iff_exact_revision_and_count": "proof fn complete_read_iff_exact_revision_and_count(version: i64, left: int, slots: Seq<Slot>)\n        requires left >= 0,\n        ensures complete_read(version, left, slots) <==>\n            same_revision(version, slots) && occupied(slots) == left,\n        decreases slots.len(),",
     "proof:slot_edit_preserves_complete_read": "proof fn slot_edit_preserves_complete_read(\n        version: i64, left: Seq<Slot>, right: Seq<Slot>, was_present: bool, is_present: bool, count: int,\n    )\n        requires count >= 0, complete_read(version, count, with_slot(version, left, was_present, right)),\n        ensures\n            edited_count(count, was_present, is_present) >= 0,\n            forall |expected: int| expected >= 0 ==>\n                (complete_read(version, expected, with_slot(version, left, is_present, right))\n                    <==> expected == edited_count(count, was_present, is_present)),",
+    "raised_version": "r => ensures\n    r >= held && r >= needed && (r == held || r == needed),",
     "same_fact": "r => ensures\n    r == exact_fact(requested, stored),",
     "same_live_record": "r => ensures\n    r == (exact_fact(requested, stored) && scope@ == stored_scope@),",
     "same_migrated_column": "result => ensures\n    result == (table@ == stored_table@ && column@ == stored_column@\n        && (if numeric { stored_type@ == \"INTEGER\"@ } else { stored_type@ == \"TEXT\"@ })),",
@@ -182,6 +188,10 @@
     "proof:restricted_insert_preserves_visible_fields": "proof fn restricted_insert_preserves_visible_fields(\n        before: Seq<Field>, row: Field, after: Seq<Field>,\n    )\n        requires row.0,\n        ensures visible_fields(before + seq![row] + after) == visible_fields(before + after),",
     "proof:same_visible_fields_have_same_ordered_result": "proof fn same_visible_fields_have_same_ordered_result(\n        left: Seq<Field>, right: Seq<Field>,\n    )\n        requires visible_fields(left) == visible_fields(right),\n        ensures field_result(left) == field_result(right),",
     "proof:unbound_document_is_rejected": "proof fn unbound_document_is_rejected(\n        access: Access,\n        predicate_visible: bool,\n        fieldwise: bool,\n        actual: DocumentBinding,\n    )\n        ensures\n            !permitted_binding(access, predicate_visible, fieldwise, None, actual),"
+  },
+  "crates/norn-cell/src/sight_core.rs": {
+    "@specification": "25ee4a80fb9d7eb735714c79903e18ab9e190ef297fe08db8494d8bf4b03b767",
+    "writes_call": "result => ensures\n    result == call_written(puts@, call_type@, call@),"
   },
   "crates/norn-cell/src/timer_hold_core.rs": {
     "@specification": "2519b4c4642d94a79b6bcf80a7b98112fd02dc0cb59f730580e614ffd3072fcb",

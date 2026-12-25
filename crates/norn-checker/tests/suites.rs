@@ -4,6 +4,7 @@
     clippy::duplicate_mod,
     reason = "each suite keeps the visibility and the shared helpers it had as its own test binary"
 )]
+mod carried_markings;
 #[path = "support/checker_fixture.rs"]
 mod checker_fixture;
 mod code_registry;
@@ -16,9 +17,11 @@ mod decision;
 mod incremental;
 #[path = "support/ir_fixture.rs"]
 mod ir_fixture;
+mod law_preservation;
 mod law_proofs;
 mod osi_interchange;
 mod quantity_ledger;
 mod quantity_ledger_properties;
 mod sod_typed_paths;
 mod v2_extension;
+mod weighted_goal;

@@ -4,6 +4,8 @@
 
 Start with the installed CLI and the nearest `norn.json`. Set `scope.orgId`, `scope.environmentId` and the relative `sources` directories. Choose the appropriate `foundation`, `basePacks` and `strictAnchoring` settings. Reuse an [editable pack](../../packs/README.md) before introducing a second definition of the same concept.
 
+Set `timezone` in the project's `norn.json` to the IANA zone whose calendar day the business uses, such as `"Africa/Cairo"`. Every `Norn.domain` that declares no `timezone` takes it, including those in installed packs, so `ctx.today` and yearly numbering follow the same day. A domain that declares its own `timezone` keeps it. Without either, `norn check` on a project refuses every action that uses `ctx.today`. It also refuses such an action in an installed pack whose domain fixes a zone other than the project's: remove the zone from the pack. Compiled JSON sources do not take the project zone, so an action there must already name one. The check covers `ctx.today` in the actions of the checked sources, not in base packs or with `--artifacts`; yearly numbering and next-day timers without a zone still count in UTC. Changing the zone changes the compiled definitions, so review and publish it like any other change. Older CLI builds silently ignore this key, and an older host refuses the next generated number after the zone changes, so upgrade both first. Existing number counters continue in the new zone.
+
 - Run `norn check` to assemble the project. From an installed source pack, a matching parent lock selects the consuming application. An independent nested project keeps its own manifest. A confined workspace search stops at its boundary. Older versions require `norn check --source .` at its root and explicit source directories for installed packs. Use `norn check --source <path> --org <org> --env <env> --foundation` for a standalone source.
 - A qualified pin such as `pins: { shift: "roster.Shift" }` uses the declared fields of that object across the project's selected sources. Its optional dates, bounds and markings still apply. Independent packs can reuse local TypeScript names. Use an explicit import for a TypeScript binding, an inherited object or an owned row. Actions and their access policies must belong to the same connected set of modules.
 - Source paths in compiled definitions are relative to the owning project. The same source selection, scope, bases and checker options produce the same receipt when a checkout moves. A previously recorded absolute source path can cause a one-time change. Inspect the definition plan before applying it.
@@ -36,6 +38,18 @@ norn check --artifacts installed.json --org <ORG> --env <ENV>
 ```
 
 The file holds the app definitions and their foundation. The check uses that foundation, also inside a project with `foundation: true`. Pass the whole answer: a list of its artifacts alone does not say which of them are the foundation. Correct what the check reports and run it again until it reports no error, because one error can hide another. Do not upgrade before that. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
+
+A type carries the markings of every type it extends, every interface it implements and their parents. A property also carries those of its shared property type. A marking counts wherever it is stated: in `objectType`, in the type's `norn.v2` form or in an extension. Reads, actions, views and the check before an install apply markings the same way.
+
+`access.inherited_marking` names each marking a type carries from elsewhere, the roles that read its records without the value, and the actions and views that use it. State the marking on the type as well, in both forms, if that is right. Give a role the right to reveal it if the role needs the value.
+
+Four findings refuse a new definition. `v2.ifc.flow` names an action or view that would copy a marked value to a place without the marking. `v2.decision.marked` names an action whose mandate or count reads a marked field; use an unmarked field. `v2.definition.unreadable` names a part of a `norn.v2` form that is not written as expected. `artifact_set.marking.unknown` names a marking that no definition declares. If a cell already holds such a definition, it starts and accepts other changes. `norn dev` and `norn serve` name the part in the start log. The part stays hidden or refused until an admin or owner installs a corrected definition. A change to that definition that keeps the fault is refused.
+
+A marking also applies to the records that were saved before it was added, in every version of them. It stays until an action declassifies the exact version of the record. A change that would drop a marking is refused. One exception lets you correct a definition: a marking that came only from a part that could not be read, or that no definition declares, may go. The plan then warns with `defs.marking_dropped` and names the type and the field. Records saved while it applied keep it.
+
+If a change adds a marking to a type that has or ever had records, the plan warns with `defs.marking_on_saved_records`. From then on the cell needs a release that reads storage version 15. An older release refuses to open it and says so. An older release also refuses a backup that holds commits written this way, before it restores anything. The cell can also write commits this way without a warning. So don't rely on a backup made after the upgrade to go back to the older release. Make a backup right before every upgrade. An older release applies markings by its own rules, so go back only with that backup. Don't open the upgraded cell with an older release.
+
+Repeating an accepted action with the same key records nothing new. It returns the recorded result, with only the values the caller may see today. A caller who has lost the right to the action, or to a field that its `authority` reads, is refused.
 
 Compile the sources with the new CLI as well. It refuses these declarations, which older versions accepted:
 
@@ -77,6 +91,10 @@ For an authorized same-person blind count, use the [paired count example](../../
 
 A terminal archive that only withdraws operations may use the [restrictive stop declaration](../../crates/norn-authoring/README.md#close-a-thread-or-archive-a-revision). Keep completion costs, approvals and restoration outside it. Check the original grants and every remaining action on a pending proposal after archive.
 
+A save that sends `seen` back is refused when a field that the action's own rules read or write has changed for that person since they opened the record. A field that only the type's own rules read doesn't count, and neither does a record reached through a link: the type's rules are checked again when the action commits, so a raised limit doesn't stop a save that is still valid.
+
+An action with a `review` clause is accepted against what the reviewer was shown: the claims in the evidence, the fields of the bound records that the action reads or writes, and the resulting values. If one of these changes, the reviewer reviews again. A value that changed and is back to what the reviewer saw doesn't count as a change. A resulting value computed from marked fields of the records, also through `Norn.declassify`, is named but not shown. A field on a linked record counts only through the result. If the action uses it only in a `refuse` rule, the acceptance stands as long as the rule still passes. A field used only by a type's invariant doesn't count either; the invariant is checked again when the action commits. If such a field must count, add it to the evidence as a claim. Marked evidence is first named without its content. Opening it is a separate, recorded step, and the acceptance records whether it was opened. An acceptance belongs to one person, one action and one evidence record, and lasts eight hours.
+
 ## Typed Core (`@norn/authoring/v2`)
 
 Produces `norn-core/1` (`RuleIR v3`, `ActionContract v2`, `EntityIR v2`).
@@ -111,6 +129,23 @@ export const reasons = Norn.lexicon(desk, {
 A view with presentation or an average carries the stored monetary property's `currencySource` on direct and aggregate columns. Match that path to its projected field, which may have a different name. For a linked amount, project the currency through the same links. When grouping by an amount, group by and display its currency too unless the currency is fixed. Choose a title that can stand on its own. A quantity keeps its unit inside the result type and declares a dependency on the core unit catalog. Never infer units from a label or read additional values to format a result.
 
 Use the stable code in callers and the `refusal:desk.closed` key in the installed label catalog. The optional message is static single-line public text, up to 256 UTF-8 bytes. Put details in the typed payload. A caller without disclosure authority receives no protected values. Visibility and internal errors keep generic messages. In a generated caller, `projectRefusal` returns the message for a declared refusal and a null payload when the reason is withheld. Use `refused` when handling a declared typed payload requires all its fields.
+
+### Weigh objectives against each other
+
+`Norn.goal` combines up to eight measures into one score. Each objective names a `count` or `sum` column of an ungrouped view, its unit, and the amount of that unit that counts as one point. The weight is a whole number inside its declared bounds.
+
+```ts
+export const balance = Norn.goal(ops, {
+  id: "balance",
+  constraints: [someStops],
+  objectives: {
+    takings: { view: takings, column: "fares", unit: "EGP", per: "1000", direction: "max", weight: 4, minWeight: 0, maxWeight: 10 },
+    driving: { view: totals, column: "minutes", unit: "min", per: "60", direction: "min", weight: 3, minWeight: 0, maxWeight: 5 },
+  },
+})
+```
+
+Declare the laws and views above the goal. `constraints` lists row laws that already hold on every commit, so evaluating the goal does not check them again. Every objective view must use the goal's access policy. `POST /v1/goals/ops.balance/evaluate` takes `{"weights":{"takings":7}}` and returns each measure, its contribution and the score, where higher is better. It covers the rows the caller may read. If one objective is withheld, the whole goal is refused with `goal.withheld`.
 
 ### Installed report pages
 

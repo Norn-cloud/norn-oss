@@ -3,6 +3,7 @@ mod activity;
 pub mod drive;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
+mod shown;
 mod startup;
 pub mod timers;
 
@@ -156,6 +157,7 @@ pub struct CellRuntime<E: SqlEngine> {
     trusted_base: Option<TrustedBase>,
     issue_disclosure: Option<Arc<dyn IssueDisclosure>>,
     definitions_epoch: RwLock<()>,
+    marked_parts: Option<Vec<String>>,
     timer_loop: crate::timer_service::TimerLoop,
     pub(crate) guests: std::sync::Mutex<crate::guest::Journal>,
 }
@@ -431,6 +433,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             trusted_base: None,
             issue_disclosure: None,
             definitions_epoch: RwLock::new(()),
+            marked_parts: None,
             timer_loop: crate::timer_service::TimerLoop::default(),
             guests: std::sync::Mutex::default(),
         })
@@ -744,6 +747,26 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
+    pub fn evaluate_goal(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        goal_id: &str,
+        body: &str,
+    ) -> Result<crate::goal_routes::NornGoalScore, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        with_actor(actor, || {
+            crate::goal_routes::evaluate_goal(
+                &self.host,
+                (scope, actor_id),
+                goal_id,
+                body,
+                &PolicyObjectAccess,
+            )
+        })
+    }
+
     pub fn lookup_view(
         &self,
         scope: &ScopeQuery,
@@ -857,15 +880,18 @@ impl<E: SqlEngine> CellRuntime<E> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         let access = PolicyObjectAccess;
+        self.host.cell()?.advance_to(self.clock.now());
         with_actor(actor, || {
-            reveal(
-                &self.host,
-                scope,
-                actor_id,
-                (object_type, id),
-                request,
-                &access,
-            )
+            crate::privacy::settled(|| {
+                reveal(
+                    &self.host,
+                    scope,
+                    actor_id,
+                    (object_type, id),
+                    request,
+                    &access,
+                )
+            })
         })
     }
 
@@ -1084,6 +1110,18 @@ impl<E: SqlEngine> CellRuntime<E> {
                 HttpResponse::method_not_allowed("GET")
             };
         }
+        if let Some(id) = path
+            .strip_prefix(crate::goal_routes::GOAL_PREFIX)
+            .and_then(|rest| rest.strip_suffix("/evaluate"))
+        {
+            if method != "POST" {
+                return HttpResponse::method_not_allowed("POST");
+            }
+            return match percent_decode_path(id) {
+                Ok(id) => encode_json_result(self.evaluate_goal(scope, actor, &id, &req.body)),
+                Err(err) => HttpResponse::refusal(&Refusal::invalid(err)),
+            };
+        }
         if path == crate::object_routes::activity::ACTIVITY_PATH {
             return self.dispatch_activity(req, scope, params, actor);
         }
@@ -1164,7 +1202,16 @@ impl<E: SqlEngine> CellRuntime<E> {
                         .cloned(),
                     total_pending: params.get("totalPending").cloned(),
                 };
-                match self.query_objects(scope, actor, &object_type, &query) {
+                let marked = match shown::asked(params) {
+                    Ok(marked) => marked,
+                    Err(refusal) => return HttpResponse::refusal(&refusal),
+                };
+                let result = if marked {
+                    self.shown_page(scope, actor, &object_type, &query)
+                } else {
+                    self.query_objects(scope, actor, &object_type, &query)
+                };
+                match result {
                     Ok(page) => HttpResponse::disclosed(&page),
                     Err(refusal) => HttpResponse::refusal(&refusal),
                 }
@@ -1222,6 +1269,16 @@ impl<E: SqlEngine> CellRuntime<E> {
                         Ok(doc) => HttpResponse::disclosed(&doc),
                         Err(refusal) => HttpResponse::refusal(&refusal),
                     };
+                }
+                match shown::asked(params) {
+                    Ok(true) => {
+                        return match self.shown_object(scope, actor, &object_type, &id) {
+                            Ok(doc) => HttpResponse::disclosed(&doc),
+                            Err(refusal) => HttpResponse::refusal(&refusal),
+                        };
+                    }
+                    Ok(false) => {}
+                    Err(refusal) => return HttpResponse::refusal(&refusal),
                 }
                 match self.get_object(scope, actor, &object_type, &id) {
                     Ok(doc) => HttpResponse::disclosed(&doc),

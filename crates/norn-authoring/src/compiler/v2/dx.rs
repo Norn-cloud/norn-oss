@@ -68,6 +68,7 @@ pub(super) struct Registry {
 
 #[derive(Default)]
 pub(super) struct LocalNames {
+    pub(super) references: super::dx_goal::References,
     objects: BTreeSet<String>,
     pub(super) domains: BTreeMap<String, DomainDecl>,
     object_bindings: BTreeMap<String, ObjectTypeName>,
@@ -226,6 +227,7 @@ pub(super) fn lower(
         Builder::NoOverlap => super::dx_object::no_overlap(scope, registry, &domain, spec)?,
         Builder::Access => super::dx_policy::access_decl(scope, registry, &domain, spec)?,
         Builder::View => super::dx_view::view(scope, registry, &domain, binding, spec, origins)?,
+        Builder::Goal => super::dx_goal::goal(scope, registry, &domain, spec)?,
         Builder::Lexicon => {
             super::dx_lexicon::lexicon(scope, Some(&domain), binding, spec, origins)?
         }
@@ -362,30 +364,23 @@ fn domain(scope: &Scope, call: P<Node>) -> Result<DomainDecl, CompileError> {
             scope_node,
         ));
     }
-    let timezone = match record.get("timezone") {
-        Some(node) => {
-            let tz = scope.string(node)?;
-            if tz.is_empty()
-                || tz.bytes().any(|b| !b.is_ascii_graphic())
-                || tz.starts_with('/')
-                || tz.ends_with('/')
-            {
-                return Err(CompileError::new(
-                    "NORN-V2-TIMEZONE",
-                    "timezone must be a non-empty IANA timezone such as \"Africa/Cairo\"",
-                    node,
-                ));
-            }
-            Some(tz.to_owned())
-        }
-        None => None,
+    let (timezone, timezone_node) = match record.get("timezone") {
+        Some(node) => (Some(scope.string(node)?), node),
+        None => (scope.timezone(), scope_node),
     };
+    if timezone.is_some_and(|name| !super::is_timezone_name(name)) {
+        return Err(CompileError::new(
+            "NORN-V2-TIMEZONE",
+            "timezone must be a non-empty IANA timezone such as \"Africa/Cairo\"",
+            timezone_node,
+        ));
+    }
     Ok(DomainDecl {
         namespace: namespace.to_owned(),
         version: version.to_owned(),
         scope: dimensions,
         access: access.to_owned(),
-        timezone,
+        timezone: timezone.map(str::to_owned),
     })
 }
 

@@ -19,8 +19,8 @@ use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, ConstraintClass, Invariant, JsonValue, MarkingId, MarkingIr,
-    ObjectTypeName, PropertyId, RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
+    ArtifactEnvelope, ArtifactKind, Invariant, JsonValue, MarkingId, MarkingIr, ObjectTypeName,
+    PropertyId, RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -35,7 +35,7 @@ use crate::refusal::RefusalCategory;
 use super::super::{
     types::ActionCall,
     v2_claims::claim_commit_pc,
-    v2_labels::{joined, occurrences, visited},
+    v2_labels::{HostSnapshot, instantiate, joined, occurrences, visited},
     v2_lcwa::{SliceCoverage, UnknownPolicy},
 };
 use super::bind::read_target;
@@ -317,21 +317,10 @@ impl V2Policy {
                 }
             }
             for invariant in object.invariants {
-                if invariant.rule.rule_id != invariant.id.as_str()
-                    || !invariant.binds_owner(object.name.as_str())
-                {
-                    return Err(format!(
-                        "{}: invariant {} has an invalid snapshot binding",
-                        artifact.artifact_id,
-                        invariant.id.as_str()
-                    ));
-                }
-                if invariant.classification == ConstraintClass::Integrity {
-                    let mut rule = invariant.rule;
-                    rule.rule_id = Invariant::law_id(object.name.as_str(), invariant.id.as_str());
-                    if rule.slice.is_empty() {
-                        rule.slice.push(Invariant::snapshot(object.name.clone()));
-                    }
+                let rule = invariant
+                    .integrity_on(object.name.as_str(), &object.name)
+                    .map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
+                if let Some(rule) = rule {
                     policy
                         .laws
                         .entry(object.name.clone())
@@ -341,6 +330,12 @@ impl V2Policy {
             }
         }
         super::inherit::resolve(policy, artifacts)
+    }
+
+    pub fn interface_laws(
+        artifacts: &[ArtifactEnvelope],
+    ) -> Result<BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>, String> {
+        super::inherit::interface_laws(artifacts)
     }
 
     fn object_policy(&mut self, name: &ObjectTypeName, declared: ObjectExt) {
@@ -434,8 +429,7 @@ impl V2Policy {
     ) -> LabelSet {
         self.objects
             .get(object_type)
-            .and_then(|ids| catalog.label(ids).ok())
-            .unwrap_or_default()
+            .map_or_default(|ids| catalog.closed_label(ids))
     }
 
     pub(super) fn label(
@@ -447,8 +441,7 @@ impl V2Policy {
         let own = self
             .properties
             .get(&(object_type.clone(), property.to_owned()))
-            .and_then(|ids| catalog.label(ids).ok())
-            .unwrap_or_default();
+            .map_or_default(|ids| catalog.closed_label(ids));
         catalog.join(&own, &self.object_label(catalog, object_type))
     }
 }
@@ -746,6 +739,24 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             &label,
             &self.policy.label(catalog, &at, path.property.as_str()),
         ))
+    }
+
+    pub(super) fn reads_unmarked(
+        &self,
+        catalog: &LabelCatalog,
+        rule: &Rule,
+        at: &HostSnapshot<'_, H>,
+    ) -> bool {
+        rule.reads.keys().all(|path| {
+            self.path_label(catalog, path)
+                .and_then(|label| {
+                    let declared = vec![LabelExpr::Static { label }];
+                    instantiate(&occurrences(path, declared, at.rows, at.links), at, catalog).ok()
+                })
+                .is_some_and(|label| {
+                    label.level == 0 && label.bits == 0 && label.overflow.is_empty()
+                })
+        })
     }
 
     pub(super) fn written_laws<'b>(

@@ -8,20 +8,56 @@ pub const STAMP_KEY: &str = "engine";
 pub const STAMP_FORMAT: &str = "norn.cell.engine/1";
 pub const STORAGE_VERSION: u32 = 14;
 pub const UPGRADES_FROM: u32 = 14;
+pub const JOINED_MARKINGS_VERSION: u32 = 15;
+pub const LINK_ORDER_VERSION: u32 = 16;
+pub const RECORD_VERSIONS: [(u32, &str); 2] = [
+    (
+        JOINED_MARKINGS_VERSION,
+        "the commit joins installed markings to records",
+    ),
+    (
+        LINK_ORDER_VERSION,
+        "the commit adds a link before it removes the one that held its place",
+    ),
+];
 pub const WRITER: &str = match option_env!("NORN_RELEASE") {
     Some(r) => r,
     None => "dev",
 };
 pub const THIS_ENGINE: EngineVersion = EngineVersion {
     storage: STORAGE_VERSION,
+    reads_through: newest_version(STORAGE_VERSION, &RECORD_VERSIONS),
     upgrades_from: UPGRADES_FROM,
 };
+
+const fn newest_version(storage: u32, records: &[(u32, &str)]) -> u32 {
+    let (mut newest, mut below, mut rest) = (storage, 0, records);
+    while let [(version, _), later @ ..] = rest {
+        assert!(*version > below, "record versions must rise");
+        assert!(
+            *version != storage,
+            "a record version must differ from the storage version"
+        );
+        newest = crate::marking_evidence::raised_version(newest, *version);
+        (below, rest) = (*version, later);
+    }
+    newest
+}
+
+pub(crate) fn record_version(needs: &[(bool, u32)]) -> u32 {
+    needs
+        .iter()
+        .filter(|(needed, _)| *needed)
+        .fold(STORAGE_VERSION, |held, (_, version)| {
+            crate::marking_evidence::raised_version(held, *version)
+        })
+}
 
 macro_rules! release_types { ($($item:item)*) => {$($item)*}; }
 
 release_types! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct EngineVersion { pub storage: u32, pub upgrades_from: u32 }
+    pub struct EngineVersion { pub storage: u32, pub reads_through: u32, pub upgrades_from: u32 }
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct EngineStamp { pub format: String, pub storage: u32, pub writer: String }
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,10 +68,10 @@ release_types! {
 
 impl EngineStamp {
     #[must_use]
-    pub fn current() -> Self {
+    pub fn of(storage: u32) -> Self {
         Self {
             format: STAMP_FORMAT.to_owned(),
-            storage: STORAGE_VERSION,
+            storage,
             writer: WRITER.to_owned(),
         }
     }
@@ -48,11 +84,11 @@ fn unknown(found: &str) -> CellError {
 }
 
 fn order(cell: u32, writer: String, engine: EngineVersion) -> Result<Admission, CellError> {
-    if cell > engine.storage {
+    if cell > engine.reads_through {
         return Err(CellError::EngineDowngrade {
             cell,
             writer,
-            engine: engine.storage,
+            engine: engine.reads_through,
         });
     }
     if cell < engine.upgrades_from {
@@ -61,11 +97,11 @@ fn order(cell: u32, writer: String, engine: EngineVersion) -> Result<Admission, 
             engine: engine.storage,
             reason: format!(
                 "requires storage version {}..={}",
-                engine.upgrades_from, engine.storage
+                engine.upgrades_from, engine.reads_through
             ),
         });
     }
-    Ok(if cell == engine.storage {
+    Ok(if cell >= engine.storage {
         Admission::Current
     } else {
         Admission::Upgrade { from: cell }
@@ -161,6 +197,21 @@ pub(crate) fn upgrade<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
 pub(crate) fn stamp_fresh<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
     engine.execute(
         &format!("INSERT OR REPLACE INTO \"{META}\" (\"key\",\"value\") VALUES (?1,?2)"),
-        params![STAMP_KEY, serde_json::to_string(&EngineStamp::current())?],
+        params![
+            STAMP_KEY,
+            serde_json::to_string(&EngineStamp::of(STORAGE_VERSION))?
+        ],
+    )
+}
+
+pub(crate) fn raise_stamp<E: SqlEngine>(engine: &E, needed: u32) -> Result<(), CellError> {
+    let held = match stored_version(engine)? {
+        StoredVersion::Stamped(text) => serde_json::from_str::<EngineStamp>(&text)?.storage,
+        StoredVersion::Fresh | StoredVersion::Unstamped => STORAGE_VERSION,
+    };
+    let storage = crate::marking_evidence::raised_version(held, needed);
+    engine.execute(
+        &format!("UPDATE \"{META}\" SET \"value\" = ?2 WHERE \"key\" = ?1"),
+        params![STAMP_KEY, serde_json::to_string(&EngineStamp::of(storage))?],
     )
 }

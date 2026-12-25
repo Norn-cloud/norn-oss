@@ -9,5 +9,6 @@
   "scope": {
     "orgId": "org_demo",
     "environmentId": "dev"
-  }
+  },
+  "timezone": "UTC"
 }

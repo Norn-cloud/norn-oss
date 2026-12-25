@@ -212,6 +212,10 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         reveal: &MarkingReveal,
     ) -> Result<CommitOutcome, CellError> {
         let t = self.idempotent_time(idempotency_key)?;
+        let reveal = MarkingReveal {
+            revealed_at: Some(t),
+            ..reveal.clone()
+        };
         self.store.apply_system(
             &at(&self.scope, MAIN_WORLD, t),
             SystemWrite::Privacy {
@@ -219,6 +223,25 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
                 event: reveal.ledger_event()?,
                 declassification: None,
             },
+        )
+    }
+
+    pub fn record_repeated_reveal(
+        &mut self,
+        reveal: &MarkingReveal,
+    ) -> Result<CommitOutcome, CellError> {
+        let (_, head) = self.store.read().ledger_tail()?;
+        self.record_reveal(&format!("reveal::{head}"), reveal)
+    }
+
+    pub fn record_refused_acceptance(
+        &mut self,
+        attempt: &str,
+        refused: &crate::store::RefusedAcceptance,
+    ) -> Result<CommitOutcome, CellError> {
+        self.record_privacy_event(
+            &format!("review-refused:{attempt}"),
+            refused.ledger_event()?,
         )
     }
 

@@ -68,16 +68,20 @@ const $NornAppliedQuery = Schema.Struct({ filter: Schema.NullOr(Schema.Record(Sc
 const $NornQueryTotal = Schema.Struct({ approximate: Schema.Boolean, count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
 const $NornDefinitionsCatalog = Schema.Struct({ admitted: Schema.Literals([true]), artifacts: Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))), baseArtifactIds: Schema.mutable(Schema.Array(Schema.String)), diagnostics: Schema.Null, layout: $LayoutSidecar, layoutDiagnostics: Schema.Null, layoutRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), objectCounts: Schema.Record(Schema.String, $NornQueryTotal), receipt: Schema.Record(Schema.String, Schema.Unknown), receiptSha256: Schema.String, registry: Schema.mutable(Schema.Array(Schema.String)), version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
 const $NornGlossaryLock = Schema.Struct({ caseSensitive: Schema.Boolean, kind: Schema.String, term: Schema.String, translation: Schema.optionalKey(Schema.NullOr(Schema.String)) })
+const $NornGoalRequest = Schema.Struct({ weights: Schema.optionalKey(Schema.Record(Schema.String, Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))) })
+const $NornGoalTerm = Schema.Struct({ column: Schema.String, contribution: Schema.String, direction: Schema.String, maxWeight: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), minWeight: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), objective: Schema.String, per: Schema.String, unit: Schema.String, value: Schema.String, view: Schema.String, weight: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
+const $NornGoalScore = Schema.Struct({ actor: Schema.String, constraints: Schema.mutable(Schema.Array(Schema.String)), goalId: Schema.String, markings: Schema.mutable(Schema.Array(Schema.String)), score: Schema.String, snapshotVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), terms: Schema.mutable(Schema.Array($NornGoalTerm)) })
 const $NornLabelReview = Schema.Literals(["needs_review", "reviewed"])
 const $NornResolvedLabel = Schema.Struct({ aliases: Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))), description: Schema.optionalKey(Schema.NullOr(Schema.String)), label: Schema.String, plural: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)), review: $NornLabelReview })
 const $NornLabelsCatalog = Schema.Struct({ definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), direction: Schema.String, entries: Schema.Record(Schema.String, $NornResolvedLabel), etag: Schema.String, glossary: Schema.mutable(Schema.Array($NornGlossaryLock)), locale: Schema.String, requiredLocales: Schema.mutable(Schema.Array(Schema.String)), rtl: Schema.Boolean, uiStrings: Schema.Record(Schema.String, $NornResolvedLabel) })
 const $NornMaskMode = Schema.Literals(["pseudonym", "redacted", "null", "last-n", "refuse"])
 const $NornMaskedProperty = Schema.Struct({ markings: Schema.mutable(Schema.Array(Schema.String)), mode: $NornMaskMode, revealable: Schema.Boolean })
 const $NornQueriedRecord = Schema.Struct({ id: Schema.String, masked: Schema.optionalKey(Schema.Record(Schema.String, $NornMaskedProperty)), objectType: Schema.String, scope: Schema.String, values: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)), version: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), withheld: Schema.Boolean, withheldProperties: Schema.mutable(Schema.Array(Schema.String)) })
-const $NornObjectQueryPage = Schema.Struct({ next: Schema.NullOr(Schema.String), objectType: Schema.String, quarantineCount: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))), query: $NornAppliedQuery, records: Schema.mutable(Schema.Array($NornQueriedRecord)), total: Schema.NullOr($NornQueryTotal), totalPending: Schema.optionalKey(Schema.Boolean) })
+const $NornObjectQueryPage = Schema.Struct({ next: Schema.NullOr(Schema.String), objectType: Schema.String, quarantineCount: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))), query: $NornAppliedQuery, records: Schema.mutable(Schema.Array($NornQueriedRecord)), seen: Schema.optionalKey(Schema.mutable(Schema.Array(Schema.NullOr(Schema.String)))), total: Schema.NullOr($NornQueryTotal), totalPending: Schema.optionalKey(Schema.Boolean) })
 const $NornRevealReceipt = Schema.Struct({ actor: Schema.String, commitSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), id: Schema.String, markings: Schema.mutable(Schema.Array(Schema.String)), objectType: Schema.String, property: Schema.String, purpose: Schema.String, receiptHash: Schema.String, replayed: Schema.Boolean, revealedAt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
 const $NornRevealRequest = Schema.Struct({ expectedVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))), idempotencyKey: Schema.String, property: Schema.String, purpose: Schema.optionalKey(Schema.NullOr(Schema.String)) })
 const $NornRevealed = Schema.Struct({ receipt: $NornRevealReceipt, value: Schema.Unknown })
+const $NornShownRecord = Schema.Struct({ id: Schema.String, masked: Schema.optionalKey(Schema.Record(Schema.String, $NornMaskedProperty)), objectType: Schema.String, scope: Schema.String, values: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)), version: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), withheld: Schema.Boolean, withheldProperties: Schema.mutable(Schema.Array(Schema.String)), seen: Schema.optionalKey(Schema.String) })
 const $NornViewLookup = Schema.Struct({ key: Schema.Record(Schema.String, Schema.String) })
 const $NornViewRows = Schema.Struct({ fieldMarkings: Schema.optionalKey(Schema.Record(Schema.String, Schema.mutable(Schema.Array(Schema.String)))), limit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), revealPurposes: Schema.optionalKey(Schema.Record(Schema.String, Schema.mutable(Schema.Array(Schema.String)))), rows: Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))), snapshotVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), viewId: Schema.String })
 const $ObjectLineage = Schema.Struct({ days: Schema.optionalKey(Schema.NullOr(Schema.mutable(Schema.Array($DayChanges)))), id: Schema.String, objectType: Schema.String, partial: Schema.optionalKey(Schema.Boolean), truncated: Schema.Boolean, versions: Schema.mutable(Schema.Array($FieldChanges)) })
@@ -92,6 +96,8 @@ const $plan_cell_definitions$query = Schema.Struct({ orgId: Schema.String, envir
 const $get_overdue_timers$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $provision_cell$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_definitions_catalog$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, version: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))) })
+const $evaluate_goal$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $evaluate_goal$path = Schema.Struct({ goalId: Schema.String })
 const $guest_access$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $guest_audit$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, grantId: Schema.String })
 const $read_guest_evidence$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
@@ -102,9 +108,9 @@ const $publish_guest_proposal$query = Schema.Struct({ orgId: Schema.String, envi
 const $review_guest_proposal$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_labels_catalog$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, locale: Schema.String, version: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))) })
 const $post_message$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
-const $query_objects$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, limit: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200))), sort: Schema.optionalKey(Schema.String), filter: Schema.optionalKey(Schema.String), after: Schema.optionalKey(Schema.String), totalPending: Schema.optionalKey(Schema.Boolean) })
+const $query_objects$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, limit: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200))), sort: Schema.optionalKey(Schema.String), filter: Schema.optionalKey(Schema.String), after: Schema.optionalKey(Schema.String), totalPending: Schema.optionalKey(Schema.Boolean), seen: Schema.optionalKey(Schema.Boolean) })
 const $query_objects$path = Schema.Struct({ type: Schema.String })
-const $get_object$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $get_object$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, seen: Schema.optionalKey(Schema.Boolean) })
 const $get_object$path = Schema.Struct({ type: Schema.String, id: Schema.String })
 const $get_object_lineage$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_object_lineage$path = Schema.Struct({ type: Schema.String, id: Schema.String })
@@ -160,6 +166,9 @@ export const schemas = {
   NornArtifactEnvelopePropertyPayload: $NornArtifactEnvelopePropertyPayload,
   NornDefinitionsCatalog: $NornDefinitionsCatalog,
   NornGlossaryLock: $NornGlossaryLock,
+  NornGoalRequest: $NornGoalRequest,
+  NornGoalScore: $NornGoalScore,
+  NornGoalTerm: $NornGoalTerm,
   NornIrArtifactDependency: $NornIrArtifactDependency,
   NornIrArtifactKind: $NornIrArtifactKind,
   NornIrArtifactLifecycle: $NornIrArtifactLifecycle,
@@ -186,6 +195,7 @@ export const schemas = {
   NornRevealReceipt: $NornRevealReceipt,
   NornRevealRequest: $NornRevealRequest,
   NornRevealed: $NornRevealed,
+  NornShownRecord: $NornShownRecord,
   NornSortDirection: $NornSortDirection,
   NornSortKey: $NornSortKey,
   NornViewLookup: $NornViewLookup,
@@ -268,6 +278,17 @@ export interface paths {
     get: operations["get_definitions_catalog"]
     put?: never
     post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/goals/{goalId}/evaluate": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["evaluate_goal"]
     delete?: never
     options?: never
     head?: never
@@ -504,6 +525,9 @@ export interface components {
     NornArtifactEnvelopePropertyPayload: typeof $NornArtifactEnvelopePropertyPayload.Type
     NornDefinitionsCatalog: typeof $NornDefinitionsCatalog.Type
     NornGlossaryLock: typeof $NornGlossaryLock.Type
+    NornGoalRequest: typeof $NornGoalRequest.Type
+    NornGoalScore: typeof $NornGoalScore.Type
+    NornGoalTerm: typeof $NornGoalTerm.Type
     NornIrArtifactDependency: typeof $NornIrArtifactDependency.Type
     NornIrArtifactKind: typeof $NornIrArtifactKind.Type
     NornIrArtifactLifecycle: typeof $NornIrArtifactLifecycle.Type
@@ -530,6 +554,7 @@ export interface components {
     NornRevealReceipt: typeof $NornRevealReceipt.Type
     NornRevealRequest: typeof $NornRevealRequest.Type
     NornRevealed: typeof $NornRevealed.Type
+    NornShownRecord: typeof $NornShownRecord.Type
     NornSortDirection: typeof $NornSortDirection.Type
     NornSortKey: typeof $NornSortKey.Type
     NornViewLookup: typeof $NornViewLookup.Type
@@ -659,6 +684,25 @@ export interface operations {
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  evaluate_goal: {
+    parameters: {
+      query: typeof $evaluate_goal$query.Type
+      header?: never
+      path: typeof $evaluate_goal$path.Type
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $NornGoalRequest.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $NornGoalScore.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      501: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   guest_access: {
@@ -853,7 +897,7 @@ export interface operations {
     }
     requestBody?: never
     responses: {
-      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $NornQueriedRecord.Type } }
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $NornShownRecord.Type } }
       400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }

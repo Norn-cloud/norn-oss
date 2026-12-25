@@ -123,6 +123,13 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     },
     RouteMeta {
         method: "POST",
+        template: "/v2/actions/{actionId}/open-review",
+        max_body_bytes: crate::actions::MAX_ACTION_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
         template: "/v2/actions/{actionId}/review",
         max_body_bytes: crate::actions::MAX_ACTION_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
@@ -265,6 +272,13 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
         method: "POST",
         template: "/v1/views/{viewId}/decision",
         max_body_bytes: crate::actions::MAX_ACTION_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/goals/{goalId}/evaluate",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
     },

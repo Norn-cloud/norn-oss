@@ -2,10 +2,10 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 
-use norn_cell::{HistoryDiagnosis, HostStore, StoreOptions};
+use norn_cell::{HistoryDiagnosis, HostStore, StoreOptions, WithoutSights};
 use serde_json::{Value, json};
 
-const USAGE: &str = "usage: norn-cell-restore diagnose <cell.sqlite>\n       norn-cell-restore restore <cell.sqlite> <target.sqlite> <staging-dir> [--through N]";
+const USAGE: &str = "usage: norn-cell-restore diagnose <cell.sqlite>\n       norn-cell-restore restore <cell.sqlite> <target.sqlite> <staging-dir> [--through N] [--without-version-records]";
 
 fn diagnosis(found: &HistoryDiagnosis) -> Value {
     json!({
@@ -27,6 +27,12 @@ fn run(args: &[String]) -> Result<Value, String> {
                 .map_err(|error| error.to_string())
         }
         [command, source, target, staging, rest @ ..] if command == "restore" => {
+            let (rest, without) = match rest {
+                [rest @ .., flag] if flag == "--without-version-records" => {
+                    (rest, Some(WithoutSights { restored_at: None }))
+                }
+                rest => (rest, None),
+            };
             let through = match rest {
                 [] => None,
                 [flag, cut] if flag == "--through" => Some(
@@ -46,6 +52,7 @@ fn run(args: &[String]) -> Result<Value, String> {
                     Path::new(staging),
                     through,
                     options,
+                    without,
                 ))
                 .map_err(|error| error.to_string())?;
             Ok(json!({

@@ -3,6 +3,9 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::claims::{ActionContractV2, BindingMode};
+use crate::entity_v2::object::ObjectTypeName;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DecisionBasis {
@@ -12,6 +15,14 @@ pub enum DecisionBasis {
     BeginCount,
     RecordCount,
 }
+
+pub const MANDATE_FIELDS: [&str; 5] = [
+    "principal_id",
+    "action_id",
+    "valid_from",
+    "valid_until",
+    "grant_state",
+];
 
 pub const DECISION_CAPABILITY: &str = "__norn_decision_basis_v1";
 pub const AUTHORITY_CAPABILITY: &str = "__norn_replay_authority_v1";
@@ -44,6 +55,65 @@ impl DecisionBasis {
     #[must_use]
     pub const fn is_count(self) -> bool {
         matches!(self, Self::BeginCount | Self::RecordCount)
+    }
+
+    #[must_use]
+    pub fn deciding_fields<'a>(
+        self,
+        contract: &'a ActionContractV2,
+        count: Option<&'a CountBinding>,
+    ) -> Vec<(&'a ObjectTypeName, &'a str)> {
+        let mut fields = Vec::new();
+        let mut read = |binding: &str, names: &[&'a str]| {
+            let row = contract.bindings.iter().find(|row| row.name == binding);
+            if let Some(row) = row {
+                for name in names {
+                    fields.push((&row.object_type, *name));
+                }
+            }
+        };
+        match self {
+            Self::RecordObservation => {}
+            Self::CompanyMandate | Self::BranchMandate => {
+                for row in &contract.bindings {
+                    read(&row.name, &["company_id"]);
+                    if self == Self::BranchMandate {
+                        read(&row.name, &["branch_id"]);
+                    }
+                }
+                read("mandate", &MANDATE_FIELDS);
+            }
+            Self::BeginCount | Self::RecordCount => {
+                let Some(count) = count else {
+                    return fields;
+                };
+                read(
+                    &count.subject,
+                    &["status", &count.actor_field, &count.scope_field],
+                );
+                read(
+                    &count.authority,
+                    &[
+                        &count.active_field,
+                        &count.principal_field,
+                        &count.issuer_field,
+                        &count.authority_scope_field,
+                    ],
+                );
+                if let Some(source) = &count.source {
+                    for (from, to) in &source.key {
+                        read(&source.binding, &[from]);
+                        read(&count.subject, &[to]);
+                    }
+                    for row in &contract.bindings {
+                        if row.mode == BindingMode::Produce {
+                            read(&row.name, &[&source.measurement_field]);
+                        }
+                    }
+                }
+            }
+        }
+        fields
     }
 }
 

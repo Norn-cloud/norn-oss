@@ -2,6 +2,35 @@
   "_comment": "Native-vs-wasm parity cases. tests/parity.rs runs each natively; parity.mjs runs each against the built npm package and compares the output bytes. `artifacts`/`base` are repo-relative envelope files joined into JSON arrays; `inlineLayoutOn` adds legacy editor fields for layout regressions; `artifactsText` is raw argument text; `context` members are appended to the context object.",
   "cases": [
     {
+      "name": "weighted-goal",
+      "call": "checkArtifactSet",
+      "artifacts": [
+        "crates/norn-checker/tests/fixtures/v2/weighted_goal/markings.json",
+        "crates/norn-checker/tests/fixtures/v2/weighted_goal/trip.json",
+        "crates/norn-checker/tests/fixtures/v2/weighted_goal/desk.json"
+      ],
+      "base": [
+        "registry/core/artifacts/core.units.json"
+      ],
+      "expectedAdmission": {
+        "admitted": true
+      }
+    },
+    {
+      "name": "weighted-goal-without-its-views",
+      "call": "checkArtifactSet",
+      "artifacts": [
+        "crates/norn-checker/tests/fixtures/v2/weighted_goal/markings.json",
+        "crates/norn-checker/tests/fixtures/v2/weighted_goal/desk.json"
+      ],
+      "base": [
+        "registry/core/artifacts/core.units.json"
+      ],
+      "expectedAdmission": {
+        "admitted": false
+      }
+    },
+    {
       "name": "concept-diamond",
       "call": "checkArtifactSet",
       "base": [

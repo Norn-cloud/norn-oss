@@ -7,6 +7,9 @@ mod norn_testkit;
 mod review_journey;
 
 #[cfg(feature = "native")]
+mod review_acceptance;
+
+#[cfg(feature = "native")]
 mod capacity_journey;
 
 #[cfg(feature = "native")]
@@ -24,3 +27,5 @@ mod temporal_views;
 
 #[cfg(feature = "native")]
 mod avg_views;
+
+mod marked_places;

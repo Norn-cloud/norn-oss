@@ -594,6 +594,7 @@ mod confidential_outcome {
                 consumes: None,
             },
             trace: None,
+            seen: norn_kernel::SeenRecords::NotGiven,
         };
         f.cell.advance_to(now);
         let model = f.cell.owner().model().clone();
@@ -835,6 +836,7 @@ mod confidential_outcome {
                 consumes: None,
             },
             trace: None,
+            seen: norn_kernel::SeenRecords::NotGiven,
         };
         f.cell.advance_to(call.turn.now);
         commit_action(
@@ -1624,6 +1626,84 @@ mod confidential_outcome {
             );
         }
         f.cell.into_store()
+    }
+
+    fn label_from_balance(marked: bool) -> Vec<Value> {
+        let mut docs = revise_documents(false);
+        for path in [
+            "/payload/objectType/properties/1",
+            "/payload/extensions/norn.v2~11.0.0/object/properties/balance",
+        ] {
+            let balance = docs[2].pointer_mut(path).unwrap();
+            balance.as_object_mut().unwrap().remove("markings");
+        }
+        let read = json!({"kind": "read", "path": {"alias": "vault", "property": "balance"}});
+        *docs[3]
+            .pointer_mut(
+                "/payload/extensions/norn.v2~11.0.0/action/writes/1/rule/program/body/lets/0/op",
+            )
+            .unwrap() = read;
+        let mut balance = json!({"id": "balance", "type": {"kind": "integer"}});
+        if marked {
+            balance["markings"] = json!(["treasury.balance"]);
+        }
+        let mut held = docs[5].clone();
+        held["artifactId"] = json!("treasury.Held.entity");
+        held["namespace"] = json!("treasury");
+        held["name"] = json!("Held");
+        held["payload"]["interface"] = json!({"name": "treasury.Held", "properties": [balance]});
+        docs.push(held);
+        for path in [
+            "/payload/objectType/implements",
+            "/payload/extensions/norn.v2~11.0.0/object/implements",
+        ] {
+            let interfaces = docs[2].pointer_mut(path).unwrap();
+            interfaces
+                .as_array_mut()
+                .unwrap()
+                .push(json!("treasury.Held"));
+        }
+        docs
+    }
+
+    #[hegel::test(crate::hegel_cases(16))]
+    fn an_accepted_call_replays_after_its_source_gains_a_marking(tc: hegel::TestCase) {
+        let [held, sent] = std::array::from_fn(|_| tc.draw(crate::ints(1_i64, 1000)));
+        let repeats = tc.draw(crate::ints(1_u64, 3));
+        let ledger = put_row("treasury.Ledger", "l1", [("note", "ops".into())]);
+        let vault = put_row(
+            "treasury.Vault",
+            "v1",
+            [("label", 0_i64.into()), ("balance", held.into())],
+        );
+        let mut f = fixture_from(&label_from_balance(false), &[ledger, vault]);
+        let input = || {
+            let RuntimeValue::Object(input) = serde_json::from_value(json!({
+                "ids": {"ledger": "l1", "vault": "v1"},
+                "input": {"label": sent, "balance": sent}
+            }))
+            .unwrap() else {
+                panic!("expected object");
+            };
+            input
+        };
+        let at = |tick: u64| LogicalTime::from_millis(DAY_MS.saturating_add(tick));
+        let first = commit_vault(&mut f, "operator", "kept", input(), at(0));
+        let Ok(ActionOutcome::Committed { record, .. }) = first else {
+            panic!("{first:?}");
+        };
+        let marked: Vec<ArtifactEnvelope> =
+            serde_json::from_value(label_from_balance(true).into()).unwrap();
+        f.policy = V2Policy::from_artifacts(&marked).unwrap();
+        for tick in 1..=repeats {
+            let again = commit_vault(&mut f, "operator", "kept", input(), at(tick));
+            let Ok(ActionOutcome::Replayed { record: kept }) = again else {
+                panic!("{again:?}");
+            };
+            assert_eq!(kept, record);
+        }
+        let fresh = commit_vault(&mut f, "operator", "new", input(), at(9));
+        assert!(fresh.is_err(), "{fresh:?}");
     }
 
     struct AuditedTreasury;

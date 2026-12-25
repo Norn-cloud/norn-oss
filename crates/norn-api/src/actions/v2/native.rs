@@ -6,15 +6,18 @@ use std::sync::Arc;
 
 use http::StatusCode;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
-use norn_cell::{HistoricalEvidence, KnowledgeCutoff, MAIN_WORLD, Receipt, engine::SqlEngine};
+use norn_cell::{
+    ActionSight, HistoricalEvidence, KnowledgeCutoff, MAIN_WORLD, Receipt, engine::SqlEngine,
+};
 use norn_cell_wasm::ActionMsg;
 use norn_ir::{ResourceLimitProfile, RuntimeObject, RuntimeValue};
 use norn_kernel::{
-    ActionAuthorizer as _, ActionAuthzRequest, ActionCall, ActionOutcome, CellHost as _,
-    DecisionTurn, FactKey, LogicalTime, Refusable as _, World, commit_action,
+    ActionAuthorizer as _, ActionAuthzRequest, ActionCall, ActionOutcome, ActionRefusal,
+    CellHost as _, DecisionTurn, FactKey, LogicalTime, Refusable as _, SeenRecords, World,
+    commit_action,
 };
 
-use super::{Mount, message, original_receipt, output, response as wire};
+use super::{Mount, asked, original_receipt, output, response as wire};
 use crate::actions::{
     ActionCallOutcome, ActionCommit, ActionReceipt, MAX_IDEMPOTENCY_KEY_BYTES,
     MAX_IDEMPOTENCY_KEY_CHARS, confidential,
@@ -46,8 +49,43 @@ fn response(result: Result<Option<ActionReceipt>, Refusal>) -> (StatusCode, Stri
     }
 }
 
-fn request(action: &str, body: &str, preview: bool) -> Result<ActionMsg, Refusal> {
-    let msg = message(
+pub(super) struct Asked {
+    msg: ActionMsg,
+    seen: Option<BTreeMap<String, String>>,
+}
+
+impl Asked {
+    pub(super) const fn new(msg: ActionMsg, seen: Option<BTreeMap<String, String>>) -> Self {
+        Self { msg, seen }
+    }
+
+    pub(super) fn unmarked(self) -> Option<ActionMsg> {
+        self.seen.is_none().then_some(self.msg)
+    }
+}
+
+impl std::ops::Deref for Asked {
+    type Target = ActionMsg;
+
+    fn deref(&self) -> &ActionMsg {
+        &self.msg
+    }
+}
+
+impl std::ops::DerefMut for Asked {
+    fn deref_mut(&mut self) -> &mut ActionMsg {
+        &mut self.msg
+    }
+}
+
+fn unmarked(asked: Asked) -> Result<ActionMsg, Refusal> {
+    asked
+        .unmarked()
+        .ok_or_else(|| Refusal::invalid("seen is not accepted here"))
+}
+
+fn request(action: &str, body: &str, preview: bool) -> Result<Asked, Refusal> {
+    let msg = asked(
         action,
         if preview { "preflight" } else { "" },
         body.as_bytes(),
@@ -147,6 +185,25 @@ pub(in crate::actions) fn installed<E: SqlEngine>(
     Ok(retained)
 }
 
+pub(crate) fn binding_types<E: SqlEngine>(
+    host: &DevHost<E>,
+    action_id: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let _epoch = host.definition_read()?;
+    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+    let cell = host.cell()?;
+    let retained = installed(&mut mount, &cell, None)?;
+    let contract = retained
+        .actions
+        .get(action_id)
+        .and_then(|(_, action)| crate::actions::timers::v2_contract(action));
+    Ok(contract
+        .into_iter()
+        .flat_map(|contract| contract.bindings)
+        .map(|binding| (binding.name, binding.object_type.0))
+        .collect())
+}
+
 fn verified_subject<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
@@ -203,7 +260,7 @@ type Snapshot = (u64, Option<(u64, u64)>);
 fn execute<E: SqlEngine>(
     host: &DevHost<E>,
     subject: String,
-    msg: ActionMsg,
+    msg: Asked,
     now: u64,
     mode: Execution,
     version: Option<u64>,
@@ -231,7 +288,53 @@ fn execute<E: SqlEngine>(
             "use an installed action id",
         )
     })?;
-    let call = build_call(host, artifact, action, msg, subject, now);
+    let Asked { msg, seen } = msg;
+    let (seen, _sight) = match mode {
+        Execution::Commit => {
+            let found = subjects(&cell, action, &msg.ids);
+            let given = seen.map(|given| named_marks(action, &msg.ids, given));
+            let shown = crate::seen::ShownNow::new(
+                host,
+                cell.owner(),
+                &subject,
+                (
+                    given.as_deref().unwrap_or_default(),
+                    found.as_deref().unwrap_or_default(),
+                ),
+            );
+            let (seen, records) = match &shown {
+                Ok(shown) => {
+                    let (seen, versions) = match given {
+                        Some(given) => crate::seen::SeenMarks::new(host, &key, retained.version)
+                            .and_then(|marks| crate::seen::compared(shown, &marks, given))
+                            .unwrap_or_else(|refusal| {
+                                (SeenRecords::Unread(refusal.code), BTreeMap::new())
+                            }),
+                        None => (SeenRecords::NotGiven, BTreeMap::new()),
+                    };
+                    let records = found.and_then(|subjects| shown.sights(subjects, &versions));
+                    (seen, records.map_err(|refusal| refusal.code))
+                }
+                Err(refusal) => (
+                    given.map_or(SeenRecords::NotGiven, |_given| {
+                        SeenRecords::Unread(refusal.code.clone())
+                    }),
+                    Err(refusal.code.clone()),
+                ),
+            };
+            let sight = ActionSight {
+                call: format!("{action_id}/{}", msg.idempotency_key),
+                records,
+            };
+            let kept = cell.owner().keep_sight(sight).map_err(Refusal::host)?;
+            (seen, Some(kept))
+        }
+        Execution::Preview | Execution::Replay => (SeenRecords::NotGiven, None),
+    };
+    let call = ActionCall {
+        seen,
+        ..build_call(host, artifact, action, msg, subject, now)
+    };
     if matches!(mode, Execution::Commit) {
         cell.advance_to(call.turn.now);
     }
@@ -256,7 +359,8 @@ fn execute<E: SqlEngine>(
         })
         .map_err(Refusal::host)?
         .map_err(|err| {
-            let detail = super::may_disclose(host, &call.actor, action_id);
+            let detail = matches!(&err, ActionRefusal::SeenChanged { .. })
+                || super::may_disclose(host, &call.actor, action_id);
             Refusal::from_action_host_error(&err)
                 .unwrap_or_else(|| Refusal::from_kernel(err.refusal(), detail))
         })?;
@@ -276,6 +380,79 @@ fn execute<E: SqlEngine>(
         )));
     }
     receipt(host, &cell, &retained, &call, outcome, key.as_slice()).map(Some)
+}
+
+fn subjects<E: SqlEngine>(
+    cell: &ActionCell<E>,
+    action: &norn_ir::ActionRoot,
+    ids: &BTreeMap<String, String>,
+) -> Result<Vec<crate::seen::Subject>, Refusal> {
+    let max_bytes = ResourceLimitProfile::norn_limits_v1()
+        .slice
+        .max_canonical_bytes;
+    let mut keys = BTreeMap::<String, FactKey>::new();
+    let mut found = Vec::new();
+    let mut waiting = crate::actions::timers::existing_bindings(action);
+    while !waiting.is_empty() {
+        let before = waiting.len();
+        let mut unresolved = Vec::new();
+        for declared in waiting {
+            let id = match (ids.get(&declared.binding), &declared.link) {
+                (Some(id), _) => Some(id.clone()),
+                (None, Some((from, link))) => match keys.get(from) {
+                    Some(source) => cell
+                        .read_link_targets(source, link, 1, max_bytes)
+                        .map_err(Refusal::host)?
+                        .and_then(|mut targets| targets.pop())
+                        .map(|target| target.key.target.key),
+                    None => None,
+                },
+                (None, None) => None,
+            };
+            let Some(key) = id
+                .map(|id| FactKey::new(declared.object_type.as_str(), id))
+                .filter(|key| norn_kernel::check_fact_key_identity::<()>(key).is_ok())
+            else {
+                unresolved.push(declared);
+                continue;
+            };
+            found.push(crate::seen::Subject {
+                binding: declared.binding.clone(),
+                object_type: declared.object_type,
+                id: key.key.clone(),
+                written: declared.written,
+            });
+            keys.insert(declared.binding, key);
+        }
+        if unresolved.len() == before {
+            return Err(Refusal::host("a record of the action is not resolved"));
+        }
+        waiting = unresolved;
+    }
+    Ok(found)
+}
+
+fn named_marks(
+    action: &norn_ir::ActionRoot,
+    ids: &BTreeMap<String, String>,
+    given: BTreeMap<String, String>,
+) -> Vec<crate::seen::GivenMark> {
+    let bindings =
+        crate::actions::timers::v2_contract(action).map_or_default(|contract| contract.bindings);
+    given
+        .into_iter()
+        .map(|(binding, mark)| {
+            let object_type = bindings
+                .iter()
+                .find(|declared| declared.name == binding)
+                .map(|declared| declared.object_type.as_str().to_owned());
+            crate::seen::GivenMark {
+                record: object_type.zip(ids.get(&binding).cloned()),
+                binding,
+                mark,
+            }
+        })
+        .collect()
 }
 
 fn same_outcome_policy<E: SqlEngine>(cell: &ActionCell<E>, call: &ActionCall<'_>) -> bool {
@@ -334,6 +511,7 @@ fn build_call<'a, E: SqlEngine>(
         turn,
         idempotency_key: msg.idempotency_key,
         input: call_input(msg.ids, msg.input),
+        seen: SeenRecords::NotGiven,
     }
 }
 

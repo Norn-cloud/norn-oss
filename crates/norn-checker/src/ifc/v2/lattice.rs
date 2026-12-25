@@ -110,6 +110,16 @@ impl LabelCatalog {
     }
 
     #[must_use]
+    pub fn closed_label<'a>(&self, ids: impl IntoIterator<Item = &'a MarkingId>) -> LabelSet {
+        let (known, unknown): (Vec<_>, Vec<_>) = ids
+            .into_iter()
+            .partition(|id| self.entries.contains_key(*id));
+        let mut label = self.label(known).unwrap_or_default();
+        label.overflow.extend(unknown.into_iter().cloned());
+        label
+    }
+
+    #[must_use]
     pub fn join(&self, left: &LabelSet, right: &LabelSet) -> LabelSet {
         self.normalize(&LabelSet {
             level: left.level.max(right.level),

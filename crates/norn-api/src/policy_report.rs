@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::Model;
-use norn_ir::access::{AccessCondition, AccessRule};
+use norn_checker::carried_markings::{MarkingContracts, StatedElsewhere, StatedIn};
+use norn_ir::MarkingId;
+use norn_ir::access::{AccessCondition, AccessRule, MARKING_RESOURCE_TYPE, extract_reveal_rules};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::core::RulePayloadV3;
 use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind};
@@ -115,6 +117,191 @@ pub(crate) fn access_report(
         .chain(named(AccessFinding::ReadsEveryRecord, reads))
         .chain(named(AccessFinding::UncheckedLink, links))
         .collect())
+}
+
+fn field_of(object_type: &str, property: Option<&str>) -> String {
+    property.map_or_else(
+        || object_type.to_owned(),
+        |property| format!("{object_type}.{property}"),
+    )
+}
+
+fn may_reveal(rule: &AccessRule, role: &str, marking: &MarkingId) -> bool {
+    let named = rule.resource_type.as_str();
+    let on_markings = named == MARKING_RESOURCE_TYPE
+        && rule
+            .all_of
+            .iter()
+            .any(|condition| matches!(condition, AccessCondition::Marking(_)));
+    (on_markings || named == marking.as_str() || named == "*")
+        && rule.all_of.iter().all(|condition| match condition {
+            AccessCondition::Role(roles) => roles.any_of.iter().any(|held| held == role),
+            AccessCondition::Marking(markings) => markings.any_of.contains(marking),
+            AccessCondition::Resource(_)
+            | AccessCondition::Rel(_)
+            | AccessCondition::Context(_)
+            | AccessCondition::Entitlement(_) => false,
+        })
+}
+
+struct User {
+    name: String,
+    texts: BTreeSet<String>,
+}
+
+fn texts(value: &Value, found: &mut BTreeSet<String>) {
+    match value {
+        Value::String(text) => {
+            found.insert(text.clone());
+        }
+        Value::Array(items) => items.iter().for_each(|item| texts(item, found)),
+        Value::Object(fields) => {
+            for (name, item) in fields {
+                found.insert(name.clone());
+                texts(item, found);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+#[derive(Default)]
+struct Users {
+    users: Vec<User>,
+    links: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Users {
+    fn of(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
+        let mut found = Self::default();
+        for artifact in artifacts {
+            let payload = serde_json::to_value(artifact.payload.to_json_value())
+                .map_err(|error| format!("{}: {error}", artifact.artifact_id))?;
+            if artifact.kind() == ArtifactKind::Action {
+                found.add("action", payload.get("actionId"), &payload);
+            }
+            let items = |place: &str| {
+                let items = payload.pointer(place).and_then(Value::as_array);
+                items.into_iter().flatten()
+            };
+            for view in items("/extensions/norn.v2~11.0.0/views") {
+                found.add("view", view.get("viewId"), view);
+            }
+            for link in items("/objectType/links").chain(items("/interface/links")) {
+                if let (Some(id), Some(target)) = (
+                    link.get("id").and_then(Value::as_str),
+                    link.get("target").and_then(Value::as_str),
+                ) {
+                    let targets = found.links.entry(id.to_owned()).or_default();
+                    targets.insert(target.to_owned());
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn add(&mut self, kind: &str, id: Option<&Value>, value: &Value) {
+        let id = id.and_then(Value::as_str).unwrap_or("without an id");
+        let mut found = BTreeSet::new();
+        texts(value, &mut found);
+        self.users.push(User {
+            name: format!("{kind} {id}"),
+            texts: found,
+        });
+    }
+
+    fn of_field(&self, kinds: &BTreeSet<&str>, property: Option<&str>) -> String {
+        let reaches = |text: &String| {
+            kinds.contains(text.as_str())
+                || self
+                    .links
+                    .get(text)
+                    .is_some_and(|targets| targets.iter().any(|to| kinds.contains(to.as_str())))
+        };
+        let using = self.users.iter().filter(|user| {
+            property.is_none_or(|property| user.texts.contains(property))
+                && user.texts.iter().any(reaches)
+        });
+        listed(using.map(|user| user.name.as_str()), ", ")
+    }
+}
+
+fn because(object_type: &str, found: &StatedElsewhere) -> String {
+    let owner = found.owner.as_str();
+    let place = field_of(owner, found.property.as_deref());
+    match (&found.stated, owner == object_type) {
+        (StatedIn::ObjectType, true) => "its objectType says so".to_owned(),
+        (StatedIn::ObjectForm, true) => "its norn.v2 form says so".to_owned(),
+        (StatedIn::SharedType(shared), true) => {
+            format!("the shared property type {shared} is")
+        }
+        (StatedIn::ObjectType, false) => format!("{place} is"),
+        (StatedIn::ObjectForm, false) => format!("the norn.v2 form of {place} is"),
+        (StatedIn::SharedType(shared), false) => {
+            format!("{place} uses the shared property type {shared}")
+        }
+        (StatedIn::Extension, _) => format!("an extension of {owner} says so"),
+    }
+}
+
+pub(crate) fn inherited_markings(artifacts: &[ArtifactEnvelope]) -> Result<Vec<String>, String> {
+    let contracts = MarkingContracts::of_artifacts(artifacts)?;
+    let reveals =
+        extract_reveal_rules(artifacts).map_err(|(policy, error)| format!("{policy}: {error}"))?;
+    let users = Users::of(artifacts)?;
+    let reads: Vec<AccessRule> = actions::access_policies(artifacts)
+        .flat_map(|(_, access)| access.rules)
+        .filter(|rule| has_read_or_slice_action(&rule.actions))
+        .collect();
+    let mut found = Vec::new();
+    for object_type in contracts.object_types() {
+        let kinds = contracts.kinds(object_type);
+        let readers: BTreeSet<&str> = reads
+            .iter()
+            .filter(|rule| kinds.contains(rule.resource_type.as_str()))
+            .flat_map(AccessRule::roles)
+            .collect();
+        let mut places: BTreeMap<(Option<String>, MarkingId), Vec<String>> = BTreeMap::new();
+        for carried in contracts.stated_elsewhere(object_type) {
+            let reason = because(object_type, &carried);
+            let place = (carried.property, carried.marking);
+            places.entry(place).or_default().push(reason);
+        }
+        for ((property, marking), reasons) in &places {
+            let blind = readers.iter().copied().filter(|role| {
+                !reveals
+                    .iter()
+                    .any(|(_, rule)| may_reveal(rule, role, marking))
+            });
+            let blind = listed(blind, ", ");
+            let using = users.of_field(&kinds, property.as_deref());
+            if blind.is_empty() && !readers.is_empty() && using.is_empty() {
+                continue;
+            }
+            let who = if blind.is_empty() {
+                format!("Anyone without the right to reveal {}", marking.as_str())
+            } else {
+                blind
+            };
+            let lost = if property.is_some() {
+                "reads the record without this field"
+            } else {
+                "can see none of its records"
+            };
+            let mut line = format!(
+                "{} is marked {}, because {}. {who} {lost}",
+                field_of(object_type, property.as_deref()),
+                marking.as_str(),
+                listed(reasons.iter().map(String::as_str), ", and ")
+            );
+            if !using.is_empty() {
+                line.push_str(". Used by ");
+                line.push_str(&using);
+            }
+            found.push(line);
+        }
+    }
+    Ok(found)
 }
 
 fn core_rules(value: &Value, found: &mut Vec<RulePayloadV3>) -> Result<(), String> {

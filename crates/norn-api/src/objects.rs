@@ -109,6 +109,19 @@ pub struct NornQueriedRecord {
     pub masked: BTreeMap<String, crate::privacy::NornMaskedProperty>,
 }
 
+#[doc = " One object as it was shown, with the mark a later save can send back."]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NornShownRecord {
+    #[doc = " The object as a grid shows it."]
+    #[serde(flatten)]
+    pub record: NornQueriedRecord,
+    #[doc = " The sealed mark, when asked for and the row is readable."]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub seen: Option<String>,
+}
+
 #[doc = " One applied sort key."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +196,11 @@ pub struct NornObjectQueryPage {
     #[doc = " continuation pages of an unsorted, unfiltered listing."]
     #[schema(required = true, nullable = true)]
     pub total: Option<NornQueryTotal>,
+    #[doc = " One mark per record, in the order of `records`, when asked for; null"]
+    #[doc = " for a withheld row."]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub seen: Option<Vec<Option<String>>>,
     #[doc = " The rows are complete and the count is not finished yet: `total` is null"]
     #[doc = " and `quarantineCount` is absent until it is. Sent only to a caller that asked"]
     #[doc = " with `totalPending=true`; absent otherwise."]

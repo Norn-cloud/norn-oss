@@ -48,10 +48,16 @@ mod hosted_read;
 #[path = "support/query_support.rs"]
 mod query_support;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod carried_markings;
+#[cfg(not(target_arch = "wasm32"))]
+mod carried_places;
 mod catalog_counts;
 mod host_perimeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod issues;
+#[cfg(not(target_arch = "wasm32"))]
+mod later_markings;
 mod live_updates;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]

@@ -307,7 +307,8 @@ async function follow(host: string, who: Identity, path: string, origin = host) 
     }
   }
   const caughtUp = () => socket.send(JSON.stringify({ type: "catchUp", id: "c1" }))
-  return { texts, until, caughtUp, ended: () => ended, close: () => socket.close() }
+  const answers = () => texts.filter(text => (JSON.parse(text) as { type?: unknown }).type !== "access")
+  return { texts, answers, until, caughtUp, ended: () => ended, close: () => socket.close() }
 }
 
 async function checkLive(host: string, collector: Identity, reviewer: Identity, delegate: Identity, outsider: Identity) {
@@ -317,13 +318,15 @@ async function checkLive(host: string, collector: Identity, reviewer: Identity, 
     follow(host, reviewer, path), follow(host, collector, path), follow(host, delegate, path), follow(host, outsider, path),
     follow(host, reviewer, "/v1/history"), follow(host, reviewer, path, "http://elsewhere.test"),
   ])
-  await watcher.until(() => watcher.texts.length > 0, "A reader received no first answer")
-  await author.until(() => author.texts.length > 0, "An author received no first answer")
-  await rotated.until(() => rotated.texts.length > 0, "A second reader received no first answer")
-  await denied.until(() => denied.texts.length > 0, "An ungranted reader received no refusal")
+  await watcher.until(() => watcher.answers().length > 0, "A reader received no first answer")
+  await author.until(() => author.answers().length > 0, "An author received no first answer")
+  await rotated.until(() => rotated.answers().length > 0, "A second reader received no first answer")
+  await denied.until(() => denied.answers().length > 0, "An ungranted reader received no refusal")
   await unlisted.until(() => unlisted.texts.length > 0, "An unlisted read was not refused")
   await foreign.until(() => foreign.ended() !== null, "Another origin opened a live connection")
-  assert(denied.texts.every(text => text.includes('"status":403') && !text.includes('"values"')), "An ungranted reader received a record")
+  const refusedOnly = () => denied.answers().every(text => text.includes('"status":403')) &&
+    denied.texts.every(text => !text.includes('"values"') && !text.includes(order))
+  assert(refusedOnly(), "An ungranted reader received a record")
   assert(unlisted.texts.every(text => text.includes('"live.not_subscribable"')), "The gateway followed an unlisted read")
   assert(foreign.texts.length === 0, "Another origin received an answer")
   const next = await fetch(host + "/api/workspaces/" + namespace + "/activate", {
@@ -341,6 +344,7 @@ async function checkLive(host: string, collector: Identity, reviewer: Identity, 
   assert(author.texts.slice(0, told).some(shows), "An author was caught up before their own change arrived")
   await rotated.until(() => rotated.ended() !== null, "A rotated session kept its live connection")
   assert(rotated.ended() === 4401 && rotated.texts.length === seen, "A rotated session received another person's change")
+  assert(refusedOnly(), "An ungranted reader received a later change")
   for (const connection of [watcher, author, denied, unlisted]) connection.close()
 }
 

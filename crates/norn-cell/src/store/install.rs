@@ -150,7 +150,9 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         (&scope_ref, None),
         (!install.deferred_law_check).then_some(install.input.installed_at),
     )?;
-    preflight_marking_definition_changes(previous_model, candidate)?;
+    if retained.is_none() {
+        preflight_marking_definition_changes(previous_model, candidate)?;
+    }
     preflight_reveal_policy_changes(engine, previous_model, candidate, prev_set, cand_set)?;
     let version = actual_version
         .unwrap_or(0)
@@ -231,7 +233,7 @@ impl<E: SqlEngine> HostStore<E> {
             &installation.diff,
             installation.readmission.as_ref(),
         )?;
-        let installed_model = Model::from_retained_snapshot(&installation.model)?;
+        let installed_model = Model::from_retained_install(installation)?;
         installed_model.check_governing_laws(&version.canonical_set)?;
         if installation.installed != *version
             || record.receipt != *receipt

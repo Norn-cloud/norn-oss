@@ -10,7 +10,7 @@ use crate::host::DevHost;
 use crate::object_routes::{ObservedRow, RowIdentity, RowValues};
 use crate::objects::{
     NornAppliedQuery, NornObjectPage, NornObjectQueryPage, NornObjectRecord, NornQueriedRecord,
-    NornQueryTotal,
+    NornQueryTotal, NornShownRecord,
 };
 use crate::refusal::Refusal;
 
@@ -80,6 +80,28 @@ sealed_projection_eq!(
 sealed_projection_eq!(
     pub struct DisclosedObjectQueryPage(NornObjectQueryPage);
 );
+
+sealed_projection_eq!(
+    pub struct DisclosedShownRecord(NornShownRecord);
+);
+
+impl DisclosedQueriedObject {
+    pub(crate) fn shown(self, seen: Option<String>) -> DisclosedShownRecord {
+        DisclosedShownRecord {
+            inner: NornShownRecord {
+                record: self.inner,
+                seen,
+            },
+        }
+    }
+}
+
+impl DisclosedObjectQueryPage {
+    pub(crate) fn shown(mut self, seen: Vec<Option<String>>) -> Self {
+        self.inner.seen = Some(seen);
+        self
+    }
+}
 
 pub(crate) enum DisclosedListed {
     Withheld(RowIdentity),
@@ -204,6 +226,7 @@ pub(crate) fn project_object_query_page(
             query,
             next,
             total,
+            seen: None,
             total_pending: false,
         },
     }

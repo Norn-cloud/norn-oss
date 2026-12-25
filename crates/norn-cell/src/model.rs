@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use norn_checker::carried_markings::{CarriedMarkings, MarkingContracts};
 use norn_checker::{
     ComputedInputs, EffectiveLink, EffectiveObjectType, EntityContext, EntityModel,
-    effective_object_types,
+    effective_object_types, effective_object_types_as_saved,
 };
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, InterfaceDef, Lifecycle, Link, ObjectTypeDef, Property,
-    PropertyKind, PropertyTypeDef,
+    ArtifactEnvelope, ArtifactKind, InterfaceDef, Lifecycle, Link, MarkingId, ObjectTypeDef,
+    Property, PropertyKind, PropertyTypeDef,
 };
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, LinkTable, ObjectTable, PropertyColumn, SCOPE_COLUMN, SqliteDdlInput, TYPE_COLUMN,
@@ -342,6 +343,127 @@ pub(crate) struct ColumnRef<'a> {
     pub(crate) column: &'a PropertyColumn,
 }
 
+type Loose = BTreeMap<String, BTreeMap<String, BTreeSet<String>>>;
+
+#[derive(Debug, Default)]
+struct AppliedMarkings {
+    any: bool,
+    gained: bool,
+    loose: Loose,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StatedMarkings {
+    carried: Arc<BTreeMap<String, CarriedMarkings>>,
+    proven: Arc<BTreeMap<String, CarriedMarkings>>,
+    as_saved: bool,
+}
+
+impl StatedMarkings {
+    pub fn of_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, CellError> {
+        let contracts = MarkingContracts::of_artifacts(artifacts)
+            .map_err(CellError::DefinitionReceiptInvalid)?;
+        let declared = norn_checker::marking_catalog_from_artifacts(artifacts)
+            .into_keys()
+            .collect();
+        Ok(Self {
+            carried: Arc::new(contracts.carried_by_each()),
+            proven: Arc::new(contracts.proven(&declared).carried_by_each()),
+            as_saved: false,
+        })
+    }
+
+    fn as_saved() -> Self {
+        Self {
+            as_saved: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn of_installed(
+        set: &crate::store::InstalledDefinitionSet,
+    ) -> Result<Self, CellError> {
+        Self::of_artifacts(&serde_json::from_str::<Vec<ArtifactEnvelope>>(
+            &set.canonical_set,
+        )?)
+    }
+
+    fn apply(
+        &self,
+        object: &mut EffectiveObjectType,
+        saved: &EffectiveObjectType,
+        applied: &mut AppliedMarkings,
+    ) {
+        let name = object.name.as_str().to_owned();
+        let none = CarriedMarkings::default();
+        let carried = self.carried.get(&name).unwrap_or(&none);
+        let proven = self
+            .carried
+            .contains_key(&name)
+            .then(|| self.proven.get(&name).unwrap_or(&none));
+        let saved_properties: BTreeMap<&str, &[MarkingId]> = saved
+            .properties
+            .iter()
+            .map(|property| (property.id.as_str(), property.markings.as_slice()))
+            .collect();
+        for property in &mut object.properties {
+            let id = property.id.as_str().to_owned();
+            let held = saved_properties.get(id.as_str()).copied().unwrap_or(&[]);
+            let more = carried.whole.iter().chain(carried.property(&id));
+            let gained = add_markings(&mut property.markings, more, held);
+            let known = |marking: &MarkingId| {
+                proven.is_none_or(|proven| {
+                    proven.whole.contains(marking)
+                        || proven.property(&id).any(|known| known == marking)
+                })
+            };
+            applied.note(&name, &id, &gained, known);
+        }
+        let gained = add_markings(&mut object.markings, carried.whole.iter(), &saved.markings);
+        let known = |marking: &MarkingId| proven.is_none_or(|p| p.whole.contains(marking));
+        applied.note(&name, crate::system::MARKING_OCCURRENCE, &gained, known);
+        applied.any |= !object.markings.is_empty()
+            || object
+                .properties
+                .iter()
+                .any(|held| !held.markings.is_empty());
+    }
+}
+
+fn add_markings<'a>(
+    held: &mut Vec<MarkingId>,
+    more: impl Iterator<Item = &'a MarkingId>,
+    saved: &[MarkingId],
+) -> BTreeSet<MarkingId> {
+    let mut gained: BTreeSet<MarkingId> = held.drain(..).chain(more.cloned()).collect();
+    held.extend(gained.iter().cloned());
+    gained.retain(|marking| !saved.contains(marking));
+    gained
+}
+
+impl AppliedMarkings {
+    fn note(
+        &mut self,
+        object_type: &str,
+        place: &str,
+        gained: &BTreeSet<MarkingId>,
+        known: impl Fn(&MarkingId) -> bool,
+    ) {
+        self.gained |= !gained.is_empty();
+        let unproven: BTreeSet<String> = gained
+            .iter()
+            .filter(|marking| !known(marking))
+            .map(|marking| marking.as_str().to_owned())
+            .collect();
+        if !unproven.is_empty() {
+            self.loose
+                .entry(object_type.to_owned())
+                .or_default()
+                .insert(place.to_owned(), unproven);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Model {
     inner: Arc<ModelInner>,
@@ -362,6 +484,9 @@ struct ModelInner {
     definitions_hash: String,
     law_artifacts: Arc<[ArtifactEnvelope]>,
     setting_artifacts: Arc<[ArtifactEnvelope]>,
+    stated_markings: StatedMarkings,
+    applied_markings: AppliedMarkings,
+    as_saved: std::sync::OnceLock<Model>,
     definition_work: Arc<norn_kernel::DefinitionWork>,
     pack_dict: std::sync::OnceLock<crate::compression::PackDictionary>,
     observations: crate::observation_quality::ObservationCache,
@@ -377,15 +502,22 @@ macro_rules! model_getters {
 
 impl Model {
     pub fn new(input: &SqliteDdlInput<'_>) -> Result<Self, CellError> {
-        Self::build(input, &[], &[], &[], &[], true)
+        Self::build(
+            input,
+            &[],
+            &[],
+            (&[], &[]),
+            &StatedMarkings::default(),
+            true,
+        )
     }
 
     fn build(
         input: &SqliteDdlInput<'_>,
         interfaces: &[InterfaceDef],
         binding_indexes: &[BindingIndexSpec],
-        law_artifacts: &[ArtifactEnvelope],
-        setting_artifacts: &[ArtifactEnvelope],
+        (law_artifacts, setting_artifacts): (&[ArtifactEnvelope], &[ArtifactEnvelope]),
+        stated_markings: &StatedMarkings,
         validate_identity: bool,
     ) -> Result<Self, CellError> {
         let law_artifacts = canonical_law_artifacts(law_artifacts)?;
@@ -434,7 +566,15 @@ impl Model {
             tenant: None,
         };
         let (mut effective_objects, mut effective_links) = (BTreeMap::new(), BTreeMap::new());
-        for (obj, links) in effective_object_types(&entity_model, &entity_context)?.into_values() {
+        let mut applied_markings = AppliedMarkings::default();
+        let saved = effective_object_types_as_saved(&entity_model, &entity_context)?;
+        let served = if stated_markings.as_saved {
+            saved.clone()
+        } else {
+            effective_object_types(&entity_model, &entity_context)?
+        };
+        for ((mut obj, links), (before, _)) in served.into_values().zip(saved.values()) {
+            stated_markings.apply(&mut obj, before, &mut applied_markings);
             let name = obj.name.as_str().to_owned();
             effective_objects.insert(name.clone(), obj);
             effective_links.insert(name, links);
@@ -465,6 +605,9 @@ impl Model {
                 definitions_hash,
                 law_artifacts,
                 setting_artifacts,
+                stated_markings: stated_markings.clone(),
+                applied_markings,
+                as_saved: std::sync::OnceLock::new(),
                 definition_work,
                 pack_dict: std::sync::OnceLock::new(),
                 observations: crate::observation_quality::ObservationCache::default(),
@@ -501,8 +644,8 @@ impl Model {
             },
             interfaces,
             binding_indexes,
-            &[],
-            &[],
+            (&[], &[]),
+            &StatedMarkings::default(),
             true,
         )
     }
@@ -546,6 +689,7 @@ impl Model {
         setting_artifacts -> &[ArtifactEnvelope] : setting_artifacts;
         ddl_hash -> &str : ddl_hash;
         model_hash -> &str : definitions_hash;
+        stated_markings -> &StatedMarkings : stated_markings;
         property_types -> &[PropertyTypeDef] : property_types;
     }
 
@@ -593,8 +737,8 @@ impl Model {
             },
             &self.inner.interfaces,
             &self.inner.binding_indexes,
-            artifacts,
-            artifacts,
+            (artifacts, artifacts),
+            &self.inner.stated_markings,
             true,
         )
     }
@@ -602,21 +746,10 @@ impl Model {
     pub(crate) fn v2_write_laws(
         canonical_set: &str,
     ) -> Result<norn_kernel::action_commit::v2_exec::V2Policy, CellError> {
-        let v2 = norn_kernel::action_commit::v2_exec::V2_EXTENSION;
         let artifacts: Vec<ArtifactEnvelope> =
             serde_json::from_str::<Vec<ArtifactEnvelope>>(canonical_set)?
                 .into_iter()
-                .filter(|a| {
-                    a.kind() == ArtifactKind::Setting
-                        || matches!(
-                            &a.payload,
-                            norn_ir::ArtifactPayload::Entity(e)
-                                if e.0
-                                    .get("extensions")
-                                    .and_then(norn_ir::JsonValue::as_object)
-                                    .is_some_and(|x| x.contains_key(v2))
-                        )
-                })
+                .filter(|a| matches!(a.kind(), ArtifactKind::Setting | ArtifactKind::Entity))
                 .collect();
         if artifacts.iter().all(|a| a.kind() == ArtifactKind::Setting) {
             return Ok(norn_kernel::action_commit::v2_exec::V2Policy::default());
@@ -691,7 +824,51 @@ impl Model {
             .collect())
     }
 
-    pub(crate) fn definition_markings(
+    pub(crate) fn declares_markings(&self) -> bool {
+        self.inner.applied_markings.any
+    }
+
+    pub(crate) fn joins_markings(&self) -> bool {
+        !self.inner.stated_markings.as_saved
+    }
+
+    pub(crate) fn saves_joined_markings(
+        &self,
+        batch: &crate::store::CommitBatch,
+    ) -> Result<bool, CellError> {
+        if self.inner.applied_markings.gained {
+            return Ok(true);
+        }
+        for change in &batch.marking_declassifications {
+            if !self.object_markings(&change.object_type)?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn is_loose_marking(&self, object_type: &str, place: &str, marking: &str) -> bool {
+        self.inner
+            .applied_markings
+            .loose
+            .get(object_type)
+            .and_then(|places| places.get(place))
+            .is_some_and(|labels| labels.contains(marking))
+    }
+
+    pub(crate) fn as_saved(&self) -> Result<&Self, CellError> {
+        if let Some(model) = self.inner.as_saved.get() {
+            return Ok(model);
+        }
+        let model = Self::build_snapshot(
+            &self.definitions_snapshot(),
+            &StatedMarkings::as_saved(),
+            false,
+        )?;
+        Ok(self.inner.as_saved.get_or_init(|| model))
+    }
+
+    pub fn definition_markings(
         &self,
         object_type: &str,
     ) -> Result<BTreeMap<String, Vec<String>>, CellError> {
@@ -807,6 +984,7 @@ impl Model {
 
     fn build_snapshot(
         s: &ModelDefinitionSnapshot,
+        stated_markings: &StatedMarkings,
         validate_identity: bool,
     ) -> Result<Self, CellError> {
         Self::build(
@@ -816,20 +994,30 @@ impl Model {
             },
             &s.interfaces,
             &s.binding_indexes,
-            &s.law_artifacts,
-            &s.setting_artifacts,
+            (&s.law_artifacts, &s.setting_artifacts),
+            stated_markings,
             validate_identity,
         )
     }
 
-    pub fn from_snapshot(snapshot: &ModelDefinitionSnapshot) -> Result<Self, CellError> {
-        Self::build_snapshot(snapshot, true)
+    pub fn from_snapshot(
+        snapshot: &ModelDefinitionSnapshot,
+        stated_markings: &StatedMarkings,
+    ) -> Result<Self, CellError> {
+        Self::build_snapshot(snapshot, stated_markings, true)
     }
 
-    pub(crate) fn from_retained_snapshot(
+    pub(crate) fn from_initial_snapshot(
         snapshot: &ModelDefinitionSnapshot,
     ) -> Result<Self, CellError> {
-        Self::build_snapshot(snapshot, false)
+        Self::build_snapshot(snapshot, &StatedMarkings::default(), false)
+    }
+
+    pub(crate) fn from_retained_install(
+        install: &crate::store::DefinitionInstallRecord,
+    ) -> Result<Self, CellError> {
+        let stated = StatedMarkings::of_installed(&install.installed)?;
+        Self::build_snapshot(&install.model, &stated, false)
     }
 
     pub(crate) fn chain(&self, object_type: &str) -> Result<&[String], CellError> {

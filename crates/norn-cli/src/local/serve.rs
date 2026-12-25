@@ -305,7 +305,8 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
             "norn serve found an installed rule without effect: {rule}. Correct the policy and install it again; other definition changes are refused until then"
         ));
     }
-    for refusal in cell.access_refusals(resolver.accepts_unverified_callers(cell.scope())) {
+    let refusals = cell.access_refusals(resolver.accepts_unverified_callers(cell.scope()));
+    for refusal in refusals.into_iter().chain(cell.marked_parts()) {
         log(&format!("warning: {refusal}"));
     }
     let listener = match TcpListener::bind(addr) {

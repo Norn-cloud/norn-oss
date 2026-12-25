@@ -728,6 +728,140 @@
       },
       "x-norn-commits": []
     },
+    "/v1/goals/{goalId}/evaluate": {
+      "post": {
+        "tags": [
+          "crate::goal_routes"
+        ],
+        "operationId": "evaluate_goal",
+        "parameters": [
+          {
+            "name": "goalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NornGoalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Every objective measured as the caller at one snapshot, over the rows the caller may read. A contribution is value / per * weight, negated for a `min` objective, and the score is their exact sum, so a higher score is better. Both are rounded half-even to six places.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornGoalScore"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A weight names no objective, lies outside its declared bounds, or leaves every weight at zero.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The goal is unknown, or the caller may not see one of its objectives (`goal.withheld`). No objective is reported.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The data or the definitions changed between the reads (`object.snapshot_moved`, retryable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "An objective view exceeds the scan bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "An objective view refused the read, or the score exceeds the exact range (`goal.refused`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Views are unavailable on this host.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
     "/v1/guest/access": {
       "get": {
         "tags": [
@@ -1805,6 +1939,15 @@
             }
           },
           {
+            "name": "seen",
+            "in": "query",
+            "description": "`true` adds `seen`: per record a sealed mark of what this caller was\nshown. An action that sends it back in its own `seen` is refused when\na field that counts for it has changed for this caller.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "type",
             "in": "path",
             "description": "The object type (concept) name; percent-escapes are decoded.",
@@ -1932,6 +2075,15 @@
             }
           },
           {
+            "name": "seen",
+            "in": "query",
+            "description": "`true` adds `seen`: per record a sealed mark of what this caller was\nshown. An action that sends it back in its own `seen` is refused when\na field that counts for it has changed for this caller.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "type",
             "in": "path",
             "description": "The object type (concept) name; percent-escapes are decoded.",
@@ -1956,7 +2108,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NornQueriedRecord"
+                  "$ref": "#/components/schemas/NornShownRecord"
                 }
               }
             }
@@ -3931,6 +4083,126 @@
           }
         }
       },
+      "NornGoalRequest": {
+        "type": "object",
+        "properties": {
+          "weights": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornGoalScore": {
+        "type": "object",
+        "required": [
+          "goalId",
+          "actor",
+          "snapshotVersion",
+          "markings",
+          "constraints",
+          "terms",
+          "score"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "constraints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "goalId": {
+            "type": "string"
+          },
+          "markings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "score": {
+            "type": "string"
+          },
+          "snapshotVersion": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "terms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornGoalTerm"
+            }
+          }
+        }
+      },
+      "NornGoalTerm": {
+        "type": "object",
+        "required": [
+          "objective",
+          "view",
+          "column",
+          "unit",
+          "per",
+          "direction",
+          "weight",
+          "minWeight",
+          "maxWeight",
+          "value",
+          "contribution"
+        ],
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "contribution": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string"
+          },
+          "maxWeight": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "minWeight": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "objective": {
+            "type": "string"
+          },
+          "per": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "view": {
+            "type": "string"
+          },
+          "weight": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "NornIrArtifactDependency": {
         "type": "object",
         "required": [
@@ -4450,6 +4722,16 @@
             },
             "description": "The page, in the applied order."
           },
+          "seen": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "One mark per record, in the order of `records`, when asked for; null\nfor a withheld row."
+          },
           "total": {
             "oneOf": [
               {
@@ -4681,7 +4963,7 @@
           },
           "idempotencyKey": {
             "type": "string",
-            "description": "The caller's key for this reveal: a retry with the same key replays\nthe first receipt."
+            "description": "The caller's key for this reveal: a retry with the same key returns the\nvalue and receipt of the first reveal, and is recorded as well."
           },
           "property": {
             "type": "string",
@@ -4713,6 +4995,24 @@
             "description": "The stored value, of the property's type; decimals are exact JSON number tokens."
           }
         }
+      },
+      "NornShownRecord": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NornQueriedRecord",
+            "description": "The object as a grid shows it."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seen": {
+                "type": "string",
+                "description": "The sealed mark, when asked for and the row is readable."
+              }
+            }
+          }
+        ],
+        "description": "One object as it was shown, with the mark a later save can send back."
       },
       "NornSortDirection": {
         "type": "string",

@@ -2968,6 +2968,14 @@
     "fix": "Fix the v2 lambda so it type-checks within its declared ranges, or recompile the module with the current @norn/authoring/v2 compiler."
   },
   {
+    "code": "v2.decision.marked",
+    "fix": "Remove the marking from the reported property and from the types it comes from, or let the decision use a property that is not marked."
+  },
+  {
+    "code": "v2.definition.unreadable",
+    "fix": "Write the reported member as the schema describes: a name as text, and implements and markings as lists of names."
+  },
+  {
     "code": "v2.ifc.flow",
     "fix": "Wrap the released value in Norn.declassify(value, marking, purpose) and let a role reveal that marking in the action's Norn.access policy, or mark the receiving property with the same marking."
   },

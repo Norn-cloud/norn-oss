@@ -1,3 +1,5 @@
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod interface_laws;
 pub(crate) mod native;
 mod output;
 mod response;
@@ -16,6 +18,7 @@ use norn_cell_wasm::{
 use norn_ir::RuntimeObject;
 use norn_ir::access::{AccessIr, PolicyRoot};
 use norn_ir::v2::claims::BindingMode;
+use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellHost as _, FactEvent, FactKey, FactVersion,
     RefusalCategory,
@@ -79,6 +82,10 @@ pub struct Mount {
     receipt_key: Option<zeroize::Zeroizing<[u8; 32]>>,
 }
 
+pub(crate) fn entropy(bytes: &mut [u8]) -> Result<(), norn_cell::CellError> {
+    getrandom::fill(bytes).map_err(|error| norn_cell::CellError::Engine(error.to_string()))
+}
+
 pub(crate) fn bind_receipt_key<E: SqlEngine>(
     host: &DevHost<E>,
 ) -> Result<(), crate::refusal::Refusal> {
@@ -87,9 +94,7 @@ pub(crate) fn bind_receipt_key<E: SqlEngine>(
     let key = host
         .cell()?
         .owner()
-        .receipt_handle_key(|bytes| {
-            getrandom::fill(bytes).map_err(|error| norn_cell::CellError::Engine(error.to_string()))
-        })
+        .receipt_handle_key(|bytes| entropy(bytes))
         .map_err(Refusal::host)?;
     mount.receipt_key = Some(key);
     Ok(())
@@ -105,7 +110,7 @@ impl Mount {
         }
     }
 
-    fn receipt_handle_key(&mut self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
+    pub(crate) fn receipt_handle_key(&mut self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
         if let Some(key) = &self.receipt_key {
             return Ok(key.clone());
         }
@@ -202,15 +207,9 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
             host, actor, access, action, body, now_ms,
         ));
     }
-    if matches!(verb, "review" | "accept-review") {
+    if let Some(step) = native::review::Step::named(verb) {
         return Some(native::review::http(
-            host,
-            actor,
-            access,
-            action,
-            body,
-            now_ms,
-            verb == "accept-review",
+            host, actor, access, action, body, now_ms, step,
         ));
     }
     if matches!(verb, "" | "preflight") {
@@ -456,6 +455,21 @@ impl SharedV2Pack {
                 .into_values()
                 .map(|refusal| json!({ "kind": "refusal", "payload": refusal })),
         );
+        let declares_laws = |envelope: &Value| {
+            envelope
+                .pointer("/payload/interface/invariants")
+                .and_then(Value::as_array)
+                .is_some_and(|laws| !laws.is_empty())
+        };
+        if envelopes.iter().any(declares_laws) {
+            let artifacts = crate::kernel_set::retained_artifacts(canonical_set)?;
+            let laws = V2Policy::interface_laws(&artifacts)?;
+            definitions.extend(
+                laws.into_values()
+                    .flatten()
+                    .map(|law| json!({ "kind": "law", "payload": law })),
+            );
+        }
         let ledger = namespaces.first().filter(|_| namespaces.len() == 1);
         let authoring_json = serde_json::to_string(&json!({ "definitions": definitions }))
             .map_err(|e| e.to_string())?;
@@ -543,6 +557,8 @@ struct Body {
     input: RuntimeObject,
     #[serde(default)]
     idempotency_key: Option<String>,
+    #[serde(default)]
+    seen: Option<BTreeMap<String, String>>,
 }
 
 fn handle_key(key: &SigningKey) -> [u8; 32] {
@@ -810,6 +826,16 @@ impl HostedCell {
 }
 
 fn message(action_id: &str, verb: &str, body: &[u8]) -> Result<ActionMsg, Box<RefusalV2>> {
+    asked(action_id, verb, body)?.unmarked().ok_or_else(|| {
+        refusal(
+            "action.invalid",
+            RefusalCategory::Invalid,
+            "seen is not accepted here",
+        )
+    })
+}
+
+fn asked(action_id: &str, verb: &str, body: &[u8]) -> Result<native::Asked, Box<RefusalV2>> {
     if body.len() > MAX_ACTION_BODY_BYTES {
         return Err(refusal(
             "action.body_too_large",
@@ -846,12 +872,22 @@ fn message(action_id: &str, verb: &str, body: &[u8]) -> Result<ActionMsg, Box<Re
         }
         (key, _) => key.unwrap_or_default(),
     };
-    Ok(ActionMsg {
+    if let Some(seen) = &body.seen
+        && (!verb.is_empty() || seen.keys().any(|name| !body.ids.contains_key(name)))
+    {
+        return Err(refusal(
+            "action.invalid",
+            RefusalCategory::Invalid,
+            "seen is sent with a save, for records named in ids",
+        ));
+    }
+    let msg = ActionMsg {
         action_id: action_id.to_owned(),
         ids: body.ids,
         input: body.input,
         idempotency_key,
-    })
+    };
+    Ok(native::Asked::new(msg, body.seen))
 }
 
 fn status(refusal: &RefusalV2) -> StatusCode {

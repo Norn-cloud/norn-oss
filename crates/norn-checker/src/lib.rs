@@ -5,6 +5,7 @@ pub mod agent;
 pub mod answerable;
 pub mod artifact_set;
 pub mod cardinality;
+pub mod carried_markings;
 pub mod codes;
 pub mod connector_path;
 pub mod consumption;
@@ -23,6 +24,7 @@ pub mod execution_profile;
 mod expression_diagnostics;
 pub mod feature_reachability;
 pub mod formal;
+pub mod goal;
 pub mod grades;
 pub mod graph;
 pub mod ifc;
@@ -96,6 +98,7 @@ pub use entity_lowering::{EntityForm, EntityObjectType, entity_object_type};
 pub use entity_model::{
     EffectiveViewRefused, EntityContext, EntityModel, check_entity_model, check_interface_local,
     check_object_type_extension_local, check_object_type_local, effective_object_types,
+    effective_object_types_as_saved,
 };
 pub use envelope::{ArtifactValidation, validate_artifact};
 pub use expression_diagnostics::json_source_span_entry;
