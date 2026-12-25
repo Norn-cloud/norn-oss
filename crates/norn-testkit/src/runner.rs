@@ -86,7 +86,6 @@ impl fmt::Display for Coverage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestProfile {
-    Pr,
     Default,
     Staging,
     Nightly,
@@ -97,7 +96,6 @@ impl TestProfile {
     #[must_use]
     pub fn parse(raw: Option<&str>) -> Self {
         match raw.map(str::trim) {
-            Some(s) if s.eq_ignore_ascii_case("pr") => Self::Pr,
             Some(s) if s.eq_ignore_ascii_case("staging") => Self::Staging,
             Some(s) if s.eq_ignore_ascii_case("nightly") => Self::Nightly,
             Some(s) if s.eq_ignore_ascii_case("release") => Self::Release,
@@ -115,9 +113,6 @@ impl TestProfile {
         let base = base.max(1);
         match self {
             Self::Default => base,
-            Self::Pr if base <= 8 => base,
-            Self::Pr if base <= 32 => (base >> 1).max(8),
-            Self::Pr => (base >> 2).clamp(16, 64),
             Self::Staging => base.saturating_mul(2).min(512).max(base),
             Self::Nightly | Self::Release => base.saturating_mul(4).min(2_000).max(base),
         }

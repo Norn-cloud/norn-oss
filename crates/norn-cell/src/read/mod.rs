@@ -21,6 +21,7 @@ use crate::system::{
 };
 
 mod batch;
+mod late_markings;
 mod ledger;
 mod links;
 mod markings_batch;
@@ -38,6 +39,7 @@ pub use links::{
     LinkDirection, LinkEdgeRecord, LinkPagePosition, LinkReadPage, LinkRecord, LinkRef,
 };
 pub use objects::ObjectRecord;
+pub(crate) use objects::{HEADER_COLUMNS, marking_header};
 pub use queue::{PendingCommand, PendingObservation, PendingTimer, RunRecord, classify};
 pub use saved_input::ReportedMarkings;
 
@@ -463,8 +465,10 @@ pub struct HostReader<'a, E: SqlEngine = DefaultEngine> {
     pub(crate) model: &'a Model,
     pub(crate) pending_digests: Option<(u64, &'a PendingDigests)>,
     pub(crate) verified_receipts: ScopedCache<'a, crate::history::VerifiedReceipts>,
+    pub(crate) record_proofs: Option<&'a std::cell::RefCell<crate::record_proof::RecordProofs>>,
     pub(crate) quantity_boundary: Option<crate::quantity::FormatBoundary>,
     pub(crate) liveness: ReaderLiveness<'a>,
+    joined_markings: Option<&'a std::cell::Cell<bool>>,
 }
 
 impl<'a, E: SqlEngine> HostReader<'a, E> {
@@ -474,11 +478,25 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             model,
             pending_digests: None,
             verified_receipts: ScopedCache::None,
+            record_proofs: None,
             quantity_boundary: None,
             liveness: ReaderLiveness {
                 fork: None,
                 fork_state: None,
             },
+            joined_markings: None,
+        }
+    }
+    pub(crate) const fn with_joined_markings(
+        mut self,
+        joined: Option<&'a std::cell::Cell<bool>>,
+    ) -> Self {
+        self.joined_markings = joined;
+        self
+    }
+    fn note_joined(&self) {
+        if let Some(joined) = self.joined_markings {
+            joined.set(true);
         }
     }
     pub(crate) const fn with_verified_receipts(
@@ -486,6 +504,13 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         cache: &'a std::cell::RefCell<crate::history::VerifiedReceipts>,
     ) -> Self {
         self.verified_receipts = ScopedCache::Shared(cache);
+        self
+    }
+    pub(crate) const fn with_record_proofs(
+        mut self,
+        proofs: &'a std::cell::RefCell<crate::record_proof::RecordProofs>,
+    ) -> Self {
+        self.record_proofs = Some(proofs);
         self
     }
     pub(crate) const fn with_transaction_verified_receipts(

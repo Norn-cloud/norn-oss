@@ -119,6 +119,28 @@ pub struct CheckedArtifactSet {
     pub receipt: CheckReceipt,
 }
 
+impl CheckedArtifactSet {
+    pub fn over_installed(
+        mut self,
+        installed: &[Diagnostic],
+        untouched: impl Fn(&str) -> bool,
+    ) -> Result<Self, ReceiptError> {
+        let mut known: Vec<&Diagnostic> = installed.iter().collect();
+        for found in &mut self.diagnostics {
+            if crate::v2_ext::codes::MARKED_PARTS.contains(&found.code.as_str())
+                && found.artifact_id.as_deref().is_some_and(&untouched)
+                && let Some(same) = known.iter().position(|known| **known == *found)
+            {
+                known.swap_remove(same);
+                found.severity = DiagnosticSeverity::Warning;
+            }
+        }
+        self.receipt.admitted = !has_errors(&self.diagnostics);
+        self.receipt.diagnostics = DiagnosticsDigest::of(&self.diagnostics)?;
+        Ok(self)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReceiptError {

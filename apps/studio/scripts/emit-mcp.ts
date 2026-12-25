@@ -12,7 +12,7 @@ export async function emitMcp(output:string, catalog:ReturnType<typeof admitInte
     const worker = resolve(import.meta.dir,"../worker/studio-mcp.ts")
     writeFileSync(source,`import { withStudioTools } from ${JSON.stringify(worker)}
 const catalog = ${JSON.stringify(catalog)}
-export default host => withStudioTools(host,catalog)
+export default (host,resolveBoard,executor) => withStudioTools(host,catalog,resolveBoard,executor)
 `)
     const result = await Bun.build({entrypoints:[source],target:"browser",outdir:dir,naming:"bridge.js"})
     if (!result.success || result.outputs.length !== 1) throw Error("Failed to package Studio MCP")

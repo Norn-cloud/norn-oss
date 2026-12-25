@@ -63,6 +63,7 @@ pub const SDK_MODULE: &str = "@norn/authoring/v2";
 #[derive(Clone, Debug)]
 pub struct Options {
     pub tool_root: String,
+    pub timezone: Option<String>,
     pub limits: CompilerLimits,
     pub base_objects: BTreeMap<ObjectTypeName, BaseObjectSchema>,
 }
@@ -71,6 +72,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             tool_root: "/".to_owned(),
+            timezone: None,
             limits: CompilerLimits::default(),
             base_objects: BTreeMap::new(),
         }
@@ -201,6 +203,14 @@ impl Output {
 pub enum Outcome {
     Ok(Box<Output>),
     Err { diagnostics: Vec<ProfileDiagnostic> },
+}
+
+#[must_use]
+pub fn is_timezone_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| byte.is_ascii_graphic())
+        && !name.starts_with('/')
+        && !name.ends_with('/')
 }
 
 #[must_use]
@@ -392,7 +402,7 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
         let before_component = diagnostics.len();
         let mut files = Vec::new();
         for &source in &component.sources {
-            let scope = match Scope::new(source, &options.tool_root, component.exports.as_ref()) {
+            let scope = match Scope::new(source, options, component.exports.as_ref()) {
                 Ok(scope) => scope,
                 Err(err) => {
                     diagnostics.push(err.into_diagnostic());

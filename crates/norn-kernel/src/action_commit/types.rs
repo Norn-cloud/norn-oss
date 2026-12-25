@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{ActionRoot, KeyName, ObjectTypeName, RuntimeValue, TraceContext};
 use serde::{Deserialize, Serialize};
 
+use super::v2_exec::seen::{SEEN_CHANGED, SEEN_CHANGED_MESSAGE, SeenRecords};
 use crate::cell_host::{CommitReceipt, FactKey, FactVersion, JsonObject, JsonValue};
 use crate::decision_commit::{DecisionRefusal, DecisionTurn};
 
@@ -93,6 +94,7 @@ pub struct ActionCall<'a> {
     pub object_type: Option<ObjectTypeName>,
     pub turn: DecisionTurn,
     pub trace: Option<TraceContext>,
+    pub seen: SeenRecords,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -162,10 +164,6 @@ pub trait ActionAuthorizer {
     }
 
     fn hides_target(&self, _request: &ActionAuthzRequest<'_>) -> bool {
-        false
-    }
-
-    fn conceals_ids(&self, _object_type: &norn_ir::ObjectTypeName) -> bool {
         false
     }
 
@@ -384,6 +382,10 @@ pub enum ActionRefusal<X> {
     SliceObjectMissing { entry: String },
     #[error("action precondition read changed before commit at {key}")]
     StalePreconditionRead { key: FactKey, link: Option<String> },
+    #[error("{SEEN_CHANGED_MESSAGE}")]
+    SeenChanged {
+        changed: BTreeMap<String, BTreeSet<String>>,
+    },
     #[error("the target object was not found")]
     TargetNotFound,
     #[error("the action is not permitted ({reason})")]
@@ -416,6 +418,7 @@ impl<X> ActionRefusal<X> {
             Self::InvalidInput { .. } => "action.invalid_input",
             Self::SliceObjectMissing { .. } => "action.slice_object_missing",
             Self::StalePreconditionRead { .. } => "action.precondition_stale_read",
+            Self::SeenChanged { .. } => SEEN_CHANGED,
             Self::TargetNotFound => "action.target_not_found",
             Self::PermissionDenied { .. } => "action.permission_denied",
             Self::ApprovedIntentChanged => "action.approved_intent_changed",

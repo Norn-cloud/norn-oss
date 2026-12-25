@@ -92,6 +92,22 @@ pub(crate) fn boot_local_cell(
     open_local_cell(org, env, clock_ms, db_path, &packs)
 }
 
+fn boot_dev_cell(
+    (org, env): (&str, &str),
+    clock_ms: Option<u64>,
+    db_path: Option<&Path>,
+    base_paths: &[PathBuf],
+    app_pack: Option<&PackInput>,
+) -> Result<LocalCell, BootFailure> {
+    let packs = load_boot_packs(org, env, base_paths, app_pack, None)?;
+    if clock_ms.is_some() {
+        let artifacts = packs.base.artifacts.iter().chain(&packs.app_artifacts);
+        norn_api::timer_service::refuse_timed_artifacts(artifacts.map(|text| &**text))
+            .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
+    }
+    open_local_cell(org, env, clock_ms, db_path, &packs)
+}
+
 fn boot_durable_cell(
     (org, env): (&str, &str),
     clock_ms: Option<u64>,

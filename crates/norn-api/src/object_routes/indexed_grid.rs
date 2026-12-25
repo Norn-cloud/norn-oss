@@ -278,7 +278,13 @@ pub(super) fn page<E: SqlEngine>(
         start,
         visibility_cache,
     )?;
-    let quarantine = quarantine_count_within(host, access, context, start, visibility_cache)?;
+    let quarantine = quarantine_count_within(
+        host,
+        access,
+        context,
+        true,
+        (&mut *start, &mut *visibility_cache),
+    )?;
     let want = query.limit.saturating_add(1);
     let mut page = Vec::with_capacity(want);
     if !quarantine.all_held {

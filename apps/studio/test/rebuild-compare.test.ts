@@ -89,22 +89,22 @@ function measure({expected,scenarios}:typeof fixture,saved=true) {
 }
 
 const mutations:Record<Kind,[string,string,string|number|boolean]>={
-  object:["Supplier.entity","object/version","2.0.0"],
-  field:["Supplier.entity","object/properties/code/type/maxBytes",63],
-  key:["Supplier.entity","object/unique/0/0","id"],
+  object:["Station.entity","object/version","2.0.0"],
+  field:["Station.entity","object/properties/code/type/maxBytes",63],
+  key:["Station.entity","object/unique/0/0","id"],
   numbering:["DeliveryWindow.entity","object/namingSeries/pad",6],
-  link:["PurchaseRequest.entity","object/links/supplier/cardinality/required",false],
-  action:["supplier_create.action","payload/idempotent",true],
+  link:["ServiceRequest.entity","object/links/station/cardinality/required",false],
+  action:["station_create.action","payload/idempotent",true],
   binding:["request_create.action","action/contract/bindings/1/mode","pin"],
-  write:["supplier_create.action","action/writes/0/property","reference"],
-  guard:["supplier_create.action","action/preconditions/0/rule/program/body/lets/4/op/lhs",1],
+  write:["station_create.action","action/writes/0/property","reference"],
+  guard:["station_create.action","action/preconditions/0/rule/program/body/lets/4/op/lhs",1],
   refusal:["requests.policy","refusals/0/category","permission"],
   expression:["request_create.action","action/writes/1/rule/program/body/lets/2/op/rounding","refuse"],
-  invariant:["PurchaseRequest.entity","payload/objectType/invariants/0/rule/program/body/lets/2/op/fun","ge"],
+  invariant:["ServiceRequest.entity","payload/objectType/invariants/0/rule/program/body/lets/2/op/fun","ge"],
   law:["DeliveryWindow.entity","laws/0/program/body/lets/6/op/fun","or"],
-  lifecycle:["PurchaseRequest.entity","payload/objectType/lifecycles/0/transitions/0/to","draft"],
-  view:["PurchaseRequest.entity","views/0/defaultLimit",9],
-  aggregate:["PurchaseRequest.entity","views/0/select/1/value/fun","min"],
+  lifecycle:["ServiceRequest.entity","payload/objectType/lifecycles/0/transitions/0/to","draft"],
+  view:["ServiceRequest.entity","views/0/defaultLimit",9],
+  aggregate:["ServiceRequest.entity","views/0/select/1/value/fun","min"],
   policy:["requests.policy","access/reveal/manager/0","different"],
   grant:["requests.policy","payload/rules/0/allOf/0/role/anyOf/0","visitor"],
   marking:["markings.entity","payload/markings/0/severity","low"],
@@ -117,7 +117,7 @@ const mutations:Record<Kind,[string,string,string|number|boolean]>={
 function change(kind:Kind) {
   const copy=structuredClone(fixture)
   const [id,path,value]=mutations[kind]
-  const artifact=copy.expected.find(a=>a.artifactId==="purchasing."+id)
+  const artifact=copy.expected.find(a=>a.artifactId==="routing."+id)
   const keys=path.split("/")
   const leaf=keys.pop()!
   let node:unknown=id==="scenario" ? copy.scenarios[0] : keys[0]==="payload" ? artifact : extension(artifact!)

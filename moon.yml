@@ -104,6 +104,7 @@ tasks:
       - "group://rust"
       - "/scripts/ci/rust-nextest.ts"
       - "/scripts/ci/test-tiers.ts"
+      - "/scripts/ci/test-report.ts"
       - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
       - "$NORN_TEST_TIER"
@@ -112,19 +113,35 @@ tasks:
       - "~:refresh"
     outputs:
       - "target/nextest/ci-rest-1/junit.xml"
+      - "target/tests/rust-tests-1.xml"
   tests-2:
     command: "bun scripts/ci/rust-nextest.ts shard-2"
     inputs:
       - "group://rust"
       - "/scripts/ci/rust-nextest.ts"
       - "/scripts/ci/test-tiers.ts"
+      - "/scripts/ci/test-report.ts"
       - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"
+    outputs:
+      - "target/tests/rust-tests-2.xml"
     deps:
       - "~:refresh"
       - "authoring:install"
+  admission-doctests:
+    command: "cargo test --locked --doc -p norn-authz -p norn-api"
+    inputs:
+      - "/crates/norn-authz/src/request.rs"
+      - "/crates/norn-api/src/kernel_set.rs"
+      - "/crates/norn-authz/Cargo.toml"
+      - "/crates/norn-api/Cargo.toml"
+    deps:
+      - "~:refresh"
+    options:
+      cache: false
+      mutex: native-cargo
   doctest:
     script: |
       set -euo pipefail
@@ -132,7 +149,7 @@ tasks:
         base_sha="$(git rev-parse --verify "${NORN_CI_BASE}^{commit}" 2>/dev/null || true)"
         if [[ -n $base_sha ]] &&
           git diff --quiet --no-renames "$base_sha...HEAD" -- ':(glob)**/Cargo.toml' Cargo.lock ':!crates/norn-skeleton-guard/**' &&
-          doc_changes=$(git diff --name-only --no-renames -G '(///|//!)' "$base_sha...HEAD" -- 'crates/*/src/**' ':!crates/norn-skeleton-guard/**') &&
+          doc_changes=$(git diff --name-only --no-renames -G '(///|//!|#\[doc[[:space:]]*=)' "$base_sha...HEAD" -- 'crates/*/src/**' ':!crates/norn-skeleton-guard/**') &&
           [[ -z $doc_changes ]]; then
           echo "No Rust doc comment or Cargo manifest changes on PR; skipping rust:doctest"
           exit 0

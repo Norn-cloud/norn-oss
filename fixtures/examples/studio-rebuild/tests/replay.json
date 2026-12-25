@@ -1,11 +1,11 @@
 {
-  "name": "purchase request submission and maker checker",
-  "org": "org_purchasing",
+  "name": "service request submission and maker checker",
+  "org": "org_routing",
   "env": "dev",
   "steps": [
     {
       "op": "action",
-      "actionId": "purchasing.supplier_create",
+      "actionId": "routing.station_create",
       "idempotencyKey": "blank-code-denied",
       "actor": {
         "userId": "amira@example.test",
@@ -15,23 +15,23 @@
       },
       "input": {
         "ids": {
-          "supplier": "SUP-0002"
+          "station": "STN-0002"
         },
         "input": {
-          "id": "SUP-0002",
+          "id": "STN-0002",
           "code": "  \t  ",
-          "label": "Nile Paper Co.",
+          "label": "North Station",
           "currency": "EGP"
         }
       },
       "expect": {
-        "refusalCode": "purchasing.missing_supplier_code"
+        "refusalCode": "routing.missing_station_code"
       }
     },
     {
       "op": "action",
-      "actionId": "purchasing.supplier_create",
-      "idempotencyKey": "supplier-allowed",
+      "actionId": "routing.station_create",
+      "idempotencyKey": "station-allowed",
       "actor": {
         "userId": "amira@example.test",
         "roles": [
@@ -40,37 +40,12 @@
       },
       "input": {
         "ids": {
-          "supplier": "SUP-0002"
+          "station": "STN-0002"
         },
         "input": {
-          "id": "SUP-0002",
-          "code": "SUP-0002",
-          "label": "Nile Paper Co.",
-          "currency": "EGP"
-        }
-      },
-      "expect": {
-        "assertReceipt": true
-      }
-    },
-    {
-      "op": "action",
-      "actionId": "purchasing.supplier_create",
-      "idempotencyKey": "supplier-allowed",
-      "actor": {
-        "userId": "amira@example.test",
-        "roles": [
-          "member"
-        ]
-      },
-      "input": {
-        "ids": {
-          "supplier": "SUP-0002"
-        },
-        "input": {
-          "id": "SUP-0002",
-          "code": "SUP-0002",
-          "label": "Nile Paper Co.",
+          "id": "STN-0002",
+          "code": "STN-0002",
+          "label": "North Station",
           "currency": "EGP"
         }
       },
@@ -80,8 +55,8 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.supplier_create",
-      "idempotencyKey": "duplicate-supplier-refused",
+      "actionId": "routing.station_create",
+      "idempotencyKey": "station-allowed",
       "actor": {
         "userId": "amira@example.test",
         "roles": [
@@ -90,12 +65,37 @@
       },
       "input": {
         "ids": {
-          "supplier": "SUP-0003"
+          "station": "STN-0002"
         },
         "input": {
-          "id": "SUP-0002",
-          "code": "SUP-0002",
-          "label": "Duplicate supplier",
+          "id": "STN-0002",
+          "code": "STN-0002",
+          "label": "North Station",
+          "currency": "EGP"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "routing.station_create",
+      "idempotencyKey": "duplicate-station-refused",
+      "actor": {
+        "userId": "amira@example.test",
+        "roles": [
+          "member"
+        ]
+      },
+      "input": {
+        "ids": {
+          "station": "STN-0003"
+        },
+        "input": {
+          "id": "STN-0002",
+          "code": "STN-0002",
+          "label": "Duplicate station",
           "currency": "EGP"
         }
       },
@@ -105,7 +105,7 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_create",
+      "actionId": "routing.request_create",
       "idempotencyKey": "currency-mismatch-denied",
       "actor": {
         "userId": "amira@example.test",
@@ -116,7 +116,7 @@
       "input": {
         "ids": {
           "request": "MAT-MR-2026-00005",
-          "supplier": "SUP-0002"
+          "station": "STN-0002"
         },
         "input": {
           "label": "Mismatched currency request",
@@ -125,12 +125,12 @@
         }
       },
       "expect": {
-        "refusalCode": "purchasing.supplier_currency_mismatch"
+        "refusalCode": "routing.station_currency_mismatch"
       }
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_create",
+      "actionId": "routing.request_create",
       "idempotencyKey": "create-allowed",
       "actor": {
         "userId": "amira@example.test",
@@ -141,10 +141,10 @@
       "input": {
         "ids": {
           "request": "MAT-MR-2026-00003",
-          "supplier": "SUP-0002"
+          "station": "STN-0002"
         },
         "input": {
-          "label": "Nile paper stock",
+          "label": "North route",
           "amount": "3500.00",
           "currency": "EGP"
         }
@@ -155,7 +155,7 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_submit",
+      "actionId": "routing.request_submit",
       "idempotencyKey": "submit-denied",
       "actor": {
         "userId": "guest@example.test",
@@ -175,7 +175,7 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_submit",
+      "actionId": "routing.request_submit",
       "idempotencyKey": "other-member-denied",
       "actor": {
         "userId": "colleague@example.test",
@@ -190,12 +190,12 @@
         "input": {}
       },
       "expect": {
-        "refusalCode": "purchasing.not_requester"
+        "refusalCode": "routing.not_requester"
       }
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_submit",
+      "actionId": "routing.request_submit",
       "idempotencyKey": "submit-allowed",
       "actor": {
         "userId": "amira@example.test",
@@ -215,7 +215,7 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_approve",
+      "actionId": "routing.request_approve",
       "idempotencyKey": "approval-role-denied",
       "actor": {
         "userId": "buyer@example.test",
@@ -235,7 +235,7 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_approve",
+      "actionId": "routing.request_approve",
       "idempotencyKey": "self-approval-denied",
       "actor": {
         "userId": "amira@example.test",
@@ -256,7 +256,7 @@
     },
     {
       "op": "action",
-      "actionId": "purchasing.request_approve",
+      "actionId": "routing.request_approve",
       "idempotencyKey": "approval-allowed",
       "actor": {
         "userId": "buyer@example.test",
@@ -280,7 +280,7 @@
     },
     {
       "op": "get_object",
-      "type": "purchasing.PurchaseRequest",
+      "type": "routing.ServiceRequest",
       "id": "MAT-MR-2026-00003",
       "actor": {
         "userId": "amira@example.test",
@@ -296,7 +296,7 @@
     },
     {
       "op": "reveal",
-      "type": "purchasing.PurchaseRequest",
+      "type": "routing.ServiceRequest",
       "id": "MAT-MR-2026-00003",
       "property": "internal_note",
       "purpose": "review",
@@ -311,7 +311,7 @@
     },
     {
       "op": "reveal",
-      "type": "purchasing.PurchaseRequest",
+      "type": "routing.ServiceRequest",
       "id": "MAT-MR-2026-00003",
       "property": "internal_note",
       "purpose": "review",
@@ -324,13 +324,13 @@
       },
       "expectStatus": 200,
       "expectValue": "Limit reviewed",
-      "expectMarkings": ["purchasing.internal_note"]
+      "expectMarkings": ["routing.internal_note"]
     },
     {
       "op": "get_object",
-      "type": "purchasing.PurchaseRequest",
+      "type": "routing.ServiceRequest",
       "id": "MAT-MR-2026-00003",
-      "org": "org_purchasing",
+      "org": "org_routing",
       "env": "other",
       "actor": {
         "userId": "amira@example.test",
@@ -344,7 +344,7 @@
     },
     {
       "op": "get_object",
-      "type": "purchasing.PurchaseRequest",
+      "type": "routing.ServiceRequest",
       "id": "MAT-MR-2026-00003",
       "actor": {
         "userId": "amira@example.test",

@@ -1,4 +1,5 @@
 name: CI
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('CI {0} against {1}', github.ref_name, inputs.base || 'the point where it left main') || '' }}
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -6,6 +7,11 @@ on:
     branches: [main, staging]
   merge_group:
   workflow_dispatch:
+    inputs:
+      base:
+        description: Commit to compare with, by default the point where the branch left main
+        type: string
+        default: ""
 permissions: {}
 concurrency:
   group: ci-${{ github.event_name == 'push' && format('{0}-push', github.ref_name) || (github.event_name == 'merge_group' || contains(fromJSON('["main","staging","ui/product-train","product/integration"]'), github.head_ref || github.ref_name)) && format('run-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('branch-{0}', github.ref_name) }}
@@ -27,7 +33,6 @@ jobs:
       is_writer: ${{ steps.plan.outputs.is_writer }}
       promoted_run_id: ${{ steps.plan.outputs.promoted_run_id }}
     env:
-      NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
     steps:
       - name: Start the plan-to-gate clock
@@ -53,33 +58,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref }}
+          GIVEN_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || inputs.base }}
           NORN_CI_FEATURES_MODE: pr
           NORN_PR_TESTS_REQUIRED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
         run: |
           set -euo pipefail
           bun scripts/ci/moon-crates.ts --check-locks
           head_sha=$(git rev-parse --verify "HEAD^{commit}")
-          base_sha=""
-          if [[ $EVENT_NAME == push && $REF_NAME == refs/heads/staging ]]; then
-            # Always diff staging against the last green main commit, never event.before.
-            main_sha=$(git rev-parse --verify "refs/remotes/origin/main^{commit}")
-            if ! git merge-base --is-ancestor "$main_sha" "$head_sha"; then
-              echo "::error::staging ($head_sha) does not contain origin/main ($main_sha); rebase or merge main first"
-              exit 1
-            fi
-            if [[ $main_sha == "$head_sha" ]]; then
-              base_sha=$(git rev-parse --verify "HEAD^^{commit}" 2>/dev/null || printf '%s' "$main_sha")
-            else
-              base_sha=$main_sha
-            fi
-          else
-            if [[ -n ${NORN_CI_BASE:-} && $NORN_CI_BASE != 0000000000000000000000000000000000000000 ]]; then
-              base_sha=$(git rev-parse --verify "${NORN_CI_BASE}^{commit}" 2>/dev/null || true)
-            fi
-            if [[ -z $base_sha ]]; then
-              base_sha=$(git rev-parse --verify "HEAD^^{commit}")
-            fi
-          fi
+          base_sha=$(bun scripts/ci/comparison-base.ts)
+          echo "Compared with \`$base_sha\`, $(git rev-list --count "$base_sha..$head_sha") commits." >> "$GITHUB_STEP_SUMMARY"
           export NORN_CI_BASE="$base_sha"
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
 
@@ -116,9 +103,7 @@ jobs:
           echo "is_writer=$is_writer" >> "$GITHUB_OUTPUT"
 
           groups=$(bun scripts/ci/affected.ts groups --split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
-          docs_only=$(bun scripts/ci/affected.ts docs-only)
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
   gate:
     name: gate build
@@ -193,8 +178,8 @@ jobs:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
       NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
-      NORN_TEST_TIER: ${{ github.event_name == 'pull_request' && vars.NORN_PR_SKIP_HEAVY_TESTS == 'true' && 'fast' || 'all' }}
-      NORN_TEST_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || (github.event_name == 'push' && github.ref == 'refs/heads/staging') && 'staging' || 'default' }}
+      NORN_TEST_TIER: all
+      NORN_TEST_PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' && 'staging' || 'default' }}
       MOON_CACHE: ${{ needs.plan.outputs.is_writer == 'true' && 'read-write' || 'read' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -306,6 +291,14 @@ jobs:
           bun scripts/ci/affected.ts task-times >> "$GITHUB_STEP_SUMMARY" ||
             echo "::notice::Moon timing report unavailable"
           exit "$status"
+      - name: Record which tests ran
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-core-${{ matrix.part }}-${{ github.run_attempt }}
+          path: target/tests
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Record the tested gate checksum
         id: gate
         if: matrix.part != 'checks' && needs.plan.outputs.docs_only != 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
@@ -437,8 +430,8 @@ jobs:
       NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
       NORN_CI_FEATURES_MODE: pr
-      NORN_TEST_TIER: ${{ github.event_name == 'pull_request' && vars.NORN_PR_SKIP_HEAVY_TESTS == 'true' && 'fast' || 'all' }}
-      NORN_TEST_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || (github.event_name == 'push' && github.ref == 'refs/heads/staging') && 'staging' || 'default' }}
+      NORN_TEST_TIER: all
+      NORN_TEST_PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' && 'staging' || 'default' }}
       NORN_CI_TASK: ${{ matrix.task }}
       # Keep the lint key outside the checks- prefix used for runtime restores.
       NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-cell' && 'cell' || matrix.task == 'checks-runtime' && 'checks' || (matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2' || matrix.task }}
@@ -551,6 +544,14 @@ jobs:
             echo "candidate=$NORN_CLI_CONTRACT_CANDIDATE" >> "$GITHUB_OUTPUT"
           fi
           bun scripts/ci/moon-group.ts "$NORN_CI_TASK" --summary detailed
+      - name: Record which tests ran
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ matrix.task }}-${{ github.run_attempt }}
+          path: target/tests
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Check for a CLI contract mismatch
         id: contract
         if: failure() && (matrix.task == 'native-2' || matrix.task == 'native-tests') && steps.tasks.outcome == 'failure'
@@ -717,6 +718,35 @@ jobs:
             elapsed=$(( $(date +%s) - 10#$STARTED ))
             echo "Worker steps: ${elapsed}s on $RUNNER_ENVIRONMENT ($(nproc) CPUs), excluding runner startup and cleanup." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  tests:
+    name: tests run and left out
+    needs: [plan, core, test]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # Check out this commit to list its tests.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Collect what each job ran
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tests-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/tests
+      - name: List the tests that ran and the tests left out
+        env:
+          NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
+        run: bun scripts/ci/test-report.ts "$RUNNER_TEMP/tests"
 
   assurance:
     name: engine assurance
@@ -987,8 +1017,8 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/spock"
           mkdir "$dir"
-          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.18.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
-          echo "f7ae5ca79a7386361ebc39b60920ed438e6a8679867cfeaae2e8efba856f08ee  $dir/spock.tgz" | sha256sum -c -
+          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.20.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
+          echo "1a340d6e62b2861c67018a0dba00c7e1afe1aaca6a65d5e81927e3b14e1d0151  $dir/spock.tgz" | sha256sum -c -
           tar -xzf "$dir/spock.tgz" -C "$dir" spock
           curl -fsSL --retry 3 https://files.pythonhosted.org/packages/21/c9/bb51a96af0091324c81b803f16c49f719f9f6ea0b0bb52200f5c97ec4892/z3_solver-4.15.4.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl -o "$dir/z3.zip"
           echo "7e103a6f203f505b8b8b8e5c931cc407c95b61556512d4921c1ddc0b3f41b08e  $dir/z3.zip" | sha256sum -c -
@@ -1121,9 +1151,45 @@ jobs:
             .moon/cache/outputs
           key: moon-2.6.8-${{ steps.unpack.outputs.toolchain }}-cell-${{ github.run_id }}-${{ github.run_attempt }}
 
+  names:
+    name: names
+    needs: plan
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # Read the branch's commits and main's name gate.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Take the gate and its terms from main
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/gate" refs/remotes/origin/main
+          cd "$RUNNER_TEMP/gate/tools/norn-ts"
+          bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Changed files, their paths and commit messages
+        env:
+          BASE: ${{ needs.plan.outputs.base_sha }}
+          PUBLISHED: b5a5d270663d7890c1e392c790d15f2ff88c68d1
+        run: |
+          set -euo pipefail
+          gate=(bun "$RUNNER_TEMP/gate/scripts/ci/name-gate.ts" --terms "$RUNNER_TEMP/gate/.github/name-gate.json")
+          "${gate[@]}" changed --base "$BASE" --rev HEAD
+          published=(--not refs/remotes/origin/main)
+          if git cat-file -e "$PUBLISHED^{commit}" 2>/dev/null; then
+            published+=("$PUBLISHED")
+          fi
+          git log --format=%B "$BASE..HEAD" "${published[@]}" | "${gate[@]}" text
+
   ci:
     name: ci
-    needs: [plan, core, test, verus, spock, assurance]
+    needs: [plan, names, core, test, tests, verus, spock, assurance]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1137,8 +1203,10 @@ jobs:
           TEST_GROUPS: ${{ needs.plan.outputs.groups }}
           PROMOTED_RUN_ID: ${{ needs.plan.outputs.promoted_run_id }}
           PLAN: ${{ needs.plan.result }}
+          NAMES: ${{ needs.names.result }}
           CORE: ${{ needs.core.result }}
           TEST: ${{ needs.test.result }}
+          TESTS: ${{ needs.tests.result }}
           VERUS: ${{ needs.verus.result }}
           SPOCK: ${{ needs.spock.result }}
           ASSURANCE: ${{ needs.assurance.result }}
@@ -1146,6 +1214,7 @@ jobs:
           set -euo pipefail
           [ "$EVENT" != pull_request ] || [ "$DRAFT" = false ] || { echo "::error::mark this draft pull request ready for review to run the test matrix"; exit 1; }
           [ "$PLAN" = success ] || { echo "::error::plan ended $PLAN"; exit 1; }
+          [ "$NAMES" = success ] || { [ "$EVENT" != workflow_dispatch ] && [ "$NAMES" = skipped ]; } || { echo "::error::names ended $NAMES"; exit 1; }
           if [ "$EVENT" = push ] && [ "$REF_NAME" = refs/heads/main ] && [ -n "$PROMOTED_RUN_ID" ]; then
             [ "$CORE" = skipped ] || [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
             [ "$TEST" = skipped ] || [ "$TEST" = success ] || { echo "::error::test ended $TEST"; exit 1; }
@@ -1157,6 +1226,7 @@ jobs:
           fi
           [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
           [ "$TEST" = success ] || { [ "$EVENT" = pull_request ] && [ "$TEST_GROUPS" = '[]' ] && [ "$TEST" = skipped ]; } || { echo "::error::test ended $TEST"; exit 1; }
+          [ "$TESTS" = success ] || { echo "::error::tests run and left out ended $TESTS"; exit 1; }
           [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
           [ "$SPOCK" = success ] || { echo "::error::spock ended $SPOCK"; exit 1; }
           [ "$ASSURANCE" = success ] || { echo "::error::assurance ended $ASSURANCE"; exit 1; }

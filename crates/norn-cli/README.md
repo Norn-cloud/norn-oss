@@ -10,6 +10,35 @@ Native `norn` CLI for compiling (`@norn/authoring/v2` typed Core: `RuleIR v3`, `
 - **Packs and cells:** `norn add <pack> --from <repo>`, `norn pack diff|update <pack>`, `norn cell plan|apply|backup|restore|verify-proof`, `norn dev`, `norn serve`, and `norn perform`.
 - **Agent surface:** `norn mcp` exposes bounded read-only tools over stdio; `norn capabilities` lists the available operations and schemas.
 
+## Checking a system service layout
+
+Run `norn serve check-services layout.json` before rolling out a set of long-running system services. Add `--running` as root on a Linux host to compare the layout with the services that are running now. Without root the command can't read the running program and stops with an error. It needs systemd 251 or newer; Ubuntu 22.04 has an older one. This check is for separate service identities on one host. The per-user units printed by `init-systemd` share a user and have a different trust model.
+
+A minimal input looks like this. Supply the actual absolute program path and arguments for each unit.
+
+```json
+{
+  "format": "norn-services/v1",
+  "services": [
+    {
+      "unit": "cell.service", "role": "business", "identity": "cell", "dynamicUser": true,
+      "command": ["/usr/bin/norn", "serve", "--org", "one", "--env", "live", "--artifacts", "/etc/cell/model.json", "--bind", "127.0.0.1:4040", "--data-dir", "/var/lib/cell", "--issuer", "https://id.example", "--jwks-url", "http://127.0.0.1:4041/keys"],
+      "listen": "127.0.0.1:4040", "keyServer": "127.0.0.1:4041", "stateDirectory": "cell",
+      "calls": [], "requires": [], "partOf": [], "restart": "on-failure"
+    },
+    {
+      "unit": "keys.service", "role": "signer", "identity": "keys", "dynamicUser": true,
+      "command": ["/usr/bin/public-key-server", "--bind", "127.0.0.1:4041"], "listen": "127.0.0.1:4041",
+      "calls": [], "requires": [], "partOf": [], "restart": "on-failure"
+    }
+  ]
+}
+```
+
+Include the complete local graph. List outbound loopback addresses in `calls` and service names in `requires`, `wants` and `partOf`. Declare a dedicated local `signer` for explicit JWKS URLs. External discovery is outside this check. A `business`, `gateway`, `ingress` or `signer` must stay independent of any `collector`, including through a `support` service. Keep secrets out of the layout and arguments.
+
+The running comparison samples active services twice. It checks the loaded settings, the arguments, user ids and start time of the main process, and that the running program is the same file as the one at the declared path. It refuses start commands with special privileges, ambient capabilities, extra groups, and mounts or extension images that can replace the program. The service type is `simple`, `exec`, or `notify` with `NotifyAccess=main`; `notify-reload` is refused. A unit may depend on units of the layout, mounts, `system.slice`, `sysinit.target`, `basic.target` and `shutdown.target`; any other target, socket or service is refused. Use private state under `/var/lib` with mode 0700, `NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectSystem=strict` and `ProtectHome=yes`. Declare any `workingDirectory` and `privateNetwork` flag. For a fixed environment supply `environmentSha256`, the lowercase SHA-256 of the intended systemd `Environment` property value without the trailing newline. Otherwise the property must be empty. Extra commands, environment files, alternate roots and writable path exceptions are unsupported. The check relies on the declared roles and calls. It does not discover traffic inside executables or guarantee future availability.
+
 ## Checking rule cost
 
 For action rules and integrity invariants, `norn check` reports a conservative upper bound when it exceeds the runtime limit of 10,000 units per rule. The JSON and compact formats include `ruleFuelRisks` with the artifact, action if applicable, rule, JSON pointer, bound, budget, potential traps and output range status. These estimates live outside the admission receipt.

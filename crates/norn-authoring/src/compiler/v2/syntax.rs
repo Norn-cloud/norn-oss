@@ -77,6 +77,7 @@ pub(super) type Exports = BTreeMap<String, BTreeMap<&'static str, P<Node>>>;
 pub(super) struct Scope {
     file: String,
     tool_root: String,
+    timezone: Option<String>,
     imports: BTreeMap<&'static str, Import>,
     consts: BTreeMap<&'static str, P<Node>>,
     linked: BTreeMap<&'static str, &'static str>,
@@ -85,12 +86,14 @@ pub(super) struct Scope {
 impl Scope {
     pub(super) fn new(
         source: P<SourceFile>,
-        tool_root: &str,
+        options: &super::Options,
         exports: Option<&Exports>,
     ) -> Result<Self, CompileError> {
+        let tool_root = options.tool_root.as_str();
         let mut scope = Self {
             file: relative_virtual_path(tool_root, source.file_name()),
             tool_root: tool_root.to_owned(),
+            timezone: options.timezone.clone(),
             imports: BTreeMap::new(),
             consts: BTreeMap::new(),
             linked: BTreeMap::new(),
@@ -455,6 +458,10 @@ impl Scope {
             out.push(element);
         }
         Ok(out)
+    }
+
+    pub(super) fn timezone(&self) -> Option<&str> {
+        self.timezone.as_deref()
     }
 
     pub(super) fn string(&self, input: P<Node>) -> Result<&'static str, CompileError> {

@@ -150,13 +150,14 @@ pub(super) fn base_objects_cache_key() -> Option<String> {
     })
 }
 
-fn current_v2_options() -> v2::Options {
+fn current_v2_options(timezone: Option<&str>) -> v2::Options {
     let base_objects = ACTIVE_BASE_OBJECTS.with(|slot| {
         slot.borrow()
             .as_ref()
             .map_or_default(|active| active.objects.clone())
     });
     v2::Options {
+        timezone: timezone.map(str::to_owned),
         base_objects,
         ..v2::Options::default()
     }
@@ -177,6 +178,7 @@ pub(super) fn compile(
     roots: &[&str],
     source_paths: &BTreeMap<String, String>,
     scope: &BTreeMap<String, String>,
+    timezone: Option<&str>,
     sink: &mut ArtifactSink<'_>,
 ) -> Result<Vec<Value>, AuthoringFailure> {
     let io = |err: norn_authoring::AuthoringError| AuthoringFailure::Io(err.to_string());
@@ -192,7 +194,8 @@ pub(super) fn compile(
         return Ok(Vec::new());
     };
     let source_path = display(first);
-    let output = match v2::compile_project(program, &ordered, &current_v2_options()).map_err(io)? {
+    let compiler = current_v2_options(timezone);
+    let output = match v2::compile_project(program, &ordered, &compiler).map_err(io)? {
         v2::Outcome::Ok(output) => output,
         v2::Outcome::Err { diagnostics } => {
             let mut by_file: BTreeMap<_, Vec<_>> = BTreeMap::new();

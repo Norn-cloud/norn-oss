@@ -2,8 +2,13 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use norn_cell::{HostReader, MAIN_WORLD, ObjectRecord, ReceiptBody, engine::SqlEngine};
-use norn_ir::RuntimeValue;
+use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
+use norn_cell::{
+    HistoricalEvidence, HostReader, KnowledgeCutoff, LinkedRow, MAIN_WORLD, ObjectRecord,
+    ReceiptBody, engine::SqlEngine,
+};
+use norn_ir::{ResourceLimitProfile, RuntimeValue};
+use norn_kernel::{ActionCallRecord, LogicalTime};
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -164,6 +169,103 @@ fn absent<T>(found: Result<Option<T>, Refusal>) -> Result<Option<T>, Refusal> {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Revision {
+    object_type: String,
+    id: String,
+    version: u64,
+}
+
+struct Commit<'a> {
+    body: &'a ReceiptBody,
+    written: BTreeMap<(&'a str, &'a str), u64>,
+}
+
+impl<'a> Commit<'a> {
+    fn of(body: &'a ReceiptBody) -> Self {
+        let mut written = BTreeMap::new();
+        for row in &body.written {
+            let version = written
+                .entry((row.object_type.as_str(), row.key.as_str()))
+                .or_insert(row.version);
+            *version = row.version.max(*version);
+        }
+        Self { body, written }
+    }
+}
+
+fn revision<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    commit: &Commit<'_>,
+    (object_type, id): (&str, &str),
+) -> Option<Revision> {
+    let named = reader
+        .object(MAIN_WORLD, object_type, id)
+        .ok()?
+        .map_or_else(|| object_type.to_owned(), |row| row.object_type);
+    let written = commit
+        .written
+        .get(&(named.as_str(), id))
+        .map(|version| (named.clone(), *version));
+    let (object_type, version) = written.or_else(|| {
+        let limits = ResourceLimitProfile::norn_limits_v1();
+        let mut budget = DecodeBudget::new(&ReactiveLimits::from_profile(&limits));
+        let cutoff = KnowledgeCutoff {
+            frontier: commit.body.commit_seq,
+            recorded_at: LogicalTime::from_millis(commit.body.logical_time),
+        };
+        let known = reader
+            .fact_evidence_known_at_with_budget(MAIN_WORLD, &named, id, cutoff, &mut budget)
+            .ok()?;
+        match known {
+            HistoricalEvidence::Found(fact) => {
+                let found = fact.snapshot();
+                Some((found.object_type.clone(), found.version))
+            }
+            HistoricalEvidence::Missing | HistoricalEvidence::Exhausted => None,
+        }
+    })?;
+    Some(Revision {
+        object_type,
+        id: id.to_owned(),
+        version,
+    })
+}
+
+fn weight(body: &ReceiptBody) -> u64 {
+    let rows = body
+        .written
+        .iter()
+        .filter(|row| !row.object_type.starts_with("norn."))
+        .count();
+    let count = |found: usize| u64::try_from(found).unwrap_or(u64::MAX);
+    count(rows)
+        .saturating_mul(2)
+        .saturating_add(count(body.linked.len()).saturating_mul(5))
+}
+
+fn link_open<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    link: &LinkedRow,
+    revealed: &BTreeSet<String>,
+) -> Option<()> {
+    let (source, target) = (link.source.as_str(), link.target.as_str());
+    let (kind, name) = (link.object_type.as_str(), link.link.as_str());
+    if reader.stores_link_markings(MAIN_WORLD, kind, name).ok()? {
+        reader.link(MAIN_WORLD, kind, name, source, target).ok()??;
+        let latest = reader
+            .link_version(MAIN_WORLD, kind, name, source, &link.target_type, target)
+            .ok()?;
+        let marks = reader
+            .link_markings(MAIN_WORLD, kind, name, source, target)
+            .ok()?;
+        if latest != link.version || !marks.is_subset(revealed) {
+            return None;
+        }
+    }
+    Some(())
+}
+
 pub(crate) struct ChangeReader<'a, E: SqlEngine> {
     host: &'a DevHost<E>,
     access: &'a dyn ObjectAccess,
@@ -174,6 +276,10 @@ pub(crate) struct ChangeReader<'a, E: SqlEngine> {
     types: BTreeMap<String, bool>,
     records: BTreeMap<(String, String), Option<Known>>,
     seen: BTreeMap<(String, String), bool>,
+    revisions: BTreeMap<Revision, bool>,
+    left: BTreeMap<(u64, String, String), Option<Revision>>,
+    weighed: BTreeSet<u64>,
+    commits: BTreeMap<u64, bool>,
     work: u32,
     versions: u64,
     truncated: bool,
@@ -203,6 +309,10 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             types: BTreeMap::new(),
             records: BTreeMap::new(),
             seen: BTreeMap::new(),
+            revisions: BTreeMap::new(),
+            left: BTreeMap::new(),
+            weighed: BTreeSet::new(),
+            commits: BTreeMap::new(),
             work: MAX_WORK,
             versions: MAX_VERSIONS,
             truncated: false,
@@ -277,15 +387,139 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         absent(self.examine(object_type, id, newest, depth))
     }
 
-    pub(crate) fn sees(&mut self, object_type: &str, id: &str) -> Result<bool, Refusal> {
+    fn sees(&mut self, object_type: &str, id: &str) -> Result<bool, Refusal> {
         let key = (object_type.to_owned(), id.to_owned());
         if let Some(seen) = self.seen.get(&key) {
             return Ok(*seen);
         }
-        let seen = absent(self.visible(object_type, id))?
-            .is_some_and(|(_record, protected)| self.audits || protected.is_empty());
+        let mut found = absent(self.visible(object_type, id, false))?;
+        if found.is_none() {
+            found = absent(self.visible(object_type, id, true))?;
+        }
+        let seen = found.is_some_and(|(_record, protected)| self.audits || protected.is_empty());
         self.seen.insert(key, seen);
         Ok(seen)
+    }
+
+    pub(crate) fn reads(&mut self, object_type: &str, id: &str) -> Result<bool, Refusal> {
+        self.start = None;
+        Ok(absent(self.visible(object_type, id, false))?.is_some())
+    }
+
+    fn saw(&mut self, revision: Revision) -> Result<bool, Refusal> {
+        if let Some(saw) = self.revisions.get(&revision) {
+            return Ok(*saw);
+        }
+        let saw = self.sees(&revision.object_type, &revision.id)? && self.saw_values(&revision)?;
+        self.revisions.insert(revision, saw);
+        Ok(saw)
+    }
+
+    fn saw_values(&mut self, revision: &Revision) -> Result<bool, Refusal> {
+        let (audits, revealed) = (self.audits, Rc::clone(&self.revealed));
+        let found = absent(self.read(|reader| {
+            let at = |version| {
+                reader
+                    .object_at_version(MAIN_WORLD, &revision.object_type, &revision.id, version)
+                    .map_err(|_error| not_found())
+            };
+            let row = match at(revision.version)? {
+                Some(row) => row,
+                None => at(revision.version.saturating_sub(1))?.ok_or_else(not_found)?,
+            };
+            let hidden = withheld_fields(reader, &row, Some(row.version), &revealed)?;
+            Ok(hidden
+                .is_some_and(|hidden| audits || hidden.is_empty())
+                .then_some(row))
+        }))?;
+        Ok(found.is_some_and(|row| self.history(&row).readable(&row)))
+    }
+
+    fn weigh(&mut self, body: &ReceiptBody) -> Result<(), Refusal> {
+        if self.weighed.insert(body.commit_seq) {
+            self.look(weight(body))?;
+        }
+        Ok(())
+    }
+
+    fn left(
+        &mut self,
+        commit: &Commit<'_>,
+        (object_type, id): (&str, &str),
+    ) -> Result<Option<Revision>, Refusal> {
+        let key = (
+            commit.body.commit_seq,
+            object_type.to_owned(),
+            id.to_owned(),
+        );
+        if let Some(found) = self.left.get(&key) {
+            return Ok(found.clone());
+        }
+        let found = self.read(|reader| Ok(revision(reader, commit, (object_type, id))))?;
+        self.left.insert(key, found.clone());
+        Ok(found)
+    }
+
+    fn saw_every(&mut self, commit: &Commit<'_>) -> Result<bool, Refusal> {
+        let seq = commit.body.commit_seq;
+        if let Some(every) = self.commits.get(&seq) {
+            return Ok(*every);
+        }
+        let every = self.saw_rows(commit.body)? && self.saw_links(commit)?;
+        self.commits.insert(seq, every);
+        Ok(every)
+    }
+
+    fn saw_rows(&mut self, body: &ReceiptBody) -> Result<bool, Refusal> {
+        for row in &body.written {
+            if row.object_type.starts_with("norn.") {
+                continue;
+            }
+            let revision = Revision {
+                object_type: row.object_type.clone(),
+                id: row.key.clone(),
+                version: row.version,
+            };
+            if !self.saw(revision)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn saw_links(&mut self, commit: &Commit<'_>) -> Result<bool, Refusal> {
+        let revealed = Rc::clone(&self.revealed);
+        for link in &commit.body.linked {
+            if self
+                .read(|reader| Ok(link_open(reader, link, &revealed)))?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            for end in [
+                (link.object_type.as_str(), link.source.as_str()),
+                (link.target_type.as_str(), link.target.as_str()),
+            ] {
+                let Some(revision) = self.left(commit, end)? else {
+                    return Ok(false);
+                };
+                if !self.saw(revision)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn names(&mut self, call: &ActionCallRecord, commit: &Commit<'_>) -> Result<bool, Refusal> {
+        if call.actor == self.actor {
+            return Ok(true);
+        }
+        let named = (call.object.object_type.as_str(), call.object.key.as_str());
+        Ok(match self.left(commit, named)? {
+            Some(about) => self.saw(about)? && self.saw_every(commit)?,
+            None => false,
+        })
     }
 
     fn keep(&mut self, object_type: &str, id: &str, known: Option<Known>) {
@@ -297,17 +531,32 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         &mut self,
         object_type: &str,
         id: &str,
+        deleted: bool,
     ) -> Result<Option<(ObjectRecord, BTreeSet<String>)>, Refusal> {
         if !self.admits(object_type) {
             return Ok(None);
         }
         let revealed = Rc::clone(&self.revealed);
         let found = self.read(|reader| {
-            let Some(row) = reader
+            let current = reader
                 .object(MAIN_WORLD, object_type, id)
-                .map_err(|_error| not_found())?
-            else {
-                return Ok(None);
+                .map_err(|_error| not_found())?;
+            let (row, version) = match (current, deleted) {
+                (Some(row), false) => (row, None),
+                (None, true) => {
+                    let last = reader
+                        .version(MAIN_WORLD, object_type, id)
+                        .map_err(|_error| not_found())?
+                        .saturating_sub(1);
+                    let Some(row) = reader
+                        .object_at_version(MAIN_WORLD, object_type, id, last)
+                        .map_err(|_error| not_found())?
+                    else {
+                        return Ok(None);
+                    };
+                    (row, Some(last))
+                }
+                (Some(_), true) | (None, false) => return Ok(None),
             };
             if row.version == 0
                 || row.object_type != object_type
@@ -318,7 +567,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             {
                 return Ok(None);
             }
-            Ok(withheld_fields(reader, &row, None, &revealed)?.map(|hidden| (row, hidden)))
+            Ok(withheld_fields(reader, &row, version, &revealed)?.map(|hidden| (row, hidden)))
         })?;
         Ok(found.filter(|(current, _protected)| self.history(current).readable(current)))
     }
@@ -330,7 +579,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         newest: Option<u64>,
         depth: u64,
     ) -> Result<Option<Known>, Refusal> {
-        let Some((current, protected)) = self.visible(object_type, id)? else {
+        let Some((current, protected)) = self.visible(object_type, id, false)? else {
             return Ok(None);
         };
         let history = self.history(&current);
@@ -371,22 +620,24 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         self.spend(1)?;
         let (current, key) = (&known.current, &known.current.id);
         let object_type = current.object_type.as_str();
-        let (written, calls) = self.read(|reader| {
+        let (written, calls, body) = self.read(|reader| {
             let receipt = reader
                 .receipt_for_fact_version(MAIN_WORLD, object_type, key, seen.version)
                 .map_err(|_error| not_found())?;
             let calls = recorded_calls(reader, current, &receipt)?
                 .iter()
-                .filter_map(|call| norn_kernel::ActionCallRecord::from_values(&call.values))
+                .filter_map(|call| ActionCallRecord::from_values(&call.values))
                 .collect::<Vec<_>>();
-            Ok((written_calls(&receipt), calls))
+            Ok((written_calls(&receipt), calls, receipt.body))
         })?;
         self.spend(written.saturating_sub(1))?;
+        if written > 0 {
+            self.weigh(&body)?;
+        }
+        let commit = Commit::of(&body);
         let mut actions = Vec::new();
         for call in calls {
-            let target = &call.object;
-            let own = target.object_type.as_str() == object_type && target.key == *key;
-            if written == 1 || own || self.sees(target.object_type.as_str(), &target.key)? {
+            if self.names(&call, &commit)? {
                 actions.push(ChangeAction {
                     action_id: call.action_id,
                     actor: call.actor,
@@ -868,7 +1119,7 @@ fn too_wide() -> Refusal {
         http::StatusCode::PAYLOAD_TOO_LARGE,
         "activity.range_too_wide",
         "this request covers more changes than can be checked at once",
-        "choose one record, one type or a shorter time range",
+        "choose one record, one type or a shorter time range, or a smaller limit; a single commit that wrote more than about 50,000 records cannot be listed",
     )
 }
 
@@ -883,7 +1134,7 @@ fn number<T: std::str::FromStr>(name: &str, text: Option<&str>) -> Result<Option
 #[utoipa::path(get, path = "/v1/activity", operation_id = "get_activity",
     params(ScopeQuery, ActivityParams),
     responses(
-        (status = 200, description = "Recorded changes to objects the caller can read, with their sources, latest day first. An entry for a fully readable object carries `change`: who made it, the action, the time, and each current property before and after. A property that is marked now, or was at either of the two versions compared, is named with `masked` true and without values, even when the caller may reveal it; its value is read through the reveal endpoint, which records the disclosure. A value is compared with the last earlier value the caller may see. A version that the caller may not see, or that changed only withheld values, is left out without notice. An entry is named by its `objectType`, `id` and `commit`; when one commit changed an object more than once, its entries follow each other, latest first. `actions` names each action recorded with the change and who took it, in the order they were written. `attribution` is `recorded` when at least one is named, `none` when no action was recorded with the change, and `unclear` when none of those recorded can be named. When several actions were recorded with one change, an action on another object is named only if that object is fully readable, so that its own activity names the action too; an action that is not named is left out without notice. The only action of a change is never left out for access reasons. `kind` is `created` for the first version. When a current property is protected from the caller, the object is reduced: `partial` is true, `change` is absent, and there is one entry per UTC day on which a visible property changed. Reduced entries follow the others of their day, are left out when `actor` or `actionId` is given, and appear only for whole days inside `from` and `to`. A caller with the audit permission also gets `change` on reduced objects and on versions they could not otherwise see, without the protected values; `fields` may then be empty. Deleted objects are not listed. A value is compared only with the 256 versions before it, whatever they hold; when the caller may see no earlier value there, the change is listed without that property, or left out like one that changed only withheld values. With `id`, only the latest 4,096 versions are looked at, and `truncated` is true when the object has older ones. A list without `id` checks whole UTC days, so whether it is refused as too wide depends on the days asked for and not on the times within them; the count is of commits in the workspace, including those the caller may not see, so a refusal shows that these days were busy but nothing about an object; and of the versions of the objects the caller can read: those written on these days and at most 256 more each.", body = ActivityPage),
+        (status = 200, description = "Recorded changes to objects the caller can read, with their sources, latest day first. An entry for a fully readable object carries `change`: who made it, the action, the time, and each current property before and after. A property that is marked now, or was at either of the two versions compared, is named with `masked` true and without values, even when the caller may reveal it; its value is read through the reveal endpoint, which records the disclosure. A value is compared with the last earlier value the caller may see. A version that the caller may not see, or that changed only withheld values, is left out without notice. An entry is named by its `objectType`, `id` and `commit`; when one commit changed an object more than once, its entries follow each other, latest first. `actions` names each action recorded with the change and who took it, in the order they were written. `attribution` is `recorded` when at least one is named, `none` when no action was recorded with the change, and `unclear` when none of those recorded can be named. On an entry with `change`, the caller's own action is always named. Another one is named only if the caller can fully read the object it was about, every object written in the same commit and both ends of every link changed in it, each as it is now and as that commit left it; a deleted object counts as it was last, and where the workspace holds a marked link of the same kind, a link that was removed, also by that commit, or written again since counts as one the caller cannot read. With the audit permission, protected values do not stand in the way of a name, but the objects themselves must still be open to the caller at both times. An action that is not named is left out without notice, also when it is the only one, and never matches `actor` or `actionId`. `kind` is `created` for the first version. When a current property is protected from the caller, the object is reduced: `partial` is true, `change` is absent, and there is one entry per UTC day on which a visible property changed. Reduced entries follow the others of their day, are left out when `actor` or `actionId` is given, and appear only for whole days inside `from` and `to`. A caller with the audit permission also gets `change` on reduced objects and on versions they could not otherwise see, without the protected values; `fields` may then be empty. Deleted objects are not listed. A value is compared only with the 256 versions before it, whatever they hold; when the caller may see no earlier value there, the change is listed without that property, or left out like one that changed only withheld values. With `id`, only the latest 4,096 versions are looked at, and `truncated` is true when the object has older ones. A list without `id` checks whole UTC days, so whether it is refused as too wide depends on the days asked for and not on the times within them; the count is of commits in the workspace, including those the caller may not see, so a refusal shows that these days were busy but nothing about an object; of the versions of the objects the caller can read: those written on these days and at most 256 more each; and of every object and link written in each commit looked at that has a recorded action, counted in full whatever the caller can read of them. A single commit that wrote more than about 50,000 objects, or fewer when it also changed links, can be refused whatever the filters and `limit`.", body = ActivityPage),
         (status = 400, description = "Invalid filter or cursor", body = Refusal),
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "The requested object is unavailable", body = Refusal),

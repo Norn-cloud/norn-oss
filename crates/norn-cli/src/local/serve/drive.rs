@@ -54,6 +54,11 @@ pub(super) fn run(args: &DriveArgs) -> Result<(), String> {
     let app = artifacts(&args.org, &args.env)?;
     let db = prepare_data_dir(&args.data_dir)?;
     let host = DriveHost::open(&db, &scope, &args.config, &args.client_secret_file, &app)?;
+    if host.has_timers_it_does_not_run() {
+        super::log(
+            "this server does not run timed actions; they stay waiting in the store until norn serve opens it",
+        );
+    }
     #[cfg(unix)]
     {
         let shutdown = host.shutdown_handle();

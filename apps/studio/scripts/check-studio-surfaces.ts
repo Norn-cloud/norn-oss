@@ -5,6 +5,13 @@ import type { StudioPanel } from "../exact/studio-view.ts"
 import { checkSurfaces, surfaces } from "./studio-surfaces.ts"
 import { makeDesign, checkAccessChange } from "./studio-project.ts"
 import { form } from "./studio-form.ts"
+import { resolve } from "node:path"
+import { admitSurfaces, checkNativeSources, readStudioSources } from "./studio-native-gate.ts"
+import { takeWaivers } from "./studio-ui-gates.ts"
+
+const { waivers, rest } = takeWaivers(process.argv.slice(2))
+assert.deepEqual(rest,[])
+admitSurfaces(checkNativeSources(await readStudioSources(resolve(import.meta.dir,".."))),waivers.allowOmittedStudioSurfaces)
 
 const memberIds=["alex","sam","kim"]
 const people=memberIds.map(id=>({id,name:id}))
@@ -95,4 +102,4 @@ assert.throws(()=>checkSurfaces(projectOf([{...template,surfaces:[page(template,
 const duplicates=projectWith(appDesign())
 duplicates.apps.push({...projectionOf(appDesign()),space:"Finance",id:"other-leaves"})
 assert.throws(()=>checkSurfaces(duplicates),/distinct title/)
-process.stdout.write("Shared page checks passed for typed source, audience counts, existing duties and record fields, template limits, unique routes and titles, and save/remove-safe drafts.\n")
+process.stdout.write("Native Studio surfaces are present. Shared page checks passed for typed source, audience counts, existing duties and record fields, template limits, unique routes and titles, and save/remove-safe drafts.\n")

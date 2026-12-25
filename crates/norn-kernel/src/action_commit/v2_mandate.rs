@@ -1,19 +1,45 @@
 use std::collections::BTreeMap;
 
+use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_core::Date;
 use norn_ir::RuntimeValue;
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::decision::DecisionBasis;
+use norn_ir::v2::label::LabelSet;
 
 use super::super::types::ActionPrincipalInputs;
-use super::{ActionCall, Bound, JsonObject, rules::ActionDecl};
+use super::rules::{ActionDecl, V2Policy};
+use super::{ActionCall, Bound, JsonObject, Refused, typed};
 use crate::cell_host::{LinkMutation, LinkWrite};
+use crate::refusal::RefusalCategory;
 
 fn text<'a>(values: &'a JsonObject, key: &str) -> Option<&'a str> {
     let RuntimeValue::String(value) = values.get(key)? else {
         return None;
     };
     (!value.is_empty() && value.trim() == value && value != "*").then_some(value)
+}
+
+pub(super) fn decides_on_unmarked<X>(
+    decl: &ActionDecl,
+    policy: &V2Policy,
+    labels: &LabelCatalog,
+) -> Result<(), Refused<X>> {
+    let read = decl
+        .decision_basis
+        .into_iter()
+        .flat_map(|basis| basis.deciding_fields(&decl.contract, decl.count_binding.as_ref()));
+    for (object_type, name) in read {
+        let label = policy.label(labels, object_type, name);
+        if !labels.flows_to(&label, &LabelSet::default()) {
+            return Err(typed(
+                "ifc.v2.flow",
+                RefusalCategory::Permission,
+                "a decision cannot read a marked field",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn count(

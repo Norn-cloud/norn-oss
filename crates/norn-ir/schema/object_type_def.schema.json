@@ -163,6 +163,10 @@
       ],
       "type": "object"
     },
+    "ConceptId": {
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$",
+      "type": "string"
+    },
     "ConceptRole": {
       "description": "Semantic role of an ordinary concept, independent of lifecycle presence.",
       "oneOf": [
@@ -3709,6 +3713,9 @@
         }
       ],
       "description": "Marks this type's facts as GL legs for runtime balanced-posting checks.\nInherited by subtypes. Omitted for object types that are not GL legs."
+    },
+    "conceptId": {
+      "$ref": "#/$defs/ConceptId"
     },
     "consumption": {
       "$ref": "#/$defs/ConsumptionMode",

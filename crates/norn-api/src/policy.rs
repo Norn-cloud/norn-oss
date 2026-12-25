@@ -18,7 +18,9 @@ mod actions;
 #[path = "policy_report.rs"]
 mod report;
 
-pub(crate) use report::{access_report, scopes_reads, subject_rules, unapplied_reads};
+pub(crate) use report::{
+    access_report, inherited_markings, scopes_reads, subject_rules, unapplied_reads,
+};
 
 use crate::actions::timers::TIMER_PRINCIPAL;
 use crate::authz::{
@@ -61,6 +63,23 @@ impl LocalActor {
             auth_method: None,
             verified: false,
         }
+    }
+
+    #[must_use]
+    pub fn asserted(user_id: &str, roles: Vec<String>) -> Option<Self> {
+        let mut actor = Self::new(user_id, roles);
+        if let Some((prefix, subject)) = user_id.split_once(':')
+            && let Some(kind) = ActorKind::parse(prefix)
+        {
+            if matches!(subject, "" | "*") || subject.trim() != subject {
+                return None;
+            }
+            actor.actor_kind = kind;
+            if kind == ActorKind::Service {
+                actor = actor.with_auth_method("local");
+            }
+        }
+        actor.is_valid().then_some(actor)
     }
 
     #[must_use]
@@ -125,7 +144,9 @@ impl LocalActor {
             && match self.actor_kind {
                 ActorKind::User => true,
                 ActorKind::Service => {
-                    self.auth_method.as_deref() == Some("api_key")
+                    let method = self.auth_method.as_deref();
+                    (matches!(method, Some("api_key" | LEGACY_STATIC_KEY_AUTH_METHOD))
+                        || (!self.verified && method == Some("local")))
                         && self.attributes.is_empty()
                         && self.represents.is_none()
                 }
@@ -380,8 +401,8 @@ fn permits_audit(rules: &[AccessRule], actor_id: &str) -> bool {
     })
 }
 
-fn ignored_reads(artifacts: &[norn_ir::ArtifactEnvelope]) -> Vec<String> {
-    norn_checker::built_in_read_targets(artifacts)
+fn ignored_rules(artifacts: &[norn_ir::ArtifactEnvelope]) -> Vec<String> {
+    norn_checker::rules_without_effect(artifacts)
         .into_iter()
         .map(|finding| {
             format!(
@@ -399,7 +420,7 @@ pub struct PolicySnapshot {
     pub reveal_rules: Vec<AccessRule>,
     declassify_rules: Vec<AccessRule>,
     audit_rules: Vec<AccessRule>,
-    ignored_reads: Vec<String>,
+    ignored_rules: Vec<String>,
     subject_rules: Vec<String>,
     pub fail_closed: bool,
     failure: Option<String>,
@@ -413,7 +434,7 @@ impl Default for PolicySnapshot {
             reveal_rules: Vec::new(),
             declassify_rules: Vec::new(),
             audit_rules: Vec::new(),
-            ignored_reads: Vec::new(),
+            ignored_rules: Vec::new(),
             subject_rules: Vec::new(),
             fail_closed: false,
             failure: None,
@@ -468,7 +489,7 @@ impl PolicySnapshot {
             reveal_rules,
             declassify_rules,
             audit_rules,
-            ignored_reads: ignored_reads(artifacts),
+            ignored_rules: ignored_rules(artifacts),
             subject_rules: subject_rules(artifacts),
             fail_closed: false,
             failure: None,
@@ -576,6 +597,12 @@ impl PolicyEngine {
         })
     }
 
+    pub(crate) fn follows(&self, installed: Option<&(u64, String)>) -> bool {
+        self.slot
+            .read()
+            .is_ok_and(|active| active.identity.as_ref() == installed)
+    }
+
     fn snapshot(&self) -> Arc<PolicySnapshot> {
         self.slot.read().map_or_else(
             |_| Arc::new(PolicySnapshot::failed("the policy is unavailable")),
@@ -583,8 +610,8 @@ impl PolicyEngine {
         )
     }
 
-    pub(crate) fn ignored_reads(&self) -> Vec<String> {
-        self.snapshot().ignored_reads.clone()
+    pub(crate) fn ignored_rules(&self) -> Vec<String> {
+        self.snapshot().ignored_rules.clone()
     }
 
     pub(crate) fn refusals(&self, unverified_callers: bool) -> Vec<String> {
@@ -888,11 +915,6 @@ impl Authorizer for PolicyEngine {
         ) && !unscoped
     }
 
-    fn conceals_ids(&self, object_type: &str) -> bool {
-        let snapshot = self.snapshot();
-        snapshot.fail_closed || snapshot.declared_reads.conceals_ids(object_type)
-    }
-
     fn action_read_type(
         &self,
         request: &ActionReadTypeAuthzRequest<'_>,
@@ -973,13 +995,14 @@ impl ObjectAccess for PolicyObjectAccess {
         row: Option<&ObjectRecord>,
     ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
         let caller = current_actor(actor).ok_or_else(read_denied)?;
-        let principal = VerifiedPrincipal::new(
-            caller.user_id,
-            caller.actor_kind,
-            Some(scope.org_id.clone()),
-            caller.roles,
-            caller.attributes,
-        );
+        let principal = VerifiedPrincipal::verify(norn_kernel::authz::PrincipalInput {
+            subject_id: caller.user_id,
+            actor_kind: caller.actor_kind,
+            agent_session_id: Some(scope.org_id.clone()),
+            roles: caller.roles,
+            attributes: caller.attributes,
+        })
+        .ok_or_else(read_denied)?;
         let key = scope.authz_key();
         let (ty, resource_id) = row.map_or((object_type, object_type), |r| {
             (r.object_type.as_str(), r.id.as_str())

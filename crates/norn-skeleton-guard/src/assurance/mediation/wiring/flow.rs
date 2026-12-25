@@ -39,6 +39,21 @@ fn clearance(file: &syn::File) -> bool {
     ) && super::disclosure::keyed_occurrences(file)
         && same_body(
             file,
+            "kept_total",
+            "{
+    let scope_key = host.scope().key();
+    if actor.trim().is_empty() || scope_key.trim().is_empty() {
+        return Err(crate::authz::read_denied());
+    }
+    let (clearance, reveals) = actor_clearance(host, actor, catalog, None);
+    let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
+    store
+        .kept_total(&authority, &reveals, object_type, reads)
+        .map_err(disclosure_refusal)
+}",
+        )
+        && same_body(
+            file,
             "issue_authority",
             "{
             store.issue_caller_authority(AuthorityGrants {
@@ -239,13 +254,13 @@ mod tests {
             "host.reveals(\"other\", id)",
             clearance,
         );
-        rejects(
-            source,
-            "change read role",
-            "DisclosureRole::Read,",
-            "DisclosureRole::Export,",
-            clearance,
-        );
+        for name in ["kept_total", "disclosed_batch"] {
+            let start = source.find(&format!("fn {name}<")).unwrap();
+            let (function, _) = source.get(start..).unwrap().split_once("\n}").unwrap();
+            let mutant =
+                function.replacen("DisclosureRole::Read,", "DisclosureRole::Declassify,", 1);
+            rejects(source, name, function, &mutant, clearance);
+        }
     }
 
     #[test]

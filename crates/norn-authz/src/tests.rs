@@ -11,6 +11,47 @@ use crate::{
     PrincipalInput, ResourceInput, ScopeKey, UnboundProfile, ValidatedPolicySet, compile,
 };
 
+#[test]
+fn principal_admission_binds_identity_and_rejects_reserved_claims() {
+    let input = PrincipalInput {
+        subject_id: "user:one".into(),
+        actor_kind: ActorKind::User,
+        agent_session_id: None,
+        roles: vec!["reader".into()],
+        attributes: BTreeMap::new(),
+    };
+    let verify = crate::VerifiedPrincipal::verify;
+    assert!(verify(input.clone()).is_some());
+    for name in [
+        "scope",
+        "entitlement_kinds",
+        "id",
+        "subject_id",
+        "verified_subject",
+    ] {
+        let mut bad = input.clone();
+        bad.attributes
+            .insert(name.into(), AttrValue::String("user:other".into()));
+        assert!(verify(bad).is_none());
+    }
+    for subject in ["", " * ", "service:key", "user:"] {
+        assert!(
+            verify(PrincipalInput {
+                subject_id: subject.into(),
+                ..input.clone()
+            })
+            .is_none()
+        );
+    }
+    assert!(
+        verify(PrincipalInput {
+            agent_session_id: Some("*".into()),
+            ..input
+        })
+        .is_none()
+    );
+}
+
 const PROJECTED: &str = include_str!("../tests/fixtures/order.cedarschema");
 const ORDER_ACCESS: &str = include_str!("../tests/fixtures/order_access.json");
 const MARKING_SCHEMA: &str = r#"

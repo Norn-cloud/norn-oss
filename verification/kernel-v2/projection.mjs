@@ -17,7 +17,8 @@ function run(args, status = 0, input = "") {
 }
 
 function report(mode, file, status = 0) {
-  const r = JSON.parse(run([mode, file, "--json", "--workers", "1", "--ignore-expect"], status));
+  const solver = mode === "prove" ? ["--solver", "z3"] : [];
+  const r = JSON.parse(run([mode, ...solver, file, "--json", "--workers", "1", "--ignore-expect"], status));
   assert.equal(r.model, "projection");
   assert.deepEqual(r.unchecked, []);
   if (mode === "prove") {

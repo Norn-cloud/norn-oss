@@ -204,8 +204,25 @@ pub async fn restore_with_source_identity(
         scope,
         &expected,
         norn_cell::StoreOptions::default(),
+        norn_cell::RestoreSights::Without(norn_cell::WithoutSights { restored_at: None }),
     )
     .await
+}
+
+pub fn with_gap(
+    mut image: std::collections::BTreeMap<String, Vec<String>>,
+    report: &norn_cell::RestoreReport,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let gap = serde_json::json!([{
+        "fromCommit": 1,
+        "headHash": report.manifest.head_hash,
+        "restoredAt": null,
+        "throughCommit": report.manifest.head_commit_seq,
+    }]);
+    let metadata = image.get_mut("_norn_meta").expect("metadata");
+    metadata.push(serde_json::json!(["restore:action_sight_gaps", gap.to_string()]).to_string());
+    metadata.sort();
+    image
 }
 
 macro_rules! delegate_sql_engine {

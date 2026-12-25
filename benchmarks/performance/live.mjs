@@ -12,7 +12,7 @@ const crowded = process.argv[4] === "--crowd"
 assert.ok(Number.isInteger(writes) && writes >= 100 && writes <= 2000)
 const firstRecords = 160
 const largeTypes = [2000, 30000]
-const perSocket = 8
+const maxPersonConnections = 16
 const query = "?orgId=org_demo&environmentId=dev"
 const now = () => performance.now()
 const round = (value) => Math.round(value * 1000) / 1000
@@ -32,6 +32,11 @@ function summary(samples) {
 function heldKiB(pid) {
   const held = readFileSync("/proc/" + pid + "/smaps_rollup", "utf8").match(/^Private_Dirty:\s+(\d+) kB$/m)
   return Number(held[1])
+}
+function engineOf(child) {
+  if (!traced) return child.pid
+  const children = readFileSync("/proc/" + child.pid + "/task/" + child.pid + "/children", "utf8").trim()
+  return children ? Number(children.split(" ")[0]) : undefined
 }
 function calls(folder) {
   const found = []
@@ -121,9 +126,10 @@ async function measure({ child, base, headers, trace }) {
   const page = "/v1/objects/inventory.Bin" + query + "&limit=50"
   const row = (index) => "/v1/objects/inventory.Bin/" + key(index % records) + query
   let quantity = 20000
-  const fanout = async (subscriptions, path, reader = () => headers, rounds = writes) => {
+  const fanout = async (subscriptions, path, reader, rounds = writes) => {
+    const perSocket = reader ? 8 : Math.max(8, Math.ceil(subscriptions / maxPersonConnections))
     const sockets = []
-    const heldBefore = heldKiB(child.pid)
+    const heldBefore = heldKiB(engineOf(child))
     let waiting = 0
     let shows = (text) => text.includes('"type":"snapshot"')
     let settle
@@ -154,7 +160,7 @@ async function measure({ child, base, headers, trace }) {
     const ready = expect(subscriptions, shows)
     for (let start = 0; start < subscriptions; start += perSocket) {
       const socket = new WebSocket(base.replace("http:", "ws:") + "/v1/subscribe" + query, {
-        headers: reader(start / perSocket),
+        headers: reader ? reader(start / perSocket) : headers,
         protocols: ["norn.live.v2"],
       })
       socket.binaryType = "nodebuffer"
@@ -176,7 +182,8 @@ async function measure({ child, base, headers, trace }) {
       }
     }
     await ready
-    const heldOpen = heldKiB(child.pid)
+    const heldOpen = heldKiB(engineOf(child))
+    let largest = 0
     const confirmed = []
     const first = []
     const last = []
@@ -195,6 +202,7 @@ async function measure({ child, base, headers, trace }) {
       const replied = now()
       confirmed.push(replied - began)
       await updated
+      largest = Math.max(largest, ...bytes)
       first.push(Math.min(...arrivals) - began)
       last.push(Math.max(...arrivals) - began)
       writer.push(writerSaw - began)
@@ -203,7 +211,7 @@ async function measure({ child, base, headers, trace }) {
       seen.push({ began: wall(began), first: wall(Math.min(...arrivals)), last: wall(Math.max(...arrivals)) })
     }
     if (!traced) await Bun.sleep(10000)
-    const heldAfter = heldKiB(child.pid)
+    const heldAfter = heldKiB(engineOf(child))
     await Promise.all(sockets.map((socket) => new Promise((ok) => {
       socket.onclose = ok
       socket.close()
@@ -214,7 +222,7 @@ async function measure({ child, base, headers, trace }) {
       subscriptions,
       updated: interested,
       sockets: sockets.length,
-      frameBytes: Math.max(...bytes),
+      frameBytes: largest,
       heldKiB: { before: heldBefore, open: heldOpen, afterWrites: heldAfter },
       confirmedMs: summary(confirmed),
       firstUpdateMs: summary(first),
@@ -224,7 +232,60 @@ async function measure({ child, base, headers, trace }) {
       ...(traced ? { splitMs: split(trace, seen) } : {}),
     }
   }
-  const result = { samePage: [], ownRecord: [], pagePerPerson: [], largeType: [] }
+  const nonstop = async (writers, seconds) => {
+    const socket = new WebSocket(base.replace("http:", "ws:") + "/v1/subscribe" + query, { headers, protocols: ["norn.live.v2"] })
+    socket.binaryType = "nodebuffer"
+    const arrivals = []
+    let frameBytes = 0
+    let shown = ""
+    const opened = new Promise((ok, fail) => {
+      socket.onclose = ({ code, reason }) => fail(new Error("Nonstop socket closed with " + code + " " + reason))
+      socket.onmessage = ({ data }) => {
+        if (data === '{"type":"confirm"}') return socket.send('{"type":"confirmed"}')
+        const text = typeof data === "string" ? data : inflateRawSync(data).toString()
+        if (text.includes('"type":"snapshot"')) return ok()
+        if (!text.includes('"type":"change"')) return
+        arrivals.push(now())
+        frameBytes = Math.max(frameBytes, Buffer.byteLength(data))
+        shown += text
+      }
+    })
+    socket.onopen = () => socket.send(JSON.stringify({ type: "subscribe", id: "s", path: page }))
+    await opened
+    const began = now()
+    let saved = 0
+    const last = await Promise.all(
+      Array.from({ length: writers }, async (_, bin) => {
+        let wanted = 0
+        while (now() - began < seconds * 1000) {
+          wanted = ++quantity
+          await act("count", key(bin), wanted)
+          saved++
+        }
+        return wanted
+      }),
+    )
+    const ended = now()
+    while (!last.every((value) => shown.includes('"quantity"],"value":' + value) || shown.includes('"quantity":' + value))) {
+      assert.ok(now() - ended < 30000, "the last saves never arrived")
+      await Bun.sleep(1)
+    }
+    const moments = [began, ...arrivals]
+    const waits = moments.slice(1).map((moment, index) => moment - moments[index])
+    socket.onclose = null
+    socket.close()
+    return {
+      records,
+      subscriptions: 1,
+      writers,
+      savesPerSecond: round((saved * 1000) / (ended - began)),
+      updates: arrivals.length,
+      frameBytes,
+      longestWaitMs: round(Math.max(...waits)),
+      lastSaveShownMs: round(arrivals.at(-1) - ended),
+    }
+  }
+  const result = { samePage: [], ownRecord: [], pagePerPerson: [], largeType: [], nonstopSaves: [] }
   const report = (name, level) => {
     result[name].push(level)
     console.error(name, JSON.stringify(level))
@@ -236,7 +297,8 @@ async function measure({ child, base, headers, trace }) {
   }
   for (const count of traced || crowded ? [] : largeTypes) {
     await grow(count)
-    for (const subscriptions of [1, 50]) report("largeType", await fanout(subscriptions, () => page, () => headers, 100))
+    for (const subscriptions of [1, 50]) report("largeType", await fanout(subscriptions, () => page, undefined, 100))
+    for (const writers of [1, 4]) report("nonstopSaves", await nonstop(writers, 20))
   }
   if (traced) {
     for (let index = 0; index < writes; index++) {
@@ -260,8 +322,8 @@ try {
   console.error("The engine said:", server?.said.last)
   throw failure
 } finally {
-  const engine = traced && server ? readFileSync("/proc/" + server.child.pid + "/task/" + server.child.pid + "/children", "utf8").trim() : ""
-  if (engine) process.kill(Number(engine.split(" ")[0]))
+  const engine = traced && server ? engineOf(server.child) : undefined
+  if (engine) process.kill(engine)
   else server?.child.kill()
   await server?.child.exited
   rmSync(scratch, { recursive: true, force: true })

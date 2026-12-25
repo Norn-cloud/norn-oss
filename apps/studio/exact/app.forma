@@ -3,7 +3,7 @@ forma polar
 theme
   space.gold = light-dark(#faf5eb, #231e18)
   space.credit = light-dark(#ecf6f3, #11201f)
-  space.operations = light-dark(#f5f6f8, #0e1013)
+  space.operations = light-dark(#edf3fb, #0e1013)
   space.studio = light-dark(#f6f6f8, #0f1013)
   space.operations.selected = light-dark(#dce8fc, #253c5c)
   space.studio.selected = light-dark(#e9e2fa, #392859)

@@ -455,6 +455,7 @@
     "/diagnostics/0": null,
     "/envelopes/0/artifactId": "shop.Lot.entity",
     "/envelopes/0/payload/objectType/implements": ["core.Conversion", "canon.Catalog"],
+    "/envelopes/0/payload/objectType/conceptId": "inventory.Lot",
     "/envelopes/0/payload/objectType/distinctFrom/0/target": "shop.Other",
     "/envelopes/0/payload/objectType/distinctFrom/0/reason": "separate inventory boundary",
     "/envelopes/1/artifactId": "shop.close.action",

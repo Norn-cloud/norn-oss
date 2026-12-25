@@ -8,7 +8,7 @@ use norn_projections::sqlite_ddl::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::saved_input::StoredMarkings;
+use super::late_markings::SlotMarkings;
 use super::{HostReader, decode_row, query_projected, to_i64, to_u64};
 use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params, params_ref};
@@ -32,7 +32,7 @@ pub(super) const SLOT_COLUMNS: [&str; 8] = [
     "m.subject",
 ];
 
-pub(super) const HEADER_COLUMNS: [&str; 9] = [
+pub(crate) const HEADER_COLUMNS: [&str; 9] = [
     "fv.world",
     "fv.object_type",
     "fv.id",
@@ -62,7 +62,7 @@ pub(super) fn evidence_key(columns: &[SqlValue]) -> Option<EvidenceKey<'_>> {
     })
 }
 
-pub(super) fn marking_header(
+pub(crate) fn marking_header(
     columns: &[SqlValue],
 ) -> Option<(EvidenceKey<'_>, EvidenceKey<'_>, usize)> {
     let [_, _, _, _, _, _, _, _, SqlValue::Integer(count)] = columns else {
@@ -308,7 +308,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         object_type: &str,
         id: &str,
         version: Option<u64>,
-    ) -> Result<Option<(StoredMarkings, BTreeSet<String>)>, CellError> {
+    ) -> Result<Option<(SlotMarkings, BTreeSet<String>)>, CellError> {
         self.conn.read_snapshot(|| {
             self.check_live()?;
             let current = version.is_none();
@@ -350,7 +350,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
                     .into_keys()
                     .map(|p| (p, Vec::new()))
                     .collect();
-                return Ok(Some((StoredMarkings::new(empty), BTreeSet::new())));
+                return Ok(Some((SlotMarkings::new(empty), BTreeSet::new())));
             }
             let [header] = headers.as_slice() else {
                 return Ok(None);
@@ -395,7 +395,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         version: Option<u64>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
         self.conn.read_snapshot(|| {
-            self.effective_and_occurrence_markings(world, object_type, id, version)?
+            self.joined_markings(world, object_type, id, version)?
                 .map(|(stored, _)| self.protected_markings(world, object_type, id, version, stored))
                 .transpose()
         })
@@ -406,7 +406,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         requested: EvidenceKey<'_>,
         mut snapshot: Snapshot,
         rows: impl Iterator<Item = SqlRow>,
-    ) -> Result<Option<(StoredMarkings, BTreeSet<String>)>, CellError> {
+    ) -> Result<Option<(SlotMarkings, BTreeSet<String>)>, CellError> {
         let declared = self
             .model
             .effective_property_markings(requested.object_type)?;
@@ -453,7 +453,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
                 result.insert(property, markings);
             }
         }
-        let result = StoredMarkings::new(result);
+        let result = SlotMarkings::new(result);
         Ok(snapshot.is_complete().then_some((result, occ)))
     }
 
@@ -465,7 +465,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         version: Option<u64>,
     ) -> Result<Option<BTreeSet<String>>, CellError> {
         Ok(self
-            .effective_and_occurrence_markings(world, object_type, id, version)?
+            .joined_markings(world, object_type, id, version)?
             .map(|(_, occ)| occ))
     }
 
@@ -473,7 +473,11 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         self.model.identity_properties(object_type)
     }
 
-    pub fn stores_markings(&self) -> Result<bool, CellError> {
+    pub fn applies_markings(&self) -> Result<bool, CellError> {
+        Ok(self.model.declares_markings() || self.stores_markings()?)
+    }
+
+    fn stores_markings(&self) -> Result<bool, CellError> {
         self.check_live()?;
         for (table, index) in [
             (MARKING_CURRENT, crate::system::MARKING_CURRENT_NONEMPTY),

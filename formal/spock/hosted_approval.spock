@@ -1,0 +1,92 @@
+const UNFENCED: Bool;
+const NARROW: Bool;
+const REUSE_GRANT: Bool;
+const SKIP_RECHECK: Bool;
+const WRONG_REPLAY: Bool;
+
+type Phase = | Offered | Checking | Refused | Committed
+type Part = | Definitions | Evidence | Fact | Markings | Intent | Actor | Grant
+struct Binding {
+    definitions: Int, source: Int, fact: Int, markings: Int, intent: Int, actor: Int,
+}
+struct State {
+    phase: Phase, active: Binding, offered: Binding, checked: Binding,
+    allowed: Bool, changed: Bool, refreshed: Bool, replayed: Bool,
+}
+fn matches(a: Binding, b: Binding) -> Bool {
+    if NARROW { a.definitions == b.definitions && a.source == b.source && a.intent == b.intent }
+    else { a == b }
+}
+impl State {
+    action init() -> State {
+        let b = Binding { definitions: 1, source: 1, fact: 1, markings: 1, intent: 1, actor: 1 };
+        State { phase: Offered, active: b, offered: b, checked: b,
+            allowed: true, changed: false, refreshed: false, replayed: false }
+    }
+    action change(self, part: Part) -> State {
+        require !self.changed && self.phase != Committed;
+        require self.phase != Checking || (part != Actor && part != Grant && (part != Definitions || UNFENCED));
+        let b = self.active;
+        let active = match part {
+            Definitions => Binding { ..b, definitions: 2 },
+            Evidence => Binding { ..b, source: 2 },
+            Fact => Binding { ..b, fact: 2 },
+            Markings => Binding { ..b, markings: 2 },
+            Intent => Binding { ..b, intent: 2 },
+            Actor => Binding { ..b, actor: 2 },
+            Grant => b,
+        };
+        Self { ..self, active: active, changed: true, allowed: part != Grant }
+    }
+    action accept(self) -> State {
+        require self.phase == Offered;
+        let ok = (self.allowed || REUSE_GRANT) && matches(self.active, self.offered);
+        Self { ..self, checked: self.active, phase: if ok { Checking } else { Refused } }
+    }
+    action commit(self) -> State {
+        require self.phase == Checking;
+        let retained = Binding { ..self.active, definitions: self.checked.definitions };
+        let ok = SKIP_RECHECK || retained == self.checked;
+        Self { ..self, phase: if ok { Committed } else { Refused } }
+    }
+    action refresh(self) -> State {
+        require self.phase == Refused && self.allowed;
+        Self { ..self, phase: Offered, offered: self.active, refreshed: true }
+    }
+    action retry(self, submitted: Binding) -> State {
+        require self.phase == Committed && !self.replayed;
+        require submitted == self.checked || WRONG_REPLAY;
+        Self { ..self, offered: submitted, replayed: true }
+    }
+    action next(self) -> State {
+        any { any p: Part { self.change(p) }, self.accept(), self.commit(), self.refresh(),
+            self.retry(self.offered), self.retry(Binding { ..self.offered, intent: 0 }) }
+    }
+    fn no_stale_execution(self) -> Bool {
+        self.phase == Committed ==> (self.allowed && self.active == self.offered && self.checked == self.offered)
+    }
+    fn renewed() -> Temporal { possibly(fn(s: State) { s.refreshed && s.phase == Committed }) }
+    fn revoked() -> Temporal { possibly(fn(s: State) { !s.allowed && s.phase == Refused }) }
+    fn raced() -> Temporal { possibly(fn(s: State) { s.phase == Refused && s.checked.fact != s.active.fact }) }
+    fn replay() -> Temporal { possibly(fn(s: State) { s.replayed }) }
+}
+model hosted_approval {
+    const UNFENCED = false;
+    const NARROW = false;
+    const REUSE_GRANT = false;
+    const SKIP_RECHECK = false;
+    const WRONG_REPLAY = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_stale_execution];
+    deadlock = false;
+}
+model hosted_approval_paths {
+    ..hosted_approval;
+    properties = [State::renewed, State::revoked, State::raced, State::replay];
+}
+model unfenced { ..hosted_approval; const UNFENCED = true; expect = invariant(State::no_stale_execution); }
+model narrow_digest { ..hosted_approval; const NARROW = true; expect = invariant(State::no_stale_execution); }
+model reused_grant { ..hosted_approval; const REUSE_GRANT = true; expect = invariant(State::no_stale_execution); }
+model skip_recheck { ..hosted_approval; const SKIP_RECHECK = true; expect = invariant(State::no_stale_execution); }
+model wrong_replay { ..hosted_approval; const WRONG_REPLAY = true; expect = invariant(State::no_stale_execution); }

@@ -79,7 +79,10 @@ fn check_identity(first: &str, other: &str) {
                     model(),
                     "org_demo/dev",
                     &bindings,
-                    StoreOptions::default()
+                    StoreOptions::default(),
+                    norn_cell::RestoreSights::Without(norn_cell::WithoutSights {
+                        restored_at: None
+                    })
                 )
                 .await,
                 Err(RestoreError::IdentityMismatch)
@@ -93,7 +96,10 @@ fn check_identity(first: &str, other: &str) {
                     model(),
                     "org_demo/dev",
                     &bindings,
-                    StoreOptions::default()
+                    StoreOptions::default(),
+                    norn_cell::RestoreSights::Without(norn_cell::WithoutSights {
+                        restored_at: None
+                    })
                 )
                 .await,
                 Err(RestoreError::IdentityMismatch)
@@ -107,6 +113,7 @@ fn check_identity(first: &str, other: &str) {
                 "org_demo/dev",
                 &bindings,
                 StoreOptions::default(),
+                norn_cell::RestoreSights::Without(norn_cell::WithoutSights { restored_at: None }),
             )
             .await
             .expect("exact source identity restores");

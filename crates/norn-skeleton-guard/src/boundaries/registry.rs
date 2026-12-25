@@ -49,7 +49,7 @@ pub(super) const CRATES: &[Boundary] = &[
 
 pub(super) const SURFACES: &[Surface] = &[Surface {
     path: "tools/norn-ts",
-    imports: &["checker-wasm-abi", "effect@4.2.0", "tsrs@7.1.0-rc.3"],
+    imports: &["checker-wasm-abi", "effect@4.2.2", "tsrs@7.1.0"],
     definitions_io: false,
     dependency_pins: "exact",
 }];

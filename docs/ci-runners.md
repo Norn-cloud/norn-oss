@@ -9,7 +9,7 @@ for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
 
 | Pool | Label | Repository variable | Runs | Runners |
 |---|---|---|---|---|
-| Pull request | `norn-pr` | `NORN_PR_RUNNER` | PR build/test jobs (fast tier) on same-repo maintainer PRs; PR Verus & Spock jobs run on `ubuntu-24.04` | 2, max 3 |
+| Pull request | `norn-pr` | `NORN_PR_RUNNER` | PR build/test jobs on same-repo maintainer PRs; PR Verus & Spock jobs run on `ubuntu-24.04` | 2, max 3 |
 | Main / Nightly | `norn-main` | `NORN_MAIN_RUNNER` / `NORN_NIGHTLY_RUNNER` | merge groups & `main`/`staging` pushes (`NORN_MAIN_RUNNER`), nightly heavy verification (`NORN_NIGHTLY_RUNNER`); release heavy verification runs on hosted `ubuntu-24.04` | 1, max 2 |
 
 Each pool uses one size. Native jobs reuse the exact tested main gate or

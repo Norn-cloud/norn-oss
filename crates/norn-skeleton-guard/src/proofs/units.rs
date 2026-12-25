@@ -14,10 +14,10 @@ use crate::production_ast::normalize;
 pub(crate) const VERUS_VERSION: &str = "0.2026.11.22.1ce6a59";
 pub(crate) const VERUS_DIGEST: &str =
     "c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db";
-pub(crate) const SPOCK_RELEASE: &str = "v0.18.0";
+pub(crate) const SPOCK_RELEASE: &str = "v0.20.0";
 pub(crate) const SPOCK_DIGEST: &str =
-    "f7ae5ca79a7386361ebc39b60920ed438e6a8679867cfeaae2e8efba856f08ee";
-const SPOCK_VERSION: &str = "spock 0.18.0";
+    "1a340d6e62b2861c67018a0dba00c7e1afe1aaca6a65d5e81927e3b14e1d0151";
+const SPOCK_VERSION: &str = "spock 0.20.0";
 const VERUS_FLAGS: [&str; 8] = [
     "--time",
     "--output-json",
@@ -438,6 +438,8 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
                 resolved.binary.as_path(),
                 owned(&[
                     "prove",
+                    "--solver",
+                    "z3",
                     spec.as_str(),
                     "--model",
                     *model,

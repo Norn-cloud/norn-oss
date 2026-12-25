@@ -8,21 +8,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_dalek::SigningKey;
 use http::StatusCode;
-use norn_cell::compute::lineage::keyed_receipt_handle;
 use norn_cell::{InstalledDefinitionSet, MAIN_WORLD, SqliteCell, engine::SqlEngine};
 use norn_cell_wasm::{
-    ActionMsg, Authorize, CapabilityToken, Ctx, Decision, Definitions, Grant, Policies, Principal,
-    REFUSAL_FORMAT, RefusalV2, Snapshot, decide_with_catalog,
+    ActionMsg, CapabilityToken, Decision, Definitions, Grant, Policies, Principal, REFUSAL_FORMAT,
+    RefusalV2, Snapshot,
 };
+use norn_ir::RuntimeObject;
 use norn_ir::access::{AccessIr, PolicyRoot};
 use norn_ir::v2::claims::BindingMode;
-use norn_ir::{MarkingId, RuntimeObject};
-use norn_kernel::authz::ScopeKey;
 use norn_kernel::{
-    ACTION_CALL_TYPE, ActionCallRecord, CellCommit, CellHost, CommitError, FactEvent, FactKey,
-    FactVersion, RefusalCategory,
+    ACTION_CALL_TYPE, ActionCallRecord, CellHost as _, FactEvent, FactKey, FactVersion,
+    RefusalCategory,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -76,10 +74,13 @@ pub struct Mount {
     native: Option<Arc<super::timers::RetainedActions>>,
     #[cfg(feature = "scenario-harness")]
     scenario: Option<Arc<native::ScenarioActions>>,
-    pinned: Option<Arc<HostedCell>>,
     derived: Option<(u64, Result<Arc<HostedCell>, String>)>,
     key: Option<SigningKey>,
     receipt_key: Option<zeroize::Zeroizing<[u8; 32]>>,
+}
+
+pub(crate) fn entropy(bytes: &mut [u8]) -> Result<(), norn_cell::CellError> {
+    getrandom::fill(bytes).map_err(|error| norn_cell::CellError::Engine(error.to_string()))
 }
 
 pub(crate) fn bind_receipt_key<E: SqlEngine>(
@@ -90,19 +91,13 @@ pub(crate) fn bind_receipt_key<E: SqlEngine>(
     let key = host
         .cell()?
         .owner()
-        .receipt_handle_key(|bytes| {
-            getrandom::fill(bytes).map_err(|error| norn_cell::CellError::Engine(error.to_string()))
-        })
+        .receipt_handle_key(|bytes| entropy(bytes))
         .map_err(Refusal::host)?;
     mount.receipt_key = Some(key);
     Ok(())
 }
 
 impl Mount {
-    pub(crate) fn pin(&mut self, hosted: HostedCell) {
-        self.pinned = Some(Arc::new(hosted));
-    }
-
     pub(crate) fn invalidate_derived(&mut self) {
         self.derived = None;
         self.native = None;
@@ -112,7 +107,7 @@ impl Mount {
         }
     }
 
-    fn receipt_handle_key(&mut self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
+    pub(crate) fn receipt_handle_key(&mut self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
         if let Some(key) = &self.receipt_key {
             return Ok(key.clone());
         }
@@ -136,9 +131,6 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, String> {
         .hosted_v2
         .lock()
         .map_err(|_poisoned| "the hosted cell is unavailable".to_owned())?;
-    if let Some(pinned) = &mount.pinned {
-        return Ok(Arc::clone(pinned));
-    }
     let identity = host
         .cell()
         .map_err(|refusal| refusal.message)?
@@ -180,15 +172,6 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, String> {
     hosted
 }
 
-pub(crate) fn pinned<E: SqlEngine>(
-    host: &DevHost<E>,
-) -> Result<Option<Arc<HostedCell>>, crate::refusal::Refusal> {
-    host.hosted_v2
-        .lock()
-        .map(|mount| mount.pinned.clone())
-        .map_err(|_poisoned| crate::refusal::Refusal::host("the hosted cell is unavailable"))
-}
-
 pub fn serve<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
@@ -221,42 +204,29 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
             host, actor, access, action, body, now_ms,
         ));
     }
-    if matches!(verb, "review" | "accept-review") {
+    if let Some(step) = native::review::Step::named(verb) {
         return Some(native::review::http(
+            host, actor, access, action, body, now_ms, step,
+        ));
+    }
+    if matches!(verb, "" | "preflight") {
+        return Some(native::http(
             host,
             actor,
-            access,
             action,
             body,
             now_ms,
-            verb == "accept-review",
+            verb == "preflight",
         ));
     }
-    let hosted = if matches!(verb, "" | "preflight") {
-        match pinned(host) {
-            Ok(Some(hosted)) => hosted,
-            Ok(None) => {
-                return Some(native::http(
-                    host,
-                    actor,
-                    action,
-                    body,
-                    now_ms,
-                    verb == "preflight",
-                ));
-            }
-            Err(_error) => return Some(refused(&internal())),
-        }
-    } else {
-        match mounted(host) {
-            Ok(hosted) => hosted,
-            Err(reason) => {
-                return Some(refused(&refusal(
-                    "route.v2_not_mounted",
-                    RefusalCategory::Visibility,
-                    &format!("this host serves no v2 actions: {reason}"),
-                )));
-            }
+    let hosted = match mounted(host) {
+        Ok(hosted) => hosted,
+        Err(reason) => {
+            return Some(refused(&refusal(
+                "route.v2_not_mounted",
+                RefusalCategory::Visibility,
+                &format!("this host serves no v2 actions: {reason}"),
+            )));
         }
     };
     let Some(principal) = actor.and_then(|actor| hosted.principal(host, actor)) else {
@@ -272,7 +242,7 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
         return Some((StatusCode::OK, rendered));
     }
     let subject = principal.subject.clone();
-    let Some((permitted, mut cell)) = permitted_cell(host, || {
+    let Some((permitted, cell)) = permitted_cell(host, || {
         message(action, verb, body.as_bytes())
             .is_ok_and(|msg| hosted.permits(host, (actor, &subject), (&msg, body), now_ms))
     }) else {
@@ -285,11 +255,7 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
         permitted,
         readable: &readable,
     };
-    Some(
-        hosted.dispatch_json(&mut *cell, &caller, path, body.as_bytes(), || {
-            may_disclose(host, &subject, action)
-        }),
-    )
+    Some(hosted.dispatch(&cell, &caller, (action, verb), body.as_bytes()))
 }
 
 fn head<E: SqlEngine>(cell: &Cell<E>) -> Option<u64> {
@@ -411,7 +377,7 @@ fn marks<E: SqlEngine>(
 pub(crate) struct SharedV2Pack {
     defs: Definitions,
     policies: Policies,
-    definitions_template: Option<DefinitionsTemplate>,
+    definitions_template: DefinitionsTemplate,
     estimated_bytes: usize,
 }
 
@@ -536,7 +502,7 @@ impl SharedV2Pack {
         Ok(Some(Self {
             defs,
             policies,
-            definitions_template: Some(template),
+            definitions_template: template,
             estimated_bytes,
         }))
     }
@@ -546,39 +512,12 @@ impl SharedV2Pack {
     }
 }
 
-struct ScopedPolicies<'a> {
-    policies: &'a Policies,
-    scope: &'a ScopeKey,
-}
-
-impl Authorize for ScopedPolicies<'_> {
-    fn authorize(
-        &self,
-        defs: &Definitions,
-        access: &str,
-        principal: &Principal,
-        call: &ActionCallRecord,
-    ) -> Result<(), String> {
-        self.policies
-            .authorize_in_scope(defs, access, principal, call, self.scope)
-    }
-}
-
 pub struct HostedCell {
     shared: Arc<SharedV2Pack>,
     scope_wire: BTreeMap<String, String>,
-    scope_key: ScopeKey,
     key: SigningKey,
-    handle: [u8; 32],
     ttl_ms: u64,
     issued: AtomicU64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Committed {
-    pub output: BTreeMap<String, RuntimeObject>,
-    pub receipt_hash: String,
 }
 
 pub type Cell<S> = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, S>;
@@ -600,6 +539,8 @@ struct Body {
     input: RuntimeObject,
     #[serde(default)]
     idempotency_key: Option<String>,
+    #[serde(default)]
+    seen: Option<BTreeMap<String, String>>,
 }
 
 fn handle_key(key: &SigningKey) -> [u8; 32] {
@@ -610,16 +551,6 @@ fn handle_key(key: &SigningKey) -> [u8; 32] {
         .into()
 }
 
-fn scope_key_from_wire(wire: &BTreeMap<String, String>) -> ScopeKey {
-    ScopeKey {
-        org: wire.get("org").cloned().unwrap_or_default(),
-        tenant: wire.get("tenant").cloned(),
-        workspace: wire.get("workspace").cloned(),
-        environment: wire.get("environment").cloned(),
-        business_unit: wire.get("businessUnit").cloned(),
-    }
-}
-
 fn scope_wire_from_cell(scope: &CellScope) -> BTreeMap<String, String> {
     BTreeMap::from([
         ("org".to_owned(), scope.org_id.clone()),
@@ -628,45 +559,16 @@ fn scope_wire_from_cell(scope: &CellScope) -> BTreeMap<String, String> {
 }
 
 impl HostedCell {
-    #[must_use]
-    pub fn new(mut defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
-        let handle = handle_key(&key);
-        let scoped = policies.scoped(&defs);
-        defs.authz.scoped.extend(scoped);
-        let scope_wire = defs.scope.clone();
-        let scope_key = scope_key_from_wire(&scope_wire);
-        let shared = Arc::new(SharedV2Pack {
-            defs,
-            policies,
-            definitions_template: None,
-            estimated_bytes: 0,
-        });
-        Self {
-            shared,
-            scope_wire,
-            scope_key,
-            key,
-            handle,
-            ttl_ms,
-            issued: AtomicU64::new(0),
-        }
-    }
-
     pub(crate) fn from_shared_pack(
         shared: Arc<SharedV2Pack>,
         scope: &CellScope,
         key: SigningKey,
         ttl_ms: u64,
     ) -> Self {
-        let handle = handle_key(&key);
-        let scope_wire = scope_wire_from_cell(scope);
-        let scope_key = scope.authz_key();
         Self {
             shared,
-            scope_wire,
-            scope_key,
+            scope_wire: scope_wire_from_cell(scope),
             key,
-            handle,
             ttl_ms,
             issued: AtomicU64::new(0),
         }
@@ -693,9 +595,10 @@ impl HostedCell {
 
     #[must_use]
     pub(crate) fn definitions_json(&self) -> Option<String> {
-        let template = self.shared.definitions_template.as_ref()?;
         let verifying_hex = norn_cell_wasm::hex(self.key.verifying_key().as_bytes());
-        template.render_json(&verifying_hex, &self.scope_wire)
+        self.shared
+            .definitions_template
+            .render_json(&verifying_hex, &self.scope_wire)
     }
 
     fn principal<E: SqlEngine>(&self, host: &DevHost<E>, actor: &str) -> Option<Principal> {
@@ -745,166 +648,6 @@ impl HostedCell {
                 grant,
             )
             .map_err(|error| refusal("action.invalid", RefusalCategory::Invalid, &error.0))
-    }
-
-    pub fn commit<S: SqlEngine>(
-        &self,
-        cell: &mut Cell<S>,
-        caller: &Caller<'_, S>,
-        msg: &ActionMsg,
-    ) -> Result<Committed, Box<RefusalV2>> {
-        self.commit_with_receipt(cell, caller, msg)
-            .map(|(done, _, _)| done)
-    }
-
-    fn commit_with_receipt<S: SqlEngine>(
-        &self,
-        cell: &mut Cell<S>,
-        caller: &Caller<'_, S>,
-        msg: &ActionMsg,
-    ) -> Result<(Committed, norn_cell::Receipt, super::ActionCallOutcome), Box<RefusalV2>> {
-        let declared = self.shared.defs.actions.get(&msg.action_id);
-        if let Some(refused) = declared.and_then(norn_cell_wasm::commit_refusal) {
-            return Err(Box::new(refused));
-        }
-        let decided = self.decide(cell, caller, msg)?;
-        if let Some(recorded) = decided.replayed {
-            return self.replayed(cell, caller, &recorded, msg);
-        }
-        let (Some(commit), Some(preview)) = (decided.commit, decided.preflight.optimistic_preview)
-        else {
-            return Err(decided.preflight.refusal.map_or_else(internal, Box::new));
-        };
-        let events = cell.lifecycle_events(&commit.writes).map_err(|error| {
-            refusal(
-                "lifecycle.undeclared_transition",
-                RefusalCategory::Precondition,
-                &error.to_string(),
-            )
-        })?;
-        let writes = CellCommit {
-            writes: commit.writes,
-            events,
-            ..CellCommit::empty()
-        };
-        let receipt = cell
-            .commit_v2(writes, &commit.admitted, None, None, None)
-            .map_err(|error| {
-                if let CommitError::Conflict { .. } = error {
-                    refusal(
-                        "commit.v2.conflict",
-                        RefusalCategory::Conflict,
-                        &error.to_string(),
-                    )
-                } else {
-                    internal()
-                }
-            })?;
-        let stored = cell
-            .owner()
-            .read()
-            .receipt_at(receipt.seq.0)
-            .ok()
-            .flatten()
-            .ok_or_else(receipt_unavailable)?;
-        Ok((
-            Committed {
-                output: preview.output,
-                receipt_hash: self.receipt_handle(&stored.hash),
-            },
-            stored,
-            super::ActionCallOutcome::Committed,
-        ))
-    }
-
-    fn receipt_handle(&self, hash: &str) -> String {
-        format!("sha256:{}", keyed_receipt_handle(&self.handle, hash))
-    }
-
-    fn replayed<S: SqlEngine>(
-        &self,
-        cell: &Cell<S>,
-        caller: &Caller<'_, S>,
-        recorded: &ActionCallRecord,
-        msg: &ActionMsg,
-    ) -> Result<(Committed, norn_cell::Receipt, super::ActionCallOutcome), Box<RefusalV2>> {
-        let receipt = original_receipt(cell.owner(), &msg.action_id, &msg.idempotency_key)
-            .map_err(|_refusal| receipt_unavailable())?;
-        let mut output: BTreeMap<String, RuntimeObject> = BTreeMap::new();
-        for derived in &recorded.derived_values {
-            let field = derived.field.trim_start_matches('/');
-            if let Some((binding, property)) = field.split_once('/') {
-                let value = if self.still_visible(cell, caller, &receipt, msg, (binding, property))
-                {
-                    derived.value.clone()
-                } else {
-                    norn_ir::RuntimeValue::Null
-                };
-                output
-                    .entry(binding.to_owned())
-                    .or_default()
-                    .insert(property.to_owned(), value);
-            }
-        }
-        Ok((
-            Committed {
-                output,
-                receipt_hash: self.receipt_handle(&receipt.hash),
-            },
-            receipt,
-            super::ActionCallOutcome::Replayed,
-        ))
-    }
-
-    fn still_visible<S: SqlEngine>(
-        &self,
-        cell: &Cell<S>,
-        caller: &Caller<'_, S>,
-        receipt: &norn_cell::Receipt,
-        msg: &ActionMsg,
-        (binding, property): (&str, &str),
-    ) -> bool {
-        let defs = &self.shared.defs;
-        let Some(key) = defs.actions.get(&msg.action_id).and_then(|action| {
-            Some(FactKey::new(
-                action.binding_type(binding)?.0.clone(),
-                msg.ids.get(binding)?.clone(),
-            ))
-        }) else {
-            return false;
-        };
-        let Some(written) = receipt.body.written.iter().find(|row| {
-            row.fork_world.is_none()
-                && row.object_type == key.object_type.as_str()
-                && row.key == key.key
-        }) else {
-            return false;
-        };
-        let (Ok(state), Ok(clearance)) = (
-            cell.load(&key),
-            defs.catalog.label(&caller.principal.clearance),
-        ) else {
-            return false;
-        };
-        let reader = cell.owner().read();
-        let cleared = |version: FactVersion| {
-            marks(&reader, &key, version, &[property])
-                .ok()
-                .and_then(|mut labels| labels.remove(property))
-                .is_some_and(|labels| {
-                    let ids: Vec<MarkingId> = labels.into_iter().map(MarkingId).collect();
-                    defs.catalog
-                        .label(&ids)
-                        .is_ok_and(|label| defs.catalog.flows_to(&label, &clearance))
-                })
-        };
-        state.exists()
-            && (caller.readable)(cell, &key)
-            && defs
-                .catalog
-                .flows_to(&defs.label(&key.object_type, property), &clearance)
-            && cleared(FactVersion(written.version))
-            && cleared(state.version)
     }
 
     fn permits<E: SqlEngine>(
@@ -964,18 +707,6 @@ impl HostedCell {
                             .any(|row| row.object_type == *object_type && row.key == *id)
                     })
             })
-    }
-
-    pub fn preflight<S: SqlEngine>(
-        &self,
-        cell: &Cell<S>,
-        caller: &Caller<'_, S>,
-        msg: &ActionMsg,
-    ) -> Option<RefusalV2> {
-        match self.decide(cell, caller, msg) {
-            Ok(decided) => decided.preflight.refusal,
-            Err(refusal) => Some(*refusal),
-        }
     }
 
     pub fn snapshot<S: SqlEngine>(
@@ -1040,138 +771,53 @@ impl HostedCell {
         Some(snapshot)
     }
 
-    fn decide<S: SqlEngine>(
+    fn dispatch<S: SqlEngine>(
         &self,
         cell: &Cell<S>,
         caller: &Caller<'_, S>,
-        msg: &ActionMsg,
-    ) -> Result<norn_cell_wasm::Decided, Box<RefusalV2>> {
-        if crate::principal::is_reserved_principal(&caller.principal.subject) {
-            return Err(refusal(
-                "authz.denied",
-                RefusalCategory::Permission,
-                "reserved principal",
-            ));
-        }
-        if msg
-            .idempotency_key
-            .starts_with(crate::principal::TIMER_KEY_PREFIX)
-        {
-            return Err(refusal(
-                "action.idempotency_key",
-                RefusalCategory::Invalid,
-                "reserved for timer delivery",
-            ));
-        }
-        let keys = self.bound(msg);
-        let consumed = cell.consumed_claims(&keys).map_err(|_error| internal())?;
-        let scoped_policies = ScopedPolicies {
-            policies: &self.shared.policies,
-            scope: &self.scope_key,
-        };
-        let ctx = Ctx {
-            defs: &self.shared.defs,
-            host: cell,
-            principal: &caller.principal,
-            consumed: &consumed,
-            now_ms: caller.now_ms,
-            authz: &scoped_policies,
-        };
-        let catalog = cell.owner().model().action_catalog();
-        Ok(decide_with_catalog(&ctx, msg, Some(&catalog)))
-    }
-
-    pub fn dispatch<S: SqlEngine>(
-        &self,
-        cell: &mut Cell<S>,
-        caller: &Caller<'_, S>,
-        path: &str,
+        (action_id, verb): (&str, &str),
         body: &[u8],
-    ) -> (StatusCode, Value) {
-        response::as_value(self.dispatch_json(cell, caller, path, body, || false))
-    }
-
-    fn project_error(&self, error: RefusalV2, detail: bool) -> crate::refusal::Refusal {
-        let authored = self
-            .shared
-            .defs
-            .refusals
-            .get(&error.code)
-            .filter(|decl| error.reason.is_some() && error.category == decl.category)
-            .and_then(|decl| decl.message.as_deref());
-        project_action_error(error, authored, detail)
-    }
-
-    fn dispatch_json<S: SqlEngine>(
-        &self,
-        cell: &mut Cell<S>,
-        caller: &Caller<'_, S>,
-        path: &str,
-        body: &[u8],
-        reveal_detail: impl FnOnce() -> bool,
     ) -> (StatusCode, String) {
-        let Some((action_id, verb)) = path
-            .strip_prefix(ROUTE_PREFIX)
-            .map(|rest| rest.split_once('/').unwrap_or((rest, "")))
-            .filter(|(_, verb)| {
-                matches!(
-                    *verb,
-                    "capability" | "preflight" | "definitions" | "snapshot" | ""
-                )
-            })
-        else {
+        if !matches!(verb, "capability" | "snapshot") {
             return refused(&refusal(
                 "route.not_found",
                 RefusalCategory::Visibility,
                 "no such route",
             ));
-        };
-        if verb == "definitions"
-            && let Some(rendered) = self.definitions_json()
-        {
-            return (StatusCode::OK, rendered);
         }
         let msg = match message(action_id, verb, body) {
             Ok(msg) => msg,
             Err(error) => return refused(&error),
         };
-        match verb {
-            "capability" => match self.capability(caller, &msg) {
-                Ok(token) => response::render(StatusCode::OK, &token),
-                Err(error) => refused(&error),
-            },
-            "snapshot" => match self.capability(caller, &msg) {
-                Ok(token) if token.claims.decision == Decision::Allow => {
-                    self.snapshot(cell, caller, &msg).map_or_else(
-                        || refused(&internal()),
-                        |snapshot| response::render(StatusCode::OK, &snapshot),
-                    )
-                }
-                Ok(_) => refused(&refusal(
-                    "authz.denied",
-                    RefusalCategory::Permission,
-                    "the caller may not run this action",
-                )),
-                Err(error) => refused(&error),
-            },
-            "preflight" => match self.preflight(cell, caller, &msg) {
-                None => response::preflight(),
-                Some(error) => denied_action(&self.project_error(error, reveal_detail())),
-            },
-            "" => match self.commit(cell, caller, &msg) {
-                Ok(done) => response::committed(&done.output, &done.receipt_hash),
-                Err(error) => denied_action(&self.project_error(*error, reveal_detail())),
-            },
-            _ => refused(&refusal(
-                "route.not_found",
-                RefusalCategory::Visibility,
-                "no such route",
+        match self.capability(caller, &msg) {
+            Ok(token) if verb == "capability" => response::render(StatusCode::OK, &token),
+            Ok(token) if token.claims.decision == Decision::Allow => {
+                self.snapshot(cell, caller, &msg).map_or_else(
+                    || refused(&internal()),
+                    |snapshot| response::render(StatusCode::OK, &snapshot),
+                )
+            }
+            Ok(_) => refused(&refusal(
+                "authz.denied",
+                RefusalCategory::Permission,
+                "the caller may not run this action",
             )),
+            Err(error) => refused(&error),
         }
     }
 }
 
 fn message(action_id: &str, verb: &str, body: &[u8]) -> Result<ActionMsg, Box<RefusalV2>> {
+    asked(action_id, verb, body)?.unmarked().ok_or_else(|| {
+        refusal(
+            "action.invalid",
+            RefusalCategory::Invalid,
+            "seen is not accepted here",
+        )
+    })
+}
+
+fn asked(action_id: &str, verb: &str, body: &[u8]) -> Result<native::Asked, Box<RefusalV2>> {
     if body.len() > MAX_ACTION_BODY_BYTES {
         return Err(refusal(
             "action.body_too_large",
@@ -1208,27 +854,25 @@ fn message(action_id: &str, verb: &str, body: &[u8]) -> Result<ActionMsg, Box<Re
         }
         (key, _) => key.unwrap_or_default(),
     };
-    Ok(ActionMsg {
+    if let Some(seen) = &body.seen
+        && (!verb.is_empty() || seen.keys().any(|name| !body.ids.contains_key(name)))
+    {
+        return Err(refusal(
+            "action.invalid",
+            RefusalCategory::Invalid,
+            "seen is sent with a save, for records named in ids",
+        ));
+    }
+    let msg = ActionMsg {
         action_id: action_id.to_owned(),
         ids: body.ids,
         input: body.input,
         idempotency_key,
-    })
-}
-
-fn receipt_unavailable() -> Box<RefusalV2> {
-    let error = native::receipt_unavailable();
-    let mut result = refusal(&error.code, RefusalCategory::Internal, &error.message);
-    result.explanation = error.explanation;
-    result.retryable = true;
-    result
+    };
+    Ok(native::Asked::new(msg, body.seen))
 }
 
 fn status(refusal: &RefusalV2) -> StatusCode {
-    if refusal.code == "action.receipt_unavailable" && refusal.category == RefusalCategory::Internal
-    {
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
     match refusal.category {
         RefusalCategory::Visibility => StatusCode::NOT_FOUND,
         RefusalCategory::Permission => StatusCode::FORBIDDEN,
@@ -1237,30 +881,6 @@ fn status(refusal: &RefusalV2) -> StatusCode {
         RefusalCategory::Limit => StatusCode::PAYLOAD_TOO_LARGE,
         RefusalCategory::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     }
-}
-
-fn project_action_error(
-    error: RefusalV2,
-    authored: Option<&str>,
-    detail: bool,
-) -> crate::refusal::Refusal {
-    let unavailable = status(&error) == StatusCode::SERVICE_UNAVAILABLE;
-    let mut source = norn_kernel::Refusal::new(&error.code, error.category, error.explanation)
-        .with_authored_message(authored);
-    source.retryable = error.retryable;
-    source.reason = error.reason;
-    let mut response = crate::refusal::Refusal::from_kernel(source, detail);
-    if unavailable {
-        response.status = StatusCode::SERVICE_UNAVAILABLE.as_u16();
-    }
-    response
-}
-
-fn denied_action(error: &crate::refusal::Refusal) -> (StatusCode, String) {
-    response::denied(
-        StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        error,
-    )
 }
 
 fn refused(refusal: &RefusalV2) -> (StatusCode, String) {

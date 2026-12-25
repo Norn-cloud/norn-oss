@@ -1,19 +1,24 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Result;
 use norn_api::http_server::PrincipalResolver;
+use norn_api::live::LiveCell as _;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
+use norn_api::timer_service::{ASK_AGAIN_MS, CLOCK_JUMP_MS};
 use norn_api::{CellRuntime, HttpRequest, HttpResponse, LocalCellPacks};
+use norn_kernel::timer_schedule::{agreed_time, jumped_ahead};
 use rivetkit::action::Raw;
-use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response};
+use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, WebSocket};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::alarm::{Alarm, WAKE_ACTION};
 use crate::config::parse_scope_pair;
+use crate::live::{Live, follow};
 use crate::thread::{CellThread, global_ingress_budget};
 
 #[doc = "`pub const CELL_ACTOR: &str`"]
@@ -21,12 +26,24 @@ pub const CELL_ACTOR: &str = "cell";
 #[doc = "`pub const CELL_HEADER: &str`"]
 pub const CELL_HEADER: &str = "x-norn-cell";
 
+const TURNS_PER_WAKE: usize = 64;
+
 static RESOLVER: OnceLock<Arc<PrincipalResolver>> = OnceLock::new();
+static LIVE_UPDATES: OnceLock<bool> = OnceLock::new();
 static CHECKPOINT_KEY: OnceLock<Option<norn_cell::CheckpointKey>> = OnceLock::new();
 
 #[doc = "`pub fn install_resolver(resolver: Arc<PrincipalResolver>)`"]
 pub fn install_resolver(resolver: Arc<PrincipalResolver>) {
     let _installed = RESOLVER.set(resolver);
+}
+
+#[doc = "`pub fn install_live_updates(enabled: bool)`"]
+pub fn install_live_updates(enabled: bool) {
+    let _installed = LIVE_UPDATES.set(enabled);
+}
+
+pub(crate) fn live_updates() -> bool {
+    LIVE_UPDATES.get().copied().unwrap_or(false)
 }
 
 #[doc = "`pub fn install_checkpoint_key(key: Option<norn_cell::CheckpointKey>)`"]
@@ -79,9 +96,11 @@ impl Action for WakeNow {
 
 #[doc = "`pub struct CellActor`"]
 pub struct CellActor {
-    cell: CellThread,
+    pub(crate) cell: CellThread,
     alarm: Alarm,
-    resolver: Arc<PrincipalResolver>,
+    failed_wakes: AtomicU32,
+    pub(crate) resolver: Arc<PrincipalResolver>,
+    live: Option<Arc<Live>>,
 }
 
 #[async_trait::async_trait]
@@ -95,19 +114,25 @@ impl Actor for CellActor {
     const CONCURRENT_HTTP_CALLBACKS: bool = true;
 
     async fn create(ctx: &Ctx<Self>) -> Result<Self> {
+        let resolver = resolver();
         let cell = CellThread::spawn(
             ctx.sql().clone(),
             tokio::runtime::Handle::current(),
             checkpoint_key(),
+            Arc::clone(&resolver),
         )?;
         Ok(Self {
             cell,
             alarm: Alarm::default(),
-            resolver: resolver(),
+            failed_wakes: AtomicU32::new(0),
+            resolver,
+            live: live_updates().then(Arc::default),
         })
     }
 
     async fn on_start(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
+        self.failed_wakes
+            .store(self.alarm.failed_wakes(&ctx).await?, Ordering::Release);
         self.alarm.resync(&ctx).await
     }
 
@@ -123,74 +148,133 @@ impl Actor for CellActor {
     ) -> Result<ActorHttpResponse> {
         Ok(self.serve_http(&ctx, req).await)
     }
+
+    async fn on_websocket(
+        self: Arc<Self>,
+        ctx: Ctx<Self>,
+        ws: WebSocket,
+        _req: Request,
+    ) -> Result<()> {
+        if let Some(live) = self.live.clone() {
+            follow(self, live, ws, scope_from_actor_key(ctx.key()));
+        } else {
+            let reason = "live updates are off".to_owned();
+            ws.close(Some(1008), Some(reason)).await;
+        }
+        Ok(())
+    }
 }
 
 impl Handler<WakeNow> for CellActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
-        let now_u64 = now_ms();
-        let now = i64::try_from(now_u64).unwrap_or(i64::MAX);
+        let now = self.wake_time(&ctx).await?;
         let this = Arc::clone(&self);
         let wake_ctx = ctx.clone();
-        self.alarm
-            .fire(&ctx, now, move |_delivery| async move {
-                this.deliver_due_timers(&wake_ctx, now_u64).await
+        let fired = self
+            .alarm
+            .fire(
+                &ctx,
+                i64::try_from(now).unwrap_or(i64::MAX),
+                move |delivery| async move {
+                    let failed = u32::try_from(delivery.retry_count).unwrap_or(0);
+                    this.failed_wakes.store(failed, Ordering::Release);
+                    this.deliver_due_timers(&wake_ctx, now).await
+                },
+            )
+            .await;
+        let failed = match self.alarm.failed_wakes(&ctx).await {
+            Ok(failed) => failed,
+            Err(_unread) => self
+                .failed_wakes
+                .load(Ordering::Acquire)
+                .saturating_add(u32::from(fired.is_err())),
+        };
+        self.failed_wakes.store(failed, Ordering::Release);
+        let armed = fired.is_ok() || self.alarm.is_set().await;
+        let _told = self
+            .cell
+            .call(move |slot| {
+                if let Some(runtime) = &slot.runtime {
+                    runtime.timers().resume(failed);
+                    runtime.timers().alarm_set(armed);
+                }
             })
-            .await
+            .await;
+        fired
     }
 }
 
 impl CellActor {
     async fn resolve_alarm_scope(&self, ctx: &Ctx<Self>) -> Result<Option<CellScope>> {
-        if let Some(raw) = self.alarm.scope(ctx).await?
-            && let Ok([org_id, environment_id]) = serde_json::from_str::<[String; 2]>(&raw)
-        {
-            let scope = CellScope {
-                org_id,
-                environment_id,
-            };
-            if scope
-                .admit(Some(&scope.org_id), Some(&scope.environment_id))
-                .is_ok()
-            {
-                return Ok(Some(scope));
-            }
-        }
-        Ok(scope_from_actor_key(ctx.key()))
+        let stored = self.alarm.scope(ctx).await?;
+        Ok(alarm_scope(ctx.key(), stored.as_deref()))
     }
 
-    async fn deliver_due_timers(&self, ctx: &Ctx<Self>, now_u64: u64) -> Result<()> {
+    async fn wake_time(&self, ctx: &Ctx<Self>) -> Result<u64> {
+        let now = now_ms();
+        let expected = self.alarm.get(ctx).await?;
+        if expected
+            .and_then(|at| u64::try_from(at).ok())
+            .is_some_and(|at| jumped_ahead(now, at, CLOCK_JUMP_MS))
+        {
+            tokio::time::sleep(Duration::from_millis(ASK_AGAIN_MS)).await;
+            return Ok(agreed_time(now, now_ms()));
+        }
+        Ok(now)
+    }
+
+    async fn deliver_due_timers(&self, ctx: &Ctx<Self>, now: u64) -> Result<Option<i64>> {
         let Some(scope) = self.resolve_alarm_scope(ctx).await? else {
-            return Ok(());
+            anyhow::bail!("timer delivery failed: the cell has no stored scope");
         };
-        let next_due = self
-            .cell
+        let mut next = None;
+        for _turn in 0..TURNS_PER_WAKE {
+            next = self.run_timer_turn(scope.clone(), now).await?;
+            if next.is_none_or(|at| at > now) {
+                break;
+            }
+        }
+        Ok(next.map(|at| i64::try_from(at).unwrap_or(i64::MAX)))
+    }
+
+    async fn run_timer_turn(&self, scope: CellScope, now: u64) -> Result<Option<u64>> {
+        let live = self.live.clone();
+        let failed = self.failed_wakes.load(Ordering::Acquire);
+        self.cell
             .call(move |slot| -> Result<Option<u64>, String> {
-                let runtime =
-                    runtime_on_slot(slot, scope, now_u64).map_err(|refusal| refusal.message)?;
-                let work = runtime
-                    .run_due_timers()
-                    .map_err(|refusal| refusal.message)?;
-                Ok(work.next)
+                let runtime = runtime_on_slot(slot, scope, now).map_err(|refusal| refusal.code)?;
+                runtime.timers().resume(failed);
+                let turn = waking(live.as_deref(), runtime, None, |runtime| {
+                    runtime.run_timer_turn(now)
+                });
+                let _failures = runtime.timers().report(turn.is_ok());
+                Ok(turn.map_err(|refusal| refusal.code)?.next)
             })
             .await
             .map_err(|gone| anyhow::anyhow!("timer delivery failed: {gone}"))?
-            .map_err(|msg| anyhow::anyhow!("timer delivery refused: {msg}"))?;
-        if let Some(next_at) = next_due {
-            let at = i64::try_from(next_at).unwrap_or(i64::MAX);
-            self.alarm.set(ctx, at).await?;
-        }
-        Ok(())
+            .map_err(|code| anyhow::anyhow!("timer delivery failed: {code}"))
     }
 
     async fn arm_next_timer(&self, ctx: &Ctx<Self>, scope: &CellScope, next_at: u64) {
         let scope_json = json!([scope.org_id, scope.environment_id]).to_string();
-        if let Err(err) = self.alarm.keep_scope(ctx, &scope_json).await {
+        let kept = self.alarm.keep_scope(ctx, &scope_json).await;
+        if let Err(err) = &kept {
             tracing::warn!(error = %err, "failed persisting alarm scope");
         }
         let at = i64::try_from(next_at).unwrap_or(i64::MAX);
-        if let Err(err) = self.alarm.set_earliest(ctx, at).await {
+        let armed = self.alarm.set_earliest(ctx, at).await;
+        if let Err(err) = &armed {
             tracing::warn!(error = %err, at, "failed arming durable timer alarm");
         }
+        let worked = kept.is_ok() && armed.is_ok();
+        let _told = self
+            .cell
+            .call(move |slot| {
+                if let Some(runtime) = &slot.runtime {
+                    runtime.timers().alarm_set(worked);
+                }
+            })
+            .await;
     }
 
     async fn serve_http(&self, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
@@ -225,7 +309,9 @@ impl CellActor {
             return into_rivet_response(HttpResponse::refusal(&norn_api::authz::read_denied()))
                 .into();
         }
-        let is_mutating = method != "GET" && method != "HEAD";
+        let is_mutating = method != "GET"
+            && method != "HEAD"
+            && !(method == "POST" && raw_path == crate::access::PROJECTIONS);
         let http_req = HttpRequest {
             method,
             path: raw_path,
@@ -248,10 +334,23 @@ impl CellActor {
             }
         };
         let scope_for_alarm = scope.clone();
+        let may_commit = is_mutating
+            || norn_api::route_table::effect(&http_req.method, &http_req.path)
+                == Some(norn_api::route_table::RouteEffect::Commits);
+        let live = self.live.clone().filter(|_| may_commit);
+        let failed_wakes = self.failed_wakes.load(Ordering::Acquire);
         let (response, next_due) = match self
             .cell
             .call(move |slot| {
-                dispatch_on_slot(slot, scope, &http_req, actor.as_ref(), now, is_mutating)
+                dispatch_on_slot(
+                    slot,
+                    (scope, failed_wakes),
+                    &http_req,
+                    actor.as_ref(),
+                    now,
+                    is_mutating,
+                    live.as_deref(),
+                )
             })
             .await
         {
@@ -265,11 +364,18 @@ impl CellActor {
     }
 }
 
-fn runtime_on_slot(
+pub(crate) fn runtime_on_slot(
     slot: &mut crate::thread::Slot,
     scope: CellScope,
     now: u64,
 ) -> Result<&CellRuntime<crate::engine::RivetEngine>, Refusal> {
+    if slot
+        .runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.scope() != &scope)
+    {
+        return Err(norn_api::authz::read_denied());
+    }
     if slot.runtime.is_none() {
         type Artifacts = Vec<Box<serde_json::value::RawValue>>;
         static FOUNDATION: OnceLock<serde_json::Result<Artifacts>> = OnceLock::new();
@@ -302,35 +408,72 @@ fn runtime_on_slot(
     Ok(runtime)
 }
 
+fn waking<T>(
+    live: Option<&Live>,
+    runtime: &CellRuntime<crate::engine::RivetEngine>,
+    writer: Option<&str>,
+    work: impl FnOnce(&CellRuntime<crate::engine::RivetEngine>) -> T,
+) -> T {
+    let Some(live) = live else {
+        return work(runtime);
+    };
+    let before = runtime.position();
+    let done = work(runtime);
+    live.wake_since(&before, runtime, writer);
+    done
+}
+
 fn dispatch_on_slot(
     slot: &mut crate::thread::Slot,
-    scope: CellScope,
+    (scope, failed_wakes): (CellScope, u32),
     http_req: &HttpRequest,
     actor: Option<&norn_api::LocalActor>,
     now: u64,
     is_mutating: bool,
+    live: Option<&Live>,
 ) -> (HttpResponse, Option<u64>) {
+    let opening = slot.runtime.is_none();
     let runtime = match runtime_on_slot(slot, scope, now) {
         Ok(runtime) => runtime,
         Err(refusal) => return (HttpResponse::refusal(&refusal), None),
     };
-    let resp = runtime.dispatch(http_req, actor);
-    let next_due = if is_mutating {
-        runtime.next_due_timer().ok().flatten()
+    if opening {
+        runtime.timers().resume(failed_wakes);
+        let _looked = runtime.next_timer_wake();
+    }
+    let writer = actor.map(|actor| actor.user_id.as_str());
+    let resp = waking(live, runtime, writer, |runtime| {
+        if http_req.method == "POST" && http_req.path == crate::access::PROJECTIONS {
+            runtime
+                .project_batch(http_req, actor)
+                .unwrap_or_else(|error| HttpResponse::refusal(&error))
+        } else {
+            runtime.dispatch(http_req, actor)
+        }
+    });
+    let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
+        let next = runtime.next_timer_wake().unwrap_or_else(|_refusal| {
+            Some(now.saturating_add(norn_api::actions::timers::MAX_STUCK_RETRY_MS))
+        });
+        if next.is_none() {
+            runtime.timers().alarm_set(true);
+        }
+        next
     } else {
         None
     };
     (resp, next_due)
 }
 
-fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool {
-    let Some(bound_key) = key.first() else {
-        return true;
+#[must_use]
+#[doc = "`pub fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool`"]
+pub fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool {
+    let Some(rivetkit::ActorKeySegment::String(value)) = key.first() else {
+        return false;
     };
-    match bound_key {
-        rivetkit::ActorKeySegment::String(value) => value == &cell_key(scope),
-        rivetkit::ActorKeySegment::Number(_) => false,
-    }
+    crate::live_delivery::names_one_cell(key.len(), value, &cell_key(scope))
+        && !scope.org_id.contains('/')
+        && !scope.environment_id.contains('/')
 }
 
 fn collect_headers(header_map: &http::HeaderMap) -> BTreeMap<String, Vec<String>> {
@@ -367,14 +510,36 @@ fn unavailable_response(message: &str) -> HttpResponse {
     )
 }
 
-fn scope_from_actor_key(key: &[rivetkit::ActorKeySegment]) -> Option<CellScope> {
-    match key.first()? {
-        rivetkit::ActorKeySegment::String(raw) => parse_scope_pair(raw).ok(),
-        rivetkit::ActorKeySegment::Number(_) => None,
-    }
+#[must_use]
+#[doc = "`pub fn alarm_scope(key: &[rivetkit::ActorKeySegment], stored: Option<&str>) -> Option<CellScope>`"]
+pub fn alarm_scope(key: &[rivetkit::ActorKeySegment], stored: Option<&str>) -> Option<CellScope> {
+    let scope = match stored {
+        Some(raw) => {
+            let [org_id, environment_id] = serde_json::from_str::<[String; 2]>(raw).ok()?;
+            let scope = CellScope {
+                org_id,
+                environment_id,
+            };
+            scope
+                .admit(Some(&scope.org_id), Some(&scope.environment_id))
+                .ok()?;
+            scope
+        }
+        None => scope_from_actor_key(key)?,
+    };
+    actor_key_matches_scope(key, &scope).then_some(scope)
 }
 
-fn parse_cell_header(headers: &BTreeMap<String, Vec<String>>) -> Result<CellScope, Refusal> {
+fn scope_from_actor_key(key: &[rivetkit::ActorKeySegment]) -> Option<CellScope> {
+    let [rivetkit::ActorKeySegment::String(raw)] = key else {
+        return None;
+    };
+    parse_scope_pair(raw).ok()
+}
+
+pub(crate) fn parse_cell_header(
+    headers: &BTreeMap<String, Vec<String>>,
+) -> Result<CellScope, Refusal> {
     let vals = headers
         .get(CELL_HEADER)
         .ok_or_else(|| Refusal::invalid("missing x-norn-cell scope header"))?;

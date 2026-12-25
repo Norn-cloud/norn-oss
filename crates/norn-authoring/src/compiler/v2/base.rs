@@ -27,6 +27,8 @@ const MAX_REF_DEPTH: usize = 16;
 pub struct BaseObjectSchema {
     pub name: ObjectTypeName,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concept_id: Option<norn_ir::ConceptId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extends: Option<ObjectTypeName>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub implements: Vec<InterfaceName>,
@@ -54,6 +56,7 @@ impl BaseObjectSchema {
     pub(super) fn to_object_decl(&self) -> ObjectDecl {
         ObjectDecl {
             name: self.name.clone(),
+            concept_id: self.concept_id.clone(),
             implements: self.implements.clone(),
             consumption: self.consumption,
             properties: self.properties.clone(),
@@ -137,6 +140,11 @@ fn parse_base_object(
     catalog: &BTreeMap<String, CatalogEntry>,
 ) -> Option<BaseObjectSchema> {
     let obj = payload.get("objectType")?;
+    let concept_id = obj
+        .get("conceptId")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .ok()?;
     let invariants = obj
         .get("invariants")
         .map(|value| serde_json::from_value::<Vec<Invariant>>(value.clone()))
@@ -155,6 +163,7 @@ fn parse_base_object(
             return None;
         }
         let mut schema = parse_v2_extension_object(v2, invariants, catalog)?;
+        schema.concept_id = concept_id;
         for property in obj
             .get("properties")
             .and_then(Value::as_array)
@@ -201,6 +210,7 @@ fn parse_base_object(
     let lifecycle = parse_entity_lifecycle(obj.get("lifecycles"));
     let unique = parse_entity_unique(obj.get("identity"));
     Some(BaseObjectSchema {
+        concept_id,
         name,
         extends,
         implements,
@@ -294,6 +304,7 @@ fn parse_v2_extension_object(
         .and_then(|v| serde_json::from_value::<BTreeMap<String, OwnedRowsDecl>>(v.clone()).ok())
         .unwrap_or_default();
     Some(BaseObjectSchema {
+        concept_id: None,
         name,
         extends,
         implements,
