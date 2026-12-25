@@ -3,6 +3,7 @@ import { extname, join, resolve } from "node:path"
 import { colorKeys, isFixedColor } from "./studio-ui-colors.ts"
 
 const sources = ["host/web", "host/web-js", "kernel/src/style", "kernel/tables/schema.json"]
+const styles = new Set(["host/web/neutral.css", "host/web/index.html", "host/web/look.mjs"])
 const readable = new Set([".css", ".html", ".js", ".mjs", ".ts", ".rs", ".json"])
 const skipped = /(?:^|\/)(?:node_modules|target|tests?|dist|fixtures|bench)(?:\/|$)|\.test\.|_tests?\.rs$/
 
@@ -22,7 +23,7 @@ export function readRuntime(checkout: string) {
   for (const name of sources.flatMap(path => files(root, path))) {
     const text = readFileSync(join(root, name), "utf8")
     for (const match of text.matchAll(/--exact-[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-])/g)) variables.add(match[0])
-    if (!name.endsWith(".rs")) for (const use of colorKeys(text)) if (isFixedColor(use)) colors.add(use.key)
+    if (!name.endsWith(".rs")) for (const use of colorKeys(text)) if (isFixedColor(use) || styles.has(name)) colors.add(use.key)
   }
   const schema = JSON.parse(readFileSync(join(root, "kernel/tables/schema.json"), "utf8")) as { colors: [string, ...unknown[]][] }
   for (const [role] of schema.colors)

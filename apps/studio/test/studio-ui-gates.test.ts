@@ -6,6 +6,7 @@ import { nativeSurfaceIds, nativeSurfaces, type NativeSurfaceId } from "../exact
 import { admitSurfaces, checkNativePlan, checkNativeSources, readStudioSources, type StudioSources } from "../scripts/studio-native-gate.ts"
 import { encodePlan, planStrings } from "../scripts/studio-ui-plan.ts"
 import { checkStudioPackage, checkStudioSources, mergeWaivers, studioTokenRules, takeWaivers } from "../scripts/studio-ui-gates.ts"
+import { colorKeys, namedColors } from "../scripts/studio-ui-colors.ts"
 import { admitTokens, checkAuthored, checkPackaged, parseForma } from "../scripts/studio-ui-tokens.ts"
 
 const app = resolve(import.meta.dir, "..")
@@ -53,6 +54,54 @@ describe("token unity", () => {
       expect(literals({ "exact/overlay.css": `.rail{background:${color}}` })).toEqual([`exact/overlay.css:1:${color}`])
   })
 
+  test("normalizes equivalent hues to one colour", () => {
+    const key = (color: string) => colorKeys(color)[0]?.key
+    for (const hue of [120, 480, -240, -600]) expect(key(`hsl(${hue},100%,50%)`)).toBe("00ff00ff")
+    expect(key("hsl(-90 40% 30%)")).toBe(key("hsl(270 40% 30%)"))
+    expect(checkPackaged(workspace({ "style-abc12345.css": ".a{color:hsl(-600,100%,50%)}" }), studioTokenRules).map(found => found.literal)).toEqual(["hsl(-600,100%,50%)"])
+  })
+
+  test("refuses every CSS named colour", () => {
+    expect(namedColors.size).toBe(148)
+    for (const color of namedColors) expect(literals({ "exact/overlay.css": `.a{color:${color}}` })).toEqual([`exact/overlay.css:1:${color}`])
+    expect(literals({ "exact/rail.contract": view("text \"Home\" color=\"LightCoral\"") })).toEqual(["exact/rail.contract:4:LightCoral"])
+    expect(literals({ "exact/chart.svg": "<svg><path fill=\"lightcoral\"/></svg>" })).toEqual(["exact/chart.svg:1:lightcoral"])
+  })
+
+  test("refuses colours inside image values", () => {
+    for (const property of ["background-image", "mask-image", "-webkit-mask-image", "border-image", "border-image-source", "list-style-image", "content", "filter"])
+      expect(literals({ "exact/overlay.css": `.a{${property}:linear-gradient(red, 10%, blue)}` })).toEqual(["exact/overlay.css:1:red", "exact/overlay.css:1:blue"])
+    expect(literals({ "exact/overlay.css": ".a{background-image:linear-gradient(#4133c4,oklch(50% 0.2 280))}" })).toEqual(["exact/overlay.css:1:#4133c4", "exact/overlay.css:1:oklch(50% 0.2 280)"])
+    expect(literals({ "exact/overlay.css": ".a{mask-image:url(\"data:image/svg+xml,%3Csvg fill='red'/%3E\")}" })).toEqual(["exact/overlay.css:1:red"])
+    expect(literals({ "exact/rail.contract": view("row background-image=\"linear-gradient(red, blue)\"") })).toEqual(["exact/rail.contract:4:red", "exact/rail.contract:4:blue"])
+    expect(authored({ "exact/overlay.css": ".a{background-image:linear-gradient(var(--x-ink-primary), transparent);animation:gold 1s;grid-area:tan;transition:color 1s;background-image:url(red.svg)}" })).toEqual([])
+  })
+
+  test("refuses colour functions that it cannot verify", () => {
+    const functions = ["oklch(50% 0.2 280)", "oklab(50% .1 .1)", "lch(50% 30 280)", "lab(50% 20 30)", "color(display-p3 1 0 0)", "color-mix(in srgb, var(--x-ink-primary) 40%, transparent)",
+      "hwb(120 0% 0%)", "hsl(1turn 50% 50%)", "rgb(none 0 0)", "oklch(from var(--x-ink-primary) 0.5 0.2 280)"]
+    for (const color of functions) {
+      expect(literals({ "exact/overlay.css": `.a{color:${color}}` })).toEqual([`exact/overlay.css:1:${color}`])
+      for (const [name, content] of [["style-abc12345.css", `.a{color:${color}}`], ["index.html", `<style>.a{color:${color}}</style>`], ["app.plan", encodePlan([...evidence, color])]] as const)
+        expect(checkPackaged(workspace({ [name]: content }), studioTokenRules).map(found => found.literal)).toEqual([color])
+    }
+    expect(checkPackaged(workspace({ "app-abc12345.js": "paint('oklch(50% 0.2 280)')" }), studioTokenRules)).toHaveLength(1)
+    expect(checkPackaged(workspace({ "app-abc12345.js": "color(row, `rgb(${r},${g},${b})`)" }), studioTokenRules)).toEqual([])
+    const forma = parseForma("theme\n  ink.brand = oklch(50% 0.2 280)\nicons\n  icon.home = icon(svg \"lucide-house.svg\")\n")
+    const style = ".a{color:oklch(50% .2 280);background:oklch(from AccentColor l c h);outline-color:color-mix(in srgb,currentColor 12%,transparent)}"
+    expect(checkPackaged(workspace({ "app.plan": encodePlan(evidence), "style-abc12345.css": style }), { ...studioTokenRules, forma })).toEqual([])
+  })
+
+  test("refuses raster references in compiled text and keeps declared images", () => {
+    const refused = [["index.html", "<img src=\"data:image/png;base64,AAAA\">"], ["index.html", "<img src=\"assets/home.png\">"], ["index.html", "<img src=\"https://example.com/assets/norn.png\">"],
+      ["shell.html", "<link rel=icon href=/favicon.ico>"], ["style-abc12345.css", ".a{background:url(assets/home.webp)}"], ["style-abc12345.css", ".a{background:url(data:image/png;base64,AAAA)}"],
+      ["app-abc12345.js", "x('data:image/jpeg;base64,AAAA')"], ["app-abc12345.js", "x('//example.com/home.png')"]] as const
+    for (const [name, content] of refused) expect(checkPackaged(workspace({ [name]: content }), studioTokenRules)).toHaveLength(1)
+    const html = ["assets/norn.png", "./assets/norn-BAIK4DCC.png", "/work/assets/norn-BAIK4DCC.png", "assets/receipt-BAIK4DCC.jpg"].map(source => `<img src="${source}">`).join("\n")
+    const images = { ...studioTokenRules.images, evidenceImages: ["assets/receipt.jpg"] }
+    expect(checkPackaged(workspace({ "index.html": html, "assets/receipt-BAIK4DCC.jpg": "" }), { ...studioTokenRules, images })).toEqual([])
+  })
+
   test("reports the file, line and literal, and passes only with the explicit waiver", () => {
     const found = authored({ "exact/overlay.css": "\n.rail { color: #4133c4 }" })
     expect(() => admitTokens(found)).toThrow("exact/overlay.css:2: #4133c4 is a raw colour outside app.forma")
@@ -92,7 +141,7 @@ describe("token unity", () => {
 
   test("refuses foreign colours and rasters in a compiled workspace", () => {
     for (const [name, content] of [["app.plan", encodePlan([...evidence, "#4133c4", "z"])], ["app.plan", encodePlan([...evidence, "assets/home.png", "a".repeat(97)])],
-      ["overlay.css", ".a{color:#4133c4}"], ["style-abc12345.css", ".a{color:#4133c4}"], ["app-abc12345.js", "x('#4133c4')"], ["index.html", "<svg fill='#4133c4'/>"],
+      ["overlay.css", ".a{color:#4133c4}"], ["style-abc12345.css", ".a{color:#4133c4}"], ["app-abc12345.js", "x('#4133c4')"], ["index.html", "<svg fill='#4133c4'/>"], ["index.html", "<b style=\"color:red\">"], ["style-abc12345.css", ".a{color:red}"],
       ["assets/home.png", ""], ["assets/home.svg", "<svg fill='#4133c4'/>"]] as const) {
       const web = workspace({ [name]: content })
       expect(checkPackaged(web, studioTokenRules)).toHaveLength(1)

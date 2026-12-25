@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { basename, extname, join, relative, resolve } from "node:path"
-import { colorKeys, isFixedColor } from "./studio-ui-colors.ts"
+import { colorKeys, isFixedColor, namedColors, outermost } from "./studio-ui-colors.ts"
 import { planStrings } from "./studio-ui-plan.ts"
 
 export const tokenWaiver = "--allow-unverified-ui-tokens"
@@ -10,10 +10,11 @@ export type Forma = { tokens: ReadonlyMap<string, string>, icons: ReadonlySet<st
 export type TokenRules = { forma: Forma, runtime: UiRuntime, images: ImagePolicy }
 export type TokenFinding = { file: string, line: number, literal: string, message: string }
 
-const RASTER = /(?:[\w@.-]+\/)*[\w@.-]+\.(?:png|jpe?g|webp|gif|avif|bmp|ico)(?![\w-])/gi
+const RASTER = /(?:(?:https?:)?\/\/)?(?:[\w@.-]+\/)*[\w@.-]+\.(?:png|jpe?g|webp|gif|avif|bmp|ico)(?![\w-])/gi
 const INLINE_IMAGE = /data:image\/(?!svg\+xml[,;](?!base64))[\w.+-]*/gi
-const NAMED = new Set("aqua aquamarine azure beige bisque black blue blueviolet brown burlywood chartreuse chocolate coral cornflowerblue crimson cyan darkblue darkgray darkgreen darkgrey darkorange darkred darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green grey hotpink indianred indigo ivory khaki lavender lightblue lightgray lightgreen lightgrey lightyellow lime limegreen linen magenta maroon midnightblue navy olive orange orangered orchid pink plum purple rebeccapurple red royalblue salmon seagreen sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal tomato turquoise violet wheat white whitesmoke yellow yellowgreen".split(" "))
 const COLOR_PROPERTY = /(?:^|-)(?:color|background|fill|stroke|border|outline|shadow)$|^(?:border|outline)-|-color$/
+const NAME_PROPERTY = /^(?:-webkit-)?(?:font|animation|transition|grid|counter|container|view-transition|will-change|quotes|src|unicode)(?:-|$)/
+const COLOR_WORD = /(?<![\w#.-])[a-z]+(?![\w(.-])/gi
 const TOKEN_PROPERTY = /^(?:box-shadow|text-shadow|border(?:-[a-z]+)*-radius|font|font-family)$/
 const KEYWORDS = /^(?:0|none|inherit|initial|unset|revert|revert-layer|!important)$/
 const ICON_SLOT = /Rail|Nav|Dock|Bar$|Pill|Chip|Tool|Composer|Switcher|Picker|Space|Pin|Tab|Applet|Menu|IconControl|IconAction|IconSmall|IconLarge|IconMicro/
@@ -36,7 +37,7 @@ export function parseForma(text: string): Forma {
   }
   if (!tokens.size || !icons.size) throw Error("app.forma declares no theme or icon tokens")
   const variables = new Map([...tokens].map(([name, value]) => [variableName(name), value]))
-  return { tokens, icons, variables, colors: new Set([...tokens.values()].flatMap(colorKeys).filter(isFixedColor).map(use => use.key)) }
+  return { tokens, icons, variables, colors: new Set([...tokens.values()].flatMap(colorKeys).map(use => use.key)) }
 }
 
 const variableName = (token: string) => "--x-" + token.replace(/[^A-Za-z0-9_-]/g, "-")
@@ -60,8 +61,11 @@ const rawColor = (file: string, line: number, literal: string): TokenFinding =>
   ({ file, line, literal, message: "is a raw colour outside app.forma" })
 
 function colors(file: string, text: string): TokenFinding[] {
-  return colorKeys(text).map(use => rawColor(file, lineOf(text, use.index), use.literal))
+  return outermost(colorKeys(text)).map(use => rawColor(file, lineOf(text, use.index), use.literal))
 }
+
+const named = (value: string) => (value.replace(/url\([^)]*\)|"[^"]*"|'[^']*'/gi, " ").match(COLOR_WORD) ?? []).filter(word => namedColors.has(word.toLowerCase()))
+const drawn = (text: string) => Array.from(text.matchAll(/\b(?:fill|stroke|color|stop-color|flood-color|lighting-color)\s*[=:]\s*["']?\s*([a-z]+)/gi)).filter(match => namedColors.has(match[1]!.toLowerCase()))
 
 function images(file: string, line: number, text: string, component: string, slot: boolean, policy: ImagePolicy): TokenFinding[] {
   const refuse = (literal: string, message: string) => ({ file, line, literal, message })
@@ -102,7 +106,8 @@ export function checkContract(file: string, text: string, rules: TokenRules): To
       if (!forma.icons.has("icon." + name)) found.push({ ...at, literal: `glyph("${name}")`, message: "is not an icon declared by app.forma" })
     for (const [, property, value] of line.matchAll(/(?<![\w-])([a-z][a-z-]*)=(\([^=].*?\)(?=\s|$)|"[^"]*")/g))
       for (const literal of literals(value!)) {
-        if (COLOR_PROPERTY.test(property!) && NAMED.has(literal.toLowerCase())) found.push(rawColor(file, index + 1, literal))
+        if (COLOR_PROPERTY.test(property!) || /gradient\(/.test(literal))
+          found.push(...named(literal).map(word => rawColor(file, index + 1, word)))
         if (/^(?:box-shadow|text-shadow)$/.test(property!) && /\d/.test(literal))
           found.push({ ...at, literal, message: `is a custom ${property} outside app.forma` })
         if (/^font(?:-family)?$/.test(property!) && /[\s,/]/.test(literal))
@@ -153,9 +158,8 @@ export function checkStylesheet(file: string, text: string, rules: TokenRules): 
     found.push(...colors(file, painted).map(use => ({ ...use, line: line + use.line - 1 })),
       ...variables(file, value, rules, false).map(use => ({ ...use, line: line + use.line - 1 })),
       ...images(file, line, value, "", true, rules.images))
-    if (COLOR_PROPERTY.test(property))
-      for (const [word] of painted.replace(/var\([^)]*\)|"[^"]*"/g, " ").matchAll(/(?<![\w#-])[a-z]+(?![\w(-])/gi))
-        if (NAMED.has(word.toLowerCase())) found.push(rawColor(file, line, word))
+    if (!NAME_PROPERTY.test(property)) found.push(...named(painted).map(word => rawColor(file, line, word)))
+    if (/data:image\/svg/i.test(value)) found.push(...drawn(value).map(match => rawColor(file, line, match[1]!)))
     if (TOKEN_PROPERTY.test(property)) {
       const rest = value.replace(/var\(\s*--[\w-]+\s*\)/g, " ").split(/[\s,/]+/).filter(part => part && !KEYWORDS.test(part))
       if (rest.length) found.push({ ...at, literal: `${property}: ${value}`, message: "bypasses the app.forma token for this property" })
@@ -169,8 +173,7 @@ export function checkVector(file: string, text: string, rules: TokenRules): Toke
   const painted = text.replace(/url\(\s*["']?#[^)]*\)|(?:xlink:)?href=(["'])#.*?\1/gi, match => " ".repeat(match.length))
   return [...colors(file, painted), ...variables(file, text, rules, false),
     ...text.split("\n").flatMap((line, index) => images(file, index + 1, line, "", true, rules.images)),
-    ...Array.from(text.matchAll(/\b(?:fill|stroke|color|stop-color|flood-color)\s*[=:]\s*["']?\s*([a-z]+)/gi)).flatMap(match =>
-      NAMED.has(match[1]!.toLowerCase()) ? [rawColor(file, lineOf(text, match.index), match[1]!)] : []),
+    ...drawn(text).map(match => rawColor(file, lineOf(text, match.index), match[1]!)),
   ]
 }
 
@@ -183,8 +186,25 @@ export function checkSource(file: string, text: string, rules: TokenRules): Toke
 function checkCompiled(file: string, text: string, rules: TokenRules, exact: boolean): TokenFinding[] {
   const known = new Set([...rules.forma.colors, ...(exact ? rules.runtime.colors : [])])
   const script = /\.m?js$/.test(file)
-  const uses = colorKeys(text).filter(use => isFixedColor(use) && !known.has(use.key) && !(script && /^#.{3,4}$/.test(use.literal)))
+  const code = (use: ReturnType<typeof colorKeys>[number]) => /^#.{3,4}$/.test(use.literal) || (!isFixedColor(use) && !/^[\w-]+\([\w\s.,%/#()+*-]*\d[\w\s.,%/#()+*-]*\)$/.test(use.literal))
+  const uses = outermost(colorKeys(text).filter(use => !known.has(use.key) && !(script && code(use))))
   return uses.map(use => rawColor(file, file.endsWith(".plan") ? 1 : lineOf(text, use.index), use.literal))
+}
+
+function compiledNames(file: string, text: string): TokenFinding[] {
+  const styles = file.endsWith(".html") ? Array.from(text.matchAll(/(<style\b[^>]*>)([\s\S]*?)<\/style>|(\sstyle=)(?:"([^"]*)"|'([^']*)')/gi), match =>
+    ({ css: match[2] ?? match[4] ?? match[5]!, start: match.index + (match[1] ?? match[3] + "\"").length })) : [{ css: text, start: 0 }]
+  return [...styles.flatMap(({ css, start }) => declarations(css).filter(({ property }) => !NAME_PROPERTY.test(property))
+    .flatMap(({ value, index }) => named(value).map(word => rawColor(file, lineOf(text, start + index), word)))),
+    ...drawn(text.replace(/<style\b[\s\S]*?<\/style>|\sstyle=(?:"[^"]*"|'[^']*')/gi, block => block.replace(/[^\n]/g, " "))).filter(() => file.endsWith(".html"))
+      .map(match => rawColor(file, lineOf(text, match.index), match[1]!))]
+}
+
+function compiledImages(file: string, text: string, policy: ImagePolicy): TokenFinding[] {
+  const external = /^(?:https?:)?\/\//, script = /\.m?js$/.test(file)
+  return [...Array.from(text.matchAll(INLINE_IMAGE)), ...Array.from(text.matchAll(RASTER)).filter(([asset]) =>
+    external.test(asset) || (!script && !declared(asset.replace(/^(?:\.{1,2}\/|work\/)+/, ""), policy)))]
+    .map(match => ({ file, line: lineOf(text, match.index), literal: match[0], message: "is an undeclared raster image. Use an icon.* token from app.forma" }))
 }
 
 function walk(root: string): string[] {
@@ -231,13 +251,15 @@ export function checkPackaged(web: string, rules: TokenRules): TokenFinding[] {
     if (kind === ".css") {
       const text = readFileSync(path, "utf8")
       return /^style-[\w-]+\.css$/.test(file)
-        ? [...checkCompiled(file, text, rules, true), ...variables(file, text, rules, true)] : checkStylesheet(file, text, rules)
+        ? [...checkCompiled(file, text, rules, true), ...compiledNames(file, text), ...variables(file, text, rules, true), ...compiledImages(file, text, rules.images)] : checkStylesheet(file, text, rules)
     }
     if (kind === ".html") {
       const text = readFileSync(path, "utf8")
-      return [...checkCompiled(file, text, rules, true), ...variables(file, text, rules, true)]
+      return [...checkCompiled(file, text, rules, true), ...compiledNames(file, text), ...variables(file, text, rules, true), ...compiledImages(file, text, rules.images)]
     }
-    return kind === ".js" || kind === ".mjs" ? checkCompiled(file, readFileSync(path, "utf8"), rules, true) : []
+    if (kind !== ".js" && kind !== ".mjs") return []
+    const text = readFileSync(path, "utf8")
+    return [...checkCompiled(file, text, rules, true), ...compiledImages(file, text, rules.images)]
   })
 }
 
