@@ -163,7 +163,7 @@
       "replay": "The model accepts a retry of the original binding and rejects a different one. The API compares the keyed digest recorded with the decision and returns the original receipt. Receipt lookup and wire encoding are outside the model.",
       "controls": "The hosted suite removes the definition fence, narrows the binding, reuses a grant, skips the recheck and admits a wrong replay. The separate kernel approval model checks self_approval and stale_approval."
     },
-    "limits": "Binding equality abstracts handle construction. One definitions identity represents version and receipt. Interference between checks is a stress case. The end time of a code, the recorded opening and the entry for a refused acceptance are not modelled. Locking, digest construction, policy evaluation, SQL isolation and Rust refinement are outside this finite check.",
+    "limits": "Binding equality abstracts handle construction. One definitions identity represents version and receipt. Interference between checks is a stress case. The end time of a code, the recorded opening and the entry for a refused acceptance are not modelled. The model has one change, so it does not show that content which changes and changes back is accepted. A protected review also gives a code when there was no proposal. Such a code never matches, and the model only offers codes for a proposal. Locking, digest construction, policy evaluation, SQL isolation and Rust refinement are outside this finite check.",
     "nativeReplay": null,
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
