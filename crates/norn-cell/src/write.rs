@@ -1979,7 +1979,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             if matches!(change, LinkChange::Remove { .. }) {
                 let held = sources.contains(&(table, source.as_str()))
                     || targets.contains(&(table, target.as_str()));
-                needed = needed || (held && self.link_lives(table, source, target)?);
+                needed = needed
+                    || (held
+                        && self
+                            .reader()
+                            .link_row_live(self.world, table, source, target)?);
                 removes.push((index, change));
             } else {
                 if decl.cardinality.to == norn_ir::Multiplicity::One {
@@ -1996,22 +2000,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         Ok(removes)
     }
 
-    fn link_lives(&self, table: &str, source: &str, target: &str) -> Result<bool, CellError> {
-        let sql = format!(
-            "SELECT 1 FROM {} WHERE {}=?1 AND {}=?2 AND {}=?3",
-            quote_identifier(table),
-            quote_identifier(WORLD_COLUMN),
-            quote_identifier(SOURCE_COLUMN),
-            quote_identifier(TARGET_COLUMN),
-        );
-        let live = self
-            .conn
-            .query_optional(&sql, params![self.world, source, target], |row| {
-                row.get::<i64>(0)
-            })?;
-        Ok(live.is_some())
-    }
-
     fn link_taken(
         &self,
         ty: &str,
@@ -2019,21 +2007,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         src: &str,
         (target_type, tgt): (&str, &str),
     ) -> Result<CellError, CellError> {
-        let (decl, table) = self.model.link(ty, link)?;
+        let (decl, _) = self.model.link(ty, link)?;
         let source_taken = decl.cardinality.to == norn_ir::Multiplicity::One
             && self
-                .conn
-                .query_optional(
-                    &format!(
-                        "SELECT 1 FROM {} WHERE {}=?1 AND {}=?2 LIMIT 1",
-                        quote_identifier(&table.table),
-                        quote_identifier(WORLD_COLUMN),
-                        quote_identifier(SOURCE_COLUMN)
-                    ),
-                    params![self.world, src],
-                    |r| r.get::<i64>(0),
-                )?
-                .is_some();
+                .reader()
+                .link_targets(self.world, ty, link, src, 1, u64::MAX)?
+                .is_some_and(|targets| !targets.is_empty());
         let source = norn_kernel::FactKey::new(ty, src);
         let target = norn_kernel::FactKey::new(target_type, tgt);
         let endpoint = if source_taken { &source } else { &target }.clone();
