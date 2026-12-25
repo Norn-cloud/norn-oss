@@ -349,6 +349,10 @@ impl HostStore<NativeEngine> {
         companion: Option<(&Path, &CompanionKey)>,
         randomness: impl Fn(&mut [u8]) -> Result<(), CellError>,
     ) -> Result<(HistoryDiagnosis, ExportManifest), RestoreError> {
+        if let Some((path, _)) = companion {
+            crate::export::free_beside(path)
+                .map_err(|reason| RestoreError::CompanionUnwritten(path.to_owned(), reason))?;
+        }
         let engine = NativeEngine::open_read_only(source)?;
         let ((diagnosis, records), sights) = engine.read_snapshot(|| {
             let found = diagnose(&engine)?;

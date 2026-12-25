@@ -33,10 +33,10 @@ pub(super) enum RestoreMode {
     Diagnose,
 }
 
-#[doc = " Diagnose or rebuild a SQLite cell, or a backup directory, into an absent target file."]
+#[doc = " Diagnose a SQLite cell, or rebuild a SQLite cell or a backup directory into an absent target file."]
 #[derive(Debug, Args)]
 pub(super) struct RestoreArgs {
-    #[doc = " Path to the source SQLite cell file (opened read-only) or to a backup directory."]
+    #[doc = " Path to the source SQLite cell file (opened read-only), or to a backup directory with `--mode restore`."]
     pub(super) source: PathBuf,
     #[doc = " Absent target SQLite path to rebuild into (required when `--mode restore`)."]
     #[arg(long)]
@@ -226,6 +226,15 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
 }
 
 fn missing_lines(report: &serde_json::Value, at: &str) -> String {
+    if let Some(reason) = report
+        .pointer(at)
+        .and_then(|found| found.get("unreadable"))
+        .and_then(serde_json::Value::as_str)
+    {
+        return format!(
+            "\nwhether records of which version a person had open are missing can't be read: {reason}"
+        );
+    }
     let gaps = report.pointer(at).and_then(serde_json::Value::as_array);
     gaps.into_iter()
         .flatten()

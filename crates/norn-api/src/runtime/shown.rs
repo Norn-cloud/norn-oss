@@ -16,9 +16,9 @@ use crate::seen::marks;
 fn marks<E: SqlEngine>(
     _host: &crate::host::DevHost<E>,
     _reader: &str,
-    records: &[&crate::objects::NornQueriedRecord],
+    _records: &[&crate::objects::NornQueriedRecord],
 ) -> Result<Vec<Option<String>>, Refusal> {
-    Ok(vec![None; records.len()])
+    Err(Refusal::invalid("seen is not available on this host"))
 }
 
 pub(super) fn asked(params: &BTreeMap<String, String>) -> Result<bool, Refusal> {

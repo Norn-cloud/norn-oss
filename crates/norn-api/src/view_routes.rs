@@ -486,7 +486,7 @@ pub fn query_decision<E: SqlEngine>(
     #[cfg(not(target_arch = "wasm32"))]
     let target = shown_target(host, caller, &goal, access)?;
     #[cfg(target_arch = "wasm32")]
-    let target = ();
+    let target = BTreeMap::<String, ()>::new();
     let page = ViewRequest::Page(None);
     with_view(host, caller, view_id, page, access, |index, view, rows| {
         let actor = caller.1.ok_or_else(crate::authz::read_denied)?;
