@@ -1202,7 +1202,7 @@ fn numbering_continues_after_the_project_timezone_changes() -> Result<(), Box<dy
             "monthly",
             ["T-202601-0001", "T-202601-0002", "T-202512-0001"],
         ),
-        ("never", ["T-0001", "T-0002", "T-0003"]),
+        ("none", ["T-0001", "T-0002", "T-0003"]),
     ] {
         let dir = TempWorkspace::new("numbering-timezone")?;
         let db = prepare_data_dir(&dir.path().join("data"))?;
@@ -1222,6 +1222,11 @@ fn numbering_continues_after_the_project_timezone_changes() -> Result<(), Box<dy
             let response = dispatch_serve(&cell, &state, &request);
             assert_eq!(response.status, 200, "{reset} {path}: {}", response.body);
             Ok(response.body)
+        };
+        let stored = |code: &str| {
+            let path = format!("/v1/objects/serve.Ticket/{code}");
+            let request = make_request("GET", &path, Q_DEV, &[("authorization", &bearer)], "");
+            dispatch_serve(&cell, &state, &request).status
         };
         for (index, (zone, code)) in [None, Some("Africa/Cairo"), Some("America/New_York")]
             .into_iter()
@@ -1243,9 +1248,14 @@ fn numbering_continues_after_the_project_timezone_changes() -> Result<(), Box<dy
                 );
                 post("/v1/cell/definitions:apply", &body)?;
             }
+            assert_ne!(stored(code), 200, "{code} existed before it was issued");
             let request = json!({"ids": {}, "input": {"amount": "1.00"}, "idempotencyKey": format!("issue-{index}")});
             let issued = post("/v2/actions/serve.issue", &request.to_string())?;
-            assert!(issued.contains(&format!("\"{code}\"")), "{code}: {issued}");
+            assert_eq!(
+                stored(code),
+                200,
+                "{reset} {zone:?} did not issue {code}: {issued}"
+            );
         }
     }
     Ok(())
