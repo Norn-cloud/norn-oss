@@ -218,17 +218,23 @@ pub(crate) const PROJECTIONS: &str = "/v2/search/projections";
 type Projections = (ProjectionRevision, Vec<Option<NornQueriedRecord>>);
 type Readable = BTreeMap<(usize, u32), SearchDisclosure>;
 
-type Candidate<'a> = (&'a (String, String), &'a LiveDocRef);
+type Candidate = ((String, String), LiveDocRef);
 
-fn projection_request<'a>(
-    candidates: &mut std::iter::Peekable<impl Iterator<Item = Candidate<'a>>>,
-) -> Result<(Vec<Candidate<'a>>, Vec<u8>), ()> {
-    let mut batch = Vec::with_capacity(MAX_PROJECTION_KEYS);
+fn projection_request(
+    candidates: &[Candidate],
+    offset: usize,
+) -> Result<(std::ops::Range<usize>, Vec<u8>), ()> {
+    let mut end = offset;
     let mut body = Vec::new();
     body.push(b'[');
-    while let Some((key, _)) = candidates.peek() {
+    for (key, _) in candidates
+        .get(offset..)
+        .ok_or(())?
+        .iter()
+        .take(MAX_PROJECTION_KEYS)
+    {
         let start = body.len();
-        if !batch.is_empty() {
+        if end != offset {
             body.push(b',');
         }
         norn_canonical::meter_json_verbatim(&mut body, key).map_err(|_err| ())?;
@@ -236,22 +242,19 @@ fn projection_request<'a>(
             body.truncate(start);
             break;
         }
-        batch.push(candidates.next().ok_or(())?);
-        if batch.len() == MAX_PROJECTION_KEYS {
-            break;
-        }
+        end = end.checked_add(1).ok_or(())?;
     }
-    if batch.is_empty() {
+    if end == offset {
         return Err(());
     }
     body.push(b']');
-    Ok((batch, body))
+    Ok((offset..end, body))
 }
 
 pub(crate) async fn search_disclosures(
     scope: &CellScope,
     headers: &HeaderMap,
-    latest: &BTreeMap<(String, String), LiveDocRef>,
+    latest: BTreeMap<(String, String), LiveDocRef>,
     query: &SearchQuery,
 ) -> Result<Readable, SearchError> {
     let unavailable = || SearchError::Storage("cell disclosure unavailable".to_owned());
@@ -275,15 +278,17 @@ pub(crate) async fn search_disclosures(
     );
     let auth = crate::git_actor::build_governance_headers(headers, scope);
     let scope_key = scope.key();
+    let candidates: Vec<_> = latest
+        .into_iter()
+        .filter(|((ty, id), _)| valid_projection_key(ty, id))
+        .collect();
     'attempt: for _ in 0..3 {
         let mut readable = BTreeMap::new();
         let mut pin = None;
-        let mut candidates = latest
-            .iter()
-            .filter(|((ty, id), _)| valid_projection_key(ty, id))
-            .peekable();
-        while candidates.peek().is_some() {
-            let (batch, body) = projection_request(&mut candidates).map_err(|()| unavailable())?;
+        let mut offset = 0;
+        while offset < candidates.len() {
+            let (range, body) =
+                projection_request(&candidates, offset).map_err(|()| unavailable())?;
             let response = handle
                 .fetch(&path, Method::POST, auth.clone(), Some(body.into()))
                 .await
@@ -300,6 +305,8 @@ pub(crate) async fn search_disclosures(
             let bytes = response.bytes().await.map_err(|_err| unavailable())?;
             let (revision, rows): Projections =
                 serde_json::from_slice(&bytes).map_err(|_err| unavailable())?;
+            offset = range.end;
+            let batch = candidates.get(range).ok_or_else(unavailable)?;
             if rows.len() != batch.len() {
                 return Err(unavailable());
             }
@@ -307,7 +314,7 @@ pub(crate) async fn search_disclosures(
                 continue 'attempt;
             }
             pin = Some(revision);
-            for (((ty, id), live), row) in batch.into_iter().zip(rows) {
+            for (((ty, id), live), row) in batch.iter().zip(rows) {
                 let Some(row) = row.filter(|r| matches_projection(r, &scope_key, ty, id)) else {
                     continue;
                 };

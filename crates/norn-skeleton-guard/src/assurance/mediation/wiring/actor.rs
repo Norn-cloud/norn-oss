@@ -96,12 +96,17 @@ fn binds_projection_request(file: &syn::File) -> bool {
         file,
         "projection_request",
         r"{
-        let mut batch = Vec::with_capacity(MAX_PROJECTION_KEYS);
+        let mut end = offset;
         let mut body = Vec::new();
         body.push(b'[');
-        while let Some((key, _)) = candidates.peek() {
+        for (key, _) in candidates
+            .get(offset..)
+            .ok_or(())?
+            .iter()
+            .take(MAX_PROJECTION_KEYS)
+        {
             let start = body.len();
-            if !batch.is_empty() {
+            if end != offset {
                 body.push(b',');
             }
             norn_canonical::meter_json_verbatim(&mut body, key).map_err(|_err| ())?;
@@ -109,16 +114,13 @@ fn binds_projection_request(file: &syn::File) -> bool {
                 body.truncate(start);
                 break;
             }
-            batch.push(candidates.next().ok_or(())?);
-            if batch.len() == MAX_PROJECTION_KEYS {
-                break;
-            }
+            end = end.checked_add(1).ok_or(())?;
         }
-        if batch.is_empty() {
+        if end == offset {
             return Err(());
         }
         body.push(b']');
-        Ok((batch, body))
+        Ok((offset..end, body))
     }",
     )
 }
@@ -169,15 +171,17 @@ fn binds_disclosed_record(file: &syn::File) -> bool {
         );
         let auth = crate::git_actor::build_governance_headers(headers, scope);
         let scope_key = scope.key();
+        let candidates: Vec<_> = latest
+            .into_iter()
+            .filter(|((ty, id), _)| valid_projection_key(ty, id))
+            .collect();
         'attempt: for _ in 0..3 {
             let mut readable = BTreeMap::new();
             let mut pin = None;
-            let mut candidates = latest
-                .iter()
-                .filter(|((ty, id), _)| valid_projection_key(ty, id))
-                .peekable();
-            while candidates.peek().is_some() {
-                let (batch, body) = projection_request(&mut candidates).map_err(|()| unavailable())?;
+            let mut offset = 0;
+            while offset < candidates.len() {
+                let (range, body) =
+                    projection_request(&candidates, offset).map_err(|()| unavailable())?;
                 let response = handle
                     .fetch(&path, Method::POST, auth.clone(), Some(body.into()))
                     .await
@@ -194,6 +198,8 @@ fn binds_disclosed_record(file: &syn::File) -> bool {
                 let bytes = response.bytes().await.map_err(|_err| unavailable())?;
                 let (revision, rows): Projections =
                     serde_json::from_slice(&bytes).map_err(|_err| unavailable())?;
+                offset = range.end;
+                let batch = candidates.get(range).ok_or_else(unavailable)?;
                 if rows.len() != batch.len() {
                     return Err(unavailable());
                 }
@@ -201,7 +207,7 @@ fn binds_disclosed_record(file: &syn::File) -> bool {
                     continue 'attempt;
                 }
                 pin = Some(revision);
-                for (((ty, id), live), row) in batch.into_iter().zip(rows) {
+                for (((ty, id), live), row) in batch.iter().zip(rows) {
                     let Some(row) = row.filter(|r| matches_projection(r, &scope_key, ty, id)) else {
                         continue;
                     };
@@ -402,11 +408,10 @@ fn query_vector_refusal_precedes_manifest(block: &syn::Block) -> bool {
 
 fn binds_disclosed_locations(file: &syn::File) -> bool {
     body(file, "governed_query").is_some_and(|block| {
-        query_vector_refusal_precedes_manifest(block) && ends_with(block, r#"{
+        query_vector_refusal_precedes_manifest(block) && ends_with(block, r"{
             let segments = self.load_segment_headers(manifest).await?;
             let latest = resolve_live_doc_refs(&segments, manifest);
-            let readable = crate::access::search_disclosures(&self.scope, headers, &latest, query).await?;
-            drop(latest);
+            let readable = crate::access::search_disclosures(&self.scope, headers, latest, query).await?;
             let locations: Vec<_> = readable.keys().copied().collect();
             let docs = self.load_doc_store_for_locations(&segments, &locations).await?;
             let mut visibility = VisibilitySet::empty();
@@ -414,7 +419,7 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
                 disclosure.bind(&docs, &mut visibility);
             }
             self.query_against_manifest(manifest, &visibility, query).await
-        }"#)
+        }")
     })
 }
 
@@ -517,12 +522,11 @@ mod tests {
                     "false",
                 ),
                 ("body.truncate(start)", "body.clear()"),
-                (
-                    "batch.push(candidates.next().ok_or(())?)",
-                    "batch.push(stale)",
-                ),
-                ("batch.len() == MAX_PROJECTION_KEYS", "false"),
-                ("if batch.is_empty()", "if false"),
+                ("get(offset..)", "get(0..)"),
+                ("take(MAX_PROJECTION_KEYS)", "take(usize::MAX)"),
+                ("end.checked_add(1)", "end.checked_add(2)"),
+                ("if end == offset", "if false"),
+                ("Ok((offset..end, body))", "Ok((0..end, body))"),
             ],
         );
     }
@@ -538,6 +542,9 @@ mod tests {
                 ("row.id == id", "row.id == other"),
                 ("row.scope == scope", "row.scope != scope"),
                 ("&scope.key(), ty, id", "&other.key(), ty, id"),
+                ("let mut offset = 0", "let mut offset = 1"),
+                ("offset = range.end", "offset = range.start"),
+                ("candidates.get(range)", "candidates.get(..)"),
                 ("rows.len() != batch.len()", "false"),
                 ("prior != &revision", "false"),
                 ("pin = Some(revision)", "pin = None"),
@@ -652,7 +659,7 @@ mod tests {
                     "cache::search_disclosures(",
                 ),
                 (
-                    "&self.scope, headers, &latest, query",
+                    "&self.scope, headers, latest, query",
                     "&other, headers, stale, query",
                 ),
                 ("readable.keys().copied()", "unfiltered.keys().copied()"),
