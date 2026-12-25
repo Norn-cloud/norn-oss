@@ -688,7 +688,17 @@ impl StorageExporter<NativeExportStorage> {
 }
 
 #[cfg(feature = "native")]
-pub(crate) async fn create_beside(path: &Path, bytes: Vec<u8>) -> Result<(), String> {
+pub(crate) fn free_beside(path: &Path) -> Result<(), String> {
+    let _place = beside(path)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Err("it already exists".to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(feature = "native")]
+fn beside(path: &Path) -> Result<(NativeExportStorage, &str), String> {
     let name = path
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
@@ -704,6 +714,12 @@ pub(crate) async fn create_beside(path: &Path, bytes: Vec<u8>) -> Result<(), Str
     let storage = NativeExportStorage {
         storage: Arc::new(storage),
     };
+    Ok((storage, name))
+}
+
+#[cfg(feature = "native")]
+pub(crate) async fn create_beside(path: &Path, bytes: Vec<u8>) -> Result<(), String> {
+    let (storage, name) = beside(path)?;
     if storage.put(name, bytes, true).await? {
         Ok(())
     } else {

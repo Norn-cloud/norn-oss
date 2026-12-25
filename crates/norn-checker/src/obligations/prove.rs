@@ -2,6 +2,7 @@ pub mod congruence;
 pub mod farkas;
 pub mod inductive;
 pub(crate) mod law;
+pub(crate) mod limits;
 mod linear_solver;
 pub mod oracle;
 mod preservation;
