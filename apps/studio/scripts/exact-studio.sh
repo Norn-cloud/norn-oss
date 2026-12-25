@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 
 set -euo pipefail
+ui_waivers=()
+arguments=()
+for argument in "$@"; do
+  case "$argument" in
+    --allow-unverified-ui-tokens|--allow-omitted-studio-surfaces|--allow-omitted-studio-surfaces=*) ui_waivers+=("$argument") ;;
+    *) arguments+=("$argument") ;;
+  esac
+done
+set -- "${arguments[@]}"
 mode=${1:-check}
 export EXACT_STUDIO_MODE="$mode"
 source_dir=$(cd "$(dirname "$0")/../exact" && pwd)
@@ -212,6 +221,7 @@ bun -e '
   }
   await Bun.write("node_modules/@norn/authoring/package.json", JSON.stringify(sdk))
 ' "$source_dir/../node_modules/@norn/authoring/package.json"
+if [[ "$mode" != dev ]]; then bun "$source_dir/../scripts/check-studio-ui.ts" "${ui_waivers[@]}" >&2; fi
 bash "$source_dir/../scripts/stage-review.sh" "$PWD" --studio
 maps=()
 if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $mode == dev && ${EXACT_LOCAL_PREVIEW:-0} == 1 ) ]]; then
@@ -315,6 +325,7 @@ if [[ "$mode" == pack ]]; then
   test -s "$generation/dist/.gen/dev-design.json"
   cmp assets/webmcp-polyfill.js "$generation/dist/assets/webmcp-polyfill.js"
   grep -q 'webmcp-polyfill.js' "$generation/dist/index.html"
+  bun "$source_dir/../scripts/check-studio-ui.ts" "$generation/dist" "${ui_waivers[@]}"
   mkdir -p "$generation/source" "$generation/contract/cli"
 
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
@@ -345,10 +356,11 @@ if [[ "$mode" == operations ]]; then
   if [[ $EXACT_STUDIO_MODE == sweep-work ]]; then
     target="${EXACT_PREVIEW_HOME:?Set EXACT_PREVIEW_HOME}/sweep-work"
     [[ ! -e "$target" ]] || { echo "Use a fresh sweep-work destination" >&2; exit 1; }
+    bun "$source_dir/../scripts/check-studio-ui.ts" "$work/dist" "${ui_waivers[@]}"
     mv "$work/dist" "$target"
     exit 0
   fi
-  bun "$source_dir/../scripts/pack-operations.ts" "$work/dist" "$output"
+  bun "$source_dir/../scripts/pack-operations.ts" "$work/dist" "$output" "${ui_waivers[@]}"
   exit 0
 fi
 if [[ "$mode" == release ]]; then
@@ -356,6 +368,7 @@ if [[ "$mode" == release ]]; then
   test -s "$work/dist/index.html"
   cmp assets/webmcp-polyfill.js "$work/dist/assets/webmcp-polyfill.js"
   grep -q 'webmcp-polyfill.js' "$work/dist/index.html"
+  bun "$source_dir/../scripts/check-studio-ui.ts" "$work/dist" "${ui_waivers[@]}"
   release_parent=$(dirname "$output")
   mkdir -p "$release_parent"
   test -s "$work/studio-mcp.js"
@@ -389,6 +402,6 @@ if [[ "$mode" == release ]]; then
 fi
 bun exact.mjs web-build
 case "$mode" in
-  proof) bun "$source_dir/../scripts/check-exact-ui.ts" "$PWD/target/web-dist" ;;
-  check) bun "$source_dir/../scripts/check-exact-ui.ts" "$PWD/target/web-dist" --contract ;;
+  proof) bun "$source_dir/../scripts/check-exact-ui.ts" "$PWD/target/web-dist" "${ui_waivers[@]}" ;;
+  check) bun "$source_dir/../scripts/check-exact-ui.ts" "$PWD/target/web-dist" --contract "${ui_waivers[@]}" ;;
 esac

@@ -58,6 +58,7 @@ const groups = [
   ["access","People and duties","bookmark","sky",["people","grants","groups","roles"]],
   ["releases","Test and publish","checkmark","emerald",["test","releases"]],
 ] as const
+export const studioTools: readonly string[] = groups.flatMap(([,,,,keys]) => keys)
 const icons: Record<string,string> = {
   apps:"layers",transfer:"layers",page:"list",surfaces:"link",blocks:"chart",views:"list",model:"layers",rules:"adjust",decisions:"list",vocabulary:"list",source:"list",data:"adjust",feeds:"link",
   workflow:"activity",declarations:"list",scenarios:"list",people:"person",grants:"checkmark",groups:"layers",roles:"bookmark",test:"person",releases:"checkmark",

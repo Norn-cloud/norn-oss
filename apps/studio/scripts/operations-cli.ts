@@ -17,6 +17,7 @@ import { installedView, projectWidgets } from "./view-access.ts"
 import { checkFiles, matchesPageRelease, pageRelease } from "./operations-files.ts"
 import { hash, load } from "./screen-admission.ts"
 import { sampleAccess, sampleRooms } from "./operations-sample.ts"
+import { checkStudioPackage, mergeWaivers, takeWaivers } from "./studio-ui-gates.ts"
 
 declare const samplePlanSource:string
 const root = dirname(realpathSync(process.argv[1]!))
@@ -90,8 +91,10 @@ function source(path: string) {
   return readFileSync(path,"utf8")
 }
 
-async function main([command, data, ...args]: string[]) {
+async function main(argv: string[]) {
+  const { waivers, rest: [command, data, ...args] } = takeWaivers(argv)
   const release = await checkFiles(root)
+  if (release.mode === "web") checkStudioPackage(assets,mergeWaivers("uiWaivers" in release ? release.uiWaivers : undefined,waivers))
   if (!command || command === "help" || command === "--help") return console.log(usage(release.mode,release.origin))
   const count = new Map([["demo",0],["copy-demo",1],["serve",0],["inspect",0],["preview",2],["publish",5],
     ["history",0],["preview-rollback",1],["rollback",4]])

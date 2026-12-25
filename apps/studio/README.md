@@ -396,6 +396,17 @@ The [signed release flow](WORK.md#preview-a-change) covers a new mapping, withhe
 
 ## Checks and boundaries
 
+### Token and native surface gates
+
+`bun run check:ui` checks the sources. Pass a build directory to check a compiled workspace too. The same gates run in `check-exact-ui.ts`, `check-studio-surfaces.ts`, `check-work-package.ts`, every web build in `exact-studio.sh`, each `work.js` command and the pull request checks. They need no option to run, and they refuse by default.
+
+- **Tokens.** `exact/app.forma` is the only source of colours, shadows, radii, fonts and icons. Contracts, overlay styles, drawings and compiled files cannot use a raw colour, an undeclared token or variable, or a raster icon. An overlay names a token as `var(--x-ink-primary)`, the variable Exact exports for `ink.primary`. Declare brand marks and evidence samples in `ui-policy.json`. Numeric pixel values in contracts remain under the separate `ui-budget.json` limit.
+- **Native surfaces.** `exact/studio-native-surfaces.ts` lists the components, pages, tools and controls of the ontology graph, mappings, workflows, rules, analytics and security. Each must be mounted from `App`, listed in navigation and present in the compiled plan. The gate does not judge how a mounted surface looks.
+
+An audited exception needs `--allow-unverified-ui-tokens` or `--allow-omitted-studio-surfaces=ontology,rules`. Each accepted finding is printed. A Work package records its exceptions in `release.json`, and `work.js` prints them again on every command.
+
+`ui-runtime.json` holds the colours and variables of the pinned Exact revision. After changing that revision, run `bun scripts/studio-ui-runtime.ts EXACT_CHECKOUT`.
+
 ```sh
 bun test ./test/*.test.ts
 bun run check

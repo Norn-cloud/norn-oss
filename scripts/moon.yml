@@ -104,6 +104,7 @@ tasks:
       - "lint-ts:anti-slop-corpus"
       - "sdk:test"
       - "reconcile:test"
+      - "studio:ui-gates"
     options:
       cache: false
   prepare-gate:

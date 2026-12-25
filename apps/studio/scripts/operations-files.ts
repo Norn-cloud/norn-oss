@@ -3,6 +3,7 @@ import { createReadStream, lstatSync, readFileSync, readdirSync, openSync, readS
 import { join } from "node:path"
 import * as Schema from "effect/Schema"
 import { decodeStrict, type Mutable } from "../exact/studio-schema.ts"
+import { nativeSurfaceIds } from "../exact/studio-native-surfaces.ts"
 import { checkedCatalog } from "./work-sources.ts"
 
 export async function fileHash(path: string) {
@@ -97,7 +98,13 @@ const CommonRelease = {
   pages:Schema.Array(PageRelease).check(Schema.isMaxLength(64)),
   hashes:Hashes,
 }
-const WebRelease = Schema.Struct(CommonRelease)
+const WebRelease = Schema.Struct({
+  ...CommonRelease,
+  uiWaivers:Schema.optionalKey(Schema.Struct({
+    allowUnverifiedUiTokens:Schema.optionalKey(Schema.Literal(true)),
+    allowOmittedStudioSurfaces:Schema.optionalKey(Schema.Array(Schema.Literals(nativeSurfaceIds))),
+  })),
+})
 const ServiceRelease = Schema.Struct({
   ...CommonRelease,
   mode:Schema.Literal("service"),
@@ -166,5 +173,6 @@ export async function checkFiles(root: string) {
       throw Error("Expected a loopback sample or the Studio HTTPS mount")
   }
   return { mode, origin, files: Object.keys(hashes).length, platform: release.platform, arch: release.arch,
-    interface: release.interface, pages: release.pages }
+    interface: release.interface, pages: release.pages,
+    ...("mode" in release || !release.uiWaivers ? {} : { uiWaivers: release.uiWaivers }) }
 }
