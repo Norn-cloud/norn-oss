@@ -161,6 +161,17 @@ const parseSelection = (raw: string | undefined) =>
     catch: cause => new ScriptError({ message: `invalid CI selection JSON: ${String(cause)}`, exitCode: 1 }),
   })
 
+export function readRecords(dir: string): Effect.Effect<ReadonlyMap<Suite, readonly string[]>, AppError> {
+  return Effect.gen(function* () {
+    const records = new Map<Suite, readonly string[]>()
+    for (const suite of SUITES) {
+      const path = join(dir, recordFile(suite))
+      if (isRegularFile(path)) records.set(suite, casesRun(suite, yield* readFileText(path)))
+    }
+    return records
+  })
+}
+
 export function runTestReport(argv: readonly string[]): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
     const dir = argv[0]
@@ -168,11 +179,7 @@ export function runTestReport(argv: readonly string[]): Effect.Effect<number, Ap
       return yield* Effect.fail(new ScriptError({ message: "usage: test-report.ts <folder with the test records>", exitCode: 2 }))
     }
     const env = currentEnv()
-    const records = new Map<Suite, readonly string[]>()
-    for (const suite of SUITES) {
-      const path = join(dir, recordFile(suite))
-      if (isRegularFile(path)) records.set(suite, casesRun(suite, yield* readFileText(path)))
-    }
+    const records = yield* readRecords(dir)
     const result = account(casesOf(yield* scanWorkspaceTests(REPO)), records, yield* parseSelection(env.NORN_CI_SELECTION))
     const report = render(result)
     const summary = env.GITHUB_STEP_SUMMARY

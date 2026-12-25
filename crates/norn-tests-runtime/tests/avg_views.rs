@@ -9,7 +9,7 @@ use norn_ir::{
 };
 use norn_olap_datafusion::{
     snapshot_bus::{ArrowSnapshotBus, SnapshotTable},
-    v2_view::{GroupedView, ViewError, ViewRows, view_table_labelled},
+    v2_view::{PagedView, ViewError, ViewRows, view_table_labelled},
 };
 use serde_json::{Value, json};
 
@@ -441,7 +441,7 @@ fn stream_pages(
     max_groups: usize,
     pages: impl IntoIterator<Item = Result<(u64, SnapshotTable), ViewError>>,
 ) -> Result<ViewRows, ViewError> {
-    let query = GroupedView::new(
+    let query = PagedView::new(
         view,
         LabelSet::default(),
         std::collections::BTreeMap::new(),

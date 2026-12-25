@@ -246,22 +246,13 @@ fn prepare_base(
     let admitted: AdmittedSet =
         kernel_set::admit_initial_base(base).map_err(kernel_refusal_to_refusal)?;
     if let Some(policy) = seal {
-        policy.check_initial(&admitted.canonical_set)?;
+        policy.check_initial(admitted.canonical_set())?;
     }
-    let model = reopen_model(&admitted.canonical_set, Serving::ACTIONS)?;
-    let input = InstalledDefinitionInput {
-        canonical_set: admitted.canonical_set,
-        registry: Vec::new(),
-        receipt_sha256: admitted.receipt_sha256,
-        admission_receipt: Some(admitted.receipt),
-        readmission: None,
-        diff: match seal {
-            Some(policy) => json!({ "packSealPolicy": policy.fingerprint()? }),
-            None => json!({}),
-        },
-        installed_at: clock_ms,
-        layout: None,
-    };
+    let model = reopen_model(admitted.canonical_set(), Serving::ACTIONS)?;
+    let mut input = admitted.into_install(clock_ms);
+    if let Some(policy) = seal {
+        input.diff = json!({ "packSealPolicy": policy.fingerprint()? });
+    }
     Ok((model, input))
 }
 

@@ -77,6 +77,24 @@ pub struct ReadCaller<'a> {
 }
 
 impl ReadCaller<'_> {
+    pub(crate) fn principal(
+        &self,
+        expected: &BTreeMap<String, CedarPrincipalAttribute>,
+    ) -> Option<VerifiedPrincipal> {
+        let actor_kind = match self.actor_kind {
+            "user" => ActorKind::User,
+            "service" => ActorKind::Service,
+            _ => return None,
+        };
+        VerifiedPrincipal::verify(norn_kernel::authz::PrincipalInput {
+            subject_id: self.subject_id.to_owned(),
+            actor_kind,
+            agent_session_id: None,
+            roles: self.roles.to_vec(),
+            attributes: self.projected_attributes(expected),
+        })
+    }
+
     #[must_use]
     pub fn projected_attributes(
         &self,
@@ -779,20 +797,11 @@ impl DeclaredReads {
             ReadStage::Collection => (&compiled.collection, None),
             ReadStage::Row(values) => (&compiled.rows, Some(values)),
         };
-        let actor_kind = match caller.actor_kind {
-            "user" => ActorKind::User,
-            "service" => ActorKind::Service,
-            _ => return false,
+        let Some(principal) = caller.principal(&policy.principal_attributes) else {
+            return false;
         };
-        let principal = caller.projected_attributes(&policy.principal_attributes);
         let request = AccessRequest::new(
-            &VerifiedPrincipal::new(
-                caller.subject_id.to_owned(),
-                actor_kind,
-                None,
-                caller.roles.to_vec(),
-                principal,
-            ),
+            &principal,
             Some(scope.clone()),
             capability,
             READ_ACTION,
@@ -811,7 +820,7 @@ impl DeclaredReads {
             .decide_with_direct_grant(
                 &request,
                 caller.subject_id,
-                actor_kind,
+                principal.kind(),
                 scope,
                 &READ_CAPABILITIES,
             )

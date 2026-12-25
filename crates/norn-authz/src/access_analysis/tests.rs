@@ -106,8 +106,14 @@ fn decisions(access: &AccessIr) -> Vec<BTreeSet<bool>> {
             .filter(|role| !role.is_empty())
             .map(str::to_owned)
             .collect();
-        let principal =
-            VerifiedPrincipal::new(subject, ActorKind::User, None, roles, BTreeMap::new());
+        let principal = VerifiedPrincipal::verify(crate::PrincipalInput {
+            subject_id: subject.to_owned(),
+            actor_kind: ActorKind::User,
+            agent_session_id: None,
+            roles,
+            attributes: BTreeMap::new(),
+        })
+        .expect("principal");
         rows.iter()
             .map(|row| decide(&principal, row, delegated))
             .collect::<BTreeSet<bool>>()

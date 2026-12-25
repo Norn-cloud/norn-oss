@@ -29,7 +29,7 @@ use crate::snapshot_bus::{
 mod grouped;
 #[path = "v2_view_ifc.rs"]
 mod ifc;
-pub use grouped::GroupedView;
+pub use grouped::PagedView;
 
 const DECIMAL_PRECISION: u8 = 38;
 const MAX_PROGRAM_CACHE_ENTRIES: usize = 256;
@@ -266,20 +266,15 @@ impl ArrowSnapshotBus {
         };
         let plan = Prepared::new(view)?;
         let (version, label, kept) = plan.rows(self, scope_key, clearance, declassify_rules)?;
-        let rows = if view.group_by.is_empty()
-            && !view
-                .select
-                .iter()
-                .any(|column| matches!(column.value, ViewValue::Aggregate { .. }))
-        {
+        let rows = if grouped(view) {
+            let mut groups = grouped::Groups::new(view, kept.len().max(1))?;
+            groups.extend(view, kept)?;
+            groups.project(&plan)?
+        } else {
             let mut scratch = EvalScratch::new();
             kept.iter()
                 .map(|row| output(view, &plan.computed, row, None, &mut scratch))
                 .collect::<Result<_, _>>()?
-        } else {
-            let mut groups = grouped::Groups::new(view, kept.len().max(1))?;
-            groups.extend(view, kept)?;
-            groups.project(&plan)?
         };
         let result = finish(view, rows, limit, version, label)?;
         if let Some((d_dig, v_dig)) = cache_digests {
@@ -292,6 +287,15 @@ impl ArrowSnapshotBus {
 fn hash_json<T: serde::Serialize>(value: &T) -> [u8; 32] {
     norn_ir::canonical::digest_of(norn_ir::canonical::HashProfile::Norn1, value)
         .unwrap_or([0_u8; 32])
+}
+
+#[must_use]
+pub fn grouped(view: &ViewIrV2) -> bool {
+    !view.group_by.is_empty()
+        || view
+            .select
+            .iter()
+            .any(|column| matches!(column.value, ViewValue::Aggregate { .. }))
 }
 
 fn validate_limit(view: &ViewIrV2, limit: Option<u32>) -> Result<u32, ViewError> {
@@ -312,8 +316,7 @@ fn finish(
     version: u64,
     label: LabelSet,
 ) -> Result<ViewRows, ViewError> {
-    order(view, &mut rows);
-    rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    retain_page(view, &mut rows, limit);
     Ok(ViewRows {
         version,
         batch: arrow(view, &rows)?,
@@ -854,7 +857,7 @@ fn rescale(mantissa: i128, from: u8, to: u8) -> Option<i128> {
     }
 }
 
-fn order(view: &ViewIrV2, rows: &mut [Vec<Cell>]) {
+fn retain_page(view: &ViewIrV2, rows: &mut Vec<Vec<Cell>>, limit: u32) {
     let columns: BTreeMap<&str, usize> = view
         .select
         .iter()
@@ -878,6 +881,7 @@ fn order(view: &ViewIrV2, rows: &mut [Vec<Cell>]) {
             .find(|ordering| *ordering != Ordering::Equal)
             .unwrap_or(Ordering::Equal)
     });
+    rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
 }
 
 fn arrow(view: &ViewIrV2, rows: &[Vec<Cell>]) -> Result<RecordBatch, ViewError> {

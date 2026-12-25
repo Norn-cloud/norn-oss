@@ -206,21 +206,8 @@ impl Handler<WakeNow> for CellActor {
 
 impl CellActor {
     async fn resolve_alarm_scope(&self, ctx: &Ctx<Self>) -> Result<Option<CellScope>> {
-        if let Some(raw) = self.alarm.scope(ctx).await?
-            && let Ok([org_id, environment_id]) = serde_json::from_str::<[String; 2]>(&raw)
-        {
-            let scope = CellScope {
-                org_id,
-                environment_id,
-            };
-            if scope
-                .admit(Some(&scope.org_id), Some(&scope.environment_id))
-                .is_ok()
-            {
-                return Ok(Some(scope));
-            }
-        }
-        Ok(scope_from_actor_key(ctx.key()))
+        let stored = self.alarm.scope(ctx).await?;
+        Ok(alarm_scope(ctx.key(), stored.as_deref()))
     }
 
     async fn wake_time(&self, ctx: &Ctx<Self>) -> Result<u64> {
@@ -382,6 +369,13 @@ pub(crate) fn runtime_on_slot(
     scope: CellScope,
     now: u64,
 ) -> Result<&CellRuntime<crate::engine::RivetEngine>, Refusal> {
+    if slot
+        .runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.scope() != &scope)
+    {
+        return Err(norn_api::authz::read_denied());
+    }
     if slot.runtime.is_none() {
         type Artifacts = Vec<Box<serde_json::value::RawValue>>;
         static FOUNDATION: OnceLock<serde_json::Result<Artifacts>> = OnceLock::new();
@@ -471,14 +465,15 @@ fn dispatch_on_slot(
     (resp, next_due)
 }
 
-fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool {
-    let Some(bound_key) = key.first() else {
-        return true;
+#[must_use]
+#[doc = "`pub fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool`"]
+pub fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool {
+    let Some(rivetkit::ActorKeySegment::String(value)) = key.first() else {
+        return false;
     };
-    match bound_key {
-        rivetkit::ActorKeySegment::String(value) => value == &cell_key(scope),
-        rivetkit::ActorKeySegment::Number(_) => false,
-    }
+    crate::live_delivery::names_one_cell(key.len(), value, &cell_key(scope))
+        && !scope.org_id.contains('/')
+        && !scope.environment_id.contains('/')
 }
 
 fn collect_headers(header_map: &http::HeaderMap) -> BTreeMap<String, Vec<String>> {
@@ -515,11 +510,31 @@ fn unavailable_response(message: &str) -> HttpResponse {
     )
 }
 
+#[must_use]
+#[doc = "`pub fn alarm_scope(key: &[rivetkit::ActorKeySegment], stored: Option<&str>) -> Option<CellScope>`"]
+pub fn alarm_scope(key: &[rivetkit::ActorKeySegment], stored: Option<&str>) -> Option<CellScope> {
+    let scope = match stored {
+        Some(raw) => {
+            let [org_id, environment_id] = serde_json::from_str::<[String; 2]>(raw).ok()?;
+            let scope = CellScope {
+                org_id,
+                environment_id,
+            };
+            scope
+                .admit(Some(&scope.org_id), Some(&scope.environment_id))
+                .ok()?;
+            scope
+        }
+        None => scope_from_actor_key(key)?,
+    };
+    actor_key_matches_scope(key, &scope).then_some(scope)
+}
+
 fn scope_from_actor_key(key: &[rivetkit::ActorKeySegment]) -> Option<CellScope> {
-    match key.first()? {
-        rivetkit::ActorKeySegment::String(raw) => parse_scope_pair(raw).ok(),
-        rivetkit::ActorKeySegment::Number(_) => None,
-    }
+    let [rivetkit::ActorKeySegment::String(raw)] = key else {
+        return None;
+    };
+    parse_scope_pair(raw).ok()
 }
 
 pub(crate) fn parse_cell_header(

@@ -60,7 +60,7 @@ impl AcceptedSet {
             return Ok(advice.clone());
         }
         let artifacts = retained_artifacts(&self.admitted.canonical_set)?;
-        let advice = installed_advice(&artifacts, &self.admitted)?;
+        let advice = installed_advice(&artifacts, self.admitted.receipt())?;
         if decided(&advice) {
             let _kept = self.advice.set(advice.clone());
         }
@@ -127,9 +127,9 @@ fn equal_only_if_identical(artifact: &ArtifactEnvelope) -> bool {
 
 pub(crate) fn installed_advice(
     artifacts: &[ArtifactEnvelope],
-    admitted: &AdmittedSet,
+    receipt: &str,
 ) -> Result<Vec<RefusalDiagnostic>, String> {
-    let installed = resolved_base_ids(&admitted.receipt, artifacts)?;
+    let installed = resolved_base_ids(receipt, artifacts)?;
     let (base, project): (Vec<_>, Vec<_>) = artifacts
         .iter()
         .cloned()
@@ -258,7 +258,7 @@ mod tests {
             };
             assert!(kept.submitted.is(set, Some(receipt), &added));
             let artifacts = retained_artifacts(&full.canonical_set).unwrap();
-            let advice = installed_advice(&artifacts, &full).unwrap();
+            let advice = installed_advice(&artifacts, full.receipt()).unwrap();
             assert!(step > 0 || !advice.is_empty());
             assert_eq!(kept.advice().unwrap(), advice);
             assert_eq!(kept.advice().unwrap(), advice);

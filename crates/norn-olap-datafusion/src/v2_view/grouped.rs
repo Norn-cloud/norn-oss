@@ -264,34 +264,40 @@ impl Groups {
     }
 }
 
-pub struct GroupedView<'a> {
+enum Accumulator {
+    Grouped(Groups),
+    Rows { best: Vec<Vec<Cell>>, bound: usize },
+}
+
+pub struct PagedView<'a> {
     plan: Prepared<'a>,
-    groups: Groups,
+    accumulator: Accumulator,
     clearance: LabelSet,
     declassify: BTreeMap<String, LabelSet>,
     limit: u32,
     snapshot: Option<(String, u64, LabelSet)>,
 }
 
-impl<'a> GroupedView<'a> {
+impl<'a> PagedView<'a> {
     pub fn new(
         view: &'a ViewIrV2,
         clearance: LabelSet,
         declassify: BTreeMap<String, LabelSet>,
         limit: Option<u32>,
-        group_limit: usize,
+        retention_limit: usize,
     ) -> Result<Self, ViewError> {
         let limit = validate_limit(view, limit)?;
-        if !view
-            .select
-            .iter()
-            .any(|column| matches!(column.value, ViewValue::Aggregate { .. }))
-        {
-            return Err(ViewError::Contract("expected an aggregate view".into()));
-        }
+        let accumulator = if super::grouped(view) {
+            Accumulator::Grouped(Groups::new(view, retention_limit)?)
+        } else {
+            Accumulator::Rows {
+                best: Vec::new(),
+                bound: retention_limit,
+            }
+        };
         Ok(Self {
             plan: Prepared::new(view)?,
-            groups: Groups::new(view, group_limit)?,
+            accumulator,
             clearance,
             declassify,
             limit,
@@ -306,20 +312,33 @@ impl<'a> GroupedView<'a> {
             .as_ref()
             .is_some_and(|(key, _, _)| key != scope)
         {
-            return Err(ViewError::Contract("aggregate scope changed".into()));
+            return Err(ViewError::Contract("view scope changed".into()));
         }
         let (version, label, rows) =
             self.plan
                 .rows(bus, scope, &self.clearance, &self.declassify)?;
         if let Some((_, pinned, prior)) = &mut self.snapshot {
             if *pinned != version {
-                return Err(ViewError::Contract("aggregate snapshot changed".into()));
+                return Err(ViewError::Contract("view snapshot changed".into()));
             }
             *prior = label_join(prior, &label);
         } else {
             self.snapshot = Some((scope.to_owned(), version, label));
         }
-        self.groups.extend(self.plan.view, rows)?;
+        let view = self.plan.view;
+        match &mut self.accumulator {
+            Accumulator::Grouped(groups) => groups.extend(view, rows)?,
+            Accumulator::Rows { best, bound } => {
+                let mut scratch = norn_core::EvalScratch::new();
+                for row in &rows {
+                    best.push(output(view, &self.plan.computed, row, None, &mut scratch)?);
+                }
+                super::retain_page(view, best, self.limit);
+                if best.len() > *bound {
+                    return Err(ViewError::GroupLimit);
+                }
+            }
+        }
         Ok(self)
     }
 
@@ -327,7 +346,10 @@ impl<'a> GroupedView<'a> {
         let (_, version, label) = self
             .snapshot
             .ok_or_else(|| ViewError::Contract("missing source snapshot".into()))?;
-        let rows = self.groups.project(&self.plan)?;
+        let rows = match self.accumulator {
+            Accumulator::Grouped(groups) => groups.project(&self.plan)?,
+            Accumulator::Rows { best, .. } => best,
+        };
         finish(self.plan.view, rows, self.limit, version, label)
     }
 }
