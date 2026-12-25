@@ -307,7 +307,7 @@ fn delegated_identity_and_dispatch_survive_reload_but_not_revocation() -> Result
     assert!(AgentService::restore(&other, &encoded, &caller).is_err());
     let mut resumed =
         AgentService::restore(&scope(), &encoded, &caller).map_err(|_err| AgentError::Invalid)?;
-    assert!(resumed.next_due_jobs(4, 1).is_empty());
+    assert_eq!(resumed.next_due_jobs(4, 1), Vec::<Dispatch>::new());
     assert_eq!(resumed.next_alarm_ms(), Some(22));
     resumed.revoke_delegation("personal", "grant", 1)?;
     assert_eq!(
@@ -433,6 +433,7 @@ fn studio_worker_journey_matches_agent_commands_across_restarts() -> Result<(), 
     struct Step {
         now: u64,
         path: String,
+        job: Option<[String; 4]>,
         body: Value,
         response: Value,
     }
@@ -441,7 +442,11 @@ fn studio_worker_journey_matches_agent_commands_across_restarts() -> Result<(), 
         .map_err(|_err| AgentError::Invalid)?;
     let caller = Caller(LocalActor::new("user:alice", vec!["member".into()]));
     let mut service = AgentService::new(scope(), &caller);
-    for step in steps {
+    for mut step in steps {
+        if let Some(job) = step.job {
+            let encoded = serde_json::to_vec(&job).map_err(|_err| AgentError::Invalid)?;
+            step.body["delivery_key"] = Value::String(norn_api::uploads::sha256_hex(&encoded));
+        }
         let expected = match step.response.as_u64() {
             Some(403) => Err(AgentError::Denied),
             Some(409) => Err(AgentError::Conflict),

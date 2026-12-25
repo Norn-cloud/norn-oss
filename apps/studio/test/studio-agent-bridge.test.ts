@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { Database } from "bun:sqlite"
 import { afterEach, expect, test } from "bun:test"
 import { isDeepStrictEqual } from "node:util"
-import journey from "../../../crates/norn-cell-rivet/tests/agent-journey.json"
+import steps from "../../../crates/norn-cell-rivet/tests/agent-journey.json"
 import { StudioAgentBridge, type AgentEndpoint, type Dispatch, type Receipt } from "../scripts/studio-agent-bridge.ts"
 import { StudioBoard } from "../scripts/studio-board.ts"
 import { StudioBots, type BotAccess } from "../worker/studio-bots.ts"
@@ -12,6 +12,10 @@ const task = {room_id:"room",thread_id:"personal",agent_id:"personal",revision:1
 const mode = {kind:"delegated",delegator_id:"user:alice",delegation_id:"grant",revision:1} as const
 const permissions = ["read","proposal","claim"] as const
 type Exchange = {path:string;body:unknown;response:unknown}
+const digest = (value:string) => createHash("sha256").update(value).digest("hex")
+const journey = steps.map(({job,body,...step})=>({
+  ...step,body:{...body,...(job ? {delivery_key:digest(JSON.stringify(job))} : {})},
+}))
 const at = (now:number) => journey.find(step=>step.now === now)!
 const exclusive = (step:ReturnType<typeof at>) => ({...step,body:{...step.body,exclusive:true}})
 const release = (lease:unknown) => ({path:"leases/release",body:lease,response:lease})
@@ -253,7 +257,6 @@ test("a replacement worker finishes while a crashed worker is still holding its 
 })
 
 function exchanges(installation:string,message:string,lease_id:number,heartbeat:boolean) {
-  const digest = (value:string) => createHash("sha256").update(value).digest("hex")
   const scope = JSON.stringify([room.orgId,room.environmentId,room.room])
   const delivery_key = digest(JSON.stringify([scope,installation,"1",message]))
   const delivery_id = digest(delivery_key)
