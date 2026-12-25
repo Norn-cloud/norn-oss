@@ -53,7 +53,10 @@ the delegator after losing room access.
 | `POST register` | Supply `agent_id`, `room_id` and `mode`. Use `{"kind":"workspace"}` or `{"kind":"delegated","delegator_id":"user:alice","delegation_id":"grant","revision":1}`. Keep the returned revision. |
 | `POST revoke` | Submit `agent_id`, `delegation_id` and `revision` to invalidate pending and running work. |
 | `POST wakes` | Submit `task`, a unique `delivery_key` of up to 512 bytes and optional `fork_id` and `due_ms`. A task contains `room_id`, `thread_id`, `agent_id` and `revision`. |
-| `POST leases/claim` | Submit `task` and `ttl_ms` from 1 through 3600000. The response includes the exclusive lease and at most one due dispatch. |
+| `POST leases/claim` | Submit `task` and `ttl_ms` from 1 through 3600000. Optionally select the wake by its returned `delivery_id`. The response includes the exclusive lease and at most one matching due dispatch. |
+| `POST leases/renew` | Submit the current `lease` and `ttl_ms`. Replace the lease with the response. The running dispatch stays valid. |
+| `POST leases/handoff` | Submit `lease`, recipient `agent_id` and `ttl_ms`. The caller must control both agents in the same room. The new lease fences all prior dispatches. |
+| `POST wakes/fail` | Submit the unchanged `dispatch` and `retry_after_ms`. The actor acknowledges the dispatch and retries after at least one millisecond. |
 | `POST proposals` | Return the unchanged `dispatch` and proposed `content`. An identical retry returns the original receipt. |
 | `POST leases/release` | Return the lease object to release the thread. |
 | `GET status` | Read tenant counts and the next alarm time. |

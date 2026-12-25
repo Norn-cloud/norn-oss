@@ -39,6 +39,20 @@ pub enum AgentMode {
     },
 }
 
+impl AgentMode {
+    #[must_use]
+    #[doc = "`pub fn allows(&self, actor: &LocalActor) -> bool`"]
+    pub fn allows(&self, actor: &LocalActor) -> bool {
+        match self {
+            Self::Workspace => actor.has_any(&["owner", "admin"]),
+            Self::Delegated { delegator_id, .. } => {
+                actor.actor_kind == norn_kernel::authz::ActorKind::User
+                    && delegator_id == &actor.user_id
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[doc = "`pub struct Agent`"]
 pub struct Agent {
@@ -210,6 +224,9 @@ impl Ledger {
     }
 }
 
+#[doc = "`pub struct AgentSnapshot(String)`"]
+pub struct AgentSnapshot(String);
+
 #[doc = "`pub struct AgentService<'a>`"]
 pub struct AgentService<'a> {
     ledger: Ledger,
@@ -231,6 +248,29 @@ impl<'a> AgentService<'a> {
             },
             bridge,
         }
+    }
+
+    #[doc = "`pub fn snapshot(&self) -> Result<AgentSnapshot>`\n\n# Errors\n\n`Result<AgentSnapshot>`"]
+    pub fn snapshot(&self) -> Result<AgentSnapshot> {
+        self.ledger.encode(&self.ledger.scope).map(AgentSnapshot)
+    }
+
+    #[doc = "`pub fn restore(scope: &CellScope, snapshot: &AgentSnapshot, bridge: &'a dyn AgentGovernanceBridge) -> Result<Self>`\n\n# Errors\n\n`Result<Self>`"]
+    pub fn restore(
+        scope: &CellScope,
+        snapshot: &AgentSnapshot,
+        bridge: &'a dyn AgentGovernanceBridge,
+    ) -> Result<Self> {
+        let ledger: Ledger = serde_json::from_str(&snapshot.0)?;
+        if &ledger.scope != scope {
+            return Err(anyhow!("invalid agent scope"));
+        }
+        Ok(Self { ledger, bridge })
+    }
+
+    #[doc = "`pub fn handle(&mut self, req: &Request, now: u64) -> Result<Response, AgentError>`\n\n# Errors\n\n`Result<Response, AgentError>`"]
+    pub fn handle(&mut self, req: &Request, now: u64) -> Result<Response, AgentError> {
+        Command::parse(req)?.apply(self, now)
     }
 
     #[doc = "`pub fn register_agent(&mut self, agent_id: &str, room_id: &str, mode: AgentMode) -> Result<Agent, AgentError>`\n\n# Errors\n\n`Result<Agent, AgentError>`"]
@@ -544,12 +584,26 @@ impl<'a> AgentService<'a> {
 
     #[doc = "`pub fn next_due_jobs(&mut self, now_ms: u64, limit: usize) -> Vec<Dispatch>`"]
     pub fn next_due_jobs(&mut self, now_ms: u64, limit: usize) -> Vec<Dispatch> {
+        self.dispatch_due(now_ms, limit, None, None)
+    }
+
+    fn dispatch_due(
+        &mut self,
+        now_ms: u64,
+        limit: usize,
+        task: Option<&Task>,
+        delivery_id: Option<&str>,
+    ) -> Vec<Dispatch> {
         self.advance(now_ms);
         let mut due: Vec<_> = self
             .ledger
             .jobs
             .values()
-            .filter(|job| job.phase == Phase::Ready)
+            .filter(|job| {
+                job.phase == Phase::Ready
+                    && task.is_none_or(|t| t == &job.task)
+                    && delivery_id.is_none_or(|id| id == job.delivery_id)
+            })
             .map(|job| (job.due_ms, job.delivery_id.clone()))
             .collect();
         due.sort_unstable();
@@ -715,7 +769,30 @@ struct Revoke {
 #[serde(deny_unknown_fields)]
 struct Claim {
     task: Task,
+    delivery_id: Option<String>,
     ttl_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Renew {
+    lease: TaskLease,
+    ttl_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Handoff {
+    lease: TaskLease,
+    agent_id: String,
+    ttl_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fail {
+    dispatch: Dispatch,
+    retry_after_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -746,6 +823,9 @@ enum Command {
     Register(Register),
     Revoke(Revoke),
     Claim(Claim),
+    Renew(Renew),
+    Handoff(Handoff),
+    Fail(Fail),
     Release(TaskLease),
     Wake(Wake),
     Propose(AgentProposal),
@@ -759,6 +839,11 @@ impl Command {
             ("POST", "/v2/agents/register") => serde_json::from_slice(body).map(Self::Register),
             ("POST", "/v2/agents/revoke") => serde_json::from_slice(body).map(Self::Revoke),
             ("POST", "/v2/agents/leases/claim") => serde_json::from_slice(body).map(Self::Claim),
+            ("POST", "/v2/agents/leases/renew") => serde_json::from_slice(body).map(Self::Renew),
+            ("POST", "/v2/agents/leases/handoff") => {
+                serde_json::from_slice(body).map(Self::Handoff)
+            }
+            ("POST", "/v2/agents/wakes/fail") => serde_json::from_slice(body).map(Self::Fail),
             ("POST", "/v2/agents/leases/release") => {
                 serde_json::from_slice(body).map(Self::Release)
             }
@@ -773,7 +858,10 @@ impl Command {
     fn task(&self) -> Option<&Task> {
         match self {
             Self::Claim(body) => Some(&body.task),
-            Self::Release(lease) => Some(&lease.task),
+            Self::Renew(Renew { lease, .. })
+            | Self::Handoff(Handoff { lease, .. })
+            | Self::Release(lease) => Some(&lease.task),
+            Self::Fail(body) => Some(&body.dispatch.task),
             Self::Wake(body) => Some(&body.task),
             Self::Propose(body) => Some(&body.dispatch.task),
             Self::Register(_) | Self::Revoke(_) | Self::Status => None,
@@ -790,10 +878,25 @@ impl Command {
                 200,
                 &service.revoke_delegation(&body.agent_id, &body.delegation_id, body.revision)?,
             ),
-            Self::Claim(Claim { task, ttl_ms }) => {
+            Self::Claim(Claim {
+                task,
+                ttl_ms,
+                delivery_id,
+            }) => {
                 let lease = service.claim(task, now, ttl_ms)?;
-                let dispatch = service.next_due_jobs(now, 1).pop();
+                let dispatch = service
+                    .dispatch_due(now, 1, Some(&lease.task), delivery_id.as_deref())
+                    .pop();
                 answer(200, &Claimed { lease, dispatch })
+            }
+            Self::Renew(body) => answer(200, &service.renew_lease(&body.lease, now, body.ttl_ms)?),
+            Self::Handoff(body) => answer(
+                200,
+                &service.handoff_task(&body.lease, &body.agent_id, now, body.ttl_ms)?,
+            ),
+            Self::Fail(body) => {
+                service.fail_job(&body.dispatch, now, body.retry_after_ms)?;
+                answer(200, &body.dispatch)
             }
             Self::Release(lease) => {
                 service.release_lease(&lease, now)?;
@@ -849,6 +952,7 @@ struct CellAuthority<'a> {
     scope: &'a CellScope,
     actor: &'a LocalActor,
     task: Option<Task>,
+    recipient: Option<String>,
 }
 
 impl AgentGovernanceBridge for CellAuthority<'_> {
@@ -856,20 +960,15 @@ impl AgentGovernanceBridge for CellAuthority<'_> {
         if scope != self.scope
             || self.task.as_ref().is_some_and(|task| {
                 task.room_id != agent.room_id
-                    || task.agent_id != agent.agent_id
+                    || (task.agent_id != agent.agent_id
+                        && self.recipient.as_ref() != Some(&agent.agent_id))
                     || Some(task.thread_id.as_str()) != thread_id
             })
             || self.task.is_none() && thread_id.is_some()
         {
             return false;
         }
-        match &agent.mode {
-            AgentMode::Workspace => self.actor.has_any(&["owner", "admin"]),
-            AgentMode::Delegated { delegator_id, .. } => {
-                self.actor.actor_kind == norn_kernel::authz::ActorKind::User
-                    && delegator_id == &self.actor.user_id
-            }
-        }
+        agent.mode.allows(self.actor)
     }
 }
 
@@ -885,6 +984,11 @@ impl<'a> CellAuthority<'a> {
             scope,
             actor,
             task: task.cloned(),
+            recipient: if let Command::Handoff(body) = command {
+                Some(body.agent_id.clone())
+            } else {
+                None
+            },
         };
         let (ty, id, room_id) = if let Some(task) = task {
             ("rooms.WorkThread", &task.thread_id, &task.room_id)
@@ -1091,104 +1195,5 @@ impl Handler<WakeNow> for AgentActor {
                 Ok(service.next_alarm_ms().map(alarm_time))
             })
             .await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{AgentError, AgentMode, AgentProposal, AgentService, CellAuthority, Command, Task};
-    use crate::services::ActorKind;
-    use norn_api::LocalActor;
-    use norn_api::scope::CellScope;
-
-    #[test]
-    fn delegated_identity_and_dispatch_survive_reload_but_not_revocation() -> Result<(), AgentError>
-    {
-        assert_eq!(ActorKind::for_path("/v2/agents/status"), ActorKind::Agent);
-        let scope = CellScope {
-            org_id: "one".into(),
-            environment_id: "dev".into(),
-        };
-        let actor = LocalActor::new("user:alice", vec!["member".into()]);
-        let mut bridge = CellAuthority {
-            scope: &scope,
-            actor: &actor,
-            task: None,
-        };
-        let mut service = AgentService::new(scope.clone(), &bridge);
-        let mode = |user: &str| AgentMode::Delegated {
-            delegator_id: user.into(),
-            delegation_id: "grant".into(),
-            revision: 1,
-        };
-        assert_eq!(
-            service.register_agent("bot", "r", AgentMode::Workspace),
-            Err(AgentError::Denied)
-        );
-        assert_eq!(
-            service.register_agent("bot", "r", mode("user:bob")),
-            Err(AgentError::Denied)
-        );
-        service.register_agent("bot", "r", mode("user:alice"))?;
-        let task = Task {
-            room_id: "r".into(),
-            thread_id: "t".into(),
-            agent_id: "bot".into(),
-            revision: 1,
-        };
-        let ledger = service.ledger;
-        bridge.task = Some(task.clone());
-        let mut service = AgentService {
-            ledger,
-            bridge: &bridge,
-        };
-        service.enqueue_wake(task, "event", None, 3)?;
-        service.claim_task("r", "t", "bot", 2, 20)?;
-        let dispatch = service
-            .next_due_jobs(3, 1)
-            .pop()
-            .ok_or(AgentError::Invalid)?;
-        let encoded = service
-            .ledger
-            .encode(&scope)
-            .map_err(|_err| AgentError::Invalid)?;
-        let mut resumed = AgentService {
-            ledger: serde_json::from_str(&encoded).map_err(|_err| AgentError::Invalid)?,
-            bridge: &bridge,
-        };
-        assert_eq!(resumed.next_due_jobs(4, 1), Vec::<super::Dispatch>::new());
-        assert_eq!(resumed.next_alarm_ms(), Some(22));
-        let admin = CellAuthority {
-            scope: &scope,
-            actor: &actor,
-            task: None,
-        };
-        resumed.bridge = &admin;
-        resumed.revoke_delegation("bot", "grant", 1)?;
-        resumed.bridge = &bridge;
-        assert_eq!(
-            resumed.record_proposal(
-                AgentProposal {
-                    dispatch,
-                    content: "draft".into()
-                },
-                5
-            ),
-            Err(AgentError::Denied)
-        );
-        assert_eq!(resumed.next_alarm_ms(), None);
-        Ok(())
-    }
-
-    #[test]
-    fn command_rejects_embedded_authority() {
-        let request = rivetkit::Request::from_parts(
-            "POST",
-            "/v2/agents/register",
-            std::collections::HashMap::new(),
-            br#"{"room_id":"r","agent_id":"bot","mode":{"kind":"workspace"},"actor":"owner"}"#
-                .to_vec(),
-        );
-        assert!(request.is_ok_and(|req| matches!(Command::parse(&req), Err(AgentError::Invalid))));
     }
 }

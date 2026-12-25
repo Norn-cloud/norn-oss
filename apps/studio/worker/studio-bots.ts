@@ -1,4 +1,5 @@
-import type { BoardJob, Message, Room, StudioBoard } from "../scripts/studio-board.ts"
+import type { AgentMode } from "../scripts/studio-agent-bridge.ts"
+import type { AgentWorker, BoardJob, Message, Room, StudioBoard } from "../scripts/studio-board.ts"
 
 export type Capability = "read"|"claim"|"reply"|"proposal"|"wait"|"activity"
 type Scope = Room & {permissions:readonly Capability[]}
@@ -47,7 +48,10 @@ function authorize(room:Room,id:string,resolve:Resolve) {
   const via = kind === "personal" ? installation.human : null
   const identity = JSON.stringify([room.orgId,room.environmentId,room.room,id,revision,bot,kind,
     actor.subject,kind === "personal" ? installation.grant : null,catalogDigest,permissions])
-  return {identity,permissions,catalogDigest,revision,attribution:{bot,via,display:via ? bot+" via "+via : bot}}
+  const mode:AgentMode = kind === "personal"
+    ? {kind:"delegated",delegator_id:installation.human,delegation_id:installation.grant,revision:Number(revision)}
+    : {kind:"workspace"}
+  return {identity,permissions,catalogDigest,revision,mode,attribution:{bot,via,display:via ? bot+" via "+via : bot}}
 }
 
 export class StudioBots {
@@ -91,6 +95,7 @@ export class StudioBots {
       },
       reply:(thread:string,message:string,text:string) => {
         const {attribution,permissions} = requireOperation("reply")
+        if (this.board.agents) throw Error("Human approval required")
         return disclose(this.board.reply(thread,message,text,attribution.display),permissions)
       },
       propose:(thread:string,operation:string,text:string) => {
@@ -106,9 +111,18 @@ export class StudioBots {
       this.run(job,(event,key) => execute(job.installation,event,key))))
   }
 
-  async run(job:BoardJob,
-    execute:(event:Omit<Message,"author">,key:string)=>Promise<string>) {
+  approveAgent(operation:string) {
+    return this.board.approveAgent(operation,id=>this.dispatch(id,"proposal").identity)
+  }
+
+  async run(job:BoardJob,execute:AgentWorker) {
     const {installation,revision} = job
+    if (this.board.agents) return this.board.runAgent(job,() => {
+      const access = this.discover(installation)
+      if (access.revision !== revision || !access.permissions.includes("claim") || !access.permissions.includes("proposal"))
+        throw Error("Unavailable agent operation")
+      return access
+    },execute)
     return this.board.run(job,async ({author:_,...event},key) => {
       if (this.discover(installation).revision !== revision) throw Error("Stale watcher installation")
       const run = this.dispatch(installation,"proposal")
