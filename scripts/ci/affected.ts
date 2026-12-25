@@ -553,6 +553,10 @@ export function isDocsOnly(paths: Iterable<string>): boolean {
   return true
 }
 
+export function canUseDocsChecks(core: readonly string[]): boolean {
+  return core.length === ALWAYS.core!.length && ALWAYS.core!.every(target => core.includes(target))
+}
+
 export function docsOnly(root: string = REPO, env: EnvMap = currentEnv()): Effect.Effect<boolean, AppError> {
   return Effect.gen(function* () {
     const scope = env.NORN_CI_SCOPE ?? "full"
@@ -1249,7 +1253,8 @@ export function runAffected(
       const selectedGroups = yield* plan.groups({ splitChecks })
       yield* writeLine(JSON.stringify(selectedGroups))
       if (outputPath && !plan.full) {
-        const line = `selection=${yield* workerPlan(plan, selectedGroups, env)}\n`
+        const docs = canUseDocsChecks(yield* plan.targets("core")) && (yield* docsOnly(root, env))
+        const line = `selection=${yield* workerPlan(plan, selectedGroups, env)}\ndocs_only=${docs}\n`
         yield* Effect.try({
           try: () => appendFileSync(outputPath!, line, "utf8"),
           catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),

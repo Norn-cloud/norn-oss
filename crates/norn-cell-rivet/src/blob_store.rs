@@ -56,7 +56,7 @@ impl fmt::Display for BlobError {
 
 impl std::error::Error for BlobError {}
 
-const OWNER_FILE: &str = ".norn-owner";
+pub(crate) const OWNER_FILE: &str = ".norn-owner";
 
 #[derive(Debug, Default)]
 struct TenantPins(Mutex<BTreeMap<String, Arc<StorageScope>>>);

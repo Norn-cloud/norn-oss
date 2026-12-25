@@ -129,13 +129,14 @@ pub(super) fn project<E: SqlEngine>(
         .into(),
     );
     let access = EvidenceAccess {
-        principal: VerifiedPrincipal::new(
-            actor.user_id.clone(),
-            ActorKind::User,
-            None,
-            actor.roles.clone(),
-            [("represents".into(), person)].into(),
-        ),
+        principal: VerifiedPrincipal::verify(norn_kernel::authz::PrincipalInput {
+            subject_id: actor.user_id.clone(),
+            actor_kind: ActorKind::User,
+            agent_session_id: None,
+            roles: actor.roles.clone(),
+            attributes: [("represents".into(), person)].into(),
+        })
+        .ok_or_else(denied)?,
         entitlement: person_entitlement(grant, object_type, runtime.scope()),
         direct: CapabilityGrant {
             subject_id: actor.user_id.clone(),

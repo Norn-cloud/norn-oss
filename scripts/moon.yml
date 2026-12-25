@@ -144,6 +144,7 @@ tasks:
     command: "noop"
     deps:
       - "rust:tests-2"
+      - "rust:admission-doctests"
       - "rivet-rust:check"
       - "rust:features"
     options:

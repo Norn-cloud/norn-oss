@@ -1,17 +1,21 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use norn_core::{AdmittedCore, Dec, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::v2::core::{BinOp, Literal, Op, UnOp};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::CoreType;
 
-use crate::residual_slicer::{CertBudget, LinearInequality, VerifiedCertificate};
+use crate::residual_slicer::{
+    CertBudget, LawCertificate, LawSite, LinearInequality, VerifiedCertificate,
+};
+
+use super::super::agreement::Solver;
+use super::super::prove::inductive::{LinearLaw, LinearSystem, certify_law};
 
 use super::super::explicit::expr::Compare;
 use super::super::explicit::linear::{Dnf, comparison, product_dnf, union_dnf};
-use super::{
-    Affine, FarkasFailure, GoalContext, certify_infeasible, extract_integer_witness, overflow,
-};
+use super::{Affine, FarkasFailure, GoalContext, certify_goal, extract_integer_witness, overflow};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreProofOutcome {
@@ -132,7 +136,7 @@ impl LinearDag {
         let result = match expr {
             BoolExpr::Const(flag) => {
                 if *flag == negate {
-                    Vec::new()
+                    vec![BTreeSet::from([Affine::constant(1)])]
                 } else {
                     vec![BTreeSet::new()]
                 }
@@ -331,8 +335,16 @@ fn lower_core_op_dag(
     }
 }
 
+const MAX_LINEAR_BINDINGS: usize = 256;
+
 fn lower_core_to_dag(core: &AdmittedCore) -> Result<(Vec<ParamDomain>, LinearDag, usize), String> {
     let program = core.program();
+    if program.body.lets.len() > MAX_LINEAR_BINDINGS
+        || program.params.len() > MAX_LINEAR_BINDINGS
+        || !matches!(core.totality(), norn_core::Totality::Total)
+    {
+        return Err("fallible program or linear DAG budget exceeded".to_owned());
+    }
     let mut domains = Vec::with_capacity(program.params.len());
     let mut common_scale: Option<u8> = None;
     for param in program.params.iter() {
@@ -396,6 +408,16 @@ pub fn prove_core_program(
     context: &GoalContext,
     budget: &CertBudget,
 ) -> CoreProofOutcome {
+    prove_with_solver(core, context, budget, None, &mut BTreeSet::new())
+}
+
+fn prove_with_solver(
+    core: &AdmittedCore,
+    context: &GoalContext,
+    budget: &CertBudget,
+    mut solver: Option<&mut dyn Solver>,
+    expected: &mut BTreeSet<[u8; 32]>,
+) -> CoreProofOutcome {
     let (domains, dag, root_id) = match lower_core_to_dag(core) {
         Ok(lowered) => lowered,
         Err(reason) => return CoreProofOutcome::Unknown(reason),
@@ -409,22 +431,9 @@ pub fn prove_core_program(
         Ok(dnf) => dnf,
         Err(reason) => return CoreProofOutcome::Unknown(reason),
     };
-    let mut domain_affines = Vec::with_capacity(n.saturating_mul(2));
-    let mut bounds = Vec::with_capacity(n);
-    for (slot, dom) in domains.iter().enumerate() {
-        bounds.push((dom.lo, dom.hi));
-        domain_affines.push(Affine {
-            constant: dom.lo,
-            terms: BTreeMap::from([(slot, -1)]),
-        });
-        let Some(neg_hi) = dom.hi.checked_neg() else {
-            return CoreProofOutcome::Unknown(overflow());
-        };
-        domain_affines.push(Affine {
-            constant: neg_hi,
-            terms: BTreeMap::from([(slot, 1)]),
-        });
-    }
+    let Ok((domain_affines, bounds)) = domain_constraints(&domains) else {
+        return CoreProofOutcome::Unknown(overflow());
+    };
     let mut certificates = Vec::with_capacity(dnf.len());
     let mut work = 500_000_u64;
     for mut branch in dnf {
@@ -438,8 +447,19 @@ pub fn prove_core_program(
                 "linear constraint exceeds i64 certificate range".to_owned(),
             );
         };
-        match certify_infeasible(context, variables, &rows, budget) {
-            Ok(verified) => certificates.push(verified),
+        let goal = context.linear_goal(variables, &rows);
+        expected.insert(goal.canonical_goal_hash());
+        match certify_goal(&goal, variables, &rows, budget) {
+            Ok(verified) => {
+                if let Some(oracle) = solver.as_deref_mut()
+                    && !agrees(oracle, variables, &rows)
+                {
+                    return CoreProofOutcome::Unknown(
+                        "linear solver did not confirm infeasibility".into(),
+                    );
+                }
+                certificates.push(verified);
+            }
             Err(FarkasFailure::NoCertificate) => {
                 if let Some(raw) = extract_integer_witness(&branch, n, &bounds, &mut work)
                     && let Some(model) = model_values(&raw, &domains)
@@ -465,4 +485,118 @@ pub fn prove_core_program(
         }
     }
     CoreProofOutcome::Proved { certificates }
+}
+
+type DomainConstraints = (Vec<Affine>, Vec<(i128, i128)>);
+
+fn domain_constraints(domains: &[ParamDomain]) -> Result<DomainConstraints, String> {
+    let n = domains.len();
+    let mut domain_affines = Vec::with_capacity(n.saturating_mul(2));
+    let mut bounds = Vec::with_capacity(n);
+    for (slot, dom) in domains.iter().enumerate() {
+        bounds.push((dom.lo, dom.hi));
+        domain_affines.push(Affine {
+            constant: dom.lo,
+            terms: BTreeMap::from([(slot, -1)]),
+        });
+        let Some(neg_hi) = dom.hi.checked_neg() else {
+            return Err(overflow());
+        };
+        domain_affines.push(Affine {
+            constant: neg_hi,
+            terms: BTreeMap::from([(slot, 1)]),
+        });
+    }
+
+    Ok((domain_affines, bounds))
+}
+
+fn agrees(solver: &mut dyn Solver, variables: u32, rows: &[LinearInequality]) -> bool {
+    let mut script = String::from("(set-logic QF_LIA)\n");
+    for slot in 0..variables {
+        if writeln!(script, "(declare-const x{slot} Int)").is_err() {
+            return false;
+        }
+    }
+    for row in rows {
+        let mut terms = vec![integer(row.constant)];
+        for (slot, &coefficient) in row.coefficients.iter().enumerate() {
+            if coefficient != 0 {
+                terms.push(format!("(* {} x{slot})", integer(coefficient)));
+            }
+        }
+        let sum = if terms.len() == 1 {
+            integer(row.constant)
+        } else {
+            format!("(+ {})", terms.join(" "))
+        };
+        if writeln!(script, "(assert (>= {sum} 0))").is_err() {
+            return false;
+        }
+    }
+    script.push_str("(check-sat)\n");
+    solver
+        .run(&script)
+        .is_ok_and(|answer| answer.trim() == "unsat")
+}
+
+fn integer(value: i64) -> String {
+    if value < 0 {
+        format!("(- {})", value.unsigned_abs())
+    } else {
+        value.to_string()
+    }
+}
+
+pub(crate) fn certify_core(
+    core: &AdmittedCore,
+    mut site: LawSite,
+    solver: &mut dyn Solver,
+) -> Option<LawCertificate> {
+    let budget = CertBudget::default();
+    let version = (site.semantics_version, site.arithmetic_scale);
+    let context = GoalContext::for_site(&site, version.0, version.1);
+    let mut expected = BTreeSet::new();
+    let outcome = prove_with_solver(core, &context, &budget, Some(solver), &mut expected);
+    let CoreProofOutcome::Proved { mut certificates } = outcome else {
+        return None;
+    };
+    let (domains, dag, root) = lower_core_to_dag(core).ok()?;
+    let positive = dag.dnf_memo(root, false, &mut BTreeMap::new()).ok()?;
+    if let [conjunction] = positive.as_slice()
+        && !conjunction.is_empty()
+    {
+        let width = domains.len();
+        let lower = |row| affine_to_inequality(row, width);
+        let conjuncts = conjunction.iter().map(lower).collect::<Option<Vec<_>>>()?;
+        let (bounds, _) = domain_constraints(&domains).ok()?;
+        let init = bounds.iter().map(lower).collect::<Option<Vec<_>>>()?;
+        let arbitrary_post = init
+            .iter()
+            .map(|row| LinearInequality {
+                coefficients: std::iter::repeat_n(0, width)
+                    .chain(row.coefficients.iter().copied())
+                    .collect(),
+                constant: row.constant,
+            })
+            .collect();
+        let system = LinearSystem {
+            variables: u32::try_from(width).ok()?,
+            init,
+            writers: vec![arbitrary_post],
+        };
+        let law = LinearLaw {
+            site: site.clone(),
+            conjuncts,
+        };
+        let induction = certify_law(&system, &law, &law.conjuncts, version, &budget).ok()?;
+        expected.extend(&induction.site().expected_goals);
+        certificates.extend_from_slice(induction.certificates());
+    }
+    if site.expected_goals.is_empty() {
+        site.expected_goals = expected;
+    } else if site.expected_goals != expected {
+        return None;
+    }
+    LawCertificate::seal(site, certificates)
 }

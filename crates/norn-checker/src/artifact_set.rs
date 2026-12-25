@@ -9,9 +9,12 @@ use crate::graph::{cycle_groups, topological_order};
 use crate::{Diagnostic, DiagnosticCode, Span};
 
 mod admission;
+mod bindings;
+mod pack_instances;
 pub(crate) mod parallel;
 mod timing;
 
+pub use pack_instances::{BindingReview, review_pack_bindings};
 pub use timing::{CheckObserver, CheckPhase, CheckPhaseEvent};
 
 use admission::check_phases;
@@ -194,43 +197,12 @@ pub fn protected_closure<'a>(
     roots: &BTreeSet<String>,
 ) -> Result<Vec<&'a ArtifactEnvelope>, Vec<Diagnostic>> {
     let resolved = resolve_artifact_set(artifacts, &[])?;
-    let by_id: BTreeMap<&str, usize> = resolved
-        .artifacts
-        .iter()
-        .enumerate()
-        .map(|(idx, artifact)| (artifact.artifact_id.as_str(), idx))
-        .collect();
-    let mut visited = vec![false; resolved.artifacts.len()];
-    let mut queue = std::collections::VecDeque::new();
-    for root in roots {
-        if let Some(&idx) = by_id.get(root.as_str())
-            && let Some(slot) = visited.get_mut(idx)
-            && !*slot
-        {
-            *slot = true;
-            queue.push_back(idx);
-        }
-    }
-    while let Some(idx) = queue.pop_front() {
-        if let Some(artifact) = resolved.artifacts.get(idx) {
-            for dep in &artifact.dependencies {
-                if let Some(&dep_idx) = by_id.get(dep.artifact_id.as_str())
-                    && let Some(slot) = visited.get_mut(dep_idx)
-                    && !*slot
-                {
-                    *slot = true;
-                    queue.push_back(dep_idx);
-                }
-            }
-        }
-    }
+    let mut protected = pack_instances::sealed_ids(&resolved.artifacts, roots)?;
     Ok(resolved
         .artifacts
         .into_iter()
-        .enumerate()
         .rev()
-        .filter(|(idx, _)| visited.get(*idx).copied().unwrap_or(false))
-        .map(|(_, artifact)| artifact)
+        .filter(|artifact| protected.remove(&artifact.artifact_id))
         .collect())
 }
 

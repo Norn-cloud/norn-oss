@@ -28,6 +28,7 @@ import {
   Plan,
   SHARD_1_CRATES,
   affectedQueryEnv,
+  canUseDocsChecks,
   cargoArgs,
   docsOnly,
   isDocsOnly,
@@ -493,6 +494,14 @@ describe("SelectionCorrectness", () => {
 })
 
 describe("CacheIsolationAndTrust", () => {
+  test("the docs shortcut cannot skip any selected core task", () => {
+    const guards = ["scripts:secrets", "scripts:guards"]
+    assert(canUseDocsChecks(guards))
+    for (const target of ["sdk:test", "reconcile:test", "rust:format", "other:test"]) {
+      assert(!canUseDocsChecks([...guards, target]))
+    }
+  })
+
   test("workerPlan and plannedSelection bind PR selections to checkout and refuse tampering", () =>
     Effect.runPromise(
       withTempDir("aff-worker-", root =>
