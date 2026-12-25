@@ -20,6 +20,7 @@
     "test/studio-board-bots.test.ts",
     "test/studio-executor.test.ts",
     "test/studio-fx-harness.test.ts",
+    "test/studio-ui-gates.test.ts",
     "scripts/model-source.ts",
     "scripts/operations-*.ts",
     "scripts/verify-operations.ts",

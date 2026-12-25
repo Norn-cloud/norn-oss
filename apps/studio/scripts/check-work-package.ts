@@ -13,25 +13,31 @@ import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts
 import { allowedEndpoints } from "./studio-permissions.ts"
 import { load } from "./screen-admission.ts"
 import { hostedDirectory } from "./operations-directory.ts"
+import { nativeSurfaceIds, nativeSurfaces } from "../exact/studio-native-surfaces.ts"
+import { encodePlan } from "./studio-ui-plan.ts"
+import { checkStudioPackage, checkStudioSources, takeWaivers } from "./studio-ui-gates.ts"
 
 const app=resolve(import.meta.dir,"..")
+const {waivers,rest}=takeWaivers(process.argv.slice(2))
+assert.deepEqual(rest,[])
+await checkStudioSources(app,waivers)
 const scratch=mkdtempSync(join(tmpdir(),"work-package-check-"))
 const dir=join(scratch,"definitions")
-function write(name:string,contents:string) {
+function write(name:string,contents:string|Buffer) {
   const path=join(scratch,name)
   mkdirSync(dirname(path),{recursive:true})
   writeFileSync(path,contents)
   return path
 }
 
-async function manifest(mode?:"service",origin="https://studio.example.com") {
+async function manifest(mode?:"service",origin="https://studio.example.com",extra:object={}) {
   const hashes: Record<string,string>={}
   for await (const name of new Bun.Glob("**/*").scan({cwd:scratch,onlyFiles:true})) {
     if (name!=="release.json") hashes[name]=await fileHash(join(scratch,name))
   }
   write("release.json",JSON.stringify({version:1,...(mode?{mode,origin,nativeCli:{path:"bin/norn",sha256:hashes["bin/norn"]}}:{}),
     platform:process.platform,arch:process.arch,interface:"a".repeat(64),
-    pages:[{id:"cash-count",definition:"b".repeat(64),content:"c".repeat(64),receipt:"sha256:"+"d".repeat(64)}],hashes}))
+    pages:[{id:"cash-count",definition:"b".repeat(64),content:"c".repeat(64),receipt:"sha256:"+"d".repeat(64)}],hashes,...extra}))
 }
 
 try {
@@ -55,7 +61,8 @@ try {
   write("web/index.html","")
   write("web/routes.json",JSON.stringify({base:"/work/",origin:"https://studio.example.com"}))
   write("web/assets/geist-LICENSE.txt","")
-  write("web/app.plan","")
+  const evidence=nativeSurfaceIds.flatMap(id=>[...nativeSurfaces[id].evidence])
+  write("web/app.plan",encodePlan(evidence))
   write("README.md","")
   write("WORK-HOST.md","")
   write("LICENSE","")
@@ -65,6 +72,30 @@ try {
   write("licenses/typescript-ThirdPartyNoticeText.txt","")
   await manifest()
   assert.equal((await checkFiles(scratch)).origin,"https://studio.example.com")
+  const web=join(scratch,"web")
+  checkStudioPackage(web)
+  const overlay=write("web/overlay.css",".rail { color: #4133c4 }")
+  assert.throws(()=>checkStudioPackage(web),/overlay\.css:1: #4133c4 is a raw colour/)
+  checkStudioPackage(web,{allowUnverifiedUiTokens:true})
+  rmSync(overlay)
+  const raster=write("web/assets/rail.png","")
+  assert.throws(()=>checkStudioPackage(web),/rail\.png is an undeclared raster image/)
+  rmSync(raster)
+  write("web/app.plan",encodePlan(evidence.filter(id=>id!=="graph-inspect")))
+  assert.throws(()=>checkStudioPackage(web),/ontology \(Ontology graph\)/)
+  checkStudioPackage(web,{allowOmittedStudioSurfaces:["ontology"]})
+  write("web/app.plan",encodePlan(evidence))
+  checkStudioPackage(web)
+  const uiWaivers={allowUnverifiedUiTokens:true,allowOmittedStudioSurfaces:["ontology"]}
+  await manifest(undefined,undefined,{uiWaivers})
+  const waived=await checkFiles(scratch)
+  assert.deepEqual("uiWaivers" in waived && waived.uiWaivers,uiWaivers)
+  for (const invalid of [{allowOmittedStudioSurfaces:["unknown"]},{allowUnverifiedUiTokens:false},{unsafe:true}]) {
+    await manifest(undefined,undefined,{uiWaivers:invalid})
+    await assert.rejects(checkFiles(scratch),/Invalid Work release manifest/)
+  }
+  await manifest()
+  assert.equal("uiWaivers" in await checkFiles(scratch),false)
   const ids=packIds(dir)
   const appProject={format:"norn-project/1" as const,name:"selected",sources:["packs/app-leave/src"]}
   const index={format:"norn-pack-lock/2",packs:{
