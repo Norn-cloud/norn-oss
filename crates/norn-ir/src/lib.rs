@@ -101,9 +101,9 @@ pub use entity_v2::naming_series::{
     NamingCounterSeed, NamingGapPolicy, NamingResetPolicy, NamingSeriesIR,
 };
 pub use entity_v2::object::{
-    ComponentNormalization, ConsumptionMode, DefaultValue, DistinctFromWaiver, IdentityRule,
-    KeyName, KeySpec, MEMBER_ID_PATTERN, Normalization, OBJECT_TYPE_NAME_PATTERN, ObjectTypeDef,
-    ObjectTypeName, OwnedChildCollection, Property, PropertyId, PropertyOrigin,
+    ComponentNormalization, ConceptId, ConsumptionMode, DefaultValue, DistinctFromWaiver,
+    IdentityRule, KeyName, KeySpec, MEMBER_ID_PATTERN, Normalization, OBJECT_TYPE_NAME_PATTERN,
+    ObjectTypeDef, ObjectTypeName, OwnedChildCollection, Property, PropertyId, PropertyOrigin,
     PropertyUpdatePolicy, ResolutionPolicyName,
 };
 pub use entity_v2::property::{

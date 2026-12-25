@@ -821,6 +821,32 @@ mod tests {
     }
 
     #[test]
+    fn retained_concept_owner_blocks_a_second_definition_on_apply() -> Result<(), serde_json::Error>
+    {
+        use crate::kernel_set::{KernelRefusal, admit_over};
+        let entity = |name: &str| {
+            json!({
+                "irVersion":"0.1","artifactId":format!("demo.{name}.entity"),"kind":"entity","name":name,"namespace":"demo",
+                "scope":{},"version":"1.0.0","lifecycle":"draft","provenance":{"source":"authoring_sdk"},"dependencies":[],
+                "payload":{"entityVersion":"2.0","objectType":{"name":format!("demo.{name}"),"conceptId":"canon.Party"}}
+            })
+        };
+        let receipt =
+            json!({"artifactSet":{"base":[{"artifactId":"demo.Party.entity"}]}}).to_string();
+        let candidate: ArtifactEnvelope = serde_json::from_value(entity("Contact"))?;
+        for scope in [json!({}), json!({"orgId":"org_demo","environmentId":"dev"})] {
+            let mut party = entity("Party");
+            party["scope"] = scope;
+            let retained = json!([party]).to_string();
+            assert!(matches!(
+                admit_over(&retained, Some(&receipt), std::slice::from_ref(&candidate)),
+                Err(KernelRefusal::Refused(findings)) if findings.iter().any(|d| d.code == norn_checker::object_types::codes::CONCEPT_CONFLICT)
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn retained_base_must_resolve_before_submission_can_replace_an_id() {
         use crate::kernel_set::{KernelRefusal, admit_over, base_ids, resolved_base_ids};
         let raw = json!({

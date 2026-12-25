@@ -26,7 +26,8 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_REQUIRED: [&str; 4] = ["namespace", "version", "scope", "access"];
 const DOMAIN_MEMBERS: [&str; 5] = ["namespace", "version", "scope", "access", "timezone"];
-const OBJECT_MEMBERS: [&str; 19] = [
+const OBJECT_MEMBERS: [&str; 20] = [
+    "conceptId",
     "title",
     "description",
     "titleProperty",
@@ -441,6 +442,20 @@ fn object(
     let distinct_from = distinct_from(scope, record.get("distinctFrom"), true)?;
     let mut decl = ObjectDecl {
         name: ObjectTypeName(type_name.clone()),
+        concept_id: match record.get("conceptId") {
+            Some(node) => {
+                let id = scope.string(node)?;
+                if !is_object_type_name(id) {
+                    return Err(CompileError::new(
+                        "NORN-V2-NAME",
+                        format!("conceptId {id:?} must be a qualified concept name"),
+                        node,
+                    ));
+                }
+                Some(norn_ir::ConceptId(id.to_owned()))
+            }
+            None => None,
+        },
         implements,
         consumption,
         properties: BTreeMap::new(),

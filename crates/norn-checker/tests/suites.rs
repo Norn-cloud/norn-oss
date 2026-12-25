@@ -7,6 +7,7 @@
 #[path = "support/checker_fixture.rs"]
 mod checker_fixture;
 mod code_registry;
+mod concept_ownership;
 #[path = "support/core_preservation_fixtures.rs"]
 mod core_preservation_fixtures;
 mod core_units;

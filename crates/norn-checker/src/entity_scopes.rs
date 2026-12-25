@@ -17,14 +17,25 @@ pub use view::{Model, ScopedView, ScopedViews};
 
 pub(crate) type ScopeKey = [Option<String>; 5];
 
-pub(crate) fn scope_key(scope: &ScopeRef) -> ScopeKey {
+fn dimensions(scope: &ScopeRef) -> [Option<&str>; 5] {
     [
-        scope.org_id.clone(),
-        scope.tenant_id.clone(),
-        scope.workspace_id.clone(),
-        scope.environment_id.clone(),
-        scope.business_unit_id.clone(),
+        scope.org_id.as_deref(),
+        scope.tenant_id.as_deref(),
+        scope.workspace_id.as_deref(),
+        scope.environment_id.as_deref(),
+        scope.business_unit_id.as_deref(),
     ]
+}
+
+pub(crate) fn scope_key(scope: &ScopeRef) -> ScopeKey {
+    dimensions(scope).map(|dimension| dimension.map(str::to_owned))
+}
+
+pub(crate) fn scopes_overlap(left: &ScopeRef, right: &ScopeRef) -> bool {
+    dimensions(left)
+        .into_iter()
+        .zip(dimensions(right))
+        .all(|(a, b)| a.is_none() || b.is_none() || a == b)
 }
 
 #[must_use]

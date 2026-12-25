@@ -120,6 +120,10 @@ fn assert_matches_the_direct_checker(case: &Value) {
     let rcpt = String::from_utf8(direct.receipt.canonical_json().expect("c")).expect("utf-8");
     assert_eq!(abi["diagnostics"].to_string(), diag.to_string(),);
     assert_eq!(abi["receipt"].to_string(), rcpt, "receipt");
+    assert_eq!(
+        abi["receiptSha256"],
+        direct.receipt.content_sha256().expect("receipt digest")
+    );
     assert_eq!(abi["admitted"], direct.receipt.admitted, "admitted");
     assert_eq!(
         abi["featureReachability"]["format"],
@@ -154,6 +158,18 @@ fn writes_native_outputs_for_the_wasm_parity_run() {
     let checked = data["cases"].as_array_mut().expect("cases");
     for case in checked.iter() {
         let actual = run(case);
+        if case["call"] == "checkArtifactSet" && case["expectedAdmission"]["admitted"].is_boolean()
+        {
+            assert_matches_the_direct_checker(case);
+            let report: Value = serde_json::from_str(&actual).expect("admission");
+            assert_eq!(report["admitted"], case["expectedAdmission"]["admitted"]);
+            if case["name"] == "concept-conflict" {
+                assert_eq!(
+                    report["diagnostics"]["diagnostics"][0]["code"],
+                    norn_checker::object_types::codes::CONCEPT_CONFLICT
+                );
+            }
+        }
         if let Some(path) = &dir {
             std::fs::create_dir_all(path).expect("output dir");
             let name = case["name"].as_str().expect("name");
