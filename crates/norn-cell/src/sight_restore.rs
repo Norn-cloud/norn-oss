@@ -64,8 +64,8 @@ pub(crate) fn read_gaps<E: SqlEngine>(conn: &E) -> Result<Vec<SightGap>, CellErr
 pub(crate) fn read_sights<E: SqlEngine>(conn: &E, through: u64) -> Result<StoredSights, CellError> {
     let rows = if has_table(conn, TABLE)? {
         conn.query(
-            r#"SELECT "commit_seq","call","body" FROM "_norn_action_sight" ORDER BY "commit_seq""#,
-            params![],
+            r#"SELECT "commit_seq","call","body" FROM "_norn_action_sight" WHERE "commit_seq" <= ?1 ORDER BY "commit_seq""#,
+            params![to_i64(through, "sight cut")?],
         )?
         .into_iter()
         .map(|values| {
@@ -75,9 +75,6 @@ pub(crate) fn read_sights<E: SqlEngine>(conn: &E, through: u64) -> Result<Stored
                 call: row.get(1)?,
                 body: row.get(2)?,
             })
-        })
-        .filter(|row: &Result<StoredSight, CellError>| {
-            !matches!(row, Ok(row) if crate::companion_core::within(row.commit_seq, row.commit_seq, through).is_none())
         })
         .collect::<Result<_, CellError>>()?
     } else {

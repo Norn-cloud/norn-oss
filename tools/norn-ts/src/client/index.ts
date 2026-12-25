@@ -919,12 +919,12 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       const current = yield* Effect.promise(() => planCapacity(transport, view, goal))
       if (planning.get(action.actionId) !== ticket || canonical(goal) !== requested) return blocked(stale())
       if (!current.ok) return blocked(current.refusal)
-      const { forecast, snapshotVersion } = current.certificate
+      const { forecast } = current.certificate
       const encoded = action.encode(call)
       if (!transport.applyCapacity || options.local || goal.target?.actionId !== action.actionId || goal.target.input !== input ||
           current.certificate.certificateId !== certificate.certificateId || current.certificate.scope !== certificate.scope ||
           !forecast || forecast.blocker !== null || forecast.evidenceDigest !== certificate.forecast?.evidenceDigest ||
-          snapshotVersion !== certificate.snapshotVersion || !forecast.frontier.some(a => a.index === index) ||
+          !forecast.frontier.some(a => a.index === index) ||
           !encoded.ok || canonical(field(encoded.value, "ids")) !== canonical(goal.target.ids) ||
           Object.keys(action.input).length !== 1 || action.input[input]?.kind !== "int" ||
           field(field(encoded.value, "input"), input) !== goal.alternatives[index]?.[0]) return blocked(stale())
