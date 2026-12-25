@@ -434,8 +434,7 @@ impl V2Policy {
     ) -> LabelSet {
         self.objects
             .get(object_type)
-            .and_then(|ids| catalog.label(ids).ok())
-            .unwrap_or_default()
+            .map_or_default(|ids| catalog.closed_label(ids))
     }
 
     pub(super) fn label(
@@ -447,8 +446,7 @@ impl V2Policy {
         let own = self
             .properties
             .get(&(object_type.clone(), property.to_owned()))
-            .and_then(|ids| catalog.label(ids).ok())
-            .unwrap_or_default();
+            .map_or_default(|ids| catalog.closed_label(ids));
         catalog.join(&own, &self.object_label(catalog, object_type))
     }
 }

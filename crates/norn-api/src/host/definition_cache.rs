@@ -170,7 +170,7 @@ impl<E: SqlEngine> DevHost<E> {
         if catalog.is_empty() {
             let present = match cached.stored {
                 Some((at, present)) if at == local => present,
-                _ => reader.stores_markings().map_err(Refusal::host)?,
+                _ => reader.applies_markings().map_err(Refusal::host)?,
             };
             cached.stored = Some((local, present));
             if present {

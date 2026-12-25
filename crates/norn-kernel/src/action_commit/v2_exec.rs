@@ -602,6 +602,7 @@ where
     {
         return Err(denied(String::new()));
     }
+    mandate::decides_on_unmarked(decl, policy, labels)?;
     if call.seen != seen::SeenRecords::NotGiven || review.is_some() {
         authorize(&record).map_err(denied)?;
         let action_rules = writes

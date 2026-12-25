@@ -1,10 +1,13 @@
 pub mod guest;
 mod install;
+mod marking_changes;
 mod optional_fields;
 mod system_write;
 
 pub use install::DefinitionSnapshot;
 pub(crate) use install::preflight_definition_install;
+use marking_changes::marked_after_saving;
+pub use marking_changes::{DroppedMarking, MarkingChanges};
 pub(crate) use optional_fields::is_zero;
 pub use optional_fields::{
     AtomicBackfillSpan, QuantityIntentPin, ReceiptQuantityRequests, ReceiptQuantityResults,
@@ -27,6 +30,7 @@ use crate::codec::{canonical_json, hash_json};
 #[cfg(feature = "native")]
 use crate::engine::NativeEngine;
 use crate::engine::{DefaultEngine, SqlEngine, SqlValue, params};
+use crate::engine_release::JOINED_MARKINGS_VERSION;
 use crate::error::CellError;
 use crate::export_journal;
 use crate::model::{Model, ModelDefinitionSnapshot};
@@ -397,7 +401,9 @@ fn preflight_marking_definition_changes(
         for (prop, old_markings) in previous.definition_markings(name)? {
             let new_markings = new.get(&prop).map_or_default(Vec::as_slice);
             for marking in &old_markings {
-                if !new_markings.contains(marking) {
+                if !new_markings.contains(marking)
+                    && !previous.is_loose_marking(name, &prop, marking)
+                {
                     return Err(CellError::DefinitionMigrationRefused(format!(
                         "install removes effective marking `{marking}` from `{name}.{prop}`; declassify the exact fact versions instead"
                     )));
@@ -967,7 +973,10 @@ impl<E: SqlEngine> HostStore<E> {
     }
 
     pub(crate) fn admit_reconstructed_model(&mut self) -> Result<(), CellError> {
-        let model = Model::from_snapshot(&self.model.definitions_snapshot())?;
+        let model = Model::from_snapshot(
+            &self.model.definitions_snapshot(),
+            self.model.stated_markings(),
+        )?;
         crate::identity::validate(&HostReader::new(&self.conn, &model))?;
         self.model = model;
         *self.disclosure_catalog.borrow_mut() = None;
@@ -1007,7 +1016,8 @@ impl<E: SqlEngine> HostStore<E> {
                 .local_export_record(active.commit_seq)?
                 .and_then(|r| r.definition_install)
                 .ok_or_else(|| CellError::Engine("missing active definition model".to_owned()))?;
-            store.model = Model::from_snapshot(&install.model)?;
+            let stated = crate::model::StatedMarkings::of_installed(&install.installed)?;
+            store.model = Model::from_snapshot(&install.model, &stated)?;
             store
                 .transparency
                 .replace(crate::transparency::load(&store.conn)?);
@@ -1558,7 +1568,7 @@ impl<E: SqlEngine> HostStore<E> {
             layout: install.installed.layout.clone(),
         };
         self.install_definitions_inner(
-            Model::from_retained_snapshot(&install.model)?,
+            Model::from_retained_install(install)?,
             &input,
             (Some(install.installed.version.saturating_sub(1)), None),
             &record.batch.scope,
@@ -1821,6 +1831,19 @@ impl<E: SqlEngine> HostStore<E> {
                 return Err(CellError::DefinitionVersionConflict { expected: Some(expected), actual: actual_version }.into());
             }
             crate::read::refuse_stale_model(&self.conn, &self.model, actual_version)?;
+            let joined_markings =
+                Cell::new(installation.is_none() && self.model.saves_joined_markings(batch)?);
+            if let Some(install) = &installation {
+                let marks_saved = match retained {
+                    Some(record) => record.storage_version.effective() >= JOINED_MARKINGS_VERSION,
+                    None => !marked_after_saving(&self.conn, &self.model, install.candidate_model)?
+                        .is_empty(),
+                };
+                if marks_saved {
+                    crate::engine_release::raise_stamp(&self.conn, JOINED_MARKINGS_VERSION)?;
+                    joined_markings.set(true);
+                }
+            }
             let (version, install_record, synthetic_batch) = if let Some(install) = &installation {
                 let preflight = preflight_definition_install(
                     &self.conn, &self.model, install, actual_version, retained, Some(batch.scope.as_str()),
@@ -2000,8 +2023,20 @@ impl<E: SqlEngine> HostStore<E> {
                 .is_none()
                 .then(|| self.groups_before_write(&reader, effective_batch, old_commits))
                 .flatten();
-            let mut writer = Writer::new(&self.conn, commit_model, effective_batch, commit_seq)
-                .with_verified_receipts(&tx_verified_receipts);
+            let saving_model = match origin {
+                CommitOrigin::Retained(record)
+                    if record.storage_version.effective() < JOINED_MARKINGS_VERSION =>
+                {
+                    commit_model.as_saved()?
+                }
+                CommitOrigin::Host { .. }
+                | CommitOrigin::Current | CommitOrigin::Guest
+                | CommitOrigin::Provisioning(..)
+                | CommitOrigin::Retained(_) => commit_model,
+            };
+            let mut writer = Writer::new(&self.conn, saving_model, effective_batch, commit_seq)
+                .with_verified_receipts(&tx_verified_receipts)
+                .with_joined_markings(&joined_markings);
             writer.link_context = crate::link_lineage::WriterLinkContext {
                 cleared_markings: match origin {
                     CommitOrigin::Host { link_context, .. } => link_context.cleared_markings,
@@ -2105,7 +2140,9 @@ impl<E: SqlEngine> HostStore<E> {
             let record_storage_version = match origin {
                 CommitOrigin::Retained(r) => r.storage_version.as_option(),
                 CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => {
-                    Some(crate::engine_release::STORAGE_VERSION)
+                    Some(crate::engine_release::record_version(&[
+                        (joined_markings.get(), JOINED_MARKINGS_VERSION),
+                    ]))
                 }
             };
             self.conn.execute(
@@ -2119,7 +2156,10 @@ impl<E: SqlEngine> HostStore<E> {
                 &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,
             )?;
             crate::invariant::check_commit(self, commit_model, old_commits, &receipt)?;
-            moved_counts.replace(counted.and_then(|before| self.groups_after_write(&writer.reader(), before)));
+            moved_counts.replace(counted.and_then(|before| {
+                let written = writer.counting_reader(commit_model);
+                self.groups_after_write(&written, before)
+            }));
             if let Some(key) = self.conn.checkpoint_key() {
                 let mut next_log = self.transparency.borrow().clone();
                 if next_log.len().checked_add(1) == Some(receipt.body.commit_seq) {

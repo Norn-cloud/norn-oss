@@ -18,7 +18,9 @@ mod actions;
 #[path = "policy_report.rs"]
 mod report;
 
-pub(crate) use report::{access_report, scopes_reads, subject_rules, unapplied_reads};
+pub(crate) use report::{
+    access_report, inherited_markings, scopes_reads, subject_rules, unapplied_reads,
+};
 
 use crate::actions::timers::TIMER_PRINCIPAL;
 use crate::authz::{

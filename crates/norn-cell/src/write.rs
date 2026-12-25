@@ -93,6 +93,7 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     catalog: std::cell::OnceCell<TypeCatalog<'a>>,
     pub(crate) link_read_markings: BTreeSet<String>,
     pub(crate) link_context: crate::link_lineage::WriterLinkContext<'a>,
+    joined_markings: Option<&'a std::cell::Cell<bool>>,
     pub(crate) recorded: Option<&'a [WrittenRow]>,
 }
 
@@ -116,8 +117,14 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             catalog: std::cell::OnceCell::new(),
             link_read_markings: BTreeSet::new(),
             link_context: crate::link_lineage::WriterLinkContext::default(),
+            joined_markings: None,
             recorded: None,
         }
+    }
+
+    pub(crate) const fn with_joined_markings(mut self, joined: &'a std::cell::Cell<bool>) -> Self {
+        self.joined_markings = Some(joined);
+        self
     }
 
     pub(crate) const fn with_verified_receipts(
@@ -130,11 +137,18 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
 
     pub(crate) const fn reader(&self) -> HostReader<'_, E> {
         let r = HostReader::new(self.conn, self.model)
-            .with_pending_digests(self.commit_seq, &self.pending_snapshot_digests);
+            .with_pending_digests(self.commit_seq, &self.pending_snapshot_digests)
+            .with_joined_markings(self.joined_markings);
         match self.verified_receipts {
             Some(cache) => r.with_transaction_verified_receipts(cache),
             None => r,
         }
+    }
+
+    pub(crate) const fn counting_reader<'r>(&'r self, model: &'r Model) -> HostReader<'r, E> {
+        let mut reader = self.reader().with_joined_markings(None);
+        reader.model = model;
+        reader
     }
 
     pub(crate) fn commit_seq_sql(&self) -> Result<i64, CellError> {
@@ -1549,6 +1563,34 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         self.write_marking_slot(ty, key, prop, ver, &labels)
     }
 
+    fn store_late_markings(&self, target: &MarkingTarget<'_>) -> Result<(), CellError> {
+        let late = self
+            .reader()
+            .late_markings(self.world, target.object_type, target.key)?;
+        if late.is_empty() {
+            return Ok(());
+        }
+        let subject =
+            ensure_marking_subject(self.conn, self.world, target.object_type, target.key)?;
+        for (property, labels) in &late {
+            for current in [false, true] {
+                let slot = target.slot(subject, property);
+                let mut all: BTreeSet<String> = query_marking_slot(self.conn, current, &slot)?
+                    .map(|encoded| serde_json::from_str(&encoded))
+                    .transpose()?
+                    .unwrap_or_default();
+                all.extend(labels.iter().cloned());
+                let edit = if current {
+                    SlotEdit::Current(&all)
+                } else {
+                    SlotEdit::Historical(&all)
+                };
+                edit_marking_slot(self.conn, target, subject, property, edit)?;
+            }
+        }
+        Ok(())
+    }
+
     fn apply_marking_declassifications(&self) -> Result<(), CellError> {
         let bad = |s: &str| CellError::MarkingDeclassificationInvalid(s.to_owned());
         let canonical_events = self
@@ -1628,6 +1670,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             {
                 return Err(bad("the current property marking snapshot is unavailable"));
             }
+            self.store_late_markings(&target)?;
             apply_sparse_declassification(self.conn, &target, &c.property, &c.markings)?;
         }
         Ok(())

@@ -27,3 +27,5 @@ mod temporal_views;
 
 #[cfg(feature = "native")]
 mod avg_views;
+
+mod marked_places;

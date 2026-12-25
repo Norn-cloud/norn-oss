@@ -26,7 +26,7 @@ const GROUPS_PER_TYPE: usize = 1_024;
 const SAVED_GROUPS: usize = 64;
 const SAVED_PER_COMMIT: usize = 32;
 const COUNT_AGAIN_MS: u64 = 86_400_000;
-const FORMAT: &str = "norn.kept.counts/1";
+const FORMAT: &str = "norn.kept.counts/2";
 const HEAD: &str = "count:head";
 const TYPE_PREFIX: &str = "count:type:";
 const EMPTY: &str = "count:empty";
@@ -43,7 +43,13 @@ type Groups = BTreeMap<RecordGroup, u64>;
 type RecordGroups = Vec<(String, Option<RecordGroup>)>;
 type Seals = BTreeMap<String, String>;
 type SavedCounts = (BTreeMap<String, Root>, Seals);
+type GroupedTypes = BTreeMap<String, Option<GroupedType>>;
 type SavedRoot = (String, Option<u64>, Vec<(RecordGroup, u64)>);
+
+struct GroupedType {
+    identity: BTreeSet<String>,
+    declares_markings: bool,
+}
 
 #[derive(Debug, Clone, Default)]
 struct Walk {
@@ -62,7 +68,7 @@ struct Root {
 #[derive(Debug, Default)]
 pub(crate) struct KeptCounts {
     external: Option<u64>,
-    model_hash: String,
+    rules: String,
     at: Option<CountedAt>,
     roots: BTreeMap<String, Root>,
     saved: Seals,
@@ -75,7 +81,7 @@ struct SavedHead {
     commit: u64,
     definitions: Option<u64>,
     storage: u32,
-    model_hash: String,
+    rules: String,
     types: String,
 }
 
@@ -202,10 +208,10 @@ impl Root {
 }
 
 impl KeptCounts {
-    fn untouched(&self, external: Option<u64>, model_hash: &str, now: CountedAt) -> bool {
+    fn untouched(&self, external: Option<u64>, rules: &str, now: CountedAt) -> bool {
         external.is_some()
             && self.external == external
-            && self.model_hash == model_hash
+            && self.rules == rules
             && self.at.is_some_and(|kept| counted_now(kept, now))
     }
 
@@ -283,7 +289,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             ),
             params![MAIN_WORLD, root, chosen, limit],
         )?;
-        let mut identities = BTreeMap::new();
+        let mut types = GroupedTypes::new();
         let mut found = RecordGroups::with_capacity(rows.len());
         for row in rows.into_iter().map(SqlRow) {
             let id: String = row.get(0)?;
@@ -293,7 +299,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 *group = None;
                 continue;
             }
-            let group = self.record_group(&id, &row, &mut identities)?;
+            let group = self.record_group(&id, &row, &mut types)?;
             found.push((id, group));
         }
         Ok(found)
@@ -303,7 +309,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         id: &str,
         row: &SqlRow,
-        identities: &mut BTreeMap<String, Option<BTreeSet<String>>>,
+        types: &mut GroupedTypes,
     ) -> Result<Option<RecordGroup>, CellError> {
         let object_type: String = row.get(1)?;
         let scope: String = row.get(2)?;
@@ -311,18 +317,21 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if version <= 0 || row.get::<Option<i64>>(4)? != Some(version) {
             return Ok(None);
         }
-        let identity = match identities.entry(object_type.clone()) {
+        let known = match types.entry(object_type.clone()) {
             Entry::Occupied(known) => known.into_mut(),
             Entry::Vacant(unknown) => {
                 let identity = self.identity_properties(&object_type)?;
-                let declared = self.model.effective_property_markings(&object_type)?;
+                let declared = self.model.definition_markings(&object_type)?;
                 let known = identity
                     .iter()
                     .all(|property| declared.contains_key(property));
-                unknown.insert(known.then_some(identity))
+                unknown.insert(known.then(|| GroupedType {
+                    identity,
+                    declares_markings: declared.values().any(|labels| !labels.is_empty()),
+                }))
             }
         };
-        let Some(identity) = identity else {
+        let Some(known) = known else {
             return Ok(None);
         };
         let requested = EvidenceKey {
@@ -334,6 +343,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let unmarked = row
             .0
             .get(5..)
+            .filter(|_| !known.declares_markings)
             .and_then(marking_header)
             .filter(|(_, _, slots)| *slots == 0)
             .is_some_and(|(fact, marked, slots)| {
@@ -343,11 +353,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
             BTreeSet::new()
         } else {
             let Some((stored, mut occurrence)) =
-                self.effective_and_occurrence_markings(MAIN_WORLD, &object_type, id, None)?
+                self.joined_markings(MAIN_WORLD, &object_type, id, None)?
             else {
                 return Ok(None);
             };
-            for property in &*identity {
+            for property in &known.identity {
                 let Some(labels) = stored.of(property) else {
                     return Ok(None);
                 };
@@ -364,22 +374,25 @@ impl<E: SqlEngine> HostReader<'_, E> {
 }
 
 impl<E: SqlEngine> HostStore<E> {
+    fn counting_rules(&self) -> Result<String, CellError> {
+        let definitions = HostReader::new(&self.conn, &self.model).active_definitions_identity()?;
+        canonical_json(&(self.model.model_hash(), definitions))
+    }
+
     fn refresh_kept_counts(&self, commit: u64) -> Result<CountedAt, CellError> {
         let external = self.conn.external_data_version()?;
+        let rules = self.counting_rules()?;
         let now = CountedAt {
             commit,
             definitions: active_definition_version(&self.conn)?,
             storage: crate::engine_release::STORAGE_VERSION,
         };
-        let untouched = self
-            .kept_counts
-            .borrow()
-            .untouched(external, self.model.model_hash(), now);
+        let untouched = self.kept_counts.borrow().untouched(external, &rules, now);
         if !untouched {
-            let (roots, saved) = self.saved_counts(now)?.unwrap_or_default();
+            let (roots, saved) = self.saved_counts(now, &rules)?.unwrap_or_default();
             let mut fresh = KeptCounts {
                 external,
-                model_hash: self.model.model_hash().to_owned(),
+                rules,
                 at: Some(now),
                 roots,
                 saved,
@@ -395,7 +408,7 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(now)
     }
 
-    fn saved_counts(&self, now: CountedAt) -> Result<Option<SavedCounts>, CellError> {
+    fn saved_counts(&self, now: CountedAt, rules: &str) -> Result<Option<SavedCounts>, CellError> {
         let Some(key) = self.conn.checkpoint_key() else {
             return Ok(None);
         };
@@ -422,9 +435,7 @@ impl<E: SqlEngine> HostStore<E> {
             definitions: head.definitions,
             storage: head.storage,
         };
-        if !crate::count_groups::counted_now(kept, now)
-            || head.model_hash != self.model.model_hash()
-        {
+        if !crate::count_groups::counted_now(kept, now) || head.rules != rules {
             return Ok(None);
         }
         let mut roots = BTreeMap::new();
@@ -505,7 +516,13 @@ impl<E: SqlEngine> HostStore<E> {
                 .writes
                 .iter()
                 .map(FactWriteRow::target)
-                .chain(batch.facts.iter().map(Writer::<E>::fact_target));
+                .chain(batch.facts.iter().map(Writer::<E>::fact_target))
+                .chain(
+                    batch
+                        .marking_declassifications
+                        .iter()
+                        .map(|change| (change.object_type.as_str(), change.key.as_str())),
+                );
             for (object_type, id) in targets {
                 let root = reader.root_type(object_type)?;
                 if kept.roots.get(root).is_some_and(|state| state.covers(id)) {
@@ -620,7 +637,7 @@ impl<E: SqlEngine> HostStore<E> {
             commit: at.commit,
             definitions: at.definitions,
             storage: at.storage,
-            model_hash: self.model.model_hash().to_owned(),
+            rules: self.counting_rules()?,
             types: sealed_types(&saved),
         })?;
         changes.push((&put, vec![HEAD.into(), seal(key, head)?.0.into()]));
@@ -653,8 +670,11 @@ impl<E: SqlEngine> HostStore<E> {
     }
 
     pub(crate) fn has_uncounted_records(&self) -> bool {
+        if self.fork.is_some() {
+            return false;
+        }
         let kept = self.kept_counts.borrow();
-        self.fork.is_none() && !(kept.finished && kept.model_hash == self.model.model_hash())
+        !(kept.finished && self.counting_rules().is_ok_and(|rules| kept.rules == rules))
     }
 
     pub(crate) fn count_next_records(&self, now_ms: u64) -> Result<Option<ProofStep>, CellError> {
