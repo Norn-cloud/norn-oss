@@ -123,6 +123,14 @@ fn reopen_after(
             1
         );
     }
+    let covers_history: bool = raw
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM _norn_meta WHERE key = 'open:checkpoint' AND json_extract(value, '$.payload.headCommitSeq') = 2)",
+            [],
+            |row| row.get(0),
+        )
+        .expect("saved checkpoint");
+    assert_eq!(covers_history, saved.checkpoint_key.is_some());
     assert_eq!(raw.execute(sql, []).expect("tamper"), 1);
     drop(raw);
     HostStore::open(&path, model(), StoreOptions::default())
