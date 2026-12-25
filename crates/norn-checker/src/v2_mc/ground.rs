@@ -3,24 +3,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::v2::claims::{BindingMode, ClaimRef};
 use norn_ir::{ObjectTypeName, PropertyId};
 use norn_mc::{
-    ActionModel, ClaimFrame, FieldSpec, FieldValue, LawSpec, McModel, ObjectTypeModel, Update,
-    Write,
+    ActionModel, ClaimFrame, FieldSpec, FieldValue, LawSpec, McModel, ObjectTypeModel,
+    PreparedModel, Property, Update, Write,
 };
 
 use super::lower::values;
-use super::{Act, Domain, Exact, Grounded, MAX_INITIAL, MAX_STEPS, claim, has, show};
+use super::{
+    Act, CONFIG, Domain, Exact, Grounded, MAX_INITIAL, MAX_STEPS, Slice, claim, has, read_fields,
+    show,
+};
 
 impl Domain {
-    pub(super) fn ground(&self) -> Option<Grounded> {
+    pub(super) fn ground(&self, slice: &Slice) -> Result<Grounded, usize> {
         let exact: Vec<(usize, &Act, &Exact)> = self
             .acts
             .iter()
             .enumerate()
+            .filter(|(index, _)| slice.actions.contains(index))
             .filter_map(|(index, act)| act.exact.as_ref().map(|exact| (index, act, exact)))
             .collect();
-        if exact.is_empty() {
-            return None;
-        }
         let mut seeds: BTreeMap<ObjectTypeName, Vec<ClaimRef>> = BTreeMap::new();
         for (_, act, _) in &exact {
             for (object_type, count) in bound_counts(act) {
@@ -34,7 +35,7 @@ impl Domain {
         let mut grounded = Grounded {
             model: McModel::default(),
             steps: BTreeMap::new(),
-            laws: BTreeMap::new(),
+            targets: BTreeMap::new(),
             complete: seeds.values().flatten().cloned().collect(),
             seeds: seeds.values().flatten().cloned().collect(),
         };
@@ -50,18 +51,18 @@ impl Domain {
             let earlier: BTreeSet<ClaimRef> = produced.values().flatten().cloned().collect();
             let mut made = Vec::new();
             for (index, act, exact) in &exact {
-                for assignment in assignments(act, &pool)? {
+                for assignment in assignments(act, &pool).ok_or(grounded.model.actions.len())? {
                     let reuses = assignment.values().any(|object| has(&earlier, object));
                     if (round == 0) == reuses {
                         continue;
                     }
                     let actions = ground_act(act, exact, assignment, &mut fresh, &mut made);
                     for model in actions {
+                        if grounded.model.actions.len() == MAX_STEPS {
+                            return Err(MAX_STEPS);
+                        }
                         grounded.steps.insert(model.name.clone(), *index);
                         grounded.model.actions.push(model);
-                    }
-                    if grounded.model.actions.len() > MAX_STEPS {
-                        return None;
                     }
                 }
             }
@@ -75,11 +76,11 @@ impl Domain {
                 }
             }
         }
-        self.types_and_laws(&mut grounded);
-        Some(grounded)
+        self.types_and_laws(&mut grounded, slice.law);
+        Ok(grounded)
     }
 
-    fn types_and_laws(&self, grounded: &mut Grounded) {
+    fn types_and_laws(&self, grounded: &mut Grounded, target: Option<usize>) {
         let universe: BTreeSet<ClaimRef> = grounded
             .model
             .actions
@@ -155,8 +156,12 @@ impl Domain {
                 .iter()
                 .filter(|object| object.object_type == law.object_type)
             {
-                let name = format!("{} on {}", law.id, show(object));
-                grounded.laws.insert(name.clone(), (index, object.clone()));
+                let name = format!("{index}: {} on {}", law.id, show(object));
+                if target == Some(index) {
+                    grounded
+                        .targets
+                        .insert(name.clone(), (index, object.clone()));
+                }
                 grounded.model.laws.push(LawSpec::WhilePresent {
                     name,
                     aliases: BTreeMap::from([(law.alias.clone(), object.clone())]),
@@ -169,8 +174,13 @@ impl Domain {
     pub(super) fn initial_states(
         &self,
         grounded: &Grounded,
-    ) -> Vec<BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>> {
-        let mut states = vec![BTreeMap::new()];
+        prepared: &PreparedModel<'_>,
+    ) -> (Vec<Initial>, Option<(&'static str, usize)>) {
+        let law_fields = read_fields(&self.kinds, std::iter::empty(), &self.laws);
+        let mut constrained = Vec::new();
+        let mut free = Vec::new();
+        let mut base = Initial::new();
+        let mut combinations = 1_usize;
         for seed in &grounded.seeds {
             let Some(ty) = grounded.model.types.get(&seed.object_type) else {
                 continue;
@@ -178,7 +188,7 @@ impl Domain {
             let lifecycle = self
                 .kind_of(&seed.object_type)
                 .and_then(|kind| kind.lifecycle.as_ref());
-            let mut choices = vec![BTreeMap::new()];
+            base.insert(seed.clone(), BTreeMap::new());
             for (property, spec) in &ty.fields {
                 let options: Vec<FieldValue> = match lifecycle {
                     Some(lifecycle) if &lifecycle.property == property => lifecycle
@@ -189,17 +199,58 @@ impl Domain {
                         .collect(),
                     Some(_) | None => values(&spec.domain),
                 };
-                choices = product(&choices, &options, |choice: &mut BTreeMap<_, _>, value| {
-                    choice.insert(property.clone(), value);
-                });
+                if law_fields.contains(&(seed.object_type.clone(), property.clone())) {
+                    combinations = combinations.saturating_mul(options.len());
+                    constrained.push((seed, property, options));
+                } else {
+                    free.push((seed, property, options));
+                }
             }
-            states = product(&states, &choices, |state: &mut BTreeMap<_, _>, choice| {
-                state.insert(seed.clone(), choice);
+        }
+        let mut states = Vec::new();
+        let mut limit = None;
+        for mut ordinal in 0..combinations {
+            if ordinal == CONFIG.max_states {
+                limit = Some(("initialCandidates", CONFIG.max_states));
+                break;
+            }
+            for (seed, property, options) in constrained.iter().rev() {
+                let index = ordinal.checked_rem(options.len()).unwrap_or_default();
+                ordinal = ordinal.checked_div(options.len()).unwrap_or_default();
+                if let Some(value) = options.get(index) {
+                    base.entry((*seed).clone())
+                        .or_default()
+                        .insert((*property).clone(), value.clone());
+                }
+            }
+            if matches!(
+                prepared.initial_violation(&base),
+                Ok(Some(Property::Law { .. }))
+            ) {
+                continue;
+            }
+            if states.len() == MAX_INITIAL {
+                limit = Some(("initialStates", MAX_INITIAL));
+                break;
+            }
+            states.push(base.clone());
+        }
+        for (seed, property, options) in free {
+            if states.len().saturating_mul(options.len()) > MAX_INITIAL {
+                limit.get_or_insert(("initialStates", MAX_INITIAL));
+            }
+            states = product(&states, &options, |state, value| {
+                state
+                    .entry(seed.clone())
+                    .or_default()
+                    .insert(property.clone(), value);
             });
         }
-        states
+        (states, limit)
     }
 }
+
+type Initial = BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>;
 
 fn bound_counts(act: &Act) -> BTreeMap<ObjectTypeName, usize> {
     let mut counts = BTreeMap::new();
@@ -236,8 +287,10 @@ fn assignments(
                         next.insert(binding.name.clone(), object.clone());
                         next
                     })
+                    .take(MAX_STEPS.saturating_add(1))
                     .collect::<Vec<_>>()
             })
+            .take(MAX_STEPS.saturating_add(1))
             .collect();
         if out.len() > MAX_STEPS {
             return None;

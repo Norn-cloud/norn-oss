@@ -37,7 +37,14 @@ impl ObjectAccess for Mapping {
     ) -> Result<PdpRequest, Refusal> {
         let key = scope.authz_key();
         Ok(PdpRequest::new(
-            &VerifiedPrincipal::new(actor, ActorKind::User, None, vec![], BTreeMap::new()),
+            &VerifiedPrincipal::verify(norn_kernel::authz::PrincipalInput {
+                subject_id: actor.to_owned(),
+                actor_kind: ActorKind::User,
+                agent_session_id: None,
+                roles: vec![],
+                attributes: BTreeMap::new(),
+            })
+            .ok_or_else(norn_api::authz::read_denied)?,
             Some(key.clone()),
             format!("fixture.{capability:?}"),
             "norn.read",

@@ -321,6 +321,14 @@
       "message": "{$detail}",
       "review": "needs_review"
     },
+    "artifact_set.policy.unknown_action": {
+      "message": "{$source} يسمّي الإجراء {$action} الذي لا تعلنه هذه التعريفات، فلا أثر له هناك؛ صحّح الاسم أو أعلن الإجراء أو احذفه من السياسة",
+      "review": "needs_review"
+    },
+    "artifact_set.policy.unknown_resource_type": {
+      "message": "{$source} يسمّي نوع السجل {$resource} الذي لا تعلنه هذه التعريفات، فلا أثر له هناك؛ صحّح الاسم أو أعلن النوع أو احذفه من السياسة",
+      "review": "needs_review"
+    },
     "artifact_set.resolution.conflicting_version": {
       "message": "الأداة {$artifactId} موجودة في المجموعة بالإصدارين {$first} و{$second}؛ المجموعة المحلولة تضم إصدارًا واحدًا لكل أداة",
       "review": "needs_review"
@@ -2113,6 +2121,10 @@
       "message": "الخاصية المحسوبة {$property} للقراءة فقط ولا يمكن أن تعلن قيمة افتراضية",
       "review": "needs_review"
     },
+    "object_type.validation.concept_conflict": {
+      "message": "للمفهوم {$concept} مالكان متعارضان هما {$first} و{$second}",
+      "review": "needs_review"
+    },
     "object_type.validation.default_out_of_range": {
       "message": "القيمة الافتراضية {$value} خارج النطاق {$range}",
       "review": "needs_review"
@@ -2650,7 +2662,7 @@
       "review": "needs_review"
     },
     "red_team.admission.missing_write_policy": {
-      "message": "يعدّل الإجراء `{$actionId}` النوع المحكوم أو الحساس `{$objectType}` دون تغطية من سياسة وصول ({$reasons})",
+      "message": "لا يمكن لأي دور تنفيذ الإجراء `{$actionId}` بعد: لا تغطيه أي سياسة وصول، وهو يكتب في النوع المحكوم أو الحساس `{$objectType}` ({$reasons})",
       "review": "needs_review"
     },
     "red_team.admission.scope_confinement": {

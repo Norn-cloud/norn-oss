@@ -292,14 +292,6 @@ pub enum PredicateKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExportFormat {
-    Parquet,
-    Vortex,
-    Jsonl,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PageOp {
     Eq,
@@ -423,10 +415,6 @@ camel_dto! {
     }
     pub struct PageRow { pub id: String, pub version: u64, pub values: BTreeMap<String, Value> }
     pub struct PageResponse { pub total: u64, pub rows: Vec<PageRow> }
-    pub struct ExportRequest {
-        pub tenant: TenantId, pub source: Source, pub columns: Vec<String>, pub format: ExportFormat,
-        #[serde(default, skip_serializing_if = "Option::is_none")] pub model_pin: Option<String>,
-    }
     pub struct EngineRefusal { pub code: String, pub detail: String }
 }
 

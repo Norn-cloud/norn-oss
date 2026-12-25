@@ -179,13 +179,21 @@ fn access_conflicts(
             "access.scope_conflict",
             "Change one of the two rules so that they do not overlap, then check again.",
         ));
-    let skipped = project_unapplied_reads(artifacts, base)
+    let (skipped, unchecked) = project_unapplied_reads(artifacts, base);
+    let skipped = skipped.into_iter().map(named(
+        "access.unapplied_read",
+        "Move the read rule to the type the action takes, then check again.",
+    ));
+    let unchecked = unchecked
         .into_iter()
+        .map(|error| {
+            format!("the read rules were not compared with the actions, because the types do not load: {error}")
+        })
         .map(named(
-            "access.unapplied_read",
-            "Move the read rule to the type the action takes, then check again.",
+            "access.not_checked",
+            "Correct the types, then check again. The next check can report more access errors.",
         ));
-    overlaps.chain(skipped).collect()
+    overlaps.chain(skipped).chain(unchecked).collect()
 }
 
 fn access_warnings(
@@ -680,11 +688,11 @@ export const settle = Norn.action(floor, { id: "settle", pins: { slip: Slip }, d
         let source = format!(
             "{}{}",
             include_str!("../tests/fixtures/v2/scoped.ts"),
-            "\nexport const Refund = Norn.object(floor, { name: \"Refund\", extends: Expense, properties: { reason: name } })\n"
+            "\nexport const Revision = Norn.object(floor, { name: \"Revision\", extends: Expense, properties: { reason: name } })\n"
         );
         let artifacts =
             fixture_envelopes("scoped.ts", &source).map_err(|error| error.to_string())?;
-        for (object, refused) in [("Expense", false), ("Refund", true)] {
+        for (object, refused) in [("Expense", false), ("Revision", true)] {
             let mut set: Vec<serde_json::Value> =
                 serde_json::from_str(&artifacts).map_err(|error| error.to_string())?;
             set.push(serde_json::json!({
@@ -701,13 +709,26 @@ export const settle = Norn.action(floor, { id: "settle", pins: { slip: Slip }, d
                     ]
                 }]}
             }));
-            let (report, admitted) = foundation_check(&serde_json::Value::from(set).to_string())?;
+            let (report, admitted) =
+                foundation_check(&serde_json::Value::from(set.clone()).to_string())?;
             assert_eq!(admitted, !refused, "{report}");
             assert_eq!(
                 report.contains("access.unapplied_read"),
                 refused,
                 "{report}"
             );
+            assert!(!report.contains("access.not_checked"), "{report}");
+            let mut twice = set
+                .iter()
+                .find(|item| item["artifactId"] == format!("floor.{object}.entity"))
+                .ok_or("no entity")?
+                .clone();
+            twice["artifactId"] = serde_json::json!("floor.Twice.entity");
+            twice["name"] = serde_json::json!("Twice");
+            set.push(twice);
+            let (report, admitted) = foundation_check(&serde_json::Value::from(set).to_string())?;
+            assert!(!admitted, "{report}");
+            assert!(report.contains("access.not_checked"), "{report}");
         }
         Ok(())
     }

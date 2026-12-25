@@ -2,7 +2,7 @@ import { purchasingIssue, purchasingViewIds } from "../exact/view-sources.ts"
 import { domainPath, isPreviewSource } from "./work-sources.ts"
 import { nativeCli } from "./native-cli.ts"
 import { createHash } from "node:crypto"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -51,20 +51,34 @@ function compiled<T>(artifacts: Artifact[], use: (file: string) => T) {
   } finally { rmSync(dir, {recursive:true, force:true}) }
 }
 
+function compileEntry(owner:string, name:string):Artifact[] {
+  if (!/^[a-z-]+$/.test(name)) throw Error("Invalid Studio module")
+  const dir = mkdtempSync(join(tmpdir(),"studio-entry-"))
+  try {
+    const sources = name==="view-page" ? ["preset","work-page",name] : ["preset",name]
+    for (const file of sources.map(source=>source+".norn.ts"))
+      copyFileSync(join(owner,"exact",file),join(dir,file))
+    return run(["compile",dir],owner)
+  } finally { rmSync(dir,{recursive:true,force:true}) }
+}
+
 function entry(program: Artifact[], actionId: string, objectType: string) {
   const definition = (id: string) => program.find(a => a.artifactId === id)?.payload.extensions?.["norn.v2/1.0.0"]
   const action = definition(actionId + ".action")?.action
   const policy = definition(action?.access + ".policy")?.access
   const scope = ["org","environment"]
+  const designer = actionId === "studio.configure_agents"
+    ? !policy?.roles && isDeepStrictEqual(policy?.grants,{designer:[actionId]})
+    : isDeepStrictEqual(policy?.roles,["designer"])
   if (action?.contract.actionId !== actionId || !action.access || policy?.policyId !== action.access ||
-    !isDeepStrictEqual(policy.roles,["designer"]) || !isDeepStrictEqual(action.scope,scope) ||
+    !designer || !isDeepStrictEqual(action.scope,scope) ||
     !isDeepStrictEqual(definition(objectType + ".entity")?.object?.scope,scope) ||
     !isDeepStrictEqual(action.contract.bindings,[{ mode:"produce",name:"change",objectType }]))
     throw Error("Invalid Studio catalog binding " + actionId)
   const ids = new Set([actionId + ".action", objectType + ".entity", action.access + ".policy", "canon.Catalog.entity"])
-  const artifacts = program.filter(a => ids.has(a.artifactId))
-  if (artifacts.length !== ids.size) throw Error("Incomplete Studio catalog entry " + actionId)
-  return artifacts
+  if (program.filter(a => ids.has(a.artifactId)).length !== ids.size)
+    throw Error("Incomplete Studio catalog entry " + actionId)
+  return program
 }
 
 export function load(dir: string, name: string, selector?: { actionId: string; objectType: string }) {
@@ -72,14 +86,17 @@ export function load(dir: string, name: string, selector?: { actionId: string; o
   const pack = !selector && name !== "pack" && !preview
   const file = preview || pack ? domainPath(dir,name) : "exact"
   const owner = pack ? resolve(dirname(file),"..") : uiPack(dir)
-  const program: Artifact[] = run(["compile",file],owner)
+  const program: Artifact[] = selector ? compileEntry(owner,name) : run(["compile",file],owner)
   const artifacts = selector ? entry(program,selector.actionId,selector.objectType) : program
   if (!Array.isArray(artifacts) || !artifacts.length) throw Error("No compiled definitions")
   const checked = compiled(artifacts, file => run(["check", "--artifacts", file,
     ...(pack || name === "pack" ? ["--foundation","--strict-anchoring","--forbid-structural-duplicates"] : []), "--format", "compact"],owner))
   if (checked.admitted !== true || !/^[a-f0-9]{64}$/.test(checked.receiptSha256))
     throw Error("Unadmitted catalog")
-  const laws = checked.lawHonestySummary
+  const entities = artifacts.filter(a=>a.artifactId.endsWith(".entity"))
+  const laws = selector && entities.length>2 ? compiled(entities.filter(a =>
+    a.artifactId === selector.objectType + ".entity" || a.artifactId === "canon.Catalog.entity"),
+    file => run(["check","--artifacts",file,"--format","compact"],owner)).lawHonestySummary : checked.lawHonestySummary
   if (name === "screen-change" && (!laws?.total || laws.total < 23 || laws.byEnforcement?.enforced !== laws.total))
     throw Error("Missing screen law enforcement")
   if (name === "pack") {
@@ -88,13 +105,13 @@ export function load(dir: string, name: string, selector?: { actionId: string; o
     for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels","configure_agents","admit_work_page","admit_view_page","configure_segments","observe_control"]) {
       if (!ids.has("studio." + action + ".action")) throw Error("Missing UI action " + action)
     }
-    if (!laws?.total || laws.total < 118 || laws.byEnforcement?.enforced !== laws.total)
+    if (!laws?.total || laws.total < 122 || laws.byEnforcement?.enforced !== laws.total)
       throw Error("Missing UI pack enforcement")
   }
   const reachability = checked.featureReachabilitySummary
   const assurance = reachability?.admissionReceiptSha256 === checked.receiptSha256
     ? reachability : { status: "unavailable", semanticCoverage: "unknown" }
-  return { artifacts, receipt: String(checked.receiptSha256), laws:checked.lawHonestySummary, assurance }
+  return { artifacts, receipt: String(checked.receiptSha256), laws, assurance }
 }
 
 export function checkBindings(artifacts: Artifact[], drawer: boolean) {

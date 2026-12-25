@@ -7,15 +7,65 @@ use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, 
 use norn_ui_checker::check_artifact_set_with_receipt;
 use serde::Deserialize as _;
 
+mod accepted;
+
+#[cfg(test)]
+pub(crate) use accepted::installed_advice;
+pub(crate) use accepted::{AcceptedSet, AcceptedSets};
 pub use norn_checker::admission_analysis::scope_reports;
 
+#[doc = r"```compile_fail,E0616
+fn overwrite(mut admitted: norn_api::kernel_set::AdmittedSet) {
+    admitted.receipt.clear();
+}
+```"]
 #[derive(Debug, Clone)]
 pub struct AdmittedSet {
-    pub diagnostics: Vec<norn_checker::Diagnostic>,
-    pub model: Model,
-    pub canonical_set: String,
-    pub receipt: String,
-    pub receipt_sha256: String,
+    diagnostics: Vec<norn_checker::Diagnostic>,
+    model: Model,
+    canonical_set: String,
+    receipt: String,
+    receipt_sha256: String,
+}
+
+impl AdmittedSet {
+    #[must_use]
+    pub fn diagnostics(&self) -> &[norn_checker::Diagnostic] {
+        &self.diagnostics
+    }
+
+    #[must_use]
+    pub const fn model(&self) -> &Model {
+        &self.model
+    }
+
+    #[must_use]
+    pub fn canonical_set(&self) -> &str {
+        &self.canonical_set
+    }
+
+    #[must_use]
+    pub fn receipt(&self) -> &str {
+        &self.receipt
+    }
+
+    #[must_use]
+    pub fn receipt_sha256(&self) -> &str {
+        &self.receipt_sha256
+    }
+
+    pub(crate) fn into_install(self, installed_at: u64) -> norn_cell::InstalledDefinitionInput {
+        norn_cell::InstalledDefinitionInput {
+            canonical_set: self.canonical_set,
+            registry: vec![],
+            receipt_sha256: self.receipt_sha256,
+            admission_receipt: Some(self.receipt),
+            readmission: None,
+            diff: serde_json::json!({}),
+            installed_at,
+            layout: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -276,17 +326,20 @@ const MODEL_KINDS: &[ArtifactKind] = &[
 pub fn project_unapplied_reads(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
-) -> BTreeSet<String> {
-    project_views(artifacts, base, MODEL_KINDS)
-        .filter(|view| crate::policy::scopes_reads(view))
-        .filter_map(|view| {
-            Some(crate::policy::unapplied_reads(
-                &kernel_model(&view).ok()?,
-                &view,
-            ))
-        })
-        .flatten()
-        .collect()
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut found, mut unchecked) = (BTreeSet::new(), BTreeSet::new());
+    for view in project_views(artifacts, base, MODEL_KINDS) {
+        if !crate::policy::scopes_reads(&view) {
+            continue;
+        }
+        match kernel_model(&view) {
+            Ok(model) => found.extend(crate::policy::unapplied_reads(&model, &view)),
+            Err(error) => {
+                unchecked.insert(format!("{error:?}"));
+            }
+        }
+    }
+    (found, unchecked)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 
 set -euo pipefail
+ui_waivers=()
+arguments=()
+for argument in "$@"; do
+  case "$argument" in
+    --allow-unverified-ui-tokens|--allow-omitted-studio-surfaces|--allow-omitted-studio-surfaces=*) ui_waivers+=("$argument") ;;
+    *) arguments+=("$argument") ;;
+  esac
+done
+set -- "${arguments[@]}"
 mode=${1:-check}
 export EXACT_STUDIO_MODE="$mode"
 source_dir=$(cd "$(dirname "$0")/../exact" && pwd)
@@ -52,7 +61,7 @@ esac
 case "$mode" in
   operations|sweep-work)
     mode=operations
-    output="$PWD/dist/work"
+    output="${EXACT_WORK_OUTPUT:-$PWD/dist/work}"
     export EXACT_STUDIO_ORIGIN="${EXACT_STUDIO_ORIGIN:-http://127.0.0.1:8791}"
     if [[ $EXACT_STUDIO_ORIGIN != "http://127.0.0.1:8791" && ! $EXACT_STUDIO_ORIGIN =~ ^https://[a-z0-9.-]+$ ]]; then
       echo "Expected the Studio HTTPS origin or the fixed loopback sample" >&2
@@ -196,7 +205,7 @@ client="$PWD/node_modules/@norn/authoring"
 rm -rf -- "$client"
 mkdir "$client"
 cp -R "$source_dir/../node_modules/@norn/authoring/src" "$client/"
-bun "$source_dir/../node_modules/typescript/bin/tsc" -p "$source_dir/../tsconfig.client.json" --outDir "$client/src"
+"$source_dir/../node_modules/.bin/tsrs" -p "$source_dir/../tsconfig.client.json" --outDir "$client/src"
 bun -e '
   const sdk = await Bun.file(process.argv[1]).json()
   await Bun.write("node_modules/@norn/authoring/src/v2/index.d.ts",
@@ -212,6 +221,7 @@ bun -e '
   }
   await Bun.write("node_modules/@norn/authoring/package.json", JSON.stringify(sdk))
 ' "$source_dir/../node_modules/@norn/authoring/package.json"
+if [[ "$mode" != dev ]]; then bun "$source_dir/../scripts/check-studio-ui.ts" "${ui_waivers[@]}" >&2; fi
 bash "$source_dir/../scripts/stage-review.sh" "$PWD" --studio
 maps=()
 if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $mode == dev && ${EXACT_LOCAL_PREVIEW:-0} == 1 ) ]]; then
@@ -256,7 +266,7 @@ bun -e '
           if (configured.split(mark).length !== 2) throw Error("Unexpected Work origin")
           writeFileSync(tmp, configured.replace(mark, "const operationsOrigin: string = " + JSON.stringify(origin)))
         } else writeFileSync(tmp, configured)
-      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts" || file === "review-input.ts" || file === "work-session.ts") {
+      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts" || file === "review-input.ts" || file === "work-session.ts" || file === "studio-intent-router.ts") {
         const module = readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts")
         if (file === "installed.ts" && module.split(live).length !== 2) throw Error("Unexpected action origin")
         writeFileSync(tmp, file === "installed.ts" ? module.replace(live,origin) : module)
@@ -299,7 +309,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts object-governance.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts studio-stream.contract studio-stream-blocks.ts studio-intent-composer.ts studio-intent-router.ts studio-work-stream.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts studio-rooms.ts studio-rooms-model.ts studio-assembly.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts review-binding.ts review-input.ts view-review.ts views.contract studio-panes.contract objects.ts record-history.ts ontology.ts object-governance.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then
@@ -315,11 +325,12 @@ if [[ "$mode" == pack ]]; then
   test -s "$generation/dist/.gen/dev-design.json"
   cmp assets/webmcp-polyfill.js "$generation/dist/assets/webmcp-polyfill.js"
   grep -q 'webmcp-polyfill.js' "$generation/dist/index.html"
+  bun "$source_dir/../scripts/check-studio-ui.ts" "$generation/dist" "${ui_waivers[@]}"
   mkdir -p "$generation/source" "$generation/contract/cli"
 
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
-  cp controls.contract review.contract directory.contract views.contract "$generation/source/"
+  cp controls.contract review.contract directory.contract studio-stream.contract views.contract studio-panes.contract "$generation/source/"
   cp app.contract app-*.contract registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null
@@ -345,10 +356,11 @@ if [[ "$mode" == operations ]]; then
   if [[ $EXACT_STUDIO_MODE == sweep-work ]]; then
     target="${EXACT_PREVIEW_HOME:?Set EXACT_PREVIEW_HOME}/sweep-work"
     [[ ! -e "$target" ]] || { echo "Use a fresh sweep-work destination" >&2; exit 1; }
+    bun "$source_dir/../scripts/check-studio-ui.ts" "$work/dist" "${ui_waivers[@]}"
     mv "$work/dist" "$target"
     exit 0
   fi
-  bun "$source_dir/../scripts/pack-operations.ts" "$work/dist" "$output"
+  bun "$source_dir/../scripts/pack-operations.ts" "$work/dist" "$output" "${ui_waivers[@]}"
   exit 0
 fi
 if [[ "$mode" == release ]]; then
@@ -356,6 +368,7 @@ if [[ "$mode" == release ]]; then
   test -s "$work/dist/index.html"
   cmp assets/webmcp-polyfill.js "$work/dist/assets/webmcp-polyfill.js"
   grep -q 'webmcp-polyfill.js' "$work/dist/index.html"
+  bun "$source_dir/../scripts/check-studio-ui.ts" "$work/dist" "${ui_waivers[@]}"
   release_parent=$(dirname "$output")
   mkdir -p "$release_parent"
   test -s "$work/studio-mcp.js"
@@ -389,6 +402,6 @@ if [[ "$mode" == release ]]; then
 fi
 bun exact.mjs web-build
 case "$mode" in
-  proof) bun "$source_dir/../scripts/check-exact-ui.ts" "$PWD/target/web-dist" ;;
-  check) bun "$source_dir/../scripts/check-exact-ui.ts" "$PWD/target/web-dist" --contract ;;
+  proof) bun "$source_dir/../scripts/check-exact-ui.ts" "$PWD/target/web-dist" "${ui_waivers[@]}" ;;
+  check) bun "$source_dir/../scripts/check-exact-ui.ts" "$PWD/target/web-dist" --contract "${ui_waivers[@]}" ;;
 esac

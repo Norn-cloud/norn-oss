@@ -5,9 +5,11 @@ import { join } from "node:path"
 import { chromium } from "playwright-core"
 import { admitInteraction, measureControl } from "./control-admission.ts"
 import { checkBrowserTools } from "./check-web-tools.ts"
+import { checkStudioPackage, checkStudioSources, takeWaivers } from "./studio-ui-gates.ts"
 
-const sweep = process.argv[2] === "--sweep"
-if (sweep && process.argv[3] === "--help") {
+const { waivers, rest: argv } = takeWaivers(process.argv.slice(2))
+const sweep = argv[0] === "--sweep"
+if (sweep && argv[1] === "--help") {
   console.log(`Run from apps/studio with Chromium and FFmpeg installed by playwright-core.
 Studio requires EXACT_CHECKOUT, EXACT_PREVIEW_HOME and norn on PATH.
 Run bun run pack:preview and bash scripts/exact-studio.sh sweep-work, then bun scripts/check-exact-ui.ts --sweep.
@@ -18,11 +20,13 @@ Use enter(page) for role setup, configure(page,locale,theme) for app preferences
 Set PROOF_DIR to an empty output directory and SWEEP_BASE to the branch or commit to compare.
 The sweep runs three times. setup(pass) may seed an isolated host and return its async cleanup function.
 Use bun scripts/sweep-markdown.ts RUN_ID to print the pull request summary.
+The Studio run refuses raw colours, undeclared tokens, raster icons and missing native surfaces first.
+Pass --allow-unverified-ui-tokens or --allow-omitted-studio-surfaces=ID,ID to accept a reported exception.
 Set budget and findingsBudget to paths relative to the project root.
 Use --sweep --write to lower the findings budget after a complete capture. New or increased keys fail. Compare observed.json before accepting an initial baseline.`)
   process.exit(0)
 }
-const configPath = process.argv.slice(3).find(value => value !== "--write")
+const configPath = argv.slice(1).find(value => value !== "--write")
 if (sweep && configPath) {
   const { runConfig } = await import("./sweep.ts")
   await runConfig(configPath)
@@ -30,7 +34,9 @@ if (sweep && configPath) {
 }
 const pack = sweep ? process.env.EXACT_PREVIEW_HOME : process.env.EXACT_LIVE_TEST
 if (sweep && !pack) throw Error("Set EXACT_PREVIEW_HOME and run bun run pack:preview first, or pass --sweep ./config.ts")
-const dist = sweep ? join(pack!,readFileSync(join(pack!,"current"),"utf8").trim(),"dist") : process.argv[2]!
+const dist = sweep ? join(pack!,readFileSync(join(pack!,"current"),"utf8").trim(),"dist") : argv[0]!
+await checkStudioSources(join(import.meta.dir, ".."), waivers)
+checkStudioPackage(dist, waivers)
 const temp = mkdtempSync(join(process.cwd(), ".screen-test-"))
 const db = join(temp, "preview.db")
 const file = join(temp, "collections.screen.ts")
@@ -205,7 +211,7 @@ try {
   } else {
     const stop = await startPreview(temp)
     try {
-      if (process.argv[3] === "--contract") {
+      if (argv[1] === "--contract") {
         const test = Bun.spawn([process.execPath, "exact.mjs", "test", "web", "--url", url], {
           stdout: "inherit", stderr: "inherit",
         })

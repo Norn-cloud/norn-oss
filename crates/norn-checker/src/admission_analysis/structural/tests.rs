@@ -16,6 +16,49 @@ fn fields(name: &str, prefix: &str, size: usize) -> Value {
     json!({"entityVersion":"2.0","objectType":{"name":name,"properties":columns}})
 }
 
+#[test]
+fn buckets_match_all_pairs_including_threshold_and_mixed_refinements() -> Test {
+    let mut index = Index::default();
+    for size in [3, 4, 8, 9, 10, 11, 12, 19, 20, 21] {
+        for variant in 0..5 {
+            let name = format!("app.Type{size}V{variant}");
+            let mut item = fields(&name, "p", size);
+            if variant == 1 {
+                item["objectType"]["properties"][0]["type"] = json!({"kind":"date"});
+            }
+            if variant >= 2 {
+                let properties = (0..size)
+                    .take(if variant == 2 { 1 } else { size })
+                    .map(|i| {
+                        (
+                            format!("p{i}"),
+                            json!({"type":{"kind":"text","maxBytes":16}}),
+                        )
+                    })
+                    .collect::<serde_json::Map<_, _>>();
+                item["extensions"] = json!({"norn.v2/1.0.0":{"object":{"properties":properties}}});
+            }
+            index.include(&serde_json::from_value(item)?, variant == 4);
+        }
+    }
+    let mut expected = Vec::new();
+    let mut remaining = index.candidates.iter();
+    while let Some((name, object)) = remaining.next() {
+        for (base, (target, peer)) in remaining
+            .clone()
+            .map(|pair| (false, pair))
+            .chain(index.base.iter().map(|pair| (true, pair)))
+        {
+            if let Some(row) = object.compare(name, peer, target, base)? {
+                expected.push(row);
+            }
+        }
+    }
+    assert!(expected.iter().any(|row| row["similarityBps"] == 9000));
+    assert_eq!(index.report()["nonTrivialDuplicates"], json!(expected));
+    Ok(())
+}
+
 fn report(a: &Value, b: &Value, base: bool) -> Result<Value, Box<dyn std::error::Error>> {
     let mut index = Index::default();
     for (definition, installed) in [(a, false), (b, base)] {

@@ -139,7 +139,7 @@ impl ScenarioActions {
     }
 }
 
-fn installed<E: SqlEngine>(
+pub(in crate::actions) fn installed<E: SqlEngine>(
     mount: &mut Mount,
     cell: &ActionCell<E>,
     version: Option<u64>,
@@ -202,110 +202,6 @@ pub(crate) fn binding_types<E: SqlEngine>(
         .flat_map(|contract| contract.bindings)
         .map(|binding| (binding.name, binding.object_type.0))
         .collect())
-}
-
-pub(crate) fn call_pinned<E: SqlEngine>(
-    host: &DevHost<E>,
-    hosted: &super::HostedCell,
-    actor: Option<&str>,
-    action_id: &str,
-    body: &str,
-    now_ms: u64,
-    version: Option<u64>,
-) -> Result<ActionReceipt, Refusal> {
-    let principal = actor
-        .and_then(|id| hosted.principal(host, id))
-        .ok_or_else(|| {
-            Refusal::new(
-                StatusCode::FORBIDDEN,
-                "authz.unverified",
-                "no verified principal",
-                "sign in before calling an action",
-            )
-        })?;
-    let msg = unmarked(request(action_id, body, false)?)?;
-    let subject = principal.subject.clone();
-    let readable = |cell: &super::Cell<E>, key: &norn_kernel::FactKey| {
-        super::key_readable(
-            host,
-            &crate::policy::PolicyObjectAccess,
-            &subject,
-            cell,
-            key,
-        )
-    };
-    let caller = super::Caller {
-        principal,
-        now_ms,
-        permitted: false,
-        readable: &readable,
-    };
-    let _epoch = host.definition_read()?;
-    let mut cell = host.cell()?;
-    if let Some(pin) = version
-        && cell
-            .owner()
-            .read()
-            .active_definitions_version()
-            .map_err(Refusal::host)?
-            != Some(pin)
-    {
-        return Err(Refusal::new(
-            StatusCode::CONFLICT,
-            "definitions.version_conflict",
-            "the definitions pin is stale",
-            "refresh the active definitions",
-        ));
-    }
-    let (done, stored, outcome) = hosted
-        .commit_with_receipt(&mut *cell, &caller, &msg)
-        .map_err(|error| {
-            hosted.project_error(*error, super::may_disclose(host, &subject, action_id))
-        })?;
-    pinned_receipt(&cell, &msg, done, &stored, outcome)
-}
-
-fn pinned_receipt<E: SqlEngine>(
-    cell: &ActionCell<E>,
-    msg: &ActionMsg,
-    done: super::Committed,
-    stored: &Receipt,
-    outcome: ActionCallOutcome,
-) -> Result<ActionReceipt, Refusal> {
-    let reader = cell.owner().read();
-    let record_key = format!("{}/{}", msg.action_id, msg.idempotency_key);
-    let record = reader
-        .object(MAIN_WORLD, norn_kernel::ACTION_CALL_TYPE, &record_key)
-        .map_err(|_error| receipt_unavailable())?
-        .and_then(|row| norn_kernel::ActionCallRecord::from_values(&row.values))
-        .ok_or_else(receipt_unavailable)?;
-    let definitions_version = stored.body.definitions_version;
-    let model_hash = reader
-        .installed_definitions(Some(definitions_version))
-        .map_err(|_error| receipt_unavailable())?
-        .ok_or_else(receipt_unavailable)?
-        .model_hash;
-    let version = target_version(cell, stored, &record.object)?;
-    Ok(ActionReceipt {
-        outcome,
-        action_id: record.action_id,
-        idempotency_key: msg.idempotency_key.clone(),
-        object_type: record.object.object_type.0,
-        object_id: record.object.key,
-        version,
-        receipt: ActionCommit {
-            commit_seq: stored.body.commit_seq,
-            receipt_hash: done.receipt_hash,
-            definitions_version,
-            model_hash,
-        },
-        output: RuntimeValue::Object(
-            done.output
-                .into_iter()
-                .map(|(name, row)| (name, RuntimeValue::Object(row)))
-                .collect(),
-        ),
-    })
 }
 
 fn verified_subject<E: SqlEngine>(
@@ -376,8 +272,7 @@ fn execute<E: SqlEngine>(
     let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let mut cell = host.cell()?;
     if let Some(snapshot) = expected
-        && (mount.pinned.is_some()
-            || crate::object_routes::version_of(&cell.owner().read())? != snapshot)
+        && crate::object_routes::version_of(&cell.owner().read())? != snapshot
     {
         return Err(crate::object_routes::snapshot_moved());
     }

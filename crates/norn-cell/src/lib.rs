@@ -9,6 +9,7 @@ mod codec;
 pub mod compose;
 mod compression;
 pub mod compute;
+mod count_groups;
 pub mod dataset_manifest;
 mod definition_scope;
 pub mod disclosure;
@@ -39,6 +40,7 @@ pub mod host;
 mod identity;
 pub mod install_backfill;
 pub mod invariant;
+mod kept_count;
 pub mod lake_store;
 mod link_guard;
 mod link_lineage;
@@ -59,6 +61,9 @@ pub mod reactive;
 mod reactive_read;
 pub mod read;
 mod read_envelope;
+mod record_proof;
+pub use record_proof::ProofStep;
+mod record_vouch;
 #[cfg(feature = "native")]
 pub mod restore;
 pub mod retained;
@@ -76,6 +81,8 @@ pub use sight_restore::{SightGap, StoredSights};
 pub(crate) mod snapshot;
 pub mod store;
 pub mod system;
+pub mod timer_hold;
+mod timer_hold_core;
 #[cfg(test)]
 extern crate self as norn_cell;
 #[cfg(test)]
@@ -130,9 +137,9 @@ pub use store::{
     AtomicBackfillSpan, CommitBatch, CommitOutcome, CommitPoint, Consumption,
     DefinitionInstallRecord, DefinitionReadmission, EffectRow, FactWriteRow, GuardedError,
     HostStore, InstalledDefinitionInput, InstalledDefinitionSet, JournalMode, LinkChange,
-    MAIN_WORLD, MarkingDeclassification, MarkingReveal, OutboxCommand, QuantityIntentPin, Receipt,
-    ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults, RefusedAcceptance, StoreOptions,
-    TimerEntry, WrittenRow,
+    LinkedRow, MAIN_WORLD, MarkingDeclassification, MarkingReveal, OutboxCommand,
+    QuantityIntentPin, Receipt, ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults,
+    RefusedAcceptance, StoreOptions, TimerEntry, WrittenRow,
 };
 
 #[cfg(feature = "native")]

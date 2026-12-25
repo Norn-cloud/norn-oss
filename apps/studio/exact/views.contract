@@ -1,5 +1,6 @@
 use IconControl, IconLarge, PillAction, PrimaryAction, TextField, glyph, Writing, glyphDir from "./controls.contract"
 use ReviewAlert, ReviewReceipt, ReviewRow, ReviewSearch, ReviewReadings, ReviewSource from "./review.contract"
+use StudioPanes, ViewMetric from "./studio-panes.contract"
 use StatusPill, Well, tagInk from "./registry.contract"
 
 use ReviewPagedList, ReviewMatches, ReviewIndexRow from "./directory.contract"
@@ -19,12 +20,6 @@ shape InstalledField
   markings: string
   purposes: string
   source: ColumnSource
-
-shape ViewMetric
-  id: string
-  label: string
-  value: string
-  tone: string
 
 shape RecordedReport
   id: string
@@ -410,6 +405,12 @@ component ViewRows
   resource locale = exactPage() as shape ViewLanguage
   derive arabic = locale.lang.startsWith("ar")
   state history = ""
+  state baseline = ""
+  state basis = ""
+  derive pinned = page.rows.filter(row => row.key == baseline and page.pin + ":" + page.id + ":" + page.snapshot == basis and row.latest)
+  action compareRow(id: string)
+    baseline = id
+    basis = page.pin + ":" + page.id + ":" + page.snapshot
   action toggleHistory(id: string)
     history = history == id ? "" : id
   derive adding = mode == "open" and page.canSubmit
@@ -507,11 +508,14 @@ component ViewRows
                       if mode == ""
                         image glyphDir("forward", writing.dir) class=IconControl color="ink.faint" aria-hidden=true
               if item.metrics.length > 0
-                row gap=10 flex-wrap="wrap" min-width=0
-                  for metric in item.metrics key=metric.id
-                    column class=Well padding=14 gap=9 flex=1 min-width=130 testId=`metric-${metric.id}`
-                      text metric.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                      text metric.value font="type.stat" color=(metric.tone == "neutral" ? "ink.primary" : tagInk(metric.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+                if !page.review and rows.length > 1 and mode == ""
+                  button class=PillAction press=compareRow(pinned.length == 0 ? item.key : "") align-self="flex-start" testId="compare-row"
+                    text (pinned.length == 0 ? t("Compare with another row") : t("Stop comparing"))
+                match first(pinned.filter(r => r.key != item.key))
+                  case some(other)
+                    StudioPanes(narrow=narrow, selected="A", thread="", leftTitle=other.heading, rightTitle=item.heading, left=other.metrics, right=item.metrics, delta="")
+                  case none
+                    StudioPanes(narrow=narrow, selected="A", thread="", leftTitle="", rightTitle="", left=item.metrics, right=[], delta="")
               if mode != "" and page.writable
                 ReviewEditor(pin=page.pin, identity=identity, rowKey=item.key, value=draftText, editDraft=editDraft, mode=mode, heading=item.heading, cancel=stopReview, saved=complete)
               column gap=16 min-width=0

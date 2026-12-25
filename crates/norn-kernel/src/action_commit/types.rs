@@ -167,10 +167,6 @@ pub trait ActionAuthorizer {
         false
     }
 
-    fn conceals_ids(&self, _object_type: &norn_ir::ObjectTypeName) -> bool {
-        false
-    }
-
     fn can_inspect_naming_series(&self, _request: &NamingSeriesInspectionRequest<'_>) -> bool {
         false
     }

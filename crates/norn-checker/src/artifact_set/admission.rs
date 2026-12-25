@@ -94,6 +94,9 @@ fn run_phases_borrowed<T: Default>(
             }
             Err(resolution) => {
                 let mut post = set.markings();
+                post.retain(|finding| {
+                    !crate::policy_targets::may_come_from_a_missing_pack(finding)
+                });
                 post.extend(resolution.iter().cloned());
                 (false, Vec::new(), post, set.units())
             }
@@ -207,6 +210,12 @@ impl<'a> SetPasses<'a> {
             check_entity_layer_with_markings(artifacts, self.context, markings.clone(), views)
         });
         early.extend(observe.run(CheckPhase::ReferenceScopes, || scope_diags.to_vec()));
+        early.extend(observe.when(
+            self.kinds.contains(&ArtifactKind::BusinessPack)
+                || base.iter().any(|a| a.kind() == ArtifactKind::BusinessPack),
+            CheckPhase::PackInstances,
+            || super::pack_instances::check_pack_instances(artifacts, base),
+        ));
         early.extend(observe.run(CheckPhase::V2Programs, || {
             crate::v2_ext::check_scoped(artifacts, base, views)
         }));

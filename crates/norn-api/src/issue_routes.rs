@@ -1375,13 +1375,14 @@ mod tests {
             capability: ReadCapability,
             object_type: &str,
         ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-            let principal = VerifiedPrincipal::new(
-                actor.to_owned(),
-                ActorKind::User,
-                Some(scope.org_id.clone()),
-                vec!["member".to_owned()],
-                BTreeMap::new(),
-            );
+            let principal = VerifiedPrincipal::verify(norn_kernel::authz::PrincipalInput {
+                subject_id: actor.to_owned(),
+                actor_kind: ActorKind::User,
+                agent_session_id: Some(scope.org_id.clone()),
+                roles: vec!["member".to_owned()],
+                attributes: BTreeMap::new(),
+            })
+            .ok_or_else(read_denied)?;
             let scope_key = scope.authz_key();
             let resource = ResourceInput {
                 object_type: object_type.into(),

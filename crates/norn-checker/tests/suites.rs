@@ -7,6 +7,7 @@
 #[path = "support/checker_fixture.rs"]
 mod checker_fixture;
 mod code_registry;
+mod concept_ownership;
 #[path = "support/core_preservation_fixtures.rs"]
 mod core_preservation_fixtures;
 mod core_units;
@@ -15,6 +16,7 @@ mod decision;
 mod incremental;
 #[path = "support/ir_fixture.rs"]
 mod ir_fixture;
+mod law_proofs;
 mod osi_interchange;
 mod quantity_ledger;
 mod quantity_ledger_properties;

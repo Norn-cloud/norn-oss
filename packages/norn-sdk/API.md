@@ -19,7 +19,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ClientOptions`](../../tools/norn-ts/src/client/index.ts#L500) | TypeAlias | `` NornClientOptions `` |
 | [`CollaborativeBinding`](src/session.ts#L478) | Interface | Required fields: `client`, `doc`. |
 | [`Comparable`](../../tools/norn-ts/src/client/index.ts#L400) | TypeAlias | `` [V] extends [Masked<infer T>] ? T : V `` |
-| [`Consumption`](../../tools/norn-ts/src/v2/brand.ts#L38) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
+| [`Consumption`](../../tools/norn-ts/src/v2/brand.ts#L40) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`CoreTypeJson`](../../tools/norn-ts/src/client/index.ts#L25) | TypeAlias | — |
 | [`CrdtDocAdapter`](src/session.ts#L58) | Interface | Required fields: `driverName`. |
 | [`DEFAULT_POSTHOG_HOST`](src/telemetry.ts#L4) | Variable | — |
@@ -162,7 +162,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`clientRefusal`](../../tools/norn-ts/src/client/wire.ts#L81) | Variable | — |
 | [`compareCapabilities`](../../tools/norn-ts/src/client/impact.ts#L192) | Function | — |
 | [`compareImpact`](../../tools/norn-ts/src/client/impact.ts#L151) | Function | `` ImpactEvidence `` |
-| [`components`](src/generated/norn-api.ts#L452) | Interface | — |
+| [`components`](src/generated/norn-api.ts#L468) | Interface | — |
 | [`computeOutputManifestDigest`](src/perform.ts#L201) | Function | `` Promise<Digest> `` |
 | [`confirmedFacts`](../../tools/norn-ts/src/client/review.ts#L63) | Function | — |
 | [`createCollaborativeBinding`](src/session.ts#L487) | Function | `` CollaborativeBinding `` |
@@ -203,7 +203,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`parseDate`](../../tools/norn-ts/src/client/index.ts#L62) | Variable | — |
 | [`parseDecimal`](../../tools/norn-ts/src/client/index.ts#L60) | Variable | — |
 | [`parseExactJson`](src/exact-json.ts#L10) | Function | `` ExactJson \| undefined `` |
-| [`paths`](src/generated/norn-api.ts#L207) | Interface | — |
+| [`paths`](src/generated/norn-api.ts#L212) | Interface | — |
 | [`readJson`](src/exact-json.ts#L16) | Function | `` Json<N> \| undefined `` |
 | [`recordCapacity`](../../tools/norn-ts/src/client/live-forecast.ts#L19) | Function | `` Promise<ForecastHistoryReport> `` |
 | [`revealed`](../../tools/norn-ts/src/v2/hooks.ts#L60) | Variable | — |
@@ -321,8 +321,8 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | Export | Declaration | Contract |
 | --- | --- | --- |
 | [`Schemas`](src/schema.ts#L3) | TypeAlias | `` components["schemas"] `` |
-| [`components`](src/generated/norn-api.ts#L452) | Interface | — |
-| [`paths`](src/generated/norn-api.ts#L207) | Interface | — |
+| [`components`](src/generated/norn-api.ts#L468) | Interface | — |
+| [`paths`](src/generated/norn-api.ts#L212) | Interface | — |
 
 ## `@norn/sdk/legacy`
 

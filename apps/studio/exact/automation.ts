@@ -66,6 +66,17 @@ function displaySteps(value: unknown): AutomationStep[] {
   })
 }
 
+function overdueActions(raw:unknown) {
+  if (!object(raw) || !Array.isArray(raw.actions) || typeof raw.partial!=="boolean") throw Error("Invalid timer status")
+  const actions = raw.actions.map(row=>{
+    if (!object(row) || !text(row.action) || !safeInteger(row.overdue) || row.overdue<1 ||
+        !safeInteger(row.refused) || row.refused<0 || row.refused>row.overdue ||
+        !text(row.oldest) || !["hours","days","weeks"].includes(row.oldest)) throw Error("Invalid overdue action")
+    return {id:row.action,overdue:row.overdue,refused:row.refused,oldest:row.oldest,note:text(row.note) ? row.note : ""}
+  })
+  return {actions,partial:raw.partial}
+}
+
 export async function automationCatalog(send: Send, expected: string, cursor: string) {
   if (!expected) throw Error("A signed-in workspace is required")
   if (cursor !== "" && !text(cursor)) throw Error("Flow catalog cursor invalid")
@@ -96,8 +107,10 @@ export async function automationCatalog(send: Send, expected: string, cursor: st
     return { id: item.id, title: text(flow.title) ? flow.title : item.id,
       version: flow.version, canStart: item.canStart, steps: displaySteps(flow.steps) }
   }))
+  const timers = await request("/api/host/v1/cell/timers?"+query)
+    .then(body=>overdueActions(JSON.parse(body))).catch(()=>undefined)
   await confirm()
-  return { pin, flows, next: page.cursor === null ? "" : page.cursor }
+  return { pin, flows, timers:timers ? [timers] : [], next: page.cursor === null ? "" : page.cursor }
 }
 
 function decodeRun(raw: unknown): AutomationRun {

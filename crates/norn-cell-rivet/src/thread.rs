@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
+use std::time::Duration;
 
 use norn_api::CellRuntime;
+use norn_api::http_server::PrincipalResolver;
+use norn_cell::ProofStep;
 use norn_cell::engine::SqlEngine as _;
 use rivetkit::SqliteDb;
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::config::{DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR};
 use crate::engine::RivetEngine;
@@ -127,18 +131,63 @@ impl std::fmt::Display for CellGone {
 
 impl std::error::Error for CellGone {}
 
+const PROVE_PACE: Duration = Duration::from_secs(1);
+const PROVE_REST: Duration = Duration::from_secs(3_600);
+
+struct Proving(Arc<AtomicBool>);
+
+impl Drop for Proving {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+async fn prove_records(owner: Weak<Mutex<Slot>>, proving: Proving, wake: Arc<Notify>) {
+    let _proving = proving;
+    loop {
+        let Some(slot) = owner.upgrade() else {
+            return;
+        };
+        let slot = slot.lock_owned().await;
+        let Ok(permit) = Arc::clone(global_workers()).acquire_owned().await else {
+            return;
+        };
+        let step = tokio::task::spawn_blocking(move || {
+            let _worker = permit;
+            let runtime = slot.runtime.as_ref()?;
+            let _advanced = runtime.advance_clock_to(crate::actor::now_ms());
+            Some(runtime.prove_next_records().unwrap_or(ProofStep::Paced))
+        })
+        .await;
+        let pause = match step {
+            Ok(Some(ProofStep::More | ProofStep::Counted)) => {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            Ok(Some(ProofStep::Paced)) => PROVE_PACE,
+            Ok(Some(ProofStep::Rested)) => PROVE_REST,
+            Ok(None) | Err(_) => return,
+        };
+        let _woken = tokio::time::timeout(pause, wake.notified()).await;
+    }
+}
+
 #[doc = "`pub struct CellThread`"]
 pub struct CellThread {
     slot: Arc<Mutex<Slot>>,
     pending: Arc<Semaphore>,
+    proving: Arc<AtomicBool>,
+    prove: Arc<Notify>,
+    resolver: Arc<PrincipalResolver>,
 }
 
 impl CellThread {
-    #[doc = "`pub fn spawn(db: SqliteDb, handle: Handle, checkpoint_key: Option<norn_cell::CheckpointKey>) -> std::io::Result<Self>`\n\n# Errors\n\n`std::io::Result<Self>`"]
+    #[doc = "`pub fn spawn(db: SqliteDb, handle: Handle, checkpoint_key: Option<norn_cell::CheckpointKey>, resolver: Arc<PrincipalResolver>) -> std::io::Result<Self>`\n\n# Errors\n\n`std::io::Result<Self>`"]
     pub fn spawn(
         db: SqliteDb,
         handle: Handle,
         checkpoint_key: Option<norn_cell::CheckpointKey>,
+        resolver: Arc<PrincipalResolver>,
     ) -> std::io::Result<Self> {
         Ok(Self {
             slot: Arc::new(Mutex::new(Slot {
@@ -148,6 +197,9 @@ impl CellThread {
                 checkpoint_key,
             })),
             pending: Arc::new(Semaphore::new(MAX_PENDING_PER_ACTOR)),
+            proving: Arc::default(),
+            prove: Arc::default(),
+            resolver,
         })
     }
 
@@ -166,6 +218,12 @@ impl CellThread {
             .await
             .map_err(|_closed| CellGone::Stopped)?;
         let owner = Arc::downgrade(&self.slot);
+        let prover = (
+            Arc::downgrade(&self.slot),
+            Arc::clone(&self.proving),
+            Arc::clone(&self.prove),
+        );
+        let resolver = Arc::clone(&self.resolver);
         tokio::task::spawn_blocking(move || {
             let opening = slot.runtime.is_none();
             let result =
@@ -174,12 +232,13 @@ impl CellThread {
                     CellGone::Panicked
                 });
             if opening && let Some(runtime) = &slot.runtime {
-                let ignored = runtime.ignored_read_rules().into_iter().map(|rule| {
+                let ignored = runtime.ignored_rules().into_iter().map(|rule| {
                     format!(
-                        "ignored an installed rule on a built-in type; remove it from the policy and install the policy again: {rule}"
+                        "an installed rule has no effect; correct the policy and install it again: {rule}"
                     )
                 });
-                for line in ignored.chain(runtime.access_refusals(false)) {
+                let unverified = resolver.accepts_unverified_callers(runtime.scope());
+                for line in ignored.chain(runtime.access_refusals(unverified)) {
                     if let Some(line) = crate::ignored_rule::at_open(opening, &line) {
                         tracing::warn!("{line}");
                     }
@@ -188,6 +247,18 @@ impl CellThread {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(runtime.scope().key(), owner);
+            }
+            if slot
+                .runtime
+                .as_ref()
+                .is_some_and(norn_api::CellRuntime::has_unproven_records)
+            {
+                let (slot, proving, wake) = prover;
+                if proving.swap(true, Ordering::AcqRel) {
+                    wake.notify_one();
+                } else {
+                    tokio::spawn(prove_records(slot, Proving(proving), wake));
+                }
             }
             result
         })

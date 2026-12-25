@@ -11,8 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::classification::{ClassificationLabel, ClassificationLevel};
 use norn_cell::disclosure::{AuthorityGrants, DisclosureRole};
+use norn_cell::engine::{NativeEngine, SqlEngine as _};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{HostStore, MAIN_WORLD, Model, SqliteCell};
+use norn_cell::{HostStore, MAIN_WORLD, Model, ReportedMarkings, SqliteCell, StoreOptions};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::{ACTION_CALL_TYPE, ActionCallRecord, FactExpectation, FactKey, FactVersion};
 use serde_json::{Value, json};
@@ -208,40 +209,75 @@ fn call_on(case: &Case, item: &str, turn: &str) -> ActionCallRecord {
 }
 
 fn commit(store: &mut HostStore, case: &Case) {
+    commit_on(store, case, ("i1", "t1"), 10);
+}
+
+fn commit_on(store: &mut HostStore, case: &Case, (id, turn): (&str, &str), time: u64) {
     let mut item = json!({"label": "Box"});
     if !matches!(case.body, Body::Absent) {
         item[case.field] = case.sent.clone();
     }
     let writes = vec![
-        put_row(ACTION_CALL_TYPE, CALL, call(case).to_values()),
-        put_row(ITEM, "i1", row(item)),
+        put_row(
+            ACTION_CALL_TYPE,
+            format!("shop.add/{turn}"),
+            call_on(case, id, turn).to_values(),
+        ),
+        put_row(ITEM, id, row(item)),
     ];
     store
-        .commit(&writes_batch(SCOPE, 10, writes))
+        .commit(&writes_batch(SCOPE, time, writes))
         .expect("commit");
 }
 
-fn store(case: &Case, marks: &[&str], label_marks: &[&str], declared: bool) -> HostStore {
+fn installed(case: &Case, marks: &[&str], label_marks: &[&str], declared: bool) -> HostStore {
     let types = types(case, marks, label_marks);
     let mut store = HostStore::open_in_memory(model(&types)).expect("store");
     store.bind("scope", SCOPE).expect("scope");
     install(&mut store, &types, declared.then(|| action(case)), 1);
+    store
+}
+
+fn store(case: &Case, marks: &[&str], label_marks: &[&str], declared: bool) -> HostStore {
+    let mut store = installed(case, marks, label_marks, declared);
     commit(&mut store, case);
     store
 }
 
+fn reported(store: &HostStore, fields: &[&str]) -> ReportedMarkings {
+    let reader = store.read();
+    let row = |object_type: &str, id: &str| {
+        reader
+            .object(MAIN_WORLD, object_type, id)
+            .expect("read")
+            .expect("row")
+    };
+    reader
+        .reported_markings(
+            MAIN_WORLD,
+            &row(ACTION_CALL_TYPE, CALL),
+            &row(ITEM, "i1"),
+            fields.iter().copied(),
+        )
+        .expect("markings")
+}
+
 fn marks(store: &HostStore) -> Marks {
+    marks_of(store, CALL)
+}
+
+fn marks_of(store: &HostStore, call: &str) -> Marks {
     let reader = store.read();
     let record = reader
-        .object(MAIN_WORLD, ACTION_CALL_TYPE, CALL)
+        .object(MAIN_WORLD, ACTION_CALL_TYPE, call)
         .expect("read")
         .expect("record");
     let current = reader
-        .effective_markings(MAIN_WORLD, ACTION_CALL_TYPE, CALL, None)
+        .effective_markings(MAIN_WORLD, ACTION_CALL_TYPE, call, None)
         .expect("current")
         .expect("marks");
     let exact = reader
-        .effective_markings(MAIN_WORLD, ACTION_CALL_TYPE, CALL, Some(1))
+        .effective_markings(MAIN_WORLD, ACTION_CALL_TYPE, call, Some(1))
         .expect("exact")
         .expect("marks");
     let batch = reader
@@ -439,21 +475,7 @@ fn a_source_is_judged_by_the_fields_it_lists_and_the_fields_its_call_filled(tc: 
     }
     for (marks, expected) in [(vec![SECRET], vec![SECRET]), (vec![], vec![])] {
         let store = store(&case, &marks, &[], true);
-        let reader = store.read();
-        let row = |object_type: &str, id: &str| {
-            reader
-                .object(MAIN_WORLD, object_type, id)
-                .expect("read")
-                .expect("row")
-        };
-        let found = reader
-            .reported_markings(
-                MAIN_WORLD,
-                &row(ACTION_CALL_TYPE, CALL),
-                &row(ITEM, "i1"),
-                ["label", case.field, "gone"].into_iter(),
-            )
-            .expect("markings");
+        let found = reported(&store, &["label", case.field, "gone"]);
         let labels = |names: &[&str]| -> BTreeSet<String> {
             names.iter().map(|name| (*name).to_owned()).collect()
         };
@@ -462,6 +484,73 @@ fn a_source_is_judged_by_the_fields_it_lists_and_the_fields_its_call_filled(tc: 
         assert_eq!(found.listed["label"], labels(&[]));
         assert_eq!(found.listed[case.field], labels(&expected));
         assert_eq!(found.listed["gone"], labels(gone));
+    }
+}
+
+#[hegel::test(cases(24))]
+fn a_call_has_the_same_protection_on_main_and_in_every_fork(tc: TestCase) {
+    let case = draw_case(&tc);
+    let choices: [&[&str]; 2] = [&[], &[SECRET]];
+    let field_marks = choices[draw(&tc, 0usize..2)];
+    let label_marks = choices[draw(&tc, 0usize..2)];
+    let mut main = installed(&case, field_marks, label_marks, true);
+    let head = main.verified_head().expect("head");
+    let mut fork = main.fork("simulation", &head).expect("fork");
+    let head = fork.verified_head().expect("fork head");
+    let mut nested = fork.fork("nested", &head).expect("nested fork");
+    let [on_main, in_fork, in_nested] = [&mut main, &mut fork, &mut nested].map(|store| {
+        commit(store, &case);
+        (marks(store), reported(store, &["label", case.field]))
+    });
+    assert_eq!(in_fork, on_main, "{case:?}");
+    assert_eq!(in_nested, on_main, "{case:?}");
+}
+
+#[hegel::test(cases(12))]
+fn a_fork_of_a_store_with_older_rows_protects_calls_like_main(tc: TestCase) {
+    let case = draw_case(&tc);
+    let later: &[&str] = if draw(&tc, 0u16..2) == 0 {
+        &[]
+    } else {
+        &[LATER]
+    };
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let open = |types: &[Value]| {
+        HostStore::open(&path, model(types), StoreOptions::default()).expect("store")
+    };
+    let first = types(&case, &[], &[]);
+    let mut old = open(&first);
+    old.bind("scope", SCOPE).expect("scope");
+    install(&mut old, &first, Some(action(&case)), 1);
+    commit(&mut old, &case);
+    drop(old);
+    NativeEngine::open(&path, StoreOptions::default())
+        .expect("engine")
+        .execute_batch(
+            "UPDATE _norn_meta SET value = 'norn.cell.store/8' WHERE key = 'format'; DELETE FROM _norn_meta WHERE key = 'marking_snapshot_adopted_through'; DELETE FROM _norn_marking_snapshot;",
+        )
+        .expect("older rows");
+    let mut main = open(&first);
+    install(&mut main, &types(&case, later, &[]), Some(action(&case)), 2);
+    let head = main.verified_head().expect("head");
+    let mut fork = main.fork("simulation", &head).expect("fork");
+    let [on_main, in_fork] = [&mut main, &mut fork].map(|store| {
+        let before = marks(store);
+        commit_on(store, &case, ("i2", "t2"), 13);
+        commit_on(store, &case, ("i1", "t3"), 14);
+        [
+            before,
+            marks(store),
+            marks_of(store, "shop.add/t2"),
+            marks_of(store, "shop.add/t3"),
+        ]
+    });
+    assert_eq!(in_fork, on_main, "{case:?}");
+    if !matches!(case.body, Body::Absent) {
+        for found in &on_main {
+            assert_eq!(found["input"], later, "{case:?}");
+        }
     }
 }
 

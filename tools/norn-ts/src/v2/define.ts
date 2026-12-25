@@ -1,5 +1,5 @@
 import { Record as Dict } from "effect"
-import { type CalendarDate, type Consumption, type Currency, type IsoDate, type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
+import { type CalendarDate, type ConceptId, type Consumption, type Currency, type IsoDate, type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
 import type { Expr, Native, Operand, TypeSpec, UnknownPolicy } from "./builders.ts"
 import type { RefusalCategory } from "./hooks.ts"
 import { presentation, type Presentation } from "./presentation.ts"
@@ -117,7 +117,7 @@ export interface Catalog<Props> {
   readonly rows: readonly [CatalogRow<Props>, ...CatalogRow<Props>[]]
 }
 
-/** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`, `presentation`. */
+/** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `conceptId`, `catalog`, `presentation`. */
 export interface ObjectDef<
   Type extends string = string,
   Props extends PropertySpecs = PropertySpecs,
@@ -127,6 +127,7 @@ export interface ObjectDef<
 > {
   readonly kind: "object"
   readonly objectType: Type
+  readonly conceptId?: ConceptId
   readonly implements: readonly [InterfaceName, ...InterfaceName[]]
   readonly consumption: Consumption
   readonly properties: Props
@@ -574,6 +575,7 @@ export const Define = {
     domain: DomainDef<NS>,
     spec: Presentation<NoInfer<DisplayKeys<Merged<BaseProps<Base>, Props>, State>>> & {
       readonly name: Name
+      readonly conceptId?: ConceptId
       readonly extends?: Base
       readonly implements?: readonly [InterfaceName, ...InterfaceName[]]
       readonly consumption?: Consumption
@@ -599,6 +601,7 @@ export const Define = {
       kind: "object",
       ...presentation(spec),
       objectType: `${domain.namespace}.${spec.name}`,
+      ...(spec.conceptId === undefined ? {} : { conceptId: spec.conceptId }),
       implements: spec.implements ?? base?.implements ?? mint<readonly [InterfaceName]>([]),
       consumption: spec.consumption ?? base?.consumption ?? "unrestricted",
       properties: mint<Merged<BaseProps<Base>, Props>>({ ...base?.properties, ...spec.properties }),

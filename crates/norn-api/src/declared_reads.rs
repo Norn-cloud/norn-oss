@@ -77,6 +77,24 @@ pub struct ReadCaller<'a> {
 }
 
 impl ReadCaller<'_> {
+    pub(crate) fn principal(
+        &self,
+        expected: &BTreeMap<String, CedarPrincipalAttribute>,
+    ) -> Option<VerifiedPrincipal> {
+        let actor_kind = match self.actor_kind {
+            "user" => ActorKind::User,
+            "service" => ActorKind::Service,
+            _ => return None,
+        };
+        VerifiedPrincipal::verify(norn_kernel::authz::PrincipalInput {
+            subject_id: self.subject_id.to_owned(),
+            actor_kind,
+            agent_session_id: None,
+            roles: self.roles.to_vec(),
+            attributes: self.projected_attributes(expected),
+        })
+    }
+
     #[must_use]
     pub fn projected_attributes(
         &self,
@@ -495,21 +513,6 @@ fn build_governance_layers(
             }
         }
     }
-    let roots: Vec<&str> = types
-        .iter()
-        .map(|ty| ty.name.as_str())
-        .filter(|root| {
-            reads
-                .caller_scoped_types
-                .iter()
-                .any(|scoped| model.is_a(scoped, root))
-        })
-        .collect();
-    reads.concealed_id_types = types
-        .iter()
-        .filter(|ty| roots.iter().any(|root| model.is_a(ty.name.as_str(), root)))
-        .map(|ty| ty.name.as_str().to_owned())
-        .collect();
     (reads, layers)
 }
 
@@ -518,7 +521,6 @@ pub struct DeclaredReads {
     descendants: BTreeMap<String, Vec<String>>,
     row_conditional_types: BTreeSet<String>,
     caller_scoped_types: BTreeSet<String>,
-    concealed_id_types: BTreeSet<String>,
     compiled: Vec<Option<Compiled>>,
     slice_compiled: Vec<Option<Compiled>>,
     generic_compiled: Option<Compiled>,
@@ -541,7 +543,6 @@ impl DeclaredReads {
             descendants: BTreeMap::new(),
             row_conditional_types: BTreeSet::new(),
             caller_scoped_types: BTreeSet::new(),
-            concealed_id_types: BTreeSet::new(),
             compiled: Vec::new(),
             slice_compiled: Vec::new(),
             generic_compiled: None,
@@ -626,11 +627,6 @@ impl DeclaredReads {
     #[must_use]
     pub fn is_caller_scoped(&self, object_type: &str) -> bool {
         self.caller_scoped_types.contains(object_type)
-    }
-
-    #[must_use]
-    pub fn conceals_ids(&self, object_type: &str) -> bool {
-        self.concealed_id_types.contains(object_type)
     }
 
     #[must_use]
@@ -801,20 +797,11 @@ impl DeclaredReads {
             ReadStage::Collection => (&compiled.collection, None),
             ReadStage::Row(values) => (&compiled.rows, Some(values)),
         };
-        let actor_kind = match caller.actor_kind {
-            "user" => ActorKind::User,
-            "service" => ActorKind::Service,
-            _ => return false,
+        let Some(principal) = caller.principal(&policy.principal_attributes) else {
+            return false;
         };
-        let principal = caller.projected_attributes(&policy.principal_attributes);
         let request = AccessRequest::new(
-            &VerifiedPrincipal::new(
-                caller.subject_id.to_owned(),
-                actor_kind,
-                None,
-                caller.roles.to_vec(),
-                principal,
-            ),
+            &principal,
             Some(scope.clone()),
             capability,
             READ_ACTION,
@@ -833,7 +820,7 @@ impl DeclaredReads {
             .decide_with_direct_grant(
                 &request,
                 caller.subject_id,
-                actor_kind,
+                principal.kind(),
                 scope,
                 &READ_CAPABILITIES,
             )

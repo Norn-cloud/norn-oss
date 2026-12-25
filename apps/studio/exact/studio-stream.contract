@@ -1,0 +1,232 @@
+use ReviewMinor, ReviewRailItem, IntentRun, IntentComposer from "./review.contract"
+use ReviewIndexRow, ReviewMatches from "./directory.contract"
+use StreamDirectory from "./registry.contract"
+use PrimaryAction, glyph from "./controls.contract"
+
+shape StreamOption
+  id: string
+  label: string
+  selected: bool
+  count: number
+
+shape StreamPoll
+  id: string
+  version: number
+  question: string
+  total: number
+  closed: bool
+  canVote: bool
+  options: StreamOption[]
+
+component InlinePoll
+  props
+    poll: StreamPoll
+    vote: action
+    busy: bool
+  view
+    column role="group" aria-label=poll.question gap=8
+      row align-items="center" gap=8
+        image glyph("chart") font-size=15 color="ink.indigo" aria-hidden=true
+        text poll.question font="type.strong" flex=1
+        if poll.closed
+          text "Poll closed" font="type.meta" role="status"
+      row gap=8 flex-wrap="wrap"
+        for item in poll.options key=item.id
+          button class=ReviewRailItem press=vote(poll.id, poll.version, item.id) aria-pressed=item.selected background-color=(item.selected ? "viz.indigo.soft" : "surface.well") disabled=(busy or !poll.canVote or poll.closed) flex=1 min-width=115 gap=9 padding="8px 12px" border-radius="radius.card" position="relative" overflow="hidden"
+            view width=(item.selected ? 14 : 12) height=(item.selected ? 14 : 12) border-radius=8 border-width=(item.selected ? 0 : 1) border-style="solid" border-color="line.input" background-color=(item.selected ? "viz.indigo" : "surface.island") aria-hidden=true
+            text item.label font="type.row" flex=1
+            text item.count.toString() font="type.meta"
+            if item.count > 0
+              view position="absolute" bottom=0 inset-inline-start=0 width=`${item.count * 100 / poll.total}%` height=3 background-color="viz.indigo" aria-hidden=true
+
+shape StreamDecision
+  id: string
+  version: number
+  title: string
+  canDecide: bool
+  verdict: string
+  receipt: string
+
+component InlineConfirmation
+  props
+    item: StreamDecision
+    decide: action
+    busy: bool
+  view
+    row role="group" aria-label=item.title gap=8 align-items="center" flex-wrap="wrap"
+      image glyph("review") font-size=15 color="ink.indigo" aria-hidden=true
+      text item.title font="type.strong" flex=1 min-width=145
+      if item.receipt != ""
+        text (item.verdict == "approve" ? "Approved" : "Declined") title=item.receipt font="type.strong" color=(item.verdict == "approve" ? "ink.emerald" : "ink.muted") role="status"
+      else if item.canDecide
+        row flex-wrap="wrap" gap=6
+          button class=ReviewMinor press=decide(item.id, item.version, "decline") disabled=busy
+            text "Decline"
+          button class=PrimaryAction press=decide(item.id, item.version, "approve") disabled=busy
+            text "Approve"
+
+shape StreamAnchor
+  id: string
+  label: string
+  preview: string
+  position: number
+
+component EdgeScrubber
+  props
+    anchors: StreamAnchor[]
+    jump: action
+  state currentId = ""
+  derive position = match first(anchors.filter(a => a.id == currentId)) { case some(a) => a.position, case none => -1 }
+  derive before = anchors.filter(a => a.position < position)
+  derive ahead = anchors.filter(a => a.position > position)
+  action select(id: string)
+    if anchors.map(a => a.id).includes(id)
+      currentId = id
+      jump(id)
+  action previous
+    match first(before.slice(before.length - 1, before.length))
+      case some(a)
+        select(a.id)
+      case none
+        currentId = ""
+  action next
+    match first(ahead)
+      case some(a)
+        select(a.id)
+      case none
+        currentId = ""
+  view
+    if anchors.length > 0
+      column role="navigation" aria-label="Timeline markers" testId="edge-scrubber" position="absolute" inset-inline-end=1 top="38%" align-items="center"
+        button class=ReviewRailItem padding=0 width=22 height=22 min-height=22 justify-content="center" disabled=(before.length == 0) press=previous aria-keyshortcuts="Alt+ArrowUp" aria-label="Previous marker"
+          image glyph("up") font-size=11 color="ink.muted" aria-hidden=true
+        for anchor in anchors key=anchor.id
+          button class=ReviewRailItem title=anchor.preview aria-label=anchor.preview aria-pressed=(anchor.id == currentId) press=select(anchor.id) testId=("anchor-" + anchor.id) padding=0 width=22 height=24 min-height=24 justify-content="center"
+            view width=(anchor.id == currentId ? 13 : 8) height=3 border-radius=2 background-color=(anchor.id == currentId ? "viz.indigo" : "line.input")
+        button class=ReviewRailItem padding=0 width=22 height=22 min-height=22 justify-content="center" disabled=(ahead.length == 0) press=next aria-keyshortcuts="Alt+ArrowDown" aria-label="Next marker"
+          image glyph("down") font-size=11 color="ink.muted" aria-hidden=true
+
+shape WorkFormAnswer
+  key: string
+  value: string
+
+shape WorkFormValue
+  value: string
+  answers: WorkFormAnswer[]
+
+shape WorkResult
+  status: string
+  message: string
+  proof: string
+  after: string
+  receipt: string
+
+shape StreamUpdate
+  state: string
+  sequence: number
+
+shape StreamHints
+  runs: IntentRun[]
+  query: string
+
+component StreamComposer
+  props
+    page: string
+    pin: string
+    labels: string[]
+    visible: ReviewIndexRow[]
+    openRecord: action
+    done: action
+  state draft = ""
+  state query = ""
+  state selection = ""
+  state target = ""
+  state step = ""
+  state expected = ""
+  state version = 0
+  mutation fresh as shape StreamDirectory then openFresh
+  mutation checked as shape WorkResult
+  mutation applied as shape WorkResult then finish
+  derive busy = pending(checked) or pending(applied) or pending(fresh)
+  derive proof = match checked { case some(result) => result.proof, case none => "" }
+  resource hints = intentHints(draft, labels) as shape StreamHints else empty()
+  resource localMatches = reviewLookup(visible, hints.query) when query == "" and current(hints) and hints.query != "" as shape ReviewMatches else empty()
+  resource directory = workDirectory(page, pin, query, true) when query != "" and query == draft as shape StreamDirectory else empty()
+  action edit(value: string)
+    draft = value
+    query = ""
+    selection = ""
+    target = ""
+    step = ""
+    expected = ""
+    version = 0
+    fresh = none
+    checked = none
+    applied = none
+  action search
+    query = draft
+  action resolve
+    if proof != ""
+      confirm()
+    else
+      search()
+  action revise
+    edit(draft)
+    search()
+  action choose(id: string, label: string, actionId: string, stamp: string, sourceVersion: number)
+    if current(directory) and query == draft and !busy
+      target = id
+      version = sourceVersion
+      if actionId == ""
+        send fresh = workDirectory(page, pin, query, true)
+      else
+        selection = label
+        step = actionId
+        expected = stamp
+  action openFresh
+    match fresh
+      case some(result)
+        if query == draft and result.matches.filter(hit => hit.id == target and hit.version == version).length == 1
+          openRecord(target)
+        else
+          refresh directory
+      case none
+        refresh directory
+  action review
+    if expected != "" and query == draft and !busy
+      send checked = checkStep(page, pin, target, step, WorkFormValue(value="", answers=[]), expected)
+  action confirm
+    if proof != "" and !busy and !failed(checked) and query == draft
+      send applied = submitStep(page, pin, target, step, WorkFormValue(value="", answers=[]), proof)
+  action finish
+    match applied
+      case some(result)
+        done(result.message, result.receipt, result.after, result.status)
+      case none
+        done("Check the record before retrying.", "", "", "unknown")
+    edit("")
+  view
+    column testId="stream-compose"
+      IntentComposer(value=draft, placeholder="Describe an action or find @record", label="Compose", update=edit, busy=busy, inputId="stream-draft", runs=hints.runs, selection=selection, tokenIcon=glyph("document"), edit=revise, submit=resolve, caption=(proof != "" ? "Confirm" : (selection == "" ? "Find" : "")), enabled=(proof != "" or (draft.trim() != "" and draft.length <= 750)))
+      if draft.length > 750
+        text "Use up to 750 characters." font="type.meta" role="alert"
+      else if failed(checked) or failed(directory) or failed(fresh)
+        text "Could not check access. Edit the message to try again." font="type.meta" role="alert"
+      else if selection != ""
+        text selection font="type.strong"
+        match checked
+          case some(result)
+            text result.message font="type.row" role="status"
+          case none
+            button class=ReviewMinor press=review disabled=busy
+              text (busy ? "Checking…" : "Review action")
+      else if query == "" and current(localMatches) and hints.query != ""
+        for hit in localMatches.hits.slice(0, 5) key=hit.id
+          text (hit.title + " · " + hit.subtitle) font="type.meta"
+      else if current(directory) and query != "" and query == draft
+        text directory.prompt font="type.meta" role="status"
+        for hit in directory.matches.slice(0, 5) key=hit.id
+          button class=ReviewRailItem press=choose(hit.id, hit.title, hit.step, hit.stamp, hit.version) disabled=busy
+            column
+              text hit.title font="type.strong"
+              text (hit.label == "" ? hit.subtitle : hit.label) font="type.meta"

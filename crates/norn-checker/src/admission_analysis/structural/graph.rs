@@ -147,6 +147,17 @@ fn overlap(left: usize, right: usize, common: usize) -> usize {
 }
 
 impl Shape {
+    pub(super) const fn width(&self) -> usize {
+        self.graph.fields
+    }
+
+    pub(super) fn may_match(&self, other: &Self) -> bool {
+        let left = self.graph.labels.len();
+        let right = other.graph.labels.len();
+        overlap(left, right, left.min(right)) >= super::NEAR_BPS
+            && self.field_overlap(other, 0) >= super::NEAR_BPS
+    }
+
     pub(super) fn remove_untyped(&mut self, field: usize) -> Result<(), String> {
         let label = self
             .graph

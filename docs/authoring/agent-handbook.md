@@ -9,6 +9,7 @@ Start with the installed CLI and the nearest `norn.json`. Set `scope.orgId`, `sc
 - Source paths in compiled definitions are relative to the owning project. The same source selection, scope, bases and checker options produce the same receipt when a checkout moves. A previously recorded absolute source path can cause a one-time change. Inspect the definition plan before applying it.
 - An explicit file, directory or artifact bundle keeps its own input selection. Inside a locked source pack the consuming project supplies the default scope, base packs, anchoring rules and layout checks. A selected pack directory still uses its own source list. Layout checks examine siblings, including hidden directories. `NORN-PROJECT-UI` identifies recognized independent frontends, JSX and framework imports or dependencies. `NORN-PROJECT-CI` identifies downstream workflow files. Findings include project-relative paths. The checker skips Git internals, installed dependencies, local Norn state and Cargo target directories bearing a cache signature. It ignores `node_modules` without opening it, refuses symlinks in traversed paths, and limits traversal and parsing.
 - This is a structural check of local files. Dynamic code can evade static detection. A remote cell that sees only compiled artifacts cannot attest to the repository layout. The host still enforces admission, scope and permissions.
+- Set `conceptId` on a `Norn.object` that owns a canonical concept, for example `conceptId: "canon.Party"`. Two declarations of the same ID conflict whenever their scopes can overlap. A scope that omits a dimension applies to all values of that dimension. Different workspaces can own the same ID independently. Repeated imports must agree on artifact ID, version and canonical digest. A second owner fails with `object_type.validation.concept_conflict` even with a `distinctFrom` waiver. Use a namespaced `objectTypeExtension` for additive fields or links. A subtype does not inherit the ID. Omitted IDs make no ownership claim. The check cannot establish registry authority or detect synonyms assigned different IDs.
 - Run `norn check --forbid-structural-duplicates` to compare non-trivial objects across the selected project and its bases. Strict anchoring enables this check too. Names and declaration order can change without changing an object’s shape. The checker compares typed fields, identities, links, invariants and lifecycle structure. It includes visible extensions. When authoring types are available on just one side or an extension supplies only EntityIR fields, the checker compares the common structure, retains known type constraints and reports `comparisonBasis` as `entity_ir`. It also flags close matches with at least four members on each side and at least 90% structural overlap. This is a reuse check and cannot establish business equivalence.
 - When `NORN-STRUCTURAL-DUPLICATE` names a pair, reuse the existing object or extend an applicable base. Where two independently governed records really share a shape, document the distinction on the proposed object with `distinctFrom: [{ target: "inventory.Batch", reason: "Inspection samples have a separate retention policy." }]`. A declaration on an installed base cannot exempt a new copy. If comparison is incomplete, strict checking reports `structural.analysis.unavailable`.
 - Generate a client when needed with `norn compile . --client-out generated/norn.ts`. Check behavior with `norn test --source . <scenario-file-or-directory>`. For a live change, use the authorized cell plan, expected revision, signed readback and replay. A passing scenario covers only the cases it runs.
@@ -28,13 +29,13 @@ A refused artifact set can block strict anchoring analysis. Resolve the original
 
 ## Before a new engine version
 
-Check the installed definitions with the new CLI while the old version still serves them. Save the answer of `GET /v1/definitions` as an admin. Pass the file to the new CLI with the organization and environment of the cell, from a folder outside any `norn.json` project:
+Check the installed definitions with the new CLI while the old version still serves them. Save the answer of `GET /v1/definitions` as an admin. Pass the file to the new CLI with the organization and environment of the cell:
 
 ```sh
 norn check --artifacts installed.json --org <ORG> --env <ENV>
 ```
 
-The file holds the app definitions and their foundation, so do not add `--foundation`. Inside a project with `foundation: true` the check loads the foundation a second time and reports `artifact_set.resolution.shadows_base` for every part of it. Correct what the check reports and run it again until it reports no error, because one error can hide another. Do not upgrade before that. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
+The file holds the app definitions and their foundation. The check uses that foundation, also inside a project with `foundation: true`. Pass the whole answer: a list of its artifacts alone does not say which of them are the foundation. Correct what the check reports and run it again until it reports no error, because one error can hide another. Do not upgrade before that. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
 
 Compile the sources with the new CLI as well. It refuses these declarations, which older versions accepted:
 
@@ -44,10 +45,17 @@ Compile the sources with the new CLI as well. It refuses these declarations, whi
 - An `abac` rule on an action that creates its primary record. Use `grants`.
 - A `confidentialOutcome` that names a marking no object or property carries.
 - A read rule on a built-in record type.
+- A rule or separation of duties entry that names an action or record type the definitions and their base do not declare. A cell that already holds one still starts and names it in its log, but refuses other definition changes until the policy is corrected.
 
 A person can no longer call `/v2/analytics/range` in a hosted cell. Use an authorized question or view.
 
-A rule that compares a field with the caller's own id (`{ principal: "subject_id" }`) needs a verified sign-in. `norn serve --oidc-issuer` and `--jwks-url` give one. `norn dev` and `--token-file` take the id from a header, so such a rule permits none of their callers. The start log and `norn check` name these rules.
+An action that creates a record answers `action.id_unavailable` for every id it cannot use. A caller that looked for `claim.already_produced` or `claim.already_consumed` after a create should look for that code.
+
+The foundation no longer holds the `analytics.study.*`, `bi.certified_metric.*` and `data.quality_case.*` actions. No engine ran them. The record types stay. Declare your own actions on them with `@norn/authoring/v2`.
+
+A rule that compares a field with the caller's own id (`{ principal: "subject_id" }`) needs a verified sign-in. `norn serve --oidc-issuer` and `--jwks-url` give one. `norn dev` and `--token-file` take the id from a header, so such a rule permits none of their callers. The start log and `norn check` name these rules, and so does the log of a hosted cell that accepts a shared token.
+
+A server that accepts both signed tokens and a `--token-file` token refuses a header id without its kind. Send the id a signed token gives, `user:<id>` or `service:<id>`, so that one person has one id. The start log asks you to remove `--token-file` once no script uses that token.
 
 An access rule is checked against the record as it was before the action, so an action that changes a field the rule uses can move the record out of the caller's own reach. Add a `refuse` rule where that must not happen.
 

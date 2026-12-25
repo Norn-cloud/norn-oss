@@ -390,13 +390,13 @@ where
     )
     .ok_or_else(|| unwired("confidentialOutcome requires write lineage proof"))?
     .with_action_call_markings(outcome_marking_ids(ctx.decl));
-    let target = ctx.trigger_row.key.clone();
+    let target = commit_model.canonical_key(&ctx.trigger_row.key);
     match host.commit_v2(commit, &admitted, None, Some(proof), None) {
         Ok(receipt) => {
             let target_version = receipt
                 .written
                 .iter()
-                .find(|written| written.key == target)
+                .find(|written| commit_model.canonical_key(&written.key) == target)
                 .map_or(ctx.trigger_row.state.version, |written| written.version);
             Ok(Some(ActionOutcome::Committed {
                 receipt,

@@ -5,6 +5,7 @@ pub mod drive;
 pub(crate) mod scenario;
 mod shown;
 mod startup;
+pub mod timers;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
@@ -12,7 +13,7 @@ use std::sync::{Arc, RwLock};
 use http::StatusCode;
 use norn_cell::{HostStore, InstalledDefinitionInput, engine::SqlEngine};
 use norn_ir::{ArtifactEnvelope, RuntimeObject};
-use norn_kernel::Command;
+use norn_kernel::{Command, LogicalTime};
 use serde_json::{json, value::RawValue};
 
 use crate::actions::{ActionAnswer, ActionQuery};
@@ -46,6 +47,14 @@ use crate::scope::{CellScope, ScopeQuery};
 use crate::view_routes::{NornViewRows, VIEW_PREFIX, query_view};
 
 pub const DEFAULT_LOCAL_CLOCK_MS: u64 = 1_767_225_600_000;
+
+pub const MAX_PROJECTION_KEYS: usize = 64;
+pub type ProjectionRevision = (u64, u64, (u64, String));
+
+#[must_use]
+pub fn valid_projection_key(ty: &str, id: &str) -> bool {
+    !matches!(ty, "" | "." | "..") && !matches!(id, "" | "." | "..")
+}
 
 const LOCAL_OWNER_ACTOR: &str = "local:owner";
 const PROVISIONED_DEFINITIONS_VERSION: u64 = 1;
@@ -148,6 +157,7 @@ pub struct CellRuntime<E: SqlEngine> {
     trusted_base: Option<TrustedBase>,
     issue_disclosure: Option<Arc<dyn IssueDisclosure>>,
     definitions_epoch: RwLock<()>,
+    timer_loop: crate::timer_service::TimerLoop,
     pub(crate) guests: std::sync::Mutex<crate::guest::Journal>,
 }
 
@@ -237,22 +247,13 @@ fn prepare_base(
     let admitted: AdmittedSet =
         kernel_set::admit_initial_base(base).map_err(kernel_refusal_to_refusal)?;
     if let Some(policy) = seal {
-        policy.check_initial(&admitted.canonical_set)?;
+        policy.check_initial(admitted.canonical_set())?;
     }
-    let model = reopen_model(&admitted.canonical_set, Serving::ACTIONS)?;
-    let input = InstalledDefinitionInput {
-        canonical_set: admitted.canonical_set,
-        registry: Vec::new(),
-        receipt_sha256: admitted.receipt_sha256,
-        admission_receipt: Some(admitted.receipt),
-        readmission: None,
-        diff: match seal {
-            Some(policy) => json!({ "packSealPolicy": policy.fingerprint()? }),
-            None => json!({}),
-        },
-        installed_at: clock_ms,
-        layout: None,
-    };
+    let model = reopen_model(admitted.canonical_set(), Serving::ACTIONS)?;
+    let mut input = admitted.into_install(clock_ms);
+    if let Some(policy) = seal {
+        input.diff = json!({ "packSealPolicy": policy.fingerprint()? });
+    }
     Ok((model, input))
 }
 
@@ -431,6 +432,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             trusted_base: None,
             issue_disclosure: None,
             definitions_epoch: RwLock::new(()),
+            timer_loop: crate::timer_service::TimerLoop::default(),
             guests: std::sync::Mutex::default(),
         })
     }
@@ -492,7 +494,24 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     pub fn run_due_timers(&self) -> Result<crate::actions::timers::DueWork, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        crate::actions::timers::run_due(&self.host, self.clock.now())
+        crate::actions::timers::run_due(
+            &self.host,
+            self.clock.now(),
+            crate::actions::timers::MAX_DUE_PER_TURN,
+        )
+    }
+
+    pub(crate) fn with_definitions<T>(
+        &self,
+        run: impl FnOnce(&DevHost<E>, LogicalTime) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        run(&self.host, self.clock.now())
+    }
+
+    #[must_use]
+    pub const fn timers(&self) -> &crate::timer_service::TimerLoop {
+        &self.timer_loop
     }
 
     pub fn active_definitions_version(&self) -> Result<Option<u64>, Refusal> {
@@ -511,6 +530,21 @@ impl<E: SqlEngine> CellRuntime<E> {
         Ok(self
             .active_definitions_version()?
             .filter(|version| *version > PROVISIONED_DEFINITIONS_VERSION))
+    }
+
+    pub(crate) fn follow_installed_rules(&self) -> Result<(), Refusal> {
+        let installed = self
+            .host
+            .cell()?
+            .owner()
+            .read()
+            .active_definitions_identity()
+            .map_err(Refusal::host)?;
+        if self.policy.follows(installed.as_ref()) {
+            return Ok(());
+        }
+        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
+        self.refresh_policies()
     }
 
     pub fn refresh_policies(&self) -> Result<(), Refusal> {
@@ -532,6 +566,18 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         self.host.set_compiled_pack(None);
         self.policy.refresh(cell.owner())
+    }
+
+    #[must_use]
+    pub fn has_unproven_records(&self) -> bool {
+        self.host
+            .cell()
+            .is_ok_and(|cell| cell.owner().has_unproven_records())
+    }
+
+    pub fn prove_next_records(&self) -> Result<norn_cell::ProofStep, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        self.host.prove_next_records(self.clock_ms())
     }
 
     pub fn shrink_memory(&self) {
@@ -585,6 +631,68 @@ impl<E: SqlEngine> CellRuntime<E> {
         })?;
         self.refresh_policies()?;
         Ok(applied)
+    }
+
+    pub fn project_batch(
+        &self,
+        request: &HttpRequest,
+        actor: Option<&LocalActor>,
+    ) -> Result<HttpResponse, Refusal> {
+        use crate::authz::{AccessRequest, Authorizer, Operation, read_denied};
+        use crate::live::LiveCell as _;
+        let actor = actor
+            .filter(|a| a.verified && a.is_valid())
+            .ok_or_else(read_denied)?;
+        let scope = self.scope();
+        if request.query
+            != format!(
+                "orgId={}&environmentId={}",
+                scope.org_id, scope.environment_id
+            )
+        {
+            return Err(read_denied());
+        }
+        with_actor(Some(actor), || {
+            PolicyEngine::new().authorize(&AccessRequest {
+                scope,
+                actor: Some(&actor.user_id),
+                operation: Operation::QueryStorage,
+            })
+        })?;
+        let keys: Vec<(String, String)> = serde_json::from_str(&request.body)
+            .map_err(|_err| Refusal::invalid("invalid projection keys"))?;
+        if keys.is_empty()
+            || keys.len() > MAX_PROJECTION_KEYS
+            || keys.iter().any(|(ty, id)| !valid_projection_key(ty, id))
+        {
+            return Err(Refusal::invalid("invalid projection batch size"));
+        }
+        let revision = || -> Result<ProjectionRevision, Refusal> {
+            let rules = self.rules();
+            let unavailable = || Refusal::host("projection revision unavailable");
+            Ok((
+                self.head_commit_seq().ok_or_else(unavailable)?,
+                rules.model.ok_or_else(unavailable)?,
+                rules.policy.ok_or_else(unavailable)?,
+            ))
+        };
+        let pin = revision()?;
+        let query = ScopeQuery {
+            org_id: Some(scope.org_id.clone()),
+            environment_id: Some(scope.environment_id.clone()),
+        };
+        let mut rows = Vec::with_capacity(keys.len());
+        for (ty, id) in keys {
+            rows.push(match self.get_object(&query, Some(actor), &ty, &id) {
+                Ok(row) => Some(row),
+                Err(error) if matches!(error.status, 403 | 404) => None,
+                Err(error) => return Err(error),
+            });
+        }
+        if pin != revision()? {
+            return Err(crate::object_routes::snapshot_moved());
+        }
+        Ok(encode_json_result(Ok((pin, rows))))
     }
 
     pub fn get_object(
@@ -797,18 +905,6 @@ impl<E: SqlEngine> CellRuntime<E> {
             let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
             let actor_id = actor.map(|a| a.user_id.as_str());
             with_actor(actor, || {
-                if let Some(hosted) = crate::actions::v2::pinned(&self.host)? {
-                    return crate::actions::v2::native::call_pinned(
-                        &self.host,
-                        &hosted,
-                        actor_id,
-                        action_id,
-                        body,
-                        self.clock_ms(),
-                        query.version,
-                    )
-                    .map(ActionAnswer::Receipt);
-                }
                 crate::actions::v2::native::run(
                     &self.host,
                     actor_id,
@@ -845,7 +941,12 @@ impl<E: SqlEngine> CellRuntime<E> {
                 match self.installed_app_definitions_version() {
                     Ok(Some(version)) => HttpResponse::json(
                         200,
-                        json!({ "ready": true, "definitionsVersion": version }).to_string(),
+                        json!({
+                            "ready": true,
+                            "definitionsVersion": version,
+                            "timers": self.timer_loop.status(),
+                        })
+                        .to_string(),
                     ),
                     Ok(None) => HttpResponse::json(
                         503,
@@ -990,6 +1091,9 @@ impl<E: SqlEngine> CellRuntime<E> {
         if path == crate::object_routes::activity::ACTIVITY_PATH {
             return self.dispatch_activity(req, scope, params, actor);
         }
+        if path == timers::TIMERS_PATH {
+            return self.dispatch_timers(req, scope, params, actor);
+        }
         if let Some(rest) = path.strip_prefix("/v1/objects/") {
             return self.dispatch_objects(req, rest, scope, params, actor);
         }
@@ -1062,6 +1166,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                         .get("after")
                         .or_else(|| params.get("cursor"))
                         .cloned(),
+                    total_pending: params.get("totalPending").cloned(),
                 };
                 let marked = match shown::asked(params) {
                     Ok(marked) => marked,

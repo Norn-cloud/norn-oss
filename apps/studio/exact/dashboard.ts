@@ -66,7 +66,7 @@ export async function signInProfile(send: Transport) {
   try {
     const profile = await accountProfile(async (path, init) => {
       const result = await send(path,init)
-      signedOut = result.status === 401
+      signedOut = result.status === 401 || result.status === 204
       return result
     })
     return { ...profile, signedOut: false }

@@ -23,6 +23,7 @@ use super::types::{
 };
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw};
 use super::v2_labels::HostSnapshot;
+use vacant::Vacant;
 
 #[path = "v2_authority.rs"]
 mod authority;
@@ -64,7 +65,13 @@ mod saved_input;
 #[path = "v2_saved_record.rs"]
 mod saved_record;
 
-use bind::{Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input};
+#[path = "v2_vacant.rs"]
+mod vacant;
+
+use bind::{
+    Gate, claims, inputs, is_unavailable, produced_links, record, resolve_clearance, shape,
+    split_input, unused_ids,
+};
 pub use bind::{claim_key, legacy_family_claim_keys};
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
@@ -371,7 +378,26 @@ where
             authorizer,
             &ctx,
             capture.as_deref_mut(),
-        )
+        );
+        let attempt = match attempt {
+            Err(unavailable) if is_unavailable(&unavailable) => {
+                let keys = decl.contract.bindings.iter().filter_map(|binding| {
+                    let id = (binding.mode == BindingMode::Produce)
+                        .then(|| ids.get(&binding.name))
+                        .flatten()?;
+                    Some(FactKey::new(binding.object_type.as_str(), id.clone()))
+                });
+                let mut vacant = Vacant::new(&*host, catalog, keys);
+                let mut captured = None;
+                let slot = capture.is_some().then_some(&mut captured);
+                let found = commit_v2_attempt(&mut vacant, catalog, call, authorizer, &ctx, slot);
+                match found {
+                    Ok(Some(_)) | Err(_) if !vacant.reached() && captured.is_none() => found,
+                    Ok(_) | Err(_) => Err(unavailable),
+                }
+            }
+            Ok(_) | Err(_) => attempt,
+        }
         .map_err(|error| authority::ended(&*host, decl, call, &record_key, error))?;
         if let Some(outcome) = attempt {
             return Ok(outcome);
@@ -570,7 +596,7 @@ where
         }
         recorded
     };
-    gate.unused_ids(&bound, &claim_reads)?;
+    unused_ids(&bound, &claim_reads)?;
     if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())
         && mandate::count_status(basis, decl, &bound).is_none()
     {
@@ -1145,13 +1171,13 @@ where
     } else {
         proof
     };
-    let target = trigger_row.key.clone();
+    let target = commit_model.canonical_key(&trigger_row.key);
     match owned.commit(host, catalog, commit, &admitted, (proof, quantity))? {
         Ok(receipt) => {
             let target_version = receipt
                 .written
                 .iter()
-                .find(|written| written.key == target)
+                .find(|written| commit_model.canonical_key(&written.key) == target)
                 .map_or(trigger_row.state.version, |written| written.version);
             Ok(Some(ActionOutcome::Committed {
                 receipt,

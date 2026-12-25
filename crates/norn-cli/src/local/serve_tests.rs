@@ -13,7 +13,7 @@ use crate::test_support::TempWorkspace;
 
 use super::dev_auth::DevAuth;
 use super::dev_server::{
-    ServeHooks, commit_observed, dispatch_http_request, serve_listener, wall_clock_ms,
+    HostClock, ServeHooks, commit_observed, dispatch_http_request, serve_listener, wall_clock_ms,
 };
 use super::http_wire::{HttpRequest, HttpResponse};
 use super::pack::PackInput;
@@ -1362,7 +1362,14 @@ fn serve_live_websocket_parity_streams_snapshots_and_drains_cleanly() {
                 live_auth: &live_auth,
                 wal: Some(wal_ref),
             };
-            serve_listener(listener_ref, cell_ref, true, &hooks, state_srv.stop_flag()).unwrap();
+            serve_listener(
+                listener_ref,
+                cell_ref,
+                &HostClock::Live,
+                &hooks,
+                state_srv.stop_flag(),
+            )
+            .unwrap();
         });
 
         let mut reader = exercise_live_websocket_client(bound, &valid_jwt, &issuer, &cell, &state);
@@ -1429,7 +1436,14 @@ fn serve_live_websocket_closes_with_4401_when_jwt_expires() {
                 live_auth: &live_auth,
                 wal: Some(wal_ref),
             };
-            serve_listener(listener_ref, cell_ref, true, &hooks, state_srv.stop_flag()).unwrap();
+            serve_listener(
+                listener_ref,
+                cell_ref,
+                &HostClock::Live,
+                &hooks,
+                state_srv.stop_flag(),
+            )
+            .unwrap();
         });
         let (mut reader, _writer) = open_live_ws(bound, &short_jwt);
         let (close_code, close_reason) = read_server_ws_close(&mut reader).unwrap();
@@ -1479,7 +1493,14 @@ fn serve_live_websocket_does_not_apply_jwt_expiry_to_dotted_static_token() {
                 live_auth: &live_auth,
                 wal: Some(wal_ref),
             };
-            serve_listener(listener_ref, cell_ref, true, &hooks, state_srv.stop_flag()).unwrap();
+            serve_listener(
+                listener_ref,
+                cell_ref,
+                &HostClock::Live,
+                &hooks,
+                state_srv.stop_flag(),
+            )
+            .unwrap();
         });
 
         let (mut reader, mut writer) = open_live_ws(bound, &auth_header);
@@ -1558,7 +1579,14 @@ fn serve_live_websocket_interrupts_incomplete_frame_on_shutdown() {
                 live_auth: &live_auth,
                 wal: Some(wal_ref),
             };
-            serve_listener(listener_ref, cell_ref, true, &hooks, state_srv.stop_flag()).unwrap();
+            serve_listener(
+                listener_ref,
+                cell_ref,
+                &HostClock::Live,
+                &hooks,
+                state_srv.stop_flag(),
+            )
+            .unwrap();
         });
         let (mut reader, mut writer) = open_live_ws(bound, &valid_jwt);
         writer.write_all(&[0x81, 0x8A]).unwrap();

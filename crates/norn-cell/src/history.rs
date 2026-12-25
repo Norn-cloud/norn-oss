@@ -10,6 +10,7 @@ use crate::error::CellError;
 use crate::export::ExportRecord;
 use crate::export_journal::{ConsumedInput, JournalObservation, JournalTimer};
 use crate::read::{HostReader, LedgerEntry, ObjectRecord, to_i64, to_u64};
+use crate::record_proof::vouch;
 use crate::system::{FACT_VALUES, RECEIPT, RUN};
 use crate::{HostStore, Receipt};
 
@@ -60,16 +61,26 @@ impl<E: SqlEngine> HostReader<'_, E> {
         world: &str,
         record: &ObjectRecord,
     ) -> Result<String, CellError> {
+        self.snapshot_hash_under(world, record, self.model.model_hash(), &record.values)
+    }
+
+    pub(crate) fn snapshot_hash_under<V: Serialize>(
+        &self,
+        world: &str,
+        record: &ObjectRecord,
+        model_hash: &str,
+        values: V,
+    ) -> Result<String, CellError> {
         let snapshot = FactSnapshot {
             world,
             root_type: self.root_type(&record.object_type)?,
             object_type: record.object_type.as_str(),
             lineage: self.model.chain(&record.object_type)?,
-            model_hash: self.model.model_hash(),
+            model_hash,
             key: record.id.as_str(),
             scope: record.scope.as_str(),
             version: record.version,
-            values: Some(&record.values),
+            values: Some(values),
         };
         hash_json(&snapshot)
     }
@@ -80,12 +91,15 @@ impl<E: SqlEngine> HostReader<'_, E> {
         record: &ObjectRecord,
         commitment: &str,
     ) -> Result<bool, CellError> {
+        if self.proven_record_matches(world, record, commitment)? {
+            return Ok(true);
+        }
         if self.current_snapshot_hash(world, record)? == commitment {
             return Ok(true);
         }
-        let snapshot =
+        let (snapshot, receipt) =
             match self.proven_snapshot(world, &record.object_type, &record.id, record.version) {
-                Ok((snapshot, _)) => snapshot,
+                Ok(proven) => proven,
                 Err(CellError::HistoricalValueUnproven(_)) => return Ok(false),
                 Err(error) => return Err(error),
             };
@@ -97,7 +111,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         {
             return Ok(false);
         }
-        let Some(prior) = snapshot.values else {
+        let Some(prior) = &snapshot.values else {
             return Ok(false);
         };
         if snapshot.lineage != self.model.chain(&record.object_type)?
@@ -117,7 +131,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 object_type: &record.object_type,
             },
         };
-        for source in columns {
+        let mut added = BTreeMap::new();
+        for source in &columns {
             let name = source.column.property.as_str();
             if prior.contains_key(name) {
                 continue;
@@ -136,7 +151,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
             if record.values.get(name) != Some(&expected) {
                 return Ok(false);
             }
+            added.insert(name.to_owned(), expected);
         }
+        let vouched = receipt.and_then(|receipt| vouch(&snapshot, commitment, &receipt));
+        let columns = columns.len();
+        self.remember_record(commitment, vouched, snapshot, added, columns);
         Ok(true)
     }
 }
@@ -350,11 +369,27 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok((snapshot, Some(receipt)))
     }
 
+    pub(crate) fn ever_held_values(
+        &self,
+        world: &str,
+        object_type: &str,
+        key: &str,
+    ) -> Result<bool, CellError> {
+        let first = self.load_snapshot_row(&SnapshotQuery {
+            world,
+            root: self.root_type(object_type)?,
+            object_type,
+            key,
+            version: 1,
+        })?;
+        Ok(first.is_none_or(|(_, snapshot, _)| snapshot.values.is_some()))
+    }
+
     fn load_snapshot_row(
         &self,
         query: &SnapshotQuery<'_>,
-    ) -> Result<(i64, FactSnapshot, String), CellError> {
-        let (commit_seq, encoded, hash): (i64, String, String) = self
+    ) -> Result<Option<(i64, FactSnapshot, String)>, CellError> {
+        let Some((commit_seq, encoded, hash)): Option<(i64, String, String)> = self
             .conn
             .query_optional(
                 &format!("SELECT \"commit_seq\",\"snapshot\",\"hash\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"root_type\"=?2 AND \"id\"=?3 AND \"version\"=?4"),
@@ -372,7 +407,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     ))
                 },
             )?
-            .ok_or_else(unproven_snapshot)?;
+        else {
+            return Ok(None);
+        };
         let snapshot: FactSnapshot =
             serde_json::from_str(&encoded).map_err(|_err| unproven_snapshot())?;
         if crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage)
@@ -380,14 +417,16 @@ impl<E: SqlEngine> HostReader<'_, E> {
         {
             return Err(unproven_snapshot());
         }
-        Ok((commit_seq, snapshot, hash))
+        Ok(Some((commit_seq, snapshot, hash)))
     }
 
     fn proven_snapshot_for_root(
         &self,
         query: &SnapshotQuery<'_>,
     ) -> Result<ProvenSnapshot, CellError> {
-        let (commit_seq, snapshot, hash) = self.load_snapshot_row(query)?;
+        let (commit_seq, snapshot, hash) = self
+            .load_snapshot_row(query)?
+            .ok_or_else(unproven_snapshot)?;
         self.verify_snapshot(query, commit_seq, snapshot, &hash)
     }
 
@@ -395,7 +434,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         query: &SnapshotQuery<'_>,
     ) -> Result<Option<ProvenSnapshot>, CellError> {
-        let (commit_seq, snapshot, hash) = self.load_snapshot_row(query)?;
+        let (commit_seq, snapshot, hash) = self
+            .load_snapshot_row(query)?
+            .ok_or_else(unproven_snapshot)?;
         if !snapshot.lineage.iter().any(|n| n == query.object_type) {
             return Ok(None);
         }
@@ -611,7 +652,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         version: u64,
     ) -> Result<String, CellError> {
         Ok(self
-            .proven_snapshot(world, object_type, key, version)?
+            .proven_snapshot(world, self.root_type(object_type)?, key, version)?
             .0
             .scope)
     }

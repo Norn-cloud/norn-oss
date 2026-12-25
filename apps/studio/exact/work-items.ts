@@ -1,3 +1,4 @@
+import type { Confirmation, OcrPage, Poll } from "./studio-stream-blocks.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import type { WorkClock } from "./studio-schema.ts"
 
@@ -124,7 +125,7 @@ export type Offer = {
 export type Tone = "amber" | "emerald" | "indigo" | "rose" | "neutral"
 export type Fact = { id?: string; label: string; value: string; reading?: string }
 export type WorkHighlight = { id: string; label: string; value: string; tone?: Tone; money?: boolean }
-export type WorkEvent = { label: string; value: string; amount?: string; by?: string; at?: string }
+export type WorkEvent = { unread?:boolean; pinned?:boolean; needsDecision?:boolean; openPoll?:boolean; label: string; value: string; amount?: string; by?: string; at?: string }
 export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
 
 export type Reveal = { label: string; objectType: string; id: string; version: number; property: string }
@@ -147,6 +148,9 @@ export type WorkItem = {
   highlights?: WorkHighlight[]
   progress?: WorkProgress[]
   reveals?: Reveal[]
+  original?: OcrPage
+  polls?: readonly Poll[]
+  confirmations?: readonly Confirmation[]
   history: WorkEvent[]
   offers: Offer[]
 }

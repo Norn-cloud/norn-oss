@@ -31,7 +31,7 @@ function run(args, input, status = 0) {
 }
 
 function prove(file, status = 0) {
-  const result = JSON.parse(run(["prove", file, "--model", "admission", "--ignore-expect", "--json"], "", status));
+  const result = JSON.parse(run(["prove", "--solver", "z3", file, "--model", "admission", "--ignore-expect", "--json"], "", status));
   assert.equal(result.model, "admission");
   assert.deepEqual(result.unchecked, []);
   assert.equal(result.unknown, 0);

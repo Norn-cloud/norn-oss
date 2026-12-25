@@ -7,12 +7,13 @@
 )]
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use hegel::generators as gs;
 use norn_api::LocalActor;
 use norn_api::live::{
-    CHANGES_PROTOCOL, LiveCell, LiveReads, LiveSession, Outgoing, Question, Reply, Rules, Written,
+    CHANGES_PROTOCOL, Doorway, LiveCell, LiveReads, LiveSession, MAX_UNSIGNED, Outgoing, Question,
+    Reply, Rules, Written,
 };
 use serde_json::{Value, json};
 
@@ -780,4 +781,30 @@ fn only_a_read_that_moved_is_held_back(tc: hegel::TestCase) {
         screen.held.map(|(_, status, _)| status),
         (!held_back).then_some(409)
     );
+}
+
+#[hegel::test(crate::hegel_cases(200))]
+fn a_newcomer_waits_at_the_door_however_many_never_sign_in(tc: hegel::TestCase) {
+    let doorway = Doorway::default();
+    let mut waiting = VecDeque::new();
+    for visitor in 0..tc.draw(crate::ints(0_usize, 3 * MAX_UNSIGNED)) {
+        if !waiting.is_empty() && tc.draw(crate::ints(0_u8, 3)) == 0 {
+            let place = tc.draw(crate::ints(0_usize, waiting.len() - 1));
+            let (turn, _) = waiting.remove(place).unwrap();
+            doorway.leave(turn);
+        }
+        let (turn, turned_away) = doorway.enter(visitor);
+        let longest = (waiting.len() == MAX_UNSIGNED)
+            .then(|| waiting.pop_front())
+            .flatten();
+        assert_eq!(turned_away, longest.map(|(_, visitor)| visitor));
+        waiting.push_back((turn, visitor));
+        assert!(waiting.len() <= MAX_UNSIGNED);
+    }
+    let newcomer = usize::MAX;
+    let (turn, _) = doorway.enter(newcomer);
+    for visitor in 0..tc.draw(crate::ints(0_usize, MAX_UNSIGNED - 1)) {
+        assert_ne!(doorway.enter(visitor).1, Some(newcomer));
+    }
+    doorway.leave(turn);
 }

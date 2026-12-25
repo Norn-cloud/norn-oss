@@ -26,6 +26,10 @@ impl StoredMarkings {
     pub(super) const fn new(markings: EffectiveMarkings) -> Self {
         Self(markings)
     }
+
+    pub(crate) fn of(&self, property: &str) -> Option<&[String]> {
+        self.0.get(property).map(Vec::as_slice)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -214,7 +218,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             return Ok(markings);
         };
         let written = match &receipt {
-            Some(receipt) => self.written_marks(world, receipt)?,
+            Some(receipt) => self.written_marks(receipt)?,
             None => None,
         };
         let traced = policy.as_deref().filter(|_| written.is_some());
@@ -321,14 +325,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
             let record = ActionCallRecord::from_values(&call.values)?;
             policy.flow(&record.action_id)?.filled_fields(&record)
         });
-        let Some((found, mut written)) = found.zip(self.written_marks(saved.world, receipt)?)
-        else {
+        let Some((found, mut written)) = found.zip(self.written_marks(receipt)?) else {
             return Ok(unknown());
         };
         let mut labels = found.confidential;
         let mut current = Vec::with_capacity(written.len());
         for (row, marks) in business_rows(receipt).zip(&written) {
-            let world = row.fork_world.as_deref().unwrap_or(saved.world);
+            let world = receipt.body.world.as_str();
             let latest = match proven(self.root_row(world, &row.object_type, &row.key))? {
                 Some((concrete, _, _)) => {
                     let Some(latest) = self.row_marks(world, &concrete, &row.key, None)? else {
@@ -429,15 +432,15 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
-    fn written_marks(
-        &self,
-        world: &str,
-        receipt: &Receipt,
-    ) -> Result<Option<Vec<RowMarks>>, CellError> {
+    fn written_marks(&self, receipt: &Receipt) -> Result<Option<Vec<RowMarks>>, CellError> {
         business_rows(receipt)
             .map(|row| {
-                let world = row.fork_world.as_deref().unwrap_or(world);
-                self.row_marks(world, &row.object_type, &row.key, Some(row.version))
+                self.row_marks(
+                    &receipt.body.world,
+                    &row.object_type,
+                    &row.key,
+                    Some(row.version),
+                )
             })
             .collect()
     }

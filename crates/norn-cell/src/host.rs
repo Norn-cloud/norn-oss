@@ -955,6 +955,7 @@ where
                     quantity_auto_fence,
                     bookkeeping,
                     settling,
+                    hold,
                 },
             derived,
             references,
@@ -983,6 +984,16 @@ where
             Err(error) => return Err(error),
         };
         let mut batch = self.batch(&commit).map_err(CommitError::Host)?;
+        if batch
+            .events
+            .iter()
+            .chain(&self.attached)
+            .any(crate::timer_hold::is_timer_event)
+        {
+            return Err(CommitError::Host(CellError::Engine(
+                "this event type is written only by the timer host".into(),
+            )));
+        }
         let has_bookkeeping = bookkeeping.is_some();
         let bookkeeping_head = if let Some((event, expected_head)) = bookkeeping {
             batch.events.push(event);
@@ -1037,6 +1048,18 @@ where
                 &batch,
                 (&self.receipts, self.scope.as_str(), self.now),
             )?;
+            if let Some(attached) = &hold {
+                attached.held.set(
+                    reader
+                        .write_hold(attached.timer_id, attached.incarnation, attached.hold)
+                        .map_err(CommitError::Host)?,
+                );
+                if attached.held.get().is_none() {
+                    return Err(CommitError::Host(CellError::Engine(
+                        "the timer is no longer pending".into(),
+                    )));
+                }
+            }
             Ok((seal, versions))
         };
         match self.store.commit_guarded_submitted_with_fence(
@@ -1048,19 +1071,19 @@ where
             guard,
             &mut |_| Ok(()),
         ) {
-            Ok((CommitVersions { written, linked }, outcome)) => {
+            Ok((CommitVersions { linked, .. }, outcome)) => {
                 if !has_bookkeeping {
                     self.attached.clear();
                 }
                 let body = &outcome.receipt().body;
-                let (written, linked) = if matches!(outcome, CommitOutcome::Replayed(_)) {
-                    (written_versions(body), written_link_versions(body))
+                let linked = if matches!(outcome, CommitOutcome::Replayed(_)) {
+                    written_link_versions(body)
                 } else {
-                    (written, linked)
+                    linked
                 };
                 Ok(CommitReceipt {
                     seq: LedgerSeq(body.commit_seq),
-                    written,
+                    written: written_versions(body),
                     linked,
                 })
             }

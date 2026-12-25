@@ -2,16 +2,9 @@
 #![deny(clippy::disallowed_types, clippy::float_arithmetic)]
 
 pub mod dataflow;
-mod eval_join;
-pub mod eval_program;
 mod exec;
 pub mod graph;
 pub mod overlap;
-pub mod parser;
-mod plan_program;
-pub mod program;
-pub mod storage;
-pub mod surface;
 mod table;
 mod validate;
 

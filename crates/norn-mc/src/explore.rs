@@ -32,6 +32,7 @@ pub(crate) struct Compiled<'m> {
     pub(crate) model: &'m McModel,
     pub(crate) steps: Vec<Step<'m>>,
     pub(crate) laws: Vec<CompiledLaw<'m>>,
+    constraint_laws: BitSet,
     pub(crate) steps_by_component: Vec<Vec<usize>>,
     pub(crate) laws_by_step: Vec<Vec<usize>>,
     pub(crate) visible: BitSet,
@@ -126,6 +127,7 @@ impl<'m> Compiled<'m> {
             model,
             steps,
             laws,
+            constraint_laws: BitSet::empty(),
             steps_by_component,
             laws_by_step,
             visible,
@@ -255,6 +257,26 @@ impl<'m> PreparedModel<'m> {
         })
     }
 
+    #[must_use]
+    pub fn constrain_successors_to_laws(mut self, is_constraint: impl Fn(&str) -> bool) -> Self {
+        let mut constraints = BitSet::empty();
+        for (index, law) in self.compiled.model.laws.iter().enumerate() {
+            if is_constraint(law.name()) {
+                constraints.insert(index);
+            }
+        }
+        self.compiled.constraint_laws = constraints;
+        self
+    }
+
+    pub fn initial_violation(
+        &self,
+        initial_overrides: &BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>,
+    ) -> Result<Option<Property>, McError> {
+        let initial = self.compiled.materialize_initial(initial_overrides)?;
+        Ok(law_violation(&self.compiled.laws, &initial))
+    }
+
     pub fn check_initial(
         &self,
         initial_overrides: &BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>,
@@ -262,8 +284,11 @@ impl<'m> PreparedModel<'m> {
         safety_before_stuck: bool,
     ) -> Result<McReport, McError> {
         if !self.compiled.layout.contains_all(initial_overrides.keys()) {
-            let compiled =
+            let mut compiled =
                 Compiled::with_extra_universe(self.compiled.model, initial_overrides.keys())?;
+            compiled
+                .constraint_laws
+                .clone_from(&self.compiled.constraint_laws);
             let initial = compiled.materialize_initial(initial_overrides)?;
             return run_compiled(&compiled, initial, config, safety_before_stuck);
         }
@@ -478,6 +503,7 @@ pub struct McStats {
     pub edges_explored: usize,
     pub max_depth_reached: usize,
     pub por_applied: bool,
+    pub depth_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -494,7 +520,7 @@ enum Explored {
 
 struct Successor {
     step: usize,
-    state: McState,
+    violation: Option<Property>,
     words: Vec<u64>,
     hash: u64,
     existing: Option<usize>,
@@ -507,6 +533,7 @@ struct Search<'c, 'm> {
     por: bool,
     safety_before_stuck: bool,
     first_stuck: Option<(usize, ViolationKind, Property)>,
+    depth_truncated: bool,
     graph: Graph,
     index: StateIndex,
     scratch_writes: Vec<FieldValue>,
@@ -559,23 +586,42 @@ impl Search<'_, '_> {
         self.config.fairness != FairnessMode::None
     }
 
-    fn fire_step(&mut self, state: &McState, step: usize) -> Result<Successor, Property> {
+    fn fire_step(&mut self, state: &McState, step: usize) -> Result<Option<Successor>, Property> {
         let next = self
             .compiled
             .fire_with_scratch(state, step, &mut self.scratch_writes)?;
+        let affected = self
+            .compiled
+            .laws_by_step
+            .get(step)
+            .map_or(&[][..], Vec::as_slice);
+        let check = |constraints: bool| {
+            let indices = affected
+                .iter()
+                .copied()
+                .filter(|&i| self.compiled.constraint_laws.has(i) == constraints);
+            law_violation_subset(&self.compiled.laws, indices, &next)
+        };
+        let mut violation = check(false);
+        if violation.is_none() && !self.compiled.constraint_laws.is_empty() {
+            violation = check(true);
+            if matches!(violation, Some(Property::Law { .. })) {
+                return Ok(None);
+            }
+        }
         let mut words = vec![0_u64; self.compiled.layout.words_per_state()];
         self.compiled.layout.encode(&next, &mut words);
         let hash = hash_words(&words);
         let existing = self
             .index
             .get(&self.graph.arena, self.graph.words_per_state, &words, hash);
-        Ok(Successor {
+        Ok(Some(Successor {
             step,
-            state: next,
+            violation,
             words,
             hash,
             existing,
-        })
+        }))
     }
 
     fn collect_all_successors(&mut self, state: &McState) -> Result<(), (usize, Property)> {
@@ -585,8 +631,9 @@ impl Search<'_, '_> {
                 .compiled
                 .enabled(state, step)
                 .map_err(|fault| (step, fault))?;
-            if enabled {
-                let succ = self.fire_step(state, step).map_err(|fault| (step, fault))?;
+            if enabled
+                && let Some(succ) = self.fire_step(state, step).map_err(|fault| (step, fault))?
+            {
                 self.scratch_successors.push(succ);
             }
         }
@@ -617,8 +664,14 @@ impl Search<'_, '_> {
                     .compiled
                     .enabled(state, step)
                     .map_err(|fault| (step, fault))?;
-                if enabled {
-                    let succ = self.fire_step(state, step).map_err(|fault| (step, fault))?;
+                if enabled
+                    && let Some(succ) =
+                        self.fire_step(state, step).map_err(|fault| (step, fault))?
+                {
+                    if succ.violation.is_some() {
+                        self.scratch_successors.push(succ);
+                        return Ok(());
+                    }
                     if succ.existing.is_some() || self.compiled.visible.has(step) {
                         reducible = false;
                     }
@@ -706,12 +759,6 @@ impl Search<'_, '_> {
                     step: succ.step,
                     to: self.graph.len(),
                 };
-                let affected_laws = self
-                    .compiled
-                    .laws_by_step
-                    .get(succ.step)
-                    .map_or(&[][..], Vec::as_slice);
-                let law = law_violation_subset(&self.compiled.laws, affected_laws, &succ.state);
                 self.index.insert(succ.hash, hop.to);
                 self.graph.push(
                     &succ.words,
@@ -719,7 +766,7 @@ impl Search<'_, '_> {
                     depth.saturating_add(1),
                     track_enabled,
                 );
-                if let Some(property) = law {
+                if let Some(property) = succ.violation {
                     return Some(build_violation(
                         self.compiled,
                         &self.initial,
@@ -762,11 +809,11 @@ impl Search<'_, '_> {
                 property,
             );
         }
-        let mut complete = true;
+
         let mut node = 0;
         while node < self.graph.len() {
             match self.expand(node) {
-                Some(Explored::Done { complete: false }) => complete = false,
+                Some(Explored::Done { complete: false }) => self.depth_truncated = true,
                 Some(found @ (Explored::Violation(_) | Explored::Budget)) => return found,
                 Some(Explored::Done { complete: true }) | None => {}
             }
@@ -783,7 +830,9 @@ impl Search<'_, '_> {
                 property,
             );
         }
-        Explored::Done { complete }
+        Explored::Done {
+            complete: !self.depth_truncated,
+        }
     }
 }
 
@@ -803,6 +852,7 @@ fn run_compiled(
         por,
         safety_before_stuck,
         first_stuck: None,
+        depth_truncated: false,
         graph: Graph::new(words_per_state, track_edges),
         index: StateIndex::new(),
         scratch_writes: Vec::new(),
@@ -817,6 +867,7 @@ fn run_compiled(
         edges_explored: graph.edge_count,
         max_depth_reached: graph.depth.iter().copied().max().unwrap_or_default(),
         por_applied: por,
+        depth_truncated: search.depth_truncated,
     };
     let outcome = match explored {
         Explored::Violation(trace) => McOutcome::Violation(trace),

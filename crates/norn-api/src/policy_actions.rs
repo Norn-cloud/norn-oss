@@ -10,8 +10,8 @@ use norn_kernel::authz::cedar_projection::{
     project_cedar_schema_with_catalog_and_principal_attributes, project_host_access_schema,
 };
 use norn_kernel::authz::{
-    self, AccessRequest, ActorKind, AttrValue, AuthzSchema, Binding, Pdp, ResourceInput, ScopeKey,
-    UnboundProfile, VerifiedPrincipal,
+    self, AccessRequest, AttrValue, AuthzSchema, Binding, Pdp, ResourceInput, ScopeKey,
+    UnboundProfile,
 };
 
 use crate::actions::timers::primary_binding;
@@ -242,19 +242,9 @@ impl DeclaredActions {
         let Some(scope) = scope_key_from_map(request.scope) else {
             return false;
         };
-        let actor_kind = match caller.actor_kind {
-            "user" => ActorKind::User,
-            "service" => ActorKind::Service,
-            _ => return false,
+        let Some(principal) = caller.principal(&policy.principal_attributes) else {
+            return false;
         };
-        let principal_attrs = caller.projected_attributes(&policy.principal_attributes);
-        let principal = VerifiedPrincipal::new(
-            caller.subject_id,
-            actor_kind,
-            None,
-            caller.roles.to_vec(),
-            principal_attrs,
-        );
         let object_type = request.target.object_type.as_str();
         let resource_attrs = request.target_values.map_or_else(BTreeMap::new, |values| {
             let raw = row_attributes(values);
@@ -280,7 +270,7 @@ impl DeclaredActions {
             .decide_with_direct_grant(
                 &access_request,
                 caller.subject_id,
-                actor_kind,
+                principal.kind(),
                 &scope,
                 &[action_id],
             )

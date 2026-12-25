@@ -437,12 +437,7 @@ pub fn query_decision<E: SqlEngine>(
     }
     let goal: norn_ir::v2::decision::CapacityGoal =
         serde_json::from_str(body).map_err(|_error| Refusal::invalid("invalid capacity goal"))?;
-    let actionable = goal.target.is_some();
-    #[cfg(not(target_arch = "wasm32"))]
-    let unsupported = actionable && crate::actions::v2::pinned(host)?.is_some();
-    #[cfg(target_arch = "wasm32")]
-    let unsupported = actionable;
-    if unsupported {
+    if cfg!(target_arch = "wasm32") && goal.target.is_some() {
         return Err(Refusal::invalid(
             "actionable capacity planning requires a live native host snapshot",
         ));
@@ -653,20 +648,19 @@ fn run_datafusion_view<E: SqlEngine>(
     ));
     let scope = host.scope().key();
     let publish_page = |version, table| execute(view, &scope, Arc::clone(&catalog), version, table);
-    let grouped = view
-        .select
-        .iter()
-        .any(|column| matches!(column.value, ViewValue::Aggregate { .. }));
-    let mut aggregate = None;
+    let grouped = norn_olap_datafusion::v2_view::grouped(view);
+    let mut paged = None;
+    let mut budget = pages::Budget::new();
     let mut reduce = |rows: &[pages::SourceRow], examined, version| {
-        if !grouped || (aggregate.is_none() && examined < SCAN_BATCH) {
+        budget.charge_records(examined)?;
+        if paged.is_none() && budget.cacheable_scan(grouped, examined) {
             return Ok(false);
         }
-        let state = match aggregate.take() {
+        let state = match paged.take() {
             Some(state) => state,
-            None => pages::Aggregate::new(view, object, grants, limit)?,
+            None => pages::PageScan::new(view, object, grants, limit)?,
         };
-        aggregate = Some(state.consume(rows, examined, |table| publish_page(version, table))?);
+        paged = Some(state.consume(rows, &mut budget, |table| publish_page(version, table))?);
         Ok(true)
     };
     let source = view.from.0.as_str();
@@ -676,7 +670,7 @@ fn run_datafusion_view<E: SqlEngine>(
         return Err(crate::object_routes::scan_bound_exceeded());
     }
     let snapshot_version = scan.version;
-    let rows = if let Some(state) = aggregate {
+    let rows = if let Some(state) = paged {
         state.finish()?
     } else {
         let cache_key = scan
@@ -762,11 +756,7 @@ fn check_key_projection(
     };
     if fields.is_empty()
         || !view.joins.is_empty()
-        || !view.group_by.is_empty()
-        || view
-            .select
-            .iter()
-            .any(|column| matches!(column.value, ViewValue::Aggregate { .. }))
+        || norn_olap_datafusion::v2_view::grouped(view)
         || !fields.iter().all(valid)
     {
         return Err(Refusal::invalid(

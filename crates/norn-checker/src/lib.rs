@@ -77,14 +77,14 @@ pub use artifact_set::{
 };
 pub use codes::{CodeEntry, Tier, conformance_manifest};
 pub use diagnostic::{
-    CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode, DiagnosticRemediation,
-    DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan, Span, StructuralEvidence,
-    WitnessMove, WitnessSide, WitnessStep, diagnostics_to_json,
+    BoundedIncomplete, CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode,
+    DiagnosticRemediation, DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan,
+    Span, StructuralEvidence, WitnessMove, WitnessSide, WitnessStep, diagnostics_to_json,
 };
 pub use engine_release::{ENGINE_DOWNGRADE, ENGINE_UNKNOWN_VERSION, ENGINE_UPGRADE_UNSUPPORTED};
 pub use entity_artifacts::{
-    EntityArtifactSetContext, TenantLayer, check_artifact_set_entity_model, check_entity_artifacts,
-    check_property_type_catalog_local,
+    ConceptOwnership, EntityArtifactSetContext, TenantLayer, check_artifact_set_entity_model,
+    check_entity_artifacts, check_property_type_catalog_local,
 };
 pub use entity_instance::{
     ComputedInputs, EffectiveCatalog, EffectiveKey, EffectiveKind, EffectiveLifecycle,
@@ -124,7 +124,7 @@ pub use metric_interchange::{
 };
 pub use naming_series::{NamingPatternError, NamingPatternToken, parse_naming_series_pattern};
 pub use object_types::check_object_type_defs;
-pub use policy_targets::built_in_read_targets;
+pub use policy_targets::rules_without_effect;
 pub use property_types::{check_property_type_defs, resolved_property_type};
 pub use receipt::{
     ArtifactRef, ArtifactSetRef, CheckReceipt, CheckedArtifactSet, DiagnosticsDigest,

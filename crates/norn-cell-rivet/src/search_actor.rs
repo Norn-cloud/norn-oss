@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Result, anyhow};
-use http::Method;
 use norn_api::scope::CellScope;
 use norn_cell::search::manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 use norn_cell::search::scoring::{
@@ -522,23 +521,8 @@ impl SearchActorService {
         }
         let segments = self.load_segment_headers(manifest).await?;
         let latest = resolve_live_doc_refs(&segments, manifest);
-        let mut readable = BTreeMap::new();
-        for ((ty, id), live) in latest {
-            if let Some(disclosure) = crate::access::search_disclosure(
-                &self.scope,
-                headers,
-                &ty,
-                &id,
-                live.version,
-                (live.segment_idx, live.doc_id),
-                query,
-            )
-            .await
-            .map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))?
-            {
-                readable.insert((live.segment_idx, live.doc_id), disclosure);
-            }
-        }
+        let readable =
+            crate::access::search_disclosures(&self.scope, headers, latest, query).await?;
         let locations: Vec<_> = readable.keys().copied().collect();
         let docs = self
             .load_doc_store_for_locations(&segments, &locations)
@@ -551,14 +535,10 @@ impl SearchActorService {
             .await
     }
 
-    async fn handle_http(
-        &self,
-        method: &Method,
-        path: &str,
-        headers: &http::HeaderMap,
-        body: &[u8],
-    ) -> Response {
-        match (method.as_str(), path) {
+    async fn handle_http(&self, request: Request) -> Response {
+        let path = request.uri().path();
+        let body = request.body();
+        match (request.method().as_str(), path) {
             ("POST", "/v2/search/index") => {
                 let req = match serde_json::from_slice::<SearchIndexRequest>(body) {
                     Ok(parsed) => parsed,
@@ -586,7 +566,7 @@ impl SearchActorService {
                         );
                     }
                 };
-                match self.governed_query(&req.query, headers).await {
+                match self.governed_query(&req.query, request.headers()).await {
                     Ok(resp) => json_ok(&resp),
                     Err(err) => search_error_response(&err),
                 }
@@ -1479,13 +1459,7 @@ impl Actor for SearchActor {
             Ok(actor) => actor,
             Err(refused) => return Ok((*refused).into()),
         };
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
-        let response = self
-            .service
-            .handle_http(&method, &path, req.headers(), req.body())
-            .await;
-        Ok(response.into())
+        Ok(self.service.handle_http(req).await.into())
     }
 }
 
@@ -1623,6 +1597,7 @@ fn search_error_response(err: &SearchError) -> Response {
         | SearchError::InvalidManifest(_)
         | SearchError::PinMismatch(_)
         | SearchError::Codec(_) => (400, "search.invalid_request"),
+        SearchError::SnapshotMoved => (503, "search.snapshot_moved"),
         SearchError::Storage(reason) if reason == "cell disclosure unavailable" => {
             (503, "search.cell_unavailable")
         }

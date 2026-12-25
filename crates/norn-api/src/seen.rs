@@ -375,11 +375,8 @@ pub(crate) fn marks<E: SqlEngine>(
         .hosted_v2
         .lock()
         .map_err(Refusal::host)?
-        .seen_secret()
+        .receipt_handle_key()
         .map_err(Refusal::host)?;
-    let Some(secret) = secret else {
-        return Ok(unmarked);
-    };
     let mut declared = BTreeMap::new();
     let version = {
         let cell = host.cell()?;

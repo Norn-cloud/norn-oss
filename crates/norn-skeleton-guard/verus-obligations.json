@@ -98,10 +98,35 @@
     "at_open": "result => ensures\n    reported(opening, rule@, match result { Some(line) => Some(line@), None => None }),",
     "proof:report_adds_nothing_to_the_rule": "proof fn report_adds_nothing_to_the_rule(opening: bool, rule: Seq<char>, a: Option<Seq<char>>, b: Option<Seq<char>>)\n        requires reported(opening, rule, a), reported(opening, rule, b),\n        ensures a == b, a.is_some() ==> a == Some(rule),"
   },
+  "crates/norn-cell-rivet/src/live_delivery.rs": {
+    "@specification": "2cd08d8fe310407f3a5e50be5e376d7eb7adb27db146601e3b496f1d24bc79d6",
+    "failure": "result => ensures\n    failed(code, reason@, match result { Some(line) => Some(line@), None => None }),",
+    "names_one_cell": "result => ensures\n    result == one_name(count, named@, expected@),",
+    "passes": "result => ensures\n    result == within(data, bytes, limit),\n    result ==> bytes as int <= limit as int,",
+    "proof:a_failure_is_always_reported_as_told_to_the_reader": "proof fn a_failure_is_always_reported_as_told_to_the_reader(reason: Seq<char>, line: Option<Seq<char>>)\n        requires failed(1011, reason, line),\n        ensures line == Some(reason),",
+    "proof:a_link_keeps_one_reader": "proof fn a_link_keeps_one_reader(opened: Option<&str>, a: &str, b: &str)\n        requires reader(opened, Some(a)), reader(opened, Some(b)),\n        ensures a@ == b@,",
+    "proof:a_link_serves_one_cell": "proof fn a_link_serves_one_cell(org: Seq<char>, env: Seq<char>, a: Seq<char>, b: Seq<char>, c: Seq<char>, d: Seq<char>)\n        requires cell_pair(a, b, org, env), cell_pair(c, d, org, env),\n        ensures a == c && b == d,",
+    "proof:a_relayed_message_is_bounded": "proof fn a_relayed_message_is_bounded(data: bool, bytes: usize, limit: usize)\n        requires within(data, bytes, limit),\n        ensures data && bytes as int <= limit as int,",
+    "proof:a_signed_out_reader_gets_nothing": "proof fn a_signed_out_reader_gets_nothing(opened: &str)\n        ensures !reader(Some(opened), None),",
+    "proof:an_opening_names_one_cell": "proof fn an_opening_names_one_cell(count: usize, named: Seq<char>, a: Seq<char>, b: Seq<char>)\n        requires one_name(count, named, a), one_name(count, named, b),\n        ensures a == b && count == 1,",
+    "same_cell": "result => ensures\n    result == cell_pair(org@, env@, bound_org@, bound_env@),",
+    "same_reader": "result => ensures\n    result == reader(opened, current),"
+  },
   "crates/norn-cell/src/companion_core.rs": {
     "@specification": "d360f2ad6dc2c5f1807a62971ab90f4d6534bcb6fa584d3aba0244f662991174",
     "padding": "result => ensures\n    result matches Some(padding) ==> used + padding <= usize::MAX\n        && step((used + padding) as nat)\n        && (used + padding == 65_536 || (used + padding) / 2 < used),",
     "within": "result => ensures\n    result == part_within(from, to, through),\n    result matches Some(end) ==> from <= end && end <= to && end <= through,"
+  },
+  "crates/norn-cell/src/count_groups.rs": {
+    "@specification": "217c1d6a53328ba771d990ed2932b54ca5c60fba7b45f0ff21572409c2b2ad9c",
+    "count_after_write": "r => ensures\n    (r is Some) == (0 <= moved_count(count as int, was_here, is_here) <= u64::MAX && (!was_here || count > 0)),\n    r matches Some(next) ==> next as int == moved_count(count as int, was_here, is_here),",
+    "counted_after_commit": "r => ensures\n    r matches Some(next) ==> next == (CountedAt { commit: next.commit, ..kept }) && next.commit == kept.commit + 1,\n    (r is None) == (kept.commit == u64::MAX),",
+    "counted_now": "r => ensures\n    r == (kept == now),",
+    "permitted_total": "r => ensures\n    r matches Some(total) ==> total as int == permitted_sum(groups@),",
+    "proof:a_hidden_write_changes_no_count": "proof fn a_hidden_write_changes_no_count<K, G>(\n        records: Map<K, G>, permitted: spec_fn(G) -> bool, id: K, next: Option<G>,\n    )\n        requires\n            !records.contains_key(id) || !permitted(records[id]),\n            next matches Some(group) ==> !permitted(group),\n        ensures visible(after_write(records, id, next), permitted) == visible(records, permitted),",
+    "proof:a_write_moves_one_record": "proof fn a_write_moves_one_record<K, G>(records: Map<K, G>, id: K, next: Option<G>, group: G)\n        ensures\n            members(after_write(records, id, next), group).len() == moved_count(\n                members(records, group).len() as int, in_group(records, id, group), next == Some(group)),",
+    "proof:permitted_sum_is_the_full_count": "proof fn permitted_sum_is_the_full_count<K, G>(\n        records: Map<K, G>, permitted: spec_fn(G) -> bool, groups: Seq<G>, kept: Seq<Counted>,\n    )\n        requires\n            groups.no_duplicates(), kept_for(records, permitted, groups, kept),\n            forall |id: K| records.contains_key(id) ==> groups.contains(#[trigger] records[id]),\n        ensures permitted_sum(kept) == visible(records, permitted).len(),",
+    "with_group": "r => ensures\n    r matches Some(next) ==> next as int == total + (if group.permitted { group.records as int } else { 0int }),"
   },
   "crates/norn-cell/src/history_selection.rs": {
     "@specification": "3040d7a24b070b29ebb5e927eb6b725c3634eb66c834f4fdeaa2645e3d05f4ec",
@@ -126,6 +151,14 @@
     "same_slot": "r => ensures\n    r == (exact_fact(requested, stored) && subject == slot_subject),",
     "slot_count_after": "r => ensures\n    (r is Some) == (expected > 0 && recorded == expected && count >= 0\n        && (!was_present || count > 0) && edited_count(count as int, was_present, is_present) <= i64::MAX),\n    r matches Some(next) ==> next >= 0 && next as int == edited_count(count as int, was_present, is_present),",
     "watermark_admissible": "r => ensures\n    r == watermark_admissible_spec(adopted_through, current_seq),"
+  },
+  "crates/norn-cell/src/record_vouch.rs": {
+    "@specification": "08bf1467aa2b7cd073cd2b85b901133381a7788fbd3bc4e7075531a05b3a8da5",
+    "Vouched::admits": "r => ensures\n        r == admitted(self.vouches_for(), stored, live),",
+    "Vouched::by_receipt": "r => ensures\n        (r is Some) == same_row(stored, receipted),\n        r matches Some(vouched) ==> vouched.vouches_for() == receipted.commitment,",
+    "proof:changed_record_is_never_admitted": "proof fn changed_record_is_never_admitted<R>(\n        commit: spec_fn(R) -> Commitment, receipted: R, live: R, stored: Commitment,\n    )\n        requires collision_free(commit), live != receipted,\n        ensures !admitted(commit(receipted), stored, commit(live)),",
+    "proof:remembered_answer_is_the_history_answer": "proof fn remembered_answer_is_the_history_answer(\n        receipted: Set<Commitment>, later: Set<Commitment>, vouched: Commitment, stored: Commitment, live: Commitment,\n    )\n        requires receipted.contains(vouched), receipts_only_added(receipted, later),\n        ensures\n            admitted(vouched, stored, live) ==> proven_from_history(later, stored, live),\n            vouched == stored ==> (admitted(vouched, stored, live) <==> proven_from_history(later, stored, live)),",
+    "same_commitment": "r => ensures\n    r == (left == right),"
   },
   "crates/norn-cell/src/review_subjects.rs": {
     "@specification": "9ffa570e3ae5d80d48b0633252f78455fae3d4e4446b788dd5ee66e2ae052e2c",
@@ -158,6 +191,16 @@
   "crates/norn-cell/src/sight_core.rs": {
     "@specification": "25ee4a80fb9d7eb735714c79903e18ab9e190ef297fe08db8494d8bf4b03b767",
     "writes_call": "result => ensures\n    result == call_written(puts@, call_type@, call@),"
+  },
+  "crates/norn-cell/src/timer_hold_core.rs": {
+    "@specification": "2519b4c4642d94a79b6bcf80a7b98112fd02dc0cb59f730580e614ffd3072fcb",
+    "may_track": "r => ensures\n    r == (adds ==> action && !quantity),",
+    "must_match": "r => ensures\n    r == (found.is_some() && found != Some(0i64)),",
+    "proof:only_a_later_commit_releases": "proof fn only_a_later_commit_releases(head: u64, commits: bool, seen: u64, later: u64)\n        requires head < u64::MAX, covers_own_commit(head, commits, seen),\n        ensures\n            seen < later <==> later as int > head as int + (if commits { 1int } else { 0int }),",
+    "same_firing": "r => ensures\n    r == (stored == Some(incarnation)),",
+    "seen_commit": "r => ensures\n    covers_own_commit(head, commits, r),",
+    "spaced": "r => ensures\n    r >= wanted,\n    match last {\n        None => r == wanted,\n        Some(at) => {\n            &&& at as int + gap as int <= u64::MAX as int ==> r as int >= at as int + gap as int\n            &&& r == wanted || r as int <= at as int + gap as int\n        },\n    },",
+    "stored_time": "r => ensures\n    r <= 9_007_199_254_740_991,\n    r <= now,\n    now <= 9_007_199_254_740_991 ==> r == now,"
   },
   "crates/norn-cert/src/cert_core.rs": {
     "@specification": "62e8fb21e3ce81b10c49b297646ed109c8c2c07f0948bc6349a0640a69093a8f",
@@ -440,16 +483,21 @@
     "same_trace": "result => ensures\n    result == trace_eq(left, right),"
   },
   "crates/norn-kernel/src/timer_schedule.rs": {
-    "@specification": "66c2a9dde83511126cc027376d89bd6ba1ec421626f6085b9219b883942591e4",
+    "@specification": "138b9e0200c91ac4df5bfb477a37154c5f02682fc72b5064fdac455964b4ff66",
+    "agreed_time": "r => ensures\n    r <= first,\n    r <= second,\n    r == first || r == second,",
+    "alarm_after_firing": "r => ensures\n    match next { Some(at) => r != None && r->0 <= at, None => true },\n    match requested { Some(at) => r != None && r->0 <= at, None => true },\n    match stored { Some(at) => r != None && r->0 <= at, None => true },\n    r == next || r == requested || r == stored,",
     "deadline": "r => ensures\n    deadline_spec(sample, floor, after_millis, r),",
     "dispatch_window": "r => ensures\n    r.0 <= available,\n    r.0 <= budget,\n    r.0 == available || r.0 == budget,\n    r.1 == (r.0 < available),\n    available > 0 && budget > 0 ==> r.0 > 0,",
     "double_backoff": "r => ensures\n    r <= cap,\n    delay <= cap ==> r >= delay,\n    if (delay as int + delay as int) < cap as int {\n        r as int == delay as int + delay as int\n    } else {\n        r == cap\n    },",
     "earliest": "r => ensures first_wake(left, right, r),",
     "effective_now": "r => ensures\n    r as int == effective_now_spec(sample, floor),\n    r >= sample,\n    r >= floor,",
     "eligible": "r => ensures\n    r == (due <= sample || due <= floor),",
+    "jumped_ahead": "r => ensures\n    r == (wall as int > expected as int + allowed as int),",
     "proof:deadline_never_wraps_or_precedes_floor": "proof fn deadline_never_wraps_or_precedes_floor(\n        sample: u64,\n        floor: u64,\n        delay: u64,\n        now: u64,\n        result: Option<u64>,\n    )\n        requires\n            now as int == effective_now_spec(sample, floor),\n            deadline_spec(sample, floor, delay, result),\n        ensures\n            now >= floor && now >= sample,\n            match result {\n                Some(due) => due >= now && due - now == delay,\n                None => delay > u64::MAX - now,\n            },",
     "retry_attempt": "r => ensures\n    r >= 1,\n    match previous {\n        None => r == 1,\n        Some((generation, count)) => {\n            if generation != incarnation { r == 1 }\n            else if count == u32::MAX { r == u32::MAX }\n            else { r as int == count as int + 1 }\n        },\n    },",
     "retry_deadline": "r => ensures\n    r >= due,\n    match retry {\n        None => r == due,\n        Some((generation, at)) => {\n            if generation == incarnation {\n                r >= at && (r == due || r == at)\n            } else {\n                r == due\n            }\n        },\n    },",
+    "steady_now": "r => ensures\n    r >= wall,\n    r >= anchor,\n    r == wall || r as int <= anchor as int + elapsed as int / 2,\n    r == u64::MAX || r as int >= anchor as int + elapsed as int / 2,",
+    "timer_wake": "r => ensures\n    check_every == None ==> r == next,\n    match next { Some(due) => r != None && r->0 <= due, None => true },\n    match check_every {\n        Some(every) => r != None && r->0 as int <= now as int + every as int,\n        None => true,\n    },\n    r == None ==> next == None && check_every == None,",
     "wake_after_turn": "r => ensures\n    more ==> r == Some(now),\n    !more ==> first_wake(pending, scrub, r),"
   },
   "crates/norn-kernel/src/version_check.rs": {

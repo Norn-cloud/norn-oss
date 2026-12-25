@@ -320,6 +320,14 @@
     "fix": "Keep one definition of each principal catalog name across the access policies of the set and the installed base, at the type the set's access rules use that principal attribute at."
   },
   {
+    "code": "artifact_set.policy.unknown_action",
+    "fix": "Correct the action id, add the definition that declares the action, or remove the name from the policy. An action of another pack counts only when that pack is in the set or its base."
+  },
+  {
+    "code": "artifact_set.policy.unknown_resource_type",
+    "fix": "Correct the type name, add the definition that declares the type, or remove the name from the policy. A type of another pack counts only when that pack is in the set or its base."
+  },
+  {
     "code": "artifact_set.resolution.conflicting_version",
     "fix": "Keep exactly one version of the artifact in the artifact set and update references to point to that single version."
   },
@@ -2110,6 +2118,10 @@
   {
     "code": "object_type.validation.computed_with_default",
     "fix": "Remove the default value from the computed property; computed properties are read-only and derive their value from their expression."
+  },
+  {
+    "code": "object_type.validation.concept_conflict",
+    "fix": "Reuse the same pinned owner and version. Add members through an object type extension."
   },
   {
     "code": "object_type.validation.default_out_of_range",

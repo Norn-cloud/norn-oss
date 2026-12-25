@@ -67,6 +67,20 @@ struct Object {
 }
 
 impl Object {
+    fn complete_shape(&self) -> Option<&Shape> {
+        self.refined
+            .as_ref()
+            .filter(|r| r.missing == 0)
+            .map(|r| &r.shape)
+    }
+
+    fn may_match(&self, other: &Self) -> bool {
+        match (self.complete_shape(), other.complete_shape()) {
+            (Some(left), Some(right)) => left.may_match(right),
+            _ => self.entity.may_match(&other.entity),
+        }
+    }
+
     fn compare(
         &self,
         name: &str,
@@ -132,6 +146,47 @@ impl Object {
     }
 }
 
+struct Buckets<'a>(BTreeMap<usize, Vec<(&'a str, &'a Object)>>);
+
+impl<'a> Buckets<'a> {
+    fn new(objects: &'a BTreeMap<String, Object>) -> Self {
+        let mut buckets = Self(BTreeMap::new());
+        for (name, object) in objects {
+            buckets
+                .0
+                .entry(object.entity.width())
+                .or_default()
+                .push((name, object));
+        }
+        buckets
+    }
+
+    fn peers(&self, object: &Object, after: Option<&str>) -> Vec<(&'a str, &'a Object)> {
+        let width = object.entity.width();
+        let low = width
+            .checked_mul(NEAR_BPS)
+            .map_or(0, |n| n.div_ceil(EXACT_BPS));
+        let high = width
+            .checked_mul(EXACT_BPS)
+            .and_then(|n| n.checked_div(NEAR_BPS))
+            .unwrap_or(usize::MAX);
+        let mut peers = Vec::new();
+        for bucket in self.0.range(low..=high).map(|(_, rows)| rows) {
+            let start = after.map_or(0, |name| bucket.partition_point(|(id, _)| *id <= name));
+            peers.extend(
+                bucket
+                    .get(start..)
+                    .unwrap_or_default()
+                    .iter()
+                    .copied()
+                    .filter(|(_, other)| object.may_match(other)),
+            );
+        }
+        peers.sort_unstable_by_key(|&(name, _)| name);
+        peers
+    }
+}
+
 impl Index {
     fn include(&mut self, root: &EntityRootV2, base: bool) {
         let object = &root.object_type;
@@ -192,12 +247,19 @@ impl Index {
             return unavailable(&self.errors.join(", "));
         }
         let mut matches = Vec::new();
-        let mut candidates = self.candidates.iter();
-        while let Some((name, object)) = candidates.next() {
+        let candidates = Buckets::new(&self.candidates);
+        let installed = Buckets::new(&self.base);
+        for (name, object) in &self.candidates {
             for (base, (target, candidate)) in candidates
-                .clone()
+                .peers(object, Some(name))
+                .into_iter()
                 .map(|pair| (false, pair))
-                .chain(self.base.iter().map(|pair| (true, pair)))
+                .chain(
+                    installed
+                        .peers(object, None)
+                        .into_iter()
+                        .map(|pair| (true, pair)),
+                )
             {
                 match object.compare(name, candidate, target, base) {
                     Ok(Some(pair)) => matches.push(pair),

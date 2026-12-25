@@ -60,7 +60,7 @@ struct Claim {
 impl Claim {
     fn build(self) -> authz::AccessRequest {
         authz::AccessRequest::new(
-            &VerifiedPrincipal::from_input(self.principal),
+            &VerifiedPrincipal::verify(self.principal).unwrap(),
             Some(self.scope),
             self.capability,
             self.action_id,

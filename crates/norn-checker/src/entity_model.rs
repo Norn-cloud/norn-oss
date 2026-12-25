@@ -709,7 +709,7 @@ impl<'a, 'r> State<'a, 'r> {
     }
 }
 
-fn interface_type_narrows(actual: &PropertyType, expected: &PropertyType) -> bool {
+pub(crate) fn interface_type_narrows(actual: &PropertyType, expected: &PropertyType) -> bool {
     if !expected.additivity().is_undeclared() && actual.additivity() != expected.additivity() {
         return false;
     }
