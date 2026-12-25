@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_core::{AdmittedCore, EvalExit, ValidatedInputs, Value, admit_core, eval};
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Op, Param, ReadPath, RulePayloadV3, UnOp};
-use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
+use norn_core::{AdmittedCore, Value};
+use norn_ir::v2::core::{CoreProgram, ReadPath, RulePayloadV3};
+use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{ArtifactEnvelope, ArtifactKind, Invariant, ObjectTypeName, SliceKey};
 use serde_json::Value as Json;
@@ -11,6 +11,7 @@ use super::super::agreement::Solver;
 use super::super::solver::{
     CoreProofOutcome, GoalContext, core_program::certify_core, prove_core_program,
 };
+use super::weave::{Resolve, Slot, Slots, Weave, evaluate, text};
 use crate::ifc::v2::admission::ProgramFacts;
 use crate::residual_slicer::{CertBudget, LawCertificate, LawSite};
 use crate::v2_ext::{decode, env, laws, payload_json};
@@ -68,7 +69,7 @@ pub(crate) fn declarations(
 }
 
 impl Declaration {
-    fn rule(&self) -> Option<RulePayloadV3> {
+    pub(super) fn rule(&self) -> Option<RulePayloadV3> {
         if !self.standalone {
             return decode(&self.source).ok();
         }
@@ -110,25 +111,18 @@ impl Declaration {
             bound: None,
             on_unknown: norn_ir::v2::closure::LawPolicy::default(),
         };
-        let mut combined = empty_program(&rule);
-        let mut result = append(&rule, &mut combined, None)?;
+        let mut combined = Weave::default();
+        combined.inputs(&rule.program)?;
+        let mut result = weave(&rule, &mut combined, None)?;
         if modality == "never" {
-            result = push(
-                &mut combined,
-                CoreType::Bool,
-                Op::Un {
-                    fun: UnOp::Not,
-                    arg: result,
-                },
-            )?;
+            result = combined.not(result)?;
         }
         if let Some(condition) = source.get("condition").filter(|value| !value.is_null()) {
             rule.program = serde_json::from_value(condition.clone()).ok()?;
-            let arg = append(&rule, &mut combined, None)?;
-            result = implies(&mut combined, arg, result)?;
+            let premise = weave(&rule, &mut combined, None)?;
+            result = combined.implies(premise, result)?;
         }
-        combined.body.result = result;
-        rule.program = combined;
+        rule.program = combined.program(result);
         Some(rule)
     }
 
@@ -140,6 +134,15 @@ impl Declaration {
         let (core, _) = predicate(&rule, None)?;
         let site = site(id, &core)?;
         certify_core(&core, site, solver)
+    }
+
+    pub(super) fn attached(&self, id: &str) -> Option<(RulePayloadV3, LawSite)> {
+        let rule = self
+            .rule()
+            .filter(|rule| !self.standalone && !id.is_empty() && id == rule.rule_id)?;
+        let (core, _) = predicate(&rule, None)?;
+        let site = site(id, &core)?;
+        Some((rule, site))
     }
 
     fn scope(&self) -> Option<Json> {
@@ -179,14 +182,7 @@ impl Declaration {
             {
                 let mut assignment = BTreeMap::new();
                 for (param, value) in core.program().params.iter().zip(model) {
-                    let text = if let Value::Int(n) = value {
-                        n.to_string()
-                    } else if let Value::Dec(n) = value {
-                        n.to_string()
-                    } else {
-                        return None;
-                    };
-                    assignment.insert(param.name.clone(), text);
+                    assignment.insert(param.name.clone(), text(&value)?);
                 }
                 Some(Err(assignment))
             }
@@ -199,15 +195,18 @@ impl Declaration {
 
 fn site(id: &str, core: &AdmittedCore) -> Option<LawSite> {
     let params = &core.program().params;
-    let scale = params.iter().next().map_or(0, |p| {
-        if let CoreType::Decimal(d) = &p.ty {
-            d.scale
-        } else if let CoreType::Quantity(q) = &p.ty {
-            q.amount.scale
-        } else {
-            0
-        }
-    });
+    let scale = params
+        .iter()
+        .find_map(|param| {
+            if let CoreType::Decimal(amount) = &param.ty {
+                Some(amount.scale)
+            } else if let CoreType::Quantity(quantity) = &param.ty {
+                Some(quantity.amount.scale)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
     Some(LawSite {
         law_id: id.to_owned(),
         program_digest: *core.digest(),
@@ -222,135 +221,65 @@ fn site(id: &str, core: &AdmittedCore) -> Option<LawSite> {
     })
 }
 
-type ReadSlots = BTreeMap<ReadPath, ParamId>;
+const RULE_BUDGET: u64 = norn_core::fuel::V2_RULE_FUEL;
 
-fn empty_program(rule: &RulePayloadV3) -> CoreProgram {
-    CoreProgram {
-        params: rule.program.params.clone(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: Vec::new(),
-            result: ValueId::from_raw(0),
-        },
-    }
+fn total(rule: &RulePayloadV3) -> bool {
+    rule.output == CoreType::Bool
+        && ProgramFacts::admit_rule(rule, &env(&rule.slice)).is_ok_and(|facts| facts.total())
 }
 
-fn implies(program: &mut CoreProgram, arg: ValueId, rhs: ValueId) -> Option<ValueId> {
-    let lhs = push(
-        program,
-        CoreType::Bool,
-        Op::Un {
-            fun: UnOp::Not,
-            arg,
-        },
-    )?;
-    push(
-        program,
-        CoreType::Bool,
-        Op::Bin {
-            fun: BinOp::Or,
-            lhs,
-            rhs,
-        },
-    )
+fn own_read(rule: &RulePayloadV3, path: &ReadPath) -> Option<Slot> {
+    let [entry] = rule.slice.as_slice() else {
+        return None;
+    };
+    (!entry.optional
+        && entry.key == SliceKey::TriggerObject
+        && path.alias == entry.name
+        && path.hops.is_empty())
+    .then(|| Slot::Row(path.clone()))
+}
+
+fn weave(
+    rule: &RulePayloadV3,
+    combined: &mut Weave,
+    resolve: Option<Resolve<'_>>,
+) -> Option<ValueId> {
+    if !total(rule) {
+        return None;
+    }
+    combined.rule(rule, resolve)
 }
 
 fn predicate(
     rule: &RulePayloadV3,
     premise: Option<&RulePayloadV3>,
-) -> Option<(AdmittedCore, ReadSlots)> {
-    let mut program = empty_program(rule);
-    let mut reads = BTreeMap::new();
-    let result = append(rule, &mut program, Some(&mut reads))?;
-    program.body.result = if let Some(premise) = premise {
-        let arg = append(premise, &mut program, Some(&mut reads))?;
-        implies(&mut program, arg, result)?
+) -> Option<(AdmittedCore, Slots)> {
+    let mut combined = Weave::default();
+    combined.inputs(&rule.program)?;
+    let append = |rule: &RulePayloadV3, combined: &mut Weave| {
+        weave(
+            rule,
+            combined,
+            Some(&|path: &ReadPath| own_read(rule, path)),
+        )
+    };
+    let mut result = append(rule, &mut combined)?;
+    if let Some(premise) = premise {
+        let premise = append(premise, &mut combined)?;
+        result = combined.implies(premise, result)?;
+    }
+    combined.admit(result, RULE_BUDGET)
+}
+
+fn replay(rule: &RulePayloadV3, slots: &Slots, model: &[Value]) -> Option<bool> {
+    if let Value::Bool(holds) = evaluate(
+        rule,
+        &|path: &ReadPath| Some(Slot::Row(path.clone())),
+        slots,
+        model,
+    )? {
+        Some(holds)
     } else {
-        result
-    };
-    Some((admit_core(program, &env(&[])).ok()?, reads))
-}
-
-fn push(program: &mut CoreProgram, ty: CoreType, op: Op) -> Option<ValueId> {
-    let id = ValueId::from_raw(u32::try_from(program.body.lets.len()).ok()?);
-    program.body.lets.push(Let { id, ty, op });
-    Some(id)
-}
-
-fn append(
-    rule: &RulePayloadV3,
-    program: &mut CoreProgram,
-    mut reads: Option<&mut ReadSlots>,
-) -> Option<ValueId> {
-    if rule.output != CoreType::Bool
-        || !ProgramFacts::admit_rule(rule, &env(&rule.slice))
-            .ok()?
-            .total()
-    {
-        return None;
+        None
     }
-    let mut ids = BTreeMap::new();
-    for binding in &rule.program.body.lets {
-        let mut op = binding.op.clone();
-        if let Op::Read { path } = &op
-            && let Some(reads) = reads.as_deref_mut()
-        {
-            let [entry] = rule.slice.as_slice() else {
-                return None;
-            };
-            if entry.optional
-                || entry.key != SliceKey::TriggerObject
-                || path.alias != entry.name
-                || !path.hops.is_empty()
-            {
-                return None;
-            }
-            let param = if let Some(&slot) = reads.get(path) {
-                if program.params.get(slot)?.ty != binding.ty {
-                    return None;
-                }
-                slot
-            } else {
-                let name = format!("{}.{}", path.alias, path.property.0);
-                if program.params.iter().any(|p| p.name == name) {
-                    return None;
-                }
-                let slot = program
-                    .params
-                    .push(Param {
-                        name,
-                        ty: binding.ty.clone(),
-                    })
-                    .ok()?;
-                reads.insert(path.clone(), slot);
-                slot
-            };
-            op = Op::Param { param };
-        } else if let Op::Un { arg, .. } = &mut op {
-            *arg = *ids.get(arg)?;
-        } else if let Op::Bin { lhs, rhs, .. } = &mut op {
-            *lhs = *ids.get(lhs)?;
-            *rhs = *ids.get(rhs)?;
-        } else if !matches!(op, Op::Param { .. } | Op::Const { .. } | Op::Read { .. }) {
-            return None;
-        }
-        ids.insert(binding.id, push(program, binding.ty.clone(), op)?);
-    }
-    ids.get(&rule.program.body.result).copied()
-}
-
-fn replay(rule: &RulePayloadV3, slots: &ReadSlots, model: &[Value]) -> Option<bool> {
-    let facts = ProgramFacts::admit_rule(rule, &env(&rule.slice)).ok()?;
-    let core = facts.admitted();
-    let mut reads = BTreeMap::new();
-    for path in core.read_types().keys() {
-        let index = usize::try_from(slots.get(path)?.raw()).ok()?;
-        reads.insert(path.clone(), model.get(index)?.clone());
-    }
-    let inputs =
-        ValidatedInputs::new(core, model.get(..rule.params.len())?.to_vec(), reads).ok()?;
-    let EvalExit::Value(Value::Bool(result)) = eval(core, &inputs).ok()?.exit else {
-        return None;
-    };
-    Some(result)
 }

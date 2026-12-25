@@ -1,10 +1,12 @@
+mod branches;
+mod domains;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use norn_core::{AdmittedCore, Dec, EvalExit, ValidatedInputs, Value, eval};
+use norn_core::{AdmittedCore, EvalExit, TurnFuel, ValidatedInputs, Value, eval};
 use norn_ir::v2::core::{BinOp, Literal, Op, UnOp};
 use norn_ir::v2::idx::{Idx, ValueId};
-use norn_ir::v2::ty::CoreType;
 
 use crate::residual_slicer::{
     CertBudget, LawCertificate, LawSite, LinearInequality, VerifiedCertificate,
@@ -16,6 +18,19 @@ use super::super::prove::inductive::{LinearLaw, LinearSystem, certify_law};
 use super::super::explicit::expr::Compare;
 use super::super::explicit::linear::{Dnf, comparison, product_dnf, union_dnf};
 use super::{Affine, FarkasFailure, GoalContext, certify_goal, extract_integer_witness, overflow};
+use domains::{
+    Labels, ParamDomain, ParamKind, date_number, decimal_mantissa, model_values, param_domain,
+};
+
+pub(crate) use domains::sample;
+
+pub(crate) const LAW_FUEL: u64 = 1 << 23;
+const OUT_OF_FUEL: &str = "linear proof budget exhausted";
+
+fn charge(fuel: &mut TurnFuel, units: usize) -> Result<(), String> {
+    fuel.charge(u64::try_from(units).unwrap_or(u64::MAX))
+        .map_err(|_exhausted| OUT_OF_FUEL.to_owned())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreProofOutcome {
@@ -28,81 +43,28 @@ pub enum CoreProofOutcome {
     Unknown(String),
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ParamDomain {
-    scale: u8,
-    lo: i128,
-    hi: i128,
-    is_int: bool,
-}
-
-fn decimal_mantissa(text: &str, scale: u8) -> Option<i128> {
-    let dec = Dec::parse(text)?;
-    let target = i32::from(scale);
-    let current = i32::from(dec.scale());
-    if current > target {
-        return None;
-    }
-    let shift = u32::try_from(target.checked_sub(current)?).ok()?;
-    let factor = 10_i128.checked_pow(shift)?;
-    dec.mantissa().checked_mul(factor)
-}
-
-fn param_domain(ty: &CoreType) -> Option<ParamDomain> {
-    match ty {
-        CoreType::Int(range) => Some(ParamDomain {
-            scale: 0,
-            lo: i128::from(range.lo),
-            hi: i128::from(range.hi),
-            is_int: true,
-        }),
-        CoreType::Decimal(dec) if dec.scale <= 18 && dec.rounding.is_none() => {
-            let lo = decimal_mantissa(&dec.lo.0, dec.scale)?;
-            let hi = decimal_mantissa(&dec.hi.0, dec.scale)?;
-            (lo <= hi).then_some(ParamDomain {
-                scale: dec.scale,
-                lo,
-                hi,
-                is_int: false,
-            })
-        }
-        CoreType::Quantity(q) if q.amount.scale <= 18 && q.amount.rounding.is_none() => {
-            let lo = decimal_mantissa(&q.amount.lo.0, q.amount.scale)?;
-            let hi = decimal_mantissa(&q.amount.hi.0, q.amount.scale)?;
-            (lo <= hi).then_some(ParamDomain {
-                scale: q.amount.scale,
-                lo,
-                hi,
-                is_int: false,
-            })
-        }
-        CoreType::Bool
-        | CoreType::Decimal(_)
-        | CoreType::Quantity(_)
-        | CoreType::Currency
-        | CoreType::Text { .. }
-        | CoreType::Enum { .. }
-        | CoreType::Instant
-        | CoreType::Date
-        | CoreType::Duration
-        | CoreType::Option { .. }
-        | CoreType::List { .. }
-        | CoreType::Record { .. }
-        | CoreType::JsonExt => None,
-    }
-}
-
 enum BoolExpr {
     Const(bool),
+    Param(usize),
     Not(usize),
     Logic { conj: bool, lhs: usize, rhs: usize },
     NumCmp { op: Compare, diff: Affine },
     BoolEq { lhs: usize, rhs: usize, equal: bool },
 }
 
+#[derive(Clone)]
 enum LinearVal {
     Num(Affine),
+    Label(Affine),
+    Date(Affine),
     Bool(usize),
+}
+
+struct Scope {
+    domains: Vec<ParamDomain>,
+    labels: Labels,
+    scale: u8,
+    factor: i128,
 }
 
 struct LinearDag {
@@ -120,11 +82,25 @@ impl LinearDag {
         id
     }
 
+    fn bool_eq(&mut self, lhs: usize, rhs: usize, equal: bool) -> usize {
+        for (side, other) in [(lhs, rhs), (rhs, lhs)] {
+            if let Some(BoolExpr::Const(flag)) = self.bools.get(side) {
+                return if *flag == equal {
+                    other
+                } else {
+                    self.push(BoolExpr::Not(other))
+                };
+            }
+        }
+        self.push(BoolExpr::BoolEq { lhs, rhs, equal })
+    }
+
     fn dnf_memo(
         &self,
         id: usize,
         negate: bool,
         memo: &mut BTreeMap<(usize, bool), Dnf>,
+        fuel: &mut TurnFuel,
     ) -> Result<Dnf, String> {
         if let Some(cached) = memo.get(&(id, negate)) {
             return Ok(cached.clone());
@@ -141,10 +117,17 @@ impl LinearDag {
                     vec![BTreeSet::new()]
                 }
             }
-            BoolExpr::Not(inner) => self.dnf_memo(*inner, !negate, memo)?,
+            BoolExpr::Param(slot) => {
+                let (constant, coefficient) = if negate { (0, 1) } else { (1, -1) };
+                vec![BTreeSet::from([Affine {
+                    constant,
+                    terms: BTreeMap::from([(*slot, coefficient)]),
+                }])]
+            }
+            BoolExpr::Not(inner) => self.dnf_memo(*inner, !negate, memo, fuel)?,
             BoolExpr::Logic { conj, lhs, rhs } => {
-                let left = self.dnf_memo(*lhs, negate, memo)?;
-                let right = self.dnf_memo(*rhs, negate, memo)?;
+                let left = self.dnf_memo(*lhs, negate, memo, fuel)?;
+                let right = self.dnf_memo(*rhs, negate, memo, fuel)?;
                 if *conj == negate {
                     union_dnf(left, right)?
                 } else {
@@ -154,10 +137,10 @@ impl LinearDag {
             BoolExpr::NumCmp { op, diff } => comparison(*op, negate, diff, false)?,
             BoolExpr::BoolEq { lhs, rhs, equal } => {
                 let is_eq = *equal != negate;
-                let l = self.dnf_memo(*lhs, false, memo)?;
-                let nl = self.dnf_memo(*lhs, true, memo)?;
-                let r = self.dnf_memo(*rhs, false, memo)?;
-                let nr = self.dnf_memo(*rhs, true, memo)?;
+                let l = self.dnf_memo(*lhs, false, memo, fuel)?;
+                let nl = self.dnf_memo(*lhs, true, memo, fuel)?;
+                let r = self.dnf_memo(*rhs, false, memo, fuel)?;
+                let nr = self.dnf_memo(*rhs, true, memo, fuel)?;
                 if is_eq {
                     union_dnf(product_dnf(&l, &r, false)?, product_dnf(&nl, &nr, false)?)?
                 } else {
@@ -165,6 +148,12 @@ impl LinearDag {
                 }
             }
         };
+        charge(
+            fuel,
+            result
+                .iter()
+                .fold(1_usize, |sum, branch| sum.saturating_add(branch.len())),
+        )?;
         memo.insert((id, negate), result.clone());
         Ok(result)
     }
@@ -178,30 +167,49 @@ fn lower_core_op_dag(
     op: &Op,
     env: &BTreeMap<ValueId, LinearVal>,
     dag: &mut LinearDag,
-    scale: u8,
-    scale_factor: i128,
+    scope: &Scope,
 ) -> Result<LinearVal, String> {
     match op {
         Op::Param { param } => {
             let slot = usize::try_from(param.raw()).map_err(|_error| overflow())?;
-            Ok(LinearVal::Num(Affine {
+            let domain = scope
+                .domains
+                .get(slot)
+                .ok_or_else(|| "unbound CoreProgram parameter".to_owned())?;
+            let value = Affine {
                 constant: 0,
                 terms: BTreeMap::from([(slot, 1_i128)]),
-            }))
+            };
+            Ok(match domain.kind {
+                ParamKind::Bool => LinearVal::Bool(dag.push(BoolExpr::Param(slot))),
+                ParamKind::Int | ParamKind::Decimal => LinearVal::Num(value),
+                ParamKind::Label => LinearVal::Label(value),
+                ParamKind::Date => LinearVal::Date(value),
+            })
         }
         Op::Const { value } => match value {
             Literal::Bool(flag) => Ok(LinearVal::Bool(dag.push(BoolExpr::Const(*flag)))),
             Literal::Int(v) => Ok(LinearVal::Num(Affine::constant(
                 i128::from(*v)
-                    .checked_mul(scale_factor)
+                    .checked_mul(scope.factor)
                     .ok_or_else(overflow)?,
             ))),
             Literal::Decimal(lit) => Ok(LinearVal::Num(Affine::constant(
-                decimal_mantissa(&lit.0, scale)
+                decimal_mantissa(&lit.0, scope.scale)
                     .ok_or_else(|| "decimal constant is outside common scale".to_owned())?,
             ))),
-            Literal::Text(_) | Literal::Enum(_) | Literal::Date(_) | Literal::None => {
-                Err("non-numeric constant in CoreProgram".to_owned())
+            Literal::Enum(label) => Ok(LinearVal::Label(Affine::constant(
+                scope
+                    .labels
+                    .code(label)
+                    .ok_or_else(|| "unknown enum label in CoreProgram".to_owned())?,
+            ))),
+            Literal::Date(text) => Ok(LinearVal::Date(Affine::constant(
+                date_number(text)
+                    .ok_or_else(|| "invalid date constant in CoreProgram".to_owned())?,
+            ))),
+            Literal::Text(_) | Literal::None => {
+                Err("unsupported constant in CoreProgram".to_owned())
             }
         },
         Op::Un { fun, arg } => {
@@ -213,10 +221,10 @@ fn lower_core_op_dag(
                 (UnOp::Not, LinearVal::Bool(bid)) => {
                     Ok(LinearVal::Bool(dag.push(BoolExpr::Not(*bid))))
                 }
-                (UnOp::Neg, LinearVal::Bool(_)) => {
-                    Err("a Boolean where a number was expected".to_owned())
+                (UnOp::Neg, LinearVal::Bool(_) | LinearVal::Label(_) | LinearVal::Date(_)) => {
+                    Err("expected a number".to_owned())
                 }
-                (UnOp::Not, LinearVal::Num(_)) => {
+                (UnOp::Not, LinearVal::Num(_) | LinearVal::Label(_) | LinearVal::Date(_)) => {
                     Err("a number where a Boolean was expected".to_owned())
                 }
                 (UnOp::Abs | UnOp::IsSome | UnOp::Len | UnOp::Trim, _) => {
@@ -261,20 +269,25 @@ fn lower_core_op_dag(
                         );
                     };
                     match (left, right) {
-                        (LinearVal::Num(l), LinearVal::Num(r)) => {
+                        (LinearVal::Label(_), LinearVal::Label(_))
+                            if !matches!(cmp, Compare::Eq | Compare::Ne) =>
+                        {
+                            Err("ordering of enum labels".to_owned())
+                        }
+                        (LinearVal::Num(l), LinearVal::Num(r))
+                        | (LinearVal::Label(l), LinearVal::Label(r))
+                        | (LinearVal::Date(l), LinearVal::Date(r)) => {
                             let diff = l.add_scaled(r, -1)?;
                             Ok(LinearVal::Bool(
                                 dag.push(BoolExpr::NumCmp { op: cmp, diff }),
                             ))
                         }
                         (LinearVal::Bool(l), LinearVal::Bool(r)) => match cmp {
-                            Compare::Eq | Compare::Ne => {
-                                Ok(LinearVal::Bool(dag.push(BoolExpr::BoolEq {
-                                    lhs: *l,
-                                    rhs: *r,
-                                    equal: matches!(cmp, Compare::Eq),
-                                })))
-                            }
+                            Compare::Eq | Compare::Ne => Ok(LinearVal::Bool(dag.bool_eq(
+                                *l,
+                                *r,
+                                matches!(cmp, Compare::Eq),
+                            ))),
                             Compare::Lt | Compare::Le | Compare::Gt | Compare::Ge => {
                                 Err("ordering of Booleans".to_owned())
                             }
@@ -297,15 +310,10 @@ fn lower_core_op_dag(
                 }
             }
         }
-        Op::Declassify { value, .. } | Op::Endorse { value, .. } => {
-            match env
-                .get(value)
-                .ok_or_else(|| "unbound declassify/endorse operand".to_owned())?
-            {
-                LinearVal::Num(aff) => Ok(LinearVal::Num(aff.clone())),
-                LinearVal::Bool(bid) => Ok(LinearVal::Bool(*bid)),
-            }
-        }
+        Op::Declassify { value, .. } | Op::Endorse { value, .. } => env
+            .get(value)
+            .cloned()
+            .ok_or_else(|| "unbound declassify/endorse operand".to_owned()),
         Op::If { .. }
         | Op::Match { .. }
         | Op::Unwrap { .. }
@@ -337,7 +345,7 @@ fn lower_core_op_dag(
 
 const MAX_LINEAR_BINDINGS: usize = 256;
 
-fn lower_core_to_dag(core: &AdmittedCore) -> Result<(Vec<ParamDomain>, LinearDag, usize), String> {
+fn lower_core_to_dag(core: &AdmittedCore) -> Result<(Scope, LinearDag, usize), String> {
     let program = core.program();
     if program.body.lets.len() > MAX_LINEAR_BINDINGS
         || program.params.len() > MAX_LINEAR_BINDINGS
@@ -345,34 +353,35 @@ fn lower_core_to_dag(core: &AdmittedCore) -> Result<(Vec<ParamDomain>, LinearDag
     {
         return Err("fallible program or linear DAG budget exceeded".to_owned());
     }
+    let labels = Labels::of(program)?;
     let mut domains = Vec::with_capacity(program.params.len());
     let mut common_scale: Option<u8> = None;
     for param in program.params.iter() {
-        let domain = param_domain(&param.ty)
+        let domain = param_domain(&param.ty, &labels)
             .ok_or_else(|| format!("parameter `{}` is outside the linear fragment", param.name))?;
-        if let Some(seen) = common_scale
-            && seen != domain.scale
-        {
-            return Err("mixed decimal scales in CoreProgram parameters".to_owned());
+        if matches!(domain.kind, ParamKind::Int | ParamKind::Decimal) {
+            if common_scale.is_some_and(|seen| seen != domain.scale) {
+                return Err("mixed decimal scales in CoreProgram parameters".to_owned());
+            }
+            common_scale = Some(domain.scale);
         }
-        common_scale = Some(domain.scale);
         domains.push(domain);
     }
     let scale = common_scale.unwrap_or(0);
-    let scale_factor = 10_i128.checked_pow(u32::from(scale)).ok_or_else(overflow)?;
-    let mut dag = LinearDag::new();
-    let mut env: BTreeMap<ValueId, LinearVal> = BTreeMap::new();
-    for binding in &program.body.lets {
-        let val = lower_core_op_dag(&binding.op, &env, &mut dag, scale, scale_factor)?;
-        env.insert(binding.id, val);
-    }
-    let root = env
-        .remove(&program.body.result)
-        .ok_or_else(|| "missing CoreProgram result binding".to_owned())?;
-    let LinearVal::Bool(root_id) = root else {
-        return Err("a number where a Boolean was expected".to_owned());
+    let scope = Scope {
+        domains,
+        labels,
+        scale,
+        factor: 10_i128.checked_pow(u32::from(scale)).ok_or_else(overflow)?,
     };
-    Ok((domains, dag, root_id))
+    let mut dag = LinearDag::new();
+    let root = branches::lower(&program.body, &scope, &mut dag)?;
+    Ok((scope, dag, root))
+}
+
+pub(crate) fn lowers(core: &AdmittedCore, fuel: &mut TurnFuel) -> bool {
+    lower_core_to_dag(core)
+        .is_ok_and(|(_, dag, root)| dag.dnf_memo(root, true, &mut BTreeMap::new(), fuel).is_ok())
 }
 
 fn affine_to_inequality(affine: &Affine, variables: usize) -> Option<LinearInequality> {
@@ -389,55 +398,52 @@ fn affine_to_inequality(affine: &Affine, variables: usize) -> Option<LinearInequ
     })
 }
 
-fn model_values(raw: &[i128], domains: &[ParamDomain]) -> Option<Vec<Value>> {
-    raw.iter()
-        .zip(domains)
-        .map(|(&val, dom)| {
-            if dom.is_int {
-                i64::try_from(val).ok().map(Value::Int)
-            } else {
-                Dec::new(val, dom.scale).map(Value::Dec)
-            }
-        })
-        .collect()
-}
-
 #[must_use]
 pub fn prove_core_program(
     core: &AdmittedCore,
     context: &GoalContext,
     budget: &CertBudget,
 ) -> CoreProofOutcome {
-    prove_with_solver(core, context, budget, None, &mut BTreeSet::new())
+    prove_core_program_metered(
+        core,
+        (context, budget),
+        None,
+        &mut BTreeSet::new(),
+        &mut TurnFuel::new(LAW_FUEL),
+    )
 }
 
-fn prove_with_solver(
+pub(crate) fn prove_core_program_metered(
     core: &AdmittedCore,
-    context: &GoalContext,
-    budget: &CertBudget,
+    (context, budget): (&GoalContext, &CertBudget),
     mut solver: Option<&mut dyn Solver>,
     expected: &mut BTreeSet<[u8; 32]>,
+    fuel: &mut TurnFuel,
 ) -> CoreProofOutcome {
-    let (domains, dag, root_id) = match lower_core_to_dag(core) {
+    let (scope, dag, root_id) = match lower_core_to_dag(core) {
         Ok(lowered) => lowered,
         Err(reason) => return CoreProofOutcome::Unknown(reason),
     };
+    let domains = &scope.domains;
     let n = domains.len();
     let Ok(variables) = u32::try_from(n) else {
         return CoreProofOutcome::Unknown("parameter count exceeds u32".to_owned());
     };
     let mut memo = BTreeMap::new();
-    let dnf = match dag.dnf_memo(root_id, true, &mut memo) {
+    let dnf = match dag.dnf_memo(root_id, true, &mut memo, fuel) {
         Ok(dnf) => dnf,
         Err(reason) => return CoreProofOutcome::Unknown(reason),
     };
-    let Ok((domain_affines, bounds)) = domain_constraints(&domains) else {
+    let Ok((domain_affines, bounds)) = domain_constraints(domains) else {
         return CoreProofOutcome::Unknown(overflow());
     };
     let mut certificates = Vec::with_capacity(dnf.len());
     let mut work = 500_000_u64;
     for mut branch in dnf {
         branch.extend(domain_affines.iter().cloned());
+        if let Err(reason) = charge(fuel, branch.len().saturating_mul(n.saturating_add(1))) {
+            return CoreProofOutcome::Unknown(reason);
+        }
         let Some(rows) = branch
             .iter()
             .map(|affine| affine_to_inequality(affine, n))
@@ -462,7 +468,7 @@ fn prove_with_solver(
             }
             Err(FarkasFailure::NoCertificate) => {
                 if let Some(raw) = extract_integer_witness(&branch, n, &bounds, &mut work)
-                    && let Some(model) = model_values(&raw, &domains)
+                    && let Some(model) = model_values(&raw, domains, &scope.labels)
                     && ValidatedInputs::new(core, model.clone(), BTreeMap::new())
                         .and_then(|inputs| eval(core, &inputs))
                         .is_ok_and(|report| {
@@ -557,19 +563,29 @@ pub(crate) fn certify_core(
     let version = (site.semantics_version, site.arithmetic_scale);
     let context = GoalContext::for_site(&site, version.0, version.1);
     let mut expected = BTreeSet::new();
-    let outcome = prove_with_solver(core, &context, &budget, Some(solver), &mut expected);
+    let mut fuel = TurnFuel::new(LAW_FUEL);
+    let outcome = prove_core_program_metered(
+        core,
+        (&context, &budget),
+        Some(solver),
+        &mut expected,
+        &mut fuel,
+    );
     let CoreProofOutcome::Proved { mut certificates } = outcome else {
         return None;
     };
-    let (domains, dag, root) = lower_core_to_dag(core).ok()?;
-    let positive = dag.dnf_memo(root, false, &mut BTreeMap::new()).ok()?;
+    let (scope, dag, root) = lower_core_to_dag(core).ok()?;
+    let domains = &scope.domains;
+    let positive = dag
+        .dnf_memo(root, false, &mut BTreeMap::new(), &mut fuel)
+        .ok()?;
     if let [conjunction] = positive.as_slice()
         && !conjunction.is_empty()
     {
         let width = domains.len();
         let lower = |row| affine_to_inequality(row, width);
         let conjuncts = conjunction.iter().map(lower).collect::<Option<Vec<_>>>()?;
-        let (bounds, _) = domain_constraints(&domains).ok()?;
+        let (bounds, _) = domain_constraints(domains).ok()?;
         let init = bounds.iter().map(lower).collect::<Option<Vec<_>>>()?;
         let arbitrary_post = init
             .iter()
