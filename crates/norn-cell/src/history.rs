@@ -522,14 +522,30 @@ impl<E: SqlEngine> HostReader<'_, E> {
         key: &str,
         version: u64,
     ) -> Result<Option<ObjectRecord>, CellError> {
-        let (snapshot, _receipt) = self.proven_snapshot(world, object_type, key, version)?;
-        Ok(snapshot.values.map(|values| ObjectRecord {
+        self.object_and_receipt_at_version(world, object_type, key, version)
+            .map(|(record, _receipt)| record)
+    }
+
+    #[allow(
+        clippy::type_complexity,
+        reason = "the object at a version and the receipt that proves it"
+    )]
+    pub fn object_and_receipt_at_version(
+        &self,
+        world: &str,
+        object_type: &str,
+        key: &str,
+        version: u64,
+    ) -> Result<(Option<ObjectRecord>, Option<Arc<Receipt>>), CellError> {
+        let (snapshot, receipt) = self.proven_snapshot(world, object_type, key, version)?;
+        let record = snapshot.values.map(|values| ObjectRecord {
             object_type: snapshot.object_type,
             id: snapshot.key,
             scope: snapshot.scope,
             version: snapshot.version,
             values,
-        }))
+        });
+        Ok((record, receipt))
     }
 
     fn fact_evidence_query(
