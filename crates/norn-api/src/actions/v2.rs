@@ -4,6 +4,7 @@ pub(crate) mod native;
 mod output;
 mod response;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +18,7 @@ use norn_cell_wasm::{
 };
 use norn_ir::access::{AccessIr, PolicyRoot};
 use norn_ir::v2::claims::BindingMode;
-use norn_ir::{InterfaceName, RuntimeObject};
+use norn_ir::{ArtifactEnvelope, InterfaceName, RuntimeObject};
 use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellHost as _, FactEvent, FactKey, FactVersion,
@@ -391,6 +392,16 @@ impl SharedV2Pack {
     ) -> Result<Option<Self>, String> {
         let envelopes: Vec<Value> =
             serde_json::from_str(canonical_set).map_err(|error| error.to_string())?;
+        Self::from_envelopes(&envelopes, receipt_sha256, || {
+            crate::kernel_set::retained_artifacts(canonical_set).map(Cow::Owned)
+        })
+    }
+
+    pub(crate) fn from_envelopes<'a>(
+        envelopes: &[Value],
+        receipt_sha256: &str,
+        artifacts: impl Fn() -> Result<Cow<'a, [ArtifactEnvelope]>, String>,
+    ) -> Result<Option<Self>, String> {
         let (mut definitions, mut markings) = (Vec::new(), Vec::new());
         let (mut access, mut unserved) = (Vec::new(), Vec::new());
         let (mut refusals, mut namespaces) = (BTreeMap::new(), BTreeSet::new());
@@ -399,7 +410,7 @@ impl SharedV2Pack {
             .filter_map(|envelope| envelope.pointer("/payload/interface/name")?.as_str())
             .map(|name| InterfaceName(name.to_owned()))
             .collect();
-        for envelope in &envelopes {
+        for envelope in envelopes {
             let Some(payload) = envelope.get("payload") else {
                 continue;
             };
@@ -475,8 +486,7 @@ impl SharedV2Pack {
                 .is_some_and(|laws| !laws.is_empty())
         };
         if envelopes.iter().any(declares_laws) {
-            let artifacts = crate::kernel_set::retained_artifacts(canonical_set)?;
-            let laws = V2Policy::interface_laws(&artifacts)?;
+            let laws = V2Policy::interface_laws(&artifacts()?)?;
             definitions.extend(
                 laws.into_values()
                     .flatten()
@@ -499,8 +509,7 @@ impl SharedV2Pack {
             .scoping(&unserved);
         defs.authz.policies = policies.hashes();
         let model = if policies.scopes_reads() {
-            let artifacts = crate::kernel_set::retained_artifacts(canonical_set)?;
-            crate::kernel_set::kernel_model(&artifacts).ok()
+            crate::kernel_set::kernel_model(&artifacts()?).ok()
         } else {
             None
         };

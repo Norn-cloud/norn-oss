@@ -206,7 +206,11 @@ pub(crate) struct ViewIndex {
 impl ViewIndex {
     pub(crate) fn from_canonical_set(receipt: &str, canonical_set: &str) -> Result<Self, Refusal> {
         let envelopes: Vec<Value> = serde_json::from_str(canonical_set).map_err(Refusal::host)?;
-        let declared_object_types = declared_object_types(&envelopes);
+        Self::from_envelopes(receipt, &envelopes)
+    }
+
+    pub(crate) fn from_envelopes(receipt: &str, envelopes: &[Value]) -> Result<Self, Refusal> {
+        let declared_object_types = declared_object_types(envelopes);
         #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
         let markings: Vec<norn_ir::MarkingIr> = envelopes
             .iter()
@@ -217,7 +221,7 @@ impl ViewIndex {
             .flatten()
             .collect();
         let mut raw_objects: BTreeMap<String, &Value> = BTreeMap::new();
-        for envelope in &envelopes {
+        for envelope in envelopes {
             if let Some(obj) = envelope
                 .get("payload")
                 .and_then(|payload| payload.get("extensions"))
@@ -229,7 +233,7 @@ impl ViewIndex {
             }
         }
         let mut first_views: BTreeMap<String, ViewIrV2> = BTreeMap::new();
-        for envelope in &envelopes {
+        for envelope in envelopes {
             let Some(ext) = envelope
                 .get("payload")
                 .and_then(|payload| payload.get("extensions"))
@@ -296,7 +300,7 @@ impl ViewIndex {
             #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
             receipt: receipt.to_owned(),
             decision: std::sync::Mutex::default(),
-            policies: authority::Policies::from_envelopes(&envelopes, &views),
+            policies: authority::Policies::from_envelopes(envelopes, &views),
             views,
             goals: declared_goals(&envelopes),
             objects,
