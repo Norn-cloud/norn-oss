@@ -530,12 +530,20 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
                 pulsed = now;
                 socket.session.pulse(reads, runtime.cell)
             } else if committed {
-                socket.session.refresh_likely(reads, runtime.cell)
+                socket.session.begin_likely(reads, runtime.cell)
             } else if quiet {
                 socket.session.refresh_behind(reads, runtime.cell)
             } else {
                 socket.session.refresh_oldest(reads, runtime.cell)
             };
+            if !send_live_messages(&mut Open { socket, stream }, out) {
+                break;
+            }
+            while let Some(out) = socket.session.next_likely(reads, runtime.cell) {
+                if !send_live_messages(&mut Open { socket, stream }, out) {
+                    return;
+                }
+            }
             let wait = if settled { BETWEEN_TURNS } else { SETTLE };
             settle = settle
                 .filter(|_| committed && !pulse)
@@ -544,9 +552,6 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
             seen_epoch = current_epoch;
             if committed || pulse || quiet {
                 looked = Instant::now();
-            }
-            if !send_live_messages(&mut Open { socket, stream }, out) {
-                break;
             }
         }
         let retry = looked
