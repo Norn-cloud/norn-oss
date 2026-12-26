@@ -1081,7 +1081,19 @@ mod tests {
         Link(Value),
         LinkField(Value),
         TypedLinkField,
+        SharedLinkField,
         Links(Value),
+    }
+
+    fn stamps(version: &str, marks: &[&str]) -> Value {
+        artifact(
+            "depot.stamps.entity",
+            "entity",
+            version,
+            &json!({"entityVersion": "2.0", "propertyTypes": [
+                {"name": "depot.stamp", "type": {"kind": "text"}, "markings": marks}
+            ]}),
+        )
     }
 
     fn linked(version: &str) -> Test<Vec<Value>> {
@@ -1093,8 +1105,16 @@ mod tests {
         let cardinality = json!({"from": "many", "required": false, "to": "one"});
         found(&mut pack, id, "/payload/objectType")?["links"] = json!([
             {"id": "held", "target": "depot.Mandate", "cardinality": cardinality,
-             "properties": [{"id": "since", "type": {"kind": "text"}}]}
+             "properties": [{"id": "since", "type": {"kind": "ref", "name": "depot.stamp"}}]}
         ]);
+        pack.push(stamps(version, &[]));
+        let mut sealed = found(&mut pack, "depot.markings.entity", "/payload/markings/0")?.clone();
+        sealed["id"] = json!("depot.sealed");
+        sealed["label"] = json!("depot.sealed");
+        found(&mut pack, "depot.markings.entity", "/payload/markings")?
+            .as_array_mut()
+            .ok_or("no markings")?
+            .push(sealed);
         found(&mut pack, id, &format!("{OBJECT_FORM}/object"))?["links"] =
             json!({"held": {"target": "depot.Mandate", "cardinality": cardinality}});
         Ok(pack)
@@ -1116,6 +1136,10 @@ mod tests {
         if matches!(stated, Stated::TypedLinkField) {
             let field = "/payload/objectType/links/0/properties/0";
             found(&mut pack, id, field)?["markings"] = json!(["depot.private"]);
+        }
+        if matches!(stated, Stated::SharedLinkField) {
+            let marked = "/payload/propertyTypes/0/markings";
+            *found(&mut pack, "depot.stamps.entity", marked)? = json!(["depot.private"]);
         }
         let object = found(&mut pack, id, &format!("{OBJECT_FORM}/object"))?;
         if matches!(stated, Stated::ObjectType | Stated::Interface(_)) {
@@ -1233,6 +1257,48 @@ mod tests {
         named(fixed, &[], &["depot.Crate", "depot.Barrel"])
     }
 
+    fn a_shared_type_gains_no_marking(mut stored: Vec<Value>) -> Test {
+        let directory = tempfile::tempdir()?;
+        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
+        let mut held = BTreeSet::from(["depot.private", "depot.sealed"]);
+        let marked = "/payload/propertyTypes/0/markings";
+        *found(&mut stored, "depot.stamps.entity", marked)? = json!(held);
+        stored_as_installed(&directory, &stored)?;
+        for (at, marks) in [
+            &["depot.private", "depot.sealed"][..],
+            &["depot.private"],
+            &["depot.private", "depot.sealed"],
+            &["depot.sealed"],
+            &[],
+            &["depot.private"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let changed = opened(&directory, &[stamps(&format!("1.1.{at}"), marks)])?;
+            let marks = BTreeSet::from_iter(marks.iter().copied());
+            assert_eq!(changed.is_err(), !marks.is_subset(&held), "{marks:?}");
+            if let Err(refusal) = changed {
+                let errors = refusal.diagnostics.iter();
+                for told in errors.filter(|told| told.severity == "error") {
+                    assert_eq!(told.code, DEFINITION_UNREADABLE);
+                    assert!(told.message.contains("depot.Crate.entity"), "{told:?}");
+                }
+                assert!(refusal.explanation.contains(STILL_STARTS), "{refusal:?}");
+            } else {
+                held = marks;
+            }
+            let other = json!({"name": format!("depot.Note{at}"), "properties": []});
+            let other = entity(&format!("depot.Note{at}.entity"), &other);
+            let told = said(opened(&directory, &[other])?)?.marked_parts();
+            assert_eq!(told.len(), held.len(), "{told:?}");
+            for (line, mark) in told.iter().zip(&held) {
+                assert!(line.contains(&format!("has the marking {mark}.")), "{line}");
+            }
+        }
+        Ok(())
+    }
+
     fn starts_and_hides(stated: &Stated, amount: i64) -> Test {
         let undeclared = matches!(stated, Stated::Undeclared);
         let refused_parts = if undeclared {
@@ -1245,6 +1311,7 @@ mod tests {
             Stated::Unnamed
             | Stated::Undeclared
             | Stated::TypedLinkField
+            | Stated::SharedLinkField
             | Stated::Links(_)
             | Stated::Extends(..)
             | Stated::Law(..) => true,
@@ -1283,7 +1350,11 @@ mod tests {
             assert_eq!(told.len(), parts, "{told:?}");
             let on_a_link = matches!(
                 stated,
-                Stated::Link(_) | Stated::LinkField(_) | Stated::TypedLinkField | Stated::Links(_)
+                Stated::Link(_)
+                    | Stated::LinkField(_)
+                    | Stated::TypedLinkField
+                    | Stated::SharedLinkField
+                    | Stated::Links(_)
             );
             for line in &told {
                 assert_eq!(
@@ -1335,6 +1406,9 @@ mod tests {
         };
         if let Some(broken) = broken {
             other_types_still_change(&stored, broken)?;
+        }
+        if matches!(stated, Stated::SharedLinkField) {
+            a_shared_type_gains_no_marking(stored)?;
         }
         let changed = opened(&directory, &stating("1.0.2", stated)?)?;
         assert_eq!(changed.is_err(), unreadable, "{stated:?}");
@@ -1419,6 +1493,7 @@ mod tests {
             Stated::LinkField(json!([])),
             Stated::LinkField(json!(["depot.private"])),
             Stated::TypedLinkField,
+            Stated::SharedLinkField,
             Stated::Links(json!([
                 {"id": "held", "target": "depot.Mandate", "markings": ["depot.private"]}
             ])),

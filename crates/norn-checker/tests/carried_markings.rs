@@ -533,6 +533,8 @@ fn an_unreadable_form_never_shows_more_and_only_its_own_change_is_refused() {
     hegel(200, |tc| an_unreadable_form_hides_and_is_named(&tc));
 }
 
+type Told = (String, String, Option<(usize, usize)>);
+
 fn a_marked_link_field_is_named(tc: &TestCase) {
     let (graph, shared) = drawn(tc);
     let mut documents = payloads(&graph, &shared);
@@ -561,7 +563,7 @@ fn a_marked_link_field_is_named(tc: &TestCase) {
                 ]));
                 if index >= cut {
                     let artifact = format!("sample.D{index}.entity");
-                    expected.insert((artifact, "/payload".to_owned()));
+                    expected.insert((artifact, "/payload".to_owned(), None));
                 }
                 continue;
             }
@@ -573,19 +575,23 @@ fn a_marked_link_field_is_named(tc: &TestCase) {
                     let uses = tc
                         .draw(gs::booleans())
                         .then(|| tc.draw(ints(0_usize, SHARED - 1)));
-                    let mut reached = false;
+                    let mut told = Vec::new();
+                    if !stated.is_empty() {
+                        told.push(("markings", None));
+                    }
                     let mut next = uses;
                     for _ in 0..SHARED {
                         if let Some(index) = next {
-                            reached |= !shared[index].markings.is_empty();
+                            let marked = shared[index].markings.iter();
+                            told.extend(marked.map(|marking| ("type", Some((index, *marking)))));
                             next = shared[index].uses;
                         }
                     }
                     let place = format!("/payload/{form}/links/{link}/properties/{field}");
-                    for (named, member) in [(!stated.is_empty(), "markings"), (reached, "type")] {
-                        if named && index >= cut {
+                    for (member, shared) in told {
+                        if index >= cut {
                             let artifact = format!("sample.D{index}.entity");
-                            expected.insert((artifact, format!("{place}/{member}")));
+                            expected.insert((artifact, format!("{place}/{member}"), shared));
                         }
                     }
                     json!({
@@ -607,13 +613,22 @@ fn a_marked_link_field_is_named(tc: &TestCase) {
         .collect();
     let (base, own) = artifacts.split_at(cut);
     let found = link_fields::check(own, base);
-    let named: BTreeSet<(String, String)> = found
+    let named: BTreeSet<Told> = found
         .iter()
         .map(|finding| {
             assert!(finding.is_error() && finding.code.as_str() == DEFINITION_UNREADABLE);
             let artifact = finding.artifact_id.clone().expect("a definition");
             let place = finding.span.as_ref().expect("a place").pointer.clone();
-            (artifact, place)
+            let shared = (0..SHARED)
+                .flat_map(|index| (0..MARKINGS.len()).map(move |marking| (index, marking)))
+                .filter(|(index, marking)| {
+                    let (shared, marking) = (format!("sample.shared{index}"), MARKINGS[*marking]);
+                    let told = format!("The type {shared} used here has the marking {marking}.");
+                    finding.message.contains(&told)
+                })
+                .collect::<Vec<_>>();
+            assert!(shared.len() <= 1, "{}", finding.message);
+            (artifact, place, shared.first().copied())
         })
         .collect();
     assert_eq!(named, expected);

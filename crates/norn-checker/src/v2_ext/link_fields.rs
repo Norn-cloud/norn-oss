@@ -74,15 +74,14 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
                         format!("{place}/markings: {artifact} {MARKED_LINK}"),
                     );
                 }
-                let marked = shared.marked(field.shape.shared_types());
-                if !marked.is_empty() {
-                    let marked = marked.into_iter().collect::<Vec<_>>().join(", ");
-                    let place = format!("{place}/type");
+                let place = format!("{place}/type");
+                for (shared, marking) in shared.marked(field.shape.shared_types()) {
+                    let marking = marking.as_str();
                     let advice = "Use a type without a marking for this field";
                     site.push(
                         codes::DEFINITION_UNREADABLE,
                         &format!("/payload{place}"),
-                        format!("{place}: {artifact} {MARKED_LINK}. Marked types used here: {marked}. {advice}"),
+                        format!("{place}: {artifact} {MARKED_LINK}. The type {shared} used here has the marking {marking}. {advice}"),
                     );
                 }
             }

@@ -128,11 +128,13 @@ impl<'a> SharedTypes<'a> {
     pub(crate) fn marked<'b>(
         &'b self,
         uses: impl IntoIterator<Item = &'b str>,
-    ) -> BTreeSet<&'b str> {
+    ) -> BTreeSet<(&'b str, &'b MarkingId)> {
         self.reached(uses)
             .into_iter()
-            .filter(|(_, definition)| !definition.markings.is_empty())
-            .map(|(name, _)| name)
+            .flat_map(|(name, definition)| {
+                let markings = definition.markings.iter();
+                markings.map(move |marking| (name, marking))
+            })
             .collect()
     }
 
