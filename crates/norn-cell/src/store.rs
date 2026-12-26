@@ -31,7 +31,7 @@ use crate::codec::{canonical_json, hash_json};
 #[cfg(feature = "native")]
 use crate::engine::NativeEngine;
 use crate::engine::{DefaultEngine, SqlEngine, SqlValue, params};
-use crate::engine_release::{JOINED_MARKINGS_VERSION, LINK_ORDER_VERSION};
+use crate::engine_release::{JOINED_MARKINGS_VERSION, LINK_ORDER_VERSION, OPENED_REPORTS_VERSION};
 use crate::error::CellError;
 use crate::export_journal;
 use crate::model::{Model, ModelDefinitionSnapshot};
@@ -173,6 +173,20 @@ store_dto! {
         pub object_type: String, pub key: String, pub property: String,
         pub version: u64, pub markings: Vec<String>, pub actor: String, pub purpose: String,
         #[serde(default, skip_serializing_if = "Option::is_none")] pub revealed_at: Option<u64>,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct OpenedReport {
+        pub view_id: String, pub limit: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub key_fields: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub found: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub markings: Vec<String>,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct OpenedReports {
+        pub reports: Vec<OpenedReport>, pub snapshot_version: u64,
+        pub actor: String, pub purpose: String, pub revealed_at: u64,
     }
     #[derive(Eq)]
     #[serde(deny_unknown_fields)]
@@ -328,6 +342,29 @@ impl MarkingReveal {
         if fields.remove("type")?.as_str() != Some("marking.revealed") {
             return None;
         }
+        norn_ir::runtime::decode(&Value::Object(fields)).ok()
+    }
+}
+
+const REPORTS_OPENED: &str = "reports.revealed";
+
+impl OpenedReports {
+    pub fn ledger_event(&self) -> Result<Value, CellError> {
+        tagged_event(REPORTS_OPENED, self)
+    }
+
+    fn records(event: &Value) -> bool {
+        let kind = event.as_object().and_then(|fields| fields.get("type"));
+        kind.and_then(Value::as_str) == Some(REPORTS_OPENED)
+    }
+
+    #[must_use]
+    pub fn from_ledger_event(event: &Value) -> Option<Self> {
+        if !Self::records(event) {
+            return None;
+        }
+        let mut fields = event.as_object()?.clone();
+        fields.remove("type");
         norn_ir::runtime::decode(&Value::Object(fields)).ok()
     }
 }
@@ -2148,12 +2185,17 @@ impl<E: SqlEngine> HostStore<E> {
                     CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => AtomicBackfillSpan::None,
                 },
             })?;
+            let opens_reports = effective_batch.events.iter().any(OpenedReports::records);
+            if opens_reports {
+                crate::engine_release::raise_stamp(&self.conn, OPENED_REPORTS_VERSION)?;
+            }
             let record_storage_version = match origin {
                 CommitOrigin::Retained(r) => r.storage_version.as_option(),
                 CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => {
                     Some(crate::engine_release::record_version(&[
                         (joined_markings.get(), JOINED_MARKINGS_VERSION),
                         (writer.link_order_needed, LINK_ORDER_VERSION),
+                        (opens_reports, OPENED_REPORTS_VERSION),
                     ]))
                 }
             };

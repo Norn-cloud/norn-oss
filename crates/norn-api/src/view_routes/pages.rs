@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_cell::disclosure::ReadMarkings;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::{label::LabelSet, ty::CoreType, view::ViewIrV2};
 use norn_olap_datafusion::snapshot_bus::{
     ArrowSnapshotBus, SnapshotTable, label_flows_to, label_flows_to_with_catalog, label_join,
 };
-use norn_olap_datafusion::v2_view::{PagedView, ViewError, view_table_labelled};
+use norn_olap_datafusion::v2_view::{ClosedParts, PagedView, closed_parts, view_table_labelled};
 use serde_json::Value;
 
 use super::{DynamicMarkings, ViewObjectDescriptor, referenced_properties, view_refusal};
@@ -14,7 +16,7 @@ use crate::refusal::Refusal;
 
 type Rows = Vec<serde_json::Map<String, Value>>;
 pub(super) type SourceRow = (norn_ir::RuntimeObject, DynamicMarkings);
-type Grants<'a> = (
+pub(super) type Grants<'a> = (
     &'a [norn_ir::MarkingIr],
     &'a [&'a norn_ir::MarkingId],
     &'a BTreeSet<String>,
@@ -22,43 +24,30 @@ type Grants<'a> = (
 
 pub(super) struct PageScan<'a> {
     view: &'a ViewIrV2,
-    projection: Projection,
     query: PagedView<'a>,
 }
 
 impl<'a> PageScan<'a> {
     pub(super) fn new(
         view: &'a ViewIrV2,
-        object: &ViewObjectDescriptor,
-        grants: Grants<'_>,
+        labels: &Labels,
         limit: Option<u32>,
     ) -> Result<Self, Refusal> {
-        let mut projection = Projection::new(view, object, grants);
         let query = PagedView::new(
             view,
-            projection.clearance.clone(),
-            std::mem::take(&mut projection.declassify_map),
+            labels.reading.clone(),
+            labels.declassify.clone(),
             limit,
             MAX_QUERY_SCAN,
         )
         .map_err(|err| view_refusal(&view.view_id, err))?;
-        Ok(Self {
-            view,
-            projection,
-            query,
-        })
+        Ok(Self { view, query })
     }
 
-    pub(super) fn consume(
-        mut self,
-        rows: &[SourceRow],
-        budget: &mut Budget,
-        publish_page: impl FnOnce(SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>,
-    ) -> Result<Self, Refusal> {
-        let table = self.projection.table(self.view, rows, budget)?;
+    pub(super) fn consume(mut self, page: &ArrowSnapshotBus) -> Result<Self, Refusal> {
         self.query = self
             .query
-            .consume(&publish_page(table)?)
+            .consume(page)
             .map_err(|err| view_refusal(&self.view.view_id, err))?;
         Ok(self)
     }
@@ -146,20 +135,28 @@ pub(super) fn aggregate_bound_exceeded() -> Refusal {
     )
 }
 
-struct Projection {
+#[derive(Clone)]
+pub(super) struct Labels {
     catalog: LabelCatalog,
     unrevealable: LabelSet,
-    clearance: LabelSet,
-    declassify_map: BTreeMap<String, LabelSet>,
-    static_row: LabelSet,
-    columns: Vec<(String, CoreType, LabelSet)>,
+    allowed: LabelSet,
+    reading: LabelSet,
+    declassify: BTreeMap<String, LabelSet>,
+    type_label: LabelSet,
+    whole: LabelSet,
+    types: BTreeMap<String, CoreType>,
+    properties: BTreeMap<String, LabelSet>,
+    key: Vec<String>,
+    pub(super) markings: BTreeSet<String>,
 }
 
-impl Projection {
-    fn new(
+impl Labels {
+    pub(super) fn new(
         view: &ViewIrV2,
         object: &ViewObjectDescriptor,
         (markings, clearance, declassify_rules): Grants<'_>,
+        opened: bool,
+        key: Option<&BTreeMap<String, String>>,
     ) -> Self {
         let catalog = LabelCatalog::new(markings);
         let unrevealable = LabelSet {
@@ -184,83 +181,197 @@ impl Projection {
                 }
             })
         };
-        let clearance = down_close(&catalog.label(clearance.iter().copied()).unwrap_or_default());
-        let mut declassify_map: BTreeMap<String, LabelSet> = BTreeMap::new();
+        let allowed = down_close(&catalog.label(clearance.iter().copied()).unwrap_or_default());
+        let reading = if opened {
+            allowed.clone()
+        } else {
+            LabelSet::default()
+        };
+        let mut declassify = BTreeMap::new();
         for rule in declassify_rules {
             if let Some((marking, _purpose)) =
                 norn_checker::v2_ext::law_flow::canonical_declassify_rule(rule)
                 && let Ok(base) =
                     catalog.label(std::iter::once(&norn_ir::MarkingId(marking.to_owned())))
             {
-                declassify_map.insert(rule.clone(), down_close(&base));
+                declassify.insert(rule.clone(), down_close(&base));
             }
         }
-        let static_row = marked(object.markings.as_deref());
-
-        let needed = referenced_properties(view);
-        let columns = object
-            .properties
+        let key: Vec<String> = key.into_iter().flat_map(BTreeMap::keys).cloned().collect();
+        let mut needed = referenced_properties(view);
+        needed.extend(key.iter().cloned());
+        let mut ids: BTreeSet<String> = object
+            .markings
             .iter()
-            .filter(|(name, _)| needed.contains(name.as_str()))
-            .filter_map(|(name, property)| {
-                Some((
-                    name.clone(),
-                    property.ty.clone()?,
-                    catalog.join(&static_row, &marked(property.markings.as_deref())),
-                ))
-            })
+            .flatten()
+            .map(|id| id.0.clone())
             .collect();
+        let (mut types, mut properties) = (BTreeMap::new(), BTreeMap::new());
+        for (name, property) in &object.properties {
+            if !needed.contains(name) {
+                continue;
+            }
+            let Some(ty) = property.ty.clone() else {
+                continue;
+            };
+            ids.extend(property.markings.iter().flatten().map(|id| id.0.clone()));
+            types.insert(name.clone(), ty);
+            properties.insert(name.clone(), marked(property.markings.as_deref()));
+        }
+        let type_label = marked(object.markings.as_deref());
         Self {
             catalog,
             unrevealable,
-            clearance,
-            declassify_map,
-            static_row,
-            columns,
+            allowed,
+            reading,
+            declassify,
+            whole: type_label.clone(),
+            type_label,
+            types,
+            properties,
+            key,
+            markings: ids,
         }
     }
 
-    fn table(
-        &mut self,
+    pub(super) fn with_identity(
+        mut self,
+        object: &ViewObjectDescriptor,
+        identity: &BTreeSet<String>,
+    ) -> Self {
+        for property in identity
+            .iter()
+            .filter_map(|name| object.properties.get(name))
+        {
+            let label = property
+                .markings
+                .as_ref()
+                .and_then(|ids| self.catalog.label(ids.iter()).ok())
+                .unwrap_or_else(|| self.unrevealable.clone());
+            self.type_label = self.catalog.join(&self.type_label, &label);
+            self.markings
+                .extend(property.markings.iter().flatten().map(|id| id.0.clone()));
+        }
+        self.whole = self.type_label.clone();
+        self
+    }
+
+    fn label_of<'b>(&self, ids: impl IntoIterator<Item = &'b String>) -> LabelSet {
+        let parsed: Vec<norn_ir::MarkingId> =
+            ids.into_iter().cloned().map(norn_ir::MarkingId).collect();
+        self.catalog
+            .label(&parsed)
+            .unwrap_or_else(|_unknown| self.unrevealable.clone())
+    }
+
+    fn row_label(&self, markings: Option<&ReadMarkings>) -> LabelSet {
+        markings.map_or_else(
+            || self.unrevealable.clone(),
+            |markings| {
+                self.catalog
+                    .join(&self.type_label, &self.label_of(markings.deciding()))
+            },
+        )
+    }
+
+    fn shows(&self, row_label: &LabelSet) -> bool {
+        label_flows_to_with_catalog(row_label, &self.allowed, &self.catalog)
+    }
+
+    fn name<'b>(&mut self, ids: impl IntoIterator<Item = &'b String>) {
+        for id in ids {
+            if !self.markings.contains(id) {
+                self.markings.insert(id.clone());
+            }
+        }
+    }
+
+    pub(super) fn absorb(&mut self, rows: &[SourceRow]) -> bool {
+        let mut changed = false;
+        for (_, markings) in rows {
+            let row_label = self.row_label(markings.as_ref());
+            if !self.shows(&row_label) {
+                continue;
+            }
+            let whole = self.catalog.join(&self.whole, &row_label);
+            changed |= whole != self.whole;
+            self.whole = whole;
+            let Some(markings) = markings else { continue };
+            self.name(markings.deciding());
+            for (name, ids) in markings.by_field() {
+                if ids.is_empty() {
+                    continue;
+                }
+                let label = self.label_of(ids);
+                let Some(held) = self.properties.get_mut(name) else {
+                    continue;
+                };
+                let joined = self.catalog.join(held, &label);
+                changed |= joined != *held;
+                *held = joined;
+                self.name(ids);
+            }
+        }
+        changed
+    }
+
+    fn closed_to(&self, view: &ViewIrV2, clearance: &LabelSet) -> Result<ClosedParts, Refusal> {
+        let labels: BTreeMap<PropertyId, LabelSet> = self
+            .properties
+            .iter()
+            .map(|(name, label)| {
+                (
+                    PropertyId(name.clone()),
+                    self.catalog.join(label, &self.whole),
+                )
+            })
+            .collect();
+        let hidden =
+            |label: &LabelSet| !label_flows_to_with_catalog(label, clearance, &self.catalog);
+        let mut closed = closed_parts(view, &labels, clearance, &self.catalog, &self.declassify)
+            .map_err(|error| view_refusal(&view.view_id, error))?;
+        closed.rows |= hidden(&self.whole)
+            || self
+                .key
+                .iter()
+                .any(|property| self.properties.get(property).is_none_or(hidden));
+        Ok(closed)
+    }
+
+    pub(super) fn closed(&self, view: &ViewIrV2) -> Result<ClosedParts, Refusal> {
+        self.closed_to(view, &self.reading)
+    }
+
+    pub(super) fn may_open(&self, view: &ViewIrV2) -> Result<bool, Refusal> {
+        self.closed_to(view, &self.allowed)
+            .map(|closed| closed == ClosedParts::default())
+    }
+
+    pub(super) fn table(
+        &self,
         view: &ViewIrV2,
-        scanned: &[(norn_ir::RuntimeObject, DynamicMarkings)],
+        scanned: &[SourceRow],
         budget: &mut Budget,
     ) -> Result<SnapshotTable, Refusal> {
-        let Self {
-            catalog,
-            unrevealable,
-            clearance,
-            static_row,
-            columns,
-            ..
-        } = self;
-        let ids_to_label = |ids: &[String]| -> LabelSet {
-            let parsed: Vec<norn_ir::MarkingId> =
-                ids.iter().cloned().map(norn_ir::MarkingId).collect();
-            catalog
-                .label(&parsed)
-                .unwrap_or_else(|_unknown| unrevealable.clone())
-        };
+        let needed = referenced_properties(view);
+        let columns: Vec<(String, CoreType, LabelSet)> = self
+            .types
+            .iter()
+            .filter(|(name, _)| needed.contains(name.as_str()))
+            .filter_map(|(name, ty)| {
+                let label = self.properties.get(name)?;
+                Some((
+                    name.clone(),
+                    ty.clone(),
+                    self.catalog.join(label, &self.whole),
+                ))
+            })
+            .collect();
         let mut row_labels = Vec::with_capacity(scanned.len());
-        let mut dynamic_cols: BTreeMap<String, LabelSet> = BTreeMap::new();
         let mut raw_rows = Vec::with_capacity(scanned.len());
-        for (values, dyn_markings) in scanned {
-            let mut label = static_row.clone();
-            match dyn_markings {
-                None => label = catalog.join(&label, unrevealable),
-                Some(map) => {
-                    for (prop, ids) in map.iter().filter(|(_, ids)| !ids.is_empty()) {
-                        let prop_label = ids_to_label(ids);
-                        if prop.is_empty() || prop == "*" {
-                            label = catalog.join(&label, &prop_label);
-                        } else {
-                            let entry = dynamic_cols.entry(prop.clone()).or_default();
-                            *entry = catalog.join(entry, &prop_label);
-                        }
-                    }
-                }
-            }
-            if label_flows_to_with_catalog(&label, clearance, catalog) {
+        for (values, markings) in scanned {
+            let label = self.row_label(markings.as_ref());
+            if self.shows(&label) {
                 row_labels.push(label);
                 raw_rows.push(
                     columns
@@ -272,38 +383,21 @@ impl Projection {
                 );
             }
         }
-
-        for (name, _, label) in columns.iter_mut() {
-            if let Some(dynamic) = dynamic_cols.get(name) {
-                *label = catalog.join(label, dynamic);
-            }
-        }
-        budget.charge_projection(columns, &raw_rows, clearance, Some(catalog))?;
-        view_table_labelled(&view.from.0, row_labels, columns, &raw_rows)
+        budget.charge_projection(&columns, &raw_rows, &self.reading, Some(&self.catalog))?;
+        view_table_labelled(&view.from.0, row_labels, &columns, &raw_rows)
             .map_err(|error| view_refusal(&view.view_id, error))
     }
-}
 
-pub(super) fn read(
-    view: &ViewIrV2,
-    object: &ViewObjectDescriptor,
-    grants: Grants<'_>,
-    scanned: &[SourceRow],
-    limit: Option<u32>,
-    publish_page: impl FnOnce(SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>,
-) -> Result<Rows, Refusal> {
-    let refused = |error: ViewError| view_refusal(&view.view_id, error);
-    let mut projection = Projection::new(view, object, grants);
-    let table = projection.table(view, scanned, &mut Budget::new())?;
-    publish_page(table)?
-        .query_view_with_declassify(
-            view,
-            &projection.clearance,
-            &projection.declassify_map,
-            limit,
-        )
-        .and_then(|answered| answered.json_rows())
-        .map_err(refused)
+    pub(super) fn read(
+        &self,
+        view: &ViewIrV2,
+        page: &ArrowSnapshotBus,
+        limit: Option<u32>,
+    ) -> Result<Rows, Refusal> {
+        page.query_view_with_declassify(view, &self.reading, &self.declassify, limit)
+            .and_then(|answered| answered.json_rows())
+            .map_err(|error| view_refusal(&view.view_id, error))
+    }
 }
 
 #[cfg(test)]

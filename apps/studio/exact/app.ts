@@ -14,7 +14,7 @@ import { assertHostBinding } from "./bindings.ts"
 import { changeSummary, changeTimeline, recordHistory, reportedField, sourceSummary } from "./record-history.ts"
 import { workActivity, workStream, workDirectory, intentHints } from "./studio-work-stream.ts"
 import { reviewLookup } from "./lookup.ts"
-import { installedWork } from "./installed-views.ts"
+import { installedWork, reportPage, showReport } from "./installed-views.ts"
 import { viewPage } from "./view-present.ts"
 import { reviewChange, reportEvidence } from "./view-review.ts"
 import { openDrawer, type purchasingRead } from "./installed.ts"
@@ -28,7 +28,7 @@ import { provenanceWeave } from "./provenance-weave.ts"
 import { pipelineShowcase } from "./pipeline-showcase.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
-import type { Send } from "./work-session.ts"
+import { hideProtected, type Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
 import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
 import type { Result, Storage } from "./app.contract.d.ts"
@@ -273,13 +273,20 @@ export async function session(persisted = "") {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
       const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin)
-      if (!tab.recovery()) return profile
+      if (!tab.recovery()) {
+        if (profile.signedOut) hideProtected()
+        return profile
+      }
     }
   } catch (error) {
-    if (!tab.recovery()) throw error
+    if (!tab.recovery()) {
+      hideProtected()
+      throw error
+    }
   }
   const recovery = tab.recovery()!
   const signedOut = recovery.reason === "UNAUTHORIZED"
+  hideProtected()
   return { ...empty, signedOut, accountUrl: studioOrigin + "/", orgDirect: true,
     pin: signedOut ? "" : JSON.stringify([recovery.actor, null]) }
 }
@@ -293,10 +300,12 @@ export function organizationDirectory(pin: string): Promise<OrganizationDirector
 }
 
 export function selectOrganization(pin: string, key: string) {
+  hideProtected()
   return tab.select(pin, key)
 }
 
 export function switchAccount(pin: string, destination: string) {
+  hideProtected()
   return tab.select(pin, destination, true).then(sessionResult)
 }
 
@@ -380,6 +389,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "workQueue") return loadQueue(workSend,adapters,...args as QueueInput).catch(unavailableQueue)
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
+  if (name === "showProtected" && args[0] === reportPage && !preview && exactHost() === "web")
+    return showReport(send,...args.slice(1) as [string,string,string,string])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string])
   if (name === "inspectImport") return importRecords(workSend,storage,...args as [string,string,string,string,string],"")
   if (name === "recordImport" && args[5]) return importRecords(workSend,storage,...args as [string,string,string,string,string,string])

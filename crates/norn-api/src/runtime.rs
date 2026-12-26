@@ -44,6 +44,7 @@ use crate::provision::{PROVISION_PATH, TrustedBase, admit_submission, authorize,
 use crate::refusal::{Refusal, RefusalDiagnostic};
 use crate::routes::{DefinitionsQuery, DefsResponse, get_defs};
 use crate::scope::{CellScope, ScopeQuery};
+use crate::view_routes::opening::{NornRevealedViews, REVEAL_VIEWS_PATH, reveal_views};
 use crate::view_routes::{NornViewRows, VIEW_PREFIX, query_view};
 
 pub const DEFAULT_LOCAL_CLOCK_MS: u64 = 1_767_225_600_000;
@@ -794,6 +795,20 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
+    pub fn reveal_views(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        body: &str,
+    ) -> Result<NornRevealedViews, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        self.host.cell()?.advance_to(self.clock.now());
+        with_actor(actor, || {
+            reveal_views(&self.host, (scope, actor_id), body, &PolicyObjectAccess)
+        })
+    }
+
     pub fn query_view(
         &self,
         scope: &ScopeQuery,
@@ -1078,6 +1093,17 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         if path == REPORT_PATH || path == ISSUES_PATH || issue_id_path(path).is_some() {
             return self.dispatch_issues(req, scope, params, actor);
+        }
+        if path == REVEAL_VIEWS_PATH && method == "POST" {
+            if params
+                .keys()
+                .any(|key| !matches!(key.as_str(), "orgId" | "environmentId"))
+            {
+                return HttpResponse::refusal(&Refusal::invalid(
+                    "unexpected view reveal parameter",
+                ));
+            }
+            return encode_json_result(self.reveal_views(scope, actor, &req.body));
         }
         if let Some(raw_view) = path.strip_prefix(VIEW_PREFIX) {
             if let Some(id) = raw_view.strip_suffix("/lookup") {

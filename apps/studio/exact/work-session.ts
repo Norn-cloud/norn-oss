@@ -8,6 +8,7 @@ import { recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 import { scopedPath } from "./installed.ts"
+import { hideReports } from "./shown-reports.ts"
 import { businessDay, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
@@ -197,6 +198,7 @@ let disclosureEpoch = 0
 export function hideProtected() {
   disclosureEpoch++
   revealed.clear()
+  hideReports()
 }
 
 export class StaleSelection extends Error {}

@@ -78,20 +78,32 @@ fn read<E: SqlEngine>(
     access: &dyn ObjectAccess,
 ) -> Result<NornViewRows, Refusal> {
     let page = ViewRequest::Page(None);
-    with_view(host, caller, view_id, page, access, |index, view, rows| {
-        let current = index.goal(&goal.goal_id) == Some(goal)
-            && view.access.as_deref() == Some(goal.access.as_str())
-            && goal
-                .objectives
-                .iter()
-                .filter(|objective| objective.view == view_id)
-                .all(|objective| objective.measure(view).is_some());
-        if current {
-            Ok(rows)
-        } else {
-            Err(snapshot_moved())
-        }
-    })
+    with_view(
+        host,
+        caller,
+        view_id,
+        page,
+        access,
+        |index, view, rows, _| {
+            if goal.objectives.iter().any(|objective| {
+                objective.view == view_id && rows.withheld.contains(&objective.column)
+            }) {
+                return Err(withheld());
+            }
+            let current = index.goal(&goal.goal_id) == Some(goal)
+                && view.access.as_deref() == Some(goal.access.as_str())
+                && goal
+                    .objectives
+                    .iter()
+                    .filter(|objective| objective.view == view_id)
+                    .all(|objective| objective.measure(view).is_some());
+            if current {
+                Ok(rows)
+            } else {
+                Err(snapshot_moved())
+            }
+        },
+    )
 }
 
 fn read_all<'a, E: SqlEngine>(

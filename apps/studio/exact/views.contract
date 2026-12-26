@@ -1,5 +1,6 @@
 use IconControl, IconLarge, PillAction, PrimaryAction, TextField, glyph, Writing, glyphDir from "./controls.contract"
 use ReviewAlert, ReviewReceipt, ReviewRow, ReviewSearch, ReviewReadings, ReviewSource from "./review.contract"
+use PageNotice from "./shell.contract"
 use StudioPanes, ViewMetric from "./studio-panes.contract"
 use StatusPill, Well, tagInk from "./registry.contract"
 
@@ -86,6 +87,9 @@ shape InstalledPage
   rows: InstalledRow[]
   limit: number
   atLimit: bool
+  locked: string
+  until: string
+  hideAfter: number
   incomplete: bool
 
 shape SubmittedPage
@@ -106,6 +110,9 @@ shape StoredEvidence
   hasPageTotals: bool
   pages: SubmittedPage[]
   pairs: RepeatedLine[]
+
+shape ShowResult
+  status: string
 
 shape ReportResult
   status: string
@@ -172,6 +179,46 @@ component ViewEmpty
       if message != ""
         text message max-width=328 font="type.row" color="ink.muted" text-align="center"
 
+component ProtectedView
+  props
+    page: InstalledPage
+    reloadPage: action
+  mutation answer as shape ShowResult then finish
+  state reason = ""
+  derive refused = match answer { case some(r) => r.status == "denied", case none => false }
+  derive tooLong = match answer { case some(r) => r.status == "long", case none => false }
+  action edit(value: string)
+    if !pending(answer)
+      reason = value
+      answer = none
+  action show
+    if !pending(answer) and reason.trim() != ""
+      send answer = showProtected("installed-report", page.pin, page.id, "reason", reason)
+  action finish
+    match answer
+      case some(r)
+        if r.status == "confirmed"
+          reason = ""
+          reloadPage()
+      case none
+        answer = none
+  view
+    if page.until != ""
+      PageNotice(title=t("Protected values are shown for two minutes. Your name and reason were recorded."), detail="", urgent=false, tid="view-opened")
+    else if page.locked == "hidden"
+      text t("Some details are hidden from you") font="type.row" color="ink.muted" role="status" testId="view-hidden-columns"
+    else if page.locked != ""
+      PageNotice(title=(page.locked == "report" ? t("This view has protected values") : t("Some columns have protected values")), detail=t("Give a reason to show them. Your name and the reason are recorded."), urgent=false, tid="view-protected")
+        input class=TextField value=reason input=edit disabled=pending(answer) aria-label=t("Reason") placeholder=t("Reason") flex=1 testId="view-show-reason"
+        button class=PrimaryAction press=show disabled=(pending(answer) or reason.trim() == "") testId="view-show"
+          text (pending(answer) ? t("Opening…") : t("Show"))
+      if tooLong
+        text t("Use at most 500 characters.") font="type.row" color="ink.rose" role="alert" testId="view-show-long"
+      else if refused
+        ReviewAlert(title=t("You don’t have permission to show these values."), message="", code="", actionLabel="", act=show, tid="view-show-denied", actionTid="view-show-denied-retry")
+      else if failed(answer)
+        ReviewAlert(title=t("Couldn’t show the values, so they stay hidden. Try again."), message="", code="", actionLabel="", act=show, tid="view-show-failed", actionTid="view-show-retry")
+
 shape ViewLanguage
   lang: string
 
@@ -214,6 +261,14 @@ component InstalledViews
   derive operation = match first(pages) { case some(p) => (draftMode == "open" or draftMode == "correct" or draftMode == "recover_correction" ? p.canSubmit : p.canDecide) and (draftKey == "" or p.rows.map(r => r.key).includes(draftKey)) ? draftMode : "", case none => "" }
   derive detailOpen = linkedRow != "" or picked != "" or (operation != "" and draftKey != "")
   derive scope = match first(pages) { case some(p) => p.pin, case none => "" }
+  derive shownUntil = match first(pages) { case some(p) => p.until, case none => "" }
+  derive hideAfter = match first(pages) { case some(p) => p.hideAfter, case none => 0 }
+  state hidden = ""
+  action conceal
+    hidden = shownUntil
+    reloadPage()
+  task hideShown when shownUntil != "" and hidden != shownUntil key=shownUntil
+    after(hideAfter, conceal)
   action followRow
     picked = linkedRow
     panel = initialPanel
@@ -284,7 +339,7 @@ component InstalledViews
         button class=PillAction press=enter("", "") align-self="flex-start" gap=6 testId="views-back"
           image glyph("layers") class=IconControl aria-hidden=true
           text t("All views")
-      else if loading
+      else if loading or (shownUntil != "" and hidden == shownUntil)
         children
       else
         match first(pages)
@@ -343,7 +398,11 @@ component InstalledViews
                   ReviewAlert(title=t("This draft is unavailable. The report or your access has changed."), message="", code="", actionLabel=t("Discard draft"), act=stopReview, tid="draft-unavailable", actionTid="discard-draft")
                 if message != "" and receipt != ""
                   ReviewReceipt(message=message, receipt=receipt, receiptLabel=t("Receipt"), copyLabel=t("Copy"), copiedLabel=t("Copied"), dismissLabel=t("Dismiss"), dismiss=dismiss, tid="review-outcome")
-                if p.rows.length == 0 and operation == ""
+                if p.until != "" or p.locked != ""
+                  ProtectedView(page=p, reloadPage=reloadPage)
+                if p.locked == "report"
+                  view display="none"
+                else if p.rows.length == 0 and operation == ""
                   ViewEmpty(title=t("No visible rows"), message=(p.incomplete ? t("Review the stored summaries before trying again.") : p.review and p.canSubmit ? t("Add a report summary to start an independent review.") : t("This view returned no rows for your current access.")), icon="inbox", tid="view-empty")
                 else
                   ViewRows(page=p, rows=p.rows.filter(r => r.latest and (segment == "all" or (segment == "pending" and r.status == "pending") or (segment == "issues" and r.flagged)) and r.search.includes(query)), narrow=narrow, picked=(operation != "" and draftKey != "" ? draftKey : picked), draftText=draftText, editDraft=editDraft, filter=filter, segment=segment, panel=panel, inspected=inspect, identity=identity, mode=operation, selectRow=selectRow, rowsMatching=rowsMatching, showGroup=showGroup, clearFilters=clearFilters, back=list, seePanel=seePanel, inspectField=inspectField, startReview=startReview, stopReview=stopReview, complete=complete)
