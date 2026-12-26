@@ -902,8 +902,7 @@ pub(crate) struct Cursor {
     pub(crate) q: String,
     pub(crate) s: String,
     pub(crate) a: String,
-    pub(crate) c: u64,
-    pub(crate) r: Option<(u64, u64)>,
+    pub(crate) r: String,
     #[serde(skip)]
     pub(crate) p: String,
 }
@@ -921,9 +920,20 @@ impl Cursor {
         let (header, position) = text.split_once('.')?;
         let mut cursor = serde_json::from_slice::<Self>(&URL_SAFE_NO_PAD.decode(header).ok()?)
             .ok()
-            .filter(|cursor| cursor.v == 2)?;
+            .filter(|cursor| cursor.v == 3)?;
         cursor.p = String::from_utf8(URL_SAFE_NO_PAD.decode(position).ok()?).ok()?;
         Some(cursor)
+    }
+
+    pub(crate) fn sealed(version: (u64, Option<(u64, u64)>)) -> String {
+        norn_cell::compute::lineage::keyed_lineage_handle(
+            CURSOR_KEY,
+            &format!("version:{version:?}"),
+        )
+    }
+
+    pub(crate) fn continues(&self, version: (u64, Option<(u64, u64)>)) -> bool {
+        self.r == Self::sealed(version)
     }
 
     pub(crate) fn actor_digest(actor: &str) -> String {

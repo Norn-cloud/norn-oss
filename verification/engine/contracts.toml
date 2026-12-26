@@ -153,13 +153,19 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 [layers.durable]
 requires = ["commit"]
 laws = ["strict-serializability", "classification-version", "acknowledged-durability", "recovery", "migration", "restore", "fork-isolation", "retention"]
-sources = ["crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/link_lineage.rs", "crates/norn-cell/src/record_proof.rs", "crates/norn-cell/src/kept_count.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs", "crates/norn-cell/src/companion.rs", "crates/norn-cell/src/sight_restore.rs", "crates/norn-cell/src/read/late_markings.rs", "crates/norn-cell/src/store/marking_changes.rs", "crates/norn-cell/src/engine_release.rs"]
-units = ["crates/norn-cell/src/companion_core.rs", "crates/norn-cell/src/count_groups.rs", "crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "crates/norn-cell/src/record_vouch.rs", "crates/norn-cell/src/review_subjects.rs", "spock:traces"]
+sources = ["crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/link_lineage.rs", "crates/norn-cell/src/record_proof.rs", "crates/norn-cell/src/kept_count.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/engine/reader.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs", "crates/norn-cell/src/companion.rs", "crates/norn-cell/src/sight_restore.rs", "crates/norn-cell/src/read/late_markings.rs", "crates/norn-cell/src/store/marking_changes.rs", "crates/norn-cell/src/engine_release.rs"]
+units = ["crates/norn-cell/src/companion_core.rs", "crates/norn-cell/src/count_groups.rs", "crates/norn-cell/src/engine/snapshot_core.rs", "crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "crates/norn-cell/src/record_vouch.rs", "crates/norn-cell/src/review_subjects.rs", "spock:traces"]
 gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions and recovery correspondence"
 
 [layers.durable.callers]
 "crates/norn-cell/src/companion_core.rs#padding" = ["crates/norn-cell/src/companion.rs::seal"]
 "crates/norn-cell/src/companion_core.rs#within" = ["crates/norn-cell/src/sight_restore.rs::read_sights"]
+"crates/norn-cell/src/engine/snapshot_core.rs#changed_outside" = ["crates/norn-cell/src/engine/reader.rs::outside_change"]
+"crates/norn-cell/src/engine/snapshot_core.rs#changed_rows" = ["crates/norn-cell/src/engine/reader.rs::rows_changed"]
+"crates/norn-cell/src/engine/snapshot_core.rs#ends_snapshot" = ["crates/norn-cell/src/engine/reader.rs::end"]
+"crates/norn-cell/src/engine/snapshot_core.rs#may_read" = ["crates/norn-cell/src/engine/reader.rs::prepare"]
+"crates/norn-cell/src/engine/snapshot_core.rs#opening_number" = ["crates/norn-cell/src/engine/reader.rs::fresh_number"]
+"crates/norn-cell/src/engine/snapshot_core.rs#settled_changes" = ["crates/norn-cell/src/engine/reader.rs::begin"]
 "crates/norn-cell/src/history_selection.rs#decode_high_water" = ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"]
 "crates/norn-cell/src/history_selection.rs#receipt_last_sequence" = ["crates/norn-cell/src/read/ledger.rs::HostReader::verify_ledger_streaming", "crates/norn-cell/src/store.rs::HostStore::commit_guarded_inner"]
 "crates/norn-cell/src/history_selection.rs#select_known_version" = ["crates/norn-cell/src/history.rs::HostReader::fact_evidence_known_at_with_budget"]
@@ -364,6 +370,42 @@ layer = "delivery"
 unit = "crates/norn-cell-rivet/src/live_delivery.rs"
 law = "reconnect"
 guard = "crate::live_delivery::names_one_cell"
+
+[mediation."crates/norn-cell/src/engine/reader.rs::begin -> execute_batch"]
+layer = "durable"
+unit = "crates/norn-cell/src/engine/snapshot_core.rs"
+law = "strict-serializability"
+guard = "crate::engine::snapshot_core::settled_changes"
+
+[mediation."crates/norn-cell/src/engine/reader.rs::begin -> query_row"]
+layer = "durable"
+unit = "crates/norn-cell/src/engine/snapshot_core.rs"
+law = "strict-serializability"
+guard = "crate::engine::snapshot_core::settled_changes"
+
+[mediation."crates/norn-cell/src/engine/reader.rs::end -> execute_batch"]
+layer = "durable"
+unit = "crates/norn-cell/src/engine/snapshot_core.rs"
+law = "strict-serializability"
+guard = "crate::engine::snapshot_core::ends_snapshot"
+
+[mediation."crates/norn-cell/src/engine/reader.rs::prepare -> execute_batch"]
+layer = "durable"
+unit = "crates/norn-cell/src/engine/snapshot_core.rs"
+law = "strict-serializability"
+guard = "crate::engine::snapshot_core::may_read"
+
+[mediation."crates/norn-cell/src/engine/reader.rs::fresh_number -> query_row"]
+layer = "durable"
+unit = "crates/norn-cell/src/engine/snapshot_core.rs"
+law = "recovery"
+guard = "crate::engine::snapshot_core::opening_number"
+
+[mediation."crates/norn-cell/src/engine/reader.rs::outside_change -> query_row"]
+layer = "durable"
+unit = "crates/norn-cell/src/engine/snapshot_core.rs"
+law = "recovery"
+guard = "crate::engine::snapshot_core::changed_outside"
 
 [mediation."crates/norn-cell/src/history.rs::HostReader::load_snapshot_row -> query_optional"]
 layer = "durable"

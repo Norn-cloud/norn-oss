@@ -583,6 +583,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         self.host.prove_next_records(self.clock_ms())
     }
 
+    pub fn close_idle_reads(&self) {
+        self.host.close_idle_reads();
+    }
+
     pub fn shrink_memory(&self) {
         self.host.shrink_memory();
     }
@@ -716,7 +720,14 @@ impl<E: SqlEngine> CellRuntime<E> {
         let actor_id = actor.map(|a| a.user_id.as_str());
         let access = PolicyObjectAccess;
         with_actor(actor, || {
-            get_queried_object(&self.host, scope, actor_id, object_type, id, &access)
+            get_queried_object(
+                &self.host.reads(),
+                scope,
+                actor_id,
+                object_type,
+                id,
+                &access,
+            )
         })
     }
 
@@ -731,7 +742,14 @@ impl<E: SqlEngine> CellRuntime<E> {
         let actor_id = actor.map(|a| a.user_id.as_str());
         let access = PolicyObjectAccess;
         with_actor(actor, || {
-            get_object_query(&self.host, scope, actor_id, object_type, query, &access)
+            get_object_query(
+                &self.host.reads(),
+                scope,
+                actor_id,
+                object_type,
+                query,
+                &access,
+            )
         })
     }
 
@@ -1289,7 +1307,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                         .and_then(|_epoch| {
                             with_actor(actor, || {
                                 crate::object_routes::lineage::get_object_lineage(
-                                    &self.host,
+                                    &self.host.reads(),
                                     scope,
                                     actor.map(|a| a.user_id.as_str()),
                                     &object_type,

@@ -128,6 +128,17 @@
     "proof:permitted_sum_is_the_full_count": "proof fn permitted_sum_is_the_full_count<K, G>(\n        records: Map<K, G>, permitted: spec_fn(G) -> bool, groups: Seq<G>, kept: Seq<Counted>,\n    )\n        requires\n            groups.no_duplicates(), kept_for(records, permitted, groups, kept),\n            forall |id: K| records.contains_key(id) ==> groups.contains(#[trigger] records[id]),\n        ensures permitted_sum(kept) == visible(records, permitted).len(),",
     "with_group": "r => ensures\n    r matches Some(next) ==> next as int == total + (if group.permitted { group.records as int } else { 0int }),"
   },
+  "crates/norn-cell/src/engine/snapshot_core.rs": {
+    "@specification": "ec60b057ad7060bfac3fd2202f4dcdf64c6c7dd2daba2ebbb7f24be86777df9c",
+    "changed_outside": "r => ensures\n    r == outside(seen, now, changes),",
+    "changed_rows": "r => ensures\n    r == (rebuilt || before != after),",
+    "ends_snapshot": "r => ensures\n    r == (began && in_transaction),",
+    "may_read": "r => ensures\n    r == (read_only && !in_transaction),",
+    "opening_number": "r => ensures\n    (r is Some) == (0 <= drawn <= 9_007_199_254_740_991),\n    r matches Some(number) ==> number as int == drawn as int,",
+    "proof:a_change_without_an_own_save_is_noticed": "proof fn a_change_without_an_own_save_is_noticed(version: i64, now: i64, changes: u64)\n        requires version != now,\n        ensures outside(Some((version, changes)), now, changes),",
+    "proof:an_unchanged_file_keeps_its_opening": "proof fn an_unchanged_file_keeps_its_opening(seen: Option<(i64, u64)>, now: i64, changes: u64)\n        requires seen matches Some((version, _)) ==> version == now,\n        ensures !outside(seen, now, changes),",
+    "settled_changes": "r => ensures\n    (r is Some) == (before == after),\n    r matches Some(changes) ==> changes == before && changes == after,"
+  },
   "crates/norn-cell/src/history_selection.rs": {
     "@specification": "3040d7a24b070b29ebb5e927eb6b725c3634eb66c834f4fdeaa2645e3d05f4ec",
     "decode_high_water": "r => ensures\n    r == match raw {\n        None => Some(0u64),\n        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },\n    },",

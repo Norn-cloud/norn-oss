@@ -211,6 +211,13 @@ pub fn validate_bindings_ref(sql: &str, params: &[SqlValueRef<'_>]) -> Result<()
     Ok(())
 }
 
+#[cfg(feature = "native")]
+mod reader;
+#[cfg(feature = "native")]
+mod snapshot_core;
+mod state;
+pub use state::{ReaderSource, StoreState};
+
 pub trait SqlEngine {
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError>;
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError>;
@@ -232,6 +239,24 @@ pub trait SqlEngine {
         Ok(None)
     }
     fn shrink_memory(&self) {}
+    fn reader_source(&self) -> Option<ReaderSource> {
+        None
+    }
+    fn open_reader(_: &ReaderSource) -> Result<Self, CellError>
+    where
+        Self: Sized,
+    {
+        Err(state::snapshot_unavailable())
+    }
+    fn begin_snapshot(&self, _: std::time::Duration) -> Result<(), CellError> {
+        Err(state::snapshot_unavailable())
+    }
+    fn end_snapshot(&self) -> bool {
+        true
+    }
+    fn snapshot_expired(&self) -> bool {
+        false
+    }
     fn external_data_version(&self) -> Result<Option<u64>, CellError> {
         Ok(match self.read_isolation() {
             ReadIsolation::ExclusiveSynchronous => Some(0),
@@ -438,11 +463,12 @@ impl SqlEngine for NoEngine {
 #[cfg(feature = "native")]
 mod native {
     use std::cell::Cell;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     };
+    use std::time::{Duration, Instant};
 
     use rusqlite::config::DbConfig;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -450,8 +476,8 @@ mod native {
     use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
     use super::{
-        ReadIsolation, SqlEngine, SqlValue, SqlValueRef, validate_bindings, validate_bindings_ref,
-        validate_value,
+        ReadIsolation, ReaderSource, SqlEngine, SqlValue, SqlValueRef, StoreState, reader,
+        validate_bindings, validate_bindings_ref, validate_value,
     };
     use crate::CellError;
 
@@ -471,6 +497,24 @@ mod native {
         journal_mode: Cell<Option<&'static str>>,
         reading: Cell<bool>,
         checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
+        state: Arc<StoreState>,
+        shared_path: Option<PathBuf>,
+        write_ahead: Cell<bool>,
+        seen: Cell<Option<(i64, u64)>>,
+        rebuilt: Cell<bool>,
+        held: Cell<Option<(u64, u64)>>,
+        began: Cell<bool>,
+        deadline: Arc<Mutex<Option<Instant>>>,
+    }
+
+    const READER_STATEMENTS: usize = 64;
+    const DEADLINE_STEPS: i32 = 4_096;
+
+    fn passed(deadline: &Mutex<Option<Instant>>) -> bool {
+        deadline
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|until| Instant::now() >= until)
     }
 
     fn retained_table(table: &str) -> bool {
@@ -539,6 +583,7 @@ mod native {
                     Authorization::Allow
                 }
             }))?;
+            let state = Arc::new(StoreState::opened_as(reader::fresh_number(&conn)?));
             Ok(Self {
                 conn,
                 user_sql,
@@ -547,7 +592,57 @@ mod native {
                 journal_mode: Cell::new(None),
                 reading: Cell::new(false),
                 checkpoint_key: None,
+                state,
+                shared_path: None,
+                write_ahead: Cell::new(false),
+                seen: Cell::new(None),
+                rebuilt: Cell::new(false),
+                held: Cell::new(None),
+                began: Cell::new(false),
+                deadline: Arc::default(),
             })
+        }
+
+        fn run_batch(&self, sql: &str) -> Result<(), CellError> {
+            let mut batch = rusqlite::Batch::new(&self.conn, sql);
+            while let Some(mut stmt) =
+                rusqlite::fallible_iterator::FallibleIterator::next(&mut batch)?
+            {
+                self.next_statement();
+                let mut rows = stmt.raw_query();
+                while rows.next()?.is_some() {}
+            }
+            Ok(())
+        }
+
+        fn write_alone<T>(
+            &self,
+            run: impl FnOnce() -> Result<T, CellError>,
+        ) -> Result<T, CellError> {
+            if !self.conn.is_autocommit() {
+                return run();
+            }
+            let _turn = self.state.publishing();
+            let before = self.conn.total_changes();
+            let out = run();
+            if self.changed_rows(before) {
+                self.state.raise();
+            }
+            out
+        }
+
+        fn changed_rows(&self, before: u64) -> bool {
+            reader::rows_changed(&self.conn, self.rebuilt.replace(false), before)
+        }
+
+        fn notice_outside_writes(&self) -> Result<(), CellError> {
+            let (now, outside) = reader::outside_change(&self.conn, self.seen.get(), 0)?;
+            if outside {
+                self.state
+                    .changed_outside(reader::fresh_number(&self.conn)?);
+            }
+            self.seen.set(Some((now, 0)));
+            Ok(())
         }
 
         fn backup_into(&self, dst: &mut Connection, label: &str) -> Result<(), CellError> {
@@ -569,13 +664,15 @@ mod native {
         pub fn open(path: &Path, options: crate::store::StoreOptions) -> Result<Self, CellError> {
             let mut engine = Self::configured(Connection::open(path)?)?;
             engine.checkpoint_key = options.checkpoint_key;
+            engine.shared_path =
+                (options.journal_mode == crate::store::JournalMode::Wal).then(|| path.to_owned());
             crate::engine_release::admission(&engine)?;
             engine.journal_mode.set(Some(match options.journal_mode {
                 crate::store::JournalMode::Delete => "DELETE",
                 crate::store::JournalMode::Wal => "WAL",
             }));
             engine.conn.execute_batch(
-                "PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA busy_timeout = 5000; PRAGMA wal_autocheckpoint = 1000",
+                "PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA busy_timeout = 5000; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 8388608",
             )?;
             let cache = options.cache_pages.map_or_else(
                 || format!("-{}", crate::store::DEFAULT_CACHE_KIB),
@@ -829,6 +926,64 @@ mod native {
         fn checkpoint_key(&self) -> Option<crate::open_checkpoint::CheckpointKey> {
             self.checkpoint_key
         }
+        fn reader_source(&self) -> Option<ReaderSource> {
+            let path = self.shared_path.clone().filter(|_| self.write_ahead.get());
+            path.map(|path| ReaderSource {
+                path,
+                state: Arc::clone(&self.state),
+                checkpoint_key: self.checkpoint_key,
+            })
+        }
+        fn open_reader(source: &ReaderSource) -> Result<Self, CellError> {
+            let mut engine = Self::open_read_only(&source.path)?;
+            engine
+                .conn
+                .set_prepared_statement_cache_capacity(READER_STATEMENTS);
+            reader::prepare(&engine.conn)?;
+            engine.state = Arc::clone(&source.state);
+            engine.checkpoint_key = source.checkpoint_key;
+            let deadline = Arc::clone(&engine.deadline);
+            engine
+                .conn
+                .progress_handler(DEADLINE_STEPS, Some(move || passed(&deadline)))?;
+            Ok(engine)
+        }
+        fn begin_snapshot(&self, longest: Duration) -> Result<(), CellError> {
+            if !self.end_snapshot() {
+                return Err(super::state::snapshot_unavailable());
+            }
+            let _turn = self.state.opening();
+            let opened = || -> Result<(u64, u64), CellError> {
+                let changes = reader::begin(&self.conn, &self.state, &self.began)?;
+                let (now, outside) = reader::outside_change(&self.conn, self.seen.get(), changes)?;
+                if outside {
+                    self.state
+                        .changed_outside(reader::fresh_number(&self.conn)?);
+                }
+                self.seen.set(Some((now, changes)));
+                Ok(self.state.revision())
+            }();
+            match opened {
+                Ok(revision) => {
+                    self.held.set(Some(revision));
+                    *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Instant::now().checked_add(longest);
+                    Ok(())
+                }
+                Err(error) => {
+                    let _usable = self.end_snapshot();
+                    Err(error)
+                }
+            }
+        }
+        fn end_snapshot(&self) -> bool {
+            *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            self.held.set(None);
+            reader::end(&self.conn, self.began.replace(false))
+        }
+        fn snapshot_expired(&self) -> bool {
+            passed(&self.deadline)
+        }
         fn read_snapshot<T>(
             &self,
             f: impl FnOnce() -> Result<T, CellError>,
@@ -848,9 +1003,10 @@ mod native {
         }
         fn admitted(&self) -> Result<(), CellError> {
             if let Some(mode) = self.journal_mode.take() {
-                let _applied: String =
+                let applied: String =
                     self.conn
                         .query_row(&format!("PRAGMA journal_mode = {mode}"), [], |r| r.get(0))?;
+                self.write_ahead.set(applied.eq_ignore_ascii_case("wal"));
             }
             Ok(())
         }
@@ -868,12 +1024,14 @@ mod native {
             f()
         }
         fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
+            if let Some(held) = self.held.get() {
+                return Ok(Some(held));
+            }
             if !self.conn.is_autocommit() && !self.reading.get() {
                 return Ok(None);
             }
-            Ok(self
-                .external_data_version()?
-                .map(|ext| (self.conn.total_changes(), ext)))
+            self.notice_outside_writes()?;
+            Ok(Some(self.state.revision()))
         }
         fn shrink_memory(&self) {
             if self.conn.is_autocommit() {
@@ -882,12 +1040,11 @@ mod native {
         }
         fn external_data_version(&self) -> Result<Option<u64>, CellError> {
             let _c = StatementCount::start(&self.conn, &[]);
-            let ext: i64 = self
-                .conn
-                .query_row("PRAGMA data_version", [], |r| r.get(0))?;
-            u64::try_from(ext)
-                .map(Some)
-                .map_err(|_neg| CellError::OutOfRange("SQLite cache revision"))
+            if let Some((_, opened)) = self.held.get() {
+                return Ok(Some(opened));
+            }
+            self.notice_outside_writes()?;
+            Ok(Some(self.state.revision().1))
         }
         fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
             let _c = StatementCount::start(&self.conn, params);
@@ -895,10 +1052,12 @@ mod native {
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
             self.next_statement();
-            self.conn
-                .prepare_cached(sql)?
-                .execute(rusqlite::params_from_iter(params))?;
-            Ok(())
+            self.write_alone(|| {
+                self.conn
+                    .prepare_cached(sql)?
+                    .execute(rusqlite::params_from_iter(params))?;
+                Ok(())
+            })
         }
         fn execute_ref(&self, sql: &str, params: &[SqlValueRef<'_>]) -> Result<(), CellError> {
             let _c = StatementCount::start_ref(&self.conn, params);
@@ -906,10 +1065,12 @@ mod native {
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
             self.next_statement();
-            self.conn
-                .prepare_cached(sql)?
-                .execute(rusqlite::params_from_iter(params))?;
-            Ok(())
+            self.write_alone(|| {
+                self.conn
+                    .prepare_cached(sql)?
+                    .execute(rusqlite::params_from_iter(params))?;
+                Ok(())
+            })
         }
         fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
             let _c = StatementCount::start(&self.conn, params);
@@ -982,19 +1143,13 @@ mod native {
             validate_bindings(sql, &[])?;
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
-            if !self.definitions.load(Ordering::Relaxed) {
-                self.conn.execute_batch(sql)?;
-                return Ok(());
-            }
-            let mut batch = rusqlite::Batch::new(&self.conn, sql);
-            while let Some(mut stmt) =
-                rusqlite::fallible_iterator::FallibleIterator::next(&mut batch)?
-            {
-                self.next_statement();
-                let mut rows = stmt.raw_query();
-                while rows.next()?.is_some() {}
-            }
-            Ok(())
+            self.rebuilt.set(true);
+            self.write_alone(|| {
+                if self.definitions.load(Ordering::Relaxed) {
+                    return self.run_batch(sql);
+                }
+                Ok(self.conn.execute_batch(sql)?)
+            })
         }
         fn transaction<T, X: From<CellError>>(
             &self,
@@ -1005,9 +1160,16 @@ mod native {
             }
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
                 .map_err(CellError::from)?;
+            let before = self.conn.total_changes();
+            self.rebuilt.set(false);
             match f() {
                 Ok(v) => {
-                    tx.commit().map_err(CellError::from)?;
+                    let turn = self.changed_rows(before).then(|| self.state.publishing());
+                    let ended = tx.commit();
+                    if turn.is_some() {
+                        self.state.raise();
+                    }
+                    ended.map_err(CellError::from)?;
                     Ok(v)
                 }
                 Err(e) if self.conn.is_autocommit() => Err(e),

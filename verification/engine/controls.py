@@ -33,6 +33,7 @@ PROJECTION = "crates/norn-api/src/privacy/projection_core.rs"
 STORE = "crates/norn-cell/src/marking_evidence.rs"
 VOUCH = "crates/norn-cell/src/record_vouch.rs"
 COUNTS = "crates/norn-cell/src/count_groups.rs"
+SNAPSHOTS = "crates/norn-cell/src/engine/snapshot_core.rs"
 SUBJECTS = "crates/norn-cell/src/review_subjects.rs"
 FUEL = "crates/norn-core/src/fuel_core.rs"
 VERSION_HANDOFF = "verification/engine/version_handoff.rs"
@@ -614,6 +615,24 @@ CONTROLS = [
      "(Some(kept), Some(now)) => kept == now,", "(Some(_), Some(_)) => true,"),
     ("skip-a-commit", "information-flow", COUNTS, "counted_after_commit",
      "kept.commit.checked_add(1)", "kept.commit.checked_add(2)"),
+    ("accept-a-moved-snapshot", "information-flow", SNAPSHOTS, "settled_changes",
+     "before == after", "true"),
+    ("refuse-every-snapshot", "progress", SNAPSHOTS, "settled_changes",
+     "before == after", "false"),
+    ("miss-an-outside-change", "information-flow", SNAPSHOTS, "changed_outside",
+     "version != now", "false"),
+    ("take-an-own-save-for-an-outside-change", "feature-completeness", SNAPSHOTS, "changed_outside",
+     "at == changes", "true"),
+    ("miss-changed-rows", "information-flow", SNAPSHOTS, "changed_rows",
+     "rebuilt ||", "rebuilt &&"),
+    ("read-on-a-writing-connection", "execution-refinement", SNAPSHOTS, "may_read",
+     "read_only &&", "true &&"),
+    ("read-inside-a-transaction", "execution-refinement", SNAPSHOTS, "may_read",
+     "!in_transaction", "true"),
+    ("end-a-running-save", "execution-refinement", SNAPSHOTS, "ends_snapshot",
+     "began &&", "true &&"),
+    ("accept-an-opening-number-too-large", "execution-refinement", SNAPSHOTS, "opening_number",
+     "drawn <= 9_007_199_254_740_991", "true"),
     ("accept-another-version", "information-flow", STORE, "accept_slot",
      "if version != self.version", "if false"),
     ("accept-excess-slots", "information-flow", STORE, "accept_slot",

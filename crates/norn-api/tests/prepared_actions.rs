@@ -143,7 +143,7 @@ fn saved(cell: &LocalCell, id: usize) -> u64 {
     let reader = LocalActor::new("reader-1", vec!["reader".to_owned()]);
     let record = with_actor(Some(&reader), || {
         get_queried_object(
-            cell.host(),
+            &cell.host().reads(),
             &demo_query(),
             Some("reader-1"),
             "desk.Note",

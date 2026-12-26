@@ -66,6 +66,8 @@ mod opened_reports;
 #[cfg(not(target_arch = "wasm32"))]
 mod optional_links;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+mod parallel_reads;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 mod prepared_actions;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]

@@ -625,6 +625,7 @@ export interface operations {
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   apply_cell_definitions: {
@@ -674,6 +675,7 @@ export interface operations {
     responses: {
       200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $TimedActions.Type } }
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   provision_cell: {
@@ -711,6 +713,7 @@ export interface operations {
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   evaluate_goal: {
@@ -730,6 +733,7 @@ export interface operations {
       422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       501: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   guest_access: {
@@ -947,6 +951,7 @@ export interface operations {
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   reveal_object_property: {
@@ -985,6 +990,7 @@ export interface operations {
       422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       501: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   query_view: {
@@ -1005,6 +1011,7 @@ export interface operations {
       422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       501: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   query_decision: {
@@ -1019,6 +1026,7 @@ export interface operations {
       200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $query_decision$200$0.Type } }
       400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   lookup_view: {
@@ -1038,6 +1046,7 @@ export interface operations {
       422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       501: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
 }

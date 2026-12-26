@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::engine::SqlEngine;
@@ -16,8 +15,6 @@ use crate::scope::ScopeQuery;
 
 pub const REVEAL_VIEWS_PATH: &str = "/v1/views/reveal";
 pub const MAX_REVEALED_VIEWS: usize = 8;
-const OPENING_ATTEMPTS: usize = 8;
-pub(super) const OPENING_RECORDS: usize = 40_000;
 
 #[doc = " One view to open: a page of it, or the row of one complete key."]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, ToSchema)]
@@ -170,31 +167,6 @@ fn same_request(first: &OpenedReports, now: &OpenedReports) -> bool {
         })
 }
 
-fn settled_within<T>(
-    mut attempt: impl FnMut(&Cell<usize>) -> Result<T, Refusal>,
-) -> Result<T, Refusal> {
-    let moved = snapshot_moved().code;
-    let read = Cell::new(0);
-    for _ in 1..OPENING_ATTEMPTS {
-        match attempt(&read) {
-            Err(refusal) if refusal.code == moved && read.get() < OPENING_RECORDS => {}
-            settled => return settled,
-        }
-    }
-    attempt(&read)
-}
-
-fn moved_between(views: usize) -> impl Fn(Refusal) -> Refusal {
-    let moved = snapshot_moved().code;
-    move |mut refusal| {
-        if views > 1 && refusal.code == moved {
-            "the data changed while the views were read; try again, or open fewer views at once"
-                .clone_into(&mut refusal.explanation);
-        }
-        refusal
-    }
-}
-
 #[utoipa::path(post, path = "/v1/views/reveal", operation_id = "reveal_views", params(ScopeQuery), request_body = NornViewsRevealRequest,
     responses(
         (status = 200, description = "Every asked view with its protected values, read at one snapshot, and the ledger receipt of the opening: who, what, when and why.", body = NornRevealedViews),
@@ -205,7 +177,8 @@ fn moved_between(views: usize) -> impl Fn(Refusal) -> Refusal {
         (status = 413, description = "A view's object type exceeds the scan bound.", body = Refusal),
         (status = 422, description = "A view's program refused the read (`view.refused`).", body = Refusal),
         (status = 500, description = "Host failure.", body = Refusal),
-        (status = 501, description = "Views are unavailable on this host.", body = Refusal)
+        (status = 501, description = "Views are unavailable on this host.", body = Refusal),
+        (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the views took too long to read together, and none is opened in part.", body = Refusal)
     )
 )]
 pub fn reveal_views<E: SqlEngine>(
@@ -215,37 +188,22 @@ pub fn reveal_views<E: SqlEngine>(
     access: &dyn ObjectAccess,
 ) -> Result<NornRevealedViews, Refusal> {
     let request = NornViewsRevealRequest::parse(body)?;
-    settled_within(|read| open_once(host, caller, &request, access, read))
-        .map_err(moved_between(request.views.len()))
-}
-
-fn open_once<E: SqlEngine>(
-    host: &DevHost<E>,
-    caller: (&ScopeQuery, Option<&str>),
-    request: &NornViewsRevealRequest,
-    access: &dyn ObjectAccess,
-    records: &Cell<usize>,
-) -> Result<NornRevealedViews, Refusal> {
-    let mut reads: Vec<(NornViewRows, ReadOf)> = Vec::with_capacity(request.views.len());
-    for view in &request.views {
-        let key = view.key.clone().map(|key| NornViewLookup { key });
-        let read = with_view(
-            host,
-            caller,
-            &view.view_id,
-            ViewRequest::Open(view.limit, key.as_ref(), records),
-            access,
-            |_, _, rows, read| Ok((rows, read)),
-        )?;
-        if reads
-            .first()
-            .is_some_and(|(first, _)| first.snapshot_version != read.0.snapshot_version)
-        {
-            return Err(snapshot_moved());
-        }
-        reads.push(read);
-    }
-    record(host, request, reads)
+    let opened = {
+        let snapshot = host.reads();
+        let open = |view: &NornViewToReveal| {
+            let key = view.key.clone().map(|key| NornViewLookup { key });
+            with_view(
+                &snapshot,
+                caller,
+                &view.view_id,
+                ViewRequest::Open(view.limit, key.as_ref()),
+                access,
+                |_, _, rows, read| Ok((rows, read)),
+            )
+        };
+        request.views.iter().map(open).collect::<Result<_, _>>()?
+    };
+    record(host, &request, opened)
 }
 
 fn record<E: SqlEngine>(
@@ -324,41 +282,4 @@ fn record<E: SqlEngine>(
             purpose: opened.purpose,
         },
     })
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use super::{OPENING_ATTEMPTS, OPENING_RECORDS, settled_within, snapshot_moved};
-
-    #[hegel::test(crate::hegel_cases(400))]
-    fn tries_end_at_the_shared_limit_and_small_openings_keep_all_of_them(tc: hegel::TestCase) {
-        let largest = tc.draw(crate::ints(1_usize, 90_000));
-        let passes: [usize; OPENING_ATTEMPTS] =
-            std::array::from_fn(|_| tc.draw(crate::ints(0_usize, largest)));
-        let settles = tc.draw(crate::ints(1_usize, 12));
-        let mut tries = 0_usize;
-        let mut total = 0_usize;
-        let result = settled_within(|read| {
-            assert!(tries < OPENING_ATTEMPTS);
-            let pass = passes.get(tries).copied().unwrap_or(0);
-            assert!(total < OPENING_RECORDS || tries == 0);
-            total = total.saturating_add(pass);
-            read.set(read.get().saturating_add(pass));
-            tries = tries.saturating_add(1);
-            if tries == settles {
-                Ok(tries)
-            } else {
-                Err(snapshot_moved())
-            }
-        });
-        let longest = passes.iter().copied().max().unwrap_or(0);
-        assert!(total <= OPENING_RECORDS.saturating_add(longest));
-        assert_eq!(result.is_ok(), tries == settles);
-        if result.is_err() {
-            assert!(tries == OPENING_ATTEMPTS || total >= OPENING_RECORDS);
-        }
-        if passes.iter().sum::<usize>() < OPENING_RECORDS {
-            assert_eq!(tries, settles.min(OPENING_ATTEMPTS));
-        }
-    }
 }

@@ -57,7 +57,8 @@ const fn age(waited_ms: u64) -> &'static str {
     params(ScopeQuery),
     responses(
         (status = 200, description = "Timed actions that are past their time and have not run, counted by action, for a caller with the audit permission. Only timed actions on records the caller can read are counted, among the 1,000 oldest. `refused` counts those that wait because they are not permitted.", body = TimedActions),
-        (status = 403, description = "Scope or authority denied", body = Refusal)
+        (status = 403, description = "Scope or authority denied", body = Refusal),
+        (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.", body = Refusal)
     )
 )]
 pub fn get_overdue_timers<E: SqlEngine>(
@@ -77,9 +78,10 @@ pub fn get_overdue_timers<E: SqlEngine>(
     if !host.audits(actor) {
         return Err(read_denied());
     }
-    let mut reader = ChangeReader::open(host, actor, access)?;
-    let mut counted: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     let (timers, partial) = overdue(host, now_ms, LOOKED_AT)?;
+    let reads = host.reads();
+    let mut reader = ChangeReader::open(&reads, actor, access)?;
+    let mut counted: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     for timer in timers {
         let mut readable = true;
         for (object_type, id) in &timer.records {

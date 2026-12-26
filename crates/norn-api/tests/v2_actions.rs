@@ -1143,7 +1143,7 @@ mod confidential_outcome {
         };
         let hidden = with_actor(Some(&actor), || {
             get_queried_object(
-                &host,
+                &host.reads(),
                 &query,
                 Some("cashier"),
                 "treasury.CashCount",
@@ -1161,7 +1161,7 @@ mod confidential_outcome {
         let supervisor = LocalActor::new("supervisor", vec!["supervisor".into()]);
         let visible = with_actor(Some(&supervisor), || {
             get_queried_object(
-                &host,
+                &host.reads(),
                 &query,
                 Some("supervisor"),
                 "treasury.CashCount",
@@ -1211,7 +1211,7 @@ mod confidential_outcome {
         let outsider = LocalActor::new("outsider", vec!["outsider".into()]);
         let refused = with_actor(Some(&outsider), || {
             get_queried_object(
-                &host,
+                &host.reads(),
                 &query,
                 Some("outsider"),
                 "treasury.CashCount",
@@ -1799,7 +1799,7 @@ mod confidential_outcome {
         params: &ActivityParams,
     ) -> Result<Value, Refusal> {
         get_activity(
-            host,
+            &host.reads(),
             &super::super::cell_fixture::demo_query(),
             Some(actor),
             params,
@@ -1818,7 +1818,7 @@ mod confidential_outcome {
 
     fn history(host: &DevHost<NativeEngine>, actor: &str) -> Value {
         let doc = norn_api::object_routes::lineage::get_object_lineage(
-            host,
+            &host.reads(),
             &super::super::cell_fixture::demo_query(),
             Some(actor),
             "treasury.Vault",
@@ -2637,7 +2637,7 @@ mod confidential_outcome {
 
     fn named_by_kim(host: &DevHost<NativeEngine>, actor: &str, key: &str) -> bool {
         let page = get_activity(
-            host,
+            &host.reads(),
             &super::super::cell_fixture::demo_query(),
             Some(actor),
             &ActivityParams {

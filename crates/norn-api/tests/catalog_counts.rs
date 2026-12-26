@@ -153,7 +153,7 @@ fn a_count_is_the_lists_total_and_an_unlistable_type_has_none(tc: hegel::TestCas
         Some("dev"),
     );
     let actor = (!anonymous).then_some(CALLER);
-    let counts = object_counts(&cell, &scope, actor, &Mapping, bound);
+    let counts = object_counts(&cell, &scope, actor, &Mapping, bound).unwrap();
     let limit = u64::try_from(bound).unwrap();
     for (ty, list) in [(TYPE, listable.0), (OTHER, listable.1)] {
         let expected = (list && !anonymous && !foreign).then(|| {
@@ -165,7 +165,7 @@ fn a_count_is_the_lists_total_and_an_unlistable_type_has_none(tc: hegel::TestCas
         });
         assert_eq!(counts.get(ty).copied(), expected, "{ty}");
         let listed = get_object_query(
-            &cell,
+            &cell.reads(),
             &scope,
             actor,
             ty,
@@ -194,7 +194,8 @@ fn lineage_requires_sources_and_compares_proven_neighbors() {
             grants.sources.insert("sample".into());
         }
         let cell = revision_host(&[(TYPE, "sample".into())], grants, revisions);
-        let read = |key| get_object_lineage(&cell, &scope, Some(CALLER), TYPE, key, &Mapping);
+        let read =
+            |key| get_object_lineage(&cell.reads(), &scope, Some(CALLER), TYPE, key, &Mapping);
         if !sources {
             assert_eq!(
                 read("sample").err().unwrap().code,
