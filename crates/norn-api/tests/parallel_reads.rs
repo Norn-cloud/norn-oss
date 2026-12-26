@@ -567,7 +567,7 @@ fn views_over_many_records_open_together_at_one_version_during_saves(tc: hegel::
     seed_notes(dir.path(), records);
     let cell = open(dir.path());
     let reader = LocalActor::new("reader-1", vec!["reader".to_owned()]);
-    let mut views = vec!["desk.tally", "desk.recent"];
+    let mut views = ["desk.tally", "desk.recent"];
     if recent_first {
         views.reverse();
     }
