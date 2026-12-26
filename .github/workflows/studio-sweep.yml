@@ -52,7 +52,7 @@ jobs:
           CARGO_INCREMENTAL: "0"
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          cargo build --locked -p norn-cli --bin norn
+          cargo build --locked -p norn-cli --bin norn --features scenarios
           ln -s "$GITHUB_WORKSPACE/registry" target/debug/registry
           echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
       - name: Build sample and sweep screens

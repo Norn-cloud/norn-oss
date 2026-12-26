@@ -78,8 +78,9 @@ Draft from samples with `norn introspect` and review every field. Give each exte
 ```sh
 norn fmt --check .
 norn check
-norn test --source . <scenarios>
 ```
+
+A CLI built with `--features scenarios` also runs `norn test --source . <scenarios>`. The default CLI leaves that command out.
 
 Check the assembled project from its root. Confirm the scope, bases and installed packs. Older releases require explicit pack directories in the manifest and `norn check --source . --json`. Break each new rule on purpose and confirm the installed CLI refuses it.
 

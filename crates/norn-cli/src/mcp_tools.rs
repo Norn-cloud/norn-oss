@@ -16,16 +16,27 @@ mod summary;
 pub(crate) use summary::Detail;
 use summary::{summarize_check, summarize_compile, summarize_explain};
 
-pub(crate) const PLATFORM_TOOLS: &[&str] =
-    &["capabilities", "check", "compile", "explain", "fmt", "test"];
+pub(crate) const PLATFORM_TOOLS: &[&str] = &[
+    "capabilities",
+    "check",
+    "compile",
+    "explain",
+    "fmt",
+    #[cfg(feature = "scenarios")]
+    "test",
+];
 
+#[cfg(feature = "scenarios")]
 pub(crate) const MCP_INSTRUCTIONS: &str = r#"Use norn.check (base:["std"] as needed), norn.explain for codes, norn.test for scenarios. detail defaults to "summary"; pass "full" for full output."#;
+#[cfg(not(feature = "scenarios"))]
+pub(crate) const MCP_INSTRUCTIONS: &str = r#"Use norn.check (base:["std"] as needed), norn.explain for codes. detail defaults to "summary"; pass "full" for full output."#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ParamKind {
     Text,
     Choice(&'static [&'static str]),
     TextList,
+    #[cfg(feature = "scenarios")]
     Flag,
 }
 
@@ -119,6 +130,7 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
         detail: false,
         example: r#"{"path":"src"}"#,
     },
+    #[cfg(feature = "scenarios")]
     ToolSpec {
         op: "test",
         subcommand: None,
@@ -147,6 +159,7 @@ fn param_schema(spec: &ParamSpec) -> Value {
         ParamKind::Text => json!({ "type": "string" }),
         ParamKind::Choice(values) => json!({ "type": "string", "enum": values }),
         ParamKind::TextList => json!({ "type": "array", "items": { "type": "string" } }),
+        #[cfg(feature = "scenarios")]
         ParamKind::Flag => json!({ "type": "boolean" }),
     };
     if !spec.help.is_empty()
@@ -285,6 +298,7 @@ const fn expected_type(kind: ParamKind) -> &'static str {
     match kind {
         ParamKind::Text | ParamKind::Choice(_) => "a string",
         ParamKind::TextList => "an array of strings",
+        #[cfg(feature = "scenarios")]
         ParamKind::Flag => "a boolean",
     }
 }
@@ -328,6 +342,7 @@ fn param_texts(
                 | RuntimeValue::Object(_) => Err(mismatch()),
             })
             .collect(),
+        #[cfg(feature = "scenarios")]
         (ParamKind::Flag, RuntimeValue::Bool(enabled)) => Ok(if enabled {
             vec!["true".to_owned()]
         } else {
@@ -411,7 +426,7 @@ pub(crate) fn build_argv(operation: &str, arguments: RuntimeObject) -> Result<Mc
             let index = arg.get_index().unwrap_or(0);
             positionals.extend(texts.into_iter().map(|text| (index, text)));
         } else {
-            push_flag(arg, param.kind, texts, &mut argv)?;
+            push_flag(arg, texts, &mut argv)?;
         }
     }
     if !positionals.is_empty() {
@@ -422,16 +437,11 @@ pub(crate) fn build_argv(operation: &str, arguments: RuntimeObject) -> Result<Mc
     Ok(McpArgv { argv, detail })
 }
 
-fn push_flag(
-    arg: &Arg,
-    kind: ParamKind,
-    texts: Vec<String>,
-    argv: &mut Vec<String>,
-) -> Result<(), Refusal> {
+fn push_flag(arg: &Arg, texts: Vec<String>, argv: &mut Vec<String>) -> Result<(), Refusal> {
     let long = arg
         .get_long()
         .ok_or_else(|| Refusal::host("MCP schema drift: flag argument without a long name"))?;
-    if kind == ParamKind::Flag {
+    if matches!(arg.get_action(), ArgAction::SetTrue) {
         if !texts.is_empty() {
             argv.push(format!("--{long}"));
         }
@@ -602,6 +612,7 @@ fn run_mcp_explain(
     ))
 }
 
+#[cfg(feature = "scenarios")]
 fn run_mcp_test(
     mut test_args: crate::local::TestArgs,
     workspace_root: &Path,
@@ -634,6 +645,7 @@ pub(crate) fn call_tool(
         Command::Compile(compile_args) => run_mcp_compile(compile_args, workspace_root, detail),
         Command::Explain(explain_args) => run_mcp_explain(explain_args, workspace_root, detail),
         Command::Fmt(fmt_args) => run_mcp_fmt(fmt_args, workspace_root),
+        #[cfg(feature = "scenarios")]
         Command::Test(test_args) => run_mcp_test(test_args, workspace_root),
         Command::Mcp
         | Command::Cell(_)

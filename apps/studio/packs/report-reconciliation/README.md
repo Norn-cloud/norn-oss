@@ -45,6 +45,11 @@ From a consuming Norn project, set `NORN_OSS_REVISION` to a repository revision 
 ```sh
 norn add report-reconciliation --from Norn-cloud/norn-oss --ref "$NORN_OSS_REVISION"
 norn check --source . --foundation
+```
+
+With a CLI built with `--features scenarios`, run the scenario too:
+
+```sh
 norn test --source . --foundation packs/report-reconciliation/scenarios/report-reconciliation.scenario.json
 ```
 

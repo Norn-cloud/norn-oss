@@ -211,6 +211,9 @@ tasks:
       scope_args=$(bun scripts/ci/affected.ts cargo-args)
       mapfile -t scope <<< "$scope_args"
       bun scripts/ci/task-env.ts clippy native --locked --keep-going "${scope[@]}" --all-targets
+      if [[ -z ${NORN_CI_CRATES:-} || " $NORN_CI_CRATES " == *" norn-cli "* ]]; then
+        bun scripts/ci/task-env.ts clippy native --locked -p norn-cli --features scenarios --all-targets
+      fi
     env:
       CARGO_TARGET_DIR: "target/ci-clippy"
       CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"

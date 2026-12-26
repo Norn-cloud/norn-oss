@@ -218,7 +218,7 @@ fn visit(
         if is_pipeline(&lower, &basename, extension) {
             report(
                 "NORN-PROJECT-CI",
-                "Remove the downstream CI pipeline. Check the project and run its scenarios with the installed Norn CLI.",
+                "Remove the downstream CI pipeline. Check the project with the installed Norn CLI.",
             );
         } else if matches!(extension, "jsx" | "vue" | "svelte" | "astro")
             || basename == "index.html"

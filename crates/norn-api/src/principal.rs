@@ -732,13 +732,13 @@ impl TokenVerifier {
     }
 }
 
-#[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub struct TestHostIssuer {
     key: SigningKey,
     kid: String,
 }
 
-#[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 impl TestHostIssuer {
     #[must_use]
     pub fn from_seed(seed: [u8; 32], kid: impl Into<String>) -> Self {

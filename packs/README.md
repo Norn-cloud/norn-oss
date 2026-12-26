@@ -25,10 +25,11 @@ With an existing scoped `norn.json`, omit the initialization flags. Add a pack o
 ```sh
 norn add purchase-requests --from Norn-cloud/norn-oss --ref <commit>
 norn check --source . --foundation
-norn test --source . --foundation packs/purchase-requests/tests
 norn pack diff purchase-requests --ref <new-commit>
 norn pack update purchase-requests --ref <new-commit>
 ```
+
+With a CLI built with `--features scenarios`, run the pack's scenarios with `norn test --source . --foundation packs/purchase-requests/tests`.
 
 A trusted local Git checkout also works as `--from /path/to/checkout`. Its canonical absolute path becomes the lock source. Keep a portable repository URL when the environment can fetch it directly. Review upstream and local changes before using `--write` or `--continue`.
 

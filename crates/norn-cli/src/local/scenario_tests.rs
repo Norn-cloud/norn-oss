@@ -1,15 +1,17 @@
 mod reuse;
 
-use crate::test_support::TempWorkspace;
+use crate::test_support::{TempWorkspace, range, rx};
 use norn_testkit::hegel::generators as gs;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use norn_api::{local_cell::LocalActor, principal::AttrValue};
+use norn_ir::RuntimeValue;
 use serde_json::{Value, json};
 
 use super::pack::PackInput;
 use super::scenario::{TestArgs, execute_test, execute_test_confined};
+use super::scenario_assert::values_match;
 
 fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
     TestArgs {
@@ -19,7 +21,7 @@ fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
             scenarios,
             schema: false,
         },
-        explore: super::explore::ExploreArgs::default(),
+        explore: super::scenario::explore::ExploreArgs::default(),
         pack: super::scenario::TestPack::default(),
         scope: super::scenario::ScenarioScope::default(),
         json: true,
@@ -1014,4 +1016,29 @@ fn reveal_requires_the_granted_role_and_marking() -> Result<(), Box<dyn Error>> 
     let output = execute_test(&args_for(vec![path]));
     assert_eq!(output.exit_code, 0, "{output:?}");
     Ok(())
+}
+
+#[test]
+fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() {
+    crate::test_support::assert_hegel(16, |tc| {
+        let int_part = rx(&tc, "[1-9][0-9]{15,19}");
+        let frac = rx(&tc, "[0-9]{3}");
+        let last = tc.draw(gs::integers::<u8>().min_value(1).max_value(8));
+        let zeros = range(&tc, 1, 4);
+        let high = format!("{int_part}.{frac}{last}");
+        let next = format!("{int_part}.{frac}{}", last.saturating_add(1));
+        let text = |s: &str| RuntimeValue::String(s.to_owned());
+        let amt = |s: &str| RuntimeValue::from_json_text(format!(r#"{{"amount":{s}}}"#));
+        let padded = amt(&format!("{high}{}", "0".repeat(zeros)))?;
+        for (l, r, same) in [
+            (text("01"), text("1.0"), false),
+            (text("01"), text("01"), true),
+            (text(&high), RuntimeValue::from_json_text(&high)?, false),
+            (amt(&high)?, padded, true),
+            (amt(&high)?, amt(&next)?, false),
+        ] {
+            assert_eq!(values_match(&l, &r), same);
+        }
+        Ok(())
+    });
 }

@@ -35,7 +35,9 @@ pub(crate) enum PackInput {
 
 #[derive(Debug, Default)]
 pub(crate) struct LoadedPacks {
+    #[cfg(feature = "scenarios")]
     pub(crate) questions: Vec<norn_authoring::RetainedDefinitionDoc>,
+    #[cfg(feature = "scenarios")]
     pub(crate) standalone_questions: Vec<norn_authoring::RetainedDefinitionDoc>,
     pub(super) base: InstalledBase,
     pub(crate) app_artifacts: Vec<Box<RawValue>>,
@@ -178,6 +180,7 @@ pub(super) fn load_packs_with_budget(
     load_layers(base_paths, app_pack, &scope, total_budget)
 }
 
+#[cfg(any(test, feature = "scenarios"))]
 pub(super) fn load_base_layers_bounded(
     base_paths: &[PathBuf],
     org: &str,
@@ -192,6 +195,7 @@ pub(super) fn load_base_layers_bounded(
     load_base_layers_with_budget(base_paths, &scope, MAX_PACK_BYTES)
 }
 
+#[cfg(feature = "scenarios")]
 pub(super) fn load_app_layer_bounded(
     base: &LoadedBaseLayers,
     app_pack: Option<&PackInput>,
@@ -225,7 +229,9 @@ fn load_app_layer_with_base(
         None => Vec::new(),
     };
     Ok(LoadedPacks {
+        #[cfg(feature = "scenarios")]
         questions: questions.retained,
+        #[cfg(feature = "scenarios")]
         standalone_questions: questions.standalone,
         base: installed,
         app_artifacts,
@@ -233,6 +239,7 @@ fn load_app_layer_with_base(
 }
 
 impl InstalledBase {
+    #[cfg(any(test, feature = "scenarios"))]
     pub(super) fn replacement(
         &self,
         pack: &PackInput,
@@ -429,20 +436,6 @@ fn compile_source_pack(
     compile_local_pack(&compile_args, boundary_root).map_err(Into::into)
 }
 
-pub(crate) fn encode_definitions_change_body(
-    artifacts: &[Box<RawValue>],
-    expected_version: Option<u64>,
-) -> String {
-    let items: Vec<&str> = artifacts.iter().map(|raw| raw.get()).collect();
-    match expected_version {
-        Some(version) => format!(
-            r#"{{"artifacts":[{}],"expectedVersion":{version}}}"#,
-            items.join(",")
-        ),
-        None => format!(r#"{{"artifacts":[{}]}}"#, items.join(",")),
-    }
-}
-
 #[cfg(unix)]
 fn read_confined(path: &Path, limit: u64, label: &str, allow_dir: bool) -> Result<String, String> {
     use crate::authoring::PinnedSourceTarget;
@@ -461,6 +454,7 @@ fn read_confined(path: &Path, limit: u64, label: &str, allow_dir: bool) -> Resul
     }
 }
 
+#[cfg(feature = "scenarios")]
 pub(crate) fn read_confined_text(path: &Path, limit: u64, label: &str) -> Result<String, String> {
     read_confined(path, limit, label, false)
 }

@@ -105,7 +105,12 @@ async function replay(home:string, scenarios:Scenario[], file:string) {
     const path=join(home,"scenario-"+i+".json")
     await writeFile(path,JSON.stringify({...s,steps,org:workspace.id,env:workspace.environmentId}))
     const runTest=run(["test","--artifacts",file,"--foundation",path,"--json"])
-    const report=JSON.parse(runTest.stdout.toString())
+    let report
+    try { report=JSON.parse(runTest.stdout.toString()) }
+    catch {
+      const detail=runTest.stderr.toString().replaceAll(home,"scratch").trim().slice(0,1000)
+      throw Error("Rebuild scenario returned invalid native JSON"+(detail ? ": "+detail : ""))
+    }
     const executed=report.scenarios?.[0]?.steps ?? []
     results.push({passed:runTest.exitCode===0 && report.ok===true && executed.length===steps.length,
       planned:steps.length,executed:executed.length,failed:executed.filter((s:{passed:boolean})=>!s.passed).length})
