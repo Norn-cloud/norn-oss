@@ -579,6 +579,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
             )));
         }
     }
+    norn_ir::lap::lap("store: removed types and fields");
     let candidate_catalog = match known_identical_catalog {
         Some(cat) => Arc::clone(cat),
         None => Arc::new(crate::definition_scope::validated_effective_catalog(
@@ -587,6 +588,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
             cell_scope,
         )?),
     };
+    norn_ir::lap::lap("store: effective catalogue");
     for next in &candidate.schema().object_tables {
         if let Some(prev) = previous.schema().object_table(next.object_type.as_str()) {
             let props = candidate_catalog
@@ -606,6 +608,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     if retained.is_none() {
         crate::identity::preflight(engine, previous, candidate)?;
     }
+    norn_ir::lap::lap("store: columns and table rules");
     let law_checked = match law_check_at {
         Some(at) => v2_laws::validate_candidate_v2_laws(
             engine,
@@ -617,6 +620,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         )?,
         None => 0,
     };
+    norn_ir::lap::lap("store: stored records");
     Ok(MigrationPlan {
         candidate_catalog,
         law_checked,

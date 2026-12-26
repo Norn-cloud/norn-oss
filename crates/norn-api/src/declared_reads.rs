@@ -216,11 +216,12 @@ impl Stage {
                 "declared read policy: principal attribute {name:?} is reserved or has an unsupported type"
             ));
         }
-        let shared = schemas
-            .for_principal(&principal)
+        let shared = norn_ir::lap::phase(&"reads schema", || schemas.for_principal(&principal))
             .map_err(|error| format!("declared read schema: {error}"))?;
-        let compiled = authz::compile_all_projected(&shared.schema, documents, &shared.projection)
-            .map_err(|error| format!("declared read policy: {error}"))?;
+        let compiled = norn_ir::lap::phase(&"reads policies", || {
+            authz::compile_all_projected(&shared.schema, documents, &shared.projection)
+        })
+        .map_err(|error| format!("declared read policy: {error}"))?;
         let base =
             Pdp::new(compiled, &[]).map_err(|error| format!("declared read policy: {error}"))?;
         Ok(Self {
@@ -567,9 +568,13 @@ impl DeclaredReads {
         }
         let types: Vec<_> = model.object_types().cloned().collect();
         let interfaces: Vec<_> = model.interfaces().cloned().collect();
+        norn_ir::lap::lap("reads: conflict check and types");
         let mut schemas = AccessSchemas::new(&types, &interfaces, model.property_types(), &[]);
+        norn_ir::lap::lap("reads: plain schema");
         let extracted = extract_read_rules(model, &interfaces, schemas.plain(), artifacts)?;
+        norn_ir::lap::lap("reads: decode the rules");
         let (mut reads, layers) = build_governance_layers(model, &types, &interfaces, &extracted);
+        norn_ir::lap::lap("reads: layers");
         for layer in layers {
             let mut stages = Stages::default();
             reads.compiled.push(compile_stage_pair(
@@ -589,6 +594,7 @@ impl DeclaredReads {
             reads.generic_slice_compiled =
                 compile_stage_pair(&mut schemas, &mut stages, extracted.generic, true)?;
         }
+        norn_ir::lap::lap("reads: compile");
         Ok(reads)
     }
 

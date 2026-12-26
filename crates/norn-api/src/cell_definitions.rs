@@ -471,13 +471,17 @@ fn candidate<E: SqlEngine>(
     mode: review::Mode,
     now_ms: u64,
 ) -> Result<(Candidate, review::Guard), Refusal> {
+    norn_ir::lap::lap("begin");
     let (request, added) = submission(host.scope(), body)?;
     let approval = LawApproval::authorize(host, actor, &request.approved_law_changes)?;
+    norn_ir::lap::lap("read the request");
     let active = Arc::new(active_set(host)?);
+    norn_ir::lap::lap("load the live set");
     let accepted = host
         .accepted_sets
         .admit(&active, &added)
         .map_err(|refusal| not_admitted(refusal, added.artifacts()))?;
+    norn_ir::lap::lap("model check");
     let as_of = request
         .impact_context
         .as_ref()
@@ -494,6 +498,7 @@ fn candidate<E: SqlEngine>(
         (accepted.admission().receipt_sha256(), &dates),
         mode,
     )?;
+    norn_ir::lap::lap("law dates and snapshot");
     let mut prepared = prepare_change(
         host,
         active,
@@ -536,11 +541,13 @@ fn prepare_change<E: SqlEngine>(
         changed,
         same,
     } = accepted.difference()?;
+    norn_ir::lap::lap("compare old and new");
     let mut diagnostics = if include_advisory {
         admission_diagnostics(accepted)?
     } else {
         Vec::new()
     };
+    norn_ir::lap::lap("advice");
     let mut input =
         crate::provision::install_input(admission, active.installed_at.saturating_add(1));
     if let Some(at) = as_of {
@@ -552,10 +559,12 @@ fn prepare_change<E: SqlEngine>(
         let disclosure_catalog =
             disclosure::disclosure_catalog(store, &host.scope().as_scope_ref(), accepted, &same)?;
         kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref())?;
+        norn_ir::lap::lap("disclosure catalogue");
         let serving = serves_actions(store.model());
         let model = accepted
             .served(serving)
             .map_err(|refusal| unservable(refusal.explanation))?;
+        norn_ir::lap::lap("build the served model");
         let unchanged = input.canonical_set == active.canonical_set
             && !kernel_set::gains_function_commands(serving, &model);
         let (next_version, checked) = if unchanged {
@@ -563,6 +572,7 @@ fn prepare_change<E: SqlEngine>(
         } else {
             preflight_version(store, &model, &input, active.version)?
         };
+        norn_ir::lap::lap("store check, rest");
         if !unchanged {
             let changes = store.marking_changes(&model).map_err(preflight_refusal)?;
             diagnostics.extend(marking_advice(&changes));
@@ -578,6 +588,7 @@ fn prepare_change<E: SqlEngine>(
         )
     };
     check_upgrade(accepted, approval)?;
+    norn_ir::lap::lap("upgrade check");
     if let Some(approval) = approval {
         input.diff = serde_json::json!({
             "approvedLawChanges": approval.ids,

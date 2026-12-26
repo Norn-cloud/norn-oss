@@ -158,7 +158,9 @@ impl DeclaredActions {
         }
         let interface_names: BTreeSet<&str> = interfaces.iter().map(|i| i.name.as_str()).collect();
         let reads = scoped_reads(artifacts);
+        norn_ir::lap::lap("calls: decode the actions");
         let mut schemas = AccessSchemas::new(&types, &interfaces, model.property_types(), &actions);
+        norn_ir::lap::lap("calls: plain schema");
         let mut by_artifact = BTreeMap::new();
         for (artifact_id, access) in access_policies(artifacts) {
             if let Some(compiled) = compile_policy_artifact(
@@ -171,6 +173,7 @@ impl DeclaredActions {
                 by_artifact.insert(artifact_id.to_owned(), compiled);
             }
         }
+        norn_ir::lap::lap("calls: compile");
         Self {
             by_artifact,
             by_action,
@@ -356,9 +359,14 @@ fn compile_policy_artifact(
         let documents = std::slice::from_ref(access);
         let principal_attributes =
             authz::infer_principal_attributes(documents, schemas.plain()).ok()?;
-        let shared = schemas.for_principal(&principal_attributes).ok()?;
-        let compiled =
-            authz::compile_all_projected(&shared.schema, documents, &shared.projection).ok()?;
+        let shared = norn_ir::lap::phase(&"calls schema", || {
+            schemas.for_principal(&principal_attributes)
+        })
+        .ok()?;
+        let compiled = norn_ir::lap::phase(&"calls policies", || {
+            authz::compile_all_projected(&shared.schema, documents, &shared.projection)
+        })
+        .ok()?;
         let compiled = Arc::new(ActionPdp {
             pdp: Pdp::new(compiled, &[]).ok()?,
             principal_attributes,

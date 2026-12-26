@@ -120,10 +120,12 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
     {
         return Err(CellError::DefinitionSnapshotConflict);
     }
+    norn_ir::lap::lap("store: before");
     let previous = actual_version
         .map(|v| active_install(engine, v))
         .transpose()?;
     verify_admission(previous.as_ref(), install)?;
+    norn_ir::lap::lap("store: load the live set, check the receipt");
     let scope_ref = crate::definition_scope::effective_cell_scope(engine, cell_scope)?;
     let (candidate, cand_set, prev_set) = (
         install.candidate_model,
@@ -133,6 +135,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
     let artifacts = crate::definition_scope::scoped_artifacts(cand_set, "candidate", &scope_ref)?;
     crate::definition_scope::bind_model(candidate, &artifacts)?;
     candidate.check_governing_laws(&artifacts)?;
+    norn_ir::lap::lap("store: scope and laws");
     let previous_artifacts = prev_set
         .map(serde_json::from_str::<Vec<ArtifactEnvelope>>)
         .transpose()?;
@@ -147,6 +150,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
             crate::quantity::plan(engine, &batch, request)?;
         }
     }
+    norn_ir::lap::lap("store: quantities");
     let migration = crate::migration::preflight_model_migration(
         engine,
         previous_model,

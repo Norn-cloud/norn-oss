@@ -77,8 +77,11 @@ impl CompiledPack {
             model.ddl_hash(),
             serving,
         );
+        norn_ir::lap::lap("readers: before compiling");
         let policy_snapshot = Arc::new(PolicySnapshot::from_artifacts(&model, artifacts));
+        norn_ir::lap::lap("rules: the rest");
         let markings = build_marking_catalog(artifacts);
+        norn_ir::lap::lap("readers: markings");
         let envelopes: Result<Vec<Value>, String> =
             serde_json::from_str(&set.canonical_set).map_err(|error| error.to_string());
         let views = Arc::new(
@@ -93,6 +96,7 @@ impl CompiledPack {
                         .unwrap_or_else(|_empty| unreachable!("no definitions have no views"))
                 }),
         );
+        norn_ir::lap::lap("readers: views");
         #[cfg(not(target_arch = "wasm32"))]
         let v2_pack = envelopes.and_then(|envelopes| {
             crate::actions::v2::SharedV2Pack::from_envelopes(
@@ -103,6 +107,7 @@ impl CompiledPack {
             .map(|opt| opt.map(Arc::new))
         });
 
+        norn_ir::lap::lap("readers: actions");
         #[cfg(not(target_arch = "wasm32"))]
         let v2_bytes = v2_pack
             .as_ref()

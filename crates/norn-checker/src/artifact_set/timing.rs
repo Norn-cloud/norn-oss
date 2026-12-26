@@ -54,7 +54,7 @@ impl Observe<'_> {
             observer(phase, CheckPhaseEvent::Finished);
             result
         } else {
-            f()
+            norn_ir::lap::phase(&phase, f)
         }
     }
 
