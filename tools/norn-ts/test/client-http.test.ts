@@ -3,8 +3,9 @@ import assert from "node:assert/strict"
 import { wasmLocalCell, capacitySchedules, type CapacityGoal, type RowCount, viewQuery, type FetchLike, type Masked, NornRequestError, acceptReview, actionCaller, confirmedFacts, historyFor, createHttpTransport, createNornClient, decodeField, decodeRefusal, isMasked, objectDecoder, objectIdOf, parseDecimal, reviewEvidence } from "../src/client/index.ts"
 import type { Decimal, ObjectId } from "../src/v2/brand.ts"
 import { currencies } from "../src/client/currencies.ts"
+import { submitAction } from "../src/client/effect.ts"
 import { registryCurrencies } from "./registry-currencies.ts"
-import { Arbitrary, Effect, between, checkProperty, literals, matching, oneOf } from "./property.ts"
+import { Arbitrary, Effect, between, checkProperty, literals, matching, constantFrom, oneOf } from "./property.ts"
 interface CountRow { readonly band: "exact" | "major"; readonly variance: Masked<Decimal> }
 interface ReconcileCall { readonly ids: { readonly count: ObjectId<"treasury.CashCount"> }; readonly input: { readonly counted: Decimal } }
 const blind = ["treasury.blind_count"]
@@ -887,3 +888,52 @@ test("refusal projection distinguishes withheld reason from missing fields, unkn
   assert.equal(action.refused({ ...withheld.refusal, format: "other/1" as "norn/refusal@2" }), null)
   assert.equal(action.projectRefusal({ ...withheld.refusal, message: "   " }), null)
 })
+const choiceRequired = "action.outcome_choice_required"
+const refusals: Record<string, number> = {
+  [choiceRequired]: 400, "action.invalid": 400, "action.outcome_withheld": 403, "action.outcome_unopened": 503, "treasury.short": 422, "action.seen_changed": 409,
+}
+const answered = constantFrom(["accepted", "broken", ...Object.keys(refusals)])
+const answerOf = (code: string): readonly [number, unknown] => code === "accepted" ? [200, receipt] : code === "broken" ? [500, null]
+  : [refusals[code]!, { ok: false, refusal: { code, message: "no", category: "invalid" } }]
+test("a save is sent again only to answer the engine's question about its result", () => Effect.runPromise(checkProperty(
+  "one key, at most two sends, and a choice only after the engine asked for it",
+  Arbitrary.all({
+    route: literals(["transport", "state", "intent", "effect"]),
+    key: literals(["option", "body", "none"]),
+    reason: constantFrom([undefined, "Result of my own action"]),
+    given: constantFrom([undefined, "closed"]),
+    first: oneOf(constantFrom([choiceRequired]), answered),
+    second: answered,
+  }),
+  ({ route, key, reason, given, first, second }) => Effect.gen(function* () {
+    const direct = route === "transport"
+    const { sent, transport, client } = host([...direct ? [] : [[200, { ok: true }] as const], answerOf(first), answerOf(second), answerOf("accepted")])
+    const opens = reason === undefined ? {} : { openResult: reason }
+    const chosen = direct ? given : undefined
+    if (direct) {
+      const body = { ids: { count: "c1" }, input: { counted: "1.00" }, ...chosen === undefined ? {} : { outcome: chosen }, ...key === "body" ? { idempotencyKey: "mine" } : {} }
+      yield* Effect.promise(() => transport.submit(reconcile.actionId, body, { ...opens, ...key === "option" ? { idempotencyKey: "mine" } : {} }))
+    } else {
+      const state = yield* Effect.promise(() => client.check(reconcile, call("1.00")))
+      if (!state.canRun) return assert.fail("unchecked")
+      if (route === "effect") yield* submitAction(state, call("1.00"), opens)
+      else if (route === "state") yield* Effect.promise(() => state.submit(call("1.00"), state.proof, opens))
+      else {
+        const prepared = client.prepare(reconcile, call("1.00"))
+        if (!prepared.ok) return assert.fail("unprepared")
+        yield* Effect.promise(() => client.submit(reconcile, prepared.intent.intentId, call("1.00"), opens))
+      }
+      const check = sent.shift()
+      if (!check?.url.pathname.endsWith("/preflight")) return assert.fail("no check")
+      assert.equal(Object.hasOwn(check.body as object, "outcome"), false)
+    }
+    const bodies = sent.map(request => request.body as Record<string, unknown>)
+    const again = first === choiceRequired && reason !== undefined && chosen === undefined
+    assert.equal(bodies.length, again ? 2 : 1)
+    const [before, after] = bodies
+    assert.equal(before!.outcome, chosen)
+    assert.equal(typeof before!.idempotencyKey, "string")
+    if (direct && key !== "none") assert.equal(before!.idempotencyKey, "mine")
+    if (again) assert.deepEqual(after, { ...before, outcome: { open: reason } })
+  }),
+)))

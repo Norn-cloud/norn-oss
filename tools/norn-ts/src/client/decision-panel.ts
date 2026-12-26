@@ -13,6 +13,7 @@ export type CapacityDecisionPanelOptions<Row, Id extends string, In, Out> = {
   readonly action: ActionCaller<Id, In, Out>
   readonly input: keyof (In extends { readonly input: infer Fields } ? Fields : never) & string
   readonly makeCall: (schedule: ReadonlyArray<number>) => In
+  readonly openResult?: string
   readonly onSubmit?: (result: SubmitResult<Out>) => void
 }
 
@@ -232,7 +233,8 @@ export function mountCapacityDecisionPanel<Row, Id extends string, In, Out>(
         submitting = true
         submitMessage = null
         draw()
-        void state.submit(options.makeCall(schedule), state.proof).then(result => {
+        const { openResult } = options
+        void state.submit(options.makeCall(schedule), state.proof, openResult === undefined ? undefined : { openResult }).then(result => {
           if (!active) return
           submitting = false
           if (state === checked) {
