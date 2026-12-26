@@ -151,7 +151,10 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
     if (incomplete || rows.length > 40 || expected > 0) steps.push({label:"Earlier changes",value:
       "Showing recorded steps from revision " + (expected + 1) + "."})
     return steps
-  } catch { return [unavailable] }
+  } catch (error) {
+    if (error instanceof AccessEnded) throw error
+    return [unavailable]
+  }
 }
 
 export async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {

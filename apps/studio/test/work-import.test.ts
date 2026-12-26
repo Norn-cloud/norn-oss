@@ -12,13 +12,14 @@ import { workSession, type Send } from "../exact/work-session.ts"
 import { createWorkspaceTab } from "../exact/workspace-context.ts"
 import { compileScreen, openScreen, type Reply } from "./contract-screen.ts"
 
-const contract = `use WorkBoard, WorkApp from "./work.contract"
+const contract = `use WorkBoard, WorkInbox, WorkApp from "./work.contract"
 
 component App
   state turn = 0
   state selected = ""
   state compact = false
   state shown = false
+  state mine = false
   state pin = "first"
   action visit(app: string, id: string)
     selected = id
@@ -33,12 +34,19 @@ component App
     pin = next
   action leave
     shown = false
+    mine = false
+  action openMine
+    mine = true
+  action highlights
+    mine = true
   action fit(narrow: bool)
     compact = narrow
   view
     column
       button press=open testId="open-next"
         text "Next"
+      button press=openMine testId="open-mine"
+        text "Mine"
       button press=leave testId="leave"
         text "Leave"
       button press=fit(true) testId="narrow"
@@ -49,6 +57,8 @@ component App
         text "Second"
       button press=repin("first") testId="first-pin"
         text "First"
+      if mine
+        WorkInbox(pin=pin, compact=compact, visit=visit, collaboration=false, refreshHighlights=highlights)
       if shown
         WorkBoard(app=WorkApp(id=\`queue-\${turn}\`, title="Queue", accent="", space="", group="", initialFilter="all"), pin=pin, selected=selected, compact=compact, visit=visit, returnToList=back)
 `
@@ -60,7 +70,7 @@ const drops = { "network drop": { kind: "Network", status: 0 }, "timeout": { kin
   "host restart": { kind: "Response", status: 503 }, "closed stream": { kind: "Response", status: 200 } } as const
 const refusals = [401, 403, 409] as const
 const dropNames = Object.keys(drops) as (keyof typeof drops)[]
-const updates = ["arrival", "partial read", ...outages, "failed read", "recovery", ...dropNames, "requested refresh"] as const
+const updates = ["arrival", "partial read", ...outages, "failed read", "recovery", ...dropNames, "requested refresh", "refused refresh", "recovered refresh", "resize", "blip"] as const
 const endings = ["finish", "dismiss", "switch", "revoke", "refused stream", "denied read", "changed pin", "removed record"] as const
 type Update = typeof updates[number]
 type Fault = typeof outages[number] | typeof denials[number]
@@ -69,7 +79,7 @@ type Case = {
   readonly place: typeof places[number]; readonly narrow: boolean; readonly lines: readonly Line[]
   readonly previewing: readonly Update[]; readonly reviewing: readonly Update[]; readonly recording: readonly Update[]; readonly settled: readonly Update[]
   readonly ending: typeof endings[number]; readonly early: boolean; readonly nextEmpty: boolean
-  readonly denial: typeof denials[number]; readonly refusal: typeof refusals[number]; readonly company: boolean
+  readonly denial: typeof denials[number]; readonly refusal: typeof refusals[number]; readonly company: boolean; readonly opened: boolean
 }
 const some = Arbitrary.array(constantFrom(updates), { minLength: 0, maxLength: 2 })
 const cases: Arbitrary.Arbitrary<Case> = Arbitrary.all({
@@ -79,15 +89,16 @@ const cases: Arbitrary.Arbitrary<Case> = Arbitrary.all({
   ({ ready, rest, at }) => [...rest.slice(0, at), ready, ...rest.slice(at)]),
   previewing: some, reviewing: some, recording: some, settled: some,
   ending: constantFrom(endings), early: literals([true, false]), nextEmpty: literals([true, false]),
-  denial: constantFrom(denials), refusal: constantFrom(refusals), company: literals([true, false]),
+  denial: constantFrom(denials), refusal: constantFrom(refusals), company: literals([true, false]), opened: literals([true, false]),
 })
 
 let home = "", screen: Awaited<ReturnType<typeof openScreen>>
 let nextRows: string[] = []
+const openedValue = "Opened 4,217"
 const live = (state: string, sequence: number) => ({ type: "message", data: JSON.stringify({ state, sequence }) })
 const deferred = <A>() => Promise.withResolvers<A>()
 type StreamEvent = { type: string; data: unknown; kind?: string; status?: number }
-type Queue = { rows: string[]; read: "whole" | "partial read" | "failed read" | Fault; sequence: number; lost: boolean; company: boolean; streams: ((event: StreamEvent) => void)[]; asked?: { source: string; answer(value: unknown): void } }
+type Queue = { rows: string[]; read: "whole" | "partial read" | "failed read" | Fault; sequence: number; lost: boolean; company: boolean; streams: ((event: StreamEvent) => void)[]; held?: Promise<void>; asked?: { source: string; answer(value: unknown): void } }
 const queues = new Map<string, Queue>()
 const queueOf = (page: string) => queues.get(page) ?? (() => {
   const made: Queue = { rows: nextRows, read: "whole", sequence: 1, lost: false, company: false, streams: [] }
@@ -130,9 +141,14 @@ const mapped = async () => {
 const isFault = (read: string): read is Fault => [...outages, ...denials].some(fault => fault === read)
 let mapper: Awaited<ReturnType<typeof mapped>>
 
+let mine = "mine"
+const opened = (id: string) => id === "R-1" && !!shownReport("report")
+
 const answer: Parameters<typeof openScreen>[1] = (source, args, reply): Reply => {
   if (source === "exactPage") return { v: reply({ dir: "ltr" }) }
   if (source === "exactViewport") return { v: reply({}) }
+  if (source === "workInbox") return { v: reply([{ id: mine, title: "Mine", available: true, waiting: 1, all: 1,
+    rows: queueOf(mine).rows.map(row => ({ id: row, title: "Order " + row, status: "Open", attention: true })) }]) }
   const queue = queueOf(String(args[0]))
   if (source === "workStream") return { stream: deliver => {
     const { promise, resolve, reject } = deferred<unknown>()
@@ -153,10 +169,12 @@ const answer: Parameters<typeof openScreen>[1] = (source, args, reply): Reply =>
       .then(() => assert.fail("The faulty read succeeded"), unavailableQueue).then(reply) }
     const partial = queue.read === "partial read", id = String(args[2])
     const rows = queue.rows.map(row => ({ id: row, title: "Order " + row, status: "Open" }))
-    return { promise: Promise.resolve(reply({
+    return { promise: (queue.held ?? Promise.resolve()).then(() => reply({
       available: true, title: "Queue", size: 25, end: rows.length, count: rows.length, all: rows.length, sampleImport: true, incomplete: partial,
       imports: !id && !partial, rows, stamp: String(queue.sequence),
-      detail: rows.filter(row => row.id === id).map(row => ({ ...row, intake: partial ? "" : "Import statement" })),
+      hideAfter: opened(id) ? 120_000 : 0,
+      detail: rows.filter(row => row.id === id).map(row => ({ ...row, intake: partial ? "" : "Import statement",
+        facts: opened(id) ? [{ id: "counted", label: "Counted", value: openedValue }] : [] })),
     })) }
   }
   if (source === "inspectImport" || source === "recordImport") {
@@ -183,6 +201,7 @@ async function play(input: Case) {
   const first = input.place === "empty queue" ? [] : ["R-1", "R-2"], inRecord = input.place.endsWith("record")
   nextRows = [...first]
   await screen.press("open-next")
+  let narrow = input.narrow
   const page = [...queues.keys()].at(-1)!, queue = queues.get(page)!
   queue.company = input.company
   const bump = async (state = "current") => {
@@ -197,23 +216,54 @@ async function play(input: Case) {
   }
   const open = () => reportKeeper()("report", "opened")
   const hidden = (moment: string) => assert(!shownReport("report"), "An opened report stayed " + moment)
+  const sealed = (moment: string) =>
+    assert(shownReport("report") || !screen.text().includes(openedValue), `An opened value stayed on screen ${moment}: ${screen.text()}`)
   const hold = (moment: string, ids: readonly string[] = ["work-import"]) => {
+    sealed(moment)
     for (const id of ids) assert(screen.find(id), `${id} closed ${moment}: ${screen.text()}`)
   }
   const apply = async (moment: string, changes: readonly Update[], ids?: readonly string[]) => {
     for (const change of changes) {
-      const checked = !queue.lost && ["session outage", "session limit", "unreachable host"].includes(change)
+      if (change === "blip") {
+        queue.read = "record outage"
+        await bump()
+        hold(`during a blip ${moment}`, ids)
+        queue.read = "whole"
+      }
+      const checked = ["refused refresh", "recovered refresh"].includes(change) || !queue.lost && ["session outage", "session limit", "unreachable host"].includes(change)
       if (checked) open()
       if (change in drops) await cut(drops[change as keyof typeof drops])
-      else if (change === "requested refresh") await screen.press("work-refresh")
+      else if (change === "resize") await screen.press((narrow = !narrow) ? "narrow" : "wide")
+      else if (change.endsWith("refresh")) {
+        if (change !== "requested refresh") queue.read = "session outage"
+        await screen.press("work-refresh")
+        if (change === "recovered refresh") {
+          hold(`during a ${change} ${moment}`, ids)
+          queue.read = "whole"
+          await screen.press("work-refresh")
+        }
+      }
       else {
         if (change === "arrival") queue.rows.unshift("N-" + queue.sequence)
-        else queue.read = change === "recovery" ? "whole" : change as Queue["read"]
+        else if (change !== "blip") queue.read = change === "recovery" ? "whole" : change as Queue["read"]
         await bump()
       }
       if (checked) hidden(`after a ${change} ${moment}`)
       hold(`by a ${change} ${moment}`, ids)
     }
+  }
+  const shut = async (exit: string) => {
+    const reading = deferred<void>()
+    queue.held = reading.promise
+    await screen.press(exit)
+    assert(!screen.find("work-import"), "The import stayed after the person closed it: " + screen.text())
+    sealed("while the record was read again")
+    queue.held = undefined
+    reading.resolve()
+    await screen.settle()
+    sealed("after the person closed it")
+    if (input.place === "chosen record" && queue.read === "whole" && !queue.lost)
+      assert.equal(screen.text().includes(openedValue), opened("R-1"), "The record shows the wrong values after its import: " + screen.text())
   }
   const respond = async (source: string, value: unknown) => {
     assert.equal(queue.asked?.source, source)
@@ -222,6 +272,11 @@ async function play(input: Case) {
   }
   if (input.place === "queue") await screen.press("show-import")
   if (input.place === "chosen record" || (inRecord && input.narrow)) await screen.press("work-R-1")
+  if (inRecord && input.opened) {
+    open()
+    await bump()
+    assert(screen.text().includes(openedValue), "The opened value never showed: " + screen.text())
+  }
   if (inRecord) await screen.press("request-import")
   await screen.press("try-sample")
   await apply("while the file was checked", input.previewing)
@@ -230,6 +285,10 @@ async function play(input: Case) {
   await respond("inspectImport", { proof: "proof", outcome: "", message: "Ready to import", ready, held, rows: input.lines.map((state, index) => line(state === "held" ? state : "ready", index)) })
   hold("after the file was checked", ["work-import", "record-import"])
   await apply("while the rows were reviewed", input.reviewing, ["work-import", "record-import"])
+  if (input.early && input.ending === "dismiss" && screen.find("work-close-import")) {
+    if (inRecord && input.opened) await apply("before it was closed", ["recovered refresh"], ["work-import", "record-import"])
+    return shut("work-close-import")
+  }
   await screen.press("record-import")
   const count = (state: Line) => input.lines.filter(item => item === state).length
   const created = count("recorded"), unconfirmed = count("unconfirmed")
@@ -240,6 +299,7 @@ async function play(input: Case) {
   const result = { outcome, message: "Import checked", created, held, unconfirmed, rows: input.lines.map(line) }
   const reasons = input.lines.map((state, index) => `Reason ${index + 1} ${state}`)
   const gone = (moment: string) => {
+    sealed(moment)
     for (const reason of reasons) assert(!screen.text().includes(reason), `${reason} still shown ${moment}`)
     assert(!screen.find("work-import-outcome-" + outcome), "The result is still shown " + moment)
   }
@@ -275,7 +335,13 @@ async function play(input: Case) {
       await bump()
       assert(!screen.find("work-import"), "The import stayed after its record was withdrawn")
       assert(screen.text().includes("This record is unavailable"), "Nothing explains the withdrawn record: " + screen.text())
+      queue.read = "session outage"
+      await screen.press("work-refresh")
+      assert(!screen.find("work-refresh"), "A failed read kept the board of a withdrawn record")
       await closed("after its record was withdrawn")
+      await screen.press("work-refresh")
+      if (input.place === "record" && !input.narrow)
+        assert(!screen.text().includes("This record is unavailable"), "Refresh kept the withdrawn record: " + screen.text())
     } else if (input.ending === "denied read") {
       queue.read = input.denial
       open()
@@ -308,8 +374,7 @@ async function play(input: Case) {
   complete("after the last refresh")
   const exit = input.ending === "finish" ? "work-finish-import" : "work-close-import"
   if ((input.ending === "finish" || input.ending === "dismiss") && screen.find(exit)) {
-    await screen.press(exit)
-    assert(!screen.find("work-import"), "The import stayed after the person closed it: " + screen.text())
+    await shut(exit)
     if (!queue.lost) await bump()
     assert(!screen.find("work-import"), "A refresh reopened the closed import")
     return gone("after the person closed it")
@@ -319,3 +384,88 @@ async function play(input: Case) {
 
 test("a started import keeps its panel and every row outcome through live refreshes until the person or access ends it", () =>
   Effect.runPromise(checkProperty("imports end by choice", cases, input => Effect.promise(() => play(input)), { runs: 400, seed: 20261226 })), 120_000)
+
+type Glance = { readonly before: readonly boolean[]; readonly during: readonly boolean[]; readonly after: readonly boolean[]; readonly arrives: boolean; readonly early: boolean; readonly line: Line }
+const sizes = Arbitrary.array(literals([true, false]), { minLength: 0, maxLength: 3 })
+const glances: Arbitrary.Arbitrary<Glance> = Arbitrary.all({ before: sizes, during: sizes, after: sizes, arrives: literals([true, false]), early: literals([true, false]),
+  line: constantFrom<Line>(["recorded", "unconfirmed"]) })
+let glanced = 0
+
+async function glance({ before, during, after, arrives, early, line }: Glance) {
+  await screen.press("leave")
+  await screen.press("wide")
+  mine = "mine-" + glanced++
+  nextRows = ["R-1"]
+  await screen.press("open-mine")
+  const queue = queueOf(mine)
+  const fit = async (sizes: readonly boolean[], ids: readonly string[]) => {
+    for (const narrow of sizes) {
+      await screen.press(narrow ? "narrow" : "wide")
+      for (const id of ids) assert(screen.find(id), `${id} closed in My work by a resize: ${screen.text()}`)
+    }
+  }
+  await screen.press("request-import")
+  await screen.press("try-sample")
+  await fit(before, ["work-import"])
+  queue.asked!.answer({ proof: "proof", outcome: "", message: "Ready to import", ready: 1, held: 0, rows: [{ line: "1", label: "Entry", state: "ready", status: "ready", reason: "" }] })
+  await screen.settle()
+  await fit(during, ["work-import", "record-import"])
+  const close = async () => {
+    await screen.press("work-close-import")
+    assert(!screen.find("work-import"), "The import stayed in My work after the person closed it")
+    await screen.press("narrow")
+    assert(screen.find("inbox-refresh"), "My work did not return after its import closed: " + screen.text())
+  }
+  if (early) return close()
+  await screen.press("record-import")
+  if (arrives) {
+    queue.sequence++
+    for (const hear of queue.streams) hear(live("current", queue.sequence))
+  }
+  const outcome = line === "recorded" ? "recorded" : "unconfirmed"
+  queue.asked!.answer({ outcome, message: "Import checked", created: line === "recorded" ? 1 : 0, held: 0, unconfirmed: line === "recorded" ? 0 : 1,
+    rows: [{ line: "1", label: "Entry", state: line, status: line, reason: "Reason" }] })
+  await screen.settle()
+  await fit(after, ["work-import", "work-import-outcome-" + outcome])
+  await close()
+}
+
+test("an import started in My work stays open through resizes until the person closes it", () =>
+  Effect.runPromise(checkProperty("My work keeps its import", glances, input => Effect.promise(() => glance(input)), { runs: 60, seed: 20261226 })), 60_000)
+
+const step = { key: "approve", label: "Approve", from: "draft", to: "approved", role: "clerk", independent: false }
+const stepped = { ...profile, roles: ["clerk"], operationPages: [{
+  id: "tasks", title: "Tasks", size: 12, source: "tasks.Record", definition: "a".repeat(64), accent: "indigo",
+  bindings: [{ action: "tasks.approve", scope: "record", after: "record", roles: ["clerk"], ids: ["record"], inputs: [] }],
+}], workCatalog: {
+  objects: [{ source: "tasks", name: "Tasks", kind: "records", history: true, bindings: { clerk: "clerk" }, model: {
+    fields: [{ key: "name", label: "Name", kind: "text", required: true }], roles: [{ key: "clerk", label: "Clerk", create: true, edit: true }],
+    rules: [], initial: "draft", steps: [step] } }],
+  apps: [{ id: "tasks", source: "tasks", title: "Tasks", space: "Finance", accent: "indigo", size: 12, destinations: {}, pipeline: null }],
+} }
+const historyReplies = Arbitrary.map(Arbitrary.all({ code: between(400, 599), unreachable: Arbitrary.map(between(0, 9), turn => turn === 0), company: literals([true, false]) }),
+  ({ code, unreachable, company }) => ({ status: unreachable ? 0 : code, company }))
+
+async function historyRead({ status, company }: { status: number; company: boolean }) {
+  const direct: Send = async path => {
+    if (path === "/api/me") return Response.json(stepped)
+    const objectType = decodeURIComponent(new URL(path, origin).pathname.split("/").at(-1)!)
+    if (objectType === "tasks.StepEvent") {
+      if (!status) throw new TypeError("fetch failed")
+      return new Response(null, { status })
+    }
+    return Response.json({ objectType, records: [{ id: "T-1", objectType, version: 1, scope: "office/local", withheld: false, withheldProperties: [],
+      values: { reference: "T-1", revision: 1, name: "First", status: "draft", created_by: "user:sam", updated_by: "user:sam" } }],
+    next: null, quarantineCount: 0, total: { count: 1, approximate: false } })
+  }
+  reportKeeper()("report", "opened")
+  const queue = await loadQueue(company ? companySession(direct) : direct, [], "tasks", workSession(stepped, []).pin, "T-1", "", 0, "all").catch(unavailableQueue)
+  const passing = status === 0 || status >= 500 || [408, 425, 429].includes(status)
+  assert.equal(queue.denied, !passing, `A history read answered ${status}`)
+  assert.equal(queue.available, passing, `A history read answered ${status}`)
+  assert.equal(!!shownReport("report"), passing, `Opened values after a history read answered ${status}`)
+  if (passing) assert.equal((queue.detail[0] as { history: { label: string }[] } | undefined)?.history[0]?.label, "Step history unavailable")
+}
+
+test("a refused step history ends access and an outage only hides the history", () =>
+  Effect.runPromise(checkProperty("history refusals end access", historyReplies, input => Effect.promise(() => historyRead(input)), { runs: 200, seed: 20261226 })), 30_000)

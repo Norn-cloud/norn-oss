@@ -876,6 +876,7 @@ component WorkInbox
   state inspecting = ""
   state selected = ""
   state reviewing = ""
+  state intakeOpen = false
   state message = ""
   state receipt = ""
   state outcome = ""
@@ -899,6 +900,7 @@ component WorkInbox
     inspecting = ""
     selected = ""
     reviewing = ""
+    intakeOpen = false
     if failed(inboxes)
       reload()
     else
@@ -908,6 +910,7 @@ component WorkInbox
     refreshInbox()
   action reviewSource(id: string)
     clearNotice()
+    intakeOpen = false
     reviewing = id
   action inspect(app: string, id: string)
     if compact
@@ -915,6 +918,7 @@ component WorkInbox
     else
       clearNotice()
       reviewing = ""
+      intakeOpen = false
       inspecting = app
       selected = id
   action done(result: string, hash: string, after: string, status: string)
@@ -927,9 +931,12 @@ component WorkInbox
   action openPage
     visit(active, currentRow)
   action holdIntake(id: string)
-    if id != ""
+    intakeOpen = id != ""
+    if intakeOpen
       inspecting = active
       selected = id
+  action releaseIntake
+    intakeOpen = false
   view
     if message != ""
       WorkNotice(message=message, receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
@@ -939,7 +946,7 @@ component WorkInbox
       WorkLoadingRows(label="Checking your work")
     else
       row flex=1 min-width=0 min-height=0
-        if !compact or reviewing == ""
+        if !compact or (reviewing == "" and !intakeOpen)
           column class=WorkDirectory
             column class=Workspace flex=1 min-height=0 overflow="hidden"
               row gap=8 padding="11px 0" padding-inline="20 15" align-items="center"
@@ -953,7 +960,7 @@ component WorkInbox
                     RoomPanel(pin=pin, page="@inbox", selected="", visit=visit, compact=compact, refreshHighlights=refreshHighlights)
                   for inbox in inboxes key=inbox.id
                     AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, retry=retry)
-        if !compact or reviewing != ""
+        if !compact or reviewing != "" or intakeOpen
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             match first(inboxes.filter(i => i.id == reviewing and i.incoming > 0))
               case some(target)
@@ -961,10 +968,10 @@ component WorkInbox
                   column class=WorkCanvas
                     SourceReview(inbox=target, pin=pin, retry=retry)
               case none
-                if !compact
+                if !compact or intakeOpen
                   match first(inboxes.filter(i => i.id == active))
                     case some(group)
-                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, holdIntake=holdIntake)
+                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, holdIntake=holdIntake, releaseIntake=releaseIntake)
                     case none
                       column flex=1 align-items="center" justify-content="center" padding=28 gap=12
                         if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1119,6 +1126,8 @@ component WorkBoard
   state composing = false
   state showViews = false
   state intakeId = ""
+  state intakeFrom = ""
+  state intakeOpen = false
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, "", term, start, filter) as shape WorkQueue else empty()
   resource changes = workStream(app.id, pin, "") as shape StreamUpdate else empty()
@@ -1127,13 +1136,13 @@ component WorkBoard
   task followBoard when current(changes) and changes.state != "revoked" and changes.sequence > 1 key=changes.sequence
     change(reread)
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
-  derive activeId = mode != "" ? "" : selected != "" ? selected : compact ? "" : intakeId != "" ? intakeId : firstId
+  derive activeId = mode != "" ? "" : selected != "" ? selected : intakeId != "" ? intakeId : compact ? "" : firstId
   derive autoImport = current(board) and board.available and board.all == 0 and board.imports and board.offers.length == 0
   derive startHere = current(board) and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1
   derive showPane = activeId != "" or mode != "" or autoImport
   derive denied = (current(changes) and changes.state == "revoked") or (current(board) and board.denied)
   derive offline = failed(changes) or failed(board) or (current(board) and !board.available)
-  derive importing = mode == "import" or (intakeId != "" and intakeId == activeId)
+  derive importing = mode == "import" or (intakeOpen and intakeId == activeId)
   derive activeMetric = match first(board.metrics.filter(m => m.id == filter)) { case some(m) => m.label, case none => "" }
   action dismiss
     notice = ""
@@ -1146,6 +1155,7 @@ component WorkBoard
   action refreshWork
     dismiss()
     if !importing
+      intakeId = ""
       clearMode()
     refresh board
   action reread
@@ -1154,6 +1164,10 @@ component WorkBoard
     mode = "import"
   action holdIntake(id: string)
     intakeId = id
+    intakeFrom = selected
+    intakeOpen = id != ""
+  action releaseIntake
+    intakeOpen = false
   action endImport
     intakeId = ""
     clearMode()
@@ -1178,7 +1192,7 @@ component WorkBoard
   task followPage when true key=app.id
     change(switchPage)
   action positionRecord
-    if selected != intakeId and (compact or selected != "")
+    if selected != intakeFrom
       intakeId = ""
     if compact and selected != ""
       focus("work-back")
@@ -1371,7 +1385,7 @@ component WorkBoard
         if !compact or showPane
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             if activeId != ""
-              WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, holdIntake=holdIntake)
+              WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, holdIntake=holdIntake, releaseIntake=releaseIntake)
             else if !current(board)
               if compact and showPane
                 column flex=1 min-width=0 min-height=0
@@ -1667,6 +1681,7 @@ component WorkRecord
     back: action
     done: action
     holdIntake: action
+    releaseIntake: action
   resource writing = exactPage() as shape Writing
   state tab = "overview"
   state offer = ""
@@ -1675,6 +1690,7 @@ component WorkRecord
   state markedField = ""
   state intakeFor = ""
   state importOutcome = ""
+  state sealed = false
   resource info = workQueue(page, pin, recordId, term, start, filter) when recordId != "" as shape WorkQueue else empty()
   resource changes = workStream(page, pin, recordId) when recordId != "" as shape StreamUpdate else empty()
   derive denied = (current(changes) and changes.state == "revoked") or (current(info) and info.denied)
@@ -1682,8 +1698,15 @@ component WorkRecord
   derive importing = intakeFor != "" and intakeFor == pin + ":" + page + ":" + recordId
   action dropIntake
     intakeFor = ""
+    releaseIntake()
   task endIntake when denied or missing key=recordId
     change(dropIntake)
+  derive covered = sealed and info.hideAfter > 0
+  derive visible = covered ? [] : info.detail
+  action unseal
+    sealed = false
+  task endSeal when !importing and !pending(info) key=recordId
+    change(unseal)
   resource activity = workActivity(page, pin, recordId) when tab == "history" and current(info) and info.available and info.detail.length == 1 as shape RecordActivity else empty()
   task followDetail when current(changes) and changes.state != "revoked" and changes.sequence > 1 key=changes.sequence
     change(reread)
@@ -1728,6 +1751,8 @@ component WorkRecord
         reread()
   action cancel
     offer = ""
+    if intakeFor != ""
+      refresh info
     intakeFor = ""
     holdIntake("")
   action beginIntake
@@ -1735,6 +1760,7 @@ component WorkRecord
   action intake
     intakeFor = pin + ":" + page + ":" + recordId
     beginIntake()
+    sealed = true
     importOutcome = ""
     offer = ""
   action afterIntake(outcome: string)
@@ -1778,9 +1804,11 @@ component WorkRecord
         else if !current(info)
           WorkLoadingRows(label="Loading record")
         else
-          match first(info.detail)
+          match first(visible)
             case none
-              if !importing
+              if covered
+                text "Opened values stay hidden during an import." font="type.row" color="ink.muted" role="status" testId="work-covered"
+              else if !importing
                 text "This record is unavailable. Return to the queue to see your current work." role="status" font="type.row"
                 button class=WorkButton press=back align-self="flex-start"
                   text "Return to queue"
@@ -1821,7 +1849,7 @@ component WorkRecord
               button class=WorkLink press=finishIntake testId="work-close-import"
                 text "Close import"
             ImportRecords(page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, begin=beginIntake, refreshWork=afterIntake, finish=finishIntake, finishLabel="Return to record")
-          match first(info.detail)
+          match first(visible)
             case none
               view height=0
             case some(record)
