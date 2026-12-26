@@ -7,11 +7,14 @@
 )]
 
 use std::path::Path;
+use std::time::Duration;
 
 use hegel::generators as gs;
 use norn_api::local_cell::{DEFAULT_LOCAL_CLOCK_MS, LocalActor, LocalCell, LocalCellPacks};
 use norn_api::object_routes::get_queried_object;
 use norn_api::policy::{PolicyObjectAccess, with_actor};
+use norn_cell::StoreOptions;
+use norn_cell::engine::{NativeEngine, SqlEngine as _};
 use serde_json::{Value, json, value::RawValue};
 
 use crate::cell_fixture::{demo_query, demo_scope};
@@ -104,7 +107,7 @@ fn publish(cell: &LocalCell, artifacts: &[Value], version: Option<u64>) -> bool 
         .is_ok()
 }
 
-fn save(cell: &LocalCell, id: usize) {
+fn save(cell: &LocalCell, id: usize) -> Value {
     let keeper = LocalActor::new("keeper-1", vec!["keeper".to_owned()]);
     let body = json!({"ids": {"note": format!("n{id}")}, "input": {"body": INPUT}, "idempotencyKey": format!("k{id}")});
     let answer = cell.serve_v2_action(
@@ -119,6 +122,11 @@ fn save(cell: &LocalCell, id: usize) {
             .is_some_and(|(status, _)| status.is_success()),
         "{answer:?}"
     );
+    answer.unwrap().1
+}
+
+fn version_in(receipt: &Value) -> Option<u64> {
+    receipt.pointer("/receipt/definitionsVersion")?.as_u64()
 }
 
 fn saved(cell: &LocalCell, id: usize) -> u64 {
@@ -171,7 +179,7 @@ fn every_save_runs_the_installed_action(tc: hegel::TestCase) {
     let mut check = |cell: &LocalCell, allowed: &[u64]| {
         let id = next;
         next = next.saturating_add(1);
-        save(cell, id);
+        let _receipt = save(cell, id);
         let count = saved(cell, id);
         assert!(allowed.contains(&count), "{count} is not in {allowed:?}");
     };
@@ -208,5 +216,45 @@ fn every_save_runs_the_installed_action(tc: hegel::TestCase) {
         }
         check(&cell, &[installed]);
         check(&cell, &[installed]);
+    }
+}
+
+#[hegel::test(crate::hegel_cases(3))]
+fn a_version_published_during_a_save_waits_for_it(tc: hegel::TestCase) {
+    let counts = tc.draw(
+        gs::vecs(crate::ints::<u64>(1, 1_000))
+            .min_size(1)
+            .max_size(3),
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let app: Vec<Box<RawValue>> = serde_json::from_str(APP).unwrap();
+    let cell = open(folder.path(), &app);
+    let _first = save(&cell, 0);
+    let mut installed = saved(&cell, 0);
+    for (turn, count) in counts.into_iter().enumerate() {
+        let version = cell.active_definitions_version().unwrap();
+        let other = NativeEngine::open(&folder.path().join("cell.db"), StoreOptions::default());
+        let other = other.unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let held = turn.saturating_mul(2).saturating_add(1);
+        std::thread::scope(|scope| {
+            let saving = scope.spawn(|| save(&cell, held));
+            std::thread::sleep(Duration::from_millis(400));
+            let publishing = scope.spawn(|| publish(&cell, &writing(count), version));
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(!saving.is_finished(), "the save was not held");
+            assert!(!publishing.is_finished(), "published during the save");
+            other.execute_batch("ROLLBACK").unwrap();
+            let receipt = saving.join().unwrap();
+            assert_eq!(version_in(&receipt), version, "{receipt}");
+            assert!(publishing.join().unwrap());
+        });
+        assert_eq!(saved(&cell, held), installed, "stored by the held save");
+        let receipt = save(&cell, held.saturating_add(1));
+        let now = cell.active_definitions_version().unwrap();
+        assert!(now > version);
+        assert_eq!(version_in(&receipt), now, "{receipt}");
+        assert_eq!(saved(&cell, held.saturating_add(1)), count);
+        installed = count;
     }
 }
