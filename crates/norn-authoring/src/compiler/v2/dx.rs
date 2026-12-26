@@ -68,6 +68,7 @@ pub(super) struct Registry {
 
 #[derive(Default)]
 pub(super) struct LocalNames {
+    pub(super) references: super::dx_goal::References,
     objects: BTreeSet<String>,
     pub(super) domains: BTreeMap<String, DomainDecl>,
     object_bindings: BTreeMap<String, ObjectTypeName>,
@@ -226,6 +227,7 @@ pub(super) fn lower(
         Builder::NoOverlap => super::dx_object::no_overlap(scope, registry, &domain, spec)?,
         Builder::Access => super::dx_policy::access_decl(scope, registry, &domain, spec)?,
         Builder::View => super::dx_view::view(scope, registry, &domain, binding, spec, origins)?,
+        Builder::Goal => super::dx_goal::goal(scope, registry, &domain, spec)?,
         Builder::Lexicon => {
             super::dx_lexicon::lexicon(scope, Some(&domain), binding, spec, origins)?
         }

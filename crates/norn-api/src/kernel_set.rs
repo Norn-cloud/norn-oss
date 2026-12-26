@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use crate::refusal::RefusalDiagnostic;
 use norn_cell::Model;
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
-use norn_checker::{EntityArtifactSetContext, ReceiptSources};
+use norn_checker::{EntityArtifactSetContext, ReceiptSourceReader};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
 use norn_ui_checker::check_artifact_set_with_receipt;
 use serde::Deserialize as _;
@@ -225,7 +225,7 @@ pub(crate) fn admit_initial_base(
     admit_with(artifacts, |_, _| true)
 }
 
-type CheckedValues = (norn_checker::receipt::CheckedArtifactSet, Vec<RuntimeValue>);
+type CheckedValues = (norn_checker::receipt::CheckedArtifactSet, String);
 
 fn admitted((checked, values): CheckedValues) -> Result<CheckedValues, KernelRefusal> {
     if checked.receipt.admitted {
@@ -239,32 +239,45 @@ fn check_partition(
     artifacts: &[ArtifactEnvelope],
     is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
 ) -> Result<CheckedValues, KernelRefusal> {
-    let mut base = Vec::new();
-    let mut base_values = Vec::new();
-    let mut candidate_values = Vec::new();
-    let mut all_values = Vec::with_capacity(artifacts.len());
+    let mut reader = ReceiptSourceReader::default();
+    let mut canonical_set = String::from("[");
     for (index, artifact) in artifacts.iter().enumerate() {
-        let rv = encode_artifact_value(artifact)?;
+        let value = encode_artifact_value(artifact)?;
         if is_base(index, artifact) {
-            base.push(artifact.clone());
-            base_values.push(rv.clone());
+            reader.push_base(&value)
         } else {
-            candidate_values.push(rv.clone());
+            reader.push(&value)
         }
-        all_values.push(rv);
+        .map_err(|e| invalid("receipt sources")(&e))?;
+        if index > 0 {
+            canonical_set.push(',');
+        }
+        let mut element = String::new();
+        RuntimeValue::Array(vec![value])
+            .write_canonical(&mut element)
+            .map_err(|e| invalid("canonical set")(&e))?;
+        canonical_set.push_str(
+            element
+                .strip_prefix('[')
+                .and_then(|text| text.strip_suffix(']'))
+                .ok_or_else(|| KernelRefusal::Invalid("canonical set element".to_owned()))?,
+        );
     }
+    canonical_set.push(']');
+    let sources = reader
+        .finish()
+        .map_err(|e| invalid("receipt sources")(&e))?;
     let checked = check_artifact_set_with_receipt(
-        &ReceiptSources::new(&candidate_values, &base_values)
-            .map_err(|e| invalid("receipt sources")(&e))?,
+        &sources,
         &EntityArtifactSetContext {
             registry: &BTreeSet::new(),
-            base: &base,
+            base: sources.base(),
             tenant: None,
         },
         &ResourceLimitProfile::norn_limits_v1(),
     )
     .map_err(|e| invalid("admission")(&e))?;
-    Ok((checked, all_values))
+    Ok((checked, canonical_set))
 }
 
 fn admit_with(
@@ -278,7 +291,7 @@ fn admitted_set(
     artifacts: &[ArtifactEnvelope],
     checked: CheckedValues,
 ) -> Result<AdmittedSet, KernelRefusal> {
-    let (checked, all_values) = admitted(checked)?;
+    let (checked, canonical_set) = admitted(checked)?;
     let model = kernel_model(artifacts)?;
     if let Some(reason) = access_conflict(&model, artifacts) {
         return Err(KernelRefusal::Invalid(reason));
@@ -288,14 +301,11 @@ fn admitted_set(
         .receipt
         .canonical_json()
         .map_err(|e| invalid("receipt")(&e))?;
-    let canonical_set = RuntimeValue::Array(all_values)
-        .canonical_json()
-        .map_err(|e| invalid("canonical set")(&e))?;
     Ok(AdmittedSet {
         model,
         admission: Admission {
             diagnostics: checked.diagnostics,
-            canonical_set: String::from_utf8(canonical_set).map_err(|e| invalid("set")(&e))?,
+            canonical_set,
             receipt_sha256: checked
                 .receipt
                 .content_sha256()
@@ -322,12 +332,25 @@ fn marking_views(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<Vec<ArtifactEnvelope>> {
+    let held = held_together(artifacts, base, MODEL_KINDS);
     let mut views: Vec<_> = project_views(artifacts, base, MODEL_KINDS).collect();
-    if views.is_empty() {
-        let whole = held_together(artifacts, base, MODEL_KINDS);
-        views.push(whole.into_iter().cloned().collect());
+    for artifact in &held {
+        let seen = views
+            .iter()
+            .flatten()
+            .any(|seen| seen.artifact_id == artifact.artifact_id);
+        if !seen {
+            views.push(view_from(&held, &artifact.scope));
+        }
     }
     views
+}
+
+fn view_from(held: &[&ArtifactEnvelope], scope: &norn_ir::ScopeRef) -> Vec<ArtifactEnvelope> {
+    held.iter()
+        .filter(|artifact| norn_checker::scope_conflict(scope, &artifact.scope).is_none())
+        .map(|artifact| (*artifact).clone())
+        .collect()
 }
 
 fn project_views<'a>(
@@ -342,12 +365,7 @@ fn project_views<'a>(
             scopes.push(&policy.scope);
         }
     }
-    scopes.into_iter().map(move |scope| {
-        held.iter()
-            .filter(|artifact| norn_checker::scope_conflict(scope, &artifact.scope).is_none())
-            .map(|artifact| (*artifact).clone())
-            .collect()
-    })
+    scopes.into_iter().map(move |scope| view_from(&held, scope))
 }
 
 #[must_use]
@@ -405,6 +423,17 @@ pub fn project_inherited_markings(
     let mut found = BTreeSet::new();
     for view in marking_views(artifacts, base) {
         found.extend(crate::policy::inherited_markings(&view)?);
+    }
+    Ok(found)
+}
+
+pub fn project_marked_links(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Result<BTreeSet<String>, String> {
+    let mut found = BTreeSet::new();
+    for view in marking_views(artifacts, base) {
+        found.extend(crate::policy::marked_links(&view)?);
     }
     Ok(found)
 }

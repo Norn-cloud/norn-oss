@@ -1,6 +1,7 @@
 use glyph, IconAction, IconControl, PillAction, PrimaryAction from "./controls.contract"
 use Designer from "./designer.contract"
 use InstalledViews, InstalledPage, ReportResult from "./views.contract"
+use GoalBoard from "./goals.contract"
 use ReviewQuickFind from "./directory.contract"
 use WorkspacePicker, WorkSpace from "./work.contract"
 use Workspace, MobileBar, RailAction, RailDock, SpaceChoice, MobileApplets, PreviewScreen, Applet, Choice, OrgTrigger, SpaceRail, SwitchResult from "./registry.contract"
@@ -760,6 +761,8 @@ component App
                                 else if viewsHome or viewRoute or (e.name == "work" and e.params.page == "@route.views")
                                   InstalledViews(identity=identity.pin, narrow=(viewport.width < 950 or (viewport.width < 1050 and !floating and !slim)), selected=chosenView, expected=viewScope, linkedRow=chosenRow, visit=visitRow, pages=readings, unavailable=(failed(readings) or !accessReady), loading=(!showingViews or !current(readings) or awaitingSavedRow), choose=chooseView, reloadPage=refreshViews, filter=(restoringList ? rowQuery : ""), segment=(restoringList ? rowGroup : "all"), remember=rememberList, initialPanel=(panelContext == viewContext ? lastPanel : "overview"), keepPanel=keepPanel, draftMode=(restoringDraft ? draftAction : ""), draftKey=(restoringDraft ? draftKey : ""), draftText=(restoringDraft ? draftText : ""), startDraft=startDraft, editDraft=editDraft, discardDraft=discardReview, message=(showingReceipt ? savedMessage : ""), receipt=(showingReceipt ? savedReceipt : ""), hide=hideReceipt, saved=onReview)
                                     SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
+                                  if showingViews and chosenView == ""
+                                    GoalBoard(pin=identity.workspacePin)
                                 else if !bookShown or !b.connected
                                   PageNotice(title=t("This page isn’t available in this workspace."), detail=t("Open a page your access includes."), urgent=false, tid="orders-disconnected")
                                     if canView

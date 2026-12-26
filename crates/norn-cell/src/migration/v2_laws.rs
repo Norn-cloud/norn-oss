@@ -1,8 +1,11 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
-use norn_ir::{ArtifactEnvelope, InterfaceName, RuntimeValue};
+use norn_ir::{ArtifactEnvelope, InterfaceName, Invariant, ObjectTypeName, RuntimeValue};
 use norn_kernel::FactKey;
 use norn_kernel::action_commit::v2_row_laws::{
-    RowRead, RowSettings, evaluate_row_law, reads_settings,
+    RowRead, RowSettings, actions_decide_every_write, evaluate_row_law, needs_only_the_record,
+    reads_settings,
 };
 
 use norn_checker::{EffectiveCatalog, EffectiveProperty};
@@ -14,13 +17,13 @@ use super::{
 use crate::engine::{SqlEngine, SqlRow};
 use crate::error::{CellError, DefinitionLawFinding};
 use crate::model::Model;
-use crate::read::HostReader;
+use crate::read::{HostReader, ObjectRecord};
 
 fn linked_value<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     world: &str,
     subject: &FactKey,
-    values: &std::collections::BTreeMap<String, RuntimeValue>,
+    values: &BTreeMap<String, RuntimeValue>,
     path: &ReadPath,
 ) -> Result<Option<RuntimeValue>, String> {
     let mut at = (subject.clone(), values.clone());
@@ -100,7 +103,7 @@ fn interfaces_unchanged(
             .cloned()
     };
     let mut pending = implemented.to_vec();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     while let Some(interface) = pending.pop() {
         if seen.insert(interface.clone()) {
             let now = declared(candidate, &interface);
@@ -158,6 +161,194 @@ fn only_adds_optional_properties(previous: &Model, candidate: &Model, name: &str
         })
 }
 
+fn each_saved_object<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    name: &str,
+    mut visit: impl FnMut(&str, Result<ObjectRecord, CellError>) -> Result<(), CellError>,
+) -> Result<(), CellError> {
+    let root = reader
+        .model()
+        .tables(name)?
+        .first()
+        .copied()
+        .ok_or_else(|| refused(format!("the root table of `{name}` is unavailable")))?;
+    let types = [name.to_owned()];
+    let mut cursor: Option<InvariantScanCursor> = None;
+    loop {
+        let rows =
+            query_invariant_object_page(reader.conn, &root.table, &types, cursor.as_ref(), 500)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        for values in rows {
+            let row = SqlRow(values);
+            let (world, id): (String, String) = (row.get(0)?, row.get(1)?);
+            if world == crate::MAIN_WORLD
+                && let Some(object) = reader.authoritative_object(&world, name, &id).transpose()
+            {
+                visit(&id, object)?;
+            }
+            cursor = Some(InvariantScanCursor { world, id });
+        }
+    }
+}
+
+fn decide_laws<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    (name, id): (&str, &str),
+    object: &ObjectRecord,
+    laws: &[RulePayloadV3],
+    settings: &RowSettings<'_>,
+    findings: &mut Vec<DefinitionLawFinding>,
+) {
+    let subject = FactKey::new(name, id);
+    let mut read =
+        |path: &ReadPath| linked_value(reader, crate::MAIN_WORLD, &subject, &object.values, path);
+    push_law_findings((name, id), laws, &mut read, settings, findings);
+}
+
+pub const MOST_RECORDS_NAMED: usize = 10;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CommitDecides {
+    #[default]
+    Never,
+    WhenItsFieldsChange,
+    AtEverySave,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListedRecords {
+    pub count: u64,
+    pub ids: Vec<String>,
+}
+
+impl ListedRecords {
+    fn add(&mut self, id: String) {
+        self.count = self.count.saturating_add(1);
+        if self.ids.len() < MOST_RECORDS_NAMED {
+            self.ids.push(id);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SavedRecordsUnderLaw {
+    pub interface: Option<String>,
+    pub commit: CommitDecides,
+    pub at_every_action: bool,
+    pub reads_computed: bool,
+    pub breaking: ListedRecords,
+    pub undecided: ListedRecords,
+}
+
+pub type SavedRecordsUnderLaws = BTreeMap<(String, String), SavedRecordsUnderLaw>;
+
+fn laws_of_the_type_itself(
+    model: &Model,
+    object_type: &ObjectTypeName,
+) -> Result<Vec<RulePayloadV3>, CellError> {
+    let mut laws = Vec::new();
+    for owner in model.chain(object_type.as_str())? {
+        for law in &model.def(owner)?.invariants {
+            laws.extend(
+                law.integrity_on(owner, object_type)
+                    .map_err(CellError::DefinitionReceiptInvalid)?,
+            );
+        }
+    }
+    Ok(laws)
+}
+
+pub(crate) fn saved_records_under_laws<E: SqlEngine>(
+    engine: &E,
+    at: u64,
+) -> Result<SavedRecordsUnderLaws, CellError> {
+    let mut found = SavedRecordsUnderLaws::new();
+    let Some((active, model)) = crate::store::active_model(engine)? else {
+        return Ok(found);
+    };
+    for (object_type, interface, law) in model.interface_laws() {
+        let key = (
+            object_type.to_owned(),
+            Invariant::law_id(interface.name.as_str(), law.id.as_str()),
+        );
+        let commit = if needs_only_the_record(&law.rule) {
+            CommitDecides::WhenItsFieldsChange
+        } else {
+            CommitDecides::Never
+        };
+        found.insert(
+            key,
+            SavedRecordsUnderLaw {
+                interface: Some(interface.name.as_str().to_owned()),
+                commit,
+                ..SavedRecordsUnderLaw::default()
+            },
+        );
+    }
+    let policy = Model::v2_write_laws(&serde_json::from_str::<Vec<_>>(&active.canonical_set)?)?;
+    let reader = HostReader::new(engine, &model);
+    for object_type in model.object_types().map(|def| &def.name) {
+        let name = object_type.as_str();
+        let mut laws = laws_of_the_type_itself(&model, object_type)?;
+        for law in &laws {
+            let key = (name.to_owned(), law.rule_id.clone());
+            found.entry(key).or_default().commit = CommitDecides::AtEverySave;
+        }
+        let known: BTreeSet<_> = laws.iter().map(|law| law.rule_id.clone()).collect();
+        let others = policy.laws.get(object_type).into_iter().flatten();
+        for law in others.filter(|law| !known.contains(&law.rule_id)) {
+            laws.push(law.clone());
+        }
+        let contract = model.query_contract(name)?;
+        for law in &laws {
+            let key = (name.to_owned(), law.rule_id.clone());
+            let records = found.entry(key).or_default();
+            records.at_every_action = actions_decide_every_write(law);
+            records.reads_computed = law.program.read_paths().iter().any(|path| {
+                let property = contract.property(path.property.as_str());
+                path.hops.is_empty() && property.is_some_and(EffectiveProperty::is_computed)
+            });
+        }
+        if laws.is_empty() {
+            continue;
+        }
+        let settings = RowSettings::for_type(&policy, object_type, at)
+            .ok_or_else(|| refused(format!("no local date for `{name}`")))?;
+        let mut findings = Vec::new();
+        each_saved_object(&reader, name, |id, object| {
+            let object = object.map_err(|_unread| {
+                refused(format!("the record `{id}` of `{name}` can't be read"))
+            })?;
+            decide_laws(
+                &reader,
+                (name, id),
+                &object,
+                &laws,
+                &settings,
+                &mut findings,
+            );
+            for finding in findings.drain(..) {
+                let key = (finding.object_type, finding.law.unwrap_or_default());
+                let records = found.entry(key).or_default();
+                if finding.unchecked {
+                    records.undecided.add(finding.id);
+                } else {
+                    records.breaking.add(finding.id);
+                }
+            }
+            Ok(())
+        })?;
+    }
+    found.retain(|_, records| {
+        records.breaking.count > 0
+            || records.undecided.count > 0
+            || records.commit == CommitDecides::Never
+    });
+    Ok(found)
+}
+
 pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
     engine: &E,
     previous: &Model,
@@ -200,57 +391,33 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
         }
         let settings = RowSettings::for_type(&policy, object_type, installed_at)
             .ok_or_else(|| refused(format!("no local date at install time for `{name}`")))?;
-        let root = active_model
-            .tables(&name)?
-            .first()
-            .copied()
-            .ok_or_else(|| refused(format!("the root table of `{name}` is unavailable")))?;
-        let mut cursor: Option<InvariantScanCursor> = None;
-        loop {
-            let rows = query_invariant_object_page(
-                engine,
-                &root.table,
-                std::slice::from_ref(&name),
-                cursor.as_ref(),
-                500,
-            )?;
-            if rows.is_empty() {
-                break;
-            }
-            for values in rows {
-                let row = SqlRow(values);
-                let (world, id): (String, String) = (row.get(0)?, row.get(1)?);
-                cursor = Some(InvariantScanCursor {
-                    world: world.clone(),
-                    id: id.clone(),
+        each_saved_object(&reader, &name, |id, object| {
+            let mut object = object?;
+            checked = checked.saturating_add(1);
+            if checked > MAX_LAW_CHECKED_OBJECTS {
+                return Err(CellError::DefinitionLawUnbounded {
+                    object_type: name.clone(),
+                    limit: MAX_LAW_CHECKED_OBJECTS,
                 });
-                if world != crate::MAIN_WORLD {
-                    continue;
-                }
-                let Some(mut object) = reader.authoritative_object(&world, &name, &id)? else {
-                    continue;
-                };
-                checked = checked.saturating_add(1);
-                if checked > MAX_LAW_CHECKED_OBJECTS {
-                    return Err(CellError::DefinitionLawUnbounded {
-                        object_type: name.clone(),
-                        limit: MAX_LAW_CHECKED_OBJECTS,
-                    });
-                }
-                if !post_backfill {
-                    overlay_candidate_object_values(
-                        candidate,
-                        candidate_catalog,
-                        &name,
-                        &mut object.values,
-                    )?;
-                }
-                let subject = FactKey::new(&name, &id);
-                let mut read =
-                    |path: &ReadPath| linked_value(&reader, &world, &subject, &object.values, path);
-                push_law_findings((&name, &id), laws, &mut read, &settings, &mut findings);
             }
-        }
+            if !post_backfill {
+                overlay_candidate_object_values(
+                    candidate,
+                    candidate_catalog,
+                    &name,
+                    &mut object.values,
+                )?;
+            }
+            decide_laws(
+                &reader,
+                (&name, id),
+                &object,
+                laws,
+                &settings,
+                &mut findings,
+            );
+            Ok(())
+        })?;
     }
     if findings.is_empty() {
         Ok(checked)

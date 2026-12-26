@@ -113,7 +113,8 @@ impl Modify for RouteEffects {
         crate::privacy::reveal,
         crate::view_routes::query_view,
         crate::view_routes::lookup_view,
-        crate::view_routes::query_decision
+        crate::view_routes::query_decision,
+        crate::goal_routes::evaluate_goal
     ),
     components(schemas(
         crate::guest::GuestAccess,
@@ -169,7 +170,10 @@ impl Modify for RouteEffects {
         crate::label_routes::NornLabelReview,
         crate::label_routes::NornGlossaryLock,
         crate::view_routes::NornViewLookup,
-        crate::view_routes::NornViewRows
+        crate::view_routes::NornViewRows,
+        crate::goal_routes::NornGoalRequest,
+        crate::goal_routes::NornGoalScore,
+        crate::goal_routes::NornGoalTerm
     ))
 )]
 pub struct ApiDoc;

@@ -157,7 +157,7 @@ pub struct CellRuntime<E: SqlEngine> {
     trusted_base: Option<TrustedBase>,
     issue_disclosure: Option<Arc<dyn IssueDisclosure>>,
     definitions_epoch: RwLock<()>,
-    marked_parts: Option<Vec<String>>,
+    marked_parts: Option<(Option<u64>, Vec<String>)>,
     timer_loop: crate::timer_service::TimerLoop,
     pub(crate) guests: std::sync::Mutex<crate::guest::Journal>,
 }
@@ -628,10 +628,17 @@ impl<E: SqlEngine> CellRuntime<E> {
         let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         let now_ms = self.clock_ms();
+        let replaced = self.host.compiled_pack();
         let applied = with_actor(actor, || {
             apply_definitions_internal(&self.host, scope, actor_id, body, now_ms, publication)
         })?;
         self.refresh_policies()?;
+        let current = self.host.compiled_pack();
+        if let Some(replaced) = replaced
+            && !current.is_some_and(|pack| Arc::ptr_eq(&pack, &replaced))
+        {
+            global_pack_registry().retire(&replaced);
+        }
         Ok(applied)
     }
 
@@ -741,6 +748,26 @@ impl<E: SqlEngine> CellRuntime<E> {
                 &self.host,
                 (scope, actor_id),
                 view_id,
+                body,
+                &PolicyObjectAccess,
+            )
+        })
+    }
+
+    pub fn evaluate_goal(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        goal_id: &str,
+        body: &str,
+    ) -> Result<crate::goal_routes::NornGoalScore, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        with_actor(actor, || {
+            crate::goal_routes::evaluate_goal(
+                &self.host,
+                (scope, actor_id),
+                goal_id,
                 body,
                 &PolicyObjectAccess,
             )
@@ -1088,6 +1115,18 @@ impl<E: SqlEngine> CellRuntime<E> {
                 encode_json_result(self.query_view(scope, actor, &view_id, limit))
             } else {
                 HttpResponse::method_not_allowed("GET")
+            };
+        }
+        if let Some(id) = path
+            .strip_prefix(crate::goal_routes::GOAL_PREFIX)
+            .and_then(|rest| rest.strip_suffix("/evaluate"))
+        {
+            if method != "POST" {
+                return HttpResponse::method_not_allowed("POST");
+            }
+            return match percent_decode_path(id) {
+                Ok(id) => encode_json_result(self.evaluate_goal(scope, actor, &id, &req.body)),
+                Err(err) => HttpResponse::refusal(&Refusal::invalid(err)),
             };
         }
         if path == crate::object_routes::activity::ACTIVITY_PATH {
@@ -1646,8 +1685,8 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
         options: norn_cell::StoreOptions,
         seal: Option<PackSeal>,
     ) -> Result<Self, Refusal> {
-        let engine =
-            norn_cell::engine::NativeEngine::open(db_path, options).map_err(Refusal::host)?;
+        let engine = norn_cell::engine::NativeEngine::open(db_path, options)
+            .map_err(|error| Refusal::from_open_error(&error))?;
         Self::open_engine(engine, scope, clock_ms, packs, seal)
     }
 

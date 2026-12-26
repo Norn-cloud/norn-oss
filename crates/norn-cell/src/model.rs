@@ -7,9 +7,11 @@ use norn_checker::{
     effective_object_types, effective_object_types_as_saved,
 };
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, InterfaceDef, Lifecycle, Link, MarkingId, ObjectTypeDef,
-    Property, PropertyKind, PropertyTypeDef,
+    ArtifactEnvelope, ArtifactKind, InterfaceDef, InterfaceName, Invariant, Lifecycle, Link,
+    MarkingId, ObjectTypeDef, Property, PropertyKind, PropertyTypeDef,
 };
+use norn_kernel::action_commit::v2_exec::V2Policy;
+use norn_kernel::action_commit::v2_row_laws::needs_only_the_record;
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, LinkTable, ObjectTable, PropertyColumn, SCOPE_COLUMN, SqliteDdlInput, TYPE_COLUMN,
     WORLD_COLUMN, quote_identifier,
@@ -352,10 +354,11 @@ struct AppliedMarkings {
     loose: Loose,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatedMarkings {
     carried: Arc<BTreeMap<String, CarriedMarkings>>,
     proven: Arc<BTreeMap<String, CarriedMarkings>>,
+    interfaces: Arc<BTreeMap<String, BTreeSet<InterfaceName>>>,
     as_saved: bool,
 }
 
@@ -369,6 +372,7 @@ impl StatedMarkings {
         Ok(Self {
             carried: Arc::new(contracts.carried_by_each()),
             proven: Arc::new(contracts.proven(&declared).carried_by_each()),
+            interfaces: Arc::new(V2Policy::interfaces_of_each(artifacts).unwrap_or_default()),
             as_saved: false,
         })
     }
@@ -671,6 +675,7 @@ impl Model {
     pub fn type_catalog(&self) -> norn_kernel::TypeCatalog<'_> {
         norn_kernel::TypeCatalog::from_indexed_types(&self.inner.types)
             .with_interfaces(self.interfaces())
+            .with_stated_interfaces(&self.inner.stated_markings.interfaces)
             .with_property_types(self.property_types())
             .with_settings(&self.inner.setting_artifacts)
             .with_definition_work(Arc::clone(&self.inner.definition_work))
@@ -702,6 +707,34 @@ impl Model {
     }
     pub fn interfaces(&self) -> impl Iterator<Item = &InterfaceDef> {
         self.inner.interfaces.iter()
+    }
+
+    pub(crate) fn interface_laws(&self) -> impl Iterator<Item = (&str, &InterfaceDef, &Invariant)> {
+        let stated = self.inner.stated_markings.interfaces.iter();
+        stated.flat_map(move |(object_type, names)| {
+            self.interfaces()
+                .filter(|def| names.contains(&def.name))
+                .flat_map(move |def| {
+                    def.invariants
+                        .iter()
+                        .filter(|law| {
+                            law.classification.is_integrity() && law.governs(def.name.as_str())
+                        })
+                        .map(move |law| (object_type.as_str(), def, law))
+                })
+        })
+    }
+
+    #[must_use]
+    pub fn laws_only_actions_decide(&self) -> BTreeMap<String, Vec<String>> {
+        let mut found = BTreeMap::<String, Vec<String>>::new();
+        for (object_type, def, law) in self.interface_laws() {
+            if !needs_only_the_record(&law.rule) {
+                let id = Invariant::law_id(def.name.as_str(), law.id.as_str());
+                found.entry(id).or_default().push(object_type.to_owned());
+            }
+        }
+        found
     }
 
     pub fn apply_extensions<'a>(
@@ -746,20 +779,9 @@ impl Model {
     pub(crate) fn v2_write_laws(
         artifacts: &[ArtifactEnvelope],
     ) -> Result<norn_kernel::action_commit::v2_exec::V2Policy, CellError> {
-        let v2 = norn_kernel::action_commit::v2_exec::V2_EXTENSION;
         let artifacts: Vec<ArtifactEnvelope> = artifacts
             .iter()
-            .filter(|a| {
-                a.kind() == ArtifactKind::Setting
-                    || matches!(
-                        &a.payload,
-                        norn_ir::ArtifactPayload::Entity(e)
-                            if e.0
-                                .get("extensions")
-                                .and_then(norn_ir::JsonValue::as_object)
-                                .is_some_and(|x| x.contains_key(v2))
-                    )
-            })
+            .filter(|a| matches!(a.kind(), ArtifactKind::Setting | ArtifactKind::Entity))
             .cloned()
             .collect();
         if artifacts.iter().all(|a| a.kind() == ArtifactKind::Setting) {
@@ -1031,6 +1053,16 @@ impl Model {
     ) -> Result<Self, CellError> {
         let stated = StatedMarkings::of_installed(&install.installed)?;
         Self::build_snapshot(&install.model, &stated, false)
+    }
+
+    pub(crate) fn marked_as_installed(
+        &self,
+        active: &crate::store::InstalledDefinitionSet,
+    ) -> Result<Option<Self>, CellError> {
+        let stated = StatedMarkings::of_installed(active)?;
+        (self.inner.stated_markings != stated)
+            .then(|| Self::build_snapshot(&self.definitions_snapshot(), &stated, false))
+            .transpose()
     }
 
     pub(crate) fn chain(&self, object_type: &str) -> Result<&[String], CellError> {

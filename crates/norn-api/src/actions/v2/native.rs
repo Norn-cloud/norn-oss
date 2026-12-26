@@ -21,7 +21,7 @@ use super::{Mount, asked, original_receipt, output, response as wire};
 use crate::actions::{
     ActionCallOutcome, ActionCommit, ActionReceipt, MAX_IDEMPOTENCY_KEY_BYTES,
     MAX_IDEMPOTENCY_KEY_CHARS, confidential,
-    timers::{RetainedActions, load_retained_actions},
+    timers::{RetainedAction, RetainedActions, load_retained_actions},
 };
 use crate::authz::KernelAuthorizer;
 use crate::host::{ActionCell, DevHost};
@@ -196,7 +196,9 @@ pub(crate) fn binding_types<E: SqlEngine>(
     let contract = retained
         .actions
         .get(action_id)
-        .and_then(|(_, action)| crate::actions::timers::v2_contract(action));
+        .map(RetainedAction::root)
+        .transpose()?
+        .and_then(crate::actions::timers::v2_contract);
     Ok(contract
         .into_iter()
         .flat_map(|contract| contract.bindings)
@@ -280,7 +282,7 @@ fn execute<E: SqlEngine>(
     let key = mount.receipt_handle_key().map_err(Refusal::host)?;
     drop(mount);
     retained.check_authority(host)?;
-    let (artifact, action) = retained.actions.get(action_id).ok_or_else(|| {
+    let artifact = retained.actions.get(action_id).ok_or_else(|| {
         Refusal::new(
             StatusCode::BAD_REQUEST,
             "action.unknown",
@@ -288,6 +290,7 @@ fn execute<E: SqlEngine>(
             "use an installed action id",
         )
     })?;
+    let action = artifact.root()?;
     let Asked { msg, seen } = msg;
     let (seen, _sight) = match mode {
         Execution::Commit => {
@@ -487,7 +490,7 @@ pub(super) fn receipt_unavailable() -> Refusal {
 
 fn build_call<'a, E: SqlEngine>(
     host: &DevHost<E>,
-    artifact: &'a norn_ir::ArtifactEnvelope,
+    artifact: &'a RetainedAction,
     action: &'a norn_ir::ActionRoot,
     msg: ActionMsg,
     actor: String,
@@ -548,7 +551,7 @@ pub(super) fn authorizes<E: SqlEngine>(
     let retained = installed(&mut mount, &cell, None).ok()?;
     drop(mount);
     retained.check_authority(host).ok()?;
-    let (_, action) = retained.actions.get(&msg.action_id)?;
+    let action = retained.actions.get(&msg.action_id)?.root().ok()?;
     let values = cell.load(target).ok()?.values;
     let scope = call_scope(host);
     let input = call_input(msg.ids.clone(), msg.input.clone());

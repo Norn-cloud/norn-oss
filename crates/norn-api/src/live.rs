@@ -657,6 +657,7 @@ pub struct LiveSession {
     glanced: u64,
     unconfirmed: usize,
     asked: bool,
+    due: VecDeque<String>,
     subscriptions: BTreeMap<String, Subscription>,
 }
 
@@ -729,6 +730,7 @@ impl LiveSession {
             glanced: 0,
             unconfirmed: 0,
             asked: false,
+            due: VecDeque::new(),
             subscriptions: BTreeMap::new(),
         }
     }
@@ -988,19 +990,69 @@ impl LiveSession {
         )]
     }
 
-    pub fn refresh_likely(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
+    pub fn begin_likely(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
         let recent = reads.written_after(self.glanced);
         self.glanced = recent
             .as_ref()
             .map_or_else(|| cell.head(), |(head, _)| *head);
-        let mut out = self.update_where((reads, cell), Ask::WhenDue, |held| {
-            held.behind.is_some()
+        let rebound = self.follow_rules(reads, cell);
+        let moved = rebound.is_some();
+        let wanted = |held: &Subscription| {
+            moved
+                || held.behind.is_some()
                 || recent
                     .as_ref()
                     .is_none_or(|(_, written)| held.line.question.likely_changed_by(written))
-        });
-        self.tell_behind(cell, false, &mut out);
+        };
+        let (records, others): (Vec<_>, Vec<_>) = self
+            .subscriptions
+            .iter()
+            .filter(|(_, held)| wanted(held))
+            .partition(|(_, held)| held.line.question.pathname.starts_with("/v1/objects/"));
+        self.due = records
+            .into_iter()
+            .chain(others)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut out = rebound.unwrap_or_default();
+        if self.due.is_empty() {
+            self.tell_behind(cell, false, &mut out);
+        }
         out
+    }
+
+    pub fn next_likely(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Option<Vec<Outgoing>> {
+        let (id, mut subscription) = loop {
+            let id = self.due.pop_front()?;
+            if let Some(found) = self.subscriptions.remove_entry(&id) {
+                break found;
+            }
+        };
+        subscription.seen = reads.epoch();
+        let mut out = self.update((reads, cell), &id, &mut subscription, Ask::WhenDue);
+        self.subscriptions.insert(id, subscription);
+        if out.last() == Some(&EXPIRED) {
+            self.due.clear();
+        } else if self.due.is_empty() {
+            self.tell_behind(cell, false, &mut out);
+        }
+        Some(out)
+    }
+
+    pub fn refresh_likely(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
+        let mut out = self.begin_likely(reads, cell);
+        while let Some(next) = self.next_likely(reads, cell) {
+            out.extend(next);
+        }
+        out
+    }
+
+    fn follow_rules(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Option<Vec<Outgoing>> {
+        let rules = cell.rules();
+        (self.rules.as_ref() != Some(&rules)).then(|| {
+            let actor = self.actor.clone();
+            self.rebind(reads, cell, actor, rules)
+        })
     }
 
     pub fn refresh(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
@@ -1056,14 +1108,9 @@ impl LiveSession {
         wanted: impl Fn(&Subscription) -> bool,
     ) -> Vec<Outgoing> {
         let epoch = reads.epoch();
-        let rules = cell.rules();
-        let moved = self.rules.as_ref() != Some(&rules);
-        let mut out = if moved {
-            let actor = self.actor.clone();
-            self.rebind(reads, cell, actor, rules)
-        } else {
-            Vec::new()
-        };
+        let rebound = self.follow_rules(reads, cell);
+        let moved = rebound.is_some();
+        let mut out = rebound.unwrap_or_default();
         let mut subscriptions = std::mem::take(&mut self.subscriptions);
         for (id, subscription) in &mut subscriptions {
             if !moved && !wanted(subscription) {

@@ -10,8 +10,8 @@ use crate::entity_instance::{EffectiveCatalog, EffectiveKind, EffectiveProperty}
 use crate::metric_interchange::{codes as metric, currency_source};
 use norn_ir::v2::ty::CoreType;
 
-fn fixed_currencies(view: &ViewIrV2) -> BTreeSet<&PropertyId> {
-    let mut fixed = BTreeSet::new();
+fn fixed_currencies(view: &ViewIrV2) -> BTreeMap<&PropertyId, BTreeSet<&str>> {
+    let mut fixed: BTreeMap<&PropertyId, BTreeSet<&str>> = BTreeMap::new();
     let Some(filter) = &view.filter else {
         return fixed;
     };
@@ -47,7 +47,7 @@ fn fixed_currencies(view: &ViewIrV2) -> BTreeSet<&PropertyId> {
                     }) = ops.get(constant).copied()
                     && norn_ir::is_currency_code(code)
                 {
-                    fixed.insert(&path.property);
+                    fixed.entry(&path.property).or_default().insert(code);
                 }
             }
         }
@@ -56,7 +56,7 @@ fn fixed_currencies(view: &ViewIrV2) -> BTreeSet<&PropertyId> {
 }
 
 struct Labels<'a> {
-    fixed_currencies: BTreeSet<&'a PropertyId>,
+    fixed_currencies: BTreeMap<&'a PropertyId, BTreeSet<&'a str>>,
     grouped: BTreeSet<&'a PropertyId>,
     aggregate: bool,
     visible: BTreeSet<&'a ViewPath>,
@@ -214,6 +214,73 @@ impl<'a> Measure<'a> {
         };
         currency_source.as_ref()
     }
+}
+
+pub(in crate::v2_ext) fn measures_in(
+    catalog: &EffectiveCatalog,
+    view: &ViewIrV2,
+    path: &ViewPath,
+    unit: &str,
+) -> bool {
+    let root = view.from.as_str();
+    let Some(measure) = Measure::resolve(catalog, root, &path.hops, &path.property) else {
+        return false;
+    };
+    let EffectiveKind::Base(ty) = &measure.field.kind else {
+        return false;
+    };
+    match ty {
+        PropertyType::Integer { .. } => true,
+        PropertyType::Decimal {
+            unit: declared,
+            currency_source: None,
+            per_unit: None,
+            unit_source,
+            ..
+        } => {
+            unit_source.is_empty()
+                && declared
+                    .as_ref()
+                    .is_none_or(|declared| declared.code == unit)
+        }
+        PropertyType::Decimal {
+            currency_source: Some(source),
+            ..
+        } => measured_currency(catalog, view, source, unit),
+        PropertyType::Decimal {
+            per_unit: Some(_), ..
+        }
+        | PropertyType::Text { .. }
+        | PropertyType::DecimalBinding { .. }
+        | PropertyType::Boolean {}
+        | PropertyType::Timestamp { .. }
+        | PropertyType::Date {}
+        | PropertyType::Duration {}
+        | PropertyType::Enum { .. }
+        | PropertyType::Record { .. }
+        | PropertyType::JsonExt { .. }
+        | PropertyType::Ref { .. } => false,
+    }
+}
+
+fn measured_currency(
+    catalog: &EffectiveCatalog,
+    view: &ViewIrV2,
+    source: &DimensionPath,
+    unit: &str,
+) -> bool {
+    let Some(currency) = currency_source(catalog, view.from.as_str(), source) else {
+        return false;
+    };
+    if let EffectiveKind::Base(PropertyType::Enum { values }) = &currency.kind
+        && let [only] = values.as_slice()
+    {
+        return only.value == unit;
+    }
+    source.links.is_empty()
+        && fixed_currencies(view)
+            .get(&source.property)
+            .is_some_and(|codes| codes.len() == 1 && codes.contains(unit))
 }
 
 pub(super) fn check(
@@ -384,7 +451,7 @@ fn check_dimensions<'a>(
     }
     let labels = keys.get_or_init(|| Labels::new(view));
     let full = path.prefixed(measure.hops);
-    if full.links.is_empty() && labels.fixed_currencies.contains(&full.property) {
+    if full.links.is_empty() && labels.fixed_currencies.contains_key(&full.property) {
         return;
     }
     let key = ViewPath {

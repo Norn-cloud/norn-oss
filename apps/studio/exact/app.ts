@@ -15,6 +15,7 @@ import { changeSummary, changeTimeline, recordHistory, reportedField, sourceSumm
 import { workActivity, workStream, workDirectory, intentHints } from "./studio-work-stream.ts"
 import { reviewLookup } from "./lookup.ts"
 import { installedWork } from "./installed-views.ts"
+import { installedGoals } from "./goals.ts"
 import { viewPage } from "./view-present.ts"
 import { reviewChange, reportEvidence } from "./view-review.ts"
 import { openDrawer, type purchasingRead } from "./installed.ts"
@@ -486,7 +487,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     return preview ? reply(send,args[0]) : recordReply(send,args[0],args[1])
   if (name === "installedViews" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
-    return viewPage(send, args[0], args[1], args[2])
+    return args[0].startsWith("goal:") ? installedGoals(send, args[0].slice(5), args[2]) : viewPage(send, args[0], args[1], args[2])
   if (name === "reportEvidence" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
     return reportEvidence(send,args[0],args[1],args[2])

@@ -14,6 +14,7 @@ use crate::runtime::LocalCellPacks;
 use crate::scope::demo_scope;
 use provider::{Fault, Provider, SECRET, claims};
 
+mod arrival;
 mod provider;
 
 const TENANT: &str = "11111111-1111-1111-1111-111111111111";
@@ -904,6 +905,7 @@ fn require_closed_routes(host: &DriveHost, token: &str) {
             .replace("{type}", "drive.Rename")
             .replace("{actionId}", "other")
             .replace("{viewId}", "other")
+            .replace("{goalId}", "other")
             .replace("{id}", "other")
             .replace("{org}", "org_demo")
             .replace("{env}", "dev")

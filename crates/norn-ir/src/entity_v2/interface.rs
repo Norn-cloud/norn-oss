@@ -80,9 +80,18 @@ impl InterfaceDef {
         &'a self,
         lookup: impl Fn(&InterfaceName) -> Option<&'a Self>,
     ) -> Vec<&'a Self> {
-        let mut pending = vec![(self, false)];
-        let mut seen = std::collections::BTreeSet::new();
         let mut owners = Vec::new();
+        self.add_owners(&lookup, &mut std::collections::BTreeSet::new(), &mut owners);
+        owners
+    }
+
+    fn add_owners<'a>(
+        &'a self,
+        lookup: &impl Fn(&InterfaceName) -> Option<&'a Self>,
+        seen: &mut std::collections::BTreeSet<&'a InterfaceName>,
+        owners: &mut Vec<&'a Self>,
+    ) {
+        let mut pending = vec![(self, false)];
         while let Some((definition, exiting)) = pending.pop() {
             if exiting {
                 owners.push(definition);
@@ -97,7 +106,19 @@ impl InterfaceDef {
                 );
             }
         }
-        owners
+    }
+
+    pub fn required_owners<'a, 'r>(
+        roots: impl IntoIterator<Item = &'r InterfaceName>,
+        lookup: impl Fn(&InterfaceName) -> Option<&'a Self>,
+    ) -> Result<Vec<&'a Self>, InterfaceName> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut owners = Vec::new();
+        for root in roots {
+            let definition = lookup(root).ok_or_else(|| root.clone())?;
+            definition.add_owners(&lookup, &mut seen, &mut owners);
+        }
+        Ok(owners)
     }
 }
 

@@ -1,3 +1,4 @@
+mod access_schema;
 pub mod actions;
 pub mod authz;
 pub mod cell_definitions;
@@ -14,6 +15,7 @@ mod enterprise_effect;
 mod enterprise_guard;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub mod explore;
+pub mod goal_routes;
 pub mod guest;
 pub mod host;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]

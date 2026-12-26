@@ -1,0 +1,151 @@
+{
+  "artifactId": "ops.desk.policy",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "policy",
+  "lifecycle": "draft",
+  "name": "desk",
+  "namespace": "ops",
+  "payload": {
+    "accessVersion": "0.1",
+    "extensions": {
+      "norn.v2/1.0.0": {
+        "access": {
+          "policyId": "ops.desk",
+          "reveal": {
+            "clerk": [
+              "ops.private"
+            ]
+          },
+          "roles": [
+            "clerk",
+            "assistant"
+          ],
+          "version": "1.0.0"
+        },
+        "declared": true,
+        "domain": {
+          "access": "ops.desk",
+          "namespace": "ops",
+          "scope": [
+            "org",
+            "environment"
+          ],
+          "timezone": "UTC",
+          "version": "1.0.0"
+        },
+        "goals": [
+          {
+            "goalId": "ops.balance",
+            "access": "ops.desk",
+            "constraints": [
+              {
+                "on": "ops.Trip",
+                "law": "ops.some_stops"
+              }
+            ],
+            "objectives": [
+              {
+                "id": "takings",
+                "view": "ops.takings",
+                "column": "fares",
+                "unit": "EGP",
+                "per": "1000",
+                "direction": "max",
+                "weight": 4,
+                "minWeight": 0,
+                "maxWeight": 10
+              },
+              {
+                "id": "driving",
+                "view": "ops.totals",
+                "column": "minutes",
+                "unit": "min",
+                "per": "60",
+                "direction": "min",
+                "weight": 3,
+                "minWeight": 0,
+                "maxWeight": 5
+              },
+              {
+                "id": "served",
+                "view": "ops.totals",
+                "column": "trips",
+                "unit": "trip",
+                "per": "7",
+                "direction": "max",
+                "weight": 1,
+                "minWeight": 0,
+                "maxWeight": 2
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "policyId": "ops.desk",
+    "rules": [
+      {
+        "actions": [
+          "norn.read"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "assistant",
+                "clerk"
+              ]
+            }
+          }
+        ],
+        "resourceType": "ops.Trip",
+        "ruleId": "read_Trip",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      },
+      {
+        "actions": [
+          "norn.reveal"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "clerk"
+              ]
+            }
+          },
+          {
+            "marking": {
+              "anyOf": [
+                "ops.private"
+              ]
+            }
+          }
+        ],
+        "resourceType": "norn.Marking",
+        "ruleId": "reveal_clerk",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      }
+    ]
+  },
+  "provenance": {
+    "source": "authoring_sdk",
+    "sourcePath": "weighted_goal.ts"
+  },
+  "scope": {
+    "environmentId": "dev",
+    "orgId": "org_demo"
+  },
+  "version": "1.0.0"
+}

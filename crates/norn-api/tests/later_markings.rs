@@ -5,18 +5,20 @@
     reason = "property checks over synthetic definitions"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest};
-use norn_cell::CommitBatch;
 use norn_cell::engine::NativeEngine;
+use norn_cell::{CommitBatch, MarkingReveal};
 use serde_json::{Value, json};
 
-use crate::carried_markings::{Failure, filled, holds, opened, settled};
+use crate::carried_markings::{Failure, filled, holds, kept, opened, settled};
 use crate::cell_fixture::{demo_scope, put_row, writes};
 
+const FIRST: &str = "sample.first";
 const SECOND: &str = "sample.second";
 const ROLES: [&str; 3] = ["clerk", "holder", "reviewer"];
 const FIELDS: [(&str, &str, &str, &str); 2] = [
@@ -42,6 +44,7 @@ const PLACES: [Place; 5] = [
 ];
 
 type Answers = BTreeMap<String, (u16, Value)>;
+type Recorded = Vec<BTreeSet<String>>;
 
 fn documents(place: Option<Place>) -> Result<Vec<Value>, Failure> {
     let mut documents: Vec<Value> =
@@ -159,12 +162,22 @@ fn asked(runtime: &CellRuntime<NativeEngine>, verbs: &[&str]) -> Result<Answers,
     Ok(answers)
 }
 
+fn recorded(stored: &Path) -> Result<Recorded, Failure> {
+    let entries = kept(stored)?.read().ledger(1)?;
+    Ok(entries
+        .iter()
+        .filter_map(|entry| MarkingReveal::from_ledger_event(&entry.event))
+        .filter(|reveal| reveal.actor == "reviewer@demo" && reveal.property == "cost")
+        .map(|reveal| reveal.markings.into_iter().collect())
+        .collect())
+}
+
 fn answers(
     place: Place,
     all_along: bool,
     [amount, cost, next]: [i64; 3],
     saved: bool,
-) -> Result<Answers, Failure> {
+) -> Result<(Answers, Recorded), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("sample.sqlite");
     let marked = documents(Some(place))?;
@@ -202,13 +215,18 @@ fn answers(
             .into_iter()
             .map(|(question, answer)| (format!("{question} again"), answer)),
     );
-    Ok(answers)
+    drop(runtime);
+    Ok((answers, recorded(&stored)?))
 }
 
 fn check(place: Place, values: [i64; 3], saved: bool) -> Result<(), Failure> {
     let [amount, cost, _] = values;
-    let mut later = answers(place, false, values, saved)?;
-    let mut own = answers(place, true, values, saved)?;
+    let (mut later, later_entries) = answers(place, false, values, saved)?;
+    let (mut own, own_entries) = answers(place, true, values, saved)?;
+    let first = BTreeSet::from([FIRST.to_owned()]);
+    let all = BTreeSet::from([FIRST, SECOND].map(str::to_owned));
+    assert_eq!(later_entries, [first, all.clone(), all.clone()]);
+    assert_eq!(own_entries, [all.clone(), all]);
     for (question, (status, answer)) in &later {
         assert!(
             question.starts_with("reviewer") || values.iter().all(|value| !holds(answer, *value)),
@@ -254,5 +272,46 @@ fn a_later_marking_covers_reviews_and_repeated_reveals(tc: hegel::TestCase) {
         check(place, values, saved).map_err(|error| error.to_string()),
         Ok(()),
         "{place:?} {values:?} {saved}"
+    );
+}
+
+#[cfg(feature = "native")]
+fn counted(saves: i64, lost: i64) -> Result<Value, Failure> {
+    use norn_cell::StoreOptions;
+    use norn_cell::engine::SqlEngine as _;
+
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("sample.sqlite");
+    let mut given = documents(None)?;
+    for save in 1..=saves {
+        let tick = u64::try_from(save)?.saturating_mul(10);
+        filled(&stored, &given, &card(save, tick))?;
+        given.clear();
+    }
+    NativeEngine::open(&stored, StoreOptions::default())?.execute(
+        r#"DELETE FROM "_norn_export_journal" WHERE "commit_seq" IN (SELECT "commit_seq"
+            FROM "_norn_export_journal" ORDER BY "commit_seq" DESC LIMIT ?1)"#,
+        &[lost.into()],
+    )?;
+    let told = norn_api::cell_restore::diagnose_cell(&stored)?;
+    let links = told.pointer("/newlyMarkedWithLinks");
+    links.cloned().ok_or_else(|| "no links".into())
+}
+
+#[cfg(feature = "native")]
+#[hegel::test(crate::hegel_cases(12))]
+fn links_are_counted_only_in_a_history_that_is_proven_in_full(tc: hegel::TestCase) {
+    let saves = tc.draw(crate::ints(1_i64, 3));
+    let lost = tc.draw(crate::ints(0_i64, saves));
+    let expected = if lost == 0 {
+        json!([])
+    } else {
+        json!({"unreadable":
+            "only a part of the cell's history can be proven, so no links are counted"})
+    };
+    assert_eq!(
+        counted(saves, lost).map_err(|error| error.to_string()),
+        Ok(expected),
+        "{saves} {lost}"
     );
 }

@@ -39,6 +39,7 @@ pub mod codes {
     pub const NOT_INSTALLED: &str = "defs.not_installed";
     pub const MARKING_ON_SAVED_RECORDS: &str = "defs.marking_on_saved_records";
     pub const MARKING_DROPPED: &str = "defs.marking_dropped";
+    pub const MARKING_ON_LINKED_RECORDS: &str = "defs.marking_on_linked_records";
 }
 
 fn submitted_artifacts_schema() -> utoipa::openapi::schema::Array {
@@ -337,6 +338,14 @@ pub(crate) fn admit_installed<E: SqlEngine>(
     .map_err(|refusal| not_admitted(refusal, &own))
 }
 
+pub(crate) fn types_with_unapplied_laws<E: SqlEngine>(
+    host: &DevHost<E>,
+) -> Result<BTreeMap<String, Vec<String>>, Refusal> {
+    let active = active_set(host)?;
+    let installed = kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
+    Ok(norn_checker::v2_ext::interfaces::affected_types(&installed))
+}
+
 fn authorize_write<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -387,6 +396,20 @@ fn marking_advice(changes: &norn_cell::MarkingChanges) -> Vec<RefusalDiagnostic>
                 "this adds a marking to types that already have records: {}. The marking also applies to those records. From this change on, releases that read a storage version below {} refuse to open this cell or restore a later backup of it. Make a backup first if you may need to go back",
                 types.join(", "),
                 norn_cell::engine_release::JOINED_MARKINGS_VERSION
+            ),
+        ));
+    }
+    if !changes.marked_after_linking.is_empty() {
+        let types: Vec<&str> = changes
+            .marked_after_linking
+            .iter()
+            .map(String::as_str)
+            .collect();
+        found.push(warning(
+            codes::MARKING_ON_LINKED_RECORDS,
+            format!(
+                "this marks types as a whole that already have links: {}. Saved links stay, but an action that makes or changes a link from or to these records can be refused. If they still need new links, mark only the fields that need it",
+                types.join(", ")
             ),
         ));
     }

@@ -39,6 +39,7 @@ commit = [
 "crates/norn-api/src/refusal_disclosure.rs" = "authority"
 "crates/norn-api/src/object_routes" = "authority"
 "crates/norn-api/src/object_routes.rs" = "authority"
+"crates/norn-api/src/goal_routes.rs" = "authority"
 "crates/norn-api/src/view_routes.rs" = "authority"
 "crates/norn-api/src/actions/timers.rs" = "external"
 "crates/norn-authoring/src" = "source"
