@@ -30,6 +30,7 @@ const MAX_WORK: u32 = 20_000;
 const MAX_VERSIONS: u64 = 100_000;
 const DEPTH: u64 = 4_096;
 const MAX_KEPT: usize = 50_000;
+const KEPT_GROWTH: usize = 64;
 const BATCH: u8 = 64;
 
 #[derive(Debug, Default, Clone, utoipa::IntoParams)]
@@ -136,6 +137,7 @@ pub(crate) struct Known {
     protected: BTreeSet<String>,
     trail: Trail,
     ahead: Option<FieldChanges>,
+    charged: u64,
 }
 
 impl Known {
@@ -560,11 +562,6 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         })
     }
 
-    fn opened(&self, object_type: &str, id: &str) -> bool {
-        self.records
-            .contains_key(&(object_type.to_owned(), id.to_owned()))
-    }
-
     fn keep(&mut self, object_type: &str, id: &str, known: Option<Known>) {
         self.records
             .insert((object_type.to_owned(), id.to_owned()), known);
@@ -635,6 +632,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             protected,
             trail,
             ahead: None,
+            charged: newest.saturating_add(1),
         }))
     }
 
@@ -664,31 +662,10 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         Ok(page)
     }
 
-    fn version_by(
-        &mut self,
-        object_type: &str,
-        id: &str,
-        commit: u64,
-    ) -> Result<Option<u64>, Refusal> {
-        self.read(|cell| {
-            let limits = ResourceLimitProfile::norn_limits_v1();
-            let mut budget = DecodeBudget::new(&ReactiveLimits::from_profile(&limits));
-            let cutoff = KnowledgeCutoff {
-                frontier: commit,
-                recorded_at: LogicalTime::from_millis(u64::MAX),
-            };
-            let known = cell.fact_evidence_known_at_with_budget(
-                MAIN_WORLD,
-                object_type,
-                id,
-                cutoff,
-                &mut budget,
-            );
-            Ok(match known {
-                Ok(HistoricalEvidence::Found(fact)) => Some(fact.snapshot().version),
-                Ok(HistoricalEvidence::Missing | HistoricalEvidence::Exhausted) | Err(_) => None,
-            })
-        })
+    fn charge(&mut self, known: &mut Known, oldest: u64) -> Result<(), Refusal> {
+        self.look(known.charged.saturating_sub(oldest))?;
+        known.charged = known.charged.min(oldest);
+        Ok(())
     }
 
     fn surely_reduced(
@@ -713,7 +690,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             for (object_type, ids) in &written {
                 let found = cell
                     .surely_withheld(MAIN_WORLD, object_type, ids, &revealed)
-                    .unwrap_or_default();
+                    .map_err(Refusal::host)?;
                 sure.extend(found.into_iter().map(|id| ((*object_type).to_owned(), id)));
             }
             Ok(())
@@ -1001,9 +978,15 @@ impl<'q> Filters<'q> {
 
 type Key = (String, String);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    oldest: u64,
+    newest: u64,
+}
+
 struct FirstKeys {
     most: usize,
-    kept: BTreeMap<Key, u64>,
+    kept: BTreeMap<Key, Span>,
     more: bool,
 }
 
@@ -1016,9 +999,14 @@ impl FirstKeys {
         }
     }
 
+    fn holds(&self, key: &Key) -> bool {
+        self.kept.contains_key(key)
+    }
+
     fn add(&mut self, key: Key, version: u64) {
-        if let Some(oldest) = self.kept.get_mut(&key) {
-            *oldest = version.min(*oldest);
+        if let Some(span) = self.kept.get_mut(&key) {
+            span.oldest = version.min(span.oldest);
+            span.newest = version.max(span.newest);
             return;
         }
         if self.kept.len() >= self.most {
@@ -1032,12 +1020,19 @@ impl FirstKeys {
             }
             self.kept.pop_last();
         }
-        self.kept.insert(key, version);
+        let span = Span {
+            oldest: version,
+            newest: version,
+        };
+        self.kept.insert(key, span);
     }
 
-    fn take(&mut self) -> (BTreeMap<Key, u64>, Option<Key>) {
+    fn take(&mut self) -> (BTreeMap<Key, Span>, Option<Key>) {
         let kept = std::mem::take(&mut self.kept);
         let more = std::mem::take(&mut self.more);
+        if more {
+            self.most = self.most.saturating_mul(KEPT_GROWTH).min(MAX_KEPT);
+        }
         let last = kept.last_key_value().map(|(key, _)| key.clone());
         (kept, last.filter(|_last| more))
     }
@@ -1046,7 +1041,6 @@ impl FirstKeys {
 struct Day {
     sure: BTreeSet<Key>,
     keys: FirstKeys,
-    until: Option<u64>,
     first: u64,
     last: u64,
 }
@@ -1179,25 +1173,20 @@ impl Feed<'_> {
     ) -> Result<(), Refusal> {
         loop {
             let (keys, more) = open.keys.take();
-            for ((object_type, id), oldest) in keys {
+            for ((object_type, id), span) in keys {
                 if !self.lists(&Position::reduced(day, &object_type, &id)) {
                     continue;
                 }
-                let newest = match open.until {
-                    Some(commit) if !reader.opened(&object_type, &id) => {
-                        reader.version_by(&object_type, &id, commit)?
+                let known = reader.known(&object_type, &id, Some(span.newest), u64::MAX)?;
+                let kept = match known {
+                    Some(mut known) if !reader.itemised(&known) => {
+                        reader.charge(&mut known, span.oldest)?;
+                        let closed = self.day(reader, &mut known, day, span.oldest);
+                        absent(closed.map(Some))?.map(|()| known)
                     }
-                    _ => None,
+                    known => known,
                 };
-                if let Some(mut known) = reader.known(&object_type, &id, newest, u64::MAX)? {
-                    let closed = if reader.itemised(&known) {
-                        Ok(Some(()))
-                    } else {
-                        self.day(reader, &mut known, day, oldest).map(Some)
-                    };
-                    let kept = absent(closed)?.map(|()| known);
-                    reader.keep(&object_type, &id, kept);
-                }
+                reader.keep(&object_type, &id, kept);
             }
             let Some(last) = more.filter(|_last| !self.full()) else {
                 return Ok(());
@@ -1261,7 +1250,7 @@ impl Feed<'_> {
         for (object_type, id, Reverse(version)) in written {
             let key = (object_type.to_owned(), id.to_owned());
             let listed = self.lists(&Position::reduced(day, object_type, id));
-            if open.sure.contains(&key) {
+            if open.sure.contains(&key) || open.keys.holds(&key) {
                 if listed {
                     open.keys.add(key, version);
                 }
@@ -1270,6 +1259,7 @@ impl Feed<'_> {
             let mut known = reader.known(object_type, id, Some(version), u64::MAX)?;
             if let Some(found) = &mut known {
                 reader.look(1)?;
+                found.charged = found.charged.min(version);
                 if reader.itemised(found) {
                     let at = (version, body.commit_seq);
                     if absent(self.written(reader, found, at).map(Some))?.is_none() {
@@ -1298,8 +1288,7 @@ impl Feed<'_> {
         let mut open = None;
         let mut gathered = Day {
             sure: BTreeSet::new(),
-            keys: FirstKeys::new(MAX_KEPT),
-            until: end.map(|_end| before.saturating_sub(1)),
+            keys: FirstKeys::new(self.limit.saturating_add(1)),
             first: 0,
             last: 0,
         };
@@ -1368,6 +1357,17 @@ pub fn get_activity<E: SqlEngine>(
     params: &ActivityParams,
     access: &dyn ObjectAccess,
 ) -> Result<ActivityPage, Refusal> {
+    activity_within(host, scope, actor, params, access, MAX_VERSIONS)
+}
+
+pub(crate) fn activity_within<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    params: &ActivityParams,
+    access: &dyn ObjectAccess,
+    versions: u64,
+) -> Result<ActivityPage, Refusal> {
     let actor = actor
         .filter(|actor| !actor.trim().is_empty())
         .ok_or_else(read_denied)?;
@@ -1390,6 +1390,7 @@ pub fn get_activity<E: SqlEngine>(
         .map(|cursor| Position::parse(&cursor.p).ok_or_else(cursor_invalid))
         .transpose()?;
     let mut reader = ChangeReader::open(host, actor, access)?;
+    reader.versions = versions;
     let mut feed = Feed {
         filters: &filters,
         after,
@@ -1448,22 +1449,26 @@ pub fn get_activity<E: SqlEngine>(
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_MS, Filters, FirstKeys, Key, Position};
+    use super::{DAY_MS, Filters, FirstKeys, Key, Position, Span};
     use std::collections::BTreeMap;
 
     #[cfg(not(target_arch = "wasm32"))]
     #[hegel::test(crate::hegel_cases(200))]
-    fn every_round_takes_the_next_keys_with_their_oldest_version(tc: hegel::TestCase) {
+    fn every_round_takes_the_next_keys_with_their_newest_and_oldest_version(tc: hegel::TestCase) {
         let writes: Vec<(Key, u64)> = (0..tc.draw(crate::ints::<usize>(0, 40)))
             .map(|_| {
                 let id = tc.draw(crate::ints::<u8>(0, 12)).to_string();
                 (("floor.Note".to_owned(), id), tc.draw(crate::ints(1, 9)))
             })
             .collect();
-        let mut oldest = BTreeMap::new();
+        let mut spans = BTreeMap::new();
         for (key, version) in &writes {
-            let kept = oldest.entry(key.clone()).or_insert(*version);
-            *kept = (*kept).min(*version);
+            let span = spans.entry(key.clone()).or_insert(Span {
+                oldest: *version,
+                newest: *version,
+            });
+            span.oldest = span.oldest.min(*version);
+            span.newest = span.newest.max(*version);
         }
         let most = tc.draw(crate::ints::<usize>(1, 14));
         let mut keys = FirstKeys::new(most);
@@ -1474,6 +1479,7 @@ mod tests {
                     keys.add(key.clone(), *version);
                 }
             }
+            let most = keys.most;
             let (round, more) = keys.take();
             assert!(round.len() <= most);
             taken.extend(round);
@@ -1482,7 +1488,7 @@ mod tests {
             }
             last = more;
         }
-        assert_eq!(taken, oldest.into_iter().collect::<Vec<_>>());
+        assert_eq!(taken, spans.into_iter().collect::<Vec<_>>());
     }
 
     #[test]

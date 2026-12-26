@@ -139,9 +139,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
         ids: &BTreeSet<&str>,
         revealed: &BTreeSet<String>,
     ) -> Result<BTreeSet<String>, CellError> {
-        let withheld: Vec<&str> = self
-            .model
-            .query_contract(object_type)?
+        let mut sure = BTreeSet::new();
+        let Ok(contract) = self.model.query_contract(object_type) else {
+            return Ok(sure);
+        };
+        let withheld: Vec<&str> = contract
             .properties
             .iter()
             .filter(|property| {
@@ -150,43 +152,60 @@ impl<E: SqlEngine> HostReader<'_, E> {
             })
             .map(|property| property.id.as_str())
             .collect();
-        let mut sure = BTreeSet::new();
         if withheld.is_empty() || !self.model.joins_markings() {
             return Ok(sure);
         }
         let withheld = serde_json::to_string(&withheld)?;
         let ids: Vec<&str> = ids.iter().copied().collect();
         for chunk in ids.chunks(RECORD_READ_BATCH) {
-            let Some(binding) = batch_binding(&chunk)? else {
-                continue;
-            };
-            let released = self.conn.query(
-                &format!(
-                    r#"SELECT DISTINCT ms.id
-                    FROM json_each(?3) AS q
-                    CROSS JOIN "{MARKING_SUBJECT}" AS ms ON ms.world = ?1
-                        AND ms.object_type = ?2 AND ms.id = q.value
-                    CROSS JOIN "{MARKING_SNAPSHOT}" AS s ON s.world = ?1
-                        AND s.object_type = ?2 AND s.id = ms.id AND s.is_current = 1
-                    CROSS JOIN json_each(?4) AS p
-                    CROSS JOIN "{MARKING_VERSION}" AS m ON m.world = ?1
-                        AND m.object_type = ?2 AND m.subject = ms.subject
-                        AND m.property = p.value AND m.version = s.version
-                    LEFT JOIN "{MARKING_CURRENT}" AS c ON c.world = ?1
-                        AND c.object_type = ?2 AND c.subject = ms.subject
-                        AND c.property = m.property
-                    WHERE c.markings IS NOT m.markings"#
-                ),
-                params![world, object_type, binding, withheld.as_str()],
-            )?;
-            let released = released
-                .into_iter()
-                .map(|row| SqlRow(row).get::<String>(0))
-                .collect::<Result<BTreeSet<_>, _>>()?;
+            let mut released = BTreeSet::new();
+            self.maybe_released(world, object_type, chunk, &withheld, &mut released)?;
             let kept = chunk.iter().filter(|id| !released.contains(**id));
             sure.extend(kept.map(|id| (*id).to_owned()));
         }
         Ok(sure)
+    }
+
+    fn maybe_released(
+        &self,
+        world: &str,
+        object_type: &str,
+        ids: &[&str],
+        withheld: &str,
+        released: &mut BTreeSet<String>,
+    ) -> Result<(), CellError> {
+        let Some(binding) = batch_binding(&ids)? else {
+            if let [id] = ids {
+                released.insert((*id).to_owned());
+                return Ok(());
+            }
+            let (left, right) = ids.split_at(ids.len() / 2);
+            self.maybe_released(world, object_type, left, withheld, released)?;
+            return self.maybe_released(world, object_type, right, withheld, released);
+        };
+        let found = self.conn.query(
+            &format!(
+                r#"SELECT DISTINCT ms.id
+                FROM json_each(?3) AS q
+                CROSS JOIN "{MARKING_SUBJECT}" AS ms ON ms.world = ?1
+                    AND ms.object_type = ?2 AND ms.id = q.value
+                CROSS JOIN "{MARKING_SNAPSHOT}" AS s ON s.world = ?1
+                    AND s.object_type = ?2 AND s.id = ms.id AND s.is_current = 1
+                CROSS JOIN json_each(?4) AS p
+                CROSS JOIN "{MARKING_VERSION}" AS m ON m.world = ?1
+                    AND m.object_type = ?2 AND m.subject = ms.subject
+                    AND m.property = p.value AND m.version = s.version
+                LEFT JOIN "{MARKING_CURRENT}" AS c ON c.world = ?1
+                    AND c.object_type = ?2 AND c.subject = ms.subject
+                    AND c.property = m.property
+                WHERE c.markings IS NOT m.markings"#
+            ),
+            params![world, object_type, binding, withheld],
+        )?;
+        for row in found {
+            released.insert(SqlRow(row).get(0)?);
+        }
+        Ok(())
     }
 
     pub(crate) fn late_markings(

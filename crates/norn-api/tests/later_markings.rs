@@ -315,6 +315,12 @@ fn links_are_counted_only_in_a_history_that_is_proven_in_full(tc: hegel::TestCas
 }
 
 const DAY_MS: u64 = 86_400_000;
+const READERS: [(&str, &[&str]); 4] = [
+    ("clerk", &["clerk"]),
+    ("holder", &["holder"]),
+    ("reviewer", &["reviewer"]),
+    ("auditor", &["clerk", "auditor"]),
+];
 const GOLD: &str = "sample.Gold";
 const CARD: &str = "sample.Card";
 const SCAN: &str = "sample.Scan";
@@ -363,12 +369,28 @@ fn with_gold(mut documents: Vec<Value>) -> Result<Vec<Value>, Failure> {
     rule["resourceType"] = json!(GOLD);
     rule["ruleId"] = json!("read_Gold");
     policy.push(rule);
+    let mut audit = documents
+        .iter()
+        .find(|document| document["kind"] == "policy")
+        .ok_or("no policy")?
+        .clone();
+    audit["artifactId"] = json!("sample.audit.policy");
+    audit["name"] = json!("audit");
+    audit["payload"] = json!({
+        "accessVersion": "0.1", "policyId": "sample.audit",
+        "rules": [{
+            "ruleId": "audit", "actions": ["norn.audit"], "resourceType": "norn.Activity",
+            "scope": {"dimensions": ["org", "environment"]},
+            "allOf": [{"role": {"anyOf": ["auditor"]}}]
+        }]
+    });
+    documents.push(audit);
     Ok(documents)
 }
 
 #[derive(Debug, Clone)]
 enum Step {
-    Save(Vec<(usize, u8, Option<i64>)>),
+    Save(Vec<(usize, u8, Option<i64>)>, Option<&'static str>),
     Rewrite(usize, u16),
     Remove(usize),
     Release(usize),
@@ -415,6 +437,7 @@ fn step(tc: &hegel::TestCase) -> Step {
                     (at, tc.draw(crate::ints(0_u8, 2)), cost)
                 })
                 .collect(),
+            tc.draw(gs::sampled_from(vec![None, Some("kim"), Some("lee")])),
         ),
     }
 }
@@ -458,9 +481,33 @@ fn release(stored: &Path, at: usize) -> Result<bool, Failure> {
     Ok(true)
 }
 
+fn call(actor: &str, at: usize, turn: u64) -> Result<FactWriteRow, Failure> {
+    let (object_type, id) = RECORDS[at];
+    let call: norn_kernel::ActionCallRecord = serde_json::from_value(json!({
+        "actionId": format!("sample.{actor}"), "object": {"objectType": object_type, "key": id},
+        "input": {}, "actor": actor, "turn": turn.to_string(),
+        "transition": "", "from": "", "to": ""
+    }))?;
+    Ok(FactWriteRow::Put {
+        object_type: norn_kernel::ACTION_CALL_TYPE.to_owned(),
+        key: format!("sample.{actor}/{turn}"),
+        values: call.to_values(),
+    })
+}
+
+fn damage(stored: &Path, (at, version): (usize, u64)) -> Result<(), Failure> {
+    let (object_type, id) = RECORDS[at];
+    let version = i64::try_from(version)?;
+    NativeEngine::open(stored, StoreOptions::default())?.execute(
+        "UPDATE _norn_fact_values SET hash='damaged' WHERE world='main' AND object_type=?1 AND id=?2 AND version=?3",
+        &[object_type.into(), id.into(), version.into()],
+    )?;
+    Ok(())
+}
+
 fn listed(
     runtime: &CellRuntime<NativeEngine>,
-    role: &str,
+    (role, roles): (&str, &[&str]),
     asked: &str,
 ) -> Result<(Vec<Value>, Option<String>), Failure> {
     let request = HttpRequest {
@@ -472,7 +519,11 @@ fn listed(
     };
     let actor = LocalActor::new(
         format!("{role}@demo"),
-        vec![role.to_owned(), "member".to_owned()],
+        roles
+            .iter()
+            .chain(&["member"])
+            .map(|role| (*role).to_owned())
+            .collect(),
     );
     let answer = runtime.dispatch(&request, Some(&actor));
     if answer.status == 404 {
@@ -498,7 +549,31 @@ fn place_of(entry: &Value) -> impl Ord + use<> {
     )
 }
 
-fn feeds_agree(steps: &[(u64, Step)], limit: u64, bounds: [Option<u64>; 2]) -> Result<(), Failure> {
+fn each_page(
+    runtime: &CellRuntime<NativeEngine>,
+    reader: (&str, &[&str]),
+    asked: &str,
+    limit: usize,
+) -> Result<Vec<Value>, Failure> {
+    let (mut joined, mut next) = (Vec::new(), Some(String::new()));
+    while let Some(cursor) = next {
+        let asked = format!("{asked}&limit={limit}{cursor}");
+        let (entries, more) = listed(runtime, reader, &asked)?;
+        assert!(more.is_none() || entries.len() == limit);
+        joined.extend(entries);
+        next = more.map(|cursor| format!("&cursor={cursor}"));
+    }
+    Ok(joined)
+}
+
+struct Asked {
+    limit: usize,
+    bounds: [Option<u64>; 2],
+    by: &'static str,
+    damaged: Option<(usize, u64)>,
+}
+
+fn feeds_agree(steps: &[(u64, Step)], asked: &Asked) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("feed.sqlite");
     drop(opened(&stored, &with_gold(documents(None)?)?)?);
@@ -509,13 +584,18 @@ fn feeds_agree(steps: &[(u64, Step)], limit: u64, bounds: [Option<u64>; 2]) -> R
             .saturating_add(days.saturating_mul(DAY_MS))
             .saturating_add(1);
         let commits: Vec<Vec<FactWriteRow>> = match step {
-            Step::Save(rows) => {
+            Step::Save(rows, by) => {
                 let rows: BTreeMap<usize, FactWriteRow> = rows
                     .iter()
                     .filter(|(at, ..)| !removed.contains(&RECORDS[*at]))
                     .map(|(at, label, cost)| (*at, row(*at, *label, *cost)))
                     .collect();
-                vec![rows.into_values().collect()]
+                let first = rows.keys().next().copied();
+                let mut rows: Vec<FactWriteRow> = rows.into_values().collect();
+                if let (Some(by), Some(first)) = (by, first) {
+                    rows.push(call(by, first, time)?);
+                }
+                vec![rows]
             }
             Step::Rewrite(at, _) if removed.contains(&RECORDS[*at]) => continue,
             Step::Rewrite(at, times) => (0..*times)
@@ -558,28 +638,28 @@ fn feeds_agree(steps: &[(u64, Step)], limit: u64, bounds: [Option<u64>; 2]) -> R
     let runtime = opened(&stored, &[])?;
     let within: String = ["from", "to"]
         .iter()
-        .zip(bounds)
+        .zip(asked.bounds)
         .filter_map(|(name, at)| {
             let at = DEFAULT_LOCAL_CLOCK_MS.saturating_add(at?);
             Some(format!("&{name}={at}"))
         })
         .collect();
-    for role in ROLES {
+    let shape = |entry: &Value| {
+        let named = ["day", "objectType", "id", "changedProperties"].map(|name| &entry[name]);
+        json!([named, entry.pointer("/change/commit")])
+    };
+    let mut whole = Vec::new();
+    for reader in READERS {
         for only in [None, Some(CARD), Some(GOLD), Some(SCAN)] {
             let mut single = Vec::new();
             for (object_type, id) in RECORDS {
                 if only.is_none_or(|only| only == object_type) {
-                    let asked = format!("{within}&limit=100&objectType={object_type}&id={id}");
-                    let mut next = Some(String::new());
-                    while let Some(cursor) = next {
-                        let (entries, more) = listed(&runtime, role, &format!("{asked}{cursor}"))?;
-                        single.extend(entries);
-                        next = more.map(|cursor| format!("&cursor={cursor}"));
-                    }
+                    let own = format!("{within}{}&objectType={object_type}&id={id}", asked.by);
+                    single.extend(each_page(&runtime, reader, &own, 100)?);
                 }
             }
             single.sort_by_cached_key(place_of);
-            if role == "clerk" && !marked && only.is_none() {
+            if reader.0 == "clerk" && !marked && only.is_none() {
                 for (object_type, id) in &open {
                     let mut own = single
                         .iter()
@@ -588,32 +668,56 @@ fn feeds_agree(steps: &[(u64, Step)], limit: u64, bounds: [Option<u64>; 2]) -> R
                 }
             }
             let only = only.map_or_else(String::new, |only| format!("&objectType={only}"));
-            let (mut joined, mut next) = (Vec::new(), Some(String::new()));
-            while let Some(cursor) = next {
-                let asked = format!("{within}&limit={limit}{only}{cursor}");
-                let (entries, more) = listed(&runtime, role, &asked)?;
-                assert!(more.is_none() || u64::try_from(entries.len())? == limit);
-                joined.extend(entries);
-                next = more.map(|cursor| format!("&cursor={cursor}"));
-            }
-            assert_eq!(joined, single, "{role}{only}{within}");
+            let feed = format!("{within}{}{only}", asked.by);
+            let joined = each_page(&runtime, reader, &feed, asked.limit)?;
+            assert_eq!(joined, single, "{reader:?}{feed}");
+            whole.push((reader, feed, joined));
+        }
+    }
+    if let Some(damaged) = asked.damaged.filter(|_damaged| asked.by.is_empty()) {
+        damage(&stored, damaged)?;
+        let (object_type, id) = RECORDS[damaged.0];
+        let hurt = |entry: &&Value| entry["objectType"] == object_type && entry["id"] == id;
+        for (reader, feed, before) in whole {
+            let after = each_page(&runtime, reader, &feed, asked.limit)?;
+            let others = |entries: &[Value]| -> Vec<Value> {
+                let others = entries.iter().filter(|entry| !hurt(entry));
+                others.map(shape).collect()
+            };
+            assert_eq!(others(&after), others(&before), "{reader:?}{feed}");
+            let known: Vec<Value> = before.iter().filter(hurt).map(shape).collect();
+            let mut left = after.iter().filter(hurt).map(shape);
+            assert!(left.all(|entry| known.contains(&entry)), "{reader:?}{feed}");
         }
     }
     Ok(())
 }
 
-#[hegel::test(crate::hegel_cases(24))]
+#[hegel::test(crate::hegel_cases(48))]
 fn the_feed_is_the_feeds_of_its_records_put_together(tc: hegel::TestCase) {
     let steps: Vec<(u64, Step)> = (0..tc.draw(crate::ints(2_usize, 9)))
         .map(|_| (tc.draw(crate::ints(0_u64, 1)), step(&tc)))
         .collect();
-    let limit = tc.draw(crate::ints(1_u64, 5));
     let bounds = [(); 2].map(|()| {
         let bounded = tc.draw(crate::ints(0_u8, 3)) == 0;
         bounded.then(|| tc.draw(crate::ints(0_u64, DAY_MS.saturating_mul(6))))
     });
+    let asked = Asked {
+        limit: tc.draw(crate::ints(1_usize, 5)),
+        bounds,
+        by: tc.draw(gs::sampled_from(vec![
+            "",
+            "",
+            "&actor=kim",
+            "&actionId=sample.lee",
+        ])),
+        damaged: tc.draw(gs::booleans()).then(|| {
+            let at = tc.draw(crate::ints(0_usize, RECORDS.len().saturating_sub(1)));
+            (at, tc.draw(crate::ints(1_u64, 4)))
+        }),
+    };
     assert_eq!(
-        feeds_agree(&steps, limit, bounds).map_err(|error| error.to_string()),
+        feeds_agree(&steps, &asked).map_err(|error| error.to_string()),
         Ok(()),
         "{steps:?}"
     );
