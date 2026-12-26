@@ -1172,7 +1172,8 @@ fn number<T: std::str::FromStr>(name: &str, text: Option<&str>) -> Result<Option
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "The requested object is unavailable", body = Refusal),
         (status = 409, description = "Snapshot moved", body = Refusal),
-        (status = 413, description = "The request covers more changes than one read can check (`activity.range_too_wide`)", body = Refusal)
+        (status = 413, description = "The request covers more changes than one read can check (`activity.range_too_wide`)", body = Refusal),
+        (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.", body = Refusal)
     )
 )]
 pub fn get_activity<E: SqlEngine>(

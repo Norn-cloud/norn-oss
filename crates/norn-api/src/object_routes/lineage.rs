@@ -582,7 +582,8 @@ impl<E: SqlEngine> History<'_, E> {
         (status = 400, description = "Invalid request", body = Refusal),
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "Object or its evidence unavailable", body = Refusal),
-        (status = 409, description = "Snapshot moved", body = Refusal)
+        (status = 409, description = "Snapshot moved", body = Refusal),
+        (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.", body = Refusal)
     )
 )]
 pub fn get_object_lineage<E: SqlEngine>(

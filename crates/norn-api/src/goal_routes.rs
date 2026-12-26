@@ -154,7 +154,8 @@ fn measured<'a>(
         (status = 413, description = "An objective view exceeds the scan bound.", body = Refusal),
         (status = 422, description = "An objective view refused the read, or the score exceeds the exact range (`goal.refused`).", body = Refusal),
         (status = 500, description = "Host failure.", body = Refusal),
-        (status = 501, description = "Views are unavailable on this host.", body = Refusal)
+        (status = 501, description = "Views are unavailable on this host.", body = Refusal),
+        (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.", body = Refusal)
     )
 )]
 pub fn evaluate_goal<E: SqlEngine>(
