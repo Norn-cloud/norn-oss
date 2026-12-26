@@ -937,6 +937,8 @@ component WorkInbox
       selected = id
   action releaseIntake
     intakeOpen = false
+  task followPin when true key=pin
+    change(releaseIntake)
   view
     if message != ""
       WorkNotice(message=message, receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
@@ -971,7 +973,7 @@ component WorkInbox
                 if !compact or intakeOpen
                   match first(inboxes.filter(i => i.id == active))
                     case some(group)
-                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, holdIntake=holdIntake, releaseIntake=releaseIntake)
+                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, asked=0, openRecord=openRecord, back=openPage, done=done, holdIntake=holdIntake, releaseIntake=releaseIntake)
                     case none
                       column flex=1 align-items="center" justify-content="center" padding=28 gap=12
                         if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1128,6 +1130,7 @@ component WorkBoard
   state intakeId = ""
   state intakeFrom = ""
   state intakeOpen = false
+  state asked = 0
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, "", term, start, filter) as shape WorkQueue else empty()
   resource changes = workStream(app.id, pin, "") as shape StreamUpdate else empty()
@@ -1142,7 +1145,7 @@ component WorkBoard
   derive showPane = activeId != "" or mode != "" or autoImport
   derive denied = (current(changes) and changes.state == "revoked") or (current(board) and board.denied)
   derive offline = failed(changes) or failed(board) or (current(board) and !board.available)
-  derive importing = mode == "import" or (intakeOpen and intakeId == activeId)
+  derive importing = mode == "import" or (intakeOpen and intakeId != "" and intakeId == activeId)
   derive activeMetric = match first(board.metrics.filter(m => m.id == filter)) { case some(m) => m.label, case none => "" }
   action dismiss
     notice = ""
@@ -1152,10 +1155,14 @@ component WorkBoard
     mode = ""
     setup = ""
     showViews = false
+  action dropHold
+    intakeId = ""
+    intakeOpen = false
   action refreshWork
     dismiss()
+    asked = asked + 1
     if !importing
-      intakeId = ""
+      dropHold()
       clearMode()
     refresh board
   action reread
@@ -1169,7 +1176,7 @@ component WorkBoard
   action releaseIntake
     intakeOpen = false
   action endImport
-    intakeId = ""
+    dropHold()
     clearMode()
   task endDenied when denied key=app.id
     change(endImport)
@@ -1186,14 +1193,14 @@ component WorkBoard
     last = ""
     start = 0
     requestedFilter = ""
-    intakeId = ""
+    dropHold()
     dismiss()
     clearMode()
   task followPage when true key=app.id
     change(switchPage)
   action positionRecord
     if selected != intakeFrom
-      intakeId = ""
+      dropHold()
     if compact and selected != ""
       focus("work-back")
     else if compact and notice == "" and last != "" and board.rows.map(r => r.id).includes(last)
@@ -1205,7 +1212,7 @@ component WorkBoard
     reload()
   action openRecord(id: string)
     last = id
-    intakeId = ""
+    dropHold()
     clearMode()
     dismiss()
     if selected != id
@@ -1216,14 +1223,14 @@ component WorkBoard
   action list
     if current(board)
       start = board.start
-    intakeId = ""
+    dropHold()
     clearMode()
     if selected != ""
       visit(app.id, "")
   action back
     if current(board)
       start = board.start
-    intakeId = ""
+    dropHold()
     clearMode()
     if selected != ""
       returnToList(app.id)
@@ -1385,7 +1392,7 @@ component WorkBoard
         if !compact or showPane
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             if activeId != ""
-              WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, holdIntake=holdIntake, releaseIntake=releaseIntake)
+              WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, asked=asked, openRecord=moveRecord, back=back, done=done, holdIntake=holdIntake, releaseIntake=releaseIntake)
             else if !current(board)
               if compact and showPane
                 column flex=1 min-width=0 min-height=0
@@ -1677,6 +1684,7 @@ component WorkRecord
     filter: string
     compact: bool
     inbox: bool
+    asked: number
     openRecord: action
     back: action
     done: action
@@ -1730,6 +1738,8 @@ component WorkRecord
     refresh info
     if tab == "history"
       refresh activity
+  task followRefresh when asked > 0 key=asked
+    change(reread)
   task conceal when current(info) and info.available and info.hideAfter > 0 key=info.stamp
     after(info.hideAfter, refreshWork)
   action nextTab(id: string)

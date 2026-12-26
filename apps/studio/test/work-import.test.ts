@@ -8,7 +8,7 @@ import { receivables } from "../exact/receivables.ts"
 import { reportKeeper, shownReport } from "../exact/shown-reports.ts"
 import { workStream } from "../exact/studio-work-stream.ts"
 import { loadQueue, unavailableQueue } from "../exact/work-actions.ts"
-import { workSession, type Send } from "../exact/work-session.ts"
+import { currentWork, workSession, type Send } from "../exact/work-session.ts"
 import { createWorkspaceTab } from "../exact/workspace-context.ts"
 import { compileScreen, openScreen, type Reply } from "./contract-screen.ts"
 
@@ -70,8 +70,8 @@ const drops = { "network drop": { kind: "Network", status: 0 }, "timeout": { kin
   "host restart": { kind: "Response", status: 503 }, "closed stream": { kind: "Response", status: 200 } } as const
 const refusals = [401, 403, 409] as const
 const dropNames = Object.keys(drops) as (keyof typeof drops)[]
-const updates = ["arrival", "partial read", ...outages, "failed read", "recovery", ...dropNames, "requested refresh", "refused refresh", "recovered refresh", "resize", "blip"] as const
-const endings = ["finish", "dismiss", "switch", "revoke", "refused stream", "denied read", "changed pin", "removed record"] as const
+const updates = ["arrival", "partial read", ...outages, "failed read", "recovery", ...dropNames, "requested refresh", "refused refresh", "recovered refresh", "resize", "blip", "session check"] as const
+const endings = ["finish", "dismiss", "switch", "revoke", "refused stream", "denied read", "changed pin", "removed record", "back"] as const
 type Update = typeof updates[number]
 type Fault = typeof outages[number] | typeof denials[number]
 type Line = "recorded" | "held" | "unconfirmed"
@@ -214,6 +214,7 @@ async function play(input: Case) {
     for (const hear of queue.streams.splice(0)) hear({ type: "error", data: "", ...end })
     await screen.settle()
   }
+  const reread = () => queue.lost ? screen.press("work-refresh") : bump()
   const open = () => reportKeeper()("report", "opened")
   const hidden = (moment: string) => assert(!shownReport("report"), "An opened report stayed " + moment)
   const sealed = (moment: string) =>
@@ -230,9 +231,13 @@ async function play(input: Case) {
         hold(`during a blip ${moment}`, ids)
         queue.read = "whole"
       }
-      const checked = ["refused refresh", "recovered refresh"].includes(change) || !queue.lost && ["session outage", "session limit", "unreachable host"].includes(change)
+      const checked = ["refused refresh", "recovered refresh", "session check"].includes(change) || !queue.lost && ["session outage", "session limit", "unreachable host"].includes(change)
       if (checked) open()
       if (change in drops) await cut(drops[change as keyof typeof drops])
+      else if (change === "session check") {
+        await assert.rejects(currentWork(refusing("session outage"), [receivables], pin))
+        await screen.settle()
+      }
       else if (change === "resize") await screen.press((narrow = !narrow) ? "narrow" : "wide")
       else if (change.endsWith("refresh")) {
         if (change !== "requested refresh") queue.read = "session outage"
@@ -286,7 +291,12 @@ async function play(input: Case) {
   hold("after the file was checked", ["work-import", "record-import"])
   await apply("while the rows were reviewed", input.reviewing, ["work-import", "record-import"])
   if (input.early && input.ending === "dismiss" && screen.find("work-close-import")) {
-    if (inRecord && input.opened) await apply("before it was closed", ["recovered refresh"], ["work-import", "record-import"])
+    if (inRecord && input.opened) {
+      open()
+      queue.read = "whole"
+      await reread()
+      await apply("before it was closed", ["session check"], ["work-import", "record-import"])
+    }
     return shut("work-close-import")
   }
   await screen.press("record-import")
@@ -318,6 +328,10 @@ async function play(input: Case) {
     gone("after a recovery " + moment)
     if (queue.rows.length) assert(!screen.find("work-import"), "An import panel came back after a recovery " + moment)
   }
+  const stopped = (moment: string) => {
+    assert(!screen.find("work-refresh"), "The board stayed " + moment)
+    assert(screen.text().includes("Records unavailable"), `No outage screen ${moment}: ${screen.text()}`)
+  }
   const withdraw = async () => {
     if (input.ending === "switch") await switchAway()
     else if (input.ending === "changed pin") {
@@ -326,14 +340,18 @@ async function play(input: Case) {
       await closed("after the pin changed")
       await screen.press("first-pin")
       gone("after the pin returned")
-    } else if (input.ending === "removed record" && inRecord && !queue.lost) {
+    } else if (input.ending === "removed record" && inRecord) {
       queue.rows = queue.rows.filter(row => row !== "R-1")
       queue.read = "partial read"
-      await bump()
+      await reread()
       hold("while a removed record was only partly readable")
       queue.read = "whole"
-      await bump()
+      await reread()
       assert(!screen.find("work-import"), "The import stayed after its record was withdrawn")
+      if (queue.lost) {
+        stopped("after its record was withdrawn without a live connection")
+        return true
+      }
       assert(screen.text().includes("This record is unavailable"), "Nothing explains the withdrawn record: " + screen.text())
       queue.read = "session outage"
       await screen.press("work-refresh")
@@ -342,6 +360,18 @@ async function play(input: Case) {
       await screen.press("work-refresh")
       if (input.place === "record" && !input.narrow)
         assert(!screen.text().includes("This record is unavailable"), "Refresh kept the withdrawn record: " + screen.text())
+    } else if (input.ending === "back" && screen.find("back-to-list")) {
+      await screen.press("back-to-list")
+      gone("after the person went back")
+      if (!queue.lost) {
+        queue.read = "record outage"
+        await bump()
+        stopped("after a failed read that followed Back")
+        await closed("after the person went back")
+        assert(screen.find("work-refresh"), "The board did not return after its records recovered: " + screen.text())
+        await cut(drops["network drop"])
+      }
+      stopped("after a lost connection that followed Back")
     } else if (input.ending === "denied read") {
       queue.read = input.denial
       open()
@@ -385,13 +415,13 @@ async function play(input: Case) {
 test("a started import keeps its panel and every row outcome through live refreshes until the person or access ends it", () =>
   Effect.runPromise(checkProperty("imports end by choice", cases, input => Effect.promise(() => play(input)), { runs: 400, seed: 20261226 })), 120_000)
 
-type Glance = { readonly before: readonly boolean[]; readonly during: readonly boolean[]; readonly after: readonly boolean[]; readonly arrives: boolean; readonly early: boolean; readonly line: Line }
+type Glance = { readonly before: readonly boolean[]; readonly during: readonly boolean[]; readonly after: readonly boolean[]; readonly arrives: boolean; readonly early: boolean; readonly repinned: boolean; readonly line: Line }
 const sizes = Arbitrary.array(literals([true, false]), { minLength: 0, maxLength: 3 })
-const glances: Arbitrary.Arbitrary<Glance> = Arbitrary.all({ before: sizes, during: sizes, after: sizes, arrives: literals([true, false]), early: literals([true, false]),
+const glances: Arbitrary.Arbitrary<Glance> = Arbitrary.all({ before: sizes, during: sizes, after: sizes, arrives: literals([true, false]), early: literals([true, false]), repinned: literals([true, false]),
   line: constantFrom<Line>(["recorded", "unconfirmed"]) })
 let glanced = 0
 
-async function glance({ before, during, after, arrives, early, line }: Glance) {
+async function glance({ before, during, after, arrives, early, repinned, line }: Glance) {
   await screen.press("leave")
   await screen.press("wide")
   mine = "mine-" + glanced++
@@ -415,6 +445,12 @@ async function glance({ before, during, after, arrives, early, line }: Glance) {
     assert(!screen.find("work-import"), "The import stayed in My work after the person closed it")
     await screen.press("narrow")
     assert(screen.find("inbox-refresh"), "My work did not return after its import closed: " + screen.text())
+  }
+  if (early && repinned) {
+    await screen.press("narrow")
+    await screen.press("second-pin")
+    assert(screen.find("inbox-refresh"), "My work did not return after its pin changed: " + screen.text())
+    return screen.press("first-pin")
   }
   if (early) return close()
   await screen.press("record-import")
