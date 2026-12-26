@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use base64::Engine as _;
@@ -7,8 +8,8 @@ use norn_cell::export::EXPORT_FORMAT;
 use norn_cell::restore::HistoryDiagnosis;
 use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
 use norn_cell::{
-    CellError, CommitDecides, HostStore, ListedRecords, RestoreReport, RestoreSights, SightGap,
-    StoreOptions, WithoutSights,
+    CellError, CommitDecides, HostStore, ListedRecords, RestoreReport, RestoreSights,
+    SavedRecordsUnderLaws, SightGap, StoreOptions, WithoutSights,
 };
 use serde_json::{Value, json};
 
@@ -54,78 +55,76 @@ fn listed(records: &ListedRecords) -> Value {
     json!({"count": records.count, "recordIds": records.ids})
 }
 
-fn laws_json(source: &Path) -> Value {
-    let Some(now) = crate::http_server::wall_clock_ms() else {
-        return json!({"unreadable": "the current date isn't known"});
-    };
-    HostStore::saved_records_under_laws(source, now).map_or_else(
-        |error| {
-            if let CellError::DefinitionMigrationRefused(reason) = &error {
-                json!({"unreadable": reason})
-            } else {
-                json!({"unreadable": error.to_string()})
-            }
-        },
-        |found| {
-            found
-                .iter()
-                .map(|((object_type, law), records)| {
-                    json!({
-                        "objectType": object_type,
-                        "law": law,
-                        "interface": records.interface,
-                        "commitDecides": match records.commit {
-                            CommitDecides::AtEverySave => "atEverySave",
-                            CommitDecides::WhenItsFieldsChange => "whenItsFieldsChange",
-                            CommitDecides::Never => "never",
-                        },
-                        "atEveryAction": records.at_every_action,
-                        "breaking": listed(&records.breaking),
-                        "undecided": listed(&records.undecided),
-                    })
-                })
-                .collect()
-        },
-    )
+fn unreadable(error: &CellError) -> Value {
+    if let CellError::DefinitionMigrationRefused(reason) = error {
+        json!({"unreadable": reason})
+    } else {
+        json!({"unreadable": error.to_string()})
+    }
+}
+
+fn laws_json(found: &SavedRecordsUnderLaws) -> Value {
+    found
+        .iter()
+        .map(|((object_type, law), records)| {
+            json!({
+                "objectType": object_type,
+                "law": law,
+                "interface": records.interface,
+                "commitDecides": match records.commit {
+                    CommitDecides::AtEverySave => "atEverySave",
+                    CommitDecides::WhenItsFieldsChange => "whenItsFieldsChange",
+                    CommitDecides::Never => "never",
+                },
+                "atEveryAction": records.at_every_action,
+                "readsComputedField": records.reads_computed,
+                "breaking": listed(&records.breaking),
+                "undecided": listed(&records.undecided),
+            })
+        })
+        .collect()
+}
+
+fn links_json(types: &BTreeMap<String, u64>) -> Value {
+    types
+        .iter()
+        .map(|(object_type, links)| {
+            json!({
+                "objectType": object_type,
+                "links": links,
+                "atLeast": *links >= norn_cell::MOST_LINKS_COUNTED,
+            })
+        })
+        .collect()
 }
 
 pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
-    let found = HostStore::diagnose_history(source).map_err(|error| error.to_string())?;
-    let missing = HostStore::recorded_sight_gaps(source).map_or_else(
-        |error| json!({"unreadable": error.to_string()}),
-        |gaps| missing_json(&gaps),
+    let found = HostStore::diagnose_store(source, crate::http_server::wall_clock_ms())
+        .map_err(|error| error.to_string())?;
+    let missing = found
+        .sight_gaps
+        .as_ref()
+        .map_or_else(unreadable, |gaps| missing_json(gaps));
+    let links = found.marked_links.as_ref().map_or_else(
+        || json!({"unreadable": "only a part of the cell's history can be proven, so no links are counted"}),
+        |links| links.as_ref().map_or_else(unreadable, links_json),
     );
-    let proven = found.first_unproven.is_none() && found.proven_through >= found.head_commit;
-    let linked = if proven {
-        HostStore::links_marked_by_this_release(source).map_or_else(
-            |error| json!({"unreadable": error.to_string()}),
-            |types| {
-                types
-                    .iter()
-                    .map(|(object_type, links)| {
-                        json!({
-                            "objectType": object_type,
-                            "links": links,
-                            "atLeast": *links >= norn_cell::MOST_LINKS_COUNTED,
-                        })
-                    })
-                    .collect()
-            },
-        )
-    } else {
-        json!({"unreadable": "only a part of the cell's history can be proven, so no links are counted"})
-    };
-    let laws = if proven {
-        laws_json(source)
-    } else {
-        json!({"unreadable": "only a part of the cell's history can be proven, so no records are checked"})
-    };
+    let laws = found.laws.as_ref().map_or_else(
+        || {
+            json!({"unreadable": if found.history.is_proven() {
+                "the current date isn't known"
+            } else {
+                "only a part of the cell's history can be proven, so no records are checked"
+            }})
+        },
+        |laws| laws.as_ref().map_or_else(unreadable, laws_json),
+    );
     Ok(json!({
         "format": "norn.cell.diagnosis/1",
         "savedRecordsUnderLaws": laws,
-        "newlyMarkedWithLinks": linked,
+        "newlyMarkedWithLinks": links,
         "cellExportFormat": EXPORT_FORMAT,
-        "diagnosis": diagnosis_json(&found),
+        "diagnosis": diagnosis_json(&found.history),
         "versionRecordsMissing": missing,
     }))
 }

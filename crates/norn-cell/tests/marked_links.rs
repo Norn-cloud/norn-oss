@@ -286,7 +286,9 @@ fn linked_types_are_named(tc: &TestCase) -> Outcome<()> {
         .filter(|(name, _)| whole(&served, name) && !whole(&earlier, name))
         .map(|(name, links)| ((*name).to_owned(), *links))
         .collect();
-    let told = HostStore::links_marked_by_this_release(&path)?;
+    let told = HostStore::diagnose_store(&path, None)?
+        .marked_links
+        .ok_or("the history isn't proven")??;
     assert_eq!(told, gained, "{after:?} {counted:?}");
 
     let bare = Model::from_snapshot(&after.snapshot()?, &StatedMarkings::default())?;

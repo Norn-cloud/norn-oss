@@ -7,7 +7,8 @@ use norn_cell::{
 };
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{
-    ActionRoot, ArtifactEnvelope, Invariant, ObjectTypeDef, ObjectTypeName, RuntimeValue,
+    ActionRoot, ArtifactEnvelope, Invariant, ObjectTypeDef, ObjectTypeName, PropertyId,
+    RuntimeValue,
 };
 use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::cell_host::JsonObject;
@@ -297,8 +298,14 @@ const SHELF: &str = "stock.Shelf";
 const GOVERNED_PARENT: &str = "stock.Governed";
 const PLAIN_PARENT: &str = "stock.Plain";
 
+fn shelf_fields() -> Value {
+    json!([{"id": "on_hand", "type": {"kind": "integer"}},
+        {"id": "note", "type": {"kind": "text"}, "constraints": {"nullable": true}}])
+}
+
 fn shelf_set(object: &Value, form: &Value) -> Value {
     let stock = json!([{"id": "on_hand", "type": {"kind": "integer"}}]);
+    let kept = shelf_fields();
     let interface = |name: &str, extends: Value, laws: Value| {
         json!({"entityVersion": "2.0", "interface": {"name": name, "extends": extends, "properties": stock,
             "invariants": laws}})
@@ -306,9 +313,9 @@ fn shelf_set(object: &Value, form: &Value) -> Value {
     let payloads = [
         interface(PLACE, json!([]), json!([floor(PLACE)])),
         interface(LOCATION, json!([PLACE]), json!([])),
-        json!({"entityVersion": "2.0", "objectType": {"name": GOVERNED_PARENT, "properties": stock,
+        json!({"entityVersion": "2.0", "objectType": {"name": GOVERNED_PARENT, "properties": kept,
             "implements": [LOCATION]}}),
-        json!({"entityVersion": "2.0", "objectType": {"name": PLAIN_PARENT, "properties": stock}}),
+        json!({"entityVersion": "2.0", "objectType": {"name": PLAIN_PARENT, "properties": kept}}),
         json!({"entityVersion": "2.0", "objectType": object, "extensions": {V2_EXTENSION_SLOT: {"object": form}}}),
     ];
     let artifacts = payloads.iter().enumerate().map(|(index, payload)| {
@@ -359,8 +366,7 @@ fn a_commit_holds_a_record_to_the_interfaces_an_action_would() -> TestResult {
                     if let Some(parent) = declared {
                         object["extends"] = json!(parent);
                     } else {
-                        object["properties"] =
-                            json!([{"id": "on_hand", "type": {"kind": "integer"}}]);
+                        object["properties"] = shelf_fields();
                     }
                     let form = json!({"name": SHELF, "implements": list, "extends": stated});
                     let set = shelf_set(&object, &form);
@@ -369,21 +375,46 @@ fn a_commit_holds_a_record_to_the_interfaces_an_action_would() -> TestResult {
                         .get(&ObjectTypeName(SHELF.to_owned()))
                         .is_some_and(|laws| !laws.is_empty());
                     let model = shelf_model(&set, &StatedMarkings::of_artifacts(&artifacts)?)?;
-                    let mut cell: Cell =
-                        SqliteCell::open_in_memory(model, SCOPE, |_| JsonObject::new())?;
+                    let mut store = HostStore::open_in_memory(model)?;
+                    store.bind("scope", SCOPE)?;
+                    let old: JsonObject = [("on_hand".to_owned(), 4_i64.into())].into();
+                    let row = put_row(SHELF, "old", old.clone());
+                    store.commit(&writes_batch(SCOPE, 1, vec![row]))?;
+                    let mut cell: Cell = SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
                     cell.advance_to(LogicalTime::from_millis(NOW_MS));
                     let mut save = |id: &str, on_hand: i64| {
                         let key = FactKey::new(SHELF, id);
-                        let values: JsonObject = [("on_hand".to_owned(), on_hand.into())].into();
+                        let mut values: JsonObject =
+                            [("on_hand".to_owned(), on_hand.into())].into();
+                        let (expected, event) = if id == "old" {
+                            values.insert("note".to_owned(), "moved".into());
+                            let changed = values
+                                .iter()
+                                .filter(|(name, value)| old.get(*name) != Some(*value))
+                                .map(|(name, _)| PropertyId(name.clone()));
+                            let event = FactEvent::Modified {
+                                key: key.clone(),
+                                before_version: FactVersion(1),
+                                after_version: FactVersion(2),
+                                before: old.clone(),
+                                after: values.clone(),
+                                changed_properties: changed.collect(),
+                            };
+                            (FactVersion(1), event)
+                        } else {
+                            let event = FactEvent::Created {
+                                key: key.clone(),
+                                values: values.clone(),
+                            };
+                            (FactVersion::ABSENT, event)
+                        };
                         cell.commit(CellCommit {
                             writes: vec![FactWrite {
-                                key: key.clone(),
-                                expected: FactVersion::ABSENT,
-                                mutation: FactMutation::Put {
-                                    values: values.clone(),
-                                },
+                                key,
+                                expected,
+                                mutation: FactMutation::Put { values },
                             }],
-                            events: vec![FactEvent::Created { key, values }],
+                            events: vec![event],
                             ..CellCommit::empty()
                         })
                         .map(|_| ())
@@ -395,6 +426,10 @@ fn a_commit_holds_a_record_to_the_interfaces_an_action_would() -> TestResult {
                         Ok(())
                     };
                     assert_eq!(save("low", 4), expected, "{object} {form}");
+                    assert_eq!(save("old", 3), expected, "{object} {form}");
+                    if governed {
+                        assert_eq!(save("old", 4), Ok(()), "{object} {form}");
+                    }
                     assert_eq!(save("full", 5), Ok(()), "{object} {form}");
                     refused |= governed;
                     accepted |= !governed;

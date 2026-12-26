@@ -277,11 +277,19 @@ fn law_lines(report: &serde_json::Value) -> String {
             };
             let (name, law, commit) = (text("objectType"), text("law"), text("commitDecides"));
             let every_action = found.get("atEveryAction").and_then(serde_json::Value::as_bool);
-            let refused = refused_saves(commit, every_action.unwrap_or_default());
+            let computed = found.get("readsComputedField").and_then(serde_json::Value::as_bool);
+            let computed = computed.unwrap_or_default();
+            let refused = if computed && commit == "never" && !every_action.unwrap_or_default() {
+                "an action that creates such a record or writes a stored field this law reads is refused"
+            } else {
+                refused_saves(commit, every_action.unwrap_or_default())
+            };
             let breaking = records_in(found, "breaking").map(|records| {
                 format!("\n{name}: the law {law} is broken by {records}. Until they are corrected, {refused}. An install that changes {name} can be refused as well")
             });
-            let undecided = records_in(found, "undecided").map(|records| {
+            let undecided = records_in(found, "undecided").map(|records| if computed {
+                format!("\n{name}: the law {law} can't be decided for {records}, because it reads a computed field. Adding a value doesn't help. Until the law reads stored fields instead, {refused}. An install that changes {name} can be refused as well")
+            } else {
                 format!("\n{name}: the law {law} can't be decided for {records}. A field or a setting it reads is missing or can't be read. Until that is added, {refused}. An install that changes {name} can be refused as well")
             });
             let reads_more = found.get("interface").is_some_and(serde_json::Value::is_string);

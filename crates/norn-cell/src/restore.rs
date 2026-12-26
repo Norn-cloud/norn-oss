@@ -41,6 +41,8 @@ restore_types! {
     pub struct RestoreReport { pub manifest: ExportManifest, pub ledger_head: LedgerHead, pub fenced_commands: usize, pub sight_gaps: Vec<SightGap> }
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct HistoryDiagnosis { pub head_commit: u64, pub journal_commits: u64, pub proven_through: u64, pub first_unproven: Option<UnprovenEntry> }
+    #[derive(Debug)]
+    pub struct StoreDiagnosis { pub history: HistoryDiagnosis, pub sight_gaps: Result<Vec<SightGap>, CellError>, pub marked_links: Option<Result<BTreeMap<String, u64>, CellError>>, pub laws: Option<Result<SavedRecordsUnderLaws, CellError>> }
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct UnprovenEntry { pub seq: u64, pub commit_seq: u64, pub op: Option<String>, pub reason: String }
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +52,13 @@ restore_types! {
     #[derive(Debug)]
     pub enum RestoreSights<'a> { Companion { file: &'a [u8], key: &'a CompanionKey }, Carried(StoredSights), Without(WithoutSights) }
     struct Kept<'a> { receipt_key: Option<zeroize::Zeroizing<[u8; 32]>>, sights: RestoreSights<'a> }
+}
+
+impl HistoryDiagnosis {
+    #[must_use]
+    pub const fn is_proven(&self) -> bool {
+        self.first_unproven.is_none() && self.proven_through >= self.head_commit
+    }
 }
 
 impl RestoreSights<'_> {
@@ -281,17 +290,20 @@ impl HostStore<NativeEngine> {
         diagnose(&NativeEngine::open_read_only(source)?).map(|(d, _)| d)
     }
 
-    pub fn links_marked_by_this_release(source: &Path) -> Result<BTreeMap<String, u64>, CellError> {
+    pub fn diagnose_store(source: &Path, at: Option<u64>) -> Result<StoreDiagnosis, CellError> {
         let engine = NativeEngine::open_read_only(source)?;
-        engine.read_snapshot(|| crate::store::links_marked_by_this_release(&engine))
-    }
-
-    pub fn saved_records_under_laws(
-        source: &Path,
-        at: u64,
-    ) -> Result<SavedRecordsUnderLaws, CellError> {
-        let engine = NativeEngine::open_read_only(source)?;
-        engine.read_snapshot(|| saved_records_under_laws(&engine, at))
+        engine.read_snapshot(|| {
+            let (history, _) = diagnose(&engine)?;
+            let proven = history.is_proven();
+            Ok(StoreDiagnosis {
+                sight_gaps: crate::sight_restore::read_gaps(&engine),
+                marked_links: proven.then(|| crate::store::links_marked_by_this_release(&engine)),
+                laws: at
+                    .filter(|_| proven)
+                    .map(|at| saved_records_under_laws(&engine, at)),
+                history,
+            })
+        })
     }
 
     pub fn recorded_sight_gaps(source: &Path) -> Result<Vec<SightGap>, CellError> {

@@ -238,14 +238,20 @@ fn shelf_definitions(
     (laws, own, stated): (&serde_json::Value, &serde_json::Value, &serde_json::Value),
     at: u64,
 ) -> Result<(Model, InstalledDefinitionInput), Box<dyn std::error::Error>> {
-    let on_hand = json!([{"id": "on_hand", "type": {"kind": "integer"},
-        "constraints": {"nullable": true}}]);
+    let on_hand = json!({"id": "on_hand", "type": {"kind": "integer"},
+        "constraints": {"nullable": true}});
+    let shown = json!({"id": "shown", "type": {"kind": "integer"}, "computed": {
+        "params": [], "body": {"result": 0, "lets": [
+            {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 1000},
+             "op": {"kind": "read", "path": {"alias": "self", "property": "on_hand"}}}
+        ]}
+    }});
     let interface = json!({
-        "name": "restore.Stocked", "properties": on_hand, "invariants": laws
+        "name": "restore.Stocked", "properties": [on_hand], "invariants": laws
     });
     let object = json!({
-        "name": "restore.Shelf", "implements": ["restore.Stocked"], "properties": on_hand,
-        "invariants": own
+        "name": "restore.Shelf", "implements": ["restore.Stocked"],
+        "properties": [on_hand, shown], "invariants": own
     });
     let rack = json!({"name": "restore.Rack", "extends": "restore.Shelf", "properties": []});
     let mut types = norn_cell::kernel_record_types_recording_claim_deltas();
@@ -378,23 +384,44 @@ type Stock = (&'static str, Option<i64>);
 fn laws_found(
     stocks: &[Stock],
     saved_after: usize,
+    names_the_record: bool,
 ) -> Result<SavedRecordsUnderLaws, Box<dyn std::error::Error>> {
     let scope = "org_demo/dev";
-    let mut counted = reserve_law(("restore.Stocked", "is_counted"), &five());
-    counted["rule"]["program"]["body"] = json!({"result": 0, "lets": [
-        {"id": 0, "ty": {"kind": "bool"},
-         "op": {"kind": "exists", "path": {"alias": "self", "property": "on_hand"}}}
-    ]});
-    let laws = json!([
-        counted,
+    let counted = |owner: &str| {
+        let mut law = reserve_law((owner, "is_counted"), &five());
+        law["rule"]["program"]["body"] = json!({"result": 0, "lets": [
+            {"id": 0, "ty": {"kind": "bool"},
+             "op": {"kind": "exists", "path": {"alias": "self", "property": "on_hand"}}}
+        ]});
+        law
+    };
+    let shown = |owner: &str, id: &str| {
+        let mut law = reserve_law((owner, id), &five());
+        law["rule"]["program"]["body"]["lets"][0]["op"]["path"]["property"] = json!("shown");
+        law
+    };
+    let mut laws = json!([
+        counted("restore.Stocked"),
+        shown("restore.Stocked", "shows_a_reserve"),
         reserve_law(("restore.Stocked", "keeps_a_reserve"), &five()),
         reserve_law(
             ("restore.Stocked", "keeps_the_floor"),
             &json!({"kind": "read-setting", "key": "restore.floor"})
         ),
     ]);
-    let own = json!([reserve_law(("restore.Shelf", "is_filled"), &five())]);
-    let stated = json!([reserve_law(("restore.Shelf", "stays_filled"), &five())["rule"]]);
+    if !names_the_record {
+        for law in laws.as_array_mut().into_iter().flatten() {
+            law["rule"]["slice"] = json!([]);
+        }
+    }
+    let own = json!([
+        counted("restore.Shelf"),
+        reserve_law(("restore.Shelf", "is_filled"), &five())
+    ]);
+    let stated = json!([
+        reserve_law(("restore.Shelf", "stays_filled"), &five())["rule"],
+        shown("restore.Shelf", "stays_shown")["rule"]
+    ]);
     let rows = |count: usize| {
         stocks
             .iter()
@@ -438,7 +465,8 @@ fn laws_found(
             store.read().receipts_after(0, 8)?
         );
         drop(restored);
-        Ok(HostStore::saved_records_under_laws(&target, 5)?)
+        let found = HostStore::diagnose_store(&target, Some(5))?;
+        Ok(found.laws.ok_or("the history isn't proven")??)
     })
 }
 
@@ -493,6 +521,27 @@ fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept(tc: TestCas
                 STOCKS,
             ),
             (
+                "restore.stocked.shows_a_reserve",
+                Some("restore.Stocked"),
+                (CommitDecides::WhenItsFieldsChange, false),
+                [].as_slice(),
+                STOCKS,
+            ),
+            (
+                "stays_shown",
+                None,
+                (CommitDecides::Never, false),
+                [].as_slice(),
+                STOCKS,
+            ),
+            (
+                "restore.shelf.is_counted",
+                None,
+                (CommitDecides::AtEverySave, true),
+                MISSING,
+                [].as_slice(),
+            ),
+            (
                 "stays_filled",
                 None,
                 (CommitDecides::Never, false),
@@ -512,10 +561,11 @@ fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept(tc: TestCas
                 interface: interface.map(str::to_owned),
                 commit,
                 at_every_action,
+                reads_computed: ["restore.stocked.shows_a_reserve", "stays_shown"].contains(&law),
                 breaking: listed(kind, breaking),
                 undecided: listed(kind, undecided),
             };
-            if (commit == CommitDecides::Never && interface.is_some())
+            if commit == CommitDecides::Never
                 || !records.breaking.ids.is_empty()
                 || !records.undecided.ids.is_empty()
             {
@@ -523,8 +573,14 @@ fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept(tc: TestCas
             }
         }
     }
-    let found = laws_found(&stocks, saved_after).map_err(|error| error.to_string());
-    assert_eq!(found, Ok(expected), "{stocks:?} {saved_after}");
+    let names_the_record = tc.draw(hegel::generators::booleans());
+    let found =
+        laws_found(&stocks, saved_after, names_the_record).map_err(|error| error.to_string());
+    assert_eq!(
+        found,
+        Ok(expected),
+        "{stocks:?} {saved_after} {names_the_record}"
+    );
 }
 
 const PARTS: [&str; 2] = ["x", "y"];

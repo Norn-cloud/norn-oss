@@ -237,6 +237,7 @@ pub struct SavedRecordsUnderLaw {
     pub interface: Option<String>,
     pub commit: CommitDecides,
     pub at_every_action: bool,
+    pub reads_computed: bool,
     pub breaking: ListedRecords,
     pub undecided: ListedRecords,
 }
@@ -282,7 +283,6 @@ pub(crate) fn saved_records_under_laws<E: SqlEngine>(
             SavedRecordsUnderLaw {
                 interface: Some(interface.name.as_str().to_owned()),
                 commit,
-                at_every_action: actions_decide_every_write(&law.rule),
                 ..SavedRecordsUnderLaw::default()
             },
         );
@@ -299,12 +299,17 @@ pub(crate) fn saved_records_under_laws<E: SqlEngine>(
         let known: BTreeSet<_> = laws.iter().map(|law| law.rule_id.clone()).collect();
         let others = policy.laws.get(object_type).into_iter().flatten();
         for law in others.filter(|law| !known.contains(&law.rule_id)) {
-            let key = (name.to_owned(), law.rule_id.clone());
-            found.entry(key).or_insert_with(|| SavedRecordsUnderLaw {
-                at_every_action: actions_decide_every_write(law),
-                ..SavedRecordsUnderLaw::default()
-            });
             laws.push(law.clone());
+        }
+        let contract = model.query_contract(name)?;
+        for law in &laws {
+            let key = (name.to_owned(), law.rule_id.clone());
+            let records = found.entry(key).or_default();
+            records.at_every_action = actions_decide_every_write(law);
+            records.reads_computed = law.program.read_paths().iter().any(|path| {
+                let property = contract.property(path.property.as_str());
+                path.hops.is_empty() && property.is_some_and(EffectiveProperty::is_computed)
+            });
         }
         if laws.is_empty() {
             continue;
@@ -339,7 +344,7 @@ pub(crate) fn saved_records_under_laws<E: SqlEngine>(
     found.retain(|_, records| {
         records.breaking.count > 0
             || records.undecided.count > 0
-            || (records.commit == CommitDecides::Never && records.interface.is_some())
+            || records.commit == CommitDecides::Never
     });
     Ok(found)
 }
