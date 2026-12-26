@@ -222,13 +222,15 @@
       "surfaces": [
         "http:GET /v1/labels",
         "http:GET /v1/views/{viewId}",
-        "http:POST /v1/views/{viewId}/decision"
+        "http:POST /v1/views/{viewId}/decision",
+        "http:POST /v1/goals/{goalId}/evaluate"
       ],
       "sourcePaths": [
         "crates/norn-cell/src/compute.rs",
         "crates/norn-ir/src/metric.rs",
         "crates/norn-checker/src/metric_interchange.rs",
         "crates/norn-api/src/view_routes.rs",
+        "crates/norn-api/src/goal_routes.rs",
         "crates/norn-api/src/runtime.rs",
         "crates/norn-api/src/label_routes.rs",
         "tools/norn-ts/src/client/http.ts"

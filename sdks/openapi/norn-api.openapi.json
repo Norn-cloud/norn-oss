@@ -728,6 +728,140 @@
       },
       "x-norn-commits": []
     },
+    "/v1/goals/{goalId}/evaluate": {
+      "post": {
+        "tags": [
+          "crate::goal_routes"
+        ],
+        "operationId": "evaluate_goal",
+        "parameters": [
+          {
+            "name": "goalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NornGoalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Every objective measured as the caller at one snapshot, over the rows the caller may read. A contribution is value / per * weight, negated for a `min` objective, and the score is their exact sum, so a higher score is better. Both are rounded half-even to six places.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornGoalScore"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A weight names no objective, lies outside its declared bounds, or leaves every weight at zero.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The goal is unknown, or the caller may not see one of its objectives (`goal.withheld`). No objective is reported.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The data or the definitions changed between the reads (`object.snapshot_moved`, retryable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "An objective view exceeds the scan bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "An objective view refused the read, or the score exceeds the exact range (`goal.refused`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Views are unavailable on this host.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
     "/v1/guest/access": {
       "get": {
         "tags": [
@@ -2281,6 +2415,144 @@
           },
           "500": {
             "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
+    },
+    "/v1/views/reveal": {
+      "post": {
+        "tags": [
+          "crate::view_routes::opening"
+        ],
+        "operationId": "reveal_views",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NornViewsRevealRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Every asked view with its protected values, read at one snapshot, and the ledger receipt of the opening: who, what, when and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornRevealedViews"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid (`request.invalid`), or a limit is outside the view's bounds (`view.limit`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, or the caller may not open one of the views (`view.withheld`). No view is opened and nothing is recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The active definitions declare no such view (`view.not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The data or the definitions changed between the reads (`object.snapshot_moved`, retryable), or the key was used for another opening (`reveal.idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "A view's object type exceeds the scan bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A view's program refused the read (`view.refused`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Views are unavailable on this host.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3949,6 +4221,126 @@
           }
         }
       },
+      "NornGoalRequest": {
+        "type": "object",
+        "properties": {
+          "weights": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornGoalScore": {
+        "type": "object",
+        "required": [
+          "goalId",
+          "actor",
+          "snapshotVersion",
+          "markings",
+          "constraints",
+          "terms",
+          "score"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "constraints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "goalId": {
+            "type": "string"
+          },
+          "markings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "score": {
+            "type": "string"
+          },
+          "snapshotVersion": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "terms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornGoalTerm"
+            }
+          }
+        }
+      },
+      "NornGoalTerm": {
+        "type": "object",
+        "required": [
+          "objective",
+          "view",
+          "column",
+          "unit",
+          "per",
+          "direction",
+          "weight",
+          "minWeight",
+          "maxWeight",
+          "value",
+          "contribution"
+        ],
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "contribution": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string"
+          },
+          "maxWeight": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "minWeight": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "objective": {
+            "type": "string"
+          },
+          "per": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "view": {
+            "type": "string"
+          },
+          "weight": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "NornIrArtifactDependency": {
         "type": "object",
         "required": [
@@ -4742,6 +5134,99 @@
           }
         }
       },
+      "NornRevealedView": {
+        "type": "object",
+        "description": "One opened view.",
+        "required": [
+          "viewId",
+          "limit",
+          "rows",
+          "snapshotVersion",
+          "fieldMarkings",
+          "revealPurposes"
+        ],
+        "properties": {
+          "fieldMarkings": {
+            "type": "object",
+            "description": "The declared markings of each selected column that carries any.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The limit applied: the caller's, or the view's default.",
+            "minimum": 0
+          },
+          "revealPurposes": {
+            "type": "object",
+            "description": "The purposes each selected column's program declassifies under.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One view row mapping each selected column to its JSON value.",
+              "additionalProperties": true
+            },
+            "description": "The view's rows, in its declared order."
+          },
+          "snapshotVersion": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The store version every row was read at.",
+            "minimum": 0
+          },
+          "viewId": {
+            "type": "string",
+            "description": "The view that answered."
+          }
+        }
+      },
+      "NornRevealedViews": {
+        "type": "object",
+        "description": "The opened views and the receipt of the opening.",
+        "required": [
+          "snapshotVersion",
+          "views",
+          "receipt"
+        ],
+        "properties": {
+          "receipt": {
+            "$ref": "#/components/schemas/NornViewsRevealReceipt",
+            "description": "The ledger receipt of this opening."
+          },
+          "snapshotVersion": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The store version every view was read at.",
+            "minimum": 0
+          },
+          "views": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornRevealedView"
+            },
+            "description": "The opened views, in the order asked for."
+          }
+        }
+      },
       "NornShownRecord": {
         "allOf": [
           {
@@ -4846,6 +5331,10 @@
               "type": "string"
             }
           },
+          "revealable": {
+            "type": "boolean",
+            "description": "The caller may open the view with every value (`POST /v1/views/reveal`)."
+          },
           "rows": {
             "type": "array",
             "items": {
@@ -4864,8 +5353,115 @@
           "viewId": {
             "type": "string",
             "description": "The view that answered."
+          },
+          "withheld": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The selected columns left out of every row because their values are protected."
           }
         }
+      },
+      "NornViewToReveal": {
+        "type": "object",
+        "description": "One view to open: a page of it, or the row of one complete key.",
+        "required": [
+          "viewId"
+        ],
+        "properties": {
+          "key": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "A complete declared text key, as in a view lookup.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "At most this many rows, within the view's maxLimit; not together with `key`.",
+            "minimum": 0
+          },
+          "viewId": {
+            "type": "string",
+            "description": "The view to open."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornViewsRevealReceipt": {
+        "type": "object",
+        "description": "The receipt an opening wrote to the ledger.",
+        "required": [
+          "commitSeq",
+          "receiptHash",
+          "revealedAt",
+          "actor",
+          "purpose"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "Who opened them."
+          },
+          "commitSeq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The ledger position of the receipt. It is later than `snapshotVersion`.",
+            "minimum": 0
+          },
+          "purpose": {
+            "type": "string",
+            "description": "The purpose given."
+          },
+          "receiptHash": {
+            "type": "string",
+            "description": "The receipt's hash."
+          },
+          "revealedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the views were opened (the commit's logical time, ms).",
+            "minimum": 0
+          }
+        }
+      },
+      "NornViewsRevealRequest": {
+        "type": "object",
+        "description": "`POST /v1/views/reveal` request body.",
+        "required": [
+          "views",
+          "purpose",
+          "idempotencyKey"
+        ],
+        "properties": {
+          "idempotencyKey": {
+            "type": "string",
+            "description": "The caller's key for this opening. A call with the same key opens and\nrecords the views again; other views or another purpose are refused.\nAnother `key` of the same view passes as a repeat if either opening found\nno row; each opening records what it found."
+          },
+          "purpose": {
+            "type": "string",
+            "description": "Why the caller needs the values; kept in the receipt."
+          },
+          "views": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornViewToReveal"
+            },
+            "description": "The views to open together: one to eight, none twice."
+          }
+        },
+        "additionalProperties": false
       },
       "ObjectLineage": {
         "type": "object",

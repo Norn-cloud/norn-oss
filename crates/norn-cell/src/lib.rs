@@ -113,10 +113,15 @@ pub use error::CellError;
 pub use fork::{ForkEngine, ForkPin, ForkState, StoreImage, adopt_fork};
 pub use fork_evidence::{verify_main_export_record, verify_main_receipt};
 pub use function_receipt::ResultAuthority;
-pub use history::{FactSnapshot, FactVersionEvidence, HistoricalEvidence, KnowledgeCutoff};
+pub use history::{
+    FactSnapshot, FactVersionEvidence, HistoricalEvidence, KnowledgeCutoff, ProvenObject,
+};
 pub use host::{ClaimOutcome, CommitRecord, Responder, Settlement, SqliteCell};
 pub use install_backfill::BackfillActionCall;
 pub use mapping_process::{MappingOutcome, QuarantineFieldMismatch, QuarantineReason};
+pub use migration::v2_laws::{
+    CommitDecides, ListedRecords, MOST_RECORDS_NAMED, SavedRecordsUnderLaw, SavedRecordsUnderLaws,
+};
 pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapshot};
 pub use observation_quality::AuthoritativePage;
 pub use read::{
@@ -125,8 +130,8 @@ pub use read::{
 };
 #[cfg(feature = "native")]
 pub use restore::{
-    HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, RestoreSights, UnprovenEntry,
-    WithoutSights,
+    HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, RestoreSights, StoreDiagnosis,
+    UnprovenEntry, WithoutSights,
 };
 pub use sealed_fields::{
     SEALED_FIELD_VERSION, SealedFieldEnvelope, SealedFieldError, ShredReceipt, SubjectKey,
@@ -137,9 +142,10 @@ pub use store::{
     AtomicBackfillSpan, CommitBatch, CommitOutcome, CommitPoint, Consumption,
     DefinitionInstallRecord, DefinitionReadmission, DroppedMarking, EffectRow, FactWriteRow,
     GuardedError, HostStore, InstalledDefinitionInput, InstalledDefinitionSet, JournalMode,
-    LinkChange, LinkedRow, MAIN_WORLD, MarkingChanges, MarkingDeclassification, MarkingReveal,
-    OutboxCommand, QuantityIntentPin, Receipt, ReceiptBody, ReceiptQuantityRequests,
-    ReceiptQuantityResults, RefusedAcceptance, StoreOptions, TimerEntry, WrittenRow,
+    LinkChange, LinkedRow, MAIN_WORLD, MOST_LINKS_COUNTED, MarkingChanges, MarkingDeclassification,
+    MarkingReveal, OpenedReport, OpenedReports, OutboxCommand, QuantityIntentPin, Receipt,
+    ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults, RefusedAcceptance, StoreOptions,
+    TimerEntry, WrittenRow,
 };
 
 #[cfg(feature = "native")]

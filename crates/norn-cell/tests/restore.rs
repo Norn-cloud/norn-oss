@@ -6,19 +6,24 @@
     reason = "integration-test assertions"
 )]
 
-use super::builders::{add_link, delete_row, links_batch, put_row, writes_batch};
+use super::builders::{add_link, delete_row, install_input, links_batch, put_row, writes_batch};
 use super::common::{export_all, with_gap};
-use crate::hegel_support::{TestCase, cases, draw};
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 use norn_cell::engine_release;
-use norn_cell::test_door::{TestCommit as _, with_earlier_deletion_types, with_earlier_link_order};
+use norn_cell::test_door::{
+    TestCommit as _, with_earlier_deletion_types, with_earlier_install_checks,
+    with_earlier_link_order,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::export::{
     ExportError, ExportManifest, ExportRecord, Exporter, MANIFEST_PATH, object_path,
 };
 use norn_cell::{
-    CellError, CommitBatch, Consumption, EffectRow, HostStore, LinkChange, Model, OutboxCommand,
-    RestoreError, StoreOptions, TimerEntry,
+    CellError, CommitBatch, CommitDecides, Consumption, EffectRow, HostStore,
+    InstalledDefinitionInput, LinkChange, ListedRecords, MOST_RECORDS_NAMED, Model, OpenedReport,
+    OpenedReports, OutboxCommand, RestoreError, SavedRecordsUnderLaw, SavedRecordsUnderLaws,
+    StoreOptions, TimerEntry,
 };
 use norn_ir::RuntimeValue as Value;
 use serde_json::json;
@@ -230,6 +235,373 @@ fn a_restore_repeats_every_deletion_an_earlier_release_recorded(tc: TestCase) {
     }
 }
 
+fn shelf_definitions(
+    (laws, own, stated): (&serde_json::Value, &serde_json::Value, &serde_json::Value),
+    at: u64,
+) -> Result<(Model, InstalledDefinitionInput), Box<dyn std::error::Error>> {
+    let on_hand = json!({"id": "on_hand", "type": {"kind": "integer"},
+        "constraints": {"nullable": true}});
+    let shown = json!({"id": "shown", "type": {"kind": "integer"}, "computed": {
+        "params": [], "body": {"result": 0, "lets": [
+            {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 1000},
+             "op": {"kind": "read", "path": {"alias": "self", "property": "on_hand"}}}
+        ]}
+    }});
+    let interface = json!({
+        "name": "restore.Stocked", "properties": [on_hand], "invariants": laws
+    });
+    let object = json!({
+        "name": "restore.Shelf", "implements": ["restore.Stocked"],
+        "properties": [on_hand, shown], "invariants": own
+    });
+    let rack = json!({"name": "restore.Rack", "extends": "restore.Shelf", "properties": []});
+    let mut types = norn_cell::kernel_record_types_recording_claim_deltas();
+    types.push(serde_json::from_value(object.clone())?);
+    types.push(serde_json::from_value(rack.clone())?);
+    let model = Model::from_definitions_with_interfaces(
+        &types,
+        &[],
+        &[serde_json::from_value(interface.clone())?],
+    )?;
+    let entity = |name: &str, payload: serde_json::Value| {
+        json!({
+            "artifactId": format!("restore.{name}.entity"), "kind": "entity",
+            "irVersion": "0.1", "namespace": "restore", "name": name, "version": "1.0.0",
+            "lifecycle": "draft", "scope": {}, "dependencies": [],
+            "provenance": {"source": "authoring_sdk"}, "payload": payload
+        })
+    };
+    let set = json!([
+        entity(
+            "Stocked",
+            json!({"entityVersion": "2.0", "interface": interface})
+        ),
+        entity(
+            "Shelf",
+            json!({
+                "entityVersion": "2.0", "objectType": object,
+                "extensions": {"norn.v2/1.0.0": {"laws": stated}}
+            })
+        ),
+        entity(
+            "Rack",
+            json!({
+                "entityVersion": "2.0", "extensions": {"norn.v2/1.0.0": {}}, "objectType": rack
+            })
+        ),
+    ]);
+    let set = String::from_utf8(Value::from_json(set)?.canonical_json()?)?;
+    let input = install_input(set, format!("{at:064x}"), json!({}), at);
+    Ok((model, input))
+}
+
+fn five() -> serde_json::Value {
+    json!({"kind": "const", "value": {"kind": "int", "value": 5}})
+}
+
+fn reserve_law((owner, id): (&str, &str), floor: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "id": id, "classification": "integrity",
+        "message": "a shelf keeps five units", "rule": {
+            "ruleId": id, "ruleVersion": "3", "params": {},
+            "output": {"kind": "bool"},
+            "slice": [{"name": "self", "objectType": owner, "key": "triggerObject"}],
+            "program": {"params": [], "body": {"result": 2, "lets": [
+                {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 1000},
+                 "op": {"kind": "read", "path": {"alias": "self", "property": "on_hand"}}},
+                {"id": 1, "ty": {"kind": "int", "lo": 5, "hi": 5}, "op": floor},
+                {"id": 2, "ty": {"kind": "bool"},
+                 "op": {"kind": "bin", "fun": "ge", "lhs": 0, "rhs": 1}}
+            ]}}
+        }
+    })
+}
+
+#[test]
+fn restore_replays_a_retained_install_over_rows_a_live_install_refuses()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let law = json!([reserve_law(("restore.Stocked", "keeps_a_reserve"), &five())]);
+    let (first, first_input) = shelf_definitions((&json!([]), &json!([]), &json!([])), 1)?;
+    let (second, second_input) = shelf_definitions((&law, &json!([]), &json!([])), 3)?;
+    let mut store = HostStore::open_in_memory(first.clone())?;
+    store.bind("scope", scope)?;
+    store.install_definitions(first, first_input, Some(0), scope)?;
+    let on_hand = BTreeMap::from([("on_hand".to_owned(), Value::from(4_i64))]);
+    let row = put_row("restore.Shelf", "low", on_hand);
+    store.commit(&writes_batch(scope, 2, vec![row]))?;
+    let live = store.install_definitions(second.clone(), second_input.clone(), Some(1), scope);
+    let Err(CellError::DefinitionLawRefused {
+        findings,
+        checked: 1,
+    }) = live
+    else {
+        return Err(format!("a live install checks stored rows: {live:?}").into());
+    };
+    let named: Vec<_> = findings
+        .iter()
+        .map(|finding| (finding.id.as_str(), finding.law.as_deref()))
+        .collect();
+    assert_eq!(named, [("low", Some("restore.stocked.keeps_a_reserve"))]);
+    with_earlier_install_checks(|| {
+        store.install_definitions(second.clone(), second_input, Some(1), scope)
+    })?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let dir = tempfile::tempdir()?;
+        let mut exporter = Exporter::local(&dir.path().join("export"))?;
+        export_all(&store, &mut exporter).await;
+        let target = dir.path().join("restored.sqlite");
+        let report = super::common::restore_with_source_identity(
+            &mut exporter,
+            &target,
+            second.clone(),
+            scope,
+        )
+        .await?;
+        assert_eq!(report.ledger_head, store.read().verify_ledger()?);
+        let restored = HostStore::open(&target, second, StoreOptions::default())?;
+        let active = restored.read().installed_definitions(None)?;
+        assert_eq!(active.as_ref().map(|set| set.version), Some(2));
+        assert_eq!(active, store.read().installed_definitions(None)?);
+        let kept = restored
+            .read()
+            .object_at_version("main", "restore.Shelf", "low", 1)?
+            .ok_or("the stored row is restored")?;
+        assert_eq!(kept.values.get("on_hand"), Some(&Value::from(4_i64)));
+        Ok(())
+    })
+}
+
+const STOCKS: &[Option<i64>] = &[None, Some(4), Some(5)];
+const LOW: &[Option<i64>] = &[Some(4)];
+const MISSING: &[Option<i64>] = &[None];
+const KINDS: [&str; 2] = ["restore.Rack", "restore.Shelf"];
+
+type Stock = (&'static str, Option<i64>);
+
+fn laws_found(
+    stocks: &[Stock],
+    saved_after: usize,
+    names_the_record: bool,
+) -> Result<SavedRecordsUnderLaws, Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let counted = |owner: &str| {
+        let mut law = reserve_law((owner, "is_counted"), &five());
+        law["rule"]["program"]["body"] = json!({"result": 0, "lets": [
+            {"id": 0, "ty": {"kind": "bool"},
+             "op": {"kind": "exists", "path": {"alias": "self", "property": "on_hand"}}}
+        ]});
+        law
+    };
+    let shown = |owner: &str, id: &str| {
+        let mut law = reserve_law((owner, id), &five());
+        law["rule"]["program"]["body"]["lets"][0]["op"]["path"]["property"] = json!("shown");
+        law
+    };
+    let mut laws = json!([
+        counted("restore.Stocked"),
+        shown("restore.Stocked", "shows_a_reserve"),
+        reserve_law(("restore.Stocked", "keeps_a_reserve"), &five()),
+        reserve_law(
+            ("restore.Stocked", "keeps_the_floor"),
+            &json!({"kind": "read-setting", "key": "restore.floor"})
+        ),
+    ]);
+    if !names_the_record {
+        for law in laws.as_array_mut().into_iter().flatten() {
+            law["rule"]["slice"] = json!([]);
+        }
+    }
+    let own = json!([
+        counted("restore.Shelf"),
+        reserve_law(("restore.Shelf", "is_filled"), &five())
+    ]);
+    let stated = json!([
+        reserve_law(("restore.Shelf", "stays_filled"), &five())["rule"],
+        shown("restore.Shelf", "stays_shown")["rule"]
+    ]);
+    let rows = |count: usize| {
+        stocks
+            .iter()
+            .enumerate()
+            .take(count)
+            .map(|(index, (kind, stock))| {
+                let on_hand = stock.map(|units| ("on_hand".to_owned(), Value::from(units)));
+                put_row(*kind, shelf_id(index), on_hand.into_iter().collect())
+            })
+            .collect::<Vec<_>>()
+    };
+    let (first, first_input) = shelf_definitions((&json!([]), &json!([]), &json!([])), 1)?;
+    let (second, second_input) = shelf_definitions((&laws, &own, &stated), 3)?;
+    let mut store = HostStore::open_in_memory(first.clone())?;
+    store.bind("scope", scope)?;
+    store.install_definitions(first, first_input, Some(0), scope)?;
+    if !stocks.is_empty() {
+        store.commit(&writes_batch(scope, 2, rows(stocks.len())))?;
+    }
+    with_earlier_install_checks(|| {
+        store.install_definitions(second.clone(), second_input, Some(1), scope)
+    })?;
+    if saved_after > 0 {
+        store.commit(&writes_batch(scope, 4, rows(saved_after)))?;
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let dir = tempfile::tempdir()?;
+        let mut exporter = Exporter::local(&dir.path().join("export"))?;
+        export_all(&store, &mut exporter).await;
+        let target = dir.path().join("restored.sqlite");
+        let report = super::common::restore_with_source_identity(
+            &mut exporter,
+            &target,
+            second.clone(),
+            scope,
+        )
+        .await?;
+        assert_eq!(report.ledger_head, store.read().verify_ledger()?);
+        let restored = HostStore::open(&target, second, StoreOptions::default())?;
+        assert_eq!(
+            restored.read().receipts_after(0, 8)?,
+            store.read().receipts_after(0, 8)?
+        );
+        drop(restored);
+        let found = HostStore::diagnose_store(&target, Some(5))?;
+        Ok(found.laws.ok_or("the history isn't proven")??)
+    })
+}
+
+fn shelf_id(index: usize) -> String {
+    format!("shelf-{index:02}")
+}
+
+const NOTHING_BREAKS: [&[Stock]; 2] = [
+    &[],
+    &[("restore.Rack", Some(5)), ("restore.Shelf", Some(5))],
+];
+
+#[test]
+fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept() {
+    for stocks in NOTHING_BREAKS {
+        check_laws_found(stocks, stocks.len(), true);
+    }
+    assert_hegel(24, |tc| {
+        let stocks: Vec<Stock> = (0..draw(&tc, 1_usize..24))
+            .map(|_| {
+                (
+                    KINDS[draw(&tc, 0_usize..KINDS.len())],
+                    STOCKS[draw(&tc, 0_usize..STOCKS.len())],
+                )
+            })
+            .collect();
+        let saved_after = draw(&tc, 1_usize..stocks.len().saturating_add(1));
+        let names_the_record = tc.draw(hegel::generators::booleans());
+        check_laws_found(&stocks, saved_after, names_the_record);
+    });
+}
+
+fn check_laws_found(stocks: &[Stock], saved_after: usize, names_the_record: bool) {
+    let listed = |kind: &str, states: &[Option<i64>]| {
+        let mut records = ListedRecords::default();
+        for (index, (of, stock)) in stocks.iter().enumerate() {
+            if *of == kind && states.contains(stock) {
+                records.count = records.count.saturating_add(1);
+                records.ids.push(shelf_id(index));
+            }
+        }
+        records.ids.truncate(MOST_RECORDS_NAMED);
+        records
+    };
+    let mut expected = SavedRecordsUnderLaws::new();
+    for kind in KINDS {
+        let laws = [
+            (
+                "restore.stocked.keeps_a_reserve",
+                Some("restore.Stocked"),
+                (CommitDecides::WhenItsFieldsChange, false),
+                LOW,
+                MISSING,
+            ),
+            (
+                "restore.stocked.is_counted",
+                Some("restore.Stocked"),
+                (CommitDecides::WhenItsFieldsChange, true),
+                MISSING,
+                [].as_slice(),
+            ),
+            (
+                "restore.stocked.keeps_the_floor",
+                Some("restore.Stocked"),
+                (CommitDecides::Never, true),
+                [].as_slice(),
+                STOCKS,
+            ),
+            (
+                "restore.stocked.shows_a_reserve",
+                Some("restore.Stocked"),
+                (CommitDecides::WhenItsFieldsChange, false),
+                [].as_slice(),
+                STOCKS,
+            ),
+            (
+                "stays_shown",
+                None,
+                (CommitDecides::Never, false),
+                [].as_slice(),
+                STOCKS,
+            ),
+            (
+                "restore.shelf.is_counted",
+                None,
+                (CommitDecides::AtEverySave, true),
+                MISSING,
+                [].as_slice(),
+            ),
+            (
+                "stays_filled",
+                None,
+                (CommitDecides::Never, false),
+                LOW,
+                MISSING,
+            ),
+            (
+                "restore.shelf.is_filled",
+                None,
+                (CommitDecides::AtEverySave, false),
+                LOW,
+                MISSING,
+            ),
+        ];
+        for (law, interface, (commit, at_every_action), breaking, undecided) in laws {
+            let records = SavedRecordsUnderLaw {
+                interface: interface.map(str::to_owned),
+                commit,
+                at_every_action,
+                reads_computed: ["restore.stocked.shows_a_reserve", "stays_shown"].contains(&law),
+                breaking: listed(kind, breaking),
+                undecided: listed(kind, undecided),
+            };
+            if commit == CommitDecides::Never
+                || !records.breaking.ids.is_empty()
+                || !records.undecided.ids.is_empty()
+            {
+                expected.insert((kind.to_owned(), law.to_owned()), records);
+            }
+        }
+    }
+    let found =
+        laws_found(stocks, saved_after, names_the_record).map_err(|error| error.to_string());
+    assert_eq!(
+        found,
+        Ok(expected),
+        "{stocks:?} {saved_after} {names_the_record}"
+    );
+}
+
 const PARTS: [&str; 2] = ["x", "y"];
 const WHOLES: [(&str, &str); 3] = [
     ("a", "restore.Left"),
@@ -404,6 +776,110 @@ fn link_store() -> Result<(Model, HostStore), Box<dyn std::error::Error>> {
             .collect(),
     ))?;
     Ok((model, store))
+}
+
+const WITHOUT_OPENED_REPORTS: engine_release::EngineVersion = engine_release::EngineVersion {
+    reads_through: engine_release::OPENED_REPORTS_VERSION.saturating_sub(1),
+    ..engine_release::THIS_ENGINE
+};
+
+fn refuses_newer(path: &std::path::Path) -> Result<bool, Box<dyn std::error::Error>> {
+    let engine = norn_cell::engine::NativeEngine::open_read_only(path)?;
+    let stamp = engine_release::stored_version(&engine)?;
+    engine_release::admit(&stamp, engine_release::THIS_ENGINE)?;
+    match engine_release::admit(&stamp, WITHOUT_OPENED_REPORTS) {
+        Ok(_) => Ok(false),
+        Err(CellError::EngineDowngrade { cell, engine, .. }) => {
+            assert_eq!(cell, engine_release::OPENED_REPORTS_VERSION);
+            assert_eq!(engine, WITHOUT_OPENED_REPORTS.reads_through);
+            Ok(true)
+        }
+        Err(other) => Err(other.into()),
+    }
+}
+
+fn check_opened_reports(openings: &[bool]) -> Result<(), Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let dir = tempfile::tempdir()?;
+    let (source, target) = (
+        dir.path().join("source.sqlite"),
+        dir.path().join("restored.sqlite"),
+    );
+    let mut store = HostStore::open(&source, model(), StoreOptions::default())?;
+    store.bind("scope", scope)?;
+    let mut expected = Vec::new();
+    for (time, opens) in (1_u64..).zip(openings) {
+        let entry = OpenedReports {
+            reports: vec![OpenedReport {
+                view_id: "restore.items".to_owned(),
+                limit: 5,
+                key_fields: Vec::new(),
+                found: None,
+                markings: vec!["restore.private".to_owned()],
+            }],
+            snapshot_version: time,
+            actor: "reader".to_owned(),
+            purpose: "review".to_owned(),
+            revealed_at: time,
+        };
+        let mut next = batch(time);
+        if *opens {
+            next = CommitBatch {
+                world: next.world,
+                scope: next.scope,
+                logical_time: next.logical_time,
+                idempotency_key: next.idempotency_key,
+                events: vec![entry.ledger_event()?],
+                ..CommitBatch::default()
+            };
+            expected.push(entry);
+        }
+        store.commit(&next)?;
+        let record = store
+            .export_record(store.export_commit_count()?)?
+            .ok_or("the commit has no export record")?;
+        let storage = record.storage_version.as_option();
+        engine_release::admit_export(storage, engine_release::THIS_ENGINE)?;
+        assert_eq!(
+            engine_release::admit_export(storage, WITHOUT_OPENED_REPORTS).is_err(),
+            *opens
+        );
+    }
+    let entries = |store: &HostStore| -> Result<Vec<_>, CellError> {
+        let ledger = store.read().ledger(1)?;
+        let opened = ledger
+            .iter()
+            .filter_map(|entry| OpenedReports::from_ledger_event(&entry.event));
+        Ok(opened.collect())
+    };
+    assert_eq!(entries(&store)?, expected);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut exporter = Exporter::local(&dir.path().join("export"))?;
+        export_all(&store, &mut exporter).await;
+        super::common::restore_with_source_identity(&mut exporter, &target, model(), scope).await?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })?;
+    drop(store);
+    for path in [&source, &target] {
+        assert_eq!(refuses_newer(path)?, !expected.is_empty());
+        let kept = HostStore::open(path, model(), StoreOptions::default())?;
+        assert_eq!(entries(&kept)?, expected);
+        drop(kept);
+        assert_eq!(refuses_newer(path)?, !expected.is_empty());
+    }
+    Ok(())
+}
+
+#[hegel::test(cases(24))]
+fn only_a_store_with_an_opened_report_needs_the_engine_that_knows_it(tc: TestCase) {
+    let openings: Vec<bool> = (0..draw(&tc, 1_usize..5))
+        .map(|_| draw(&tc, 0_u8..3) == 0)
+        .collect();
+    let checked = check_opened_reports(&openings).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{openings:?}");
 }
 
 const WITHOUT_LINK_ORDER: engine_release::EngineVersion = engine_release::EngineVersion {

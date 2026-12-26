@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 use crate::cell_fixture::{demo_query, demo_scope, put_row, writes};
 use crate::query_support::governed::commit_owned;
 
-const VAULT: &str = "treasury.Vault";
-const EXTENSION: &str = "norn.v2/1.0.0";
+pub(crate) const VAULT: &str = "treasury.Vault";
+pub(crate) const EXTENSION: &str = "norn.v2/1.0.0";
 const ROLES: [&str; 3] = ["operator", "auditor", "visitor"];
 const MARKINGS: [&str; 2] = ["treasury.balance", "treasury.audit"];
 const OWNERS: [(&str, &[&str]); 5] = [
@@ -88,7 +88,7 @@ fn mark(place: &mut Value, markings: &BTreeSet<&str>) {
     }
 }
 
-fn view(id: &str, columns: &[&str]) -> Value {
+pub(crate) fn view(id: &str, columns: &[&str]) -> Value {
     let select: Vec<Value> = columns
         .iter()
         .map(|column| {
@@ -405,6 +405,13 @@ fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
             json!({"category": "tool_garbage", "receiptId": "none"}),
         ),
         (
+            "/v1/views/reveal",
+            json!({
+                "views": [{"viewId": "treasury.all"}], "purpose": "audit",
+                "idempotencyKey": "report"
+            }),
+        ),
+        (
             "/v1/objects/{type}/{id}:reveal",
             json!({"property": "balance", "purpose": "audit", "idempotencyKey": "again"}),
         ),
@@ -420,6 +427,7 @@ fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
             let path = [
                 ("{type}", VAULT),
                 ("{viewId}", "treasury.all"),
+                ("{goalId}", "treasury.balance_goal"),
                 ("{actionId}", "treasury.disburse"),
                 ("{org}", "org_demo"),
                 ("{env}", "dev"),
@@ -483,12 +491,16 @@ pub(crate) fn filled(
     batch: &CommitBatch,
 ) -> Result<(), Failure> {
     drop(opened(stored, documents)?);
+    drop(commit_owned(kept(stored)?, batch)?);
+    Ok(())
+}
+
+pub(crate) fn kept(stored: &Path) -> Result<HostStore<NativeEngine>, Failure> {
     let store = NativeEngine::open(stored, StoreOptions::default())?;
     let active = HostStore::read_active_definitions(&store)?.ok_or("no definitions")?;
     let retained = norn_api::kernel_set::retained_artifacts(&active.canonical_set)?;
     let model = norn_api::kernel_set::serving_model_installed(&retained, &active.model_hash)?;
-    drop(commit_owned(HostStore::from_engine(store, model)?, batch)?);
-    Ok(())
+    Ok(HostStore::from_engine(store, model)?)
 }
 
 fn answers(documents: &[Value], secret: i64, amount: i64, paid: i64) -> Result<Answers, Failure> {

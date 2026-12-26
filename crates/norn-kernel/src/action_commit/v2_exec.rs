@@ -471,6 +471,11 @@ where
             recorded,
         } => (bound, deferred, allocations, recorded),
     };
+    if let Err(refusal) = mandate::decides_on_unmarked(decl, policy, labels)
+        && !authority::repeats(&host.load(record_key).map_err(super::host_failure)?, call)
+    {
+        return Err(refusal);
+    }
     if let Some(admission) = review {
         admission.check_bound(&bound)?;
     }
@@ -575,7 +580,10 @@ where
             gate.admit_creator(&trigger_row.key)?;
         }
         let recorded = host.load(record_key).map_err(super::host_failure)?;
-        if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
+        let earlier = bind::earlier_claims(&recorded, &bound, &delta)?;
+        if let Some(outcome) =
+            super::replay(&recorded, &record, earlier.as_ref(), &call.idempotency_key)?
+        {
             gate.admit_created(&bound)?;
             authorize(&record).map_err(denied)?;
             authority::still_holds(

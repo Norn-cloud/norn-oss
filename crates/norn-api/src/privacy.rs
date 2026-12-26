@@ -516,6 +516,7 @@ pub fn reveal<E: SqlEngine>(
     };
     let row = identity.with_values(values);
     let ids = markings
+        .by_field()
         .get(wanted.property)
         .cloned()
         .ok_or_else(crate::object_routes::not_found)?;
@@ -544,7 +545,7 @@ pub fn reveal<E: SqlEngine>(
         if !permitted(&first.markings) || !(marked.is_empty() || permitted(&marked)) {
             return Err(reveal_denied());
         }
-        return repeat_reveal(host, &row, &receipt, first);
+        return repeat_reveal(host, &row, &receipt, first, &marked);
     }
     let value = row
         .values
@@ -580,9 +581,7 @@ pub fn reveal<E: SqlEngine>(
 
 const REVEAL_ATTEMPTS: usize = 8;
 
-pub(crate) fn settled(
-    mut attempt: impl FnMut() -> Result<NornRevealed, Refusal>,
-) -> Result<NornRevealed, Refusal> {
+pub(crate) fn settled<T>(mut attempt: impl FnMut() -> Result<T, Refusal>) -> Result<T, Refusal> {
     let moved = crate::object_routes::snapshot_moved();
     for _ in 1..REVEAL_ATTEMPTS {
         match attempt() {
@@ -615,7 +614,7 @@ impl WantedReveal<'_> {
     }
 }
 
-fn reveal_conflict() -> Refusal {
+pub(crate) fn reveal_conflict() -> Refusal {
     Refusal::new(
         http::StatusCode::CONFLICT,
         "reveal.idempotency_conflict",
@@ -624,7 +623,7 @@ fn reveal_conflict() -> Refusal {
     )
 }
 
-fn recorded(outcome: CommitOutcome) -> Result<Receipt, Refusal> {
+pub(crate) fn recorded(outcome: CommitOutcome) -> Result<Receipt, Refusal> {
     match outcome {
         CommitOutcome::Committed(receipt) => Ok(receipt),
         CommitOutcome::Replayed(_) => Err(Refusal::host("the reveal was not recorded")),
@@ -682,7 +681,11 @@ fn repeat_reveal<E: SqlEngine>(
     row: &ObjectRecord,
     receipt: &Receipt,
     first: MarkingReveal,
+    marked: &[String],
 ) -> Result<NornRevealed, Refusal> {
+    let mut repeated = first.clone();
+    let added = marked.iter().filter(|id| !first.markings.contains(id));
+    repeated.markings.extend(added.cloned());
     let mut cell = host.cell()?;
     if moved(&cell.owner().read(), row)? {
         return Err(crate::object_routes::snapshot_moved());
@@ -694,7 +697,10 @@ fn repeat_reveal<E: SqlEngine>(
         .map_err(Refusal::host)?
         .and_then(|mut kept| kept.values.remove(&first.property))
         .ok_or_else(|| Refusal::host("the revealed version has no such value"))?;
-    let _recorded = recorded(cell.record_repeated_reveal(&first).map_err(Refusal::host)?)?;
+    let _recorded = recorded(
+        cell.record_repeated_reveal(&repeated)
+            .map_err(Refusal::host)?,
+    )?;
     drop(cell);
     Ok(NornRevealed {
         value,

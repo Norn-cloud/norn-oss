@@ -287,7 +287,7 @@ pub(super) fn classify_v2_commit_error<H: CellHost + ?Sized>(
                 return Ok(V2CommitRetry::Retry);
             }
         } else if let Some(ActionOutcome::Replayed { record }) =
-            super::replay(&raced, record, &call.idempotency_key)?
+            super::replay(&raced, record, None, &call.idempotency_key)?
         {
             return Ok(V2CommitRetry::Replayed(Box::new(record)));
         }

@@ -662,6 +662,11 @@ fn collect_direct_reads<'a>(law: &'a CoreProgram, trigger: &str) -> (bool, Vec<&
 }
 
 #[must_use]
+pub fn reads_only_its_fields(law: &CoreProgram, trigger: &str) -> bool {
+    collect_direct_reads(law, trigger).0
+}
+
+#[must_use]
 pub fn framed(
     law: &CoreProgram,
     (trigger, binding): (&str, &str),

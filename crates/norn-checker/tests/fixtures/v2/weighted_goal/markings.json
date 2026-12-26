@@ -1,0 +1,32 @@
+{
+  "artifactId": "ops.markings.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "draft",
+  "name": "markings",
+  "namespace": "ops",
+  "payload": {
+    "entityVersion": "2.0",
+    "markings": [
+      {
+        "category": "ops",
+        "id": "ops.private",
+        "label": "ops.private",
+        "mask": {
+          "kind": "redacted"
+        },
+        "severity": "high"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "authoring_sdk",
+    "sourcePath": "weighted_goal.ts"
+  },
+  "scope": {
+    "environmentId": "dev",
+    "orgId": "org_demo"
+  },
+  "version": "1.0.0"
+}

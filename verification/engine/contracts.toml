@@ -90,7 +90,7 @@ gap = "Refinement of every lowering, fast path, native and WASM binary"
 [layers.authority]
 requires = ["execution"]
 laws = ["identity-binding", "default-denial", "purpose-limitation", "revocation", "implicit-flows", "explicit-declassification", "relational-ifc"]
-sources = ["crates/norn-authz/src/pdp.rs", "crates/norn-authz/src/principal_inputs.rs", "crates/norn-api/src/principal.rs", "crates/norn-api/src/guest/routes.rs", "crates/norn-api/src/guest/journal.rs", "crates/norn-api/src/guest/proposals.rs", "crates/norn-api/src/guest/evidence.rs", "crates/norn-checker/src/ifc/mod.rs", "crates/norn-checker/src/ifc/v2/lattice.rs", "crates/norn-kernel/src/action_commit/v2_labels.rs", "crates/norn-kernel/src/action_commit/v2_confidential.rs", "crates/norn-cell/src/disclosure/mod.rs", "crates/norn-api/src/authz.rs", "crates/norn-api/src/refusal_disclosure.rs", "crates/norn-api/src/host.rs", "crates/norn-api/src/policy.rs", "crates/norn-api/src/pack_registry.rs", "crates/norn-api/src/runtime.rs", "crates/norn-api/src/actions/timers.rs", "crates/norn-api/src/declared_reads.rs", "crates/norn-api/src/scope.rs", "crates/norn-api/src/privacy/disclosure.rs", "crates/norn-api/src/privacy/cell_disclosure.rs", "crates/norn-api/src/object_routes.rs", "crates/norn-api/src/object_routes/indexed_grid.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-api/src/view_routes/pages.rs", "crates/norn-api/src/privacy.rs", "crates/norn-authz/src/request.rs", "crates/norn-api/src/principal/enterprise.rs", "crates/norn-api/src/principal/enterprise/graph.rs", "crates/norn-api/src/runtime/drive.rs", "crates/norn-api/src/runtime/drive/operation.rs", "crates/norn-api/src/runtime/drive/source.rs"]
+sources = ["crates/norn-authz/src/pdp.rs", "crates/norn-authz/src/principal_inputs.rs", "crates/norn-api/src/principal.rs", "crates/norn-api/src/guest/routes.rs", "crates/norn-api/src/guest/journal.rs", "crates/norn-api/src/guest/proposals.rs", "crates/norn-api/src/guest/evidence.rs", "crates/norn-checker/src/ifc/mod.rs", "crates/norn-checker/src/ifc/v2/lattice.rs", "crates/norn-kernel/src/action_commit/v2_labels.rs", "crates/norn-kernel/src/action_commit/v2_confidential.rs", "crates/norn-cell/src/disclosure/mod.rs", "crates/norn-api/src/authz.rs", "crates/norn-api/src/refusal_disclosure.rs", "crates/norn-api/src/host.rs", "crates/norn-api/src/policy.rs", "crates/norn-api/src/pack_registry.rs", "crates/norn-api/src/runtime.rs", "crates/norn-api/src/actions/timers.rs", "crates/norn-api/src/declared_reads.rs", "crates/norn-api/src/scope.rs", "crates/norn-api/src/privacy/disclosure.rs", "crates/norn-api/src/privacy/cell_disclosure.rs", "crates/norn-api/src/object_routes.rs", "crates/norn-api/src/object_routes/indexed_grid.rs", "crates/norn-api/src/goal_routes.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-api/src/view_routes/pages.rs", "crates/norn-api/src/privacy.rs", "crates/norn-authz/src/request.rs", "crates/norn-api/src/principal/enterprise.rs", "crates/norn-api/src/principal/enterprise/graph.rs", "crates/norn-api/src/runtime/drive.rs", "crates/norn-api/src/runtime/drive/operation.rs", "crates/norn-api/src/runtime/drive/source.rs"]
 units = ["crates/norn-api/src/guest/admission.rs", "crates/norn-api/src/privacy/projection_core.rs", "crates/norn-api/src/privacy/read_binding.rs", "crates/norn-api/src/privacy/row_visibility.rs", "crates/norn-authz/src/scope_core.rs", "crates/norn-checker/src/ifc/flow_core.rs", "crates/norn-checker/src/ifc/v2/coverage_core.rs", "crates/norn-kernel/src/action_commit/ifc_core.rs", "spock:prove:visibility", "spock:prove:approval", "crates/norn-api/src/enterprise_guard.rs"]
 gap = "Credential and policy translation, release authorization and two-run coverage of every observation"
 
@@ -479,6 +479,12 @@ unit = "crates/norn-cell/src/history_selection.rs"
 law = "migration"
 guard = "crate::history_selection::storage_root"
 
+[mediation."crates/norn-cell/src/store/marking_changes.rs::saved_links -> query_row"]
+layer = "durable"
+unit = "crates/norn-cell/src/review_subjects.rs"
+law = "migration"
+guard = "crate::review_subjects::model_is_a"
+
 [mediation."crates/norn-cell/src/system.rs::check_marking_slot_schema -> query"]
 layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
@@ -835,6 +841,24 @@ profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "authority"]
 entries = ["POST /v1/views/{viewId}/lookup CellAuthz Reads"]
 
+[features.view-opening]
+role = "Authorized reader opening protected reports for a stated reason"
+when = "Every named report admits the caller at one snapshot and the caller may open every protected value it uses"
+success = "Record one opening with its person, reason, reports and markings, then return all named reports at the recorded snapshot"
+forbid = "Returning a protected value without its record, opening some of the named reports when one is refused, or reusing a key for other reports or another reason"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "derived", "authority", "external"]
+entries = ["POST /v1/views/reveal CellAuthz Commits", "sdk reveal_views"]
+
+[features.weighted-goal]
+role = "Authorized reader of every objective of a declared goal"
+when = "Every objective view answers the caller at one snapshot and each weight lies inside its declared bounds"
+success = "Return each measured objective, its weighted contribution and their exact sum"
+forbid = "Reporting any objective or a partial score when one objective is withheld, or accepting a weight outside its declared bounds"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "derived", "authority"]
+entries = ["POST /v1/goals/{goalId}/evaluate CellAuthz Reads"]
+
 [features.capacity-plan]
 role = "Authorized planner"
 when = "An admitted view and an authorized observation window support the submitted capacity goal"
@@ -1040,4 +1064,4 @@ success = "Return the bounded view or the requested decision at the authorized r
 forbid = "Summing unsupported quantities, exposing hidden rows, or presenting a candidate as a committed optimum"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "authority", "execution", "simulation"]
-entries = ["sdk query_view", "sdk lookup_view", "sdk query_decision"]
+entries = ["sdk query_view", "sdk lookup_view", "sdk query_decision", "sdk evaluate_goal"]

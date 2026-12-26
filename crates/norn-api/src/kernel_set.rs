@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use crate::refusal::RefusalDiagnostic;
 use norn_cell::Model;
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
-use norn_checker::{EntityArtifactSetContext, ReceiptSources};
+use norn_checker::{EntityArtifactSetContext, ReceiptSourceReader};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
 use norn_ui_checker::check_artifact_set_with_receipt;
 use serde::Deserialize as _;
@@ -12,7 +12,7 @@ mod accepted;
 
 #[cfg(test)]
 pub(crate) use accepted::installed_advice;
-pub(crate) use accepted::{AcceptedSet, AcceptedSets};
+pub(crate) use accepted::{Accepted, AcceptedSets, Submission};
 pub use norn_checker::admission_analysis::scope_reports;
 
 #[doc = r"```compile_fail,E0616
@@ -22,22 +22,41 @@ fn overwrite(mut admitted: norn_api::kernel_set::AdmittedSet) {
 ```"]
 #[derive(Debug, Clone)]
 pub struct AdmittedSet {
-    diagnostics: Vec<norn_checker::Diagnostic>,
+    admission: Admission,
     model: Model,
+}
+
+#[derive(Debug, Clone)]
+pub struct Admission {
+    diagnostics: Vec<norn_checker::Diagnostic>,
     canonical_set: String,
     receipt: String,
     receipt_sha256: String,
 }
 
-impl AdmittedSet {
-    #[must_use]
-    pub fn diagnostics(&self) -> &[norn_checker::Diagnostic] {
-        &self.diagnostics
-    }
+impl std::ops::Deref for AdmittedSet {
+    type Target = Admission;
 
+    fn deref(&self) -> &Admission {
+        &self.admission
+    }
+}
+
+impl AdmittedSet {
     #[must_use]
     pub const fn model(&self) -> &Model {
         &self.model
+    }
+
+    pub(crate) fn into_install(self, installed_at: u64) -> norn_cell::InstalledDefinitionInput {
+        self.admission.into_install(installed_at)
+    }
+}
+
+impl Admission {
+    #[must_use]
+    pub fn diagnostics(&self) -> &[norn_checker::Diagnostic] {
+        &self.diagnostics
     }
 
     #[must_use]
@@ -55,7 +74,7 @@ impl AdmittedSet {
         &self.receipt_sha256
     }
 
-    pub(crate) fn into_install(self, installed_at: u64) -> norn_cell::InstalledDefinitionInput {
+    fn into_install(self, installed_at: u64) -> norn_cell::InstalledDefinitionInput {
         norn_cell::InstalledDefinitionInput {
             canonical_set: self.canonical_set,
             registry: vec![],
@@ -206,7 +225,7 @@ pub(crate) fn admit_initial_base(
     admit_with(artifacts, |_, _| true)
 }
 
-type CheckedValues = (norn_checker::receipt::CheckedArtifactSet, Vec<RuntimeValue>);
+type CheckedValues = (norn_checker::receipt::CheckedArtifactSet, String);
 
 fn admitted((checked, values): CheckedValues) -> Result<CheckedValues, KernelRefusal> {
     if checked.receipt.admitted {
@@ -220,32 +239,45 @@ fn check_partition(
     artifacts: &[ArtifactEnvelope],
     is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
 ) -> Result<CheckedValues, KernelRefusal> {
-    let mut base = Vec::new();
-    let mut base_values = Vec::new();
-    let mut candidate_values = Vec::new();
-    let mut all_values = Vec::with_capacity(artifacts.len());
+    let mut reader = ReceiptSourceReader::default();
+    let mut canonical_set = String::from("[");
     for (index, artifact) in artifacts.iter().enumerate() {
-        let rv = encode_artifact_value(artifact)?;
+        let value = encode_artifact_value(artifact)?;
         if is_base(index, artifact) {
-            base.push(artifact.clone());
-            base_values.push(rv.clone());
+            reader.push_base(&value)
         } else {
-            candidate_values.push(rv.clone());
+            reader.push(&value)
         }
-        all_values.push(rv);
+        .map_err(|e| invalid("receipt sources")(&e))?;
+        if index > 0 {
+            canonical_set.push(',');
+        }
+        let mut element = String::new();
+        RuntimeValue::Array(vec![value])
+            .write_canonical(&mut element)
+            .map_err(|e| invalid("canonical set")(&e))?;
+        canonical_set.push_str(
+            element
+                .strip_prefix('[')
+                .and_then(|text| text.strip_suffix(']'))
+                .ok_or_else(|| KernelRefusal::Invalid("canonical set element".to_owned()))?,
+        );
     }
+    canonical_set.push(']');
+    let sources = reader
+        .finish()
+        .map_err(|e| invalid("receipt sources")(&e))?;
     let checked = check_artifact_set_with_receipt(
-        &ReceiptSources::new(&candidate_values, &base_values)
-            .map_err(|e| invalid("receipt sources")(&e))?,
+        &sources,
         &EntityArtifactSetContext {
             registry: &BTreeSet::new(),
-            base: &base,
+            base: sources.base(),
             tenant: None,
         },
         &ResourceLimitProfile::norn_limits_v1(),
     )
     .map_err(|e| invalid("admission")(&e))?;
-    Ok((checked, all_values))
+    Ok((checked, canonical_set))
 }
 
 fn admit_with(
@@ -259,7 +291,7 @@ fn admitted_set(
     artifacts: &[ArtifactEnvelope],
     checked: CheckedValues,
 ) -> Result<AdmittedSet, KernelRefusal> {
-    let (checked, all_values) = admitted(checked)?;
+    let (checked, canonical_set) = admitted(checked)?;
     let model = kernel_model(artifacts)?;
     if let Some(reason) = access_conflict(&model, artifacts) {
         return Err(KernelRefusal::Invalid(reason));
@@ -269,18 +301,17 @@ fn admitted_set(
         .receipt
         .canonical_json()
         .map_err(|e| invalid("receipt")(&e))?;
-    let canonical_set = RuntimeValue::Array(all_values)
-        .canonical_json()
-        .map_err(|e| invalid("canonical set")(&e))?;
     Ok(AdmittedSet {
-        diagnostics: checked.diagnostics,
         model,
-        canonical_set: String::from_utf8(canonical_set).map_err(|e| invalid("set")(&e))?,
-        receipt_sha256: checked
-            .receipt
-            .content_sha256()
-            .map_err(|e| invalid("receipt digest")(&e))?,
-        receipt: String::from_utf8(receipt).map_err(|e| invalid("receipt")(&e))?,
+        admission: Admission {
+            diagnostics: checked.diagnostics,
+            canonical_set,
+            receipt_sha256: checked
+                .receipt
+                .content_sha256()
+                .map_err(|e| invalid("receipt digest")(&e))?,
+            receipt: String::from_utf8(receipt).map_err(|e| invalid("receipt")(&e))?,
+        },
     })
 }
 
@@ -301,12 +332,25 @@ fn marking_views(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<Vec<ArtifactEnvelope>> {
+    let held = held_together(artifacts, base, MODEL_KINDS);
     let mut views: Vec<_> = project_views(artifacts, base, MODEL_KINDS).collect();
-    if views.is_empty() {
-        let whole = held_together(artifacts, base, MODEL_KINDS);
-        views.push(whole.into_iter().cloned().collect());
+    for artifact in &held {
+        let seen = views
+            .iter()
+            .flatten()
+            .any(|seen| seen.artifact_id == artifact.artifact_id);
+        if !seen {
+            views.push(view_from(&held, &artifact.scope));
+        }
     }
     views
+}
+
+fn view_from(held: &[&ArtifactEnvelope], scope: &norn_ir::ScopeRef) -> Vec<ArtifactEnvelope> {
+    held.iter()
+        .filter(|artifact| norn_checker::scope_conflict(scope, &artifact.scope).is_none())
+        .map(|artifact| (*artifact).clone())
+        .collect()
 }
 
 fn project_views<'a>(
@@ -321,12 +365,7 @@ fn project_views<'a>(
             scopes.push(&policy.scope);
         }
     }
-    scopes.into_iter().map(move |scope| {
-        held.iter()
-            .filter(|artifact| norn_checker::scope_conflict(scope, &artifact.scope).is_none())
-            .map(|artifact| (*artifact).clone())
-            .collect()
-    })
+    scopes.into_iter().map(move |scope| view_from(&held, scope))
 }
 
 #[must_use]
@@ -384,6 +423,17 @@ pub fn project_inherited_markings(
     let mut found = BTreeSet::new();
     for view in marking_views(artifacts, base) {
         found.extend(crate::policy::inherited_markings(&view)?);
+    }
+    Ok(found)
+}
+
+pub fn project_marked_links(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Result<BTreeSet<String>, String> {
+    let mut found = BTreeSet::new();
+    for view in marking_views(artifacts, base) {
+        found.extend(crate::policy::marked_links(&view)?);
     }
     Ok(found)
 }
@@ -915,10 +965,18 @@ pub fn admit_over(
     receipt: Option<&str>,
     added: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
-    let mut artifacts = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
+    let installed = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
+    admit_over_artifacts(&installed, receipt, added)
+}
+
+fn admit_over_artifacts(
+    installed: &[ArtifactEnvelope],
+    receipt: Option<&str>,
+    added: &[ArtifactEnvelope],
+) -> Result<AdmittedSet, KernelRefusal> {
     let base = match receipt {
-        Some(stored) => resolved_base_ids(stored, &artifacts).map_err(KernelRefusal::Invalid)?,
-        None if artifacts.is_empty() => BTreeSet::new(),
+        Some(stored) => resolved_base_ids(stored, installed).map_err(KernelRefusal::Invalid)?,
+        None if installed.is_empty() => BTreeSet::new(),
         None => {
             return Err(KernelRefusal::Invalid(
                 "retained definitions require their admission receipt before extension".to_owned(),
@@ -930,15 +988,18 @@ pub fn admit_over(
         .map(|artifact| artifact.artifact_id.as_str())
         .filter(|id| !base.contains(*id))
         .collect();
-    let installed = artifacts.clone();
-    artifacts.retain(|artifact| !replaced.contains(artifact.artifact_id.as_str()));
+    let mut artifacts: Vec<_> = installed
+        .iter()
+        .filter(|artifact| !replaced.contains(artifact.artifact_id.as_str()))
+        .cloned()
+        .collect();
     let retained = artifacts.len();
     artifacts.extend(added.iter().cloned());
     let (mut checked, values) = check_partition(&artifacts, |index, artifact| {
         index < retained && base.contains(&artifact.artifact_id)
     })?;
     if !checked.receipt.admitted
-        && let Ok((known, _)) = check_partition(&installed, |_, artifact| {
+        && let Ok((known, _)) = check_partition(installed, |_, artifact| {
             base.contains(&artifact.artifact_id)
         })
     {

@@ -7,7 +7,8 @@ mod system_write;
 pub use install::DefinitionSnapshot;
 pub(crate) use install::preflight_definition_install;
 use marking_changes::marked_after_saving;
-pub use marking_changes::{DroppedMarking, MarkingChanges};
+pub use marking_changes::{DroppedMarking, MOST_LINKS_COUNTED, MarkingChanges};
+pub(crate) use marking_changes::{active_model, links_marked_by_this_release};
 pub(crate) use optional_fields::is_zero;
 pub use optional_fields::{
     AtomicBackfillSpan, QuantityIntentPin, ReceiptQuantityRequests, ReceiptQuantityResults,
@@ -30,7 +31,7 @@ use crate::codec::{canonical_json, hash_json};
 #[cfg(feature = "native")]
 use crate::engine::NativeEngine;
 use crate::engine::{DefaultEngine, SqlEngine, SqlValue, params};
-use crate::engine_release::{JOINED_MARKINGS_VERSION, LINK_ORDER_VERSION};
+use crate::engine_release::{JOINED_MARKINGS_VERSION, LINK_ORDER_VERSION, OPENED_REPORTS_VERSION};
 use crate::error::CellError;
 use crate::export_journal;
 use crate::model::{Model, ModelDefinitionSnapshot};
@@ -172,6 +173,20 @@ store_dto! {
         pub object_type: String, pub key: String, pub property: String,
         pub version: u64, pub markings: Vec<String>, pub actor: String, pub purpose: String,
         #[serde(default, skip_serializing_if = "Option::is_none")] pub revealed_at: Option<u64>,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct OpenedReport {
+        pub view_id: String, pub limit: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub key_fields: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub found: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub markings: Vec<String>,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct OpenedReports {
+        pub reports: Vec<OpenedReport>, pub snapshot_version: u64,
+        pub actor: String, pub purpose: String, pub revealed_at: u64,
     }
     #[derive(Eq)]
     #[serde(deny_unknown_fields)]
@@ -331,6 +346,29 @@ impl MarkingReveal {
     }
 }
 
+const REPORTS_OPENED: &str = "reports.revealed";
+
+impl OpenedReports {
+    pub fn ledger_event(&self) -> Result<Value, CellError> {
+        tagged_event(REPORTS_OPENED, self)
+    }
+
+    fn records(event: &Value) -> bool {
+        let kind = event.as_object().and_then(|fields| fields.get("type"));
+        kind.and_then(Value::as_str) == Some(REPORTS_OPENED)
+    }
+
+    #[must_use]
+    pub fn from_ledger_event(event: &Value) -> Option<Self> {
+        if !Self::records(event) {
+            return None;
+        }
+        let mut fields = event.as_object()?.clone();
+        fields.remove("type");
+        norn_ir::runtime::decode(&Value::Object(fields)).ok()
+    }
+}
+
 impl RefusedAcceptance {
     pub fn ledger_event(&self) -> Result<Value, CellError> {
         tagged_event("review.acceptance_refused", self)
@@ -414,34 +452,34 @@ fn preflight_marking_definition_changes(
     Ok(())
 }
 
-fn reveal_roles(canonical_set: &str) -> Result<BTreeMap<String, BTreeSet<String>>, CellError> {
-    let artifacts: Vec<serde_json::Value> = serde_json::from_str(canonical_set)?;
+fn reveal_roles(artifacts: &[norn_ir::ArtifactEnvelope]) -> BTreeMap<String, BTreeSet<String>> {
     let mut roles = BTreeMap::<String, BTreeSet<String>>::new();
     for entry in artifacts
         .iter()
-        .filter_map(|a| a.pointer("/payload/markingReveals")?.as_array())
+        .filter_map(|a| a.payload.as_object_map().get("markingReveals")?.as_array())
         .flatten()
+        .filter_map(norn_ir::JsonValue::as_object)
     {
         if let (Some(m), Some(list)) = (
-            entry.get("marking").and_then(serde_json::Value::as_str),
-            entry.get("roles").and_then(serde_json::Value::as_array),
+            entry.get("marking").and_then(norn_ir::JsonValue::as_str),
+            entry.get("roles").and_then(norn_ir::JsonValue::as_array),
         ) {
             roles.entry(m.to_owned()).or_default().extend(
                 list.iter()
-                    .filter_map(serde_json::Value::as_str)
+                    .filter_map(norn_ir::JsonValue::as_str)
                     .map(str::to_owned),
             );
         }
     }
-    Ok(roles)
+    roles
 }
 
 fn preflight_reveal_policy_changes<E: SqlEngine>(
     engine: &E,
     previous_model: &Model,
     candidate_model: &Model,
-    previous: Option<&str>,
-    candidate: &str,
+    previous: Option<&[norn_ir::ArtifactEnvelope]>,
+    candidate: &[norn_ir::ArtifactEnvelope],
 ) -> Result<(), CellError> {
     let prior = previous
         .map(crate::observation_quality::fields)
@@ -468,9 +506,12 @@ fn preflight_reveal_policy_changes<E: SqlEngine>(
     preflight_new_evidence_values(engine, previous_model, &prior_effective, next_effective)
 }
 
-fn check_reveal_roles(previous: &str, candidate: &str) -> Result<(), CellError> {
-    let old = reveal_roles(previous)?;
-    for (marking, new_roles) in reveal_roles(candidate)? {
+fn check_reveal_roles(
+    previous: &[norn_ir::ArtifactEnvelope],
+    candidate: &[norn_ir::ArtifactEnvelope],
+) -> Result<(), CellError> {
+    let old = reveal_roles(previous);
+    for (marking, new_roles) in reveal_roles(candidate) {
         if new_roles
             .iter()
             .any(|r| !old.get(&marking).is_some_and(|rs| rs.contains(r)))
@@ -1334,7 +1375,7 @@ impl<E: SqlEngine> HostStore<E> {
         validate_store_format(&conn)?;
         let mut store = Self::unverified(conn, model);
         let pass = RefCell::default();
-        let (verified, fork) = store.conn.transaction(|| {
+        let (verified, fork, installed) = store.conn.transaction(|| {
             Self::init_schema(&store.conn, &store.model, source)?;
             if let Some(expected) = expected {
                 store.require_cell_id(expected)?;
@@ -1346,9 +1387,13 @@ impl<E: SqlEngine> HostStore<E> {
             } else {
                 store.verify_history(&pass)?
             };
-            if let Some(active) = Self::read_active_definitions(&store.conn)? {
-                crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
-            }
+            let installed = match Self::read_active_definitions(&store.conn)? {
+                Some(active) => {
+                    crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
+                    store.model.marked_as_installed(&active)?
+                }
+                None => None,
+            };
             let fork = crate::fork::load_pin(&store.conn)?;
             crate::invariant::check_open(&store, verified.head.commits)?;
             if let Some(key) = store.conn.checkpoint_key() {
@@ -1363,8 +1408,11 @@ impl<E: SqlEngine> HostStore<E> {
                     &verified.transparency,
                 )?;
             }
-            Ok::<_, CellError>((verified, fork))
+            Ok::<_, CellError>((verified, fork, installed))
         })?;
+        if let Some(model) = installed {
+            store.model = model;
+        }
         store.verified.replace(verified.head);
         store.quantity_boundary.set(verified.boundary);
         store.transparency.replace(verified.transparency);
@@ -1652,6 +1700,9 @@ impl<E: SqlEngine> HostStore<E> {
         } else {
             origin
         };
+        let deferred_law_check = matches!(origin, CommitOrigin::Retained(_));
+        #[cfg(test)]
+        let deferred_law_check = deferred_law_check || crate::test_door::earlier_install_checks();
         let committed = RefCell::new(None);
         let install = DefinitionInstallContext {
             candidate_model: &candidate_model,
@@ -1661,7 +1712,7 @@ impl<E: SqlEngine> HostStore<E> {
             retained,
             riding,
             committed: Some(&committed),
-            deferred_law_check: matches!(origin, CommitOrigin::Retained(r) if r.receipt.body.is_incomplete_atomic_frontier()),
+            deferred_law_check,
         };
         match self.commit_guarded_inner(
             &batch,
@@ -2137,12 +2188,17 @@ impl<E: SqlEngine> HostStore<E> {
                     CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => AtomicBackfillSpan::None,
                 },
             })?;
+            let opens_reports = effective_batch.events.iter().any(OpenedReports::records);
+            if opens_reports {
+                crate::engine_release::raise_stamp(&self.conn, OPENED_REPORTS_VERSION)?;
+            }
             let record_storage_version = match origin {
                 CommitOrigin::Retained(r) => r.storage_version.as_option(),
                 CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => {
                     Some(crate::engine_release::record_version(&[
                         (joined_markings.get(), JOINED_MARKINGS_VERSION),
                         (writer.link_order_needed, LINK_ORDER_VERSION),
+                        (opens_reports, OPENED_REPORTS_VERSION),
                     ]))
                 }
             };

@@ -6,9 +6,13 @@ pub use canonical_key::{CanonicalKey, KeyScope};
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ConstraintClass, DataQualityOutcome, InvariantOwner, Multiplicity, ObjectTypeName};
+use norn_checker::EffectiveProperty;
+use norn_ir::{
+    DataQualityOutcome, InterfaceDef, Invariant, InvariantOwner, Multiplicity, ObjectTypeName,
+};
 use serde::Serialize;
 
+use crate::action_commit::v2_row_laws;
 use crate::cell_host::{
     CellCommit, CommitError, CommitReceipt, CommitVersions, Consumed, FactKey, FactMutation,
     FactVersion, LinkKey, LinkMutation, LinkReadTarget, OwnedRowsCommitProof, PredicateQuery,
@@ -484,7 +488,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
     if !commit.links.is_empty() || has_deletes {
         check_link_cardinality(commit, model, view, &post_puts, &post_rows)?;
     }
-    check_object_invariants(commit, model)?;
+    check_object_invariants(commit, model, view)?;
     Ok(CommitVersions { written, linked })
 }
 
@@ -662,56 +666,142 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
     acyclic.check(model, view, &post_changes, resolve_type)
 }
 
-fn check_object_invariants<E, C, T, X>(
+fn check_object_invariants<E, C, T, V: CommitView + ?Sized>(
     commit: &CellCommit<E, C, T>,
     model: CommitModel<'_, '_>,
-) -> Result<(), CommitError<X>> {
+    view: &V,
+) -> Result<(), CommitError<V::Error>> {
     for write in &commit.writes {
         let FactMutation::Put { values } = &write.mutation else {
             continue;
         };
-        let effective = match model
+        let object_type = &write.key.object_type;
+        let effective = model
             .catalog
-            .effective_object_values(&write.key.object_type, values)
-        {
-            Ok(vals) => vals,
-            Err(err) => {
-                return Err(CommitError::EffectiveValues {
-                    key: write.key.clone(),
-                    reason: err.to_string(),
-                });
-            }
-        };
-        for def in model.catalog.ancestry(&write.key.object_type) {
+            .effective_object_values(object_type, values)
+            .map_err(|err| CommitError::EffectiveValues {
+                key: write.key.clone(),
+                reason: err.to_string(),
+            })?;
+        for def in model.catalog.ancestry(object_type) {
             for inv in &def.invariants {
-                if inv.classification != ConstraintClass::Integrity {
+                if inv.classification.is_integrity() {
+                    let owner = InvariantOwner::Object(def.name.clone());
+                    check_invariant(&write.key, owner, inv, &effective)?;
+                }
+            }
+        }
+        let interfaces = model
+            .catalog
+            .required_interfaces(object_type)
+            .map_err(|interface| CommitError::InvariantModel {
+                key: write.key.clone(),
+                interface: interface.0,
+            })?;
+        for def in interfaces {
+            for inv in &def.invariants {
+                if !inv.classification.is_integrity()
+                    || !inv.governs(def.name.as_str())
+                    || !v2_row_laws::needs_only_the_record(&inv.rule)
+                {
                     continue;
                 }
-                match crate::action_commit::v2_row_laws::evaluate_invariant_row(
-                    &inv.rule, &effective,
-                ) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        return Err(CommitError::InvariantViolation {
-                            key: Box::new(write.key.clone()),
-                            owner: InvariantOwner::Object(def.name.clone()),
-                            version: "3".to_owned(),
-                            id: inv.id.clone(),
-                            message: inv.message.clone(),
-                            outcome: Box::new(DataQualityOutcome::NotSatisfied),
-                        });
-                    }
-                    Err(reason) => {
-                        return Err(CommitError::EffectiveValues {
-                            key: write.key.clone(),
-                            reason,
-                        });
-                    }
+                let checked = check_interface_reads(&write.key, model, def, inv).and_then(|()| {
+                    let owner = InvariantOwner::Interface(def.name.clone());
+                    check_invariant(&write.key, owner, inv, &effective)
+                });
+                if checked.is_err() && !keeps_law_inputs(&write.key, model, view, inv, &effective)?
+                {
+                    return checked;
                 }
             }
         }
     }
     Ok(())
+}
+
+fn check_invariant<X>(
+    key: &FactKey,
+    owner: InvariantOwner,
+    inv: &Invariant,
+    values: &norn_ir::RuntimeObject,
+) -> Result<(), CommitError<X>> {
+    match v2_row_laws::evaluate_invariant_row(&inv.rule, values) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(CommitError::InvariantViolation {
+            key: Box::new(key.clone()),
+            owner,
+            version: "3".to_owned(),
+            id: inv.id.clone(),
+            message: inv.message.clone(),
+            outcome: Box::new(DataQualityOutcome::NotSatisfied),
+        }),
+        Err(reason) => Err(CommitError::EffectiveValues {
+            key: key.clone(),
+            reason,
+        }),
+    }
+}
+
+fn check_interface_reads<X>(
+    key: &FactKey,
+    model: CommitModel<'_, '_>,
+    def: &InterfaceDef,
+    inv: &Invariant,
+) -> Result<(), CommitError<X>> {
+    let Some(effective) = model.catalog.effective_type(&key.object_type) else {
+        return Ok(());
+    };
+    for path in inv.rule.program.read_paths() {
+        if effective
+            .property(path.property.as_str())
+            .is_some_and(EffectiveProperty::is_computed)
+        {
+            return Err(CommitError::EffectiveValues {
+                key: key.clone(),
+                reason: format!(
+                    "{} {} reads computed property {}",
+                    def.name.as_str(),
+                    inv.id.as_str(),
+                    path.property.as_str()
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn keeps_law_inputs<V: CommitView + ?Sized>(
+    key: &FactKey,
+    model: CommitModel<'_, '_>,
+    view: &V,
+    inv: &Invariant,
+    after: &norn_ir::RuntimeObject,
+) -> Result<bool, CommitError<V::Error>> {
+    let Some(stored) = view.object_values(key).map_err(CommitError::Host)? else {
+        return Ok(false);
+    };
+    let Ok(before) = model
+        .catalog
+        .effective_object_values(&key.object_type, &stored)
+    else {
+        return Ok(false);
+    };
+    let read = inv
+        .rule
+        .program
+        .read_paths()
+        .into_iter()
+        .map(|path| path.property);
+    let inputs = model.catalog.stored_inputs(&key.object_type, read);
+    Ok(inputs.iter().all(|property| {
+        let [held, given] = [&before, after].map(|values| {
+            values
+                .get(property.as_str())
+                .filter(|value| **value != norn_ir::RuntimeValue::Null)
+        });
+        held == given
+    }))
 }
 
 pub fn check_commit_identifiers<E, C, T, X>(

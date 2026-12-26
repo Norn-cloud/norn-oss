@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use norn_checker::carried_markings::{CarriedMarkings, MarkingContracts};
 use norn_checker::v2_ext::EXTENSION_KEY;
 use norn_checker::v2_ext::codes::{CORE_ADMIT, DEFINITION_UNREADABLE, IFC_FLOW};
+use norn_checker::v2_ext::link_fields;
 use norn_checker::{
     Diagnostic, DiagnosticSeverity, EntityArtifactSetContext, ReceiptSources, Span,
     check_artifact_set_with_receipt,
@@ -426,11 +427,13 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
         json!({"of": name(0)}),
         json!(name(0)),
         json!([name(0), 7]),
+        json!({(name(0)): true}),
     ];
     let member = tc.draw(gs::sampled_from(vec![
         "object",
         "name",
         "implements",
+        "links",
         "markings",
         "named",
     ]));
@@ -449,6 +452,18 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
             if let Some(fields) = form.as_object_mut() {
                 fields.remove("name");
             }
+            false
+        }
+        "links" => {
+            let marked = json!({"markings": value});
+            form["links"] = tc.draw(gs::sampled_from(vec![
+                json!({"to": marked}),
+                json!({"to": {"properties": {"since": marked}}}),
+                json!({"to": {"properties": {"since": [marked]}}}),
+                json!({"to": [marked]}),
+                json!([marked]),
+                value.clone(),
+            ]));
             false
         }
         _ => {
@@ -516,6 +531,113 @@ fn an_unreadable_form_hides_and_is_named(tc: &TestCase) {
 #[test]
 fn an_unreadable_form_never_shows_more_and_only_its_own_change_is_refused() {
     hegel(200, |tc| an_unreadable_form_hides_and_is_named(&tc));
+}
+
+type Told = (String, String, Option<(usize, usize)>);
+
+fn a_marked_link_field_is_named(tc: &TestCase) {
+    let (graph, shared) = drawn(tc);
+    let mut documents = payloads(&graph, &shared);
+    let read = |documents: &[Value]| {
+        MarkingContracts::of_payloads(documents.iter().map(|payload| {
+            serde_json::from_value::<EntityMarkings>(payload.clone()).expect("a definition")
+        }))
+        .carried_by_each()
+    };
+    let plain = read(&documents);
+    let cut = tc.draw(ints(0_usize, documents.len()));
+    let mut expected = BTreeSet::new();
+    for (index, document) in documents.iter_mut().enumerate() {
+        for form in ["objectType", "objectTypeExtension"] {
+            let Some(object) = document.get_mut(form) else {
+                continue;
+            };
+            if tc.draw(ints(0_u8, 7)) == 0 {
+                let marked = json!({"markings": [MARKINGS[0]]});
+                object["links"] = tc.draw(gs::sampled_from(vec![
+                    json!(7),
+                    json!({"to": marked}),
+                    json!([7]),
+                    json!([{"properties": {"since": marked}}]),
+                    json!([{"properties": [marked]}]),
+                ]));
+                if index >= cut {
+                    let artifact = format!("sample.D{index}.entity");
+                    expected.insert((artifact, "/payload".to_owned(), None));
+                }
+                continue;
+            }
+            let links = (0..tc.draw(ints(0_usize, 2))).map(|link| {
+                let fields = (0..tc.draw(ints(0_usize, 2))).map(|field| {
+                    let stated: BTreeSet<usize> = (0..MARKINGS.len())
+                        .filter(|_| tc.draw(ints(0_u8, 4)) == 0)
+                        .collect();
+                    let uses = tc
+                        .draw(gs::booleans())
+                        .then(|| tc.draw(ints(0_usize, SHARED - 1)));
+                    let mut told = Vec::new();
+                    if !stated.is_empty() {
+                        told.push(("markings", None));
+                    }
+                    let mut next = uses;
+                    for _ in 0..SHARED {
+                        if let Some(index) = next {
+                            let marked = shared[index].markings.iter();
+                            told.extend(marked.map(|marking| ("type", Some((index, *marking)))));
+                            next = shared[index].uses;
+                        }
+                    }
+                    let place = format!("/payload/{form}/links/{link}/properties/{field}");
+                    for (member, shared) in told {
+                        if index >= cut {
+                            let artifact = format!("sample.D{index}.entity");
+                            expected.insert((artifact, format!("{place}/{member}"), shared));
+                        }
+                    }
+                    json!({
+                        "id": FIELDS[field], "markings": markings(&stated),
+                        "type": shape(uses, tc.draw(gs::booleans()))
+                    })
+                });
+                let fields: Vec<Value> = fields.collect();
+                json!({"id": format!("to{link}"), "target": name(INTERFACES), "properties": fields})
+            });
+            object["links"] = links.collect();
+        }
+    }
+    assert_eq!(read(&documents), plain, "a link changes what is hidden");
+    let artifacts: Vec<ArtifactEnvelope> = documents
+        .iter()
+        .enumerate()
+        .map(|(index, payload)| envelope(index, payload))
+        .collect();
+    let (base, own) = artifacts.split_at(cut);
+    let found = link_fields::check(own, base);
+    let named: BTreeSet<Told> = found
+        .iter()
+        .map(|finding| {
+            assert!(finding.is_error() && finding.code.as_str() == DEFINITION_UNREADABLE);
+            let artifact = finding.artifact_id.clone().expect("a definition");
+            let place = finding.span.as_ref().expect("a place").pointer.clone();
+            let shared = (0..SHARED)
+                .flat_map(|index| (0..MARKINGS.len()).map(move |marking| (index, marking)))
+                .filter(|(index, marking)| {
+                    let (shared, marking) = (format!("sample.shared{index}"), MARKINGS[*marking]);
+                    let told = format!("The type {shared} used here has the marking {marking}.");
+                    finding.message.contains(&told)
+                })
+                .collect::<Vec<_>>();
+            assert!(shared.len() <= 1, "{}", finding.message);
+            (artifact, place, shared.first().copied())
+        })
+        .collect();
+    assert_eq!(named, expected);
+    assert_eq!(found.len(), named.len(), "a place is named twice");
+}
+
+#[test]
+fn a_marking_on_a_link_field_is_named_once_and_hides_nothing_else() {
+    hegel(200, |tc| a_marked_link_field_is_named(&tc));
 }
 
 fn only_the_same_finding_is_excused_and_only_once(tc: &TestCase) {

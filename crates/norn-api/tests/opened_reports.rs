@@ -1,0 +1,540 @@
+#![allow(
+    clippy::indexing_slicing,
+    missing_docs,
+    reason = "property checks over synthetic definitions"
+)]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use hegel::generators as gs;
+use norn_api::policy::LocalActor;
+use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest};
+use norn_cell::engine::NativeEngine;
+use norn_cell::{MAIN_WORLD, OpenedReports};
+use norn_kernel::{FactExpectation, FactKey, FactVersion};
+use serde_json::{Value, json};
+
+use crate::carried_markings::{EXTENSION, Failure, VAULT, kept, opened, view};
+use crate::cell_fixture::{demo_scope, put_row, writes};
+use crate::query_support::governed::commit_owned;
+
+const LABELS: &str = "/v1/views/treasury.labels";
+const COUNT: &str = "/v1/views/treasury.count";
+const SAFE: &str = "treasury.Safe";
+const CHEST: &str = "treasury.Chest";
+const LOOKUP: &str = "/v1/views/treasury.labels/lookup";
+const REVEAL: &str = "/v1/views/reveal";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    Open,
+    Derived,
+    SavedAgain,
+    OwnKey,
+    MarkedType,
+}
+
+impl Kept {
+    const ALL: [Self; 5] = [
+        Self::Open,
+        Self::Derived,
+        Self::SavedAgain,
+        Self::OwnKey,
+        Self::MarkedType,
+    ];
+
+    const fn object_type(self) -> &'static str {
+        match self {
+            Self::Open | Self::Derived | Self::SavedAgain => VAULT,
+            Self::OwnKey => SAFE,
+            Self::MarkedType => CHEST,
+        }
+    }
+
+    fn hidden(self) -> bool {
+        self != Self::Open
+    }
+}
+
+fn extending(vault: &Value, name: &str) -> Result<Value, Failure> {
+    let mut entity = vault.clone();
+    entity["artifactId"] = json!(format!("{name}.entity"));
+    entity["name"] = json!(name.trim_start_matches("treasury."));
+    let marks = json!(["treasury.balance"]);
+    for form in [
+        "/payload/objectType",
+        "/payload/extensions/norn.v2~11.0.0/object",
+    ] {
+        let list = form.ends_with("objectType");
+        let object = entity
+            .pointer_mut(form)
+            .and_then(Value::as_object_mut)
+            .ok_or("no object")?;
+        for inherited in ["implements", "identity", "markings"] {
+            object.remove(inherited);
+        }
+        object.insert("name".to_owned(), json!(name));
+        object.insert("extends".to_owned(), json!(VAULT));
+        let own = name == SAFE;
+        let properties = match (list, own) {
+            (true, true) => json!([{"id": "code", "type": {"kind": "text"}, "markings": marks}]),
+            (true, false) => json!([]),
+            (false, true) => {
+                json!({"code": {"type": {"kind": "text", "maxBytes": 32}, "markings": marks}})
+            }
+            (false, false) => json!({}),
+        };
+        object.insert("properties".to_owned(), properties);
+        if !own {
+            object.insert("markings".to_owned(), marks.clone());
+        } else if list {
+            let identity = json!([{"name": "coded", "properties": ["code"]}]);
+            object.insert("identity".to_owned(), identity);
+        }
+    }
+    Ok(entity)
+}
+
+fn documents(named: bool) -> Result<Vec<Value>, Failure> {
+    let mut documents: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))?;
+    let more = [SAFE, CHEST]
+        .into_iter()
+        .map(|name| extending(&documents[2], name))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rules = documents[4]["payload"]["rules"]
+        .as_array_mut()
+        .ok_or("no rules")?;
+    let read = rules
+        .iter()
+        .find(|rule| rule["ruleId"] == json!("read_Vault"))
+        .cloned()
+        .ok_or("no read rule")?;
+    for name in [SAFE, CHEST] {
+        let mut rule = read.clone();
+        rule["ruleId"] = json!(format!("read_{}", name.trim_start_matches("treasury.")));
+        rule["resourceType"] = json!(name);
+        rules.push(rule);
+    }
+    let vault = &mut documents[2]["payload"];
+    if named {
+        vault["objectType"]["identity"] = json!([{"name": "named", "properties": ["label"]}]);
+    }
+    vault["extensions"][EXTENSION]["views"] = json!([
+        view("treasury.labels", &["label"]),
+        {
+            "viewId": "treasury.count", "from": VAULT, "access": "treasury.policy",
+            "filter": null, "groupBy": [], "orderBy": [], "defaultLimit": 10, "maxLimit": 100,
+            "select": [{
+                "name": "vaults", "ty": {"kind": "int", "lo": 0, "hi": 9_007_199_254_740_991_u64},
+                "value": {"kind": "aggregate", "fun": "count"}
+            }]
+        },
+    ]);
+    documents.extend(more);
+    Ok(documents)
+}
+
+fn store(path: &Path, named: bool, vaults: &[(String, Kept)]) -> Result<(), Failure> {
+    drop(opened(path, &documents(named)?)?);
+    let mut saves = vec![("source", Kept::Open, false)];
+    for (label, kept) in vaults {
+        saves.push((label.as_str(), *kept, *kept == Kept::Derived));
+        if *kept == Kept::SavedAgain {
+            saves.push((label.as_str(), *kept, true));
+        }
+    }
+    for (tick, (label, vault, derived)) in (1_u64..).zip(saves) {
+        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
+        let object_type = vault.object_type();
+        let row = if vault == Kept::OwnKey {
+            let values = [
+                ("label", label.into()),
+                ("balance", 7_i64.into()),
+                ("code", label.into()),
+            ];
+            put_row(object_type, label, values)
+        } else {
+            let values = [("label", label.into()), ("balance", 7_i64.into())];
+            put_row(object_type, label, values)
+        };
+        let mut batch = writes(demo_scope().key(), time, vec![row]);
+        if derived {
+            batch.marking_reads = vec![FactExpectation {
+                key: FactKey::new(VAULT, "source"),
+                expected: FactVersion(1),
+            }];
+        }
+        drop(commit_owned(kept(path)?, &batch)?);
+    }
+    Ok(())
+}
+
+fn told(
+    runtime: &CellRuntime<NativeEngine>,
+    role: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let request = HttpRequest {
+        method: body.map_or("GET", |_| "POST").to_owned(),
+        path: path.to_owned(),
+        query: "orgId=org_demo&environmentId=dev".to_owned(),
+        headers: BTreeMap::new(),
+        body: body.map_or_else(String::new, Value::to_string),
+    };
+    let actor = LocalActor::new(format!("{role}@demo"), vec![role.to_owned()]);
+    let answer = runtime.dispatch(&request, Some(&actor));
+    let mut told = serde_json::from_str(&answer.body).unwrap_or(Value::String(answer.body));
+    if let Some(fields) = told.as_object_mut() {
+        fields.remove("snapshotVersion");
+    }
+    (answer.status, told)
+}
+
+fn labels<'a>(vaults: impl Iterator<Item = &'a String>) -> Value {
+    let mut labels: Vec<&str> = vaults.map(String::as_str).chain(["source"]).collect();
+    labels.sort_unstable();
+    labels.iter().map(|label| json!({"label": label})).collect()
+}
+
+fn counted(labels: &Value) -> Value {
+    json!([{"vaults": labels.as_array().map_or(0, Vec::len)}])
+}
+
+type Entry<'a> = (&'a str, Vec<&'a str>, bool);
+
+fn check_entries(store: &Path, entries: &[Entry<'_>]) -> Result<(), Failure> {
+    let recorded: Vec<OpenedReports> = kept(store)?
+        .read()
+        .ledger(1)?
+        .iter()
+        .filter_map(|entry| OpenedReports::from_ledger_event(&entry.event))
+        .collect();
+    assert_eq!(recorded.len(), entries.len());
+    for (entry, (role, reports, protected)) in recorded.iter().zip(entries) {
+        assert_eq!(
+            (entry.actor.as_str(), entry.purpose.as_str()),
+            (format!("{role}@demo").as_str(), "audit")
+        );
+        let named: Vec<&str> = entry
+            .reports
+            .iter()
+            .map(|report| report.view_id.as_str())
+            .collect();
+        assert_eq!(&named, reports);
+        let expected: &[&str] = if *protected && *role == "auditor" {
+            &["treasury.balance"]
+        } else {
+            &[]
+        };
+        for report in &entry.reports {
+            assert_eq!(report.markings, expected, "{role}");
+        }
+    }
+    Ok(())
+}
+
+fn check(named: bool, vaults: &[(String, Kept)]) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let (full, plain) = (
+        directory.path().join("full.sqlite"),
+        directory.path().join("plain.sqlite"),
+    );
+    let open: Vec<_> = vaults
+        .iter()
+        .filter(|(_, vault)| !vault.hidden())
+        .cloned()
+        .collect();
+    store(&full, named, vaults)?;
+    store(&plain, named, &open)?;
+    let (runtime, without) = (opened(&full, &[])?, opened(&plain, &[])?);
+    let marked = open.len() < vaults.len();
+    let everyone = labels(vaults.iter().map(|(label, _)| label));
+    let visible = labels(open.iter().map(|(label, _)| label));
+    for (report, seen, every) in [
+        (LABELS, visible.clone(), everyone.clone()),
+        (COUNT, counted(&visible), counted(&everyone)),
+    ] {
+        let page = told(&runtime, "operator", report, None);
+        assert_eq!(page, told(&without, "operator", report, None));
+        assert_eq!((page.0, &page.1["rows"]), (200, &seen), "{report}");
+        let page = told(&runtime, "auditor", report, None);
+        if marked {
+            assert_eq!(
+                (page.0, &page.1["code"]),
+                (403, &json!("view.reveal_required")),
+                "{report}"
+            );
+        } else {
+            assert_eq!((page.0, &page.1["rows"]), (200, &every), "{report}");
+        }
+    }
+    let asked = |key: &str| {
+        json!({
+            "views": [{"viewId": "treasury.labels"}, {"viewId": "treasury.count"}],
+            "purpose": "audit", "idempotencyKey": key
+        })
+    };
+    let mut entries = Vec::new();
+    for (role, key, rows) in [
+        ("auditor", "all", &everyone),
+        ("auditor", "all", &everyone),
+        ("operator", "mine", &visible),
+    ] {
+        let (status, answer) = told(&runtime, role, REVEAL, Some(&asked(key)));
+        assert_eq!((status, &answer["views"][0]["rows"]), (200, rows), "{role}");
+        assert_eq!(answer["views"][1]["rows"], counted(rows), "{role}");
+        for report in [0_usize, 1] {
+            assert_eq!(answer["views"][report]["withheld"], Value::Null);
+            assert!(answer["views"][report]["fieldMarkings"].is_object());
+        }
+        entries.push((role, vec!["treasury.labels", "treasury.count"], marked));
+    }
+    for (label, vault) in vaults.iter().filter(|_| named) {
+        let key = |label: &str| json!({"key": {"label": label}});
+        let unknown = key("unknown");
+        for role in ["operator", "auditor"] {
+            let found = told(&runtime, role, LOOKUP, Some(&key(label)));
+            assert_eq!(found.0, 200);
+            if vault.hidden() {
+                assert_eq!(found, told(&runtime, role, LOOKUP, Some(&unknown)));
+            } else {
+                assert_eq!(found.1["rows"], json!([{"label": label}]));
+            }
+        }
+        let asked = json!({
+            "views": [{"viewId": "treasury.labels", "key": {"label": label}}],
+            "purpose": "audit", "idempotencyKey": label
+        });
+        let (status, answer) = told(&runtime, "auditor", REVEAL, Some(&asked));
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["views"][0]["rows"], json!([{"label": label}]));
+        entries.push(("auditor", vec!["treasury.labels"], vault.hidden()));
+    }
+    drop((runtime, without));
+    check_entries(&full, &entries)
+}
+
+#[test]
+fn every_kind_of_record_opens_alone_with_and_without_a_key() {
+    for vault in Kept::ALL {
+        for named in [false, true] {
+            let checked = check(named, &[("vault".to_owned(), vault)]);
+            let checked = checked.map_err(|error| error.to_string());
+            assert_eq!(checked, Ok(()), "{named} {vault:?}");
+        }
+    }
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn a_report_opens_for_those_who_may_and_tells_nobody_else_of_a_hidden_record(tc: hegel::TestCase) {
+    let named = tc.draw(gs::booleans());
+    let vaults: Vec<(String, Kept)> = tc
+        .draw(gs::vecs(gs::sampled_from(Kept::ALL.to_vec())).max_size(4))
+        .into_iter()
+        .zip(0_u8..)
+        .map(|(vault, index)| (format!("vault-{index}"), vault))
+        .collect();
+    let checked = check(named, &vaults).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{named} {vaults:?}");
+}
+
+const ITEM: &str = "shelf.Item";
+const REPORTS: [&str; 5] = ["shown", "high", "ordered", "grouped", "total"];
+
+fn shelf(
+    path: &Path,
+    items: &[(bool, i64)],
+    sources: bool,
+) -> Result<CellRuntime<NativeEngine>, Failure> {
+    let documents: Vec<Value> = serde_json::from_str(include_str!("fixtures/opened_reports.json"))?;
+    drop(opened(path, &documents)?);
+    let row = |id: &str, grade: i64| {
+        let values = [
+            ("label", id.into()),
+            ("grade", grade.into()),
+            ("cost", 7_i64.into()),
+        ];
+        put_row(ITEM, id, values)
+    };
+    let mut rows = vec![(row("base", 0), false)];
+    for (index, (marked, grade)) in items.iter().enumerate() {
+        let item = format!("item-{index}");
+        if *marked {
+            if sources {
+                rows.push((row(&format!("source-{index}"), *grade), true));
+            }
+            rows.push((row(&item, 9_i64.saturating_sub(*grade)), false));
+        }
+        rows.push((row(&item, *grade), *marked));
+    }
+    for (tick, (row, marked)) in (1_u64..).zip(rows) {
+        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
+        let mut batch = writes(demo_scope().key(), time, vec![row]);
+        if marked {
+            batch.marking_reads = vec![FactExpectation {
+                key: FactKey::new(ITEM, "base"),
+                expected: FactVersion(1),
+            }];
+        }
+        drop(commit_owned(kept(path)?, &batch)?);
+    }
+    let store = kept(path)?;
+    for (index, (marked, _)) in items.iter().enumerate() {
+        let item = format!("item-{index}");
+        let (held, record) = store
+            .read()
+            .field_and_occurrence_markings(MAIN_WORLD, ITEM, &item, None)?
+            .ok_or("an item has no markings")?;
+        let on = |field: &str| held.get(field).is_some_and(|ids| !ids.is_empty());
+        assert_eq!((on("grade"), on("label")), (*marked, false));
+        assert!(record.is_empty(), "{record:?}");
+    }
+    drop(store);
+    opened(path, &[])
+}
+
+fn answers(runtime: &CellRuntime<NativeEngine>, role: &str) -> Vec<(u16, Value)> {
+    REPORTS
+        .iter()
+        .map(|report| told(runtime, role, &format!("/v1/views/shelf.{report}"), None))
+        .collect()
+}
+
+fn expected(items: &[(String, i64)], report: &str) -> Value {
+    let mut items = items.to_vec();
+    items.sort();
+    let row = |(label, grade): &(String, i64)| json!({"label": label, "grade": grade});
+    match report {
+        "shown" => items.iter().map(row).collect(),
+        "high" => items
+            .iter()
+            .filter(|(_, grade)| *grade >= 5)
+            .map(|(label, _)| json!({"label": label}))
+            .collect(),
+        "ordered" => {
+            items.sort_by_key(|(label, grade)| (*grade, label.clone()));
+            items.iter().map(row).collect()
+        }
+        "grouped" => {
+            let mut groups: BTreeMap<i64, i64> = BTreeMap::new();
+            for (_, grade) in &items {
+                let count = groups.entry(*grade).or_default();
+                *count = count.saturating_add(1);
+            }
+            groups
+                .iter()
+                .map(|(grade, count)| json!({"grade": grade, "items": count}))
+                .collect()
+        }
+        _ => json!([{
+            "items": items.len(),
+            "grades": items.iter().map(|(_, grade)| grade).sum::<i64>()
+        }]),
+    }
+}
+
+fn check_fields(items: &[(bool, i64)], sources: bool) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let runtime = shelf(&directory.path().join("full.sqlite"), items, sources)?;
+    let named = |kind: &str, index: usize| format!("{kind}-{index}");
+    let mut visible = vec![("base".to_owned(), 0)];
+    let mut every = visible.clone();
+    for (index, (marked, grade)) in items.iter().enumerate() {
+        visible.push((named("item", index), *grade));
+        every.push((named("item", index), *grade));
+        if *marked && sources {
+            every.push((named("source", index), *grade));
+        }
+    }
+    let marked = items.iter().any(|(marked, _)| *marked);
+    let closed = |report: &str| match report {
+        "shown" => Some("grade"),
+        "total" => Some("grades"),
+        _ => None,
+    };
+    let (clerk, lead) = (answers(&runtime, "clerk"), answers(&runtime, "lead"));
+    for (report, (status, answer)) in REPORTS.iter().zip(&lead) {
+        if !marked {
+            let rows = expected(&every, report);
+            assert_eq!((*status, &answer["rows"]), (200, &rows), "{report}");
+        } else if let (Some(column), false) = (closed(report), sources) {
+            assert_eq!(
+                (*status, &answer["withheld"], &answer["revealable"]),
+                (200, &json!([column]), &json!(true)),
+                "{report}"
+            );
+        } else {
+            assert_eq!(
+                (*status, &answer["code"]),
+                (403, &json!("view.reveal_required")),
+                "{report}"
+            );
+        }
+    }
+    for (report, (status, answer)) in REPORTS.iter().zip(&clerk) {
+        let mut rows = expected(&visible, report);
+        if let (true, Some(column)) = (marked, closed(report)) {
+            for row in rows.as_array_mut().ok_or("no rows")? {
+                let _hidden = row.as_object_mut().and_then(|row| row.remove(column));
+            }
+            assert_eq!((*status, &answer["rows"]), (200, &rows), "{report}");
+            assert_eq!(answer["withheld"], json!([column]));
+            assert_eq!(answer["revealable"], Value::Null);
+        } else if marked {
+            assert_eq!(
+                (*status, &answer["code"]),
+                (403, &json!("view.withheld")),
+                "{report}"
+            );
+        } else {
+            assert_eq!((*status, &answer["rows"]), (200, &rows), "{report}");
+            assert_eq!(answer["withheld"], Value::Null);
+        }
+    }
+    if marked {
+        let other: Vec<(bool, i64)> = items
+            .iter()
+            .map(|(marked, grade)| {
+                (
+                    *marked,
+                    if *marked {
+                        9_i64.saturating_sub(*grade)
+                    } else {
+                        *grade
+                    },
+                )
+            })
+            .collect();
+        let other = shelf(&directory.path().join("other.sqlite"), &other, sources)?;
+        assert_eq!(clerk, answers(&other, "clerk"));
+    }
+    let views: Vec<Value> = REPORTS
+        .iter()
+        .map(|report| json!({"viewId": format!("shelf.{report}")}))
+        .collect();
+    let asked = json!({"views": views, "purpose": "audit", "idempotencyKey": "all"});
+    let (status, answer) = told(&runtime, "lead", REVEAL, Some(&asked));
+    assert_eq!(status, 200, "{answer}");
+    for (index, report) in REPORTS.iter().enumerate() {
+        let rows = &answer["views"][index]["rows"];
+        assert_eq!(rows, &expected(&every, report), "{report}");
+    }
+    let (status, answer) = told(&runtime, "clerk", REVEAL, Some(&asked));
+    assert_eq!(status, if marked { 403 } else { 200 }, "{answer}");
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(12))]
+fn a_marking_on_one_field_closes_what_it_decides_and_tells_no_value(tc: hegel::TestCase) {
+    let items: Vec<(bool, i64)> = tc
+        .draw(gs::vecs(gs::booleans()).min_size(1).max_size(4))
+        .into_iter()
+        .map(|marked| (marked, tc.draw(crate::ints(0_i64, 9))))
+        .collect();
+    let sources = tc.draw(gs::booleans());
+    let checked = check_fields(&items, sources).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{sources} {items:?}");
+}

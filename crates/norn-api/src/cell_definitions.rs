@@ -19,8 +19,8 @@ use serde_json::value::RawValue;
 use utoipa::ToSchema;
 
 use crate::authz::{AccessRequest, Operation, read_denied};
-use crate::host::{DevHost, reopen_model, serves_actions};
-use crate::kernel_set::{self, AcceptedSet, AdmittedSet, KernelRefusal};
+use crate::host::{DevHost, serves_actions};
+use crate::kernel_set::{self, Accepted, AdmittedSet, KernelRefusal, Submission};
 use crate::refusal::{Refusal, RefusalDiagnostic};
 use crate::scope::ScopeQuery;
 
@@ -39,6 +39,7 @@ pub mod codes {
     pub const NOT_INSTALLED: &str = "defs.not_installed";
     pub const MARKING_ON_SAVED_RECORDS: &str = "defs.marking_on_saved_records";
     pub const MARKING_DROPPED: &str = "defs.marking_dropped";
+    pub const MARKING_ON_LINKED_RECORDS: &str = "defs.marking_on_linked_records";
 }
 
 fn submitted_artifacts_schema() -> utoipa::openapi::schema::Array {
@@ -200,7 +201,7 @@ struct Candidate {
     disclosure_catalog: Option<norn_checker::EffectiveCatalog>,
     input: InstalledDefinitionInput,
     model: Model,
-    active: InstalledDefinitionSet,
+    active: Arc<InstalledDefinitionSet>,
     plan: DefinitionsPlan,
 }
 
@@ -239,7 +240,7 @@ fn check_body_size(body: &str) -> Result<(), Refusal> {
 fn submission(
     scope: &crate::scope::CellScope,
     body: &str,
-) -> Result<(DefinitionsChangeRequest, Vec<ArtifactEnvelope>), Refusal> {
+) -> Result<(DefinitionsChangeRequest, Submission), Refusal> {
     check_body_size(body)?;
     kernel_set::reject_lossy_ir_numbers(body).map_err(Refusal::invalid)?;
     let request: DefinitionsChangeRequest = serde_json::from_str(body).map_err(|error| {
@@ -252,9 +253,10 @@ fn submission(
             "a definitions change names at least one artifact",
         ));
     }
-    let tenant = crate::provision::tenant_artifacts(scope, &request.artifacts, refused)?;
+    let added = Submission::read(scope, &request.artifacts, refused)?;
     let mut ids = std::collections::BTreeSet::new();
-    let repeated: Vec<RefusalDiagnostic> = tenant
+    let repeated: Vec<RefusalDiagnostic> = added
+        .artifacts()
         .iter()
         .enumerate()
         .filter(|(_, artifact)| !ids.insert(artifact.artifact_id.as_str()))
@@ -271,14 +273,20 @@ fn submission(
         refusal.diagnostics = repeated;
         return Err(refusal);
     }
-    Ok((request, tenant))
+    Ok((request, added))
 }
 
-#[allow(clippy::type_complexity, reason = "the three lists of a plan")]
-fn diff(
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Difference {
+    added: Vec<PlannedArtifact>,
+    changed: Vec<PlannedArtifact>,
+    same: Vec<String>,
+}
+
+pub(crate) fn difference(
     tenant: &[ArtifactEnvelope],
     retained: &[ArtifactEnvelope],
-) -> Result<(Vec<PlannedArtifact>, Vec<PlannedArtifact>, Vec<String>), Refusal> {
+) -> Result<Difference, Refusal> {
     let by_id: BTreeMap<&str, &ArtifactEnvelope> = retained
         .iter()
         .map(|artifact| (artifact.artifact_id.as_str(), artifact))
@@ -293,18 +301,22 @@ fn diff(
             Some(active) => changed.push(planned(artifact, Some(active))),
         }
     }
-    Ok((added, changed, same))
+    Ok(Difference {
+        added,
+        changed,
+        same,
+    })
 }
 
 pub(crate) fn already_installed<E: SqlEngine>(
     host: &DevHost<E>,
     body: &str,
 ) -> Result<bool, Refusal> {
-    let (_request, tenant) = submission(host.scope(), body)?;
+    let (_request, submitted) = submission(host.scope(), body)?;
     let active = active_set(host)?;
     let retained = kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
-    let (added, changed, _same) = diff(&tenant, &retained)?;
-    Ok(added.is_empty() && changed.is_empty())
+    let found = difference(submitted.artifacts(), &retained)?;
+    Ok(found.added.is_empty() && found.changed.is_empty())
 }
 
 pub(crate) fn admit_installed<E: SqlEngine>(
@@ -324,6 +336,14 @@ pub(crate) fn admit_installed<E: SqlEngine>(
     )
     .map(Some)
     .map_err(|refusal| not_admitted(refusal, &own))
+}
+
+pub(crate) fn types_with_unapplied_laws<E: SqlEngine>(
+    host: &DevHost<E>,
+) -> Result<BTreeMap<String, Vec<String>>, Refusal> {
+    let active = active_set(host)?;
+    let installed = kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
+    Ok(norn_checker::v2_ext::interfaces::affected_types(&installed))
 }
 
 fn authorize_write<E: SqlEngine>(
@@ -350,11 +370,9 @@ fn authorize_write<E: SqlEngine>(
     }
 }
 
-fn admission_diagnostics(
-    tenant: &[ArtifactEnvelope],
-    accepted: &AcceptedSet,
-) -> Result<Vec<RefusalDiagnostic>, Refusal> {
-    let mut diagnostics = crate::provision::placed(accepted.admitted().diagnostics(), tenant);
+fn admission_diagnostics(accepted: &Accepted<'_>) -> Result<Vec<RefusalDiagnostic>, Refusal> {
+    let mut diagnostics =
+        crate::provision::placed(accepted.admission().diagnostics(), accepted.added());
     diagnostics.extend(accepted.advice().map_err(Refusal::host)?);
     Ok(diagnostics)
 }
@@ -378,6 +396,20 @@ fn marking_advice(changes: &norn_cell::MarkingChanges) -> Vec<RefusalDiagnostic>
                 "this adds a marking to types that already have records: {}. The marking also applies to those records. From this change on, releases that read a storage version below {} refuse to open this cell or restore a later backup of it. Make a backup first if you may need to go back",
                 types.join(", "),
                 norn_cell::engine_release::JOINED_MARKINGS_VERSION
+            ),
+        ));
+    }
+    if !changes.marked_after_linking.is_empty() {
+        let types: Vec<&str> = changes
+            .marked_after_linking
+            .iter()
+            .map(String::as_str)
+            .collect();
+        found.push(warning(
+            codes::MARKING_ON_LINKED_RECORDS,
+            format!(
+                "this marks types as a whole that already have links: {}. Saved links stay, but an action that makes or changes a link from or to these records can be refused. If they still need new links, mark only the fields that need it",
+                types.join(", ")
             ),
         ));
     }
@@ -439,33 +471,33 @@ fn candidate<E: SqlEngine>(
     mode: review::Mode,
     now_ms: u64,
 ) -> Result<(Candidate, review::Guard), Refusal> {
-    let (request, tenant) = submission(host.scope(), body)?;
+    let (request, added) = submission(host.scope(), body)?;
     let approval = LawApproval::authorize(host, actor, &request.approved_law_changes)?;
-    let active = active_set(host)?;
-    let accepted = admit_submission(host, &active, &tenant)?;
-    let admitted = accepted.admitted();
+    let active = Arc::new(active_set(host)?);
+    let accepted = host
+        .accepted_sets
+        .admit(&active, &added)
+        .map_err(|refusal| not_admitted(refusal, added.artifacts()))?;
     let as_of = request
         .impact_context
         .as_ref()
         .map(|_| now_ms.max(active.installed_at.saturating_add(1)));
     let dates = as_of
-        .map(|at| norn_cell::store::DefinitionSnapshot::law_dates(admitted.canonical_set(), at))
-        .transpose()
-        .map_err(Refusal::from_compute)?
+        .map(|at| accepted.law_dates(at))
+        .transpose()?
         .unwrap_or_default();
     let guard = review::Guard::capture(
         host,
         actor,
         &request,
         &active,
-        (admitted.receipt_sha256(), &dates),
+        (accepted.admission().receipt_sha256(), &dates),
         mode,
     )?;
     let mut prepared = prepare_change(
         host,
         active,
         &accepted,
-        &tenant,
         mode.advisory(),
         as_of,
         approval.as_ref(),
@@ -491,42 +523,38 @@ fn candidate<E: SqlEngine>(
 
 fn prepare_change<E: SqlEngine>(
     host: &DevHost<E>,
-    active: InstalledDefinitionSet,
-    accepted: &AcceptedSet,
-    tenant: &[ArtifactEnvelope],
+    active: Arc<InstalledDefinitionSet>,
+    accepted: &Accepted<'_>,
     include_advisory: bool,
     as_of: Option<u64>,
     approval: Option<&LawApproval>,
 ) -> Result<Candidate, Refusal> {
-    let admitted = accepted.admitted();
-    host.check_pack_seal(&active, admitted.canonical_set())?;
-    let before_artifacts =
-        kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
-    let after_artifacts =
-        kernel_set::retained_artifacts(admitted.canonical_set()).map_err(Refusal::host)?;
-    let (added, changed, same) = diff(tenant, &before_artifacts)?;
+    let admission = accepted.admission();
+    host.check_pack_seal(&active, admission.canonical_set())?;
+    let Difference {
+        added,
+        changed,
+        same,
+    } = accepted.difference()?;
     let mut diagnostics = if include_advisory {
-        admission_diagnostics(tenant, accepted)?
+        admission_diagnostics(accepted)?
     } else {
         Vec::new()
     };
-    let mut input = install_input(admitted, &active);
+    let mut input =
+        crate::provision::install_input(admission, active.installed_at.saturating_add(1));
     if let Some(at) = as_of {
         input.installed_at = at;
     }
     let (model, unchanged, new_object_types, next_version, checked_objects, disclosure_catalog) = {
         let cell = host.cell()?;
         let store = cell.owner();
-        let disclosure_catalog = disclosure::disclosure_catalog(
-            store,
-            &host.scope().as_scope_ref(),
-            tenant,
-            &after_artifacts,
-            &same,
-        )?;
+        let disclosure_catalog =
+            disclosure::disclosure_catalog(store, &host.scope().as_scope_ref(), accepted, &same)?;
         kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref())?;
         let serving = serves_actions(store.model());
-        let model = reopen_model(&input.canonical_set, serving)
+        let model = accepted
+            .served(serving)
             .map_err(|refusal| unservable(refusal.explanation))?;
         let unchanged = input.canonical_set == active.canonical_set
             && !kernel_set::gains_function_commands(serving, &model);
@@ -549,7 +577,7 @@ fn prepare_change<E: SqlEngine>(
             disclosure_catalog,
         )
     };
-    check_upgrade(&before_artifacts, &after_artifacts, tenant, approval)?;
+    check_upgrade(accepted, approval)?;
     if let Some(approval) = approval {
         input.diff = serde_json::json!({
             "approvedLawChanges": approval.ids,
@@ -588,20 +616,6 @@ fn active_set<E: SqlEngine>(host: &DevHost<E>) -> Result<InstalledDefinitionSet,
     })
 }
 
-fn admit_submission<E: SqlEngine>(
-    host: &DevHost<E>,
-    active: &InstalledDefinitionSet,
-    tenant: &[ArtifactEnvelope],
-) -> Result<Arc<AcceptedSet>, Refusal> {
-    host.accepted_sets
-        .admit(
-            &active.canonical_set,
-            active.admission_receipt.as_deref(),
-            tenant,
-        )
-        .map_err(|refusal| not_admitted(refusal, tenant))
-}
-
 fn not_admitted(refusal: KernelRefusal, tenant: &[ArtifactEnvelope]) -> Refusal {
     match refusal {
         KernelRefusal::Refused(findings) => refused(crate::provision::placed(&findings, tenant)),
@@ -609,22 +623,18 @@ fn not_admitted(refusal: KernelRefusal, tenant: &[ArtifactEnvelope]) -> Refusal 
     }
 }
 
-fn check_upgrade(
-    before_artifacts: &[ArtifactEnvelope],
-    after_artifacts: &[ArtifactEnvelope],
-    tenant: &[ArtifactEnvelope],
-    approval: Option<&LawApproval>,
-) -> Result<(), Refusal> {
+fn check_upgrade(accepted: &Accepted<'_>, approval: Option<&LawApproval>) -> Result<(), Refusal> {
     let empty = BTreeSet::new();
-    let upgrade = norn_checker::formal::check_upgrade(
-        before_artifacts,
-        after_artifacts,
-        approval.map_or(&empty, |approved| &approved.ids),
-    );
+    let upgrade = accepted
+        .upgrade(approval.map_or(&empty, |approved| &approved.ids))
+        .map_err(Refusal::host)?;
     if upgrade.is_empty() {
         Ok(())
     } else {
-        Err(refused(crate::provision::placed(&upgrade, tenant)))
+        Err(refused(crate::provision::placed(
+            &upgrade,
+            accepted.added(),
+        )))
     }
 }
 
@@ -650,13 +660,6 @@ fn unserved_object_types(served: &Model, model: &Model) -> Vec<String> {
         .filter(|name| !served.contains(name))
         .map(str::to_owned)
         .collect()
-}
-
-fn install_input(
-    admitted: &AdmittedSet,
-    active: &InstalledDefinitionSet,
-) -> InstalledDefinitionInput {
-    crate::provision::install_input(admitted, active.installed_at.saturating_add(1))
 }
 
 #[doc = " `POST /v1/cell/definitions:plan`: what applying the submission over the"]

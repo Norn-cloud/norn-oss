@@ -1,0 +1,310 @@
+{
+  "artifactId": "ops.Trip.entity",
+  "dependencies": [
+    {
+      "artifactId": "core.units",
+      "kind": "entity",
+      "required": true,
+      "version": "1.0.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "draft",
+  "name": "Trip",
+  "namespace": "ops",
+  "payload": {
+    "entityVersion": "2.0",
+    "extensions": {
+      "norn.v2/1.0.0": {
+        "laws": [
+          {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "trip",
+                        "property": "stops"
+                      }
+                    },
+                    "ty": {
+                      "hi": 90,
+                      "kind": "int",
+                      "lo": 0
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 0
+                      }
+                    },
+                    "ty": {
+                      "hi": 0,
+                      "kind": "int",
+                      "lo": 0
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "gt",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              },
+              "params": []
+            },
+            "ruleId": "ops.some_stops",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "trip",
+                "objectType": "ops.Trip"
+              }
+            ]
+          }
+        ],
+        "object": {
+          "name": "ops.Trip",
+          "properties": {
+            "currency": {
+              "type": {
+                "kind": "enum",
+                "values": [
+                  "EGP"
+                ]
+              }
+            },
+            "fare": {
+              "markings": [
+                "ops.private"
+              ],
+              "type": {
+                "hi": "90000.00",
+                "kind": "decimal",
+                "lo": "0.00",
+                "scale": 2
+              }
+            },
+            "ref": {
+              "type": {
+                "kind": "text",
+                "maxBytes": 32
+              }
+            },
+            "stops": {
+              "type": {
+                "hi": 90,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            "travel": {
+              "type": {
+                "amount": {
+                  "hi": "900",
+                  "lo": "0",
+                  "scale": 0
+                },
+                "kind": "quantity",
+                "unit": {
+                  "code": "min",
+                  "system": "ucum"
+                }
+              }
+            }
+          },
+          "scope": [
+            "org",
+            "environment"
+          ],
+          "timezone": "UTC",
+          "unique": [
+            [
+              "ref"
+            ]
+          ],
+          "version": "1.0.0"
+        },
+        "views": [
+          {
+            "access": "ops.desk",
+            "defaultLimit": 1,
+            "from": "ops.Trip",
+            "maxLimit": 1,
+            "select": [
+              {
+                "name": "trips",
+                "ty": {
+                  "hi": 9007199254740991,
+                  "kind": "int",
+                  "lo": 0
+                },
+                "value": {
+                  "fun": "count",
+                  "kind": "aggregate"
+                }
+              },
+              {
+                "name": "minutes",
+                "ty": {
+                  "amount": {
+                    "hi": "999999999999999999",
+                    "lo": "-999999999999999999",
+                    "scale": 0
+                  },
+                  "kind": "quantity",
+                  "unit": {
+                    "code": "min",
+                    "system": "ucum"
+                  }
+                },
+                "value": {
+                  "fun": "sum",
+                  "kind": "aggregate",
+                  "path": {
+                    "property": "travel"
+                  }
+                }
+              }
+            ],
+            "viewId": "ops.totals"
+          },
+          {
+            "access": "ops.desk",
+            "defaultLimit": 1,
+            "from": "ops.Trip",
+            "maxLimit": 1,
+            "select": [
+              {
+                "name": "fares",
+                "ty": {
+                  "hi": "9999999999999999.99",
+                  "kind": "decimal",
+                  "lo": "-9999999999999999.99",
+                  "scale": 2
+                },
+                "value": {
+                  "fun": "sum",
+                  "kind": "aggregate",
+                  "path": {
+                    "property": "fare"
+                  }
+                }
+              }
+            ],
+            "viewId": "ops.takings"
+          }
+        ]
+      }
+    },
+    "objectType": {
+      "identity": [
+        {
+          "name": "unique_0",
+          "properties": [
+            "ref"
+          ]
+        }
+      ],
+      "name": "ops.Trip",
+      "properties": [
+        {
+          "id": "currency",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "EGP"
+              }
+            ]
+          }
+        },
+        {
+          "constraints": {
+            "max": "90000.00",
+            "min": "0.00"
+          },
+          "id": "fare",
+          "markings": [
+            "ops.private"
+          ],
+          "type": {
+            "additivity": {
+              "kind": "additive"
+            },
+            "currencySource": {
+              "links": [],
+              "property": "currency"
+            },
+            "kind": "decimal",
+            "scale": 2
+          }
+        },
+        {
+          "id": "ref",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "max": "90",
+            "min": "0"
+          },
+          "id": "stops",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "constraints": {
+            "max": "900",
+            "min": "0"
+          },
+          "id": "travel",
+          "type": {
+            "additivity": {
+              "kind": "additive"
+            },
+            "kind": "decimal",
+            "scale": 0,
+            "unit": {
+              "code": "min",
+              "system": "ucum"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "source": "authoring_sdk",
+    "sourcePath": "weighted_goal.ts"
+  },
+  "scope": {
+    "environmentId": "dev",
+    "orgId": "org_demo"
+  },
+  "version": "1.0.0"
+}
