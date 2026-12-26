@@ -125,7 +125,7 @@ impl<E: SqlEngine> ReadPool<E> {
         }
     }
 
-    fn lease(self: &Arc<Self>, rules: Option<&(u64, String)>) -> Result<Lease<E>, Refusal> {
+    fn lease(self: &Arc<Self>, rules: [Option<&(u64, String)>; 2]) -> Result<Lease<E>, Refusal> {
         let mut lease = Lease {
             pool: Arc::clone(self),
             store: self.claim()?,
@@ -136,7 +136,10 @@ impl<E: SqlEngine> ReadPool<E> {
         };
         let store = lease.store.insert(store);
         let identity = self.source.begin(store, LONGEST_READ).map_err(refused)?;
-        if rules.is_some() && rules != identity.as_ref() {
+        if rules
+            .into_iter()
+            .any(|rules| rules.is_some() && rules != identity.as_ref())
+        {
             return Err(crate::object_routes::snapshot_moved());
         }
         Ok(lease)
@@ -174,6 +177,7 @@ impl<E: SqlEngine> Drop for Lease<E> {
 pub struct Reads<'a, E: SqlEngine> {
     host: &'a DevHost<E>,
     pool: Option<&'a Arc<ReadPool<E>>>,
+    rules: DefinitionsIdentity,
     lease: RefCell<Option<Lease<E>>>,
 }
 
@@ -190,6 +194,7 @@ impl<E: SqlEngine> DevHost<E> {
         Reads {
             host: self,
             pool: self.readers.as_ref(),
+            rules: self.authorizer.authority_identity(),
             lease: RefCell::new(None),
         }
     }
@@ -199,6 +204,7 @@ impl<E: SqlEngine> DevHost<E> {
         Reads {
             host: self,
             pool: None,
+            rules: None,
             lease: RefCell::new(None),
         }
     }
@@ -232,7 +238,8 @@ impl<E: SqlEngine> Reads<'_, E> {
             return read(cell.owner());
         };
         if self.lease.borrow().is_none() {
-            let lease = pool.lease(self.host.authorizer.authority_identity().as_ref())?;
+            let now = self.host.authorizer.authority_identity();
+            let lease = pool.lease([self.rules.as_ref(), now.as_ref()])?;
             self.lease.replace(Some(lease));
         }
         let held = self.lease.borrow();
