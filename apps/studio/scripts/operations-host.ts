@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto"
 import { invalidRoomRoute, roomClaims, roomCommand, roomPrefix, roomRoute, type RoomDirectory } from "./studio-rooms-host.ts"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
-import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
+import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget, revealedViews } from "./work-reveals.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { studioRooms, type RoomAccess } from "./studio-room-host.ts"
@@ -143,11 +143,13 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
   return dir
 }
 
+const openViews = "/v1/views/reveal"
+
 function allowedNativeRoute(method: string, path: string) {
   if (method === "GET") return /^\/v1\/(?:definitions|defs|labels|objects\/[^/]+(?:\/[^/]+)?|views\/[^/]+)$/.test(path)
   if (method !== "POST") return false
   return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|open-review|review|preflight|definitions|snapshot))?$/.test(path) ||
-    /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path)
+    /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path) || path === openViews
 }
 
 async function fileBody(path: string, assets: string) {
@@ -577,8 +579,12 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           upstream.close(1000)
           return current ? denied(400) : json({status:"stale"},409)
         }
-        const refusal = search || activity ? null : await refusedRead(endpoint)
-        if (refusal) return refusal
+        const asked = endpoint === openViews ? revealedViews(bodyBytes)?.map(view => "/v1/views/" + view) : [endpoint]
+        if (!asked) return denied(400)
+        for (const read of search || activity ? [] : asked) {
+          const refusal = await refusedRead(read)
+          if (refusal) return refusal
+        }
         const headers = forwardHeaders(request)
         const actor = managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
         const latestBearer = signJwt(privateKey, issuer, workspace, actor, baseRoles, tokenLifetime, false, roomRequest ? rooms : undefined)

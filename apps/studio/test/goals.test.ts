@@ -20,26 +20,31 @@ const pin = JSON.stringify(workspaceScope(me))
 const query = "?orgId=local&environmentId=dev"
 const catalogs = new Map<string, string>()
 const totals = { cents: 0n, minutes: 0n, trips: 0n }
-let cell: Awaited<ReturnType<typeof startLocalCell>>
+type Cell = Awaited<ReturnType<typeof startLocalCell>>
+let cell: Cell
+let guarded: Cell
 let home = ""
 
 const evaluation = (path: string) => path.includes("/v1/goals/")
 const definitions = (path: string) => path.startsWith("/api/host/v1/definitions?")
 type Change = (path: string, reply: Response) => Response | Promise<Response>
-const session = (role: string, change?: Change, alias: string = objectives[0].id) => async (path: string, init: RequestInit = {}) => {
+const session = (role: string, change?: Change, alias: string = objectives[0].id, at = () => cell) => async (path: string, init: RequestInit = {}) => {
   if (path === "/api/me") return Response.json(me)
   const headers = new Headers(init.headers)
-  headers.set("authorization", "Bearer " + cell.token)
+  headers.set("authorization", "Bearer " + at().token)
   headers.set("x-norn-actor", "user:" + role)
   headers.set("x-norn-roles", "member," + role)
   const body = typeof init.body === "string" ? init.body.replace(JSON.stringify(alias) + ":", '"takings":') : init.body
   const known = change && definitions(path) ? catalogs.get(role) : undefined
-  const raw = known ? new Response(known) : await fetch(cell.base + path.replace("/api/host", ""), { ...init, body, headers })
+  const raw = known ? new Response(known) : await fetch(at().base + path.replace("/api/host", ""), { ...init, body, headers })
   if (change && definitions(path) && !known && raw.ok) catalogs.set(role, await raw.clone().text())
   const reply = raw.ok && (evaluation(path) || definitions(path)) ? new Response((await raw.text())
     .replace(/"(id|objective)":"takings"/g, (_, key: string) => JSON.stringify(key) + ":" + JSON.stringify(alias)), raw) : raw
   return change ? change(path, reply) : reply
 }
+const addTrip = (trip: string, minutes: number, fare: string, at?: () => Cell) =>
+  session("clerk", undefined, undefined, at)("/api/host/v2/actions/ops.add" + query, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ids: { trip }, input: { ref: trip, stops: 3, travel: String(minutes), fare }, idempotencyKey: trip }) })
 const answering = (change: (reply: Response) => Response | Promise<Response>) =>
   session("clerk", (path, reply) => evaluation(path) ? change(reply) : reply)
 async function open(request: string, send = session("clerk")) {
@@ -68,15 +73,27 @@ const requested = (entered: readonly string[]) => goalId + (entered.length ? "?"
 
 beforeAll(async () => {
   home = await mkdtemp(join(tmpdir(), "goals-"))
-  const model = (await Bun.file(join(import.meta.dir, "../../../crates/norn-cli/tests/fixtures/v2/weighted_goal.ts")).text()).split("    driving: { view:")
-  assert.equal(model.length, 2)
-  const source = join(home, "goal.ts")
-  await Bun.write(source, model.join("    constructor: { view:"))
-  cell = await startLocalCell(join(home, "cell.sqlite"), "local", "dev", "goals", source, ["--foundation"])
+  const declared = (await Bun.file(join(import.meta.dir, "../../../crates/norn-cli/tests/fixtures/v2/weighted_goal.ts")).text()).split("    driving: { view:")
+  assert.equal(declared.length, 2)
+  const kept = declared.join("    constructor: { view:")
+  const open = kept.replace('fare: T.protected("ops.private", T.decimal({', "fare: T.decimal({")
+    .replace("    })),\n  },\n  unique", '    }),\n    note: T.protected("ops.private", T.option(T.text({ maxBytes: 8 }))),\n  },\n  unique')
+  assert(open.includes("fare: T.decimal(") && open.includes("note: "))
+  const start = async (name: string, model: string) => {
+    const source = join(home, name + ".ts")
+    await Bun.write(source, model)
+    return startLocalCell(join(home, name + ".sqlite"), "local", "dev", name, source, ["--foundation"])
+  }
+  cell = await start("goals", open)
+  guarded = await start("guarded", kept)
+  const reply = await addTrip("T0", 75, "12.50", () => guarded)
+  assert.equal(reply.status, 200)
 }, 30000)
 afterAll(async () => {
-  cell?.child.kill()
-  await cell?.child.exited
+  for (const one of [cell, guarded]) {
+    one?.child.kill()
+    await one?.child.exited
+  }
   await rm(home, { recursive: true, force: true })
 })
 
@@ -86,9 +103,7 @@ test("a score equals the exact weighted sum of the records at every valid weight
       alias: constantFrom(Object.entries(aliases)) }), {
       oracle: ({ vector: { weights }, cents, minutes, alias: [alias, title] }) => promise(async () => {
         const trip = "T" + totals.trips
-        const reply = await session("clerk")("/api/host/v2/actions/ops.add" + query, { method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ ids: { trip }, input: { ref: trip, stops: 3, travel: String(minutes),
-            fare: Math.floor(cents / 100) + "." + String(cents % 100).padStart(2, "0") }, idempotencyKey: trip }) })
+        const reply = await addTrip(trip, minutes, Math.floor(cents / 100) + "." + String(cents % 100).padStart(2, "0"))
         assert.equal(reply.status, 200)
         totals.cents += BigInt(cents)
         totals.minutes += BigInt(minutes)
@@ -97,7 +112,7 @@ test("a score equals the exact weighted sum of the records at every valid weight
         const scaled = [totals.cents * 21n * used[0]!, -totals.minutes * 35_000n * used[1]!, totals.trips * 300_000n * used[2]!]
         const values = [totals.cents / 100n + "." + String(totals.cents % 100n).padStart(2, "0"), String(totals.minutes), String(totals.trips)]
         const titles = objectives.map((item, i) => i ? item.title : title)
-        return { index: [[goalId, "Balance", titles.join(" · ")]], status: "scored", heading: "Balance", markings: "Private", laws: "Some stops", score: rounded(scaled.reduce((a, b) => a + b, 0n), 2_100_000n),
+        return { index: [[goalId, "Balance", titles.join(" · ")]], status: "scored", heading: "Balance", markings: "", laws: "Some stops", score: rounded(scaled.reduce((a, b) => a + b, 0n), 2_100_000n),
           terms: objectives.map((item, i) => ({ id: i ? item.id : alias, weight: String(used[i]), value: values[i],
             points: rounded(scaled[i]!, 2_100_000n), shown: values[i] + " " + item.unit,
             title: titles[i], direction: item.direction, range: "0–" + item.max, scale: item.scale })) }
@@ -185,8 +200,9 @@ test("a withheld or moved answer shows nothing it carried", () =>
       }), { runs: 60, seed: "goal-hidden" }),
     checkProperty("a role that may not read a measure learns nothing at any weight", Arbitrary.all({ vector, role: literals(["assistant", "guest"]) }),
       ({ vector, role }) => promise(async () => {
-        const { page, status, summary, terms } = await open(requested(parts(vector)), session(role, (_, reply) => reply))
+        const { page, status, summary, terms } = await open(requested(parts(vector)), session(role, (_, reply) => reply, undefined, () => guarded))
         assert.deepEqual([status, page.denied, page.snapshot, summary, terms], ["withheld", true, "", {}, []])
+        if (role === "assistant") assert.equal((await open(requested(parts(vector)), session(role))).status, "scored")
       }), { runs: 30, seed: "goal-role" }),
   ])), 60000)
 

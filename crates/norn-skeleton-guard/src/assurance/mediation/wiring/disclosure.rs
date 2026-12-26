@@ -35,7 +35,7 @@ fn row_values(file: &syn::File) -> bool {
 fn observed_alias(file: &syn::File) -> bool {
     same_item(
         file,
-        "pub(crate) type ObservedRow = Disclosure<RowIdentity, RowValues, BTreeMap<String, Vec<String>>>;",
+        "pub(crate) type ObservedRow = Disclosure<RowIdentity, RowValues, ReadMarkings>;",
         "ObservedRow",
     )
 }
@@ -150,35 +150,54 @@ fn classified_projection(file: &syn::File) -> bool {
             let projection = Projection {
                 reader, catalog, authority, reveals: Some(reveals), role: DisclosureRole::Read,
             };
-            let mut checks = projection.reader.classified_records(MAIN_WORLD, records)?;
-            for check in &mut checks {
-                if !projection.permits_identity(check)? {
-                    check.markings = None;
-                    check.held = false;
-                    check.occurrence.clear();
-                }
-            }
-            Ok(checks)
+            let checks = projection.reader.classified_records(MAIN_WORLD, records)?;
+            checks.into_iter().map(|check| {
+                let deciding = projection.permitted_markings(&check)?;
+                let markings = check.markings.zip(deciding)
+                    .map(|(fields, deciding)| ReadMarkings { fields, deciding });
+                Ok(ClassifiedRecord {
+                    record: check.record,
+                    held: check.held && markings.is_some(),
+                    occurrence: BTreeSet::new(),
+                    markings,
+                })
+            }).collect::<Result<Vec<_>, CellError>>()
         })
     }"#,
     ) && same_body(
         file,
-        "permits_identity",
+        "deciding_markings",
         r"{
         let rec = check.record;
-        let Some(markings) = check.markings.as_ref() else { return Ok(false); };
-        if !self.authority.permits_scope(self.role, &rec.scope)
-            || !self.permits(check.occurrence.iter().map(String::as_str))
-            || (rec.object_type == norn_kernel::ACTION_CALL_TYPE
-                && !self.permits(markings.values().flatten().map(String::as_str)))
-        { return Ok(false); }
-        Ok(self.reader.identity_properties(&rec.object_type)?.iter()
-            .all(|f| { markings.get(f).is_some_and(|ids| self.permits(ids.iter().map(String::as_str))) }))
+        let Some(markings) = check.markings.as_ref() else { return Ok(None); };
+        let mut deciding = check.occurrence.clone();
+        if rec.object_type == norn_kernel::ACTION_CALL_TYPE {
+            deciding.extend(markings.values().flatten().cloned());
+        }
+        for property in self.reader.identity_properties(&rec.object_type)? {
+            let Some(ids) = markings.get(&property) else { return Ok(None); };
+            deciding.extend(ids.iter().cloned());
+        }
+        Ok(Some(deciding))
     }",
     ) && same_body(
         file,
-        "may_count",
+        "permitted_markings",
         r"{
+        if !self.authority.permits_scope(self.role, &check.record.scope) { return Ok(None); }
+        Ok(self.deciding_markings(check)?
+            .filter(|deciding| self.permits(deciding.iter().map(String::as_str))))
+    }",
+    ) && same_body(
+        file,
+        "permits_identity",
+        "{ Ok(self.permitted_markings(check)?.is_some()) }",
+    ) && same_body(file, "by_field", "{ &self.fields }")
+        && same_body(file, "deciding", "{ &self.deciding }")
+        && same_body(
+            file,
+            "may_count",
+            r"{
         self.authority.check(self.store, DisclosureRole::Read)?;
         Ok(self.store.conn.read_snapshot(|| {
             let reader = self.store.read();
@@ -195,10 +214,11 @@ fn classified_projection(file: &syn::File) -> bool {
             Ok(!check.held && projection.permits_identity(check)?)
         })?)
     }",
-    ) && same_body(
-        file,
-        "project_classified",
-        r"{
+        )
+        && same_body(
+            file,
+            "project_classified",
+            r"{
         if check.held || !self.permits_identity(check)? { return Ok(None); }
         let rec = check.record;
         let Some(markings) = check.markings.as_ref() else { return Ok(None); };
@@ -209,7 +229,7 @@ fn classified_projection(file: &syn::File) -> bool {
             object_type: rec.object_type.clone(), id: rec.id.clone(), fields,
         }))
     }",
-    )
+        )
 }
 
 fn queried_withheld(file: &syn::File) -> bool {
@@ -609,10 +629,26 @@ mod tests {
                 "classified_records(MAIN_WORLD, records)",
                 "classified_records(MAIN_WORLD, old)",
             ),
-            ("!projection.permits_identity(check)?", "false"),
-            ("check.markings = None;", ""),
-            ("&rec.scope", "&other.scope"),
-            ("check.occurrence.iter()", "prior.occurrence.iter()"),
+            (
+                "projection.permitted_markings(&check)?",
+                "projection.deciding_markings(&check)?",
+            ),
+            ("check.held && markings.is_some()", "check.held"),
+            (".zip(deciding)", ".zip(prior)"),
+            (
+                "ReadMarkings { fields, deciding }",
+                "ReadMarkings { fields, deciding: BTreeSet::new() }",
+            ),
+            ("&check.record.scope", "&other.scope"),
+            ("check.occurrence.clone()", "prior.occurrence.clone()"),
+            (
+                ".filter(|deciding| self.permits(deciding.iter().map(String::as_str)))",
+                "",
+            ),
+            ("markings.get(&property)", "prior.get(&property)"),
+            ("deciding.extend(ids.iter().cloned());", ""),
+            ("self.permitted_markings(check)?.is_some()", "true"),
+            ("&self.deciding\n", "&self.other\n"),
             ("markings.values().flatten()", "prior.values().flatten()"),
             (
                 "identity_properties(&rec.object_type)",
