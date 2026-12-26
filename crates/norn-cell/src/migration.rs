@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use norn_checker::property_codec::{self, EncodedValue};
 use norn_checker::{EffectiveCatalog, EffectiveProperty};
-use norn_ir::{ObjectTypeDef, RuntimeValue};
+use norn_ir::{ArtifactEnvelope, ObjectTypeDef, RuntimeValue};
 use norn_kernel::counter_identity::{ParentCompatibility, TypeParent};
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, OVERFLOW_COLUMN, PROPERTY_COLUMN_PREFIX, TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
@@ -531,7 +531,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
-    (previous_canonical_set, candidate_canonical_set): (Option<&str>, &str),
+    (previous_artifacts, candidate_artifacts): (Option<&[ArtifactEnvelope]>, &[ArtifactEnvelope]),
     retained: Option<&crate::export::ExportRecord>,
     (cell_scope, known_identical_catalog): (&norn_ir::ScopeRef, Option<&Arc<EffectiveCatalog>>),
     law_check_at: Option<u64>,
@@ -582,7 +582,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     let candidate_catalog = match known_identical_catalog {
         Some(cat) => Arc::clone(cat),
         None => Arc::new(crate::definition_scope::validated_effective_catalog(
-            candidate_canonical_set,
+            candidate_artifacts,
             "candidate",
             cell_scope,
         )?),
@@ -611,7 +611,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
             engine,
             previous,
             candidate,
-            (previous_canonical_set, candidate_canonical_set),
+            (previous_artifacts, candidate_artifacts),
             &candidate_catalog,
             (at, false),
         )?,
