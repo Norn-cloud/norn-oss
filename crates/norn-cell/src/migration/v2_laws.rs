@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
-use norn_ir::{InterfaceName, Invariant, ObjectTypeName, RuntimeValue};
+use norn_ir::{ArtifactEnvelope, InterfaceName, Invariant, ObjectTypeName, RuntimeValue};
 use norn_kernel::FactKey;
 use norn_kernel::action_commit::v2_row_laws::{
     RowRead, RowSettings, actions_decide_every_write, evaluate_row_law, needs_only_the_record,
@@ -287,7 +287,7 @@ pub(crate) fn saved_records_under_laws<E: SqlEngine>(
             },
         );
     }
-    let policy = Model::v2_write_laws(&active.canonical_set)?;
+    let policy = Model::v2_write_laws(&serde_json::from_str::<Vec<_>>(&active.canonical_set)?)?;
     let reader = HostReader::new(engine, &model);
     for object_type in model.object_types().map(|def| &def.name) {
         let name = object_type.as_str();
@@ -353,7 +353,7 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
-    (previous_set, candidate_set): (Option<&str>, &str),
+    (previous_set, candidate_set): (Option<&[ArtifactEnvelope]>, &[ArtifactEnvelope]),
     candidate_catalog: &EffectiveCatalog,
     (installed_at, post_backfill): (u64, bool),
 ) -> Result<u64, CellError> {

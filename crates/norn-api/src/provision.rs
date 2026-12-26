@@ -432,7 +432,10 @@ pub(crate) fn placed(
 }
 
 #[must_use]
-pub fn install_input(admitted: &AdmittedSet, installed_at: u64) -> InstalledDefinitionInput {
+pub fn install_input(
+    admitted: &kernel_set::Admission,
+    installed_at: u64,
+) -> InstalledDefinitionInput {
     InstalledDefinitionInput {
         canonical_set: admitted.canonical_set().to_owned(),
         registry: vec![],
