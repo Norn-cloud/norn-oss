@@ -90,10 +90,16 @@ fn batch(round: u64, size: u64) -> CommitBatch {
 }
 
 #[expect(clippy::unwrap_in_result, reason = "fixture setup")]
-fn reopen_after(sql: &str, first: u64, second: u64, inline: bool) -> Result<HostStore, CellError> {
+fn reopen_after(
+    sql: &str,
+    first: u64,
+    second: u64,
+    inline: bool,
+    saved: StoreOptions,
+) -> Result<HostStore, CellError> {
     let dir = tempfile::tempdir().expect("tmp");
     let path = dir.path().join("cell.sqlite");
-    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
+    let mut store = HostStore::open(&path, model(), saved).expect("open");
     store.commit(&batch(1, first)).expect("c1");
     store.commit(&batch(2, second)).expect("c2");
     let records = inline.then(|| {
@@ -117,6 +123,14 @@ fn reopen_after(sql: &str, first: u64, second: u64, inline: bool) -> Result<Host
             1
         );
     }
+    let covers_history: bool = raw
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM _norn_meta WHERE key = 'open:checkpoint' AND json_extract(value, '$.payload.headCommitSeq') = 2)",
+            [],
+            |row| row.get(0),
+        )
+        .expect("saved checkpoint");
+    assert_eq!(covers_history, saved.checkpoint_key.is_some());
     assert_eq!(raw.execute(sql, []).expect("tamper"), 1);
     drop(raw);
     HostStore::open(&path, model(), StoreOptions::default())
@@ -125,24 +139,30 @@ fn reopen_after(sql: &str, first: u64, second: u64, inline: bool) -> Result<Host
 #[hegel::test(cases(8))]
 fn out_of_band_ledger_and_receipt_edits_are_refused_on_reopen(tc: TestCase) {
     let (first, second, forged, event) = draw(&tc, (1u64..10, 1u64..10, 3u32..100_000, 0u64..20));
-    check_history_edits(first, second, forged, event);
+    for checkpoint_key in [None, Some(CheckpointKey::from_bytes([7_u8; 32]))] {
+        let saved = StoreOptions {
+            checkpoint_key,
+            ..StoreOptions::default()
+        };
+        check_history_edits(first, second, forged, event, saved);
+    }
 }
 
 #[test]
 fn either_commit_rejects_a_forged_event_at_both_validation_layers() {
     for event in [0, 1] {
-        check_history_edits(1, 1, 3, event);
+        check_history_edits(1, 1, 3, event, StoreOptions::default());
     }
 }
 
-fn check_history_edits(first: u64, second: u64, forged: u32, event: u64) {
-    let tamper = |sql: &str| reopen_after(sql, first, second, false);
+fn check_history_edits(first: u64, second: u64, forged: u32, event: u64, saved: StoreOptions) {
+    let tamper = |sql: &str| reopen_after(sql, first, second, false, saved);
     let delete = "DELETE FROM _norn_receipt WHERE commit_seq = 2";
     assert!(
         matches!(tamper(delete), Err(CellError::LedgerCorrupt { seq: 2, reason }) if reason.contains("receipt row is missing"))
     );
     assert!(
-        matches!(reopen_after(delete, first, second, true), Err(CellError::LedgerCorrupt { seq, reason }) if seq == first + 1 && reason == "ledger events without a receipt")
+        matches!(reopen_after(delete, first, second, true, saved), Err(CellError::LedgerCorrupt { seq, reason }) if seq == first + 1 && reason == "ledger events without a receipt")
     );
     let target = 1 + event % (first + second);
     let commit = if target <= first { 1 } else { 2 };
@@ -150,7 +170,7 @@ fn check_history_edits(first: u64, second: u64, forged: u32, event: u64) {
     let replace =
         format!(r#"UPDATE _norn_ledger SET event = '{{"type":"forged"}}' WHERE seq = {target}"#);
     assert!(
-        matches!(reopen_after(&replace, first, second, true), Err(CellError::LedgerCorrupt { seq, reason }) if seq == target && reason == "entry hash does not verify")
+        matches!(reopen_after(&replace, first, second, true, saved), Err(CellError::LedgerCorrupt { seq, reason }) if seq == target && reason == "entry hash does not verify")
     );
     assert!(
         matches!(tamper(&replace), Err(CellError::LedgerCorrupt { seq, reason })
