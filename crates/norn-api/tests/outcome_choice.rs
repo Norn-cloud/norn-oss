@@ -473,7 +473,7 @@ fn opened_by_both(stored: &Path, key: &str, amount: (i64, bool)) -> Result<(), F
     let told = asked(stored, BOTH, "", &call(key, amount.0, Choice::Open))?;
     truth(&told, amount.1, key);
     let after = state(stored)?.1;
-    let [entry] = &after[before..] else {
+    let Some([entry]) = after.get(before..) else {
         return Err(format!("{key}: {} openings", after.len().saturating_sub(before)).into());
     };
     assert_eq!(entry.markings, [AUDIT, TREASURY], "{key}");
