@@ -19,7 +19,7 @@ mod actions;
 mod report;
 
 pub(crate) use report::{
-    access_report, inherited_markings, scopes_reads, subject_rules, unapplied_reads,
+    access_report, inherited_markings, marked_links, scopes_reads, subject_rules, unapplied_reads,
 };
 
 use crate::actions::timers::TIMER_PRINCIPAL;

@@ -5,6 +5,12 @@ fn glyphDir(name: string, dir: string): string = glyph(dir == "rtl" ? (name == "
 shape Writing
   dir: string
 
+style DotSmall
+  width=6 height=6 border-radius="radius.pill"
+
+style Dot
+  width=7 height=7 border-radius="radius.pill"
+
 style IconMicro
   width=10 height=10 font-size=10 flex-shrink=0
 
@@ -37,7 +43,7 @@ style PrimaryAction
   :disabled
     background-color="action.inactive" border-color="action.inactive" color="ink.muted"
   @media (max-width: 819px)
-    min-width=44 min-height=44
+    min-width="segment.compact" min-height="segment.compact"
 
 style PillAction
   box-shadow="shadow.control"
@@ -56,7 +62,7 @@ style PillAction
   :disabled
     background-color="action.inactive" color="ink.muted" box-shadow="none"
   @media (max-width: 819px)
-    min-width=44 min-height=44
+    min-width="segment.compact" min-height="segment.compact"
 
 style TextField
   font="type.row" color="ink.primary" background-color="surface.well"

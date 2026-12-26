@@ -343,7 +343,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
-    fn link_row_live(
+    pub(crate) fn link_row_live(
         &self,
         world: &str,
         table: &str,

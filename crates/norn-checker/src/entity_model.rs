@@ -611,7 +611,11 @@ impl<'a, 'r> State<'a, 'r> {
             for iface in &owner.implements {
                 iface_names.insert(iface.clone());
                 if let Some(entry) = self.interfaces.get(iface) {
-                    has_iface_invariants |= !entry.def.invariants.is_empty();
+                    has_iface_invariants |= entry
+                        .def
+                        .contract_owners(|name| self.interfaces.get(name).map(|known| known.def))
+                        .iter()
+                        .any(|contract| !contract.invariants.is_empty());
                 }
             }
         }

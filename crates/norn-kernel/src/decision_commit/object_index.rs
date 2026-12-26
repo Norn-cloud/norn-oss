@@ -1,34 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use norn_ir::{InterfaceDef, InterfaceName, ObjectTypeDef, ObjectTypeName};
 
 use super::TypeCatalog;
-
-pub(super) fn interface_lineage<'a>(
-    definition: &'a InterfaceDef,
-    lookup: impl Fn(&InterfaceName) -> Option<&'a InterfaceDef>,
-) -> Result<Vec<&'a InterfaceDef>, InterfaceName> {
-    let mut pending = vec![(definition, false)];
-    let mut active = BTreeSet::new();
-    let mut complete = BTreeSet::new();
-    let mut lineage = Vec::new();
-    while let Some((current, exiting)) = pending.pop() {
-        if exiting {
-            active.remove(&current.name);
-            complete.insert(&current.name);
-            lineage.push(current);
-        } else if !BTreeSet::contains(&complete, &current.name) {
-            if !active.insert(&current.name) {
-                return Err(current.name.clone());
-            }
-            pending.push((current, true));
-            for parent in current.extends.iter().rev() {
-                pending.push((lookup(parent).ok_or_else(|| parent.clone())?, false));
-            }
-        }
-    }
-    Ok(lineage)
-}
 
 #[derive(Debug, Clone)]
 pub(super) enum ObjectTypeIndex<'a> {
@@ -69,14 +43,33 @@ impl<'a> ObjectTypeIndex<'a> {
     }
 }
 
-impl TypeCatalog<'_> {
+impl<'a> TypeCatalog<'a> {
+    pub(crate) fn required_interfaces(
+        &self,
+        object_type: &ObjectTypeName,
+    ) -> Result<Vec<&'a InterfaceDef>, InterfaceName> {
+        let stated = self
+            .stated_interfaces
+            .and_then(|types| types.get(object_type.as_str()))
+            .into_iter()
+            .flatten()
+            .filter(|name| self.interfaces.contains_key(name.as_str()));
+        InterfaceDef::required_owners(
+            self.ancestry(object_type)
+                .into_iter()
+                .flat_map(|def| &def.implements)
+                .chain(stated),
+            |name| self.interfaces.get(name.as_str()).copied(),
+        )
+    }
+
     pub(crate) fn restricts_consumption(&self, object_type: &ObjectTypeName) -> bool {
-        let lookup = |name: &norn_ir::InterfaceName| self.interfaces.get(name.as_str()).copied();
+        let lookup = |name: &InterfaceName| self.interfaces.get(name.as_str()).copied();
         self.ancestry(object_type).into_iter().any(|def| {
             !def.consumption.is_unrestricted()
                 || def.implements.iter().filter_map(lookup).any(|interface| {
                     !interface.consumption.is_unrestricted()
-                        || interface_lineage(interface, lookup)
+                        || InterfaceDef::required_owners([&interface.name], lookup)
                             .ok()
                             .into_iter()
                             .flatten()

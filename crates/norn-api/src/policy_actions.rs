@@ -1,19 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use norn_cell::Model;
 use norn_ir::access::{AccessIr, AccessRule, PolicyRoot};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, InterfaceDef, ObjectTypeDef};
 use norn_kernel::ActionAuthzRequest;
-use norn_kernel::authz::cedar_projection::{
-    CedarAttribute, CedarPrincipalAttribute, project_cedar_schema_with_catalog,
-    project_cedar_schema_with_catalog_and_principal_attributes, project_host_access_schema,
-};
+use norn_kernel::authz::cedar_projection::{CedarAttribute, CedarPrincipalAttribute};
 use norn_kernel::authz::{
-    self, AccessRequest, AttrValue, AuthzSchema, Binding, Pdp, ResourceInput, ScopeKey,
-    UnboundProfile,
+    self, AccessRequest, AttrValue, Binding, Pdp, ResourceInput, ScopeKey, UnboundProfile,
 };
 
+use crate::access_schema::{AccessSchemas, ScalarAttributes};
 use crate::actions::timers::primary_binding;
 use crate::declared_reads::{ReadCaller, has_read_or_slice_action, row_attributes};
 
@@ -29,7 +27,7 @@ struct CompiledActionPolicy {
     standing: ActionPdp,
     confined: Option<ActionPdp>,
     row_scoped: BTreeSet<String>,
-    attributes: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
+    attributes: Arc<ScalarAttributes>,
     action_ids: BTreeSet<String>,
 }
 
@@ -131,7 +129,6 @@ impl DeclaredActions {
     pub(super) fn compile_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Self {
         let types: Vec<ObjectTypeDef> = model.object_types().cloned().collect();
         let interfaces: Vec<InterfaceDef> = model.interfaces().cloned().collect();
-        let property_types = model.property_types();
         let mut actions = Vec::new();
         let mut by_action = BTreeMap::new();
         let mut creating = BTreeSet::new();
@@ -161,11 +158,12 @@ impl DeclaredActions {
         }
         let interface_names: BTreeSet<&str> = interfaces.iter().map(|i| i.name.as_str()).collect();
         let reads = scoped_reads(artifacts);
+        let mut schemas = AccessSchemas::new(&types, &interfaces, model.property_types(), &actions);
         let mut by_artifact = BTreeMap::new();
         for (artifact_id, access) in access_policies(artifacts) {
             if let Some(compiled) = compile_policy_artifact(
                 model,
-                (&types, &interfaces, property_types, &actions),
+                &mut schemas,
                 (&interface_names, &action_set),
                 &reads,
                 access,
@@ -316,19 +314,13 @@ fn confined_rules(model: &Model, reads: &ScopedReads, access: &AccessIr) -> Opti
 
 fn compile_policy_artifact(
     model: &Model,
-    (types, interfaces, property_types, actions): (
-        &[ObjectTypeDef],
-        &[InterfaceDef],
-        &[norn_ir::PropertyTypeDef],
-        &[ActionRoot],
-    ),
+    schemas: &mut AccessSchemas<'_>,
     (interface_names, action_set): (&BTreeSet<&str>, &BTreeSet<String>),
     reads: &ScopedReads,
     mut access: AccessIr,
 ) -> Option<CompiledActionPolicy> {
-    let plain = project_cedar_schema_with_catalog(types, interfaces, property_types, actions);
     let mut action_ids = BTreeSet::new();
-    let expanded_generic = authz::expand_generic_access_rules(&access, &plain).ok()?;
+    let expanded_generic = authz::expand_generic_access_rules(&access, schemas.plain()).ok()?;
     let mut generic_matches_action = false;
     for rule in &expanded_generic {
         for act_id in &rule.actions {
@@ -356,20 +348,13 @@ fn compile_policy_artifact(
     if access.rules.is_empty() && access.generic_rules.is_empty() {
         return None;
     }
-    let host = project_host_access_schema(types);
-    let compile = |access: &AccessIr| {
+    let mut compile = |access: &AccessIr| {
         let documents = std::slice::from_ref(access);
-        let principal_attributes = authz::infer_principal_attributes(documents, &plain).ok()?;
-        let projection = project_cedar_schema_with_catalog_and_principal_attributes(
-            types,
-            interfaces,
-            property_types,
-            actions,
-            &principal_attributes,
-        );
-        let schema =
-            AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host]).ok()?;
-        let compiled = authz::compile_all_projected(&schema, documents, &projection).ok()?;
+        let principal_attributes =
+            authz::infer_principal_attributes(documents, schemas.plain()).ok()?;
+        let shared = schemas.for_principal(&principal_attributes).ok()?;
+        let compiled =
+            authz::compile_all_projected(&shared.schema, documents, &shared.projection).ok()?;
         Some(ActionPdp {
             pdp: Pdp::new(compiled, &[]).ok()?,
             principal_attributes,
@@ -388,28 +373,12 @@ fn compile_policy_artifact(
         rule.all_of.retain(|condition| !condition.reads_row());
     }
     let standing = compile(&access)?;
-    let attributes = plain
-        .attributes
-        .into_iter()
-        .map(|(object_type, attrs)| {
-            let scalar = attrs
-                .into_iter()
-                .filter(|(_, kind)| {
-                    matches!(
-                        kind,
-                        CedarAttribute::Bool | CedarAttribute::Long | CedarAttribute::String
-                    )
-                })
-                .collect();
-            (object_type, scalar)
-        })
-        .collect();
     Some(CompiledActionPolicy {
         base,
         standing,
         confined,
         row_scoped,
-        attributes,
+        attributes: schemas.scalars(),
         action_ids,
     })
 }
@@ -439,8 +408,8 @@ fn project_scalar_attributes(
 #[cfg(test)]
 mod tests {
     use super::{
-        AccessIr, ActionRoot, BTreeSet, Model, ObjectTypeDef, ScopedReads, compile_policy_artifact,
-        stays_in_scope,
+        AccessIr, AccessSchemas, ActionRoot, BTreeSet, Model, ObjectTypeDef, ScopedReads,
+        compile_policy_artifact, stays_in_scope,
     };
     use norn_ir::access::AccessRule;
     use serde_json::{from_value, json};
@@ -545,7 +514,7 @@ mod tests {
                     assert!(
                         compile_policy_artifact(
                             &model,
-                            (&types, &[], &[], &actions),
+                            &mut AccessSchemas::new(&types, &[], &[], &actions),
                             (&BTreeSet::new(), &named),
                             &reads,
                             access,

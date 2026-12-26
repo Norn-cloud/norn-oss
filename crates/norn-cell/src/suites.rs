@@ -15,6 +15,8 @@ mod exact_values;
 mod kept_counts;
 #[path = "../tests/ledger_export.rs"]
 mod ledger_export;
+#[path = "../tests/marked_links.rs"]
+mod marked_links;
 #[path = "../tests/markings.rs"]
 mod markings;
 #[path = "../tests/quantity_refusal_boundary.rs"]

@@ -66,7 +66,7 @@ shape ReviewPage
 
 Use `ReviewRow` in the queue loop and mount one `EvidenceMap` in the detail pane. The map measures the source and fields with `exactGeometry`. Exact rejects a map inside a data `for` loop (`type-child-resource`), even if a filter selects just one row.
 
-For a small, loaded set of authorized `pages`, select one detail with `match first`. If the selection disappears, the pane clears. For larger queues, fetch only the selected detail as in the [inbox](../../packs/lake-intent/exact/app.contract). Check `current(page)` and the returned ID before showing it.
+For a small, loaded set of authorized `pages`, select one detail with `match first`. If the selection disappears, the pane clears. For larger queues, fetch selected detail as in [inbox](exact/views.contract). Check `current(page)` and the returned ID before showing it.
 
 ```text
 row gap=16 align-items="stretch"

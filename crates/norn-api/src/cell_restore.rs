@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use base64::Engine as _;
@@ -6,7 +7,10 @@ pub use norn_cell::CompanionKey;
 use norn_cell::export::EXPORT_FORMAT;
 use norn_cell::restore::HistoryDiagnosis;
 use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
-use norn_cell::{HostStore, RestoreReport, RestoreSights, SightGap, StoreOptions, WithoutSights};
+use norn_cell::{
+    CellError, CommitDecides, HostStore, ListedRecords, RestoreReport, RestoreSights,
+    SavedRecordsUnderLaws, SightGap, StoreOptions, WithoutSights,
+};
 use serde_json::{Value, json};
 
 fn diagnosis_json(found: &HistoryDiagnosis) -> Value {
@@ -47,16 +51,80 @@ fn restored_json(report: &RestoreReport) -> Value {
     })
 }
 
+fn listed(records: &ListedRecords) -> Value {
+    json!({"count": records.count, "recordIds": records.ids})
+}
+
+fn unreadable(error: &CellError) -> Value {
+    if let CellError::DefinitionMigrationRefused(reason) = error {
+        json!({"unreadable": reason})
+    } else {
+        json!({"unreadable": error.to_string()})
+    }
+}
+
+fn laws_json(found: &SavedRecordsUnderLaws) -> Value {
+    found
+        .iter()
+        .map(|((object_type, law), records)| {
+            json!({
+                "objectType": object_type,
+                "law": law,
+                "interface": records.interface,
+                "commitDecides": match records.commit {
+                    CommitDecides::AtEverySave => "atEverySave",
+                    CommitDecides::WhenItsFieldsChange => "whenItsFieldsChange",
+                    CommitDecides::Never => "never",
+                },
+                "atEveryAction": records.at_every_action,
+                "readsComputedField": records.reads_computed,
+                "breaking": listed(&records.breaking),
+                "undecided": listed(&records.undecided),
+            })
+        })
+        .collect()
+}
+
+fn links_json(types: &BTreeMap<String, u64>) -> Value {
+    types
+        .iter()
+        .map(|(object_type, links)| {
+            json!({
+                "objectType": object_type,
+                "links": links,
+                "atLeast": *links >= norn_cell::MOST_LINKS_COUNTED,
+            })
+        })
+        .collect()
+}
+
 pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
-    let found = HostStore::diagnose_history(source).map_err(|error| error.to_string())?;
-    let missing = HostStore::recorded_sight_gaps(source).map_or_else(
-        |error| json!({"unreadable": error.to_string()}),
-        |gaps| missing_json(&gaps),
+    let found = HostStore::diagnose_store(source, crate::http_server::wall_clock_ms())
+        .map_err(|error| error.to_string())?;
+    let missing = found
+        .sight_gaps
+        .as_ref()
+        .map_or_else(unreadable, |gaps| missing_json(gaps));
+    let links = found.marked_links.as_ref().map_or_else(
+        || json!({"unreadable": "only a part of the cell's history can be proven, so no links are counted"}),
+        |links| links.as_ref().map_or_else(unreadable, links_json),
+    );
+    let laws = found.laws.as_ref().map_or_else(
+        || {
+            json!({"unreadable": if found.history.is_proven() {
+                "the current date isn't known"
+            } else {
+                "only a part of the cell's history can be proven, so no records are checked"
+            }})
+        },
+        |laws| laws.as_ref().map_or_else(unreadable, laws_json),
     );
     Ok(json!({
         "format": "norn.cell.diagnosis/1",
+        "savedRecordsUnderLaws": laws,
+        "newlyMarkedWithLinks": links,
         "cellExportFormat": EXPORT_FORMAT,
-        "diagnosis": diagnosis_json(&found),
+        "diagnosis": diagnosis_json(&found.history),
         "versionRecordsMissing": missing,
     }))
 }

@@ -33,14 +33,21 @@ pub(in crate::actions::v2) fn apply<E: SqlEngine>(
     now: u64,
 ) -> (StatusCode, String) {
     let moved = snapshot_moved().code;
+    let mut before = version(host);
     let mut result = checked(host, actor, access, action, body, now);
     for _ in 1..SNAPSHOT_ATTEMPTS {
-        if !matches!(&result, Err(refusal) if refusal.code == moved) {
+        let after = version(host);
+        if before == after || !matches!(&result, Err(refusal) if refusal.code == moved) {
             break;
         }
+        before = after;
         result = checked(host, actor, access, action, body, now);
     }
     super::response(result)
+}
+
+fn version<E: SqlEngine>(host: &DevHost<E>) -> Option<impl PartialEq> {
+    version_of(&host.cell().ok()?.owner().read()).ok()
 }
 
 fn checked<E: SqlEngine>(

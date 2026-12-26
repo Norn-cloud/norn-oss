@@ -5,6 +5,7 @@ use crate::companion::{CompanionContent, CompanionKey};
 use crate::engine::{NativeEngine, SqlEngine, params};
 use crate::export::{ExportError, ExportManifest, ExportRecord, Exporter};
 use crate::history::restore_input;
+use crate::migration::v2_laws::{SavedRecordsUnderLaws, saved_records_under_laws};
 use crate::sight_restore::{SightGap, StoredSights};
 use crate::system::META;
 use crate::{CellError, CommitOutcome, HostStore, LedgerHead, Model, StoreOptions};
@@ -40,6 +41,8 @@ restore_types! {
     pub struct RestoreReport { pub manifest: ExportManifest, pub ledger_head: LedgerHead, pub fenced_commands: usize, pub sight_gaps: Vec<SightGap> }
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct HistoryDiagnosis { pub head_commit: u64, pub journal_commits: u64, pub proven_through: u64, pub first_unproven: Option<UnprovenEntry> }
+    #[derive(Debug)]
+    pub struct StoreDiagnosis { pub history: HistoryDiagnosis, pub sight_gaps: Result<Vec<SightGap>, CellError>, pub marked_links: Option<Result<BTreeMap<String, u64>, CellError>>, pub laws: Option<Result<SavedRecordsUnderLaws, CellError>> }
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct UnprovenEntry { pub seq: u64, pub commit_seq: u64, pub op: Option<String>, pub reason: String }
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +52,13 @@ restore_types! {
     #[derive(Debug)]
     pub enum RestoreSights<'a> { Companion { file: &'a [u8], key: &'a CompanionKey }, Carried(StoredSights), Without(WithoutSights) }
     struct Kept<'a> { receipt_key: Option<zeroize::Zeroizing<[u8; 32]>>, sights: RestoreSights<'a> }
+}
+
+impl HistoryDiagnosis {
+    #[must_use]
+    pub const fn is_proven(&self) -> bool {
+        self.first_unproven.is_none() && self.proven_through >= self.head_commit
+    }
 }
 
 impl RestoreSights<'_> {
@@ -154,11 +164,8 @@ impl HostStore<NativeEngine> {
         }
         for r in &records {
             crate::fork_evidence::verify_main_export_record(r)?;
-            crate::engine_release::admit_export(
-                r.storage_version.as_option(),
-                crate::engine_release::THIS_ENGINE,
-            )?;
         }
+        admit_records(&records)?;
         if manifest.ddl_hash != model.ddl_hash() {
             return Err(RestoreError::ModelMismatch);
         }
@@ -283,6 +290,22 @@ impl HostStore<NativeEngine> {
         diagnose(&NativeEngine::open_read_only(source)?).map(|(d, _)| d)
     }
 
+    pub fn diagnose_store(source: &Path, at: Option<u64>) -> Result<StoreDiagnosis, CellError> {
+        let engine = NativeEngine::open_read_only(source)?;
+        engine.read_snapshot(|| {
+            let (history, _) = diagnose(&engine)?;
+            let proven = history.is_proven();
+            Ok(StoreDiagnosis {
+                sight_gaps: crate::sight_restore::read_gaps(&engine),
+                marked_links: proven.then(|| crate::store::links_marked_by_this_release(&engine)),
+                laws: at
+                    .filter(|_| proven)
+                    .map(|at| saved_records_under_laws(&engine, at)),
+                history,
+            })
+        })
+    }
+
     pub fn recorded_sight_gaps(source: &Path) -> Result<Vec<SightGap>, CellError> {
         crate::sight_restore::read_gaps(&NativeEngine::open_read_only(source)?)
     }
@@ -322,6 +345,7 @@ impl HostStore<NativeEngine> {
             });
         }
         let prefix = proven_slice(&diagnosis, &records)?;
+        admit_records(prefix)?;
         let (mut exporter, manifest) = export_prefix(prefix, staging).await?;
         let model = latest_model(prefix)?;
         if model.model_hash() != manifest.model_hash {
@@ -349,6 +373,10 @@ impl HostStore<NativeEngine> {
         companion: Option<(&Path, &CompanionKey)>,
         randomness: impl Fn(&mut [u8]) -> Result<(), CellError>,
     ) -> Result<(HistoryDiagnosis, ExportManifest), RestoreError> {
+        if let Some((path, _)) = companion {
+            crate::export::free_beside(path)
+                .map_err(|reason| RestoreError::CompanionUnwritten(path.to_owned(), reason))?;
+        }
         let engine = NativeEngine::open_read_only(source)?;
         let ((diagnosis, records), sights) = engine.read_snapshot(|| {
             let found = diagnose(&engine)?;
@@ -399,6 +427,16 @@ impl HostStore<NativeEngine> {
                 source, target, staging, through, options, without,
             ))
     }
+}
+
+fn admit_records(records: &[ExportRecord]) -> Result<(), CellError> {
+    for record in records {
+        crate::engine_release::admit_export(
+            record.storage_version.as_option(),
+            crate::engine_release::THIS_ENGINE,
+        )?;
+    }
+    Ok(())
 }
 
 fn proven_slice<'a>(

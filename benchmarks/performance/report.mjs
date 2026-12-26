@@ -26,6 +26,11 @@ const metrics = {
   "Cold check median (ms)": "cli.cold.wallMs.p50",
   "Admission median (ms)": "cli.cold.phasesMs.checker_admission.p50",
   "Warm check median (ms)": "cli.warm.wallMs.p50",
+  "Publish median (ms)": "publish.publishMs.p50",
+  "Private memory before publishing (KiB)": "publish.idlePrivateKiB",
+  "Highest sampled private memory while publishing (KiB)": "publish.peakPrivateKiB",
+  "Private memory 10 s after 10 publishes (KiB)": "publish.settledPrivateKiB",
+  "Resident memory 10 s after 10 publishes (KiB)": "publish.settledRssKiB",
   "Core rule eval/s": "core.simple_rule_evaluations_per_second",
   "Octagon domains/s": "checker.octagon_domains_per_second",
   "Bounded models/s": "checker.model_checks_per_second",
@@ -176,7 +181,7 @@ if (mode === "collect") {
       )
   }
 } else if (mode === "budget") {
-  const { live, fanout, crowd, slowLink, reads, totals } = read(files[0])
+  const { live, fanout, crowd, slowLink, publish, reads, totals } = read(files[0])
   assert.equal(live.n, 128)
   assert.ok(
     live.usedBytesPerCommit > 0 && live.usedBytesPerCommit <= 8192,
@@ -198,6 +203,12 @@ if (mode === "collect") {
   for (const level of [fanout, crowd ?? {}].flatMap((run) => Object.values(run)).flat())
     assert.ok(level.frameBytes > 0 && level.frameBytes < 1024, "one record change exceeds 1 KB for " + level.subscriptions + " subscribers")
   assert.ok(slowLink.bytesPerWrite > 0 && slowLink.bytesPerWrite < 1024, "one write exceeds 1 KB on the slow link")
+  assert.equal(publish.publications, 10)
+  const limits = { peakPrivateKiB: 160 * 1024, settledPrivateKiB: 48 * 1024, settledRssKiB: 100 * 1024 }
+  const heavy = Object.entries(limits)
+    .filter(([key, limit]) => !(publish[key] > 0 && publish[key] <= limit))
+    .map(([key, limit]) => `${key} missed: ${publish[key]} of ${limit} KiB`)
+  assert.deepEqual(heavy, [])
   assert.equal(reads?.count, 30000)
   const times = {
     "list page": [reads.fresh.page.warmMs?.p50, 5],
