@@ -2560,6 +2560,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the views took too long to read together, and none is opened in part.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
           }
         },
         "security": [

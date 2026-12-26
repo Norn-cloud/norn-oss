@@ -985,6 +985,7 @@ export interface operations {
       422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       501: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   query_view: {
