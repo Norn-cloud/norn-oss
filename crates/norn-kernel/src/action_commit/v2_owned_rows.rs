@@ -126,7 +126,7 @@ impl Owned {
                 break;
             }
         }
-        owned.govern(view, clearance.1, snapshot)?;
+        owned.govern(catalog, view, clearance.1, snapshot)?;
         Ok((owned, deferred))
     }
 
@@ -330,6 +330,7 @@ impl Owned {
 
     fn govern<H: CellHost + ?Sized>(
         &mut self,
+        catalog: &TypeCatalog<'_>,
         view: &View<'_, H>,
         labels: &LabelCatalog,
         snapshot: &mut Snapshot,
@@ -377,7 +378,7 @@ impl Owned {
             hops: Vec::new(),
             property: property.clone(),
         }));
-        child.snapshot(paths.iter(), snapshot)?;
+        child.snapshot(catalog, paths.iter(), snapshot)?;
         let all = || labels.label(view.policy.markings.iter().map(|marking| &marking.id));
         let mut implicit = Vec::new();
         for path in &paths {
@@ -386,7 +387,13 @@ impl Owned {
                 .or_else(|| all().ok())
                 .unwrap_or_default();
             let parts = vec![LabelExpr::Static { label }];
-            implicit.push(occurrences(path, parts, &snapshot.0, &snapshot.1));
+            implicit.push(occurrences(
+                path,
+                parts,
+                &snapshot.0,
+                &snapshot.1,
+                &snapshot.2,
+            ));
         }
         self.implicit.extend(implicit);
         Ok(())

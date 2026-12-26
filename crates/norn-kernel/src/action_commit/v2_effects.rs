@@ -875,6 +875,7 @@ fn target_cleared<H: CellHost + ?Sized>(
             host,
             rows: &rows,
             links: &links,
+            traced: &BTreeMap::new(),
         };
         let occurrence = instantiate(&LabelExpr::RowMarkings { path }, &snapshot, labels).map_err(
             |refusal: LabelRefusal<H::Error>| stopped(V2Stop::Labels(Box::new(refusal))),

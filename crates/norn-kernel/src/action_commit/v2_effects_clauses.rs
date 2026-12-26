@@ -356,7 +356,13 @@ impl Planned<'_> {
                     hops,
                     property: PropertyId(String::new()),
                 };
-                parts.push(occurrences(&derived, Vec::new(), &snapshot.0, &snapshot.1));
+                parts.push(occurrences(
+                    &derived,
+                    Vec::new(),
+                    &snapshot.0,
+                    &snapshot.1,
+                    &snapshot.2,
+                ));
             }
             let prop = PropertyId(format!("ids.{name}"));
             sinks.insert((egress_ty.clone(), prop.clone()), LabelSet::default());
