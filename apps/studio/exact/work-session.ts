@@ -7,7 +7,7 @@ import { recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 import { scopedPath } from "./installed.ts"
-import { businessDay, pendingName, type CellRow, type TypedKey, type WorkAdapter, type WorkContext } from "./work-items.ts"
+import { businessDay, caseForms, pendingName, type CellRow, type TypedKey, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 import { completeDesk, detailedDesk, generatedPages } from "./work-generated.ts"
@@ -247,7 +247,8 @@ async function readOnce(get: (path: string) => Promise<string>, scope: string, t
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
   const where = wanted === undefined ? "" : (typeof wanted === "string" ? "&sort=revision:desc" : "") + "&filter=" +
-    encodeURIComponent(JSON.stringify({all:(typeof wanted === "string" ? [{property:"record_ref",value:wanted}] : wanted).map(part => ({...part,op:"eq"}))}))
+    encodeURIComponent(JSON.stringify({all:typeof wanted === "string" ? [{property:"record_ref",value:wanted,op:"eq"}] :
+      wanted.map(({property,value,anyCase}) => anyCase ? {property,value:caseForms(value),op:"in"} : {property,value,op:"eq"})}))
   let after = "", count = 0, approximate = false, incomplete = false
   for (let page = 0; page < maxPages; page++) {
     const path = "/v1/objects/" + type + "?limit=" + pageSize + where + (after ? "&after=" + encodeURIComponent(after) : "")

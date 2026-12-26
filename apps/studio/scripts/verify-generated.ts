@@ -21,11 +21,13 @@ const users = [
   { id: "observer-three", name: "Observer", workspaceRoles: { [namespace]: ["outsider"] } },
   { id: "supervisor-four", name: "Supervisor", workspaceRoles: { [namespace]: ["supervisor"] } },
   { id: "cashier-five", name: "Cashier", workspaceRoles: { [namespace]: ["cashier"] } },
+  { id: "issuer-six", name: "Issuer", workspaceRoles: { [namespace]: ["issuer"] } },
 ]
 let installed: WorkPage[] = []
 const definitions = join(import.meta.dir, "../exact")
 const workspaces = [{ id: namespace, name: "Generated screens", environmentId: environment, practice: true,
-  sourcePaths: { receivables: domainPath(definitions, "receivables"), treasury: domainPath(definitions, "cash-desk") } }]
+  sourcePaths: { receivables: domainPath(definitions, "receivables"), treasury: domainPath(definitions, "cash-desk"),
+    passes: join(import.meta.dir, "../test/fixtures/passes.norn.ts") } }]
 
 function assert(condition: unknown, detail: string): asserts condition {
   if (!condition) throw Error(detail)
@@ -125,6 +127,23 @@ async function verify() {
     const reused = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, order_ref: elsewhere })
     assert(usedNumber(reused.check), "The check accepted a number that a record stored under another id already uses: " + JSON.stringify(reused))
     journey.push("check: a number used by a record stored under another id is refused at its field")
+    const otherCase = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, order_ref: elsewhere.toLowerCase() })
+    assert(usedNumber(otherCase.check), "The check accepted a used number typed in lower case: " + JSON.stringify(otherCase))
+    journey.push("check: a used number typed in lower case is refused at its field")
+
+    const issuer = await member(host.url, "issuer-six"), passes = generatedPageId("passes.Pass"), passPin = (await studioIdentity(issuer)).workPin
+    const issued = await step(issuer, passPin, passes, "", "passes-issue", { pass_number: "P-1", holder: "Harbor Supplies" })
+    assert(issued.outcome?.status === "confirmed", "Issuing a pass was not confirmed: " + JSON.stringify(issued))
+    const old = issued.outcome.record
+    const renewed = await step(issuer, passPin, passes, old, "passes-replace", { pass_number: "P-1" })
+    assert(renewed.check.status === "invalid" && renewed.check.problem.rule === "used" && renewed.check.problem.cell === "pass_number",
+      "Replacing a pass under its own number was not refused at its number: " + JSON.stringify(renewed))
+    const desks = await openWork(issuer, adapters, passes, passPin)
+    const direct = await installedAction(desks.request, "passes.replace", { pass: old, next: "pass-next" }, { pass_number: "P-1" }, crypto.randomUUID())
+    assert(direct.kind === "refused" && direct.code === "action.write.unique_conflict", "The engine let a used-up record's number be used again: " + JSON.stringify(direct))
+    const replaced = await step(issuer, passPin, passes, old, "passes-replace", { pass_number: "P-2" })
+    assert(replaced.outcome?.status === "confirmed", "Replacing a pass under a new number was not confirmed: " + JSON.stringify(replaced))
+    journey.push("replace: a used-up record keeps its number, as the engine requires; a new number is confirmed")
 
     const record = await loadQueue(collector, adapters, page, pin, order, "", 0, "all")
     const detail = record.detail[0]

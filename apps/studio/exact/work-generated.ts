@@ -899,11 +899,11 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const typedKeys = (answers: Readonly<Record<string, string>>, input: Command["input"]): TypedKey[] => action.bindings.filter(binding => binding.mode === "produce").flatMap(binding =>
     (model.objects.find(item => item.type === binding.objectType)?.keys ?? []).flatMap(keys => {
       const parts = keys.map(key => action.parts.find(part => part.binding === binding.name && part.property === key))
+      const field = entered.findLast(item => ["text", "int"].includes(inner(item.type).kind) && !item.person && !item.choice && parts.some(part => part?.input === item.key))
       const where = parts.flatMap(part => {
         const value = part && (part.from ? held(part.from.binding, answers)?.[part.from.property] : input[part.input])
-        return part && (typeof value === "string" && value.trim() || typeof value === "number") ? [{ property: part.property, value }] : []
+        return part && (typeof value === "string" && value.trim() || typeof value === "number") ? [{ property: part.property, value, anyCase: part.input === field?.key }] : []
       })
-      const field = entered.findLast(item => ["text", "int"].includes(inner(item.type).kind) && !item.person && !item.choice && parts.some(part => part?.input === item.key))
       return field && where.length === keys.length ? [{ type: binding.objectType, field: field.key, where }] : []
     }))
   const supply = async (answers: Record<string, string>, attempt: string) => {

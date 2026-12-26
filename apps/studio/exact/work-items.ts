@@ -148,7 +148,8 @@ export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
 
 export type Commits = (type: string, row: CellRow) => Promise<readonly number[]>
 
-export type TypedKey = { type: string; field: string; where: { property: string; value: string | number }[] }
+export type TypedKey = { type: string; field: string; where: { property: string; value: string | number; anyCase?: boolean }[] }
+export const caseForms = (value: string | number) => typeof value === "number" ? [value] : [...new Set([value, value.toUpperCase(), value.toLowerCase()])]
 
 export type Offer = {
   bind?: (command: Command) => import("./work-pages.ts").WorkBinding

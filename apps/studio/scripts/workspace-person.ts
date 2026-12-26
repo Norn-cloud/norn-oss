@@ -18,6 +18,8 @@ export async function signIn(url: string, id: string, workspace: string): Promis
 }
 
 const bounds: Record<string, string> = { least: "The least allowed is", latest: "The latest allowed is", earliest: "The earliest allowed is" }
+const reason = ({ message, problem }: Pick<Awaited<ReturnType<typeof prepareStep>>, "message" | "problem">) =>
+  message || `${problem.cell} is ${problem.rule === "used" ? "already used" : "refused"}`
 const form = (values: Record<string, string>) => ({ value: "", answers: Object.entries(values).map(([key, value]) => ({ key, value })) })
 
 export async function openPerson(url: string, id: string, workspace: string) {
@@ -42,13 +44,13 @@ export async function openPerson(url: string, id: string, workspace: string) {
     },
     async enter(step: Step, values: Record<string, string>) {
       const ready = await prepare(step, values)
-      if (ready.status !== "ready") throw Error(`${step.offer}: ${ready.message}`)
+      if (ready.status !== "ready") throw Error(`${step.offer}: ${reason(ready)}`)
       const done = await submitStep(send, adapters, step.page, pin, step.record, step.offer, form({ ...values, ...Object.fromEntries(ready.filled.map(field => [field.key, field.value])) }), ready.proof)
-      if (done.status !== "confirmed") throw Error(`${step.offer}: ${done.message}`)
+      if (done.status !== "confirmed") throw Error(`${step.offer}: ${reason(done)}`)
     },
     async explain(step: Step, values: Record<string, string>) {
-      const { limit, message } = await prepare(step, values)
-      return limit.name ? `${limit.name} would be ${limit.value}. ${bounds[limit.kind.split("-")[0]!] ?? "The limit is"} ${limit.bound}.` : message
+      const answer = await prepare(step, values), { limit } = answer
+      return limit.name ? `${limit.name} would be ${limit.value}. ${bounds[limit.kind.split("-")[0]!] ?? "The limit is"} ${limit.bound}.` : reason(answer)
     },
     async records(type: string) {
       const rows: Record<string, unknown>[] = []

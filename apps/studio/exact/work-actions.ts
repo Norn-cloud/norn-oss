@@ -16,7 +16,7 @@ import { itemSheets, sinceShown, type ItemSheet, type ItemView } from "./item-ro
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { doneText } from "./work-done.ts"
 import { personWord } from "./work-words.ts"
-import { type DayWindow, digest, recordInitials, timestamp } from "./work-items.ts"
+import { caseForms, type DayWindow, digest, recordInitials, timestamp } from "./work-items.ts"
 import { currentWork, cutOff, hideProtected, openWork, RecordsMoved, revealField, StaleSelection, readRows, readText, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
@@ -88,7 +88,7 @@ async function usedNumber(work: Workspace, offer: Offer, answers: Record<string,
   const { org, env } = work.active
   const found = await Promise.all((offer.typedKeys?.(answers, command.input) ?? []).map(async ({ type, field, where }) => {
     const { rows } = await readRows(async path => readText(await work.request(path, {}), Error("Read unavailable")), org + "/" + env, type, where)
-    return rows.some(row => where.every(part => row.values[part.property] === part.value)) ? [field] : []
+    return rows.some(row => where.every(({ property, value, anyCase }) => (anyCase ? caseForms(value) : [value]).some(form => row.values[property] === form))) ? [field] : []
   }).map(read => read.catch(() => [])))
   const field = found.flat()[0]
   return field === undefined ? undefined : response("invalid", "", "", "", "", { ...noProblem, rule: "used", cell: field })
