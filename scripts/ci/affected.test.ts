@@ -583,23 +583,28 @@ describe("CacheIsolationAndTrust", () => {
             Arbitrary.all({
               target: literals(["rust:clippy", "wasm:target", "wasm:cell-conformance", "wasm:cell", "rust:native", "scripts:guards"]),
               state: literals(["valid", "failed-exit", "wrong-target", "bad-hash", "missing-tar", "corrupt-json"]),
-              digestSeed: matching(/^[0-9a-f]{4}$/),
+              digestSeed: oneOf(literals(["0000", "1111", "2222"]), matching(/^[0-9a-f]{4}$/)),
             }),
             { minLength: 1, maxLength: 8 },
           ),
           staleCount: between(0, 3),
         }),
         {
-          oracle: ({ entries }) =>
+          oracle: ({ entries, staleCount }) =>
             Effect.sync(() => {
               const finalEntries = [...new Map(entries.map(e => [e.target, e])).values()]
               const anyCorrupt = finalEntries.some(e => e.state === "corrupt-json")
+              const present = new Set([
+                ...Array.from({ length: staleCount }, (_, i) => String(i).repeat(64)),
+                ...finalEntries.filter(e => ["valid", "failed-exit", "wrong-target"].includes(e.state)).map(e => e.digestSeed.repeat(16)),
+              ])
               const validFor = (subset?: "lint" | "cell") => {
                 if (!subset && anyCorrupt) return []
                 return [
                   ...new Set(
                     finalEntries
-                      .filter(e => (!subset || ARCHIVE_SUBSETS[subset].has(e.target)) && e.state === "valid")
+                      .filter(e => !subset || ARCHIVE_SUBSETS[subset].has(e.target))
+                      .filter(e => (e.state === "valid" || e.state === "missing-tar") && present.has(e.digestSeed.repeat(16)))
                       .map(e => `${e.digestSeed.repeat(16)}.tar.gz`),
                   ),
                 ].sort()
