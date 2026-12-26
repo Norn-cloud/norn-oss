@@ -135,6 +135,31 @@ impl<E: SqlEngine> HostStore<E> {
                 }))
         })
     }
+    pub(crate) fn permitted_groups<'g>(
+        &self,
+        (authority, reveals): (&CallerAuthority, &[String]),
+        groups: impl Iterator<Item = &'g crate::kept_count::RecordGroup>,
+    ) -> Result<Vec<bool>, CellError> {
+        authority
+            .check(self, DisclosureRole::Read)
+            .map_err(|DisclosureError::Unavailable| {
+                CellError::ComputeRefused("disclosure.unavailable")
+            })?;
+        self.conn.read_snapshot(|| {
+            let reader = self.read();
+            let catalog = catalog(self, &reader)?;
+            let projection = Projection {
+                reader,
+                catalog,
+                authority,
+                reveals: Some(reveals),
+                role: DisclosureRole::Read,
+            };
+            groups
+                .map(|group| projection.permits_group(group))
+                .collect()
+        })
+    }
     pub fn classified_for_read<'r>(
         &self,
         authority: &CallerAuthority,

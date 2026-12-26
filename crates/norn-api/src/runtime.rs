@@ -1047,7 +1047,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         if path == PROVISION_PATH {
             return self.dispatch_provision(method, &scope, actor, &req.body);
         }
-        if path == crate::search_routes::SEARCH_PATH {
+        if path == "/v2/search/query" {
             return self.dispatch_search(method, &scope, actor, &req.body);
         }
         self.dispatch_v1(req, &scope, &params, actor)

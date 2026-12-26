@@ -227,12 +227,12 @@ test("search can rank only authorized matches at the current version and falls b
     expect(path).toBe("/v2/search/query")
     expect(init.method).toBe("POST")
     return searchDirectory(new TextEncoder().encode(String(init.body)),async body => {
-      expect(JSON.parse(body).query.include_snippets).toBeFalse()
+      expect(JSON.parse(body)).toEqual({text:"Ahmed",limit:24})
       return Response.json({hits:[
-        {object_type:"other.Item",object_id:"secret",version:2},
-        {object_type:"chat.Item",object_id:"unlisted",version:2},
-        {object_type:"chat.Item",object_id:"west",version:2},
-      ]})
+        {type:"other.Item",id:"secret",version:2,score:8},
+        {type:"chat.Item",id:"unlisted",version:2,score:8},
+        {type:"chat.Item",id:"west",version:2,score:4,snippet:{field:"title",text:"Ahmed"}},
+      ],hasMore:false,complete:true,interpretation:[],catalog:[]})
     },path => path === "/v1/objects/chat.Item",async () => true)
   }
   expect((await rankedDirectory(rows,"@Ahmed",indexed)).map(row => row.id)).toEqual(["west","east"])

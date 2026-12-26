@@ -2270,7 +2270,7 @@ impl<E: SqlEngine> HostStore<E> {
             }
             (admitted, CommitOutcome::Committed(receipt)) => {
                 self.keep_counts(moved_counts.into_inner());
-                self.note_written(&receipt.body);
+                self.note_written(batch, &receipt.body);
                 if self.transparency.borrow().len().checked_add(1) == Some(receipt.body.commit_seq)
                 {
                     self.transparency.borrow_mut().push(&receipt.hash);

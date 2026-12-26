@@ -1,6 +1,5 @@
 import { LIVE_CHANGES_PROTOCOL } from "@norn/sdk/legacy/live"
 import { followStudio, type LiveScope, type VisibleRead } from "../exact/studio-live-stream.ts"
-import { embeddingPin } from "../exact/lookup.ts"
 import type { LiveGrant } from "./live-gateway.ts"
 
 export function studioEvents(grant: LiveGrant, scope: LiveScope, reads: VisibleRead[], signal: AbortSignal) {
@@ -76,32 +75,22 @@ export function studioEvents(grant: LiveGrant, scope: LiveScope, reads: VisibleR
   return new Response(body, {headers:{"content-type":"text/event-stream","cache-control":"no-store","x-accel-buffering":"no"}})
 }
 
-export type EmbedQuery = (text:string, pin:typeof embeddingPin) => Promise<readonly number[]>
+const answerKeys = ["hits","hasMore","complete","interpretation","catalog"]
+const hitKeys = ["type","id","version","score","snippet"]
 
 export async function searchDirectory(bytes: Uint8Array, send: (body: string) => Promise<Response>,
-  allowed: (path: string) => boolean, current: () => Promise<boolean>, embed?:EmbedQuery) {
+  allowed: (path: string) => boolean, current: () => Promise<boolean>) {
   const request = await new Response(new TextDecoder().decode(bytes)).json().catch(() => null)
   const text = request?.text
   if (typeof text !== "string" || !text.trim() || text.length > 200) return new Response(null, {status:400})
-  const pin = request.embedding
-  if (pin?.model_id !== embeddingPin.model_id || pin.dims !== embeddingPin.dims || pin.metric !== embeddingPin.metric)
-    return new Response(null,{status:400})
-  if (embed && !await current()) return new Response(null,{status:409})
-  const vector = await embed?.(text,embeddingPin).catch(() => undefined)
-  if (vector && (!Array.isArray(vector) || vector.length !== embeddingPin.dims ||
-      !Array.from(vector).every(n => typeof n === "number" && Number.isFinite(Math.fround(n))) ||
-      !vector.some(n => Math.fround(n) !== 0))) return new Response(null,{status:503})
-  if (embed && !await current()) return new Response(null,{status:409})
-  const response = await send(JSON.stringify({embedding:embeddingPin,query:{
-    mode:"hybrid_rrf", text, vector, substring:text.length >= 3 ? text : null, filters:[], top_k:24, include_snippets:false,
-  }})).catch(() => null)
+  const response = await send(JSON.stringify({text,limit:24})).catch(() => null)
   if (!response?.ok) return new Response(null, {status:response?.status ?? 503})
   const result = await response.json().catch(() => null)
   if (!Array.isArray(result?.hits) || result.hits.length > 24 ||
-      Object.keys(result).some(key => key !== "hits" && key !== "total_hits")) return new Response(null, {status:503})
+      Object.keys(result).some(key => !answerKeys.includes(key))) return new Response(null, {status:503})
   const hits = result.hits.flatMap((hit: Record<string,unknown>) => {
-    const {object_type:type, object_id:id, version} = hit ?? {}
-    if (Object.keys(hit ?? {}).some(key => !["object_type","object_id","version","score","snippet"].includes(key)) ||
+    const {type, id, version} = hit ?? {}
+    if (Object.keys(hit ?? {}).some(key => !hitKeys.includes(key)) ||
       typeof type !== "string" || !/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type) ||
       typeof id !== "string" || !id || !Number.isSafeInteger(version) || Number(version) < 1 ||
       !allowed("/v1/objects/" + type)) return []

@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_cell::search::{
-    Candidate, CandidateSource, Candidates, Disclosed, LiveHit, LiveQuery, SearchScope,
-    confirm_candidate,
+    Candidate, Candidates, Disclosed, LiveHit, LiveQuery, Proposal, SearchScope, confirm_candidate,
 };
 use norn_cell::{HostReader, HostStore, MAIN_WORLD, Model, ObjectRecord};
 use serde::{Deserialize, Serialize};
@@ -18,6 +17,7 @@ use crate::object_routes::{
     ObjectAccess, RowVisibilityCache, grid_visibility_cached, held_marked_disclosed, locked,
     locked_store, mapped, rows_with_sources,
 };
+use crate::privacy::cell_disclosure::proposed_records;
 use crate::privacy::disclosure::{DisclosedListed, project_listed_row};
 use crate::refusal::Refusal;
 use crate::routes::admit_definition_read;
@@ -33,7 +33,7 @@ const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 100;
 const BATCH: usize = 32;
 const ATTEMPTS: usize = 3;
-const DEADLINE: Duration = Duration::from_secs(5);
+pub const DEADLINE: Duration = Duration::from_secs(5);
 
 type Snapshot = Option<(u64, Option<(u64, u64)>)>;
 
@@ -91,6 +91,13 @@ impl From<LiveHit> for AnswerHit {
 struct Caller<'a> {
     actor: &'a str,
     access: &'a dyn ObjectAccess,
+    until: Option<Instant>,
+}
+
+impl Caller<'_> {
+    fn has_time(self) -> bool {
+        self.until.is_none_or(|until| Instant::now() < until)
+    }
 }
 
 struct Definitions {
@@ -125,14 +132,8 @@ fn overran() -> Refusal {
     refusal
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn started() -> Option<Instant> {
-    Some(Instant::now())
-}
-
-#[cfg(target_arch = "wasm32")]
-const fn started() -> Option<Instant> {
-    None
+    (!cfg!(target_arch = "wasm32")).then(Instant::now)
 }
 
 fn decoded(body: &str) -> Result<(String, usize), Refusal> {
@@ -158,6 +159,7 @@ pub fn search<E: SqlEngine>(
     actor: Option<&str>,
     body: &str,
     access: &dyn ObjectAccess,
+    deadline: Duration,
 ) -> Result<SearchAnswer, Refusal> {
     let _epoch = admit_definition_read(
         host,
@@ -168,10 +170,10 @@ pub fn search<E: SqlEngine>(
     let caller = Caller {
         actor: actor.ok_or_else(read_denied)?,
         access,
+        until: started().and_then(|started| started.checked_add(deadline)),
     };
     let (text, limit) = decoded(body)?;
-    let started = started();
-    let mut answered = answer(host, caller, &text, limit, started);
+    let mut answered = answer(host, caller, &text, limit);
     for _ in 1..ATTEMPTS {
         if !answered
             .as_ref()
@@ -179,7 +181,7 @@ pub fn search<E: SqlEngine>(
         {
             break;
         }
-        answered = answer(host, caller, &text, limit, started);
+        answered = answer(host, caller, &text, limit);
     }
     answered
 }
@@ -265,18 +267,15 @@ fn definitions<E: SqlEngine>(
     })
 }
 
-fn reads_named(model: &Model, scope: &SearchScope, named: &Named) -> bool {
-    model.object_types().any(|object| {
-        let name = object.name.as_str();
-        match named {
-            Named::Type { object_type } => scope.reads(name) && model.is_a(name, object_type),
-            Named::Value {
-                object_type,
-                property,
-                ..
-            } => scope.matches(name, property) && model.is_a(name, object_type),
-        }
-    })
+fn reads_named(scope: &SearchScope, named: &Named) -> bool {
+    match named {
+        Named::Type { object_type } => scope.reads(object_type),
+        Named::Value {
+            object_type,
+            property,
+            ..
+        } => scope.matches(object_type, property),
+    }
 }
 
 fn action_offered<E: SqlEngine>(
@@ -321,16 +320,9 @@ fn planned<E: SqlEngine>(
 ) -> Result<Plan, Refusal> {
     let scope = search_scope(host, caller, reader)?;
     let Definitions { lexicon, views } = definitions(host, reader)?;
-    let model = reader.model();
     let authorizer = host.authorizer.as_ref();
     let lists = |hit: &CatalogHit| match hit {
-        CatalogHit::Object { object_type } => reads_named(
-            model,
-            &scope,
-            &Named::Type {
-                object_type: object_type.clone(),
-            },
-        ),
+        CatalogHit::Object { object_type } => scope.reads(object_type),
         CatalogHit::Action { action_id } => {
             action_offered(host, caller.actor, &lexicon, action_id, &scope)
         }
@@ -340,16 +332,20 @@ fn planned<E: SqlEngine>(
         }),
         CatalogHit::Goal { goal_id } => views.as_ref().is_some_and(|views| {
             let reads = |source: &str| scope.reads(source);
-            views.offers_goal(goal_id, &reads, host.scope(), authorizer, caller.actor)
+            views.offers_goal(goal_id, &reads, (host, reader), caller.actor)
         }),
     };
-    let resolved = lexicon.resolve(text, &|named| reads_named(model, &scope, named), &lists);
-    let proposed = store
-        .propose(&resolved.wanted, &scope)
-        .map_err(Refusal::host)?
-        .ok_or_else(unavailable)?;
+    let resolved = lexicon.resolve(text, &|named| reads_named(&scope, named), &lists);
+    let catalog = host.marking_catalog(reader)?;
+    let asked = (&resolved.wanted, &scope);
+    let proceeds = || caller.has_time();
+    let proposed = match proposed_records(host, store, caller.actor, &catalog, asked, &proceeds)? {
+        Proposal::Ranked(proposed) => proposed,
+        Proposal::NoIndex => return Err(unavailable()),
+        Proposal::Overran => return Err(overran()),
+    };
     Ok(Plan {
-        model: model.clone(),
+        model: reader.model().clone(),
         scope,
         resolved,
         proposed,
@@ -425,7 +421,6 @@ fn answer<E: SqlEngine>(
     caller: Caller<'_>,
     text: &str,
     limit: usize,
-    started: Option<Instant>,
 ) -> Result<SearchAnswer, Refusal> {
     let mut snapshot = None;
     let plan = locked_store(host, caller.access, &mut snapshot, |store, reader| {
@@ -434,7 +429,7 @@ fn answer<E: SqlEngine>(
     let mut seen = RowVisibilityCache::new(host, caller.access, caller.actor);
     let mut hits = Vec::<LiveHit>::new();
     for batch in plan.proposed.ranked().chunks(BATCH) {
-        if started.is_some_and(|started| started.elapsed() > DEADLINE) {
+        if !caller.has_time() {
             return Err(overran());
         }
         if let (Some(last), Some(next)) = (hits.get(limit), batch.first())

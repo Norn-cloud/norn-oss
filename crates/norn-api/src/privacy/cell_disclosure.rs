@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::classification::ClassificationLabel;
 use norn_cell::disclosure::{AuthorityGrants, CallerAuthority, DisclosureRole, ReadMarkings};
+use norn_cell::search::{Asking, CandidateSource as _, LiveQuery, Proposal, SearchScope};
 use norn_cell::{HostStore, engine::SqlEngine};
 
 use super::MarkingCatalog;
@@ -70,6 +71,31 @@ pub(crate) fn kept_total<E: SqlEngine>(
     let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
     store
         .kept_total(&authority, &reveals, object_type, reads)
+        .map_err(disclosure_refusal)
+}
+
+pub(crate) fn proposed_records<E: SqlEngine>(
+    host: &DevHost<E>,
+    store: &HostStore<E>,
+    actor: &str,
+    catalog: &MarkingCatalog,
+    (wanted, scope): (&LiveQuery, &SearchScope),
+    proceeds: &dyn Fn() -> bool,
+) -> Result<Proposal, Refusal> {
+    let scope_key = host.scope().key();
+    if actor.trim().is_empty() || scope_key.trim().is_empty() {
+        return Err(crate::authz::read_denied());
+    }
+    let (clearance, reveals) = actor_clearance(host, actor, catalog, None);
+    let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
+    store
+        .propose(&Asking {
+            wanted,
+            scope,
+            authority: &authority,
+            reveals: &reveals,
+            proceeds,
+        })
         .map_err(disclosure_refusal)
 }
 

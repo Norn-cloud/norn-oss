@@ -3,9 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 
+use norn_cell::classification::ClassificationLabel;
+use norn_cell::disclosure::{AuthorityGrants, DisclosureRole};
 use norn_cell::engine::{NativeEngine, ReadIsolation, SqlEngine, SqlValue};
 use norn_cell::search::{
-    CandidateSource as _, Candidates, Disclosed, LiveQuery, Meaning, SearchScope,
+    Asking, CandidateSource as _, Candidates, Disclosed, LiveQuery, Meaning, Proposal, SearchScope,
     confirm_candidate, search_terms, search_words,
 };
 use norn_cell::test_door::TestCommit as _;
@@ -25,7 +27,8 @@ const NOTE: &str = "shelf.Note";
 const MEMO: &str = "shelf.Memo";
 const SCOPE: &str = "example/a";
 const RECORDS: usize = 24;
-const STEPS_TO_FINISH: usize = 64;
+const STEPS_TO_FINISH: usize = 512;
+const WAITING_RECORDS: usize = 4_096;
 const LATER_MS: u64 = 3_600_000;
 const WORDS: &str = "[abc]{1,3}";
 
@@ -83,6 +86,27 @@ fn note(record: usize, title: &str, body: &str) -> FactWriteRow {
     let values = [("title", title), ("body", body)]
         .map(|(name, value)| (name.to_owned(), RuntimeValue::from(value)));
     put_row(kind(record), key(record), BTreeMap::from(values))
+}
+
+fn proposal<E: SqlEngine>(
+    store: &HostStore<E>,
+    text: &str,
+    proceeds: &dyn Fn() -> bool,
+) -> Outcome<Proposal> {
+    let authority = store.issue_caller_authority(AuthorityGrants {
+        principal: "reader".to_owned(),
+        clearance: ClassificationLabel::default(),
+        roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]),
+        declassifications: BTreeSet::new(),
+    });
+    let (wanted, scope) = (wanted(text), everything());
+    Ok(store.propose(&Asking {
+        wanted: &wanted,
+        scope: &scope,
+        authority: &authority,
+        reveals: &[],
+        proceeds,
+    })?)
 }
 
 fn names(row: &FactWriteRow) -> &str {
@@ -168,9 +192,10 @@ impl<E: SqlEngine> Shelf<E> {
     }
 
     fn proposed(&self, text: &str) -> Outcome<Candidates> {
-        self.store
-            .propose(&wanted(text), &everything())?
-            .ok_or_else(|| "this engine keeps no search index".into())
+        match proposal(&self.store, text, &|| true)? {
+            Proposal::Ranked(candidates) => Ok(candidates),
+            refused => Err(format!("search answers {refused:?}").into()),
+        }
     }
 
     fn found(&self, text: &str) -> Outcome<(BTreeSet<String>, bool)> {
@@ -441,6 +466,130 @@ fn spellings_of_a_word_meet(tc: &TestCase) -> Outcome<()> {
     Ok(())
 }
 
+fn too_many_waiting_records_start_the_index_again(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut shelf = seeded(tc, &folder.path().join("cell.sqlite"))?;
+    shelf.finish(shelf.clock)?;
+    let (every, size) = (draw(tc, 50..200_usize), draw(tc, 400..700_usize));
+    let mut written = 0_usize;
+    let mut rare = BTreeSet::new();
+    while written <= WAITING_RECORDS {
+        let next = written.saturating_add(size);
+        let rows = (written..next).map(|record| {
+            let title = if record.is_multiple_of(every) {
+                "rare"
+            } else {
+                "plain"
+            };
+            note(record, title, "x")
+        });
+        let batch = writes_batch(SCOPE, shelf.clock.saturating_add(1), rows.collect());
+        let outcome = shelf.store.commit(&batch)?;
+        assert!(matches!(outcome, CommitOutcome::Committed(_)));
+        shelf.clock = shelf.clock.saturating_add(1);
+        rare.extend(
+            (written..next)
+                .filter(|record| record.is_multiple_of(every))
+                .map(key),
+        );
+        if written == 0 {
+            assert_eq!(shelf.found("rare")?, (rare.clone(), true));
+        }
+        written = next;
+    }
+    let (found, complete) = shelf.found("rare")?;
+    assert!(!complete && found.is_subset(&rare));
+    shelf.finish(shelf.clock)?;
+    assert_eq!(shelf.found("rare")?, (rare, true));
+    Ok(())
+}
+
+fn a_stopped_search_gives_no_part_of_an_answer(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut shelf = seeded(tc, &folder.path().join("cell.sqlite"))?;
+    if draw(tc, 0..2_u8) == 0 {
+        shelf.finish(shelf.clock)?;
+        let _written = shelf.write(tc)?;
+    }
+    let text = drawn_text(tc, 3);
+    let whole = Proposal::Ranked(shelf.proposed(&text)?);
+    let checks = draw(tc, 0..6_u32);
+    let left = Cell::new(checks);
+    let stopped = Cell::new(false);
+    let given = proposal(&shelf.store, &text, &|| {
+        let next = left.get().checked_sub(1);
+        left.set(next.unwrap_or_default());
+        stopped.set(next.is_none());
+        next.is_some()
+    })?;
+    assert!(checks > 0 || stopped.get());
+    let expected = if stopped.get() {
+        Proposal::Overran
+    } else {
+        whole
+    };
+    assert_eq!(given, expected, "{text}");
+    Ok(())
+}
+
+fn a_fork_keeps_no_index(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let shelf = seeded(tc, &folder.path().join("cell.sqlite"))?;
+    let fork = shelf.store.fork("branch", &shelf.store.verified_head()?)?;
+    let text = drawn_text(tc, 2);
+    assert_eq!(proposal(&fork, &text, &|| true)?, Proposal::NoIndex);
+    shelf.finish(shelf.clock)?;
+    shelf.answers_are_the_records(tc, &BTreeSet::new())
+}
+
+fn one_unreadable_record_leaves_the_others_searchable(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("cell.sqlite");
+    let mut shelf = seeded(tc, &path)?;
+    let records = shelf
+        .store
+        .read()
+        .list_after(MAIN_WORLD, NOTE, None, 1_000)?;
+    let Some(damaged) = records.get(draw(tc, 0..records.len().max(1))) else {
+        return Ok(());
+    };
+    let property = ["title", "body"]
+        .get(draw(tc, 0..2_usize))
+        .ok_or("property")?;
+    let kept = damaged
+        .values
+        .get(*property)
+        .and_then(RuntimeValue::as_str)
+        .ok_or("text")?;
+    let texts = (0..6).map(|_| drawn_text(tc, 2)).collect::<Vec<_>>();
+    let whole = texts
+        .iter()
+        .map(|text| shelf.holding(text))
+        .collect::<Outcome<Vec<_>>>()?;
+    let clock = shelf.clock;
+    let change = format!("UPDATE \"o:{NOTE}\" SET \"p:{property}\" = ?1 WHERE \"_id\" = ?2");
+    for (value, readable) in [
+        (SqlValue::Blob(vec![0]), false),
+        (SqlValue::from(kept), true),
+    ] {
+        drop(shelf);
+        NativeEngine::open(&path, options())?
+            .execute(&change, &[value, SqlValue::from(damaged.id.as_str())])?;
+        shelf = Shelf::open(&path, clock)?;
+        for _ in 0..STEPS_TO_FINISH {
+            let _step = shelf.store.prove_next_records(clock);
+        }
+        for (text, whole) in texts.iter().zip(&whole) {
+            let mut expected = whole.clone();
+            if !readable {
+                expected.remove(&damaged.id);
+            }
+            assert_eq!(shelf.found(text)?, (expected, readable), "{text}");
+        }
+    }
+    Ok(())
+}
+
 fn hold(cases: u64, property: impl Fn(&TestCase) -> Outcome<()>) {
     assert_hegel(cases, |tc| {
         assert_eq!(property(&tc).map_err(|error| error.to_string()), Ok(()));
@@ -460,6 +609,26 @@ fn commit_is_searchable_immediately() {
 #[test]
 fn index_failure_never_changes_commit() {
     hold(32, a_failing_index_leaves_every_commit_alone);
+}
+
+#[test]
+fn an_overflowing_index_is_rebuilt() {
+    hold(3, too_many_waiting_records_start_the_index_again);
+}
+
+#[test]
+fn a_search_past_its_deadline_answers_nothing() {
+    hold(48, a_stopped_search_gives_no_part_of_an_answer);
+}
+
+#[test]
+fn a_fork_refuses_search() {
+    hold(12, a_fork_keeps_no_index);
+}
+
+#[test]
+fn an_unreadable_record_is_left_out() {
+    hold(16, one_unreadable_record_leaves_the_others_searchable);
 }
 
 #[test]

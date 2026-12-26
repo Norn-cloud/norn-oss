@@ -12,9 +12,7 @@ use norn_cell_rivet::config::RivetAuthConfig;
 use norn_cell_rivet::git_actor::{RivetCellGovernanceBridge, install_governance_bridge};
 use norn_cell_rivet::readiness::Probe;
 use norn_cell_rivet::router::{Router, app};
-use norn_cell_rivet::services::{
-    GitHosting, StorageServices, reaches_loopback_directly, switch,
-};
+use norn_cell_rivet::services::{GitHosting, StorageServices, reaches_loopback_directly, switch};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
 

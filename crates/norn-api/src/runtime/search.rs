@@ -28,6 +28,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                         actor.map(|caller| caller.user_id.as_str()),
                         body,
                         &PolicyObjectAccess,
+                        crate::search_routes::DEADLINE,
                     )
                 })
             });

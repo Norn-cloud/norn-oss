@@ -95,6 +95,7 @@ fn loopback_http_only() {
         ..StorageServices::default()
     };
     let folder = || Some(PathBuf::from("storage"));
+    let listed = "other.example, localhost,127.0.0.1,::1";
     for (host, loopback) in hosts {
         for (scheme, secure) in [("http", false), ("https", true)] {
             for port in ["", ":6420"] {
@@ -110,20 +111,26 @@ fn loopback_http_only() {
             }
         }
         for proxy in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
-            for (unproxied, exempt) in [
-                (None, false),
-                (Some("other.example"), false),
-                (Some("other.example, localhost,127.0.0.1,::1"), true),
-                (Some("*"), true),
+            for (first, second, exempt) in [
+                (None, None, false),
+                (Some("other.example"), None, false),
+                (Some(listed), None, true),
+                (Some("*"), None, true),
+                (None, Some(listed), true),
+                (Some("other.example"), Some(listed), false),
+                (Some(""), Some(listed), false),
+                (Some(listed), Some("other.example"), true),
             ] {
                 let direct = reaches_loopback_directly(&format!("http://{host}:6420"), |name| {
-                    if name == proxy {
-                        Some(OsString::from("http://proxy.example"))
-                    } else {
-                        unproxied.filter(|_| name == "NO_PROXY").map(OsString::from)
-                    }
+                    let value = match name {
+                        "NO_PROXY" => first,
+                        "no_proxy" => second,
+                        _ => Some("http://proxy.example").filter(|_| name == proxy),
+                    };
+                    value.map(OsString::from)
                 });
-                assert_eq!(direct.is_ok(), exempt || !loopback, "{host} {proxy}");
+                let expected = exempt || !loopback;
+                assert_eq!(direct.is_ok(), expected, "{host} {proxy} {first:?} {second:?}");
             }
         }
         let unset = reaches_loopback_directly(&format!("http://{host}:6420"), |_| None);

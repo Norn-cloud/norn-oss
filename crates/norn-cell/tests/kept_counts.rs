@@ -9,9 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use norn_cell::classification::ClassificationLabel;
-use norn_cell::disclosure::{AuthorityGrants, DisclosureRole, KeptTotal, TotalState};
+use norn_cell::disclosure::{
+    AuthorityGrants, CallerAuthority, DisclosureRole, KeptTotal, TotalState,
+};
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
+use norn_cell::search::{Asking, CandidateSource as _, LiveQuery, Meaning, Proposal, SearchScope};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
     CellError, CheckpointKey, CommitBatch, CommitOutcome, CommitPoint, FactWriteRow, HostStore,
@@ -374,20 +377,13 @@ impl Desk {
         Err("the count did not finish".into())
     }
 
-    fn same_as_full_count(&mut self) -> Outcome<usize> {
+    fn readers(&mut self) -> Outcome<Vec<(CallerAuthority, Vec<String>)>> {
         let markings = MARKS
             .map(|id| serde_json::from_value::<MarkingIr>(marking(id)))
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
         let store = self.store()?;
-        let mut saved = Vec::new();
-        for object_type in TYPES {
-            let rows = store
-                .read()
-                .list_after(MAIN_WORLD, object_type, None, 1_000)?;
-            saved.push((object_type, rows));
-        }
-        let mut counted = 0_usize;
+        let mut readers = Vec::new();
         for shown in SHOWN {
             let cleared = markings
                 .iter()
@@ -413,41 +409,123 @@ impl Desk {
                     roles,
                     declassifications: BTreeSet::new(),
                 });
-                for (object_type, rows) in &saved {
-                    let rows = rows.iter().collect::<Vec<_>>();
-                    let mut classified = None;
-                    for hidden in [None, Some(MEMO), Some(PAPER)] {
-                        let reads = |name: &str, _: &str| (hidden != Some(name), true);
-                        let kept = store.kept_total(&authority, &reveals, object_type, reads)?;
-                        let TotalState::Counted(kept) = kept else {
-                            assert_eq!(kept, TotalState::Counting);
-                            continue;
-                        };
-                        counted = counted.saturating_add(1);
-                        if classified.is_none() {
-                            classified =
-                                Some(store.classified_for_read(&authority, &reveals, &rows)?);
-                        }
-                        let mut full = KeptTotal { listed: 0, held: 0 };
-                        for row in classified.iter().flatten() {
-                            let (counts, values) =
-                                reads(&row.record.object_type, &row.record.scope);
-                            if row.markings.is_none() {
-                                continue;
-                            }
-                            if row.held && values {
-                                full.held = full.held.saturating_add(1);
-                            } else if !row.held && counts {
-                                full.listed = full.listed.saturating_add(1);
-                            }
-                        }
-                        assert_eq!(kept, full, "{object_type} {scope} {reveals:?} {hidden:?}");
+                readers.push((authority, reveals.clone()));
+            }
+        }
+        Ok(readers)
+    }
+
+    fn searches_only_permitted_records(&mut self) -> Outcome<()> {
+        let readers = self.readers()?;
+        let store = self.store()?;
+        let mut scope = SearchScope::default();
+        for object_type in TYPES {
+            scope.allow(object_type, Vec::new(), &BTreeSet::new());
+        }
+        let every_type = TYPES.map(|name| Meaning::Type {
+            object_type: name.to_owned(),
+        });
+        let wanted = LiveQuery {
+            slots: vec![every_type.to_vec()],
+        };
+        let mut records = store.read().list_after(MAIN_WORLD, PAPER, None, 1_000)?;
+        records.extend(store.read().list_after(MAIN_WORLD, SOURCE, None, 1_000)?);
+        let rows = records.iter().collect::<Vec<_>>();
+        for (authority, reveals) in &readers {
+            let asking = Asking {
+                wanted: &wanted,
+                scope: &scope,
+                authority,
+                reveals,
+                proceeds: &|| true,
+            };
+            let proposed = match store.propose(&asking)? {
+                Proposal::Ranked(proposed) => proposed,
+                refused => return Err(format!("search answers {refused:?}").into()),
+            };
+            let proposed_ids = proposed
+                .ranked()
+                .iter()
+                .map(|candidate| candidate.id().to_owned())
+                .collect::<BTreeSet<_>>();
+            let permitted = store
+                .classified_for_read(authority, reveals, &rows)?
+                .into_iter()
+                .filter(|row| row.markings.is_some())
+                .map(|row| row.record.id.clone())
+                .collect::<BTreeSet<_>>();
+            assert!(proposed_ids.is_subset(&permitted), "{reveals:?}");
+            if proposed.complete() {
+                assert_eq!(proposed_ids, permitted, "{reveals:?}");
+            }
+        }
+        Ok(())
+    }
+
+    fn same_as_full_count(&mut self) -> Outcome<usize> {
+        let readers = self.readers()?;
+        let store = self.store()?;
+        let mut saved = Vec::new();
+        for object_type in TYPES {
+            let rows = store
+                .read()
+                .list_after(MAIN_WORLD, object_type, None, 1_000)?;
+            saved.push((object_type, rows));
+        }
+        let mut counted = 0_usize;
+        for (authority, reveals) in &readers {
+            for (object_type, rows) in &saved {
+                let rows = rows.iter().collect::<Vec<_>>();
+                let mut classified = None;
+                for hidden in [None, Some(MEMO), Some(PAPER)] {
+                    let reads = |name: &str, _: &str| (hidden != Some(name), true);
+                    let kept = store.kept_total(authority, reveals, object_type, reads)?;
+                    let TotalState::Counted(kept) = kept else {
+                        assert_eq!(kept, TotalState::Counting);
+                        continue;
+                    };
+                    counted = counted.saturating_add(1);
+                    if classified.is_none() {
+                        classified = Some(store.classified_for_read(authority, reveals, &rows)?);
                     }
+                    let mut full = KeptTotal { listed: 0, held: 0 };
+                    for row in classified.iter().flatten() {
+                        let (counts, values) = reads(&row.record.object_type, &row.record.scope);
+                        if row.markings.is_none() {
+                            continue;
+                        }
+                        if row.held && values {
+                            full.held = full.held.saturating_add(1);
+                        } else if !row.held && counts {
+                            full.listed = full.listed.saturating_add(1);
+                        }
+                    }
+                    assert_eq!(kept, full, "{object_type} {reveals:?} {hidden:?}");
                 }
             }
         }
         Ok(counted)
     }
+}
+
+fn proposals_leave_out_hidden_records(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"))?;
+    desk.searches_only_permitted_records()?;
+    desk.finish_counting()?;
+    for _ in 0..draw(tc, 4..12_usize) {
+        match draw(tc, 0..8_u8) {
+            0 => desk.reopen()?,
+            1 => desk.change_definitions(Change::MarkCode)?,
+            2 => desk.count_some(tc)?,
+            3 => desk.finish_counting()?,
+            4 => desk.release_code(tc)?,
+            _ => desk.write(tc)?,
+        }
+        desk.searches_only_permitted_records()?;
+    }
+    desk.finish_counting()?;
+    desk.searches_only_permitted_records()
 }
 
 fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
@@ -492,6 +570,13 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         assert_eq!(desk.same_as_full_count()?, questions);
     }
     Ok(())
+}
+
+#[test]
+fn search_proposes_only_records_a_reader_may_see() {
+    assert_hegel(24, |tc| {
+        proposals_leave_out_hidden_records(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 #[test]

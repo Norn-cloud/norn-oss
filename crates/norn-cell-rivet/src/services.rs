@@ -88,10 +88,9 @@ where
         .into_iter()
         .any(|name| lookup(name).is_some_and(|value| !value.is_empty()));
     let bare = uri.host().unwrap_or_default().trim_matches(['[', ']']);
-    let exempt = ["NO_PROXY", "no_proxy"]
-        .into_iter()
-        .filter_map(lookup)
-        .any(|value| {
+    let exempt = lookup("NO_PROXY")
+        .or_else(|| lookup("no_proxy"))
+        .is_some_and(|value| {
             value.to_str().is_some_and(|hosts| {
                 hosts
                     .split(',')

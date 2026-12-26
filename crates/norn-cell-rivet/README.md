@@ -33,11 +33,12 @@ services and warns when a configured directory is unused.
 it from an index it keeps in memory, with the same code and the same access
 checks as `norn serve`. The body is `{"text": "...", "limit": 20}`. After a start
 or a restore the cell indexes its records again; until it finishes, the answer
-says `"complete": false`.
+says `"complete": false`. It also says so while a stored record cannot be read.
 
 For any enabled service, use an HTTPS Rivet endpoint. Plain HTTP is accepted only
 for `localhost`, `127.0.0.1` or `[::1]` with no user name in the URL. If an HTTP
-proxy is configured, list that host in `NO_PROXY`. Set `NORN_LAKE_DIR`
+proxy is configured, list that host in `NO_PROXY`. `no_proxy` is read only when
+`NO_PROXY` is not set, even if `NO_PROXY` is empty. Set `NORN_LAKE_DIR`
 to a persistent, case-sensitive directory with file locking and one exclusive
 runner owner. Startup requires a JWT verifier and rejects development
 credentials and invalid or already owned directories. Storage actors require

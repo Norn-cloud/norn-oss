@@ -1,19 +1,30 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Duration;
 
 use hegel::generators as gs;
-use norn_api::policy::LocalActor;
+use norn_api::policy::{LocalActor, PolicyObjectAccess, with_actor};
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
+use norn_api::search_routes::{self, DEADLINE};
 use norn_cell::engine::{NativeEngine, ReadIsolation, SqlEngine, SqlValue};
 use norn_cell::{CellError, HostStore, StoreOptions};
 use norn_kernel::{FactExpectation, FactKey, FactVersion};
 use serde_json::{Value, json};
 
-use crate::carried_markings::{EXTENSION, Failure, VAULT, filled, opened};
-use crate::cell_fixture::{demo_query, demo_scope, put_row, writes};
+use crate::carried_markings::{Failure, VAULT, filled, kept, opened};
+use crate::cell_fixture::{demo_query, demo_scope, dev_host, put_row, writes};
+use crate::hosted_read::{Mapping, ReadPolicy};
 
 const LEDGER: &str = "treasury.Ledger";
 const SAFE: &str = "treasury.Safe";
+const CHEST: &str = "treasury.Chest";
+const OPEN_GOAL: &str = "treasury.tally";
+const WITHHELD_GOAL: &str = "treasury.hoard";
+const FORMS: [&str; 2] = [
+    "/payload/objectType",
+    "/payload/extensions/norn.v2~11.0.0/object",
+];
+static NOTHING: Value = Value::Null;
 const TYPES: [&str; 3] = [LEDGER, SAFE, VAULT];
 const ROLES: [&str; 3] = ["operator", "auditor", "visitor"];
 const SEARCH: &str = "/v2/search/query";
@@ -89,19 +100,38 @@ fn drawn_secrets(tc: &hegel::TestCase, world: &World, derived: usize) -> Secrets
     }
 }
 
+fn part<'a>(value: &'a Value, path: &str) -> &'a Value {
+    value.pointer(path).unwrap_or(&NOTHING)
+}
+
+fn parts<'a>(value: &'a Value, path: &str) -> impl Iterator<Item = &'a Value> {
+    part(value, path).as_array().into_iter().flatten()
+}
+
+fn at<'a>(value: &'a mut Value, path: &str) -> Result<&'a mut Value, Failure> {
+    value
+        .pointer_mut(path)
+        .ok_or_else(|| format!("nothing at {path}").into())
+}
+
+fn put(value: &mut Value, path: &str, key: &str, item: Value) -> Result<(), Failure> {
+    let object = at(value, path)?.as_object_mut().ok_or("not an object")?;
+    object.insert(key.to_owned(), item);
+    Ok(())
+}
+
 fn labels(alias: &str) -> Value {
     let entry = |target: Value, english: &str, arabic: &str| {
         json!({"target": target, "label": {"en": english, "ar": arabic}})
     };
-    let mut ledger = entry(
-        json!({"kind": "objectType", "objectType": LEDGER}),
-        "Cash book",
-        "دفتر النقد",
-    );
-    ledger["aliases"] = json!({"en": [alias, "Register"], "ar": ["سجل", "سجل الخزينة"]});
-    ledger["plural"] = json!({
-        "en": {"one": "Cash book", "other": "Cash books"},
-        "ar": {"two": "دفترا النقد", "few": "دفاتر النقد", "other": "دفتر النقد"}
+    let ledger = json!({
+        "target": {"kind": "objectType", "objectType": LEDGER},
+        "label": {"en": "Cash book", "ar": "دفتر النقد"},
+        "aliases": {"en": [alias, "Register"], "ar": ["سجل", "سجل الخزينة"]},
+        "plural": {
+            "en": {"one": "Cash book", "other": "Cash books"},
+            "ar": {"two": "دفترا النقد", "few": "دفاتر النقد", "other": "دفتر النقد"}
+        }
     });
     let open = entry(
         json!({"kind": "enumValue", "objectType": LEDGER, "property": "status", "value": "open"}),
@@ -134,58 +164,138 @@ fn labels(alias: &str) -> Value {
     })
 }
 
-fn push(list: &mut Value, item: Value) -> Result<(), Failure> {
-    list.as_array_mut().ok_or("not a list")?.push(item);
+fn push(value: &mut Value, path: &str, item: Value) -> Result<(), Failure> {
+    let list = at(value, path)?.as_array_mut().ok_or("not a list")?;
+    list.push(item);
     Ok(())
+}
+
+fn rule(documents: &Value, rule_id: &str) -> Result<Value, Failure> {
+    parts(documents, "/4/payload/rules")
+        .find(|rule| part(rule, "/ruleId") == rule_id)
+        .cloned()
+        .ok_or_else(|| format!("no rule {rule_id}").into())
+}
+
+fn read_rule(documents: &Value, name: &str, roles: &[&str]) -> Result<Value, Failure> {
+    let mut read = rule(documents, "read_Ledger")?;
+    let local = name.trim_start_matches("treasury.");
+    put(&mut read, "", "ruleId", json!(format!("read_{local}")))?;
+    put(&mut read, "", "resourceType", json!(name))?;
+    put(&mut read, "/allOf/0/role", "anyOf", json!(roles))?;
+    Ok(read)
+}
+
+fn entity_like(entity: &Value, name: &str) -> Result<Value, Failure> {
+    let mut entity = entity.clone();
+    let artifact_id = json!(format!("{name}.entity"));
+    let local = json!(name.trim_start_matches("treasury."));
+    put(&mut entity, "", "artifactId", artifact_id)?;
+    put(&mut entity, "", "name", local)?;
+    for form in FORMS {
+        put(&mut entity, form, "name", json!(name))?;
+    }
+    Ok(entity)
 }
 
 fn documents(alias: &str, revealing: &[&str]) -> Result<Vec<Value>, Failure> {
     let mut documents: Value =
         serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))?;
-    let mut safe = documents[1].clone();
-    safe["artifactId"] = json!("treasury.Safe.entity");
-    safe["name"] = json!("Safe");
-    safe["payload"]["objectType"]["name"] = json!(SAFE);
-    safe["payload"]["extensions"][EXTENSION]["object"]["name"] = json!(SAFE);
-    let ledger = &mut documents[1]["payload"];
+    let safe = entity_like(part(&documents, "/1"), SAFE)?;
+    let [listed, declared] = FORMS;
     let values = json!([{"value": "open"}, {"value": "shut"}]);
-    push(
-        &mut ledger["objectType"]["properties"],
-        json!({"id": "status", "type": {"kind": "enum", "values": values}}),
-    )?;
-    ledger["extensions"][EXTENSION]["object"]["properties"]["status"] =
-        json!({"type": {"kind": "enum", "values": ["open", "shut"]}});
-    let vault = &mut documents[2]["payload"];
+    let status = json!({"id": "status", "type": {"kind": "enum", "values": values}});
+    push(&mut documents, &format!("/1{listed}/properties"), status)?;
+    let status = json!({"type": {"kind": "enum", "values": ["open", "shut"]}});
+    let ledger = format!("/1{declared}/properties");
+    put(&mut documents, &ledger, "status", status)?;
     let markings = json!(["treasury.balance"]);
-    push(
-        &mut vault["objectType"]["properties"],
-        json!({"id": "memo", "type": {"kind": "text"}, "markings": markings}),
-    )?;
-    vault["extensions"][EXTENSION]["object"]["properties"]["memo"] =
-        json!({"type": {"kind": "text", "maxBytes": 32}, "markings": markings});
-    let rules = documents[4]["payload"]["rules"]
-        .as_array_mut()
-        .ok_or("no rules")?;
-    let mut hidden = None;
-    for rule in rules.iter_mut() {
-        if rule["ruleId"] == "read_Ledger" {
-            let mut read = rule.clone();
-            read["ruleId"] = json!("read_Safe");
-            read["resourceType"] = json!(SAFE);
-            read["allOf"] = json!([{"role": {"anyOf": ["auditor"]}}]);
-            hidden = Some(read);
-        }
-        if rule["ruleId"] == "reveal_auditor" {
-            rule["allOf"][0]["role"]["anyOf"] = json!(revealing);
+    let memo = json!({"id": "memo", "type": {"kind": "text"}, "markings": markings});
+    push(&mut documents, &format!("/2{listed}/properties"), memo)?;
+    let memo = json!({"type": {"kind": "text", "maxBytes": 32}, "markings": markings});
+    let vault = format!("/2{declared}/properties");
+    put(&mut documents, &vault, "memo", memo)?;
+    let hidden = read_rule(&documents, SAFE, &["auditor"])?;
+    let rules = at(&mut documents, "/4/payload/rules")?;
+    for rule in rules.as_array_mut().into_iter().flatten() {
+        if part(rule, "/ruleId") == "reveal_auditor" {
+            put(rule, "/allOf/0/role", "anyOf", json!(revealing))?;
         }
     }
-    rules.push(hidden.ok_or("no read rule")?);
-    push(&mut documents, safe)?;
-    push(&mut documents, labels(alias))?;
+    push(&mut documents, "/4/payload/rules", hidden)?;
+    push(&mut documents, "", safe)?;
+    push(&mut documents, "", labels(alias))?;
+    Ok(serde_json::from_value(documents)?)
+}
+
+fn with_a_readable_subtype() -> Result<Vec<Value>, Failure> {
+    let mut documents = json!(documents("Till", &["auditor"])?);
+    let mut chest = entity_like(part(&documents, "/1"), CHEST)?;
+    let [listed, declared] = FORMS;
+    for (form, properties) in [(listed, json!([])), (declared, json!({}))] {
+        let object = at(&mut chest, form)?;
+        put(object, "", "extends", json!(SAFE))?;
+        put(object, "", "properties", properties)?;
+        if let Some(object) = object.as_object_mut() {
+            object.remove("implements");
+        }
+    }
+    let read = read_rule(&documents, CHEST, &["operator", "auditor"])?;
+    push(&mut documents, "/4/payload/rules", read)?;
+    push(&mut documents, "", chest)?;
+    Ok(serde_json::from_value(documents)?)
+}
+
+fn aggregate(view_id: &str, column: &str, range: (i64, i64), value: &Value) -> Value {
+    json!({
+        "viewId": view_id, "from": VAULT, "access": "treasury.policy", "filter": null,
+        "groupBy": [], "orderBy": [], "defaultLimit": 10, "maxLimit": 100,
+        "select": [{
+            "name": column, "ty": {"kind": "int", "lo": range.0, "hi": range.1}, "value": value
+        }]
+    })
+}
+
+fn goal(goal_id: &str, view_id: &str, column: &str) -> Value {
+    json!({
+        "goalId": goal_id, "access": "treasury.policy", "constraints": [],
+        "objectives": [{
+            "id": "total", "view": view_id, "column": column, "unit": "EGP", "per": "1",
+            "direction": "max", "weight": 1, "minWeight": 0, "maxWeight": 1
+        }]
+    })
+}
+
+fn with_goals(withheld: bool) -> Result<Vec<Value>, Failure> {
+    const MOST: i64 = 9_007_199_254_740_991;
+    let mut documents = json!(documents("Till", &["auditor"])?);
+    let total = json!({"kind": "aggregate", "fun": "sum", "path": {"property": "balance"}});
+    let count = json!({"kind": "aggregate", "fun": "count"});
+    let views = json!([
+        aggregate("treasury.sum", "total", (-MOST, MOST), &total),
+        aggregate("treasury.count", "vaults", (0, MOST), &count),
+    ]);
+    let extension = "/payload/extensions/norn.v2~11.0.0";
+    put(&mut documents, &format!("/2{extension}"), "views", views)?;
+    let mut goals = vec![goal(OPEN_GOAL, "treasury.count", "vaults")];
+    if withheld {
+        goals.push(goal(WITHHELD_GOAL, "treasury.sum", "total"));
+    }
+    let goals = json!(goals);
+    put(&mut documents, &format!("/4{extension}"), "goals", goals)?;
     Ok(serde_json::from_value(documents)?)
 }
 
 fn fill(stored: &Path, world: &World, secrets: &Secrets) -> Result<(), Failure> {
+    fill_with(stored, &documents("Till", &["auditor"])?, world, secrets)
+}
+
+fn fill_with(
+    stored: &Path,
+    documents: &[Value],
+    world: &World,
+    secrets: &Secrets,
+) -> Result<(), Failure> {
     let memo = |at: usize| {
         let memo = secrets.memos.get(at).map_or("", String::as_str);
         format!("{SECRET_WORD} {memo}")
@@ -219,7 +329,7 @@ fn fill(stored: &Path, world: &World, secrets: &Secrets) -> Result<(), Failure> 
     }
     let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
     let batch = writes(demo_scope().key(), time, rows);
-    filled(stored, &documents("Till", &["auditor"])?, &batch)?;
+    filled(stored, documents, &batch)?;
     let shown = world.labels.len();
     let rows = secrets
         .derived
@@ -285,7 +395,7 @@ fn answered<E: SqlEngine>(
 
 fn settle<E: SqlEngine>(runtime: &CellRuntime<E>) -> Result<(), Failure> {
     for _ in 0..STEPS_TO_FINISH {
-        if answered(runtime, "auditor", "a", 1)?["complete"] == true {
+        if part(&answered(runtime, "auditor", "a", 1)?, "/complete") == true {
             return Ok(());
         }
         let _step = runtime
@@ -321,9 +431,9 @@ fn shown<E: SqlEngine>(
             continue;
         }
         let page: Value = serde_json::from_str(&body)?;
-        for record in page["records"].as_array().into_iter().flatten() {
-            let id = record["id"].as_str().ok_or("no id")?;
-            let texts = record["values"]
+        for record in parts(&page, "/records") {
+            let id = part(record, "/id").as_str().ok_or("no id")?;
+            let texts = part(record, "/values")
                 .as_object()
                 .into_iter()
                 .flat_map(serde_json::Map::values)
@@ -353,15 +463,15 @@ fn holding(shown: &BTreeMap<Record, Vec<String>>, text: &str) -> BTreeSet<Record
         .collect()
 }
 
+fn told_text(value: &Value, path: &str) -> String {
+    part(value, path).as_str().unwrap_or_default().to_owned()
+}
+
 fn ranked(answer: &Value) -> Vec<(u64, String, String)> {
-    let named = |hit: &Value, field: &str| hit[field].as_str().unwrap_or_default().to_owned();
-    answer["hits"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    parts(answer, "/hits")
         .map(|hit| {
-            let score = hit["score"].as_u64().unwrap_or_default();
-            (score, named(hit, "type"), named(hit, "id"))
+            let score = part(hit, "/score").as_u64().unwrap_or_default();
+            (score, told_text(hit, "/type"), told_text(hit, "/id"))
         })
         .collect()
 }
@@ -378,19 +488,18 @@ fn agrees<E: SqlEngine>(runtime: &CellRuntime<E>, role: &str, text: &str) -> Res
     let all = answered(runtime, role, text, 100)?;
     let hits = ranked(&all);
     assert_eq!(found(&all), holding(&shown, text), "{role} {text:?}");
-    assert_eq!(all["hasMore"], false);
+    assert_eq!(part(&all, "/hasMore"), &json!(false));
     assert!(
         hits.is_sorted_by_key(|(score, object_type, id)| {
             (std::cmp::Reverse(*score), object_type.clone(), id.clone())
         }),
         "{hits:?}"
     );
-    for hit in all["hits"].as_array().into_iter().flatten() {
-        let Some(cited) = hit["snippet"]["text"].as_str() else {
+    for hit in parts(&all, "/hits") {
+        let Some(cited) = part(hit, "/snippet/text").as_str() else {
             continue;
         };
-        let named = |field: &str| hit[field].as_str().unwrap_or_default().to_owned();
-        let texts = shown.get(&(named("type"), named("id")));
+        let texts = shown.get(&(told_text(hit, "/type"), told_text(hit, "/id")));
         assert!(
             texts.into_iter().flatten().any(|text| text == cited),
             "{role} {text:?} cites {cited:?}"
@@ -400,7 +509,7 @@ fn agrees<E: SqlEngine>(runtime: &CellRuntime<E>, role: &str, text: &str) -> Res
         let page = answered(runtime, role, text, limit)?;
         let first = hits.iter().take(limit).cloned().collect::<Vec<_>>();
         assert_eq!(ranked(&page), first, "{role} {text:?} {limit}");
-        assert_eq!(page["hasMore"], hits.len() > limit);
+        assert_eq!(part(&page, "/hasMore"), &json!(hits.len() > limit));
     }
     Ok(())
 }
@@ -475,14 +584,15 @@ fn hides_everything_hidden(tc: &hegel::TestCase) -> Result<(), Failure> {
             "idempotencyKey": "paid"
         });
         let path = format!("/v2/actions/{DISBURSE}");
-        let (paid, _) = told(&runtime, "auditor", ("POST", &path), &call);
+        let (paid, answer) = told(&runtime, "auditor", ("POST", &path), &call);
+        assert_eq!(paid, 200, "{answer}");
         let roles = ["operator", "visitor"];
         let before = told_everywhere(&runtime, &roles, &questions);
         settle(&runtime)?;
         let after = told_everywhere(&runtime, &roles, &questions);
         let own = answered(&runtime, "operator", SECRET_WORD, 100)?;
         assert_eq!(found(&own), BTreeSet::new(), "{secrets:?}");
-        answers.push((paid, before, after));
+        answers.push((before, after));
     }
     assert_eq!(answers.first(), answers.last());
     Ok(())
@@ -627,12 +737,13 @@ fn spelled(tc: &hegel::TestCase, name: &str) -> String {
 }
 
 fn meanings(answer: &Value) -> Vec<Value> {
-    answer["interpretation"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|part| part["meanings"].clone())
+    parts(answer, "/interpretation")
+        .map(|asked| part(asked, "/meanings").clone())
         .collect()
+}
+
+fn lists(answer: &Value, entry: &Value) -> bool {
+    parts(answer, "/catalog").any(|listed| listed == entry)
 }
 
 fn every_name_means_the_same(tc: &hegel::TestCase) -> Result<(), Failure> {
@@ -656,8 +767,7 @@ fn every_name_means_the_same(tc: &hegel::TestCase) -> Result<(), Failure> {
         assert_eq!(meanings(&answer), vec![named.clone()], "{name}");
         assert_eq!(found(&answer), ledgers(false), "{name}");
         let object = json!({"kind": "object", "objectType": LEDGER});
-        let mut listed = answer["catalog"].as_array().into_iter().flatten();
-        assert!(listed.any(|hit| *hit == object), "{name}");
+        assert!(lists(&answer, &object), "{name}");
         let status = tc.draw(gs::sampled_from(OPEN_NAMES.to_vec()));
         let answer = answered(&runtime, "operator", &format!("{name} {status}"), 100)?;
         assert_eq!(found(&answer), ledgers(true), "{name} {status}");
@@ -666,7 +776,7 @@ fn every_name_means_the_same(tc: &hegel::TestCase) -> Result<(), Failure> {
     for name in ["Pay out", "صرف", "disburse"] {
         let answer = answered(&runtime, "operator", &spelled(tc, name), 100)?;
         let action = json!({"kind": "action", "actionId": DISBURSE});
-        assert_eq!(answer["catalog"], json!([action]), "{name}");
+        assert_eq!(part(&answer, "/catalog"), &json!([action]), "{name}");
         assert!(!search(&runtime, "visitor", name, 100).1.contains(DISBURSE));
     }
     let kept = answered(&runtime, "operator", "blue box vault", 100)?;
@@ -678,6 +788,99 @@ fn every_name_means_the_same(tc: &hegel::TestCase) -> Result<(), Failure> {
     let current = answered(&runtime, "operator", "drawer", 100)?;
     assert_eq!(meanings(&current), vec![named]);
     assert_eq!(found(&current), ledgers(false));
+    Ok(())
+}
+
+fn names_no_unreadable_parent(tc: &hegel::TestCase) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("cell.sqlite");
+    let notes = drawn_texts(tc, 1, 4);
+    let rows = notes.iter().enumerate().map(|(at, note)| {
+        let fields = [("note", note.as_str().into())];
+        put_row(CHEST, &format!("c{at}"), fields)
+    });
+    let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+    let batch = writes(demo_scope().key(), time, rows.collect());
+    filled(&stored, &with_a_readable_subtype()?, &batch)?;
+    let runtime = opened(&stored, &[])?;
+    if tc.draw(gs::booleans()) {
+        settle(&runtime)?;
+    }
+    let chests = (0..notes.len())
+        .map(|at| (CHEST.to_owned(), format!("c{at}")))
+        .collect::<BTreeSet<_>>();
+    let [parent, subtype] = [SAFE, CHEST].map(|name| json!({"kind": "object", "objectType": name}));
+    for role in ["operator", "auditor"] {
+        let reads_parent = role == "auditor";
+        let answer = answered(&runtime, role, &spelled(tc, "safe"), 100)?;
+        assert_eq!(answer.to_string().contains(SAFE), reads_parent, "{answer}");
+        assert_eq!(lists(&answer, &parent), reads_parent);
+        let expected = if reads_parent {
+            chests.clone()
+        } else {
+            BTreeSet::new()
+        };
+        assert_eq!(found(&answer), expected);
+        let answer = answered(&runtime, role, &spelled(tc, "chest"), 100)?;
+        assert_eq!(found(&answer), chests);
+        assert!(lists(&answer, &subtype));
+    }
+    Ok(())
+}
+
+fn a_withheld_goal_is_an_undeclared_goal(tc: &hegel::TestCase) -> Result<(), Failure> {
+    let world = drawn_world(tc);
+    let secrets = drawn_secrets(tc, &world, 0);
+    let asks = |name: &str| (spelled(tc, name), tc.draw(crate::ints(1_usize, 5)));
+    let questions = ["hoard", "tally", "sum", "count", "treasury"].map(asks);
+    let mut answers = Vec::new();
+    for withheld in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let stored = directory.path().join("cell.sqlite");
+        fill_with(&stored, &with_goals(withheld)?, &world, &secrets)?;
+        let runtime = opened(&stored, &[])?;
+        settle(&runtime)?;
+        for role in ["operator", "auditor"] {
+            let answer = answered(&runtime, role, "tally", 1)?;
+            let goal = json!({"kind": "goal", "goalId": OPEN_GOAL});
+            assert_eq!(lists(&answer, &goal), cfg!(feature = "datafusion"));
+        }
+        answers.push(told_everywhere(&runtime, &ROLES, &questions));
+    }
+    assert_eq!(answers.first(), answers.last());
+    assert!(!format!("{answers:?}").contains(WITHHELD_GOAL));
+    Ok(())
+}
+
+fn refuses_without_a_partial_answer(tc: &hegel::TestCase) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("cell.sqlite");
+    let world = drawn_world(tc);
+    fill(&stored, &world, &drawn_secrets(tc, &world, 1))?;
+    let body = json!({"text": drawn_text(tc, 3)}).to_string();
+    let store = kept(&stored)?;
+    let fork = store.fork("branch", &store.verified_head()?)?;
+    let forked = dev_host(fork, demo_scope(), ReadPolicy(|_| true))?;
+    let reader = Some("operator@demo");
+    let refused = search_routes::search(&forked, &demo_query(), reader, &body, &Mapping, DEADLINE);
+    assert_eq!(
+        refused.map_err(|refusal| (refusal.status, refusal.code)),
+        Err((501, "search.unavailable".to_owned()))
+    );
+    drop(store);
+    let runtime = opened(&stored, &[])?;
+    if tc.draw(gs::booleans()) {
+        settle(&runtime)?;
+    }
+    let actor = LocalActor::new("operator@demo", vec!["operator".to_owned()]);
+    let refused = with_actor(Some(&actor), || {
+        let (host, access) = (runtime.host(), &PolicyObjectAccess);
+        search_routes::search(host, &demo_query(), reader, &body, access, Duration::ZERO)
+    });
+    assert_eq!(
+        refused.map_err(|refusal| (refusal.status, refusal.code)),
+        Err((503, "search.deadline".to_owned()))
+    );
     Ok(())
 }
 
@@ -708,6 +911,21 @@ fn restored_store_searches_unchanged(tc: hegel::TestCase) {
 #[hegel::test(crate::hegel_cases(8))]
 fn hosts_agree(tc: hegel::TestCase) {
     hold(answers_alike_on_both_engines(&tc));
+}
+
+#[hegel::test(crate::hegel_cases(8))]
+fn an_unreadable_parent_type_is_not_named(tc: hegel::TestCase) {
+    hold(names_no_unreadable_parent(&tc));
+}
+
+#[hegel::test(crate::hegel_cases(6))]
+fn a_withheld_goal_is_inert(tc: hegel::TestCase) {
+    hold(a_withheld_goal_is_an_undeclared_goal(&tc));
+}
+
+#[hegel::test(crate::hegel_cases(8))]
+fn a_fork_and_a_late_search_are_refused(tc: hegel::TestCase) {
+    hold(refuses_without_a_partial_answer(&tc));
 }
 
 #[hegel::test(crate::hegel_cases(12))]

@@ -13,8 +13,8 @@ mod visibility_core;
 
 pub use analyzer::{Term, search_terms, search_words};
 pub use live::{
-    Candidate, CandidateSource, Candidates, Disclosed, LiveHit, LiveQuery, Meaning,
-    RECORD_ID_FIELD, SearchScope, Snippet, confirm_candidate,
+    Asking, Candidate, CandidateSource, Candidates, Disclosed, LiveHit, LiveQuery, Meaning,
+    Proposal, RECORD_ID_FIELD, SearchScope, Snippet, confirm_candidate,
 };
 pub use manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 pub use revision_core::{LiveDocRef, selects_live_revision};
