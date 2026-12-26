@@ -4,7 +4,7 @@ import { environment } from "../../../tools/norn-ts/src/environment.ts"
 import { Arbitrary, Effect, between, checkProperty, literals } from "../../../tools/norn-ts/test/property.ts"
 import { nativeFailure } from "../scripts/studio-native-failure.ts"
 
-const raisedCases = Number.parseInt(environment("NORN_TS_PROPERTY_CASES").NORN_TS_PROPERTY_CASES ?? "", 10) || 0
+const raisedCases = Math.max(0, Number.parseInt(environment("NORN_TS_PROPERTY_CASES").NORN_TS_PROPERTY_CASES ?? "", 10) || 0)
 const bytes = (text: string) => new TextEncoder().encode(text)
 const detail = (failure: Error) => failure.cause instanceof Error ? failure.cause.message : ""
 const tagged = (tag: string) => Arbitrary.map(between(100_000_000, 999_999_999), n => tag + n + tag)
@@ -64,4 +64,16 @@ test("a failed native command says how it ended and what it printed, and hides s
       const kept = Array(repeats).fill(first + " [hidden] " + last).join("\n")
       assert.equal(detail(failure), "norn check: exit 1, signal none\nstderr: " + kept + "\nstdout: " + kept)
     }),
+  law("repeated bearer words hide every token and long gaps stay fast", Arbitrary.all({ secret: tagged("s"), first: tagged("f"), last: tagged("l"),
+    words: Arbitrary.array(literals(["Bearer", "bearer", "BEARER"]), { minLength: 1, maxLength: 4 }), gap: literals([1, 80_000]) }),
+    ({ secret, first, last, words, gap }) => {
+      const output = first + " ".repeat(gap) + words.join(" ") + " ".repeat(gap) + secret + " " + last
+      const began = performance.now()
+      const shown = detail(nativeFailure("check", { exitCode: 1, stdout: bytes(output), stderr: bytes("") }, 1, {}))
+      const elapsed = performance.now() - began
+      assert(elapsed < 200, "Hiding secrets took " + Math.round(elapsed) + " ms")
+      assert(!shown.includes(secret))
+      assert(shown.endsWith(" [hidden] " + last))
+      if (gap === 1) assert(shown.endsWith(first + " " + words[0] + " [hidden]".repeat(words.length) + " " + last))
+    }, 20),
 ])), 30_000 + raisedCases * 1000)

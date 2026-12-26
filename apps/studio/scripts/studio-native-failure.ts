@@ -9,7 +9,14 @@ function printed(bytes: Uint8Array, env: Readonly<Record<string, string | undefi
   const secrets = Object.entries(env).flatMap(([name, value]) => secretName.test(name) && value ? [plain(value)] : [])
     .filter(secret => secret.length >= 6)
   const text = plain(new TextDecoder().decode(bytes))
-  const spans = [...text.matchAll(/(?<=\bBearer\s+)[\w.~+\/=-]+/gi)].map(({ index, 0: token }) => ({ start: index, end: index + token.length }))
+  const spans: { start: number; end: number }[] = []
+  const bearer = /\bbearer\s+(\S+)/gi
+  for (let match = bearer.exec(text); match; match = bearer.exec(text)) {
+    const end = match.index + match[0].length
+    const start = end - match[1]!.length
+    spans.push({ start, end })
+    bearer.lastIndex = start
+  }
   for (const secret of secrets)
     for (let start = text.indexOf(secret); start >= 0; start = text.indexOf(secret, start + 1)) spans.push({ start, end: start + secret.length })
   let output = "", shown = 0
