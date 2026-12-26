@@ -348,8 +348,7 @@ mod tests {
 
     fn with_dated_law(name: &str) -> Value {
         let text = json!({"kind":"text","maxBytes":160});
-        let mut entity = entity(name);
-        entity["payload"]["extensions"] = json!({"norn.v2/1.0.0":{"laws":[{
+        let laws = json!({"norn.v2/1.0.0":{"laws":[{
             "ruleId":format!("demo.{name}.open"),"ruleVersion":"3","params":{},
             "output":{"kind":"bool"},
             "slice":[{"name":"self","objectType":format!("demo.{name}"),"key":"triggerObject"}],
@@ -359,6 +358,11 @@ mod tests {
                 {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}
             ]}}
         }]}});
+        let mut entity = entity(name);
+        let payload = entity
+            .pointer_mut("/payload")
+            .and_then(Value::as_object_mut);
+        payload.unwrap().insert("extensions".to_owned(), laws);
         entity
     }
 
