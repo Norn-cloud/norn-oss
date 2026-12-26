@@ -1,0 +1,119 @@
+use IconControl, PillAction, PrimaryAction, TextField, Writing, glyph, glyphDir from "./controls.contract"
+use HairlineTable, StatusPill, TableRow from "./registry.contract"
+use ReviewAlert from "./review.contract"
+use InstalledPage, InstalledRow, ViewEmpty, ViewField from "./views.contract"
+
+shape GoalWeight
+  id: string
+  value: string
+
+fn shown(item: InstalledRow, id: string): string = item.fields.filter(field => field.id == id).map(field => field.display).join("")
+
+fn weightOf(drafts: GoalWeight[], id: string, fallback: string): string = drafts.filter(item => item.id == id).length > 0 ? drafts.filter(item => item.id == id).map(item => item.value).join("") : fallback
+
+component GoalBoard
+  props
+    pin: string
+  resource writing = exactPage() as shape Writing
+  state chosen = ""
+  state entered = ""
+  state drafts: GoalWeight[] = []
+  resource pages = installedViews(`goal:${chosen}${entered == "" ? "" : "?"}${entered}`, "", pin) as shape InstalledPage[] else empty()
+  action choose(id: string)
+    chosen = chosen == id ? "" : id
+    entered = ""
+    drafts = []
+  action editWeight(id: string, value: string)
+    match first(pages)
+      case some(page)
+        drafts = page.rows.filter(term => term.key != page.id).map(term => GoalWeight(id=term.key, value=(term.key == id ? value : weightOf(drafts, term.key, shown(term, "weight")))))
+      case none
+        drafts = []
+  action applyWeights
+    if drafts.length > 0
+      entered = drafts.map(item => `${item.id}=${item.value}`).join("&")
+  action resetWeights
+    entered = ""
+    drafts = []
+  action retry
+    refresh pages
+  view
+    if failed(pages)
+      ReviewAlert(title=t("Goals are unavailable. Check your workspace, then refresh."), message="", code="", actionLabel=t("Refresh"), act=retry, tid="goals-error", actionTid="goals-refresh")
+    else
+      match first(pages)
+        case none
+          view display="none"
+        case some(page)
+          if page.choices.length > 0
+            column min-width=0 testId="goal-board"
+              text t("Goals") role="heading" aria-level=2 font="type.section" color="ink.primary"
+              text t("Open a goal to score it now over the records you can read.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              HairlineTable()
+                for goal in page.choices key=goal.id
+                  button class=ViewField press=choose(goal.id) aria-expanded=(chosen == goal.id) testId=`goal-${goal.id}`
+                    column flex=1 min-width=0
+                      text goal.title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+                      text goal.subtitle font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                    image (chosen == goal.id ? glyph("dropdown") : glyphDir("forward", writing.dir)) class=IconControl color="ink.faint" aria-hidden=true
+                  if chosen == goal.id
+                    if page.id != goal.id
+                      row class=TableRow
+                        text t("Loading…") role="status" font="type.row" color="ink.muted" testId="goal-loading"
+                    else
+                      for result in page.rows.filter(item => item.key == page.id) key=result.key
+                        GoalScore(page=page, result=result, terms=page.rows.filter(item => item.key != page.id), drafts=drafts, busy=!current(pages), edit=editWeight, apply=applyWeights, reset=resetWeights, retry=retry)
+
+component GoalScore
+  props
+    page: InstalledPage
+    result: InstalledRow
+    terms: InstalledRow[]
+    drafts: GoalWeight[]
+    busy: bool
+    edit: action
+    apply: action
+    reset: action
+    retry: action
+  view
+    column min-width=0 aria-busy=busy testId="goal-score"
+      if result.status == "withheld"
+        ViewEmpty(title=t("Goal withheld"), message=t("One of its measures reads data you can’t see, so no score or measure is shown."), icon="lock", tid="goal-withheld")
+      else if result.status == "moved"
+        ReviewAlert(title=t("The data changed while this goal was scored."), message="", code="", actionLabel=t("Try again"), act=retry, tid="goal-moved", actionTid="goal-retry")
+      else
+        if result.status == "invalid"
+          text t("Enter a whole number inside each range, with at least one weight above zero.") role="alert" font="type.row" color="ink.rose" overflow-wrap="anywhere" testId="goal-invalid"
+        if result.status == "refused"
+          ReviewAlert(title=t("This goal couldn’t be scored."), message=shown(result, "message"), code=shown(result, "code"), actionLabel=t("Try again"), act=retry, tid="goal-refused", actionTid="goal-retry")
+        if result.status == "scored"
+          row class=TableRow flex-wrap="wrap"
+            column flex=1 min-width=0
+              text t("Score") font="type.strong" color="ink.primary"
+              text t("The sum of the points below. Higher is better.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            text shown(result, "score") font="type.figure" color="ink.primary" font-variant-numeric="tabular-nums" direction="ltr" testId="goal-total"
+        for term in terms key=term.key
+          row class=TableRow flex-wrap="wrap" testId=`goal-term-${term.key}`
+            column flex="1 1 40%" min-width=0
+              text term.heading font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+              if shown(term, "value") != ""
+                text shown(term, "value") font="type.row" color="ink.primary" font-variant-numeric="tabular-nums" testId=`goal-value-${term.key}`
+              text `${term.status == "max" ? t("More is better") : t("Less is better")} · ${t("One point per")} ${shown(term, "scale")}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            column flex="0 1 22%" min-width=0
+              text `${t("Weight")} ${shown(term, "range")}` font="type.meta" color="ink.muted"
+              input class=TextField value=weightOf(drafts, term.key, shown(term, "weight")) input=edit(term.key) disabled=busy inputmode="numeric" direction="ltr" width="100%" font-variant-numeric="tabular-nums" aria-label=`${t("Weight")} · ${term.heading}` testId=`goal-weight-${term.key}`
+            if shown(term, "points") != ""
+              column flex="0 1 22%" min-width=0 align-items="flex-end"
+                text t("Points") font="type.meta" color="ink.muted"
+                text shown(term, "points") font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" direction="ltr" testId=`goal-points-${term.key}`
+        row class=TableRow flex-wrap="wrap"
+          button class=PrimaryAction press=apply disabled=(busy or drafts.length == 0) testId="goal-apply"
+            text t("Score these weights")
+          button class=PillAction press=reset disabled=(busy or (drafts.length == 0 and shown(result, "entered") == "")) testId="goal-reset"
+            text t("Use declared weights")
+          if page.snapshot != ""
+            text `${t("Snapshot")} ${page.snapshot}` font="type.meta" color="ink.muted" testId="goal-snapshot"
+          if shown(result, "markings") != ""
+            StatusPill(label=`${t("Restricted")} · ${shown(result, "markings")}`, tone="rose", tid="goal-markings")
+        if shown(result, "laws") != ""
+          text `${t("Rules already enforced on every save")} · ${shown(result, "laws")}` font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="goal-laws"

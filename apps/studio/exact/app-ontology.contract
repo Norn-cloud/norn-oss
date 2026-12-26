@@ -1,4 +1,4 @@
-use glyph, IconAction, IconSmall, PillAction, PrimaryAction, TextField, iconSource, Writing, glyphDir from "./controls.contract"
+use glyph, IconAction, IconSmall, PillAction, PrimaryAction, TextField, iconSource, Writing, glyphDir, Dot, DotSmall, IconControl from "./controls.contract"
 use RailView, softColor, tagInk, OptionControl, PanelControl, vizColor, Well from "./registry.contract"
 use ObjectGovernance from "./object-governance.contract"
 use Viewport, Line, Island, Tool, SampleChip, PageStep, RecordLabel, GraphNode from "./app-frame.contract"
@@ -142,7 +142,7 @@ component ObjectSpace
                 Skeleton(still=viewport.prefersReducedMotion, tid="ontology-loading")
                   TypeDetailColumn(width=width)
                     row gap=12 align-items="center"
-                      view width=46 height=46 flex-shrink=0 border-radius=14 background-color="viz.track"
+                      view width=46 height=46 flex-shrink=0 border-radius="radius.segmentTrack" background-color="viz.track"
                       TypeSubjectText()
                         SkeletonLine(size="figure", width="40%")
                         SkeletonLine(size="meta", width="28%")
@@ -190,7 +190,7 @@ component ObjectSpace
                             image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
                         OptionControl(options=catalog.modes, selected="Types", pick=chooseMode, label="Ontology view", tid="ontology-view")
                       TypeSearch()
-                        image glyph("search") color="ink.muted" font-size=14 aria-hidden=true
+                        image glyph("search") color="ink.muted" class=IconControl aria-hidden=true
                         input class=TextField value=term input=find placeholder="Type or field" aria-label="Find object types" flex=1 min-width=0 background-color="transparent"
                         text `${results.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums" direction="ltr"
                     scroll flex=1 min-height=0
@@ -213,7 +213,7 @@ component ObjectSpace
                         if single
                           button class=Tool press=toggleDirectory testId="open-directory" aria-label="Browse object types" width="segment.compact" height="segment.compact"
                             image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
-                        row height=46 width=46 border-radius=14 background-color=tagInk(item.tone) background-image="linear-gradient(145deg, cover.glow, transparent 70%)" box-shadow="shadow.action" align-items="center" justify-content="center"
+                        row height=46 width=46 border-radius="radius.segmentTrack" background-color=tagInk(item.tone) background-image="linear-gradient(145deg, cover.glow, transparent 70%)" box-shadow="shadow.action" align-items="center" justify-content="center"
                           image iconSource(item.icon) font-size=26 color="surface.island" aria-hidden=true
                         TypeSubjectText()
                           text item.label role="heading" aria-level=1 font="type.hero" testId="object-title" overflow-wrap="anywhere"
@@ -228,9 +228,9 @@ component ObjectSpace
                           SampleChip()
                         if item.sourceCount > 0 and tab != "Lineage"
                           button class=PillAction press=changeTab("Lineage") testId="all-source-mappings" gap=7
-                            image glyph("link") font-size=14 color=tagInk(item.tone) aria-hidden=true
+                            image glyph("link") class=IconControl color=tagInk(item.tone) aria-hidden=true
                             text mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) font="type.strong"
-                            image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
+                            image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
                       if item.description != "" and (tab == "Relationships" or tab == "Fields")
                         text (tab == "Fields" ? item.description : item.summary) font="type.row" color="ink.muted" overflow-wrap="anywhere"
                       PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
@@ -319,7 +319,7 @@ component TypeTile
     tint: string
   slot
   view
-    row width=25 height=25 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=tint
+    row width=25 height=25 border-radius="radius.search" flex-shrink=0 align-items="center" justify-content="center" background-color=tint
       children
 
 component PaneRule
@@ -365,7 +365,7 @@ component TypeFields
             text f.id font="type.mono" color="ink.faint" flex=1 overflow-wrap="anywhere" direction="ltr"
           if f.marking != ""
             row gap=6 align-items="center" min-height=22 padding="0 8px" border-radius="radius.pill" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" flex-shrink=0
-              view width=6 height=6 border-radius="radius.pill" background-color=vizColor(f.markingTone) aria-hidden=true
+              view class=DotSmall background-color=vizColor(f.markingTone) aria-hidden=true
               text f.marking font="type.meta" color="ink.muted" white-space="nowrap"
           text (technical ? f.type : f.kind) font="type.meta" color="ink.faint" min-width=44 text-align="end" overflow-wrap="anywhere"
           if f.mapped > 0
@@ -397,7 +397,7 @@ component TypeRelationships
             button class=RailView min-height="segment.desktop" height="auto" gap=7 padding="0 8px" press=toggle aria-pressed=details testId="link-presentation"
               @media (max-width: 819px)
                 min-height="segment.compact"
-              image (details ? glyph("layers") : glyph("list")) font-size=14 aria-hidden=true
+              image (details ? glyph("layers") : glyph("list")) class=IconControl aria-hidden=true
               text (details ? "Diagram" : scene.more ? "View all links" : "Link details") font="type.meta"
         if canDraw and !details
           column padding="20px 0" align-items="center" overflow="hidden" border-radius="radius.panel" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline"
@@ -407,8 +407,8 @@ component TypeRelationships
               view position="absolute" left=246 top=(scene.height / 2 - 74) width=188 height=148 border-radius=21 background-color=softColor(item.tone) pointer-events="none"
               button class=GraphNode press=openTab(item.mappings.length > 0 ? "Lineage" : "Fields") aria-label=(item.mappings.length > 0 ? t("Open source mappings") : t("Open type fields")) cursor="pointer" display="flex" flex-direction="column" justify-content="center" gap=9 position="absolute" left=252 top=(scene.height / 2 - 68) box-sizing="border-box" width=176 height=136 padding="10px 12px" border-radius=15 border-color=tagInk(item.tone) background-color="surface.island" box-shadow="shadow.overlay" testId="type-center"
                 row gap=8 align-items="center"
-                  row width=26 height=26 flex-shrink=0 border-radius=8 align-items="center" justify-content="center" background-color=softColor(item.tone)
-                    image iconSource(item.icon) font-size=16 color=tagInk(item.tone) aria-hidden=true
+                  row width=26 height=26 flex-shrink=0 border-radius="radius.search" align-items="center" justify-content="center" background-color=softColor(item.tone)
+                    image iconSource(item.icon) class=IconAction color=tagInk(item.tone) aria-hidden=true
                   text item.label class=RecordLabel font="type.strong" color="ink.primary"
                 if item.datasets.length > 0
                   column gap=4
@@ -418,9 +418,9 @@ component TypeRelationships
                         text (dataset.system == "" ? dataset.source : dataset.system) class=RecordLabel font="type.row" color="ink.primary" title=dataset.source
                     if item.datasets.length > 2
                       text `+${item.datasets.length - 2} more` font="type.meta" color="ink.muted" text-align="start" testId="type-center-more"
-                row gap=6 align-items="center" padding="4px 8px" border-radius=8 background-color=softColor(item.tone)
+                row gap=6 align-items="center" padding="4px 8px" border-radius="radius.search" background-color=softColor(item.tone)
                   text (item.mappings.length > 0 ? mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) : `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}`) font="type.meta" color=tagInk(item.tone) flex=1 text-align="start"
-                  image glyphDir("forward", writing.dir) font-size=12 color=tagInk(item.tone) aria-hidden=true
+                  image glyphDir("forward", writing.dir) class=IconSmall color=tagInk(item.tone) aria-hidden=true
         else
           scroll max-height=360
             column
@@ -445,8 +445,8 @@ component TypeNeighbors
     for node in nodes key=node.id
       button class=GraphNode press=inspect(node.id) title=node.title aria-label=node.title testId=`neighbor-${incoming ? "in" : "out"}-${node.id}` display="flex" flex-direction="column" cursor="pointer" gap=4 justify-content="center" position="absolute" left=(incoming ? 0 : 532) top=(node.y - 38) height=76 width=148 box-sizing="border-box" padding="8px 10px" border-radius="radius.well" border-color="line.hairline" box-shadow="shadow.panel" background-color="surface.island" overflow="visible"
         row gap=7 align-items="center" min-width=0
-          row width=24 height=24 flex-shrink=0 border-radius=8 background-color=softColor(node.tone) align-items="center" justify-content="center"
-            image iconSource(node.icon) color=tagInk(node.tone) font-size=16 aria-hidden=true
+          row width=24 height=24 flex-shrink=0 border-radius="radius.search" background-color=softColor(node.tone) align-items="center" justify-content="center"
+            image iconSource(node.icon) color=tagInk(node.tone) class=IconAction aria-hidden=true
           text node.label font="type.strong" color="ink.primary" text-align="start" min-width=0 flex=1 line-clamp=2 overflow-wrap="anywhere"
         text `${node.fieldCount} ${node.fieldCount == 1 ? "field" : "fields"}` padding-left=31 font="type.meta" color="ink.faint" text-align="start"
         column position="absolute" left=(incoming ? 153 : -99) top=(node.labelY - node.y + 35) width=92 height=56 margin-top=-28 justify-content="center" align-items="center" gap=2
@@ -524,9 +524,9 @@ component TypeMappings
         if results.length > item.mappingLimit
           text `${start + 1}–${start + visible.length} / ${results.length}` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" direction="ltr"
           button class=PageStep press=move(start - item.mappingLimit) disabled=(start == 0) testId="mapping-prev" aria-label=t("Previous page")
-            image glyphDir("back", writing.dir) font-size=14 aria-hidden=true
+            image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
           button class=PageStep press=move(start + item.mappingLimit) disabled=(start + visible.length >= results.length) testId="mapping-next" aria-label=t("Next page")
-            image glyphDir("forward", writing.dir) font-size=14 aria-hidden=true
+            image glyphDir("forward", writing.dir) class=IconControl aria-hidden=true
       if item.mappings.length == 0
         text "No field mappings are available for this type." font="type.row" color="ink.muted"
       else if results.length == 0
@@ -575,8 +575,8 @@ component TypeMappings
                   if m.kind != "" and m.kind != m.target
                     text m.kind class=RecordLabel font="type.meta" color="ink.muted"
         for m in visible.filter(x => x.id == chosen) key=m.id
-          row padding="14px 16px" background-color=softColor(m.tone) border-radius=14 gap=12 align-items="center" testId="mapping-detail"
-            row width=36 height=36 align-items="center" justify-content="center" background-color="surface.island" box-shadow="shadow.control" border-radius=11
+          row padding="14px 16px" background-color=softColor(m.tone) border-radius="radius.segmentTrack" gap=12 align-items="center" testId="mapping-detail"
+            row width=36 height=36 align-items="center" justify-content="center" background-color="surface.island" box-shadow="shadow.control" border-radius="radius.segment"
               SystemMark(system=m.system, size=21)
             column gap=4 flex=1 min-width=0
               text (m.gap ? "No source mapped" : (m.system == "" ? m.source : m.system) + " → " + item.label + " · " + m.target) font="type.strong" overflow-wrap="anywhere"
@@ -649,7 +649,7 @@ component OntologyMap
             image glyphDir("forward", writing.dir) font-size=15 aria-hidden=true
         OptionControl(options=catalog.groupings, selected=plan.id, pick=group, label="Group objects", tid="graph-group")
         button class=PillAction gap=7 press=toggleControls aria-expanded=controls testId="graph-filters"
-          image glyph("adjust") font-size=14 aria-hidden=true
+          image glyph("adjust") class=IconControl aria-hidden=true
           text (hidden.length > 0 ? `Filters · ${hidden.length} hidden` : "Filters")
       if controls or term != "" or hidden.length > 0 or isolate
         row gap=12 align-items="center" padding="0 22px 10px" flex-wrap="wrap"
@@ -678,7 +678,7 @@ component OntologyMap
                 for zone in window.islands.filter(z => z.ids.filter(id => visible.includes(id)).length > 0) key=zone.id
                   column gap=6
                     row gap=8 padding="2px 4px" align-items="center"
-                      view width=7 height=7 border-radius=4 flex-shrink=0 background-color=(zone.id == "Unlinked" ? "dot.quiet" : vizColor(zone.tone))
+                      view class=Dot flex-shrink=0 background-color=(zone.id == "Unlinked" ? "dot.quiet" : vizColor(zone.tone))
                       text zone.label color="ink.primary" font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
                       text `${zone.ids.filter(id => visible.includes(id)).length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums" direction="ltr"
                     column gap=6 padding=6 border-radius="radius.well" border-width=1 border-style="solid" border-color="line.hairline" background-color=(zone.id == "Unlinked" ? "surface.well" : "surface.ground")
@@ -687,8 +687,8 @@ component OntologyMap
                           :focus-visible
                             outline="2px solid rail.focus" outline-offset=2
                           row gap=10 align-items="center" min-width=0
-                            row width=26 height=26 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? "surface.island" : softColor(node.tone))
-                              image iconSource(node.icon) font-size=14 aria-hidden=true color=tagInk(node.tone)
+                            row width=26 height=26 border-radius="radius.search" flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? "surface.island" : softColor(node.tone))
+                              image iconSource(node.icon) class=IconControl aria-hidden=true color=tagInk(node.tone)
                             text node.label flex=1 min-width=0 font="type.strong" color="ink.primary" text-align="start" overflow-wrap="anywhere"
                             text node.summary font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" flex-shrink=0
                           if node.outLabels.length > 0
@@ -706,7 +706,7 @@ component OntologyMap
                   for zone in window.islands key=zone.id
                     view position="absolute" left=zone.x top=zone.y width=zone.w height=zone.h box-sizing="border-box" border-radius="radius.island" border-width=1 border-style="solid" border-color="line.hairline" background-color=(zone.id == "Unlinked" ? "surface.well" : "surface.ground")
                       row gap=8 padding="12px 16px" align-items="center"
-                        view width=7 height=7 border-radius=4 flex-shrink=0 background-color=(zone.id == "Unlinked" ? "dot.quiet" : vizColor(zone.tone))
+                        view class=Dot flex-shrink=0 background-color=(zone.id == "Unlinked" ? "dot.quiet" : vizColor(zone.tone))
                         text zone.label color="ink.primary" font="type.strong"
                         text `${zone.ids.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums" direction="ltr"
                   svg position="absolute" inset=0 width=window.width height=window.height aria-hidden=true pointer-events="none"
@@ -729,8 +729,8 @@ component OntologyMap
                       :focus-visible
                         outline="2px solid rail.focus" outline-offset=2
                       row width="100%" height="100%" box-sizing="border-box" gap=9 padding="0 10px" align-items="center" border-radius="radius.card" border-style="solid" border-width=(node.id == item.id ? 1.5 : 1) border-color=(node.id == item.id ? tagInk(node.tone) : "line.hairline") background-color=(node.id == item.id ? softColor(node.tone) : "surface.island") box-shadow=(node.id == item.id ? "shadow.overlay" : "shadow.control")
-                        row width=26 height=26 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? "surface.island" : softColor(node.tone))
-                          image iconSource(node.icon) font-size=14 aria-hidden=true color=tagInk(node.tone)
+                        row width=26 height=26 border-radius="radius.search" flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? "surface.island" : softColor(node.tone))
+                          image iconSource(node.icon) class=IconControl aria-hidden=true color=tagInk(node.tone)
                         column flex=1 min-width=0 gap=1 align-items="stretch"
                           text node.label font="type.strong" color="ink.primary" text-align="start" line-clamp=(node.isolated ? 1 : 2) overflow-wrap="anywhere"
                           text node.summary font="type.meta" color="ink.muted" text-align="start" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -749,12 +749,12 @@ component OntologyMap
               row gap=6 align-items="center" flex-wrap="wrap" testId="map-neighbors"
                 for edge in item.incoming key=edge.id
                   button class=PillAction press=focus(edge.targetType) title=edge.statement gap=6 min-height=28 padding="0 10px" align-self="auto"
-                    view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(edge.tone)
+                    view class=Dot flex-shrink=0 background-color=vizColor(edge.tone)
                     image glyphDir("previous", writing.dir) class=IconSmall aria-hidden=true
                     text `${edge.label} · ${edge.name}` font="type.meta" overflow-wrap="anywhere"
                 for edge in item.outgoing key=edge.id
                   button class=PillAction press=focus(edge.targetType) title=edge.statement gap=6 min-height=28 padding="0 10px" align-self="auto"
-                    view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(edge.tone)
+                    view class=Dot flex-shrink=0 background-color=vizColor(edge.tone)
                     image glyphDir("next", writing.dir) class=IconSmall aria-hidden=true
                     text `${edge.label} · ${edge.name}` font="type.meta" overflow-wrap="anywhere"
             if lines.filter(e => e.x < 0).length > 0
