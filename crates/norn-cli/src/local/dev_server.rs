@@ -541,7 +541,8 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         auth.token()
     );
     let refusals = cell.access_refusals(true);
-    for refusal in refusals.into_iter().chain(cell.marked_parts()) {
+    let laws = cell.laws_only_actions_decide();
+    for refusal in refusals.into_iter().chain(cell.marked_parts()).chain(laws) {
         let _written = writeln!(stderr, "warning: {refusal}");
     }
     drop(stderr);

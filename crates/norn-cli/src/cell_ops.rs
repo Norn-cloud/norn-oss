@@ -176,9 +176,10 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
             .unwrap_or(0);
         return Ok((
             format!(
-                "cell history proven through commit {proven} of {head}{}{}",
+                "cell history proven through commit {proven} of {head}{}{}{}",
                 missing_lines(&report, "/versionRecordsMissing"),
-                marked_lines(&report)
+                marked_lines(&report),
+                law_lines(&report)
             ),
             true,
         ));
@@ -256,6 +257,88 @@ fn marked_lines(report: &serde_json::Value) -> String {
         })
         .collect::<Vec<_>>()
         .concat()
+}
+
+fn law_lines(report: &serde_json::Value) -> String {
+    let laws = report.pointer("/savedRecordsUnderLaws");
+    if let Some(reason) = laws
+        .and_then(|found| found.get("unreadable"))
+        .and_then(serde_json::Value::as_str)
+    {
+        return format!("\nwhich saved records break a law can't be read: {reason}");
+    }
+    laws.and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|found| {
+            let text = |name| {
+                let value = found.get(name).and_then(serde_json::Value::as_str);
+                value.unwrap_or_default()
+            };
+            let (name, law, commit) = (text("objectType"), text("law"), text("commitDecides"));
+            let every_action = found.get("atEveryAction").and_then(serde_json::Value::as_bool);
+            let computed = found.get("readsComputedField").and_then(serde_json::Value::as_bool);
+            let computed = computed.unwrap_or_default();
+            let refused = if computed && commit == "never" && !every_action.unwrap_or_default() {
+                "an action that creates such a record or writes a stored field this law reads is refused"
+            } else {
+                refused_saves(commit, every_action.unwrap_or_default())
+            };
+            let breaking = records_in(found, "breaking").map(|records| {
+                format!("\n{name}: the law {law} is broken by {records}. Until they are corrected, {refused}. An install that changes {name} can be refused as well")
+            });
+            let undecided = records_in(found, "undecided").map(|records| if computed {
+                format!("\n{name}: the law {law} can't be decided for {records}, because it reads a computed field. Adding a value doesn't help. Until the law reads stored fields instead, {refused}. An install that changes {name} can be refused as well")
+            } else {
+                format!("\n{name}: the law {law} can't be decided for {records}. A field or a setting it reads is missing or can't be read. Until that is added, {refused}. An install that changes {name} can be refused as well")
+            });
+            let reads_more = found.get("interface").is_some_and(serde_json::Value::is_string);
+            let actions = (commit == "never").then(|| {
+                let why = if reads_more { " reads a setting or a link, so" } else { ":" };
+                format!("\n{name}: the law {law}{why} only actions decide it")
+            });
+            breaking.into_iter().chain(undecided).chain(actions)
+        })
+        .collect()
+}
+
+fn refused_saves(commit: &str, every_action: bool) -> &'static str {
+    match (commit, every_action) {
+        ("atEverySave", _) => {
+            "every save that doesn't fix this is refused, whatever else it changes"
+        }
+        ("whenItsFieldsChange", true) => {
+            "every action that writes such a record without fixing this is refused, and so is any other save that changes a field this law reads"
+        }
+        ("whenItsFieldsChange", false) => {
+            "a save that changes a field this law reads without fixing this is refused, and so is an action that writes one, even with the same value"
+        }
+        (_, true) => "every action that writes such a record without fixing this is refused",
+        (_, false) => {
+            "an action that writes a field this law reads without fixing this is refused, even with the same value"
+        }
+    }
+}
+
+fn records_in(found: &serde_json::Value, kind: &str) -> Option<String> {
+    let records = found.get(kind)?;
+    let count = records.get("count")?.as_u64().filter(|count| *count > 0)?;
+    let ids: Vec<_> = records
+        .get("recordIds")?
+        .as_array()?
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    let more = if u64::try_from(ids.len()).is_ok_and(|named| named < count) {
+        " and more"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{count} saved record{} ({}{more})",
+        if count == 1 { "" } else { "s" },
+        ids.join(", ")
+    ))
 }
 
 fn missing_lines(report: &serde_json::Value, at: &str) -> String {

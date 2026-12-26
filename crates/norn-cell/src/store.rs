@@ -7,9 +7,9 @@ mod system_write;
 
 pub use install::DefinitionSnapshot;
 pub(crate) use install::preflight_definition_install;
-pub(crate) use marking_changes::links_marked_by_this_release;
 use marking_changes::marked_after_saving;
 pub use marking_changes::{DroppedMarking, MOST_LINKS_COUNTED, MarkingChanges};
+pub(crate) use marking_changes::{active_model, links_marked_by_this_release};
 pub(crate) use optional_fields::is_zero;
 pub use optional_fields::{
     AtomicBackfillSpan, QuantityIntentPin, ReceiptQuantityRequests, ReceiptQuantityResults,
