@@ -3,11 +3,13 @@ use std::sync::{Arc, OnceLock};
 
 use norn_checker::entity_model::{EntityContext, EntityModel};
 use norn_checker::property_codec::{self, PropertyCodecError};
-use norn_checker::{EffectiveKind, EffectiveObjectType, EffectiveProperty, effective_object_types};
+use norn_checker::{
+    ComputedInputs, EffectiveKind, EffectiveObjectType, EffectiveProperty, effective_object_types,
+};
 use norn_ir::{
-    DataQualityOutcome, InterfaceDef, InvariantId, InvariantOwner, JsonValue, ObjectTypeDef,
-    ObjectTypeExtension, ObjectTypeName, PropertyId, PropertyKind, PropertyTypeDef, RuntimeValue,
-    RuntimeValueError, TransitionId, lifecycle_codes,
+    DataQualityOutcome, InterfaceDef, InterfaceName, InvariantId, InvariantOwner, JsonValue,
+    ObjectTypeDef, ObjectTypeExtension, ObjectTypeName, PropertyId, PropertyKind, PropertyTypeDef,
+    RuntimeValue, RuntimeValueError, TransitionId, lifecycle_codes,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +48,7 @@ pub struct TypeCatalog<'a> {
     pub(crate) setting_artifacts: &'a [norn_ir::ArtifactEnvelope],
     types: ObjectTypeIndex<'a>,
     interfaces: BTreeMap<&'a str, &'a InterfaceDef>,
+    stated_interfaces: Option<&'a BTreeMap<String, BTreeSet<InterfaceName>>>,
     extensions: Vec<&'a ObjectTypeExtension>,
     property_types: &'a [PropertyTypeDef],
     work: Arc<DefinitionWork>,
@@ -75,6 +78,7 @@ impl<'a> TypeCatalog<'a> {
             law_artifacts: &[],
             setting_artifacts: &[],
             interfaces: BTreeMap::new(),
+            stated_interfaces: None,
             extensions: Vec::new(),
             property_types: &[],
             work: Arc::default(),
@@ -127,6 +131,15 @@ impl<'a> TypeCatalog<'a> {
     }
 
     #[must_use]
+    pub const fn with_stated_interfaces(
+        mut self,
+        stated: &'a BTreeMap<String, BTreeSet<InterfaceName>>,
+    ) -> Self {
+        self.stated_interfaces = Some(stated);
+        self
+    }
+
+    #[must_use]
     pub fn with_extensions(
         mut self,
         extensions: impl IntoIterator<Item = &'a ObjectTypeExtension>,
@@ -148,6 +161,26 @@ impl<'a> TypeCatalog<'a> {
         object_type: &ObjectTypeName,
     ) -> Option<&EffectiveObjectType> {
         self.effective_model().ok()?.object_types.get(object_type)
+    }
+
+    pub(crate) fn stored_inputs(
+        &self,
+        object_type: &ObjectTypeName,
+        read: impl IntoIterator<Item = PropertyId>,
+    ) -> BTreeSet<PropertyId> {
+        let effective = self.effective_type(object_type);
+        let mut pending: Vec<_> = read.into_iter().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(property) = pending.pop() {
+            if seen.insert(property.clone())
+                && let Some(ComputedInputs::Named(inputs)) = effective
+                    .and_then(|object| object.property(property.as_str()))
+                    .and_then(EffectiveProperty::computed_inputs)
+            {
+                pending.extend(inputs.iter().cloned());
+            }
+        }
+        seen
     }
 
     pub(crate) fn effective_links(
