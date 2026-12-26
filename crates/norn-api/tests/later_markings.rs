@@ -11,12 +11,13 @@ use std::path::Path;
 use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest};
-use norn_cell::engine::NativeEngine;
-use norn_cell::{CommitBatch, FactWriteRow, MAIN_WORLD, MarkingDeclassification, MarkingReveal};
+use norn_cell::engine::{NativeEngine, SqlEngine as _};
+use norn_cell::{CommitBatch, FactWriteRow, MAIN_WORLD, MarkingReveal, StoreOptions};
 use serde_json::{Value, json};
 
 use crate::carried_markings::{Failure, filled, holds, kept, opened, settled};
 use crate::cell_fixture::{demo_scope, put_row, writes};
+use crate::query_support::governed::commit_owned;
 
 const FIRST: &str = "sample.first";
 const SECOND: &str = "sample.second";
@@ -277,9 +278,6 @@ fn a_later_marking_covers_reviews_and_repeated_reveals(tc: hegel::TestCase) {
 
 #[cfg(feature = "native")]
 fn counted(saves: i64, lost: i64) -> Result<Value, Failure> {
-    use norn_cell::StoreOptions;
-    use norn_cell::engine::SqlEngine as _;
-
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("sample.sqlite");
     let mut given = documents(None)?;
@@ -404,30 +402,43 @@ fn step(tc: &hegel::TestCase) -> Step {
     }
 }
 
-fn release(stored: &Path, at: usize, time: u64) -> Result<Option<CommitBatch>, Failure> {
+fn release(stored: &Path, at: usize) -> Result<bool, Failure> {
     let (object_type, id) = RECORDS[at];
-    let store = kept(stored)?;
-    let reader = store.read();
-    let held = reader
-        .effective_markings(MAIN_WORLD, object_type, id, None)?
-        .and_then(|mut markings| markings.remove("cost"))
-        .unwrap_or_default();
-    if held.is_empty() {
-        return Ok(None);
-    }
-    let release = MarkingDeclassification {
-        object_type: object_type.to_owned(),
-        key: id.to_owned(),
-        property: "cost".to_owned(),
-        expected_version: reader.version(MAIN_WORLD, object_type, id)?,
-        markings: held,
-        actor: "officer".to_owned(),
-        reason: "approved".to_owned(),
+    let property = if object_type == SCAN { "graph" } else { "cost" };
+    let (held, version) = {
+        let store = kept(stored)?;
+        let reader = store.read();
+        let held = reader
+            .effective_markings(MAIN_WORLD, object_type, id, None)?
+            .and_then(|mut markings| markings.remove(property))
+            .unwrap_or_default();
+        (held, reader.version(MAIN_WORLD, object_type, id)?)
     };
-    let mut batch = writes(demo_scope().key(), time, Vec::new());
-    batch.events = vec![release.ledger_event()?];
-    batch.marking_declassifications = vec![release];
-    Ok(Some(batch))
+    if held.is_empty() {
+        return Ok(false);
+    }
+    let held = json!(held).to_string();
+    let version = i64::try_from(version)?;
+    let engine = NativeEngine::open(stored, StoreOptions::default())?;
+    for lifted in [
+        "INSERT OR IGNORE INTO _norn_marking_subject (world, object_type, id) SELECT world, object_type, id FROM _norn_marking_snapshot WHERE world='main' AND object_type=?1 AND id=?2 AND version=?3 AND is_current=1 AND ?4<>?5",
+        "INSERT INTO _norn_marking_version (world, object_type, subject, property, version, markings) SELECT world, object_type, subject, ?5, ?3, ?4 FROM _norn_marking_subject WHERE world='main' AND object_type=?1 AND id=?2 ON CONFLICT (world, object_type, subject, property, version) DO UPDATE SET markings=excluded.markings",
+        "DELETE FROM _norn_marking_current WHERE world='main' AND object_type=?1 AND property=?5 AND ?3>0 AND ?4<>'' AND subject IN (SELECT subject FROM _norn_marking_subject WHERE world='main' AND object_type=?1 AND id=?2)",
+        "UPDATE _norn_marking_snapshot AS s SET nonempty_slots=(SELECT COUNT(*) FROM _norn_marking_subject AS m JOIN _norn_marking_current AS c ON c.world=m.world AND c.object_type=m.object_type AND c.subject=m.subject WHERE m.world=s.world AND m.object_type=s.object_type AND m.id=s.id) WHERE s.world='main' AND s.object_type=?1 AND s.id=?2 AND s.version=?3 AND s.is_current=1 AND ?4<>?5",
+        "UPDATE _norn_marking_snapshot AS s SET nonempty_slots=(SELECT COUNT(*) FROM _norn_marking_subject AS m JOIN _norn_marking_version AS v ON v.world=m.world AND v.object_type=m.object_type AND v.subject=m.subject WHERE m.world=s.world AND m.object_type=s.object_type AND m.id=s.id AND v.version=s.version) WHERE s.world='main' AND s.object_type=?1 AND s.id=?2 AND s.version=?3 AND s.is_current=0 AND ?4<>?5",
+    ] {
+        engine.execute(
+            lifted,
+            &[
+                object_type.into(),
+                id.into(),
+                version.into(),
+                held.as_str().into(),
+                property.into(),
+            ],
+        )?;
+    }
+    Ok(true)
 }
 
 fn listed(
@@ -480,31 +491,34 @@ fn feeds_agree(steps: &[(u64, Step)], limit: u64, bounds: [Option<u64>; 2]) -> R
         time = time
             .saturating_add(days.saturating_mul(DAY_MS))
             .saturating_add(1);
-        let rows: Vec<FactWriteRow> = match step {
-            Step::Save(rows) => rows
-                .iter()
-                .filter(|(at, ..)| !removed.contains(&RECORDS[*at]))
-                .map(|(at, label, cost)| row(*at, *label, *cost))
-                .collect(),
+        let commits: Vec<Vec<FactWriteRow>> = match step {
+            Step::Save(rows) => {
+                let rows: BTreeMap<usize, FactWriteRow> = rows
+                    .iter()
+                    .filter(|(at, ..)| !removed.contains(&RECORDS[*at]))
+                    .map(|(at, label, cost)| (*at, row(*at, *label, *cost)))
+                    .collect();
+                vec![rows.into_values().collect()]
+            }
             Step::Rewrite(at, _) if removed.contains(&RECORDS[*at]) => continue,
             Step::Rewrite(at, times) => (0..*times)
-                .map(|time| row(*at, u8::from(time % 2 == 0), Some(1)))
+                .map(|time| vec![row(*at, u8::from(time % 2 == 0), Some(1))])
                 .collect(),
             Step::Remove(at) => {
                 let (object_type, id) = RECORDS[*at];
                 let store = kept(&stored)?;
-                if store.read().object(MAIN_WORLD, object_type, id)?.is_none() {
+                let found = store.read().object(MAIN_WORLD, object_type, id)?;
+                if found.is_none() {
                     continue;
                 }
                 removed.insert(RECORDS[*at]);
-                vec![FactWriteRow::Delete {
+                vec![vec![FactWriteRow::Delete {
                     object_type: object_type.to_owned(),
                     key: id.to_owned(),
-                }]
+                }]]
             }
             Step::Release(at) => {
-                if let Some(batch) = release(&stored, *at, time)? {
-                    filled(&stored, &[], &batch)?;
+                if release(&stored, *at)? {
                     open.insert(RECORDS[*at]);
                 }
                 continue;
@@ -512,15 +526,17 @@ fn feeds_agree(steps: &[(u64, Step)], limit: u64, bounds: [Option<u64>; 2]) -> R
             Step::Mark(_) if marked => continue,
             Step::Mark(place) => {
                 drop(opened(&stored, &with_gold(documents(Some(*place))?)?)?);
+                time = time.saturating_add(5_000);
                 marked = true;
                 continue;
             }
         };
-        if rows.is_empty() {
-            continue;
+        let mut store = kept(&stored)?;
+        for rows in commits.into_iter().filter(|rows| !rows.is_empty()) {
+            open.retain(|record| rows.iter().all(|row| row.target() != *record));
+            time = time.saturating_add(1);
+            (store, _) = commit_owned(store, &writes(demo_scope().key(), time, rows))?;
         }
-        open.retain(|record| rows.iter().all(|row| row.target() != *record));
-        filled(&stored, &[], &writes(demo_scope().key(), time, rows))?;
     }
     let runtime = opened(&stored, &[])?;
     let within: String = ["from", "to"]
