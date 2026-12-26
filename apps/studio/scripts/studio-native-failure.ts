@@ -1,23 +1,27 @@
 type Outcome = { exitCode: number | null; signalCode?: string | number; exitedDueToTimeout?: boolean; stdout: Uint8Array; stderr: Uint8Array }
 
 const snippetLimit = 2000
-const secretName = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY/i
+const secretName = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|COOKIE|DATABASE_URL|(?:API|PRIVATE|ACCESS)KEY|_(?:KEY|PAT)(?:_|$)/i
+const plain = (text: string) => text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -\/]*[@-~]/g, "")
+  .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trim()
 
 function printed(bytes: Uint8Array, env: Readonly<Record<string, string | undefined>>) {
-  const secrets = Object.entries(env).flatMap(([name, value]) => secretName.test(name) && value && value.length >= 6 ? [value] : [])
-    .sort((a, b) => b.length - a.length)
-  const text = secrets.reduce((output, secret) => output.replaceAll(secret, "[hidden]"), new TextDecoder().decode(bytes))
-    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trim()
-  return text.length > snippetLimit ? text.slice(0, snippetLimit / 2) + "\n[…]\n" + text.slice(-snippetLimit / 2) : text
+  const secrets = Object.entries(env).flatMap(([name, value]) => secretName.test(name) && value ? [plain(value)] : [])
+    .filter(secret => secret.length >= 6).sort((a, b) => b.length - a.length)
+  return secrets.reduce((output, secret) => output.replaceAll(secret, "[hidden]"), plain(new TextDecoder().decode(bytes)))
+    .replace(/\b(Bearer\s+)[\w.~+\/=-]+/gi, "$1[hidden]")
 }
+
+const shortened = (text: string) =>
+  text.length > snippetLimit ? text.slice(0, snippetLimit / 2) + "\n[…]\n" + text.slice(-snippetLimit / 2) : text
 
 export function nativeFailure(command: string, result: Outcome, limit: number, env: Readonly<Record<string, string | undefined>> = process.env) {
   const stderr = printed(result.stderr, env), stdout = printed(result.stdout, env)
-  const code = /refused \(\d+\) ([a-z0-9._]+):/i.exec(stdout + stderr)?.[1]
+  const code = /refused \(\d+\) ([a-z0-9._]+):/i.exec(stdout + "\n" + stderr)?.[1]
   const message = result.exitedDueToTimeout ? "Native admission timed out after " + limit / 1000 + " s"
     : result.exitCode === null ? "Native admission stopped by " + (result.signalCode ?? "an unknown signal")
     : "Native admission refused" + (code ? " (" + code + ")" : "")
   const detail = ["norn " + command + ": exit " + (result.exitCode ?? "none") + ", signal " + (result.signalCode ?? "none"),
-    ...(stderr ? ["stderr: " + stderr] : []), ...(stdout ? ["stdout: " + stdout] : [])]
+    ...(stderr ? ["stderr: " + shortened(stderr)] : []), ...(stdout ? ["stdout: " + shortened(stdout)] : [])]
   return Error(message, { cause: Error(detail.join("\n")) })
 }
