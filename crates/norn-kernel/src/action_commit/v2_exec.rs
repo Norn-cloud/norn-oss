@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
@@ -132,6 +132,7 @@ struct V2AttemptContext<'a> {
     today: Date,
 }
 
+const COMPILED_ACTIONS_KEPT: usize = 32;
 const ADMITTED_ALIAS_CACHE_CAP: usize = 16;
 const LABEL_CATALOG_CACHE_CAP: usize = 64;
 
@@ -229,7 +230,7 @@ impl CompiledV2Action {
 }
 
 #[derive(Default)]
-pub(crate) struct CompiledActions(Mutex<BTreeMap<String, Arc<CompiledV2Action>>>);
+pub(crate) struct CompiledActions(Mutex<VecDeque<Arc<CompiledV2Action>>>);
 
 impl std::fmt::Debug for CompiledActions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -239,15 +240,21 @@ impl std::fmt::Debug for CompiledActions {
 
 impl CompiledActions {
     fn get<X>(&self, action: &ActionRoot) -> Result<Arc<CompiledV2Action>, Refused<X>> {
-        if let Ok(held) = self.0.lock()
-            && let Some(compiled) = held.get(&action.action_id)
+        if let Ok(mut held) = self.0.lock()
+            && let Some(at) = held
+                .iter()
+                .position(|compiled| compiled.action.action_id == action.action_id)
+            && let Some(compiled) = held.remove(at)
             && *compiled.action == *action
         {
-            return Ok(Arc::clone(compiled));
+            held.push_front(Arc::clone(&compiled));
+            return Ok(compiled);
         }
         let compiled = Arc::new(CompiledV2Action::new(action)?);
         if let Ok(mut held) = self.0.lock() {
-            held.insert(action.action_id.clone(), Arc::clone(&compiled));
+            held.retain(|other| other.action.action_id != action.action_id);
+            held.push_front(Arc::clone(&compiled));
+            held.truncate(COMPILED_ACTIONS_KEPT);
         }
         Ok(compiled)
     }
