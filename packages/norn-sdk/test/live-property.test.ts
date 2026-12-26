@@ -53,7 +53,7 @@ function opsBetween(before: readonly Row[], after: readonly Row[]): string {
 }
 
 const step = Arbitrary.all({
-  action: literals(["change", "change", "change", "snapshot", "drop", "forgotten", "silent", "check", "ask", "askLost"]),
+  action: literals(["change", "change", "change", "snapshot", "drop", "forgotten", "silent", "unanswered", "check", "ask", "askLost"]),
   packed: literals([true, false]),
   rows: Arbitrary.map(Arbitrary.array(Arbitrary.all({ id: literals(["a", "b", "c", "d", "e"]), amount: between(0, 9) }), { maxLength: 8 }),
     rows => rows.filter((row, index) => rows.findIndex(first => first.id === row.id) === index)),
@@ -126,7 +126,7 @@ test("a screen that follows changes holds exactly what the server holds, once an
         assert.equal(sockets.length, held)
         continue
       }
-      if (action === "drop" || action === "forgotten" || action === "silent") {
+      if (action === "drop" || action === "forgotten" || action === "silent" || action === "unanswered") {
         yield* settle()
         if (action === "silent") {
           client.check()
@@ -135,6 +135,12 @@ test("a screen that follows changes holds exactly what the server holds, once an
         } else sockets.at(-1)!.emit("close", { code: 1006 })
         timers.splice(0).forEach(run => run())
         yield* settle()
+        if (action === "unanswered") {
+          timers.splice(0).forEach(run => run())
+          assert.equal(sockets.at(-1)!.closed, 4000)
+          timers.splice(0).forEach(run => run())
+          yield* settle()
+        }
         rows = next
         version += 1
         sockets.at(-1)!.emit("open")
@@ -250,6 +256,96 @@ test("a page knows since when its answer is waiting until the next answer, refus
     }
     assert.deepEqual(told, expected)
     assert.deepEqual(answers, sent)
+    stop()
+  }),
+)))
+
+test("a client drops an attempt that is never answered, and a closed client stays closed", () => Effect.runPromise(checkProperty(
+  "only the newest attempt can be used, and nothing connects after closing",
+  Arbitrary.all({
+    attempts: Arbitrary.array(literals(["addressSilent", "addressLate", "socketSilent", "refused"]), { maxLength: 6 }),
+    ending: literals(["connecting", "open", "lost", "signedOut", "insideFirst", "insideRetry", "insideLost", "insideSignedOut", "insideStale"]),
+  }),
+  ({ attempts, ending }) => Effect.gen(function* () {
+    const sockets: FakeSocket[] = []
+    const timers: (() => void)[] = []
+    const late: (() => void)[] = []
+    let asked = 0
+    let closing = ending === "insideFirst"
+    const received: string[] = []
+    const client: LiveClient = new LiveClient({
+      url: () => {
+        const kind = attempts[asked]
+        asked += 1
+        if (kind === "addressSilent") return new Promise<string>(() => {})
+        if (kind === "addressLate") return new Promise<string>(done => late.push(() => done("wss://late")))
+        return "wss://studio/api/host/v1/subscribe"
+      },
+      connect: (target) => {
+        const socket = Object.assign(new FakeSocket(target), { protocol: LIVE_CHANGES_PROTOCOL })
+        sockets.push(socket)
+        return socket
+      },
+      schedule: (callback) => timers.push(callback),
+      maxFailures: ending === "insideRetry" ? attempts.length + 1 : Infinity,
+      onState: (state) => {
+        if (!closing || state !== "connecting") return
+        closing = false
+        client.close()
+      },
+    })
+    const settle = () => Effect.promise(() => new Promise(done => { setTimeout(done, 1) }))
+    const run = () => timers.splice(0).forEach(callback => callback())
+    const quiet = function* () {
+      const held = sockets.length
+      for (let turn = 0; turn < 3; turn += 1) {
+        run()
+        late.splice(0).forEach(answer => answer())
+        yield* settle()
+      }
+      assert.equal(sockets.length, held)
+      assert.equal(client.state, "idle")
+    }
+    const stop = client.subscribe("/page", snapshot => received.push(snapshot.digest), {
+      onStale: () => { if (ending === "insideStale") client.close() },
+    })
+    yield* settle()
+    if (ending === "insideFirst") return yield* quiet()
+    for (const kind of attempts) {
+      const held = sockets.length
+      if (kind === "refused") sockets.at(-1)!.emit("close", { code: 1006 })
+      else run()
+      if (kind === "socketSilent") assert.equal(sockets.at(-1)!.closed, 4000)
+      late.splice(0).forEach(answer => answer())
+      yield* settle()
+      assert.equal(sockets.length, held)
+      run()
+      yield* settle()
+    }
+    assert.equal(asked, attempts.length + 1)
+    assert.equal(sockets.filter(socket => socket.url === "wss://late").length, 0)
+    const socket = sockets.at(-1)!
+    for (const old of sockets.slice(0, -1)) old.emit("open")
+    assert.equal(client.state, "connecting")
+    if (ending === "connecting") {
+      client.close()
+      return yield* quiet()
+    }
+    if (ending === "insideRetry") {
+      socket.emit("close", { code: 1006 })
+      assert.equal(client.state, "unavailable")
+      closing = true
+      client.retry()
+      return yield* quiet()
+    }
+    socket.emit("open")
+    const { id } = socket.sent.find(message => (message as { readonly type: string }).type === "subscribe") as { readonly id: string }
+    socket.emit("message", { data: `{"type":"snapshot","id":"${id}","status":200,"digest":"d","at":1,"body":{}}` })
+    assert.deepEqual(received, ["d"])
+    closing = ending === "insideLost" || ending === "insideSignedOut"
+    if (ending !== "open") socket.emit("close", { code: ending === "signedOut" || ending === "insideSignedOut" ? 4401 : 1006 })
+    if (ending === "open" || ending === "lost" || ending === "signedOut") client.close()
+    yield* quiet()
     stop()
   }),
 )))

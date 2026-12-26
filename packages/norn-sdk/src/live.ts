@@ -108,6 +108,7 @@ const OPEN = 1
 const MAX_MESSAGE = 4096
 const SILENT_MS = 30_000
 const CHECK_MS = 5_000
+const CONNECT_MS = 20_000
 const QUIET_MS = 12_000
 const utf8 = new TextEncoder()
 
@@ -152,6 +153,7 @@ export class LiveClient {
   #next = 0n
   #pending = false
   #generation = 0n
+  #attempt = 0n
   #timer: unknown = null
   #watch: unknown = null
   #heard = 0
@@ -251,8 +253,9 @@ export class LiveClient {
     this.#stopTimer()
     this.#failures = 0
     this.#authRetries = 0
+    const generation = this.#generation
     this.#setState("connecting")
-    this.#ensure()
+    if (generation === this.#generation) this.#ensure()
   }
 
   subscribe(path: string, listener: LiveListener, options?: LiveSubscribeOptions): () => void {
@@ -318,6 +321,7 @@ export class LiveClient {
   }
 
   #stopTimer() {
+    this.#attempt += 1n
     for (const timer of [this.#timer, this.#watch]) {
       if (timer !== null && this.#options.schedule === undefined) clearTimeout(timer as ReturnType<typeof setTimeout>)
     }
@@ -342,6 +346,20 @@ export class LiveClient {
       socket.close(4000, "silent")
       this.#lost(1006)
     }, SILENT_MS / 3)
+  }
+
+  #watchConnecting() {
+    const attempt = ++this.#attempt
+    this.#watch = this.#later(() => {
+      if (attempt !== this.#attempt) return
+      const socket = this.#socket
+      this.#generation += 1n
+      this.#pending = false
+      this.#socket = null
+      this.#watch = null
+      socket?.close(4000, "silent")
+      this.#lost(1006)
+    }, CONNECT_MS)
   }
 
   #setBehind(entry: Entry, since: number | null) {
@@ -420,7 +438,9 @@ export class LiveClient {
     const generation = this.#generation
     this.#pending = true
     this.#hook()
+    this.#watchConnecting()
     this.#setState("connecting")
+    if (generation !== this.#generation) return
     const connect = this.#options.connect ?? ((target: string) => new WebSocket(target, [LIVE_CHANGES_PROTOCOL, LIVE_PROTOCOL]) as unknown as SocketLike)
     void Promise.resolve(this.#options.url()).then(url => generation === this.#generation ? connect(url) : undefined).then(
       (socket) => {
@@ -443,6 +463,7 @@ export class LiveClient {
     socket.addEventListener("open", () => {
       if (this.#socket !== socket) return
       this.#heard = Date.now()
+      this.#stopTimer()
       if (this.#speaksChanges()) this.#watchSilence(socket)
       this.#setState("open")
       for (const entry of this.#entries.values()) this.#sendSubscribe(entry)
@@ -567,24 +588,26 @@ export class LiveClient {
   }
 
   #lost(code: number) {
+    const generation = this.#generation
     this.#byId.clear()
     this.#stopTimer()
     this.#point = undefined
     this.#forgetSnapshots()
+    if (generation !== this.#generation) return
     if (this.#entries.size === 0) return this.#setState("idle")
     if (code === 4401) {
       this.#authRetries += 1
       if (this.#authRetries === 1) {
         this.#setState("connecting")
-        this.#ensure()
+        if (generation === this.#generation) this.#ensure()
         return
       }
     }
     this.#failures += 1
     if (this.#failures >= (this.#options.maxFailures ?? 5)) return this.#setState("unavailable")
     this.#setState("connecting")
+    if (generation !== this.#generation) return
     const wait = (this.#options.delay ?? ((attempt: number) => Math.min(30_000, 1000 * 2 ** (attempt - 1))))(this.#failures)
-    const generation = this.#generation
     this.#timer = this.#later(() => {
       if (generation !== this.#generation) return
       this.#timer = null
