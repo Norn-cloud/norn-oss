@@ -63,15 +63,10 @@ fn labels<E: SqlEngine>(
     id: &str,
     version: Option<u64>,
 ) -> Option<Markings> {
-    let occurrence = reader
-        .fact_occurrence_markings(MAIN_WORLD, object_type, id, version)
+    let (markings, occurrence) = reader
+        .field_and_occurrence_markings(MAIN_WORLD, object_type, id, version)
         .ok()??;
-    if !occurrence.is_empty() {
-        return None;
-    }
-    reader
-        .effective_markings(MAIN_WORLD, object_type, id, version)
-        .ok()?
+    occurrence.is_empty().then_some(markings)
 }
 
 fn unmarked(property: &str, historical: &Markings, current: &Markings) -> bool {

@@ -350,13 +350,11 @@ fn marks<E: SqlEngine>(
 ) -> Result<BTreeMap<String, BTreeSet<String>>, norn_cell::CellError> {
     let unknown = || UNKNOWN_LINEAGE.to_owned();
     let (object_type, id) = (key.object_type.as_str(), key.key.as_str());
-    let occurrence =
-        reader.fact_occurrence_markings(MAIN_WORLD, object_type, id, Some(version.0))?;
-    let snapshot = match occurrence {
-        Some(_) => reader.effective_markings(MAIN_WORLD, object_type, id, Some(version.0))?,
-        None => None,
-    };
-    let mut row = occurrence.unwrap_or_default();
+    let (snapshot, mut row) =
+        match reader.field_and_occurrence_markings(MAIN_WORLD, object_type, id, Some(version.0))? {
+            Some((markings, occurrence)) => (Some(markings), occurrence),
+            None => (None, BTreeSet::new()),
+        };
     if snapshot.is_none() {
         row.insert(unknown());
     }

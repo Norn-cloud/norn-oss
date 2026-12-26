@@ -435,8 +435,8 @@ pub(crate) fn predicate_filter_lineage_markings<E: SqlEngine>(
             continue;
         }
         for rec in &records {
-            let Some(occ) =
-                reader.fact_occurrence_markings(world, &rec.object_type, &rec.id, None)?
+            let Some((snap, occ)) =
+                reader.lineage_and_occurrence(world, &rec.object_type, &rec.id, None)?
             else {
                 labels.insert("norn.unknown-lineage".to_owned());
                 continue;
@@ -445,11 +445,6 @@ pub(crate) fn predicate_filter_lineage_markings<E: SqlEngine>(
             if inspected.is_empty() {
                 continue;
             }
-            let Some(snap) = reader.lineage_markings(world, &rec.object_type, &rec.id, None)?
-            else {
-                labels.insert("norn.unknown-lineage".to_owned());
-                continue;
-            };
             let on_row = reader
                 .model()
                 .effective_property_markings(&rec.object_type)?;

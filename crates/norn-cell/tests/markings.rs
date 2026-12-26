@@ -439,33 +439,40 @@ fn legacy_sparse_fact_with_marking_slots_is_not_adopted_as_unmarked() {
 
 #[test]
 fn unknown_persisted_marking_property_is_not_treated_as_unmarked() {
-    let dir = tempfile::tempdir().expect("dir");
-    let path = dir.path().join("cell.sqlite");
-    let m = contact_model("email", &[CONTACT]);
-    let mut store = open(&path, &m);
-    store.bind("scope", SCOPE).expect("scope");
-    write(
-        &mut store,
-        1,
-        vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
-    );
-    drop(store);
+    for (table, version) in [
+        ("_norn_marking_current", None),
+        ("_norn_marking_version", Some(1)),
+    ] {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("cell.sqlite");
+        let m = contact_model("email", &[CONTACT]);
+        let mut store = open(&path, &m);
+        store.bind("scope", SCOPE).expect("scope");
+        write(
+            &mut store,
+            1,
+            vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
+        );
+        assert!(eff(&store, CONTACT_TYPE, "contact", version).contains_key("email"));
+        drop(store);
 
-    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
-    eng.execute(
-        "UPDATE _norn_marking_current SET property = 'email_typo' WHERE property = 'email'",
-        &[],
-    )
-    .expect("corrupt");
+        let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+        eng.execute(
+            &format!("UPDATE {table} SET property = 'email_typo' WHERE property = 'email'"),
+            &[],
+        )
+        .expect("corrupt");
 
-    let store = open(&path, &m);
-    assert!(
-        store
-            .read()
-            .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", None)
-            .expect("read")
-            .is_none()
-    );
+        let store = open(&path, &m);
+        assert!(
+            store
+                .read()
+                .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", version)
+                .expect("read")
+                .is_none(),
+            "{table}"
+        );
+    }
 }
 
 #[test]
