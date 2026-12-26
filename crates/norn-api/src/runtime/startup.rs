@@ -1109,8 +1109,9 @@ mod tests {
         ]);
         pack.push(stamps(version, &[]));
         let mut sealed = found(&mut pack, "depot.markings.entity", "/payload/markings/0")?.clone();
-        sealed["id"] = json!("depot.sealed");
-        sealed["label"] = json!("depot.sealed");
+        for member in ["id", "label"] {
+            *sealed.get_mut(member).ok_or("no such member")? = json!("depot.sealed");
+        }
         found(&mut pack, "depot.markings.entity", "/payload/markings")?
             .as_array_mut()
             .ok_or("no markings")?
