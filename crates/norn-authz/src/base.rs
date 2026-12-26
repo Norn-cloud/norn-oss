@@ -23,13 +23,13 @@ pub const NORN_BASE_SCHEMA: &str = "namespace Norn {
 
 #[derive(Debug)]
 pub(crate) struct RuntimeAuthzSchema {
-    schema: Schema,
+    validator: Validator,
     entity_types: HashMap<String, EntityTypeName>,
 }
 
 impl RuntimeAuthzSchema {
     pub(crate) fn cedar(&self) -> &Schema {
-        &self.schema
+        self.validator.schema()
     }
 
     pub(crate) fn lookup_entity_type(&self, object_type: &str) -> Option<&EntityTypeName> {
@@ -42,7 +42,6 @@ struct AuthzSchemaInner {
     runtime: Arc<RuntimeAuthzSchema>,
     fragments: Vec<SchemaFragment>,
     narrower: OnceLock<Option<SchemaNarrower>>,
-    validator: OnceLock<Validator>,
 }
 
 #[derive(Debug, Clone)]
@@ -110,12 +109,11 @@ impl AuthzSchema {
         Ok(Self {
             inner: Arc::new(AuthzSchemaInner {
                 runtime: Arc::new(RuntimeAuthzSchema {
-                    schema,
+                    validator: Validator::new(schema),
                     entity_types,
                 }),
                 fragments,
                 narrower: OnceLock::new(),
-                validator: OnceLock::new(),
             }),
         })
     }
@@ -132,9 +130,7 @@ impl AuthzSchema {
     }
 
     pub(crate) fn validator(&self) -> &Validator {
-        self.inner
-            .validator
-            .get_or_init(|| Validator::new(self.inner.runtime.schema.clone()))
+        &self.inner.runtime.validator
     }
 }
 

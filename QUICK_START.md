@@ -48,9 +48,14 @@ cargo build --locked --release -p norn-cli
 export PATH="${CARGO_TARGET_DIR:-$PWD/target}/release:$PATH"
 ```
 
-The binary is at `target/release/norn` (or under `CARGO_TARGET_DIR`). You can
-also install a tagged CLI with
-`cargo install --locked --git https://github.com/Norn-cloud/norn-oss --tag TAG norn-cli`.
+The binary is at `target/release/norn` (or under `CARGO_TARGET_DIR`). To
+install a tagged CLI instead, check out the tag and install from inside the
+checkout, because the build reads its `.cargo/config.toml`:
+
+```sh
+git checkout TAG
+cargo install --locked --path crates/norn-cli
+```
 
 For TypeScript SDK declarations, install Bun dependencies in `tools/norn-ts`
 and run its `codegen` command.
