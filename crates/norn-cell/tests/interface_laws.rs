@@ -3,7 +3,8 @@ use std::error::Error;
 
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
 use norn_cell::{
-    CellError, HostStore, Model, SqliteCell, kernel_record_types_recording_claim_deltas,
+    CellError, HostStore, Model, SqliteCell, StoreOptions,
+    kernel_record_types_recording_claim_deltas,
 };
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{
@@ -18,6 +19,7 @@ use norn_kernel::{
     FactEvent, FactKey, FactMutation, FactVersion, FactWrite, LogicalTime, World, commit_action,
 };
 use serde_json::{Value, from_value, json};
+use tempfile::TempDir;
 
 use crate::builders::{install_input, put_row, writes_batch};
 use crate::governed::GovernedCommit as _;
@@ -327,6 +329,16 @@ fn shelf_set(object: &Value, form: &Value) -> Value {
     artifacts.collect()
 }
 
+fn without_laws(artifacts: &Value) -> Value {
+    let mut artifacts = artifacts.clone();
+    for doc in artifacts.as_array_mut().into_iter().flatten() {
+        if let Some(laws) = doc.pointer_mut("/payload/interface/invariants") {
+            *laws = json!([]);
+        }
+    }
+    artifacts
+}
+
 fn shelf_model(artifacts: &Value, stated: &StatedMarkings) -> TestResult<Model> {
     let artifacts = artifacts.as_array().ok_or("artifacts")?;
     let members = |pointer: &'static str| -> Value {
@@ -344,6 +356,24 @@ fn shelf_model(artifacts: &Value, stated: &StatedMarkings) -> TestResult<Model> 
         setting_artifacts: Vec::new(),
     };
     Ok(Model::from_snapshot(&snapshot, stated)?)
+}
+
+fn stocked_shelf(folder: &TempDir, set: &Value, markings: &StatedMarkings) -> TestResult<Cell> {
+    let path = folder.path().join("cell.sqlite");
+    let earlier = shelf_model(&without_laws(set), markings)?;
+    let mut store = HostStore::open(&path, earlier, StoreOptions::default())?;
+    let old: JsonObject = [("on_hand".to_owned(), 4_i64.into())].into();
+    store.commit(&writes_batch(SCOPE, 1, vec![put_row(SHELF, "old", old)]))?;
+    drop(store);
+    let model = shelf_model(set, markings)?;
+    let store = HostStore::open(&path, model, StoreOptions::default())?;
+    let mut cell: Cell = SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
+    cell.advance_to(LogicalTime::from_millis(NOW_MS));
+    let saved = cell.load(&FactKey::new(SHELF, "old"))?;
+    let on_hand = saved.values.as_ref().and_then(|held| held.get("on_hand"));
+    assert_eq!(saved.version, FactVersion(1));
+    assert_eq!(on_hand, Some(&RuntimeValue::from(4_i64)));
+    Ok(cell)
 }
 
 #[test]
@@ -374,14 +404,9 @@ fn a_commit_holds_a_record_to_the_interfaces_an_action_would() -> TestResult {
                     let governed = V2Policy::interface_laws(&artifacts)?
                         .get(&ObjectTypeName(SHELF.to_owned()))
                         .is_some_and(|laws| !laws.is_empty());
-                    let model = shelf_model(&set, &StatedMarkings::of_artifacts(&artifacts)?)?;
-                    let mut store = HostStore::open_in_memory(model)?;
-                    store.bind("scope", SCOPE)?;
-                    let old: JsonObject = [("on_hand".to_owned(), 4_i64.into())].into();
-                    let row = put_row(SHELF, "old", old);
-                    store.commit(&writes_batch(SCOPE, 1, vec![row]))?;
-                    let mut cell: Cell = SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
-                    cell.advance_to(LogicalTime::from_millis(NOW_MS));
+                    let folder = tempfile::tempdir()?;
+                    let markings = StatedMarkings::of_artifacts(&artifacts)?;
+                    let mut cell = stocked_shelf(&folder, &set, &markings)?;
                     let mut save = |id: &str, on_hand: i64| -> Result<(), String> {
                         let key = FactKey::new(SHELF, id);
                         let saved = cell.load(&key).map_err(|error| error.to_string())?;
