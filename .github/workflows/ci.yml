@@ -758,13 +758,9 @@ jobs:
         run: bun scripts/ci/test-report.ts "$RUNNER_TEMP/tests"
 
   studio:
-    name: ${{ matrix.part == 'tests' && 'studio tests' || 'studio' }}
+    name: studio
     needs: plan
     if: ${{ needs.plan.outputs.studio == 'true' && needs.plan.outputs.promoted_run_id == '' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [checks, tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -817,7 +813,7 @@ jobs:
           python3 scripts/tools/install-exact.py --archive "$RUNNER_TEMP/exact-tools/exact-tools.tar.gz" \
             --sha256 ed84ae5da583aa03aec18e6589843a068ebaf422ec1df341e0b7505f76846527 --checkout "$EXACT_CHECKOUT"
       - name: Contracts
-        if: ${{ matrix.part == 'checks' && !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         working-directory: apps/studio
         run: |
           set -euo pipefail
@@ -829,19 +825,19 @@ jobs:
           bun "$tsc" --noEmit --strict --target esnext --module esnext --moduleResolution bundler \
             --allowImportingTsExtensions --skipLibCheck --lib esnext,dom app.ts
       - name: Interface lint
-        if: ${{ matrix.part == 'checks' && !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         working-directory: apps/studio
         run: UI_LINT_BASE="$BASE" bun scripts/check-ui-lint.ts
       - name: API coverage
-        if: ${{ matrix.part == 'checks' && !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         working-directory: apps/studio
         run: NORN_COVERAGE_BASE="$BASE" bun scripts/coverage-admission.ts
       - name: Types and authoring
-        if: ${{ matrix.part == 'checks' && !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         working-directory: apps/studio
         run: UI_LINT_BASE="$BASE" NORN_COVERAGE_BASE="$BASE" bun run check:authoring
       - name: Studio tests
-        if: ${{ matrix.part == 'tests' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         working-directory: apps/studio
         run: bun run test
 
