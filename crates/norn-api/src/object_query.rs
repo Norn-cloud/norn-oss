@@ -926,26 +926,14 @@ impl Cursor {
     }
 
     pub(crate) fn sealed(version: (u64, Option<(u64, u64)>)) -> String {
-        static ISSUED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let issued = ISSUED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let salt = norn_cell::compute::lineage::keyed_lineage_handle(
+        norn_cell::compute::lineage::keyed_lineage_handle(
             CURSOR_KEY,
-            &format!("salt:{issued}:{version:?}"),
-        );
-        format!("{salt}.{}", Self::version_digest(&salt, version))
+            &format!("version:{version:?}"),
+        )
     }
 
     pub(crate) fn continues(&self, version: (u64, Option<(u64, u64)>)) -> bool {
-        self.r
-            .split_once('.')
-            .is_some_and(|(salt, digest)| digest == Self::version_digest(salt, version))
-    }
-
-    fn version_digest(salt: &str, version: (u64, Option<(u64, u64)>)) -> String {
-        norn_cell::compute::lineage::keyed_lineage_handle(
-            CURSOR_KEY,
-            &format!("version:{salt}:{version:?}"),
-        )
+        self.r == Self::sealed(version)
     }
 
     pub(crate) fn actor_digest(actor: &str) -> String {
