@@ -366,7 +366,7 @@ pub(crate) fn compared<E: SqlEngine>(
 }
 
 pub(crate) fn marks<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &crate::host::Reads<'_, E>,
     reader: &str,
     records: &[&NornQueriedRecord],
 ) -> Result<Vec<Option<String>>, Refusal> {
@@ -378,9 +378,7 @@ pub(crate) fn marks<E: SqlEngine>(
         .receipt_handle_key()
         .map_err(Refusal::host)?;
     let mut declared = BTreeMap::new();
-    let version = {
-        let cell = host.cell()?;
-        let store = cell.owner();
+    let version = host.with_store(|store| {
         for record in records {
             if !declared.contains_key(&record.object_type) {
                 let names = properties(store, &record.object_type)?;
@@ -390,8 +388,8 @@ pub(crate) fn marks<E: SqlEngine>(
         store
             .read()
             .active_definitions_version()
-            .map_err(Refusal::host)?
-    };
+            .map_err(Refusal::host)
+    })?;
     let Some(version) = version else {
         return Ok(unmarked);
     };
