@@ -150,16 +150,12 @@ fn marked<E: SqlEngine>(
     name: &str,
 ) -> Result<bool, Refusal> {
     let (object_type, id) = (row.object_type.as_str(), row.id.as_str());
-    let fields = reader
-        .effective_markings(MAIN_WORLD, object_type, id, version)
+    let recorded = reader
+        .recorded_markings(MAIN_WORLD, object_type, id, version)
         .map_err(|_error| not_found())?;
-    let occurrence = reader
-        .fact_occurrence_markings(MAIN_WORLD, object_type, id, version)
-        .map_err(|_error| not_found())?;
-    Ok(occurrence.is_none_or(|ids| !ids.is_empty())
-        || fields
-            .and_then(|mut fields| fields.remove(name))
-            .is_none_or(|ids| !ids.is_empty()))
+    Ok(recorded.is_none_or(|(mut fields, occurrence)| {
+        !occurrence.is_empty() || fields.remove(name).is_none_or(|ids| !ids.is_empty())
+    }))
 }
 
 fn absent<T>(found: Result<Option<T>, Refusal>) -> Result<Option<T>, Refusal> {

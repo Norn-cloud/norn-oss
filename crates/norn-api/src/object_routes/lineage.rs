@@ -225,14 +225,8 @@ pub(super) fn withheld_fields<E: SqlEngine>(
     revealed: &BTreeSet<String>,
 ) -> Result<Option<BTreeSet<String>>, Refusal> {
     let (ty, id) = (&row.object_type, &row.id);
-    let Some(fields) = reader
-        .effective_markings(MAIN_WORLD, ty, id, version)
-        .map_err(|_error| not_found())?
-    else {
-        return Ok(None);
-    };
-    let Some(occurrence) = reader
-        .fact_occurrence_markings(MAIN_WORLD, ty, id, version)
+    let Some((fields, occurrence)) = reader
+        .recorded_markings(MAIN_WORLD, ty, id, version)
         .map_err(|_error| not_found())?
     else {
         return Ok(None);

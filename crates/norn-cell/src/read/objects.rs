@@ -364,7 +364,10 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             let (table, historical) = if current {
                 (MARKING_CURRENT, "")
             } else {
-                (MARKING_VERSION, " AND m.version = ?4")
+                (
+                    MARKING_VERSION,
+                    " AND m.version = ?4 AND m.property IN (SELECT value FROM json_each(?5))",
+                )
             };
             let sql = format!(
                 r#"SELECT {} FROM "{MARKING_SUBJECT}" AS ms
@@ -373,10 +376,11 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
                    ORDER BY m.property"#,
                 SLOT_COLUMNS.join(", ")
             );
+            let slots = if current { None } else { Some(self.slot_names(object_type)?) };
             let parameters: &[_] = if current {
                 params_ref![world, object_type, id]
             } else {
-                params_ref![world, object_type, id, v_sql]
+                params_ref![world, object_type, id, v_sql, slots]
             };
             let rows = self.conn.query_ref(&sql, parameters)?;
             self.decode_marking_slots_with_occurrence(
@@ -387,6 +391,16 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         })
     }
 
+    fn slot_names(&self, object_type: &str) -> Result<String, CellError> {
+        let contract = self.model.query_contract(object_type)?;
+        let properties = contract
+            .properties
+            .iter()
+            .map(|property| property.id.as_str());
+        let names: Vec<&str> = properties.chain([MARKING_OCCURRENCE]).collect();
+        Ok(serde_json::to_string(&names)?)
+    }
+
     pub fn effective_markings(
         &self,
         world: &str,
@@ -394,10 +408,26 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         id: &str,
         version: Option<u64>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
+        Ok(self
+            .recorded_markings(world, object_type, id, version)?
+            .map(|(markings, _)| markings))
+    }
+
+    pub fn recorded_markings(
+        &self,
+        world: &str,
+        object_type: &str,
+        id: &str,
+        version: Option<u64>,
+    ) -> Result<Option<(EffectiveMarkings, BTreeSet<String>)>, CellError> {
         self.conn.read_snapshot(|| {
-            self.joined_markings(world, object_type, id, version)?
-                .map(|(stored, _)| self.protected_markings(world, object_type, id, version, stored))
-                .transpose()
+            let Some((stored, occurrence)) =
+                self.joined_markings(world, object_type, id, version)?
+            else {
+                return Ok(None);
+            };
+            let markings = self.protected_markings(world, object_type, id, version, stored)?;
+            Ok(Some((markings, occurrence)))
         })
     }
 

@@ -1127,15 +1127,13 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let identity = self.model.identity_properties(ty)?;
         let live = reader.version(self.world, ty, id)? == read.expected.0;
         for ver in std::iter::once(Some(read.expected.0)).chain(live.then_some(None)) {
-            labels.extend(
-                reader
-                    .fact_occurrence_markings(self.world, ty, id, ver)?
-                    .unwrap_or_else(unknown_lineage),
-            );
-            let Some(snap) = reader.lineage_markings(self.world, ty, id, ver)? else {
+            let Some((snap, occurrence)) =
+                reader.lineage_and_occurrence(self.world, ty, id, ver)?
+            else {
                 labels.extend(unknown_lineage());
                 continue;
             };
+            labels.extend(occurrence);
             let ops = properties
                 .iter()
                 .filter(|p| !p.is_empty() && (!live || ver.is_none()));
@@ -1427,15 +1425,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         } else {
             Some(version)
         };
-        let Some(snap) = reader.lineage_markings(self.world, &concrete, key, selected)? else {
+        let Some((snap, mut labels)) =
+            reader.lineage_and_occurrence(self.world, &concrete, key, selected)?
+        else {
             return Ok(unknown_lineage());
         };
-        let mut labels: BTreeSet<_> = snap.into_values().flatten().collect();
-        labels.extend(
-            reader
-                .fact_occurrence_markings(self.world, &concrete, key, selected)?
-                .unwrap_or_else(unknown_lineage),
-        );
+        labels.extend(snap.into_values().flatten());
         Ok(labels)
     }
 

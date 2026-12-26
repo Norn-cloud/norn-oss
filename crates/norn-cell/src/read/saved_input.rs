@@ -172,8 +172,20 @@ impl<E: SqlEngine> HostReader<'_, E> {
         version: Option<u64>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
         Ok(self
+            .lineage_and_occurrence(world, object_type, id, version)?
+            .map(|(markings, _)| markings))
+    }
+
+    pub(crate) fn lineage_and_occurrence(
+        &self,
+        world: &str,
+        object_type: &str,
+        id: &str,
+        version: Option<u64>,
+    ) -> Result<Option<(EffectiveMarkings, Labels)>, CellError> {
+        Ok(self
             .joined_markings(world, object_type, id, version)?
-            .map(|(stored, _)| stored.0))
+            .map(|(stored, occurrence)| (stored.0, occurrence)))
     }
 
     pub(super) fn committed_labels(

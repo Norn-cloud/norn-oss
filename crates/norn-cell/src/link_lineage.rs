@@ -131,7 +131,7 @@ pub(crate) fn fact_property_markings<E: SqlEngine>(
     properties: Option<&[&str]>,
 ) -> Result<Option<BTreeSet<String>>, CellError> {
     let unknown = || "norn.unknown-lineage".to_owned();
-    let Some(mut labels) = reader.fact_occurrence_markings(
+    let Some((snap, mut labels)) = reader.recorded_markings(
         crate::MAIN_WORLD,
         key.object_type.as_str(),
         &key.key,
@@ -139,16 +139,6 @@ pub(crate) fn fact_property_markings<E: SqlEngine>(
     )?
     else {
         return Ok(Some(BTreeSet::from([unknown()])));
-    };
-    let Some(snap) = reader.effective_markings(
-        crate::MAIN_WORLD,
-        key.object_type.as_str(),
-        &key.key,
-        Some(version.0),
-    )?
-    else {
-        labels.insert(unknown());
-        return Ok(Some(labels));
     };
     match properties {
         Some(props) => {
