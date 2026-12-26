@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Arbitrary, Effect, between, checkProperty, constantFrom, literals } from "../../../tools/norn-ts/test/property.ts"
+import { cashCount } from "../exact/cash-count.ts"
 import { receivables } from "../exact/receivables.ts"
 import { reportKeeper, shownReport } from "../exact/shown-reports.ts"
 import { workStream } from "../exact/studio-work-stream.ts"
@@ -65,7 +66,7 @@ component App
 
 const places = ["empty queue", "queue", "record", "chosen record"] as const
 const outages = ["session outage", "session limit", "record outage", "unreachable host"] as const
-const denials = ["signed out", "forbidden", "stale session", "another workspace", "record forbidden", "record stale"] as const
+const denials = ["signed out", "forbidden", "stale session", "another workspace", "record forbidden", "record stale", "refusal after an outage", "refusal before an outage"] as const
 const drops = { "network drop": { kind: "Network", status: 0 }, "timeout": { kind: "Timeout", status: 0 },
   "host restart": { kind: "Response", status: 503 }, "closed stream": { kind: "Response", status: 200 } } as const
 const refusals = [401, 403, 409] as const
@@ -121,6 +122,11 @@ const statuses: Partial<Record<Fault, readonly [path: string, status: number]>> 
 }
 const refusing = (fault: Fault): Send => async path => {
   if (fault === "unreachable host") throw new TypeError("fetch failed")
+  if (path !== "/api/me" && (fault === "refusal after an outage" || fault === "refusal before an outage")) {
+    const outage = path.includes("receivables.Receivable")
+    if (outage === (fault === "refusal before an outage")) await Bun.sleep(0)
+    return new Response(null, { status: outage ? 503 : 403 })
+  }
   const failed = statuses[fault]
   if (failed && failed[0] === (path === "/api/me" ? "me" : "records")) return new Response(null, { status: failed[1] })
   return Response.json(fault === "another workspace" ? { ...profile, revision: "2" } : profile)
@@ -220,7 +226,7 @@ async function play(input: Case) {
   const sealed = (moment: string) =>
     assert(shownReport("report") || !screen.text().includes(openedValue), `An opened value stayed on screen ${moment}: ${screen.text()}`)
   const hold = (moment: string, ids: readonly string[] = ["work-import"]) => {
-    sealed(moment)
+    assert(!screen.text().includes(openedValue), `An opened value stayed beside an open import ${moment}: ${screen.text()}`)
     for (const id of ids) assert(screen.find(id), `${id} closed ${moment}: ${screen.text()}`)
   }
   const apply = async (moment: string, changes: readonly Update[], ids?: readonly string[]) => {
@@ -505,3 +511,53 @@ async function historyRead({ status, company }: { status: number; company: boole
 
 test("a refused step history ends access and an outage only hides the history", () =>
   Effect.runPromise(checkProperty("history refusals end access", historyReplies, input => Effect.promise(() => historyRead(input)), { runs: 200, seed: 20261226 })), 30_000)
+
+const parallel = {
+  receivables: { profile, types: ["Receivable", "BuyerReport", "EvidenceRequest", "BankCredit", "CreditSource", "AllocationProposal"] },
+  "cash-count": { profile: { ...profile, roles: ["supervisor"], operationPages: [{
+    id: "cash-count", title: "Cash count", size: 12, source: "treasury.CashAccount", definition: "a".repeat(64), accent: "indigo",
+    bindings: [{ action: "treasury.close_shift", scope: "record", after: "record", roles: ["supervisor"], ids: ["account"], inputs: [] }],
+  }] }, types: ["CashAccount", "CashCount", "CountReview", "CountVariance"] },
+} as const
+type Race = { readonly page: keyof typeof parallel; readonly outage: number; readonly refusal: number; readonly from: number; readonly gap: number
+  readonly order: "outage first" | "refusal first" | "outage only"; readonly company: boolean }
+const races: Arbitrary.Arbitrary<Race> = Arbitrary.all({ page: constantFrom(["receivables", "cash-count"] as const),
+  outage: constantFrom([0, 408, 425, 429, 500, 502, 503, 504]), refusal: constantFrom([400, 401, 403, 404, 409, 410]),
+  from: between(0, 5), gap: between(1, 3), order: constantFrom(["outage first", "refusal first", "outage only"] as const), company: literals([true, false]) })
+
+async function race({ page, outage, refusal, from, gap, order, company }: Race, stalled = false) {
+  const { profile: member, types } = parallel[page]
+  const failing = types[from % types.length]!, refused = types[(from + gap) % types.length]!
+  const waiting = new Map<string, ReturnType<typeof deferred<Response>>>()
+  const direct: Send = async path => {
+    if (path === "/api/me") return Response.json(member)
+    const objectType = decodeURIComponent(new URL(path, origin).pathname.split("/").at(-1)!), reply = deferred<Response>()
+    waiting.set(objectType.split(".")[1]!, reply)
+    return reply.promise
+  }
+  const turn = async () => { for (let step = 0; step < 3; step++) await Bun.sleep(0) }
+  reportKeeper()("report", "opened")
+  const adapters = [receivables, cashCount]
+  const loading = loadQueue(company ? companySession(direct) : direct, adapters, page, workSession(member, adapters).pin, "", "", 0, "all").catch(unavailableQueue)
+  await turn()
+  assert.deepEqual([...waiting.keys()].sort(), [...types].sort(), "The reads did not start together")
+  const fail = () => outage ? waiting.get(failing)!.resolve(new Response(null, { status: outage })) : waiting.get(failing)!.reject(new TypeError("fetch failed"))
+  const refuse = () => waiting.get(refused)!.resolve(new Response(null, { status: refusal }))
+  const steps = order === "outage first" ? [fail, refuse] : order === "refusal first" ? [refuse, fail] : [fail]
+  for (const step of steps) {
+    step()
+    await turn()
+  }
+  const denied = order !== "outage only"
+  if (!denied && !stalled) for (const type of types) if (type !== failing) waiting.get(type)!.resolve(new Response(null, { status: 503 }))
+  const queue = await loading
+  assert.equal(queue.available, false)
+  assert.equal(queue.denied, denied, `${order}: ${outage} and ${refusal} on ${page}`)
+  assert.equal(!!shownReport("report"), !denied, `Opened values after ${order}: ${outage} and ${refusal} on ${page}`)
+}
+
+test("a refused read ends access whichever parallel read fails first", () =>
+  Effect.runPromise(checkProperty("refusals outrank outages", races, input => Effect.promise(() => race(input)), { runs: 200, seed: 20261226 })), 30_000)
+
+test("an outage still shows when another read never answers", () =>
+  race({ page: "receivables", outage: 503, refusal: 403, from: 0, gap: 1, order: "outage only", company: false }, true), 10_000)

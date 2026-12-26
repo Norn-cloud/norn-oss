@@ -273,6 +273,26 @@ export function workRequest(send:Send,active:ReturnType<typeof workSession>) {
   return {request,read}
 }
 
+const siblingWaitMs = 2000
+
+function parallelReads(read: WorkContext["read"]): WorkContext["read"] {
+  const started: Promise<CellRow[]>[] = []
+  return async type => {
+    const reading = read(type)
+    started.push(reading)
+    try { return await reading }
+    catch (error) {
+      if (error instanceof AccessEnded) throw error
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const expired = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined),siblingWaitMs) })
+      const settled = await Promise.race([Promise.allSettled(started),expired])
+      clearTimeout(timer)
+      const refused = settled?.flatMap(result => result.status === "rejected" && result.reason instanceof AccessEnded ? [result.reason] : [])
+      throw refused?.[0] ?? error
+    }
+  }
+}
+
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
   {snapshot,detail = ""}: {snapshot?: ReturnType<typeof workSession>; detail?: string} = {}) {
   const check = () => currentWork(send,adapters,expected)
@@ -287,7 +307,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     actor: active.actor, roles: active.roles, practice: active.practice,
     ...(active.assignees ? {assignees:active.assignees} : {}),
     ...(active.clock ? {clock:active.clock} : {}),
-    read: async type => {
+    read: parallelReads(async type => {
       if (!type.startsWith(adapter.namespace + ".")) throw Error("Wrong application")
       const data = await readRows(read, active.org + "/" + active.env, type)
       incomplete ||= data.incomplete
@@ -307,7 +327,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
         })
       }
       return data.rows
-    },
+    }),
   }
   const timeline = async (reference:string) => {
     return readRows(read,active.org + "/" + active.env,adapter.namespace + ".StepEvent",reference)
