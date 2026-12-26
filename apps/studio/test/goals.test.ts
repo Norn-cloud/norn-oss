@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { workspaceScope } from "../exact/dashboard.ts"
@@ -10,14 +10,16 @@ const source = join(import.meta.dir, "../../../crates/norn-cli/tests/fixtures/v2
 const me = { user: { id: "reader" }, organization: { id: "local", role: "member" }, environmentId: "dev" }
 const pin = JSON.stringify(workspaceScope(me))
 const query = "?orgId=local&environmentId=dev"
-let cell: Awaited<ReturnType<typeof startLocalCell>>
+type Cell = Awaited<ReturnType<typeof startLocalCell>>
+let cell: Cell
+let guarded: Cell
 let home = ""
 
-const session = (role: string, change?: (path: string, reply: Response) => Response | Promise<Response>) => async (path: string, init: RequestInit = {}) => {
+const session = (role: string, change?: (path: string, reply: Response) => Response | Promise<Response>, at = () => cell) => async (path: string, init: RequestInit = {}) => {
   if (path === "/api/me") return Response.json(me)
   const headers = new Headers(init.headers)
-  for (const [key, value] of [["authorization", "Bearer " + cell.token], ["x-norn-actor", "user:" + role], ["x-norn-roles", "member," + role]] as const) headers.set(key, value)
-  const reply = await fetch(cell.base + path.replace("/api/host", ""), { ...init, headers })
+  for (const [key, value] of [["authorization", "Bearer " + at().token], ["x-norn-actor", "user:" + role], ["x-norn-roles", "member," + role]] as const) headers.set(key, value)
+  const reply = await fetch(at().base + path.replace("/api/host", ""), { ...init, headers })
   return change ? change(path, reply) : reply
 }
 const read = async (request: string, send = session("clerk")) => {
@@ -28,16 +30,25 @@ const read = async (request: string, send = session("clerk")) => {
 
 beforeAll(async () => {
   home = await mkdtemp(join(tmpdir(), "goals-"))
-  cell = await startLocalCell(join(home, "cell.sqlite"), "local", "dev", "goals", source, ["--foundation"])
-  for (const [trip, travel, fare] of [["T1", "30", "100.00"], ["T2", "90", "50.00"]]) {
-    const reply = await session("clerk")("/api/host/v2/actions/ops.add" + query, { method: "POST", headers: { "content-type": "application/json" },
+  const model = await readFile(source, "utf8")
+  const open = model.replace('fare: T.protected("ops.private", T.decimal({', "fare: T.decimal({")
+    .replace("    })),\n  },\n  unique", '    }),\n    note: T.protected("ops.private", T.option(T.text({ maxBytes: 8 }))),\n  },\n  unique')
+  expect([open.includes("fare: T.decimal("), open.includes("note: ")]).toEqual([true, true])
+  await writeFile(join(home, "goals.ts"), open)
+  const start = (name: string, file: string) => startLocalCell(join(home, name + ".sqlite"), "local", "dev", name, file, ["--foundation"])
+  cell = await start("goals", join(home, "goals.ts"))
+  guarded = await start("guarded", source)
+  for (const at of [() => cell, () => guarded]) for (const [trip, travel, fare] of [["T1", "30", "100.00"], ["T2", "90", "50.00"]]) {
+    const reply = await session("clerk", undefined, at)("/api/host/v2/actions/ops.add" + query, { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ ids: { trip }, input: { ref: trip, stops: 3, travel, fare }, idempotencyKey: trip }) })
     expect(reply.status).toBe(200)
   }
 }, 30000)
 afterAll(async () => {
-  cell?.child.kill()
-  await cell?.child.exited
+  for (const one of [cell, guarded]) {
+    one?.child.kill()
+    await one?.child.exited
+  }
   await rm(home, { recursive: true, force: true })
 })
 
@@ -46,7 +57,7 @@ test("a declared goal shows the exact score, terms and weights the cell answered
   expect(index.choices.map(goal => [goal.id, goal.title, goal.subtitle])).toEqual([["ops.balance", "Balance", "Takings · Driving · Served"]])
   expect(index.rows).toEqual([])
   const declared = await read("ops.balance")
-  expect(declared).toMatchObject({ status: "scored", denied: false, summary: { score: "−5.114286", markings: "Private", laws: "Some stops" } })
+  expect(declared).toMatchObject({ status: "scored", denied: false, summary: { score: "−5.114286", markings: "", laws: "Some stops" } })
   expect(declared.terms).toEqual([
     { id: "takings", weight: "4", range: "0–10", scale: "1,000 EGP", value: "150.00 EGP", points: "0.600000" },
     { id: "driving", weight: "3", range: "0–5", scale: "60 min", value: "120 min", points: "−6.000000" },
@@ -58,7 +69,7 @@ test("a declared goal shows the exact score, terms and weights the cell answered
 
 test("a withheld goal reports no measure, and weights outside their bounds never reach the cell", async () => {
   for (const role of ["assistant", "guest"]) for (const weights of ["", "?takings=0"]) {
-    const page = await read("ops.balance" + weights, session(role))
+    const page = await read("ops.balance" + weights, session(role, undefined, () => guarded))
     expect(page).toMatchObject({ status: "withheld", denied: true, summary: {}, terms: [], snapshot: "" })
   }
   const posts: string[] = []
