@@ -31,9 +31,10 @@ use crate::cell_fixture::{demo_query, demo_scope};
 const TYPE: &str = "desk.Note";
 const OPEN: &str = include_str!("fixtures/parallel_reads.json");
 const WITHDRAWN: &str = include_str!("fixtures/parallel_reads_withdrawn.json");
-const MARKED: [&str; 2] = [
+const MARKED: [&str; 3] = [
     include_str!("fixtures/parallel_totals.json"),
     include_str!("fixtures/parallel_totals_closed.json"),
+    include_str!("fixtures/parallel_totals_narrow.json"),
 ];
 const ROLES: [&str; 3] = ["reader", "clerk", "keeper"];
 const IDS: usize = 5;
@@ -467,7 +468,7 @@ fn a_total_beside_the_saves_is_the_total_of_the_saves(tc: hegel::TestCase) {
         let key = format!("k{step}");
         match kind {
             0 => {
-                set = 1 - set;
+                set = if set == 1 { 2 } else { 1 };
                 publish(&cell, MARKED[set]);
             }
             1 => finish_counting(&cell),
@@ -497,10 +498,18 @@ fn a_total_beside_the_saves_is_the_total_of_the_saves(tc: hegel::TestCase) {
     for turn in 0..2 {
         write(notes, &format!("last{turn}"));
         notes += 1;
-        publish(&cell, MARKED[1 - set]);
-        set = 1 - set;
+        set = if set == 1 { 2 } else { 1 };
+        publish(&cell, MARKED[set]);
         let (pending, before) = totals_beside_the_saves(&cell);
         assert_eq!(pending, ROLES.len(), "nothing was left to count");
+        let counts: Vec<_> = before.iter().map(|total| total["count"].as_u64()).collect();
+        let all = u64::try_from(notes).ok();
+        let reader = if set == 1 { all } else { Some(0) };
+        assert_eq!(
+            counts,
+            [reader, Some(0), all],
+            "each role has its own total"
+        );
         finish_counting(&cell);
         assert_eq!(totals_beside_the_saves(&cell), (0, before));
     }
