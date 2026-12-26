@@ -4,6 +4,11 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Arbitrary, Effect, between, checkProperty, constantFrom, literals } from "../../../tools/norn-ts/test/property.ts"
+import { receivables } from "../exact/receivables.ts"
+import { workStream } from "../exact/studio-work-stream.ts"
+import { loadQueue, unavailableQueue } from "../exact/work-actions.ts"
+import { workSession, type Send } from "../exact/work-session.ts"
+import { createWorkspaceTab } from "../exact/workspace-context.ts"
 import { compileScreen, openScreen, type Reply } from "./contract-screen.ts"
 
 const contract = `use WorkBoard, WorkApp from "./work.contract"
@@ -13,6 +18,7 @@ component App
   state selected = ""
   state compact = false
   state shown = false
+  state pin = "first"
   action visit(app: string, id: string)
     selected = id
   action back(app: string)
@@ -20,7 +26,10 @@ component App
   action open
     turn = turn + 1
     selected = ""
+    pin = "first"
     shown = true
+  action repin(next: string)
+    pin = next
   action leave
     shown = false
   action fit(narrow: bool)
@@ -35,19 +44,31 @@ component App
         text "Narrow"
       button press=fit(false) testId="wide"
         text "Wide"
+      button press=repin("second") testId="second-pin"
+        text "Second"
+      button press=repin("first") testId="first-pin"
+        text "First"
       if shown
-        WorkBoard(app=WorkApp(id=\`queue-\${turn}\`, title="Queue", accent="", space="", group="", initialFilter="all"), pin="pin", selected=selected, compact=compact, visit=visit, returnToList=back)
+        WorkBoard(app=WorkApp(id=\`queue-\${turn}\`, title="Queue", accent="", space="", group="", initialFilter="all"), pin=pin, selected=selected, compact=compact, visit=visit, returnToList=back)
 `
 
 const places = ["empty queue", "queue", "record", "chosen record"] as const
-const updates = ["arrival", "partial read", "unreadable", "failed read", "recovery", "lost connection", "requested refresh"] as const
-const endings = ["finish", "dismiss", "switch", "revoke"] as const
+const outages = ["session outage", "session limit", "record outage", "unreachable host"] as const
+const denials = ["signed out", "forbidden", "stale session", "another workspace", "record forbidden", "record stale"] as const
+const drops = { "network drop": { kind: "Network", status: 0 }, "timeout": { kind: "Timeout", status: 0 },
+  "host restart": { kind: "Response", status: 503 }, "closed stream": { kind: "Response", status: 200 } } as const
+const refusals = [401, 403, 409] as const
+const dropNames = Object.keys(drops) as (keyof typeof drops)[]
+const updates = ["arrival", "partial read", ...outages, "failed read", "recovery", ...dropNames, "requested refresh"] as const
+const endings = ["finish", "dismiss", "switch", "revoke", "refused stream", "denied read", "changed pin", "removed record"] as const
 type Update = typeof updates[number]
+type Fault = typeof outages[number] | typeof denials[number]
 type Line = "recorded" | "held" | "unconfirmed"
 type Case = {
   readonly place: typeof places[number]; readonly narrow: boolean; readonly lines: readonly Line[]
   readonly previewing: readonly Update[]; readonly reviewing: readonly Update[]; readonly recording: readonly Update[]; readonly settled: readonly Update[]
   readonly ending: typeof endings[number]; readonly early: boolean; readonly nextEmpty: boolean
+  readonly denial: typeof denials[number]; readonly refusal: typeof refusals[number]; readonly company: boolean
 }
 const some = Arbitrary.array(constantFrom(updates), { minLength: 0, maxLength: 2 })
 const cases: Arbitrary.Arbitrary<Case> = Arbitrary.all({
@@ -57,33 +78,78 @@ const cases: Arbitrary.Arbitrary<Case> = Arbitrary.all({
   ({ ready, rest, at }) => [...rest.slice(0, at), ready, ...rest.slice(at)]),
   previewing: some, reviewing: some, recording: some, settled: some,
   ending: constantFrom(endings), early: literals([true, false]), nextEmpty: literals([true, false]),
+  denial: constantFrom(denials), refusal: constantFrom(refusals), company: literals([true, false]),
 })
 
 let home = "", screen: Awaited<ReturnType<typeof openScreen>>
 let nextRows: string[] = []
+const live = (state: string, sequence: number) => ({ type: "message", data: JSON.stringify({ state, sequence }) })
 const deferred = <A>() => Promise.withResolvers<A>()
-type Queue = { rows: string[]; read: "whole" | "partial read" | "unreadable" | "failed read"; sequence: number; lost: boolean; streams: { tell(state: string, sequence: number): void; fail(): void }[]; asked?: { source: string; answer(value: unknown): void } }
+type StreamEvent = { type: string; data: unknown; kind?: string; status?: number }
+type Queue = { rows: string[]; read: "whole" | "partial read" | "failed read" | Fault; sequence: number; lost: boolean; company: boolean; streams: ((event: StreamEvent) => void)[]; asked?: { source: string; answer(value: unknown): void } }
 const queues = new Map<string, Queue>()
 const queueOf = (page: string) => queues.get(page) ?? (() => {
-  const made: Queue = { rows: nextRows, read: "whole", sequence: 1, lost: false, streams: [] }
+  const made: Queue = { rows: nextRows, read: "whole", sequence: 1, lost: false, company: false, streams: [] }
   queues.set(page, made)
   return made
 })()
+
+const profile = {
+  operations: true, principal: "user:sam", organization: { id: "office" }, user: { id: "sam" }, roles: ["collector"], environmentId: "local",
+  revision: "1", sessionPin: "current", practice: false, workspaceContext: "v1.private.office", sessionBinding: { revision: "b".repeat(64) }, operationPages: [{
+    id: "receivables", title: "Receivables", size: 12, source: "receivables.Receivable", definition: "a".repeat(64), accent: "indigo",
+    bindings: [{ action: "receivables.request_evidence", scope: "record", after: "record", roles: ["collector"],
+      ids: ["receivable", "request"], inputs: [{ name: "request_code", kind: "text" }, { name: "reason", kind: "text" }] }],
+  }],
+}
+const { pin } = workSession(profile, [receivables])
+const statuses: Partial<Record<Fault, readonly [path: string, status: number]>> = {
+  "session outage": ["me", 503], "session limit": ["me", 429], "record outage": ["records", 503], "signed out": ["me", 401], forbidden: ["me", 403],
+  "stale session": ["me", 409], "record forbidden": ["records", 403], "record stale": ["records", 409],
+}
+const refusing = (fault: Fault): Send => async path => {
+  if (fault === "unreachable host") throw new TypeError("fetch failed")
+  const failed = statuses[fault]
+  if (failed && failed[0] === (path === "/api/me" ? "me" : "records")) return new Response(null, { status: failed[1] })
+  return Response.json(fault === "another workspace" ? { ...profile, revision: "2" } : profile)
+}
+const origin = "https://studio.example.test"
+const companySession = (send: Send) => createWorkspaceTab(send, origin, { setItem() {}, removeItem() {}, getItem: () => JSON.stringify({
+  actor: "sam", context: profile.workspaceContext, id: "office", environmentId: "local", accessMode: "member",
+  selectionKey: JSON.stringify(["office", "local", "member", origin]), sessionRevision: profile.sessionBinding.revision,
+}) }).capture()
+const mapped = async () => {
+  let mapper: ((event: StreamEvent) => { state: string; sequence: number }) | undefined
+  await workStream(async (path, init) => {
+    if (path !== "/api/me") mapper = (init as { exactStream?: typeof mapper }).exactStream
+    return Response.json(profile)
+  }, [receivables], "receivables", pin, "")
+  return mapper ?? assert.fail("The live stream has no mapper")
+}
+const isFault = (read: string): read is Fault => [...outages, ...denials].some(fault => fault === read)
+let mapper: Awaited<ReturnType<typeof mapped>>
 
 const answer: Parameters<typeof openScreen>[1] = (source, args, reply): Reply => {
   if (source === "exactPage") return { v: reply({ dir: "ltr" }) }
   if (source === "exactViewport") return { v: reply({}) }
   const queue = queueOf(String(args[0]))
   if (source === "workStream") return { stream: deliver => {
-    const { promise, reject } = deferred<never>()
-    queue.streams.push({ tell: (state, sequence) => deliver({ v: reply({ state, sequence }) }), fail: () => reject(Error("Connection lost")) })
-    if (queue.lost) reject(Error("Connection lost"))
-    else deliver({ v: reply({ state: "current", sequence: queue.sequence }) })
+    const { promise, resolve, reject } = deferred<unknown>()
+    const hear = (event: StreamEvent) => {
+      try {
+        const v = reply(mapper(event))
+        if (event.type === "message") deliver({ v })
+        else resolve({ v })
+      } catch (error) { reject(error) }
+    }
+    queue.streams.push(hear)
+    hear(queue.lost ? { type: "error", data: "", ...drops["network drop"] } : live("current", queue.sequence))
     return promise
   } }
   if (source === "workQueue") {
     if (queue.read === "failed read") return { promise: Promise.reject(Error("Queue unavailable")) }
-    if (queue.read === "unreadable") return { promise: Promise.resolve(reply({ available: false, incomplete: true })) }
+    if (isFault(queue.read)) return { promise: loadQueue(queue.company ? companySession(refusing(queue.read)) : refusing(queue.read), [receivables], "receivables", pin, "", "", 0, "all")
+      .then(() => assert.fail("The faulty read succeeded"), unavailableQueue).then(reply) }
     const partial = queue.read === "partial read", id = String(args[2])
     const rows = queue.rows.map(row => ({ id: row, title: "Order " + row, status: "Open" }))
     return { promise: Promise.resolve(reply({
@@ -102,6 +168,7 @@ const answer: Parameters<typeof openScreen>[1] = (source, args, reply): Reply =>
 
 beforeAll(async () => {
   home = await mkdtemp(join(tmpdir(), "norn-work-import-"))
+  mapper = await mapped()
   screen = await openScreen(await compileScreen(home, contract), answer)
 }, 60_000)
 afterAll(async () => {
@@ -116,9 +183,15 @@ async function play(input: Case) {
   nextRows = [...first]
   await screen.press("open-next")
   const page = [...queues.keys()].at(-1)!, queue = queues.get(page)!
+  queue.company = input.company
   const bump = async (state = "current") => {
     queue.sequence++
-    for (const stream of queue.streams) stream.tell(state, queue.sequence)
+    for (const hear of queue.streams) hear(live(state, queue.sequence))
+    await screen.settle()
+  }
+  const cut = async (end: { kind: string; status: number }) => {
+    queue.lost = true
+    for (const hear of queue.streams.splice(0)) hear({ type: "error", data: "", ...end })
     await screen.settle()
   }
   const hold = (moment: string, ids: readonly string[] = ["work-import"]) => {
@@ -126,14 +199,11 @@ async function play(input: Case) {
   }
   const apply = async (moment: string, changes: readonly Update[], ids?: readonly string[]) => {
     for (const change of changes) {
-      if (change === "lost connection") {
-        queue.lost = true
-        for (const stream of queue.streams.splice(0)) stream.fail()
-        await screen.settle()
-      } else if (change === "requested refresh") await screen.press("work-refresh")
+      if (change in drops) await cut(drops[change as keyof typeof drops])
+      else if (change === "requested refresh") await screen.press("work-refresh")
       else {
         if (change === "arrival") queue.rows.unshift("N-" + queue.sequence)
-        else queue.read = change === "recovery" ? "whole" : change
+        else queue.read = change === "recovery" ? "whole" : change as Queue["read"]
         await bump()
       }
       hold(`by a ${change} ${moment}`, ids)
@@ -174,8 +244,46 @@ async function play(input: Case) {
     assert(!screen.find("record-import"), "The reviewed rows followed to another queue")
     gone("after the switch")
   }
-  if (input.early && input.ending === "switch") {
-    await switchAway()
+  const closed = async (moment: string) => {
+    assert(!screen.find("record-import"), "The reviewed rows stayed " + moment)
+    gone(moment)
+    queue.read = "whole"
+    if (!queue.lost) await bump()
+    gone("after a recovery " + moment)
+    if (queue.rows.length) assert(!screen.find("work-import"), "An import panel came back after a recovery " + moment)
+  }
+  const withdraw = async () => {
+    if (input.ending === "switch") await switchAway()
+    else if (input.ending === "changed pin") {
+      queue.lost = false
+      await screen.press("second-pin")
+      await closed("after the pin changed")
+      await screen.press("first-pin")
+      gone("after the pin returned")
+    } else if (input.ending === "removed record" && inRecord && !queue.lost) {
+      queue.rows = queue.rows.filter(row => row !== "R-1")
+      queue.read = "partial read"
+      await bump()
+      hold("while a removed record was only partly readable")
+      queue.read = "whole"
+      await bump()
+      assert(!screen.find("work-import"), "The import stayed after its record was withdrawn")
+      assert(screen.text().includes("This record is unavailable"), "Nothing explains the withdrawn record: " + screen.text())
+      await closed("after its record was withdrawn")
+    } else if (input.ending === "denied read") {
+      queue.read = input.denial
+      await screen.press("work-refresh")
+      assert(!screen.find("work-import"), "The import stayed after a read reported " + input.denial)
+      await closed("after a denied read")
+    } else if (input.ending === "revoke" && !queue.lost || input.ending === "refused stream" && !queue.lost) {
+      if (input.ending === "revoke") await bump("revoked")
+      else await cut({ kind: "Response", status: input.refusal })
+      assert(!screen.find("work-import"), "The import stayed after access was withdrawn")
+      gone("after access was withdrawn")
+    } else return false
+    return true
+  }
+  if (input.early && await withdraw()) {
     await respond("recordImport", result)
     return gone("after a late reply")
   }
@@ -188,11 +296,6 @@ async function play(input: Case) {
   complete("when the reply arrived")
   await apply("after the reply", input.settled, shown)
   complete("after the last refresh")
-  if (input.ending === "revoke" && !queue.lost) {
-    await bump("revoked")
-    assert(!screen.find("work-import"), "The import stayed after access was withdrawn")
-    return gone("after access was withdrawn")
-  }
   const exit = input.ending === "finish" ? "work-finish-import" : "work-close-import"
   if ((input.ending === "finish" || input.ending === "dismiss") && screen.find(exit)) {
     await screen.press(exit)
@@ -201,8 +304,8 @@ async function play(input: Case) {
     assert(!screen.find("work-import"), "A refresh reopened the closed import")
     return gone("after the person closed it")
   }
-  await switchAway()
+  if (!await withdraw()) await switchAway()
 }
 
 test("a started import keeps its panel and every row outcome through live refreshes until the person or access ends it", () =>
-  Effect.runPromise(checkProperty("imports end by choice", cases, input => Effect.promise(() => play(input)), { runs: 150, seed: 20261226 })), 120_000)
+  Effect.runPromise(checkProperty("imports end by choice", cases, input => Effect.promise(() => play(input)), { runs: 400, seed: 20261226 })), 120_000)

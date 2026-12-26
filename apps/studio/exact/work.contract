@@ -128,6 +128,7 @@ shape WorkQueue
   blocks: WorkBlock[]
   sampleImport: bool
   available: bool
+  denied: bool
   hideAfter: number
   title: string
   accent: string
@@ -1130,7 +1131,7 @@ component WorkBoard
   derive autoImport = current(board) and board.available and board.all == 0 and board.imports and board.offers.length == 0
   derive startHere = current(board) and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1
   derive showPane = activeId != "" or mode != "" or autoImport
-  derive revoked = current(changes) and changes.state == "revoked"
+  derive denied = (current(changes) and changes.state == "revoked") or (current(board) and board.denied)
   derive offline = failed(changes) or failed(board) or (current(board) and !board.available)
   derive importing = mode == "import" or (intakeId != "" and intakeId == activeId)
   derive activeMetric = match first(board.metrics.filter(m => m.id == filter)) { case some(m) => m.label, case none => "" }
@@ -1153,6 +1154,13 @@ component WorkBoard
     mode = "import"
   action holdIntake(id: string)
     intakeId = id
+  action endImport
+    intakeId = ""
+    clearMode()
+  task endDenied when denied key=app.id
+    change(endImport)
+  task followPin when true key=pin
+    change(endImport)
   action afterImport(outcome: string)
     refresh board
   action seeQueue
@@ -1254,7 +1262,7 @@ component WorkBoard
   view
     if notice != ""
       WorkNotice(message=notice, receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-    if revoked or (offline and !importing)
+    if denied or (offline and !importing)
       WorkOffline(reloadApp=reloadApp)
     else
       if current(board) and board.incomplete
@@ -1669,8 +1677,13 @@ component WorkRecord
   state importOutcome = ""
   resource info = workQueue(page, pin, recordId, term, start, filter) when recordId != "" as shape WorkQueue else empty()
   resource changes = workStream(page, pin, recordId) when recordId != "" as shape StreamUpdate else empty()
-  derive revoked = current(changes) and changes.state == "revoked"
-  derive importing = intakeFor != "" and intakeFor == page + ":" + recordId
+  derive denied = (current(changes) and changes.state == "revoked") or (current(info) and info.denied)
+  derive missing = current(info) and info.available and !info.incomplete and info.detail.length == 0
+  derive importing = intakeFor != "" and intakeFor == pin + ":" + page + ":" + recordId
+  action dropIntake
+    intakeFor = ""
+  task endIntake when denied or missing key=recordId
+    change(dropIntake)
   resource activity = workActivity(page, pin, recordId) when tab == "history" and current(info) and info.available and info.detail.length == 1 as shape RecordActivity else empty()
   task followDetail when current(changes) and changes.state != "revoked" and changes.sequence > 1 key=changes.sequence
     change(reread)
@@ -1685,7 +1698,7 @@ component WorkRecord
       offer = ""
       chosenAt = ""
       scrollIntoView("work-top", block="start", behavior="instant")
-  task followRecord when current(info) and info.available key=(page + ":" + recordId)
+  task followRecord when current(info) and info.available key=(pin + ":" + page + ":" + recordId)
     change(reset)
   action refreshWork
     offer = ""
@@ -1720,12 +1733,13 @@ component WorkRecord
   action beginIntake
     holdIntake(recordId)
   action intake
-    intakeFor = page + ":" + recordId
+    intakeFor = pin + ":" + page + ":" + recordId
     beginIntake()
     importOutcome = ""
     offer = ""
   action afterIntake(outcome: string)
     importOutcome = outcome
+    refresh info
   action finishIntake
     cancel()
     if importOutcome == "recorded"
@@ -1759,7 +1773,7 @@ component WorkRecord
               button class=WorkLink press=openRecord(info.next, info.nextStart)
                 text "Next case"
                 image glyphDir("forward", writing.dir) font-size=13 aria-hidden=true
-        if revoked or (!importing and (failed(changes) or failed(info) or (current(info) and !info.available)))
+        if denied or (!importing and (failed(changes) or failed(info) or (current(info) and !info.available)))
           WorkOffline(reloadApp=reloadApp)
         else if !current(info)
           WorkLoadingRows(label="Loading record")

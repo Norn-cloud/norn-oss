@@ -8,7 +8,7 @@ import { recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 import { scopedPath } from "./installed.ts"
-import { businessDay, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
+import { AccessEnded, businessDay, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 
@@ -233,12 +233,23 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   return receipt.receiptHash
 }
 
+export const accessEnded = (status: number) => status >= 400 && status < 500 && ![408,425,429].includes(status)
+
+function refusedRead(status: number, message: string) {
+  return accessEnded(status) ? new AccessEnded(message) : Error(message)
+}
+
+function admitted(me: unknown, adapters: readonly WorkAdapter[]) {
+  try { return workSession(me,adapters) }
+  catch (error) { throw new AccessEnded(error instanceof Error ? error.message : "No active workspace") }
+}
+
 export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string) {
   try {
     const response = await send("/api/me",readOptions)
-    if (!response.ok) throw Error("Session expired")
-    const active = workSession(await response.json(),adapters)
-    if (expected !== active.pin) throw Error("Workspace changed")
+    if (!response.ok) throw refusedRead(response.status,"Session expired")
+    const active = admitted(await response.json(),adapters)
+    if (expected !== active.pin) throw new AccessEnded("Workspace changed")
     return active
   } catch (error) {
     hideProtected()
@@ -254,7 +265,7 @@ export function workRequest(send:Send,active:ReturnType<typeof workSession>) {
   })
   async function read(path: string) {
     const response = await request(path, {})
-    if (!response.ok) throw Error("Read unavailable")
+    if (!response.ok) throw refusedRead(response.status,"Read unavailable")
     return response.text()
   }
   return {request,read}
@@ -264,10 +275,10 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   {snapshot,detail = ""}: {snapshot?: ReturnType<typeof workSession>; detail?: string} = {}) {
   const check = () => currentWork(send,adapters,expected)
   const active = snapshot ?? await check()
-  if (active.pin !== expected) throw Error("Workspace changed")
+  if (active.pin !== expected) throw new AccessEnded("Workspace changed")
   const adapter = active.installed.find(a => a.id === id)
   const page = active.pages.find(p => p.id === id)
-  if (!adapter || !page) throw Error("Application unavailable")
+  if (!adapter || !page) throw new AccessEnded("Application unavailable")
   const {request,read} = workRequest(send,active)
   let incomplete = false, hideAt = 0
   const context: WorkContext = {
