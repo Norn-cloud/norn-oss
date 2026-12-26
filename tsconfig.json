@@ -67,6 +67,8 @@
     "crates/norn-authoring/tests/fixtures/standalone-reject.ts",
     "crates/norn-authoring/tests/fixtures/v2/accepted.ts",
     "crates/norn-authoring/tests/fixtures/v2/core-collections.ts",
+    "crates/norn-authoring/tests/fixtures/v2/core-dates-refused.ts",
+    "crates/norn-authoring/tests/fixtures/v2/core-dates.ts",
     "crates/norn-authoring/tests/fixtures/v2/core-names-refused.ts",
     "crates/norn-authoring/tests/fixtures/v2/core-names.ts",
     "crates/norn-authoring/tests/fixtures/v2/core-refused.ts",

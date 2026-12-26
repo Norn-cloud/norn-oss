@@ -50,6 +50,19 @@
     "/corePrograms/shop.empty_rows/body/lets/0/op": {"kind":"list","items":[]},
     "/diagnostics/0": null
   } },
+  { "file": "core-dates.ts", "probes": {
+    "/corePrograms/shop.return_by/body/lets/2/op": {"kind":"add-days","date":0,"days":1},
+    "/corePrograms/shop.nights_away/body/lets/0/op": {"kind":"param","param":0},
+    "/corePrograms/shop.nights_away/body/lets/1/op": {"kind":"param","param":1},
+    "/corePrograms/shop.nights_away/body/lets/2/op": {"kind":"days-between","from":0,"to":1},
+    "/diagnostics/0": null
+  } },
+  { "file": "core-dates-refused.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-TYPE",
+    "/diagnostics/1/code": "NORN-V2-TYPE",
+    "/diagnostics/2/code": "NORN-V2-TYPE",
+    "/diagnostics/3": null
+  } },
   { "file": "core-names.ts", "probes": {
     "/corePrograms/shop.enabled/params/0/name": "and",
     "/corePrograms/shop.enabled/params/1/name": "false",
