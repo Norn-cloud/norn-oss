@@ -1,15 +1,23 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use norn_ir::{ArtifactEnvelope, JsonValue};
+use norn_cell::store::DefinitionSnapshot;
+use norn_cell::{InstalledDefinitionSet, Model};
+use norn_ir::ArtifactEnvelope;
+use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 
 use super::{
-    AdmittedSet, KernelRefusal, admit_over, resolved_base_ids, retained_artifacts, scope_reports,
-    verification_advice,
+    Admission, KernelRefusal, Serving, admit_over_artifacts, resolved_base_ids, retained_artifacts,
+    scope_reports, verification_advice,
 };
-use crate::refusal::RefusalDiagnostic;
+use crate::cell_definitions::{Difference, difference};
+use crate::refusal::{Refusal, RefusalDiagnostic};
+use crate::scope::CellScope;
 
 const ACCEPTED_SETS: usize = 2;
+const ACCEPTED_TEXT_BYTES: usize = 16 << 20;
 const UNDECIDED: [&str; 5] = [
     "invalid",
     "unavailable",
@@ -18,111 +26,252 @@ const UNDECIDED: [&str; 5] = [
     "decodeErrors",
 ];
 
-struct Submitted {
-    live: String,
-    live_receipt: Option<String>,
-    added: Vec<ArtifactEnvelope>,
+type TextDigest = [u8; 32];
+
+fn digest(text: &str) -> TextDigest {
+    Sha256::digest(text.as_bytes()).into()
 }
 
-pub(crate) struct AcceptedSet {
-    submitted: Submitted,
-    admitted: AdmittedSet,
+pub(crate) struct Submission {
+    artifacts: Vec<ArtifactEnvelope>,
+    texts: Vec<TextDigest>,
+}
+
+impl Submission {
+    pub(crate) fn read(
+        scope: &CellScope,
+        sources: &[Box<RawValue>],
+        refused: fn(Vec<RefusalDiagnostic>) -> Refusal,
+    ) -> Result<Self, Refusal> {
+        Ok(Self {
+            artifacts: crate::provision::tenant_artifacts(scope, sources, refused)?,
+            texts: sources.iter().map(|source| digest(source.get())).collect(),
+        })
+    }
+
+    pub(crate) fn artifacts(&self) -> &[ArtifactEnvelope] {
+        &self.artifacts
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct Live {
+    set: TextDigest,
+    receipt: Option<TextDigest>,
+}
+
+impl Live {
+    fn of(installed: &InstalledDefinitionSet) -> Self {
+        Self {
+            set: digest(&installed.canonical_set),
+            receipt: installed.admission_receipt.as_deref().map(digest),
+        }
+    }
+}
+
+struct AcceptedSet {
+    live: Live,
+    added: Vec<TextDigest>,
+    admission: Admission,
     advice: OnceLock<Vec<RefusalDiagnostic>>,
+    difference: OnceLock<Difference>,
+    served: OnceLock<(Serving, Model)>,
+    upgrade: OnceLock<BTreeSet<String>>,
+    undated: OnceLock<()>,
+}
+
+impl AcceptedSet {
+    fn text_bytes(&self) -> usize {
+        self.admission
+            .canonical_set
+            .len()
+            .saturating_add(self.admission.receipt.len())
+    }
+}
+
+pub(crate) struct Accepted<'a> {
+    kept: Arc<AcceptedSet>,
+    installed: Arc<InstalledDefinitionSet>,
+    submission: &'a Submission,
+    before: OnceCell<Vec<ArtifactEnvelope>>,
+    after: OnceCell<Vec<ArtifactEnvelope>>,
+}
+
+fn opened<'a>(
+    cell: &'a OnceCell<Vec<ArtifactEnvelope>>,
+    canonical_set: &str,
+) -> Result<&'a [ArtifactEnvelope], String> {
+    if let Some(artifacts) = cell.get() {
+        return Ok(artifacts);
+    }
+    let artifacts = retained_artifacts(canonical_set)?;
+    Ok(cell.get_or_init(|| artifacts))
+}
+
+impl<'a> Accepted<'a> {
+    pub(crate) fn check(
+        installed: &Arc<InstalledDefinitionSet>,
+        submission: &'a Submission,
+    ) -> Result<Self, KernelRefusal> {
+        Self::check_over(installed, Live::of(installed), submission)
+    }
+
+    fn check_over(
+        installed: &Arc<InstalledDefinitionSet>,
+        live: Live,
+        submission: &'a Submission,
+    ) -> Result<Self, KernelRefusal> {
+        let before =
+            retained_artifacts(&installed.canonical_set).map_err(KernelRefusal::Invalid)?;
+        let admitted = admit_over_artifacts(
+            &before,
+            installed.admission_receipt.as_deref(),
+            submission.artifacts(),
+        )?;
+        Ok(Self {
+            kept: Arc::new(AcceptedSet {
+                live,
+                added: submission.texts.clone(),
+                admission: admitted.admission,
+                advice: OnceLock::new(),
+                difference: OnceLock::new(),
+                served: OnceLock::new(),
+                upgrade: OnceLock::new(),
+                undated: OnceLock::new(),
+            }),
+            installed: Arc::clone(installed),
+            submission,
+            before: OnceCell::from(before),
+            after: OnceCell::new(),
+        })
+    }
+
+    pub(crate) fn admission(&self) -> &Admission {
+        &self.kept.admission
+    }
+
+    pub(crate) fn added(&self) -> &[ArtifactEnvelope] {
+        self.submission.artifacts()
+    }
+
+    fn before(&self) -> Result<&[ArtifactEnvelope], String> {
+        opened(&self.before, &self.installed.canonical_set)
+    }
+
+    pub(crate) fn after(&self) -> Result<&[ArtifactEnvelope], String> {
+        opened(&self.after, self.admission().canonical_set())
+    }
+
+    pub(crate) fn advice(&self) -> Result<Vec<RefusalDiagnostic>, String> {
+        if let Some(advice) = self.kept.advice.get() {
+            return Ok(advice.clone());
+        }
+        let advice = installed_advice(self.after()?, self.admission().receipt())?;
+        if decided(&advice) {
+            let _kept = self.kept.advice.set(advice.clone());
+        }
+        Ok(advice)
+    }
+
+    pub(crate) fn difference(&self) -> Result<Difference, Refusal> {
+        if let Some(found) = self.kept.difference.get() {
+            return Ok(found.clone());
+        }
+        let found = difference(self.added(), self.before().map_err(Refusal::host)?)?;
+        let _kept = self.kept.difference.set(found.clone());
+        Ok(found)
+    }
+
+    pub(crate) fn served(&self, serving: Serving) -> Result<Model, Refusal> {
+        if let Some((kept, model)) = self.kept.served.get()
+            && *kept == serving
+        {
+            return Ok(model.clone());
+        }
+        let after = self.after().map_err(Refusal::host)?;
+        let model = crate::host::reopen_artifacts(after, serving)?;
+        let _kept = self.kept.served.set((serving, model.clone()));
+        Ok(model)
+    }
+
+    pub(crate) fn upgrade(
+        &self,
+        approved: &BTreeSet<String>,
+    ) -> Result<Vec<norn_checker::Diagnostic>, String> {
+        if self.kept.upgrade.get() == Some(approved) {
+            return Ok(Vec::new());
+        }
+        let findings = norn_checker::formal::check_upgrade(self.before()?, self.after()?, approved);
+        if findings.is_empty() {
+            let _kept = self.kept.upgrade.set(approved.clone());
+        }
+        Ok(findings)
+    }
+
+    pub(crate) fn law_dates(&self, at: u64) -> Result<Vec<String>, Refusal> {
+        if self.kept.undated.get().is_some() {
+            return Ok(Vec::new());
+        }
+        let after = self.after().map_err(Refusal::host)?;
+        let dates = DefinitionSnapshot::law_dates(after, at).map_err(Refusal::from_compute)?;
+        if dates.is_empty() {
+            let _kept = self.kept.undated.set(());
+        }
+        Ok(dates)
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct AcceptedSets(Mutex<VecDeque<Arc<AcceptedSet>>>);
 
-impl AcceptedSet {
-    pub(crate) fn check(
-        live: &str,
-        live_receipt: Option<&str>,
-        added: &[ArtifactEnvelope],
-    ) -> Result<Self, KernelRefusal> {
-        let admitted = admit_over(live, live_receipt, added)?;
-        Ok(Self {
-            submitted: Submitted {
-                live: live.to_owned(),
-                live_receipt: live_receipt.map(str::to_owned),
-                added: added.to_vec(),
-            },
-            admitted,
-            advice: OnceLock::new(),
-        })
-    }
-
-    pub(crate) const fn admitted(&self) -> &AdmittedSet {
-        &self.admitted
-    }
-
-    pub(crate) fn advice(&self) -> Result<Vec<RefusalDiagnostic>, String> {
-        if let Some(advice) = self.advice.get() {
-            return Ok(advice.clone());
-        }
-        let artifacts = retained_artifacts(&self.admitted.canonical_set)?;
-        let advice = installed_advice(&artifacts, self.admitted.receipt())?;
-        if decided(&advice) {
-            let _kept = self.advice.set(advice.clone());
-        }
-        Ok(advice)
-    }
-}
-
-impl Submitted {
-    fn is(&self, live: &str, receipt: Option<&str>, added: &[ArtifactEnvelope]) -> bool {
-        self.live == live && self.live_receipt.as_deref() == receipt && self.added == added
-    }
-}
-
 impl AcceptedSets {
-    pub(crate) fn admit(
+    pub(crate) fn admit<'a>(
         &self,
-        live: &str,
-        live_receipt: Option<&str>,
-        added: &[ArtifactEnvelope],
-    ) -> Result<Arc<AcceptedSet>, KernelRefusal> {
-        let same = |kept: &&Arc<AcceptedSet>| {
-            let submitted = &kept.submitted;
-            submitted.is(live, live_receipt, added)
-        };
-        let fresh = || AcceptedSet::check(live, live_receipt, added).map(Arc::new);
-        if !added.iter().all(equal_only_if_identical) {
-            return fresh();
+        installed: &Arc<InstalledDefinitionSet>,
+        submission: &'a Submission,
+    ) -> Result<Accepted<'a>, KernelRefusal> {
+        let live = Live::of(installed);
+        let same = |kept: &&Arc<AcceptedSet>| kept.live == live && kept.added == submission.texts;
+        let found = self.kept().iter().find(same).cloned();
+        if let Some(kept) = found {
+            return Ok(Accepted {
+                kept,
+                installed: Arc::clone(installed),
+                submission,
+                before: OnceCell::new(),
+                after: OnceCell::new(),
+            });
         }
-        if let Some(accepted) = self.kept().iter().find(same) {
-            return Ok(Arc::clone(accepted));
-        }
-        let accepted = fresh()?;
-        let mut kept = self.kept();
-        while kept.len() >= ACCEPTED_SETS {
-            let _oldest = kept.pop_front();
-        }
-        kept.push_back(Arc::clone(&accepted));
-        drop(kept);
+        let accepted = Accepted::check_over(installed, live, submission)?;
+        self.keep(&accepted.kept);
         Ok(accepted)
     }
 
-    pub(crate) fn forget_other_than(&self, live: &str, live_receipt: Option<&str>) {
-        self.kept().retain(|kept| {
-            kept.submitted.live == live && kept.submitted.live_receipt.as_deref() == live_receipt
-        });
+    fn keep(&self, accepted: &Arc<AcceptedSet>) {
+        let Some(room) = ACCEPTED_TEXT_BYTES.checked_sub(accepted.text_bytes()) else {
+            return;
+        };
+        let mut kept = self.kept();
+        while kept.len() >= ACCEPTED_SETS
+            || kept.iter().map(|set| set.text_bytes()).sum::<usize>() > room
+        {
+            let _oldest = kept.pop_front();
+        }
+        kept.push_back(Arc::clone(accepted));
+    }
+
+    pub(crate) fn forget_other_than(&self, installed: &InstalledDefinitionSet) {
+        let live = Live::of(installed);
+        self.kept().retain(|kept| kept.live == live);
+    }
+
+    pub(crate) fn forget_all(&self) {
+        self.kept().clear();
     }
 
     fn kept(&self) -> MutexGuard<'_, VecDeque<Arc<AcceptedSet>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-fn equal_only_if_identical(artifact: &ArtifactEnvelope) -> bool {
-    fn signed_zero(value: &JsonValue) -> bool {
-        match value {
-            JsonValue::Number(number) => number.to_bits() == (-0.0_f64).to_bits(),
-            JsonValue::Array(items) => items.iter().any(signed_zero),
-            JsonValue::Object(fields) => fields.values().any(signed_zero),
-            JsonValue::Null | JsonValue::Bool(_) | JsonValue::String(_) => false,
-        }
-    }
-    !signed_zero(&artifact.payload.to_json_value())
 }
 
 pub(crate) fn installed_advice(
@@ -157,16 +306,21 @@ fn decided(advice: &[RefusalDiagnostic]) -> bool {
 #[allow(clippy::unwrap_used, reason = "the first drawn set must be accepted")]
 mod tests {
     use super::{
-        ACCEPTED_SETS, AcceptedSet, AcceptedSets, decided, equal_only_if_identical,
-        installed_advice,
+        ACCEPTED_SETS, Accepted, AcceptedSets, Live, Submission, decided, installed_advice,
     };
+    use crate::cell_definitions::difference;
+    use crate::host::reopen_model;
     use crate::kernel_set::{
-        AdmittedSet, KernelRefusal, admit_kernel_set, admit_over, retained_artifacts,
+        Admission, KernelRefusal, Serving, admit_kernel_set, admit_over, retained_artifacts,
         verification_advice,
     };
+    use crate::refusal::Refusal;
     use hegel::generators as gs;
+    use norn_cell::InstalledDefinitionSet;
     use norn_ir::ArtifactEnvelope;
+    use serde_json::value::RawValue;
     use serde_json::{Value, json};
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     fn entity(name: &str) -> Value {
@@ -181,14 +335,13 @@ mod tests {
         })
     }
 
-    fn seen(result: Result<&AdmittedSet, &KernelRefusal>) -> Result<[String; 5], String> {
+    fn seen(result: Result<&Admission, &KernelRefusal>) -> Result<[String; 4], String> {
         result
             .map(|set| {
                 [
                     set.canonical_set.clone(),
                     set.receipt.clone(),
                     set.receipt_sha256.clone(),
-                    set.model.model_hash().to_owned(),
                     format!("{:?}", set.diagnostics),
                 ]
             })
@@ -222,9 +375,10 @@ mod tests {
             serde_json::from_value(json!([entity("Prior")])).unwrap();
         let live = admit_kernel_set(&first).unwrap();
         let sets = AcceptedSets::default();
+        let scope = crate::scope::demo_scope();
         let mut asked = vec![[
-            live.canonical_set,
-            live.receipt,
+            live.canonical_set().to_owned(),
+            live.receipt().to_owned(),
             json!([entity("New"), entity("Other")]).to_string(),
         ]];
         for step in 0..tc.draw(crate::ints::<usize>(2, 9)) {
@@ -238,35 +392,70 @@ mod tests {
             }
             asked.push(input.clone());
             let [set, receipt, added] = &input;
-            let Ok(added) = serde_json::from_str::<Vec<ArtifactEnvelope>>(added) else {
+            let Ok(added) = serde_json::from_str::<Vec<Box<RawValue>>>(added) else {
                 continue;
             };
+            let Ok(added) = Submission::read(&scope, &added, |_| Refusal::host("example")) else {
+                continue;
+            };
+            let installed = Arc::new(InstalledDefinitionSet {
+                version: 1,
+                receipt_sha256: String::new(),
+                admission_receipt: Some(receipt.clone()),
+                canonical_set: set.clone(),
+                registry: Vec::new(),
+                model_hash: String::new(),
+                ddl_hash: String::new(),
+                installed_at: 1,
+                commit_seq: 1,
+                layout: None,
+                layout_revision: 0,
+            });
             if tc.draw(crate::ints::<u8>(0, 5)) == 0 {
-                sets.forget_other_than(set, Some(receipt));
-                assert!(sets.kept().iter().all(|kept| kept.submitted.live == *set));
+                sets.forget_other_than(&installed);
+                let live = Live::of(&installed);
+                assert!(sets.kept().iter().all(|kept| kept.live == live));
             }
-            let kept = sets.admit(set, Some(receipt), &added);
-            let full = admit_over(set, Some(receipt), &added);
+            let kept = sets.admit(&installed, &added);
+            let full = admit_over(set, Some(receipt), added.artifacts());
             assert_eq!(
-                seen(kept.as_deref().map(AcceptedSet::admitted)),
-                seen(full.as_ref())
+                seen(kept.as_ref().map(Accepted::admission)),
+                seen(full.as_ref().map(|full| &**full))
             );
             assert!(step > 0 || kept.is_ok());
             assert!(sets.kept().len() <= ACCEPTED_SETS);
             let (Ok(kept), Ok(full)) = (kept, full) else {
                 continue;
             };
-            assert!(kept.submitted.is(set, Some(receipt), &added));
-            let artifacts = retained_artifacts(&full.canonical_set).unwrap();
-            let advice = installed_advice(&artifacts, full.receipt()).unwrap();
+            let before = retained_artifacts(set).unwrap();
+            let after = retained_artifacts(full.canonical_set()).unwrap();
+            let advice = installed_advice(&after, full.receipt()).unwrap();
             assert!(step > 0 || !advice.is_empty());
-            assert_eq!(kept.advice().unwrap(), advice);
-            assert_eq!(kept.advice().unwrap(), advice);
-            let again = sets.admit(set, Some(receipt), &added).unwrap();
-            assert_eq!(
-                Arc::ptr_eq(&kept, &again),
-                added.iter().all(equal_only_if_identical)
-            );
+            let approved: BTreeSet<String> = if tc.draw(gs::booleans()) {
+                BTreeSet::from(["example".to_owned()])
+            } else {
+                BTreeSet::new()
+            };
+            let serving = if tc.draw(gs::booleans()) {
+                Serving::ACTIONS
+            } else {
+                Serving::of(full.model())
+            };
+            let model = reopen_model(full.canonical_set(), serving).unwrap();
+            let upgrade = norn_checker::formal::check_upgrade(&before, &after, &approved);
+            let again = sets.admit(&installed, &added).unwrap();
+            assert!(Arc::ptr_eq(&kept.kept, &again.kept));
+            for accepted in [&kept, &again] {
+                assert_eq!(accepted.advice().unwrap(), advice);
+                assert_eq!(
+                    accepted.difference().unwrap(),
+                    difference(added.artifacts(), &before).unwrap()
+                );
+                let served = accepted.served(serving).unwrap();
+                assert_eq!(served.model_hash(), model.model_hash());
+                assert_eq!(served.ddl_hash(), model.ddl_hash());
+                assert_eq!(accepted.upgrade(&approved).unwrap(), upgrade);
+            }
         }
     }
 
