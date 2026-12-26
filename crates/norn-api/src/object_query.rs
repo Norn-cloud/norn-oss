@@ -902,8 +902,7 @@ pub(crate) struct Cursor {
     pub(crate) q: String,
     pub(crate) s: String,
     pub(crate) a: String,
-    pub(crate) c: u64,
-    pub(crate) r: Option<(u64, u64)>,
+    pub(crate) r: String,
     #[serde(skip)]
     pub(crate) p: String,
 }
@@ -921,9 +920,32 @@ impl Cursor {
         let (header, position) = text.split_once('.')?;
         let mut cursor = serde_json::from_slice::<Self>(&URL_SAFE_NO_PAD.decode(header).ok()?)
             .ok()
-            .filter(|cursor| cursor.v == 2)?;
+            .filter(|cursor| cursor.v == 3)?;
         cursor.p = String::from_utf8(URL_SAFE_NO_PAD.decode(position).ok()?).ok()?;
         Some(cursor)
+    }
+
+    pub(crate) fn sealed(version: (u64, Option<(u64, u64)>)) -> String {
+        static ISSUED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let issued = ISSUED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let salt = norn_cell::compute::lineage::keyed_lineage_handle(
+            CURSOR_KEY,
+            &format!("salt:{issued}:{version:?}"),
+        );
+        format!("{salt}.{}", Self::version_digest(&salt, version))
+    }
+
+    pub(crate) fn continues(&self, version: (u64, Option<(u64, u64)>)) -> bool {
+        self.r
+            .split_once('.')
+            .is_some_and(|(salt, digest)| digest == Self::version_digest(salt, version))
+    }
+
+    fn version_digest(salt: &str, version: (u64, Option<(u64, u64)>)) -> String {
+        norn_cell::compute::lineage::keyed_lineage_handle(
+            CURSOR_KEY,
+            &format!("version:{salt}:{version:?}"),
+        )
     }
 
     pub(crate) fn actor_digest(actor: &str) -> String {

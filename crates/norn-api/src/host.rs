@@ -2,6 +2,7 @@ mod definition_cache;
 use definition_cache::{CachedCatalog, CachedViewResults, CachedViews};
 mod install_backfill;
 mod pack_seal;
+mod reads;
 use crate::{
     authz::{Authorizer, DenyAll, ReadRequest, bind_result_authz, read_denied},
     kernel_set::Serving,
@@ -17,6 +18,8 @@ use norn_kernel::{Command, FactEvent, Observed};
 pub use pack_seal::{
     HYBRID_SEAL_FORMAT, ML_DSA_65_PUBLIC_KEY_BYTES, ML_DSA_65_SIGNATURE_BYTES, PackSeal,
 };
+pub(crate) use reads::ReadPool;
+pub use reads::Reads;
 use std::{
     ops::{Deref, DerefMut},
     sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, atomic::Ordering},
@@ -29,6 +32,7 @@ pub struct DevHost<E: SqlEngine> {
     pub(crate) accepted_sets: crate::kernel_set::AcceptedSets,
     definitions: RwLock<()>,
     pub(crate) cell: Mutex<Option<ActionCell<E>>>,
+    readers: Option<Arc<ReadPool<E>>>,
     waiting: std::sync::atomic::AtomicUsize,
     reads: RwLock<()>,
     pseudonyms: Option<crate::privacy::PseudonymKey>,
@@ -156,6 +160,9 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<Self, Refusal> {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
         let scenario = store.fork_pin().is_some();
+        let readers = store
+            .snapshots()
+            .map(|source| Arc::new(ReadPool::new(source)));
         let authorizer: Arc<dyn Authorizer> = Arc::new(DenyAll);
         let mut cell = ActionCell::new(store, scope.key(), responder).map_err(Refusal::host)?;
         bind_result_authz(&mut cell, &scope, &authorizer);
@@ -166,6 +173,7 @@ impl<E: SqlEngine> DevHost<E> {
             accepted_sets: crate::kernel_set::AcceptedSets::default(),
             definitions: RwLock::new(()),
             cell: Mutex::new(Some(cell)),
+            readers,
             waiting: std::sync::atomic::AtomicUsize::new(0),
             reads: RwLock::new(()),
             pseudonyms: None,
@@ -230,6 +238,9 @@ impl<E: SqlEngine> DevHost<E> {
         match self.hosted_v2.lock() {
             Ok(mut mount) => mount.invalidate_derived(),
             Err(poisoned) => poisoned.into_inner().invalidate_derived(),
+        }
+        if let Some(readers) = &self.readers {
+            readers.close_idle(true);
         }
         if let Ok(cell) = self.cell() {
             cell.owner().shrink_memory();

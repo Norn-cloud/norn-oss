@@ -228,11 +228,12 @@ pub fn object_counts<E: SqlEngine>(
         ..ObjectQueryParams::default()
     };
     let limit = u64::try_from(bound).unwrap_or(u64::MAX);
+    let reads = host.reads();
     types
         .into_iter()
         .filter_map(|object_type| {
             let page = get_object_query_within(
-                host,
+                &reads,
                 (scope, actor),
                 &object_type,
                 &first_page,

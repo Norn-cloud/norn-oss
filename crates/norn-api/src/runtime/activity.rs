@@ -60,7 +60,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             .and_then(|_epoch| {
                 with_actor(actor, || {
                     get_activity(
-                        &self.host,
+                        &self.host.reads(),
                         scope,
                         actor.map(|caller| caller.user_id.as_str()),
                         &asked,

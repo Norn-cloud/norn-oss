@@ -2,6 +2,7 @@ pub mod guest;
 mod install;
 mod marking_changes;
 mod optional_fields;
+pub mod snapshots;
 mod system_write;
 
 pub use install::DefinitionSnapshot;
@@ -753,7 +754,8 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) fork: Option<crate::fork::ForkPin>,
     pub(crate) fork_state: Cell<Option<crate::fork::ForkState>>,
     pub(crate) law_checked: Cell<u64>,
-    pub(crate) disclosure_catalog: RefCell<Option<crate::disclosure::CachedCatalog>>,
+    pub(crate) disclosure_catalog: Arc<Mutex<Option<crate::disclosure::CachedCatalog>>>,
+    pub(crate) served: Arc<Mutex<Option<snapshots::Served>>>,
     pub(crate) scrub: RefCell<crate::scrub::Scrub>,
 }
 
@@ -980,7 +982,7 @@ impl<E: SqlEngine> HostStore<E> {
         )?;
         crate::identity::validate(&HostReader::new(&self.conn, &model))?;
         self.model = model;
-        *self.disclosure_catalog.borrow_mut() = None;
+        self.forget_disclosure_catalog();
         Ok(())
     }
 
@@ -1123,7 +1125,8 @@ impl<E: SqlEngine> HostStore<E> {
             fork: None,
             fork_state: Cell::new(None),
             law_checked: Cell::new(0),
-            disclosure_catalog: RefCell::default(),
+            disclosure_catalog: Arc::default(),
+            served: Arc::default(),
             scrub: RefCell::new(crate::scrub::Scrub),
         }
     }
@@ -1444,6 +1447,13 @@ impl<E: SqlEngine> HostStore<E> {
         self.conn.shrink_memory();
     }
 
+    fn forget_disclosure_catalog(&self) {
+        *self
+            .disclosure_catalog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
     pub fn analytics_tables(&self) -> Result<Vec<crate::analytics::TableSchema>, CellError> {
         self.model
             .object_types()
@@ -1684,7 +1694,8 @@ impl<E: SqlEngine> HostStore<E> {
         ) {
             Ok(((), CommitOutcome::Committed(receipt))) => {
                 self.model = candidate_model;
-                *self.disclosure_catalog.borrow_mut() = None;
+                self.forget_disclosure_catalog();
+                self.serve_model();
                 self.conn.shrink_memory();
                 committed
                     .into_inner()

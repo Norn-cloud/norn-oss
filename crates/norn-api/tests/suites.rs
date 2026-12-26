@@ -61,6 +61,8 @@ mod later_markings;
 mod live_updates;
 #[cfg(not(target_arch = "wasm32"))]
 mod marked_links;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+mod parallel_reads;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal_expected_version;

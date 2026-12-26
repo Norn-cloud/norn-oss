@@ -3,7 +3,7 @@ use norn_cell::{
     engine::{ReadIsolation, SqlEngine},
 };
 
-use crate::host::DevHost;
+use crate::host::Reads;
 use crate::refusal::Refusal;
 
 use super::{ObjectAccess, snapshot_moved, snapshot_unavailable};
@@ -24,7 +24,7 @@ pub(crate) fn version_of<E: SqlEngine>(
 }
 
 pub(crate) fn locked<E: SqlEngine, T>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     access: &dyn ObjectAccess,
     start: &mut Option<(u64, Option<(u64, u64)>)>,
     read: impl FnOnce(&HostReader<'_, E>) -> Result<T, Refusal>,
@@ -33,26 +33,26 @@ pub(crate) fn locked<E: SqlEngine, T>(
 }
 
 pub(crate) fn locked_store<E: SqlEngine, T>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     access: &dyn ObjectAccess,
     start: &mut Option<(u64, Option<(u64, u64)>)>,
     read: impl FnOnce(&HostStore<E>, &HostReader<'_, E>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
-    let cell = host.cell()?;
-    let store = cell.owner();
-    let reader = store.read();
-    let version = version_of(&reader)?;
-    if access
-        .read_version()
-        .is_some_and(|expected| expected != version)
-        || *start.get_or_insert(version) != version
-    {
-        return Err(snapshot_moved());
-    }
-    access.within_snapshot();
-    let value = read(store, &reader)?;
-    if version_of(&reader)? != version {
-        return Err(snapshot_moved());
-    }
-    Ok(value)
+    host.with_store(|store| {
+        let reader = store.read();
+        let version = version_of(&reader)?;
+        if access
+            .read_version()
+            .is_some_and(|expected| expected != version)
+            || *start.get_or_insert(version) != version
+        {
+            return Err(snapshot_moved());
+        }
+        access.within_snapshot();
+        let value = read(store, &reader)?;
+        if version_of(&reader)? != version {
+            return Err(snapshot_moved());
+        }
+        Ok(value)
+    })
 }

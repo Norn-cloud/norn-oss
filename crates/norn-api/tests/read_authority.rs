@@ -390,7 +390,7 @@ fn object_reads_reject_mismatched_caller_and_row_bindings() {
     let c = contact();
     let query = scope_query("example", "dev");
     let valid = get_object(
-        &c.host,
+        &c.host.reads(),
         &query,
         Some("viewer"),
         "marking.Contact",
@@ -405,7 +405,7 @@ fn object_reads_reject_mismatched_caller_and_row_bindings() {
         MappingFault::ResourceScope,
     ] {
         let denied = get_object(
-            &c.host,
+            &c.host.reads(),
             &query,
             Some("viewer"),
             "marking.Contact",
@@ -427,7 +427,7 @@ fn a_parent_grant_cannot_expose_an_identity_after_child_revocation() {
     let query = scope_query("example", "dev");
     let row = |actor, key| {
         get_queried_object(
-            &c.host,
+            &c.host.reads(),
             &query,
             Some(actor),
             "marking.Contact",
@@ -437,7 +437,7 @@ fn a_parent_grant_cannot_expose_an_identity_after_child_revocation() {
     };
     let page = || {
         get_object_page(
-            &c.host,
+            &c.host.reads(),
             &query,
             Some("viewer"),
             "marking.Contact",
@@ -470,9 +470,9 @@ fn each_grid_row_uses_its_own_current_read_grant() {
     let query = scope_query("example", "dev");
     let actor = Some("viewer");
     let ty = "marking.Contact";
-    let readable = get_queried_object(&c.host, &query, actor, ty, "contact-1", &Mapping)
+    let readable = get_queried_object(&c.host.reads(), &query, actor, ty, "contact-1", &Mapping)
         .expect("row with value grant");
-    let withheld = get_queried_object(&c.host, &query, actor, ty, "contact-2", &Mapping)
+    let withheld = get_queried_object(&c.host.reads(), &query, actor, ty, "contact-2", &Mapping)
         .expect("row without value grant");
     assert_eq!(readable.version, Some(1));
     assert!(readable.values.is_some() && readable.masked.contains_key("email"));
@@ -481,14 +481,15 @@ fn each_grid_row_uses_its_own_current_read_grant() {
     assert!(withheld.withheld);
     assert!(withheld.values.is_none());
     assert!(withheld.version.is_none());
-    let page = get_object_page(&c.host, &query, actor, ty, None, 10, &Mapping).expect("page");
+    let page =
+        get_object_page(&c.host.reads(), &query, actor, ty, None, 10, &Mapping).expect("page");
     assert_eq!(page.records.len(), 1);
     assert_eq!(
         page.records.first().map(|row| row.id.as_str()),
         Some("contact-1")
     );
     let grid = get_object_query(
-        &c.host,
+        &c.host.reads(),
         &query,
         actor,
         ty,
@@ -510,7 +511,7 @@ fn committed_reveal_replays_only_with_a_current_grant() {
     let actor = Some("viewer");
     let read = || {
         get_object(
-            &c.host,
+            &c.host.reads(),
             &query,
             actor,
             "marking.Contact",
@@ -577,13 +578,15 @@ fn missing_and_stale_classification_are_invisible_to_each_object_reader() {
     let actor = Some("viewer");
     let ty = "marking.Contact";
     let key = "contact-1";
-    let point_for =
-        |contact: &Contact, id| get_queried_object(&contact.host, &query, actor, ty, id, &Mapping);
+    let point_for = |contact: &Contact, id| {
+        get_queried_object(&contact.host.reads(), &query, actor, ty, id, &Mapping)
+    };
     let point = |id| point_for(&c, id);
-    let page = || get_object_page(&c.host, &query, actor, ty, None, 10, &Mapping).expect("page");
+    let page =
+        || get_object_page(&c.host.reads(), &query, actor, ty, None, 10, &Mapping).expect("page");
     let grid = || {
         get_object_query(
-            &c.host,
+            &c.host.reads(),
             &query,
             actor,
             ty,
@@ -646,7 +649,7 @@ fn missing_and_stale_classification_are_invisible_to_each_object_reader() {
             let denial = point(key).expect_err("missing classification evidence");
             assert_eq!(serde_json::to_value(denial).expect("denial"), absent);
             assert_eq!(
-                get_object(&c.host, &query, actor, ty, key, &Mapping)
+                get_object(&c.host.reads(), &query, actor, ty, key, &Mapping)
                     .expect_err("no values")
                     .code,
                 "object.not_found"
@@ -809,7 +812,7 @@ fn walk_grid(
     let mut first_cursor = None;
     loop {
         let page = get_object_query(
-            host,
+            &host.reads(),
             query,
             Some("viewer"),
             ty,
@@ -859,7 +862,7 @@ fn assert_grid_bounds_snapshot_and_evidence(
     ];
     for (sort, filter) in shapes {
         let bounded = get_object_query_within(
-            host,
+            &host.reads(),
             (query, Some("viewer")),
             "review.Claim",
             &ObjectQueryParams {
@@ -894,7 +897,7 @@ fn assert_grid_bounds_snapshot_and_evidence(
         .expect("advance snapshot");
     for (sort, cursor) in cursors {
         let moved = get_object_query(
-            host,
+            &host.reads(),
             query,
             Some("viewer"),
             "review.Item",
@@ -1048,7 +1051,7 @@ fn a_partial_history_shows_hidden_writes_only_through_the_record_version() {
         let history = |granted| {
             cell.reveal.store(granted, Ordering::SeqCst);
             let doc = get_object_lineage(
-                &cell.host,
+                &cell.host.reads(),
                 &scope_query("example", "dev"),
                 Some("viewer"),
                 "marking.Contact",

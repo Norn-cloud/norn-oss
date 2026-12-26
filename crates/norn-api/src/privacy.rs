@@ -505,7 +505,7 @@ pub fn reveal<E: SqlEngine>(
         return Err(reveal_conflict());
     }
     let (observed, catalog) = crate::object_routes::observed_object(
-        host,
+        &host.reads_with_writes(),
         access,
         wanted.actor,
         wanted.object_type,
