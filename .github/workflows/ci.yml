@@ -784,7 +784,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/cli"
-          for commit in $(git rev-list --first-parent -n 20 "$BASE"); do
+          released=$(git merge-base "$BASE" origin/main || echo "$BASE")
+          for commit in $(git rev-list --first-parent -n 20 "$released"); do
             release="$RUNNER_TEMP/release/$commit"
             gh release download "cli-$commit" -R "$GITHUB_REPOSITORY" -p norn-linux-x86_64.tar.gz -p SHA256SUMS -D "$release" || continue
             [ -f "$release/norn-linux-x86_64.tar.gz" ] || continue
@@ -793,7 +794,7 @@ jobs:
             echo "Using the published CLI from \`$commit\`." >> "$GITHUB_STEP_SUMMARY"
             break
           done
-          [ -x "$RUNNER_TEMP/cli/norn" ] || { echo "::error::no published CLI in the last 20 commits of $BASE"; exit 1; }
+          [ -x "$RUNNER_TEMP/cli/norn" ] || { echo "::error::no published CLI in the last 20 commits of $released"; exit 1; }
           ln -s "$GITHUB_WORKSPACE/registry" "$RUNNER_TEMP/cli/registry"
           echo "$RUNNER_TEMP/cli" >> "$GITHUB_PATH"
       - name: Fetch pinned Exact web tools

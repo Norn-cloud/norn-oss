@@ -50,7 +50,7 @@ export function declaredGoals(artifacts: readonly unknown[]) {
 }
 
 export function goalWeights(goal: Goal, entered: string) {
-  const weights: Record<string, number> = {}
+  const weights: Record<string, number> = Object.create(null)
   for (const part of entered ? entered.split("&") : []) {
     const at = part.lastIndexOf("=")
     const id = part.slice(0, at), value = part.slice(at + 1).trim()
@@ -128,7 +128,7 @@ export async function installedGoals(send: Parameters<typeof catalogSession>[0],
     return page("")
   }
   const goal = goals.get(id)
-  if (!goal) throw Error("Goal unavailable")
+  if (!goal || id === "." || id === "..") throw Error("Goal unavailable")
   const weights = goalWeights(goal, entered)
   if (!weights) {
     await confirm()

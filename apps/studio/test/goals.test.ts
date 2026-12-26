@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { workspaceScope } from "../exact/dashboard.ts"
-import { installedGoals } from "../exact/goals.ts"
+import { goalWeights, installedGoals } from "../exact/goals.ts"
 import { startLocalCell } from "../scripts/local-cell-process.ts"
 
 const source = join(import.meta.dir, "../../../crates/norn-cli/tests/fixtures/v2/weighted_goal.ts")
@@ -66,6 +66,10 @@ test("a withheld goal reports no measure, and weights outside their bounds never
   for (const weights of ["takings=11", "takings=-1", "takings=1.5", "takings=", "missing=1", "takings=1&takings=2", "takings=0&driving=0&served=0"])
     expect(await read("ops.balance?" + weights, watched)).toMatchObject({ status: "invalid", summary: { entered: weights } })
   expect(posts).toEqual([])
+  const named = { id: "ops.named", laws: [], objectives: [{ id: "toString", view: "ops.totals", column: "trips", unit: "trip", per: "1",
+    direction: "max", weight: 1, minWeight: 0, maxWeight: 2 }] }
+  expect(Object.entries(goalWeights(named, "") ?? { missing: 1 })).toEqual([])
+  expect(Object.entries(goalWeights(named, "toString=2") ?? {})).toEqual([["toString", 2]])
 })
 
 test("changed, refused and inconsistent answers never become a score", async () => {
