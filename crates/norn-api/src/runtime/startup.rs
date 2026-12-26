@@ -279,6 +279,52 @@ mod tests {
         Ok(CellRuntime::open_file(path, scope, 1_000, &packs))
     }
 
+    fn check_newer_store(above: u32) -> Test {
+        use norn_cell::engine::{SqlEngine as _, SqlValue};
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("cell.db");
+        let pack = pack("1.0.0", &[rule("item", "demo.Item")]);
+        drop(open_at(&path, &pack)?.map_err(|refusal| refusal.explanation)?);
+        let engine = norn_cell::engine_release::THIS_ENGINE.reads_through;
+        let newer = engine.checked_add(above).ok_or("no newer version")?;
+        let stamp = serde_json::to_string(&norn_cell::engine_release::EngineStamp::of(newer))?;
+        let store =
+            norn_cell::engine::NativeEngine::open(&path, norn_cell::StoreOptions::default())?;
+        store.execute(
+            &format!(
+                "UPDATE \"{}\" SET \"value\" = ?1 WHERE \"key\" = ?2",
+                norn_cell::system::META
+            ),
+            &[
+                SqlValue::Text(stamp),
+                SqlValue::Text(norn_cell::engine_release::STAMP_KEY.to_owned()),
+            ],
+        )?;
+        drop(store);
+        let before = std::fs::read(&path)?;
+        let refusal = open_at(&path, &pack)?
+            .err()
+            .ok_or("the newer store opened")?;
+        assert_eq!(refusal.code, norn_checker::ENGINE_DOWNGRADE);
+        for number in [newer, engine] {
+            assert!(
+                refusal.explanation.contains(&number.to_string()),
+                "{}",
+                refusal.explanation
+            );
+        }
+        assert!(std::fs::read(&path)? == before);
+        Ok(())
+    }
+
+    #[hegel::test(crate::hegel_cases(8))]
+    fn a_store_from_a_newer_engine_is_left_unchanged_and_names_both_versions(tc: hegel::TestCase) {
+        let above = tc.draw(crate::ints(1_u32, 1_000));
+        if let Err(error) = check_newer_store(above) {
+            panic!("{error}");
+        }
+    }
+
     fn entity(id: &str, object: &Value) -> Value {
         artifact(
             id,
