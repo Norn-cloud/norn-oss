@@ -408,12 +408,13 @@ An audited exception needs `--allow-unverified-ui-tokens` or `--allow-omitted-st
 `ui-runtime.json` holds the colours and variables of the pinned Exact revision. After changing that revision, run `bun scripts/studio-ui-runtime.ts EXACT_CHECKOUT`.
 
 ```sh
-bun test ./test/*.test.ts
+bun run test
 bun run check
 CHROME=/path/to/chromium bun run proof
 ```
 
-The first command exercises projections, refusal handling and screen rules.
+The first command builds the Work package outside the project, then runs every test. It accepts `bun test` filters and options.
+Without that package, `bun test` fails its packaged Work test.
 The next two build the web target and exercise Exact contract scenarios and browser flows.
 Run them separately with the preview stopped.
 

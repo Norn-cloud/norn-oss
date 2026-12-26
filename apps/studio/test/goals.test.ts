@@ -1,39 +1,77 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, test } from "bun:test"
+import assert from "node:assert/strict"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { Arbitrary, Effect, between, checkOracle, checkProperty, constantFrom, literals, oneOf, shuffled } from "../../../tools/norn-ts/test/property.ts"
 import { workspaceScope } from "../exact/dashboard.ts"
-import { goalWeights, installedGoals } from "../exact/goals.ts"
+import { installedGoals } from "../exact/goals.ts"
 import { startLocalCell } from "../scripts/local-cell-process.ts"
 
-const source = join(import.meta.dir, "../../../crates/norn-cli/tests/fixtures/v2/weighted_goal.ts")
+const objectives = [
+  { id: "toString", unit: "EGP", max: 10, declared: 4 },
+  { id: "constructor", unit: "min", max: 5, declared: 3 },
+  { id: "served", unit: "trip", max: 2, declared: 1 },
+] as const
+const goalId = "ops.balance"
 const me = { user: { id: "reader" }, organization: { id: "local", role: "member" }, environmentId: "dev" }
 const pin = JSON.stringify(workspaceScope(me))
 const query = "?orgId=local&environmentId=dev"
+const catalogs = new Map<string, string>()
+const totals = { cents: 0n, minutes: 0n, trips: 0n }
 let cell: Awaited<ReturnType<typeof startLocalCell>>
 let home = ""
 
-const session = (role: string, change?: (path: string, reply: Response) => Response | Promise<Response>) => async (path: string, init: RequestInit = {}) => {
+const evaluation = (path: string) => path.includes("/v1/goals/")
+const definitions = (path: string) => path.startsWith("/api/host/v1/definitions?")
+type Change = (path: string, reply: Response) => Response | Promise<Response>
+const session = (role: string, change?: Change, alias: string = objectives[0].id) => async (path: string, init: RequestInit = {}) => {
   if (path === "/api/me") return Response.json(me)
   const headers = new Headers(init.headers)
-  for (const [key, value] of [["authorization", "Bearer " + cell.token], ["x-norn-actor", "user:" + role], ["x-norn-roles", "member," + role]] as const) headers.set(key, value)
-  const reply = await fetch(cell.base + path.replace("/api/host", ""), { ...init, headers })
+  headers.set("authorization", "Bearer " + cell.token)
+  headers.set("x-norn-actor", "user:" + role)
+  headers.set("x-norn-roles", "member," + role)
+  const body = typeof init.body === "string" ? init.body.replace(JSON.stringify(alias) + ":", '"takings":') : init.body
+  const known = change && definitions(path) ? catalogs.get(role) : undefined
+  const raw = known ? new Response(known) : await fetch(cell.base + path.replace("/api/host", ""), { ...init, body, headers })
+  if (change && definitions(path) && !known && raw.ok) catalogs.set(role, await raw.clone().text())
+  const reply = raw.ok && (evaluation(path) || definitions(path)) ? new Response((await raw.text())
+    .replace(/"(id|objective)":"takings"/g, (_, key: string) => JSON.stringify(key) + ":" + JSON.stringify(alias)), raw) : raw
   return change ? change(path, reply) : reply
 }
-const read = async (request: string, send = session("clerk")) => {
+const answering = (change: (reply: Response) => Response | Promise<Response>) =>
+  session("clerk", (path, reply) => evaluation(path) ? change(reply) : reply)
+async function open(request: string, send = session("clerk")) {
   const [page] = await installedGoals(send, request, pin)
-  const values = (row?: typeof page.rows[number]) => Object.fromEntries(row?.fields.map(f => [f.id, f.display]) ?? [])
-  return { ...page!, status: page!.rows[0]?.status, summary: values(page!.rows[0]), terms: page!.rows.slice(1).map(row => ({ id: row.key, ...values(row) })) }
+  assert(page)
+  const values = (row?: typeof page.rows[number]) => Object.fromEntries(row?.fields.map(f => [f.id, f.value]) ?? [])
+  return { page, status: page.rows[0]?.status, summary: values(page.rows[0]), terms: page.rows.slice(1).map(row => ({ id: row.key, ...values(row) })) }
 }
+const promise = (body: () => Promise<unknown>) => Effect.promise(body)
+
+function rounded(numerator: bigint, denominator: bigint) {
+  const size = (numerator < 0n ? -numerator : numerator) * 1_000_000n
+  const whole = size / denominator, twice = size % denominator * 2n
+  const digits = whole + (twice > denominator || (twice === denominator && whole % 2n === 1n) ? 1n : 0n)
+  return (numerator < 0n && digits ? "-" : "") + digits / 1_000_000n + "." + String(digits % 1_000_000n).padStart(6, "0")
+}
+const plain = (value: string) => value.replaceAll("−", "-").replaceAll(",", "")
+
+const chosen = (max: number) => oneOf<number | undefined>(between(0, max), constantFrom([undefined]))
+const vector = Arbitrary.filter(Arbitrary.all({
+  weights: Arbitrary.all([chosen(10), chosen(5), chosen(2)]), order: shuffled([0, 1, 2]),
+}), ({ weights }) => objectives.some((item, i) => (weights[i] ?? item.declared) > 0))
+const parts = ({ weights, order }: { weights: readonly (number | undefined)[]; order: readonly number[] }, alias: string = objectives[0].id) =>
+  order.flatMap(i => weights[i] === undefined ? [] : [(i ? objectives[i]!.id : alias) + "=" + weights[i]])
+const requested = (entered: readonly string[]) => goalId + (entered.length ? "?" + entered.join("&") : "")
 
 beforeAll(async () => {
   home = await mkdtemp(join(tmpdir(), "goals-"))
+  const model = (await Bun.file(join(import.meta.dir, "../../../crates/norn-cli/tests/fixtures/v2/weighted_goal.ts")).text()).split("    driving: { view:")
+  assert.equal(model.length, 2)
+  const source = join(home, "goal.ts")
+  await Bun.write(source, model.join("    constructor: { view:"))
   cell = await startLocalCell(join(home, "cell.sqlite"), "local", "dev", "goals", source, ["--foundation"])
-  for (const [trip, travel, fare] of [["T1", "30", "100.00"], ["T2", "90", "50.00"]]) {
-    const reply = await session("clerk")("/api/host/v2/actions/ops.add" + query, { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ids: { trip }, input: { ref: trip, stops: 3, travel, fare }, idempotencyKey: trip }) })
-    expect(reply.status).toBe(200)
-  }
 }, 30000)
 afterAll(async () => {
   cell?.child.kill()
@@ -41,48 +79,124 @@ afterAll(async () => {
   await rm(home, { recursive: true, force: true })
 })
 
-test("a declared goal shows the exact score, terms and weights the cell answered", async () => {
-  const index = await read("")
-  expect(index.choices.map(goal => [goal.id, goal.title, goal.subtitle])).toEqual([["ops.balance", "Balance", "Takings · Driving · Served"]])
-  expect(index.rows).toEqual([])
-  const declared = await read("ops.balance")
-  expect(declared).toMatchObject({ status: "scored", denied: false, summary: { score: "−5.114286", markings: "Private", laws: "Some stops" } })
-  expect(declared.terms).toEqual([
-    { id: "takings", weight: "4", range: "0–10", scale: "1,000 EGP", value: "150.00 EGP", points: "0.600000" },
-    { id: "driving", weight: "3", range: "0–5", scale: "60 min", value: "120 min", points: "−6.000000" },
-    { id: "served", weight: "1", range: "0–2", scale: "7 trip", value: "2 trip", points: "0.285714" },
-  ])
-  const live = await read("ops.balance?takings=10&driving=1&served=1")
-  expect([live.summary.score, live.terms.map(term => term.weight), live.snapshot]).toEqual(["−0.214286", ["10", "1", "1"], declared.snapshot])
-})
+test("a score equals the exact weighted sum of the records at every valid weight", () =>
+  Effect.runPromise(checkOracle("the page shows value / per * weight for each objective, their exact sum and the weights used",
+    Arbitrary.all({ vector, cents: between(0, 9_000_000), minutes: between(0, 900),
+      alias: literals(["takings", "toString", "valueOf", "hasOwnProperty", "__proto__"]) }), {
+      oracle: ({ vector: { weights }, cents, minutes, alias }) => promise(async () => {
+        const trip = "T" + totals.trips
+        const reply = await session("clerk")("/api/host/v2/actions/ops.add" + query, { method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ids: { trip }, input: { ref: trip, stops: 3, travel: String(minutes),
+            fare: Math.floor(cents / 100) + "." + String(cents % 100).padStart(2, "0") }, idempotencyKey: trip }) })
+        assert.equal(reply.status, 200)
+        totals.cents += BigInt(cents)
+        totals.minutes += BigInt(minutes)
+        totals.trips++
+        const used = objectives.map((item, i) => BigInt(weights[i] ?? item.declared))
+        const scaled = [totals.cents * 21n * used[0]!, -totals.minutes * 35_000n * used[1]!, totals.trips * 300_000n * used[2]!]
+        const values = [totals.cents / 100n + "." + String(totals.cents % 100n).padStart(2, "0"), String(totals.minutes), String(totals.trips)]
+        return { status: "scored", score: rounded(scaled.reduce((a, b) => a + b, 0n), 2_100_000n),
+          terms: objectives.map((item, i) => ({ id: i ? item.id : alias, weight: String(used[i]), value: values[i],
+            points: rounded(scaled[i]!, 2_100_000n), shown: values[i] + " " + item.unit })) }
+      }),
+      subject: ({ vector, alias }) => promise(async () => {
+        const { page, status, summary, terms } = await open(requested(parts(vector, alias)), session("clerk", undefined, alias))
+        const display = (i: number, id: string) => plain(page.rows[i]!.fields.find(f => f.id === id)!.display)
+        assert.equal(display(0, "score"), summary.score)
+        terms.forEach((item, i) => assert.equal(display(i + 1, "points"), item.points))
+        assert(page.snapshot && !page.denied)
+        return { status, score: summary.score, terms: terms.map(({ id, weight, value, points }, i) => ({ id, weight, value, points, shown: display(i + 1, "value") })) }
+      }),
+    }, { runs: 40, seed: "goal-score" })), 60000)
 
-test("a withheld goal reports no measure, and weights outside their bounds never reach the cell", async () => {
-  for (const role of ["assistant", "guest"]) for (const weights of ["", "?takings=0"]) {
-    const page = await read("ops.balance" + weights, session(role))
-    expect(page).toMatchObject({ status: "withheld", denied: true, summary: {}, terms: [], snapshot: "" })
-  }
-  const posts: string[] = []
-  const watched = session("clerk", (path, reply) => { if (path.includes("/goals/")) posts.push(path); return reply })
-  for (const weights of ["takings=11", "takings=-1", "takings=1.5", "takings=", "missing=1", "takings=1&takings=2", "takings=0&driving=0&served=0"])
-    expect(await read("ops.balance?" + weights, watched)).toMatchObject({ status: "invalid", summary: { entered: weights } })
-  expect(posts).toEqual([])
-  const named = { id: "ops.named", laws: [], objectives: [{ id: "toString", view: "ops.totals", column: "trips", unit: "trip", per: "1",
-    direction: "max", weight: 1, minWeight: 0, maxWeight: 2 }] }
-  expect(Object.entries(goalWeights(named, "") ?? { missing: 1 })).toEqual([])
-  expect(Object.entries(goalWeights(named, "toString=2") ?? {})).toEqual([["toString", 2]])
+const fault = Arbitrary.flatMap(between(0, objectives.length - 1), index => {
+  const { id, max } = objectives[index]!
+  return oneOf<readonly string[]>(
+    Arbitrary.map(between(max + 1, 99_999), n => [id + "=" + n]),
+    Arbitrary.map(between(1, 9999), n => [id + "=-" + n]),
+    Arbitrary.map(Arbitrary.all([between(0, max), between(0, 99)]), ([whole, part]) => [id + "=" + whole + "." + part]),
+    Arbitrary.map(literals(["", "x", "1e0", "+1", "0x1", "NaN", "Infinity", "١", "1 1", "null"]), value => [id + "=" + value]),
+    Arbitrary.map(Arbitrary.all([between(0, max), between(0, max)]), ([a, b]) => [id + "=" + a, id + "=" + b]),
+    Arbitrary.map(literals(["__proto__", "hasOwnProperty", "valueOf", "missing", "", "ToString"]), name => [name + "=1"]),
+    constantFrom([[id], ["=" + max]]),
+  )
 })
+const invalid = oneOf(
+  Arbitrary.map(Arbitrary.all({ vector, fault, at: between(0, 3) }), ({ vector, fault, at }) => {
+    const valid = parts(vector).filter(part => !fault.some(bad => bad.startsWith(part.slice(0, part.indexOf("=") + 1))))
+    return [...valid.slice(0, at), ...fault, ...valid.slice(at)]
+  }),
+  shuffled(objectives.map(item => item.id + "=0")),
+)
 
-test("changed, refused and inconsistent answers never become a score", async () => {
-  const answer = (status: number, body: unknown = {}) => session("clerk", (path, reply) =>
-    path.includes("/goals/") ? Response.json(body, { status }) : reply)
-  expect(await read("ops.balance", answer(409))).toMatchObject({ status: "moved", terms: [] })
-  const refused = await read("ops.balance", answer(422, { code: "goal.refused", message: "the goal could not be evaluated" }))
-  expect(refused).toMatchObject({ status: "refused", summary: { code: "goal.refused", message: "the goal could not be evaluated" } })
-  expect(refused.summary.score).toBeUndefined()
-  expect(refused.terms.map(term => term.points)).toEqual(["", "", ""])
-  await expect(read("ops.balance", answer(500))).rejects.toThrow("Goal evaluation unavailable")
-  await expect(read("ops.missing")).rejects.toThrow("Goal unavailable")
-  for (const change of [{ goalId: "ops.other" }, { score: 1 }, { constraints: [] }, { terms: [] }])
-    await expect(read("ops.balance", session("clerk", async (path, reply) => path.includes("/goals/")
-      ? Response.json({ ...await reply.json(), ...change }) : reply))).rejects.toThrow("Invalid goal")
-})
+test("invalid weights and dot goals never reach the cell", async () => {
+  let sent = 0
+  const counted = session("clerk", (path, reply) => { if (evaluation(path)) sent++; return reply })
+  await Effect.runPromise(checkProperty("an invalid vector is reported as entered with no measure and no request", invalid, entered => promise(async () => {
+    const { page, status, summary, terms } = await open(requested(entered), counted)
+    assert.equal(sent, 0)
+    assert.equal(status, "invalid")
+    assert.deepEqual(summary, { entered: entered.join("&") })
+    assert.equal(page.snapshot, "")
+    assert(terms.every(item => item.value === "" && item.points === ""))
+  }), { runs: 120, seed: "goal-invalid" }))
+  await Effect.runPromise(checkProperty("a goal named as a path step is refused before any request", Arbitrary.all({ id: literals([".", ".."]), vector }),
+    ({ id, vector }) => promise(async () => {
+      const renamed = session("clerk", async (path, reply) => {
+        if (evaluation(path)) sent++
+        return definitions(path)
+          ? new Response((await reply.text()).replaceAll('"goalId":"' + goalId + '"', '"goalId":"' + id + '"'), reply) : reply
+      })
+      assert.deepEqual((await open("", renamed)).page.choices.map(goal => goal.id), [id])
+      await assert.rejects(open(requested(parts(vector)).replace(goalId, id), renamed), /Goal unavailable/)
+      assert.equal(sent, 0)
+    }), { runs: 20, seed: "goal-path" }))
+}, 60000)
+
+const secret = Arbitrary.map(between(100_000_000, 999_999_999), n => "77" + n + "77")
+const hidden = Arbitrary.all({ vector, secret, extra: literals(["terms", "message", "code", "markings", "unknown"]) })
+const leaked = ({ secret, extra }: { secret: string; extra: string }) => ({ goalId, score: secret, snapshotVersion: Number(secret),
+  constraints: ["ops.some_stops"], markings: [secret], terms: objectives.map(item => ({ objective: item.id, value: secret, contribution: secret })),
+  code: secret, message: secret, [extra]: secret })
+
+test("a withheld or moved answer shows nothing it carried", () =>
+  Effect.runPromise(Effect.all([
+    checkProperty("no part of a 403 or 409 body reaches the page", Arbitrary.all({ hidden, status: literals([403, 409]) }),
+      ({ hidden, status }) => promise(async () => {
+        const { page, summary, terms } = await open(requested(parts(hidden.vector)), answering(() => Response.json(leaked(hidden), { status })))
+        assert(!JSON.stringify(page).includes(hidden.secret))
+        assert.deepEqual([page.rows[0]?.status, page.denied, page.snapshot, summary, terms],
+          [status === 403 ? "withheld" : "moved", status === 403, "", {}, []])
+      }), { runs: 60, seed: "goal-hidden" }),
+    checkProperty("a role that may not read a measure learns nothing at any weight", Arbitrary.all({ vector, role: literals(["assistant", "guest"]) }),
+      ({ vector, role }) => promise(async () => {
+        const { page, status, summary, terms } = await open(requested(parts(vector)), session(role, (_, reply) => reply))
+        assert.deepEqual([status, page.denied, page.snapshot, summary, terms], ["withheld", true, "", {}, []])
+      }), { runs: 30, seed: "goal-role" }),
+  ])), 60000)
+
+test("a refused, failed or altered answer never becomes a score", () =>
+  Effect.runPromise(Effect.all([
+    checkProperty("a refusal shows its reason and no measure", Arbitrary.all({ hidden, status: literals([400, 413, 422, 501]) }),
+      ({ hidden, status }) => promise(async () => {
+        const reply = leaked({ ...hidden, extra: "message" })
+        const { page, summary, terms } = await open(requested(parts(hidden.vector)), answering(() => Response.json(reply, { status })))
+        assert.deepEqual([page.rows[0]?.status, page.snapshot, summary], ["refused", "",
+          { entered: parts(hidden.vector).join("&"), code: hidden.secret, message: hidden.secret }])
+        assert(terms.every(item => item.value === "" && item.points === ""))
+      }), { runs: 40, seed: "goal-refused" }),
+    checkProperty("any other status is an error", Arbitrary.all({ vector, status: literals([201, 401, 404, 429, 500, 502, 503]) }),
+      ({ vector, status }) => promise(() => assert.rejects(open(requested(parts(vector)), answering(() => Response.json({}, { status }))), /unavailable/)),
+      { runs: 20, seed: "goal-failed" }),
+    checkProperty("an answer for another goal, weight or measure is an error", Arbitrary.all({ vector, index: between(0, objectives.length - 1),
+      change: literals(["goalId", "score", "snapshotVersion", "constraints", "markings", "terms", "objective", "view", "column", "unit", "per",
+        "direction", "weight", "minWeight", "maxWeight", "value", "contribution"]) }),
+      ({ vector, index, change }) => promise(() => assert.rejects(open(requested(parts(vector)), answering(async reply => {
+        assert.equal(reply.status, 200)
+        const body = await reply.json()
+        const target = Object.hasOwn(body, change) ? body : body.terms[index]
+        assert(Object.hasOwn(target, change))
+        target[change] = change === "terms" ? body.terms.toSpliced(index, 1) : { altered: target[change] }
+        return Response.json(body)
+      })), /Invalid goal/)), { runs: 60, seed: "goal-altered" }),
+  ])), 60000)
