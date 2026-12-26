@@ -475,6 +475,19 @@ impl Refusal {
         Self::host(error)
     }
 
+    #[must_use]
+    pub fn from_open_error(error: &norn_cell::CellError) -> Self {
+        if matches!(error, norn_cell::CellError::EngineDowngrade { .. }) {
+            return Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                norn_checker::ENGINE_DOWNGRADE,
+                "a newer engine wrote this cell; it was left unchanged",
+                error.to_string(),
+            );
+        }
+        Self::host(error)
+    }
+
     fn cell_availability_refusal(error: &norn_cell::CellError) -> Option<Self> {
         if matches!(error, norn_cell::CellError::Verifying(_)) {
             return Some(Self::verifying());

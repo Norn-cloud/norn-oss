@@ -76,7 +76,7 @@ export const hostBindings: CoveredBinding[] = [
   {id:"objects.4",name:"objects",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:["preview","web"],covers:render("route:GET /v1/objects/{type}/{id}")},
   {id:"cards",name:"cards",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:["preview","web"],covers:[]},
   {id:"reviewLookup",name:"reviewLookup",effect:"local",arity:2,min_arity:2,arguments:[u,t],surfaces:web,covers:[]},
-  {id:"installedViews",name:"installedViews",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web,covers:render("route:GET /v1/definitions","route:GET /v1/views/{viewId}","model.marking")},
+  {id:"installedViews",name:"installedViews",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web,covers:render("route:GET /v1/definitions","route:GET /v1/views/{viewId}","route:POST /v1/goals/{goalId}/evaluate","model.marking")},
   {id:"reportEvidence",name:"reportEvidence",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web,covers:[]},
   {id:"checkReport",name:"checkReport",effect:"read",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web,covers:[]},
   {id:"saveReport",name:"saveReport",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web,covers:[]},

@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
+use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
 use norn_cell::{
-    CellError, HostStore, Model, SqliteCell, kernel_record_types_recording_claim_deltas,
+    CellError, HostStore, Model, SqliteCell, StoreOptions,
+    kernel_record_types_recording_claim_deltas,
 };
+use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{
-    ActionRoot, ArtifactEnvelope, Invariant, ObjectTypeDef, ObjectTypeName, RuntimeValue,
+    ActionRoot, ArtifactEnvelope, Invariant, ObjectTypeDef, ObjectTypeName, PropertyId,
+    RuntimeValue,
 };
 use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::cell_host::JsonObject;
@@ -15,6 +19,7 @@ use norn_kernel::{
     FactEvent, FactKey, FactMutation, FactVersion, FactWrite, LogicalTime, World, commit_action,
 };
 use serde_json::{Value, from_value, json};
+use tempfile::TempDir;
 
 use crate::builders::{install_input, put_row, writes_batch};
 use crate::governed::GovernedCommit as _;
@@ -288,5 +293,178 @@ fn a_live_install_refuses_rows_its_interfaces_do_not_allow() -> TestResult {
         let installed = store.install_definitions(after, input, Some(1), SCOPE)?;
         assert_eq!(installed.version, 2);
     }
+    Ok(())
+}
+
+const SHELF: &str = "stock.Shelf";
+const GOVERNED_PARENT: &str = "stock.Governed";
+const PLAIN_PARENT: &str = "stock.Plain";
+
+fn shelf_fields() -> Value {
+    json!([{"id": "on_hand", "type": {"kind": "integer"}},
+        {"id": "note", "type": {"kind": "text"}, "constraints": {"nullable": true}}])
+}
+
+fn shelf_set(object: &Value, form: &Value) -> Value {
+    let stock = json!([{"id": "on_hand", "type": {"kind": "integer"}}]);
+    let kept = shelf_fields();
+    let interface = |name: &str, extends: Value, laws: Value| {
+        json!({"entityVersion": "2.0", "interface": {"name": name, "extends": extends, "properties": stock,
+            "invariants": laws}})
+    };
+    let payloads = [
+        interface(PLACE, json!([]), json!([floor(PLACE)])),
+        interface(LOCATION, json!([PLACE]), json!([])),
+        json!({"entityVersion": "2.0", "objectType": {"name": GOVERNED_PARENT, "properties": kept,
+            "implements": [LOCATION]}}),
+        json!({"entityVersion": "2.0", "objectType": {"name": PLAIN_PARENT, "properties": kept}}),
+        json!({"entityVersion": "2.0", "objectType": object, "extensions": {V2_EXTENSION_SLOT: {"object": form}}}),
+    ];
+    let artifacts = payloads.iter().enumerate().map(|(index, payload)| {
+        json!({"irVersion": "0.1", "artifactId": format!("stock.part{index}.entity"),
+            "kind": "entity", "namespace": "stock", "name": format!("part{index}"),
+            "version": "1.0.0", "lifecycle": "active", "scope": {}, "dependencies": [],
+            "provenance": {"source": "system"}, "payload": payload})
+    });
+    artifacts.collect()
+}
+
+fn without_laws(artifacts: &Value) -> Value {
+    let mut artifacts = artifacts.clone();
+    for doc in artifacts.as_array_mut().into_iter().flatten() {
+        if let Some(laws) = doc.pointer_mut("/payload/interface/invariants") {
+            *laws = json!([]);
+        }
+    }
+    artifacts
+}
+
+fn shelf_model(artifacts: &Value, stated: &StatedMarkings) -> TestResult<Model> {
+    let artifacts = artifacts.as_array().ok_or("artifacts")?;
+    let members = |pointer: &'static str| -> Value {
+        let found = artifacts.iter().filter_map(move |doc| doc.pointer(pointer));
+        found.cloned().collect()
+    };
+    let mut object_types: Vec<ObjectTypeDef> = from_value(members("/payload/objectType"))?;
+    object_types.extend(kernel_record_types_recording_claim_deltas());
+    let snapshot = ModelDefinitionSnapshot {
+        object_types,
+        property_types: Vec::new(),
+        interfaces: from_value(members("/payload/interface"))?,
+        binding_indexes: Vec::new(),
+        law_artifacts: Vec::new(),
+        setting_artifacts: Vec::new(),
+    };
+    Ok(Model::from_snapshot(&snapshot, stated)?)
+}
+
+fn stocked_shelf(folder: &TempDir, set: &Value, markings: &StatedMarkings) -> TestResult<Cell> {
+    let path = folder.path().join("cell.sqlite");
+    let earlier = shelf_model(&without_laws(set), markings)?;
+    let mut store = HostStore::open(&path, earlier, StoreOptions::default())?;
+    let old: JsonObject = [("on_hand".to_owned(), 4_i64.into())].into();
+    store.commit(&writes_batch(SCOPE, 1, vec![put_row(SHELF, "old", old)]))?;
+    drop(store);
+    let model = shelf_model(set, markings)?;
+    let store = HostStore::open(&path, model, StoreOptions::default())?;
+    let mut cell: Cell = SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
+    cell.advance_to(LogicalTime::from_millis(NOW_MS));
+    let saved = cell.load(&FactKey::new(SHELF, "old"))?;
+    let on_hand = saved.values.as_ref().and_then(|held| held.get("on_hand"));
+    assert_eq!(saved.version, FactVersion(1));
+    assert_eq!(on_hand, Some(&RuntimeValue::from(4_i64)));
+    Ok(cell)
+}
+
+#[test]
+fn a_commit_holds_a_record_to_the_interfaces_an_action_would() -> TestResult {
+    let lists = [
+        Value::Null,
+        json!([LOCATION]),
+        json!(LOCATION),
+        json!({LOCATION: true}),
+        json!([PLACE, "inventory.Nowhere"]),
+        json!([GOVERNED_PARENT]),
+    ];
+    let parents = [None, Some(GOVERNED_PARENT), Some(PLAIN_PARENT)];
+    let (mut refused, mut accepted) = (false, false);
+    for own in [None, Some(LOCATION)] {
+        for list in &lists {
+            for declared in parents {
+                for stated in parents.into_iter().chain([Some(LOCATION)]) {
+                    let mut object = json!({"name": SHELF, "implements": own.as_slice()});
+                    if let Some(parent) = declared {
+                        object["extends"] = json!(parent);
+                    } else {
+                        object["properties"] = shelf_fields();
+                    }
+                    let form = json!({"name": SHELF, "implements": list, "extends": stated});
+                    let set = shelf_set(&object, &form);
+                    let artifacts: Vec<ArtifactEnvelope> = from_value(set.clone())?;
+                    let governed = V2Policy::interface_laws(&artifacts)?
+                        .get(&ObjectTypeName(SHELF.to_owned()))
+                        .is_some_and(|laws| !laws.is_empty());
+                    let folder = tempfile::tempdir()?;
+                    let markings = StatedMarkings::of_artifacts(&artifacts)?;
+                    let mut cell = stocked_shelf(&folder, &set, &markings)?;
+                    let mut save = |id: &str, on_hand: i64| -> Result<(), String> {
+                        let key = FactKey::new(SHELF, id);
+                        let saved = cell.load(&key).map_err(|error| error.to_string())?;
+                        let mut values: JsonObject =
+                            [("on_hand".to_owned(), on_hand.into())].into();
+                        let event = if let Some(before) = saved.values {
+                            values.insert("note".to_owned(), "moved".into());
+                            let changed_properties = values
+                                .iter()
+                                .filter(|(name, value)| before.get(*name) != Some(*value))
+                                .map(|(name, _)| PropertyId(name.clone()))
+                                .collect();
+                            FactEvent::Modified {
+                                key: key.clone(),
+                                before_version: saved.version,
+                                after_version: FactVersion(2),
+                                before,
+                                after: values.clone(),
+                                changed_properties,
+                            }
+                        } else {
+                            FactEvent::Created {
+                                key: key.clone(),
+                                values: values.clone(),
+                            }
+                        };
+                        cell.commit(CellCommit {
+                            writes: vec![FactWrite {
+                                key,
+                                expected: saved.version,
+                                mutation: FactMutation::Put { values },
+                            }],
+                            events: vec![event],
+                            ..CellCommit::empty()
+                        })
+                        .map(|_| ())
+                        .map_err(|error| match error.code() {
+                            law @ "commit.invariant_violation" => law.to_owned(),
+                            _ => format!("{error:?}"),
+                        })
+                    };
+                    let expected = if governed {
+                        Err("commit.invariant_violation".to_owned())
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(save("low", 4), expected, "{object} {form}");
+                    assert_eq!(save("old", 3), expected, "{object} {form}");
+                    if governed {
+                        assert_eq!(save("old", 4), Ok(()), "{object} {form}");
+                    }
+                    assert_eq!(save("full", 5), Ok(()), "{object} {form}");
+                    refused |= governed;
+                    accepted |= !governed;
+                }
+            }
+        }
+    }
+    assert!(refused && accepted, "{refused} {accepted}");
     Ok(())
 }

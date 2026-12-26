@@ -197,7 +197,7 @@ export function requireCurrentViews(defs:Installed, current:Installed, ids:reado
       ids.some(id => JSON.stringify(current.views.get(id)) !== JSON.stringify(defs.views.get(id)))) throw Error("View definitions changed")
 }
 
-async function catalogSession(send: Transport, expected: string, requested:readonly string[] = [], optional = false) {
+export async function catalogSession(send: Transport, expected: string, requested:readonly string[] = [], optional = false) {
   const denied = Error("View read denied")
   const locked = Error("View has protected values")
   const { active, query, request, pin, confirm, duties } = await workspace(async (path, init) => {
