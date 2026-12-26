@@ -1,4 +1,4 @@
-use IconAction, IconControl, IconMicro, IconSmall, PillAction, PrimaryAction, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
+use IconAction, IconControl, IconMicro, IconSmall, PillAction, PrimaryAction, TextField, glyph, glyphDir, iconSource, Writing, Dot, DotSmall from "./controls.contract"
 
 shape PreviewBlock
   id: string
@@ -175,7 +175,7 @@ component StatusPill
     tid: string
   view
     row align-items="center" gap=6 min-height=22 flex-shrink=0
-      view width=6 height=6 border-radius="radius.pill" flex-shrink=0 background-color=vizColor(tone) aria-hidden=true
+      view class=DotSmall flex-shrink=0 background-color=vizColor(tone) aria-hidden=true
       text label font="type.meta" color="ink.muted" testId=tid
 
 component SplitBar
@@ -185,7 +185,7 @@ component SplitBar
     tid: string
   view
     column gap=8
-      row height=height gap=2 border-radius=999 overflow="hidden" testId=tid
+      row height=height gap=2 border-radius="radius.pill" overflow="hidden" testId=tid
         for s in parts key=s.id
           view flex-grow=s.share flex-shrink=1 flex-basis=0 background-color=vizColor(s.tone)
       row flex-wrap="wrap" gap=16
@@ -311,7 +311,7 @@ component WithheldCard
   view
     ShellCard(title=title, icon=glyph("lock"), meta="", tid=tid, grow=1)
       column class=Well gap=16 align-items="center" padding=28
-        column width=44 height=44 align-items="center" justify-content="center" border-radius=999
+        column width=44 height=44 align-items="center" justify-content="center" border-radius="radius.pill"
           background-color="surface.raised" border-width=1 border-style="solid" border-color="line.hairline"
           image glyph("lock") class=IconControl color="ink.muted" aria-hidden=true
         text "Unavailable in this view" font="type.strong" testId=`${tid}-title`
@@ -583,7 +583,7 @@ component MobileApplets
             row flex-wrap="wrap" align-items="flex-start" gap=12
               for pin in pins key=pin.id
                 column flex="1 1 43%" max-width="48%" min-width=0 box-sizing="border-box" padding=4 border-radius=22 background-color="surface.island" border-width=2 border-style="solid" border-color=(pin.pageIds.includes(destination) ? vizColor(pin.tone) : "surface.island")
-                  button press=pick(pin.pageIds.includes(destination) ? selected : pin.home) aria-label=`Open ${pin.label}` aria-describedby=(pin.badge != "" ? `applet-badge-${pin.id}` : "") aria-current=(pin.pageIds.includes(destination) ? "true" : "false") testId=`applet-${pin.id}` display="flex" flex-direction="column" gap=12 padding=12 border-width=0 border-radius=16 background-color=softColor(pin.tone) color="ink.primary" text-align="start"
+                  button press=pick(pin.pageIds.includes(destination) ? selected : pin.home) aria-label=`Open ${pin.label}` aria-describedby=(pin.badge != "" ? `applet-badge-${pin.id}` : "") aria-current=(pin.pageIds.includes(destination) ? "true" : "false") testId=`applet-${pin.id}` display="flex" flex-direction="column" gap=12 padding=12 border-width=0 border-radius="radius.island" background-color=softColor(pin.tone) color="ink.primary" text-align="start"
                     row align-items="center" gap=6
                       PinMark(pin=pin)
                       view flex=1
@@ -630,7 +630,7 @@ component PinMark
       row width=28 height=28 border-radius=9 align-items="center" justify-content="center" background-color=tagInk(pin.tone) box-shadow="shadow.control"
         image iconSource(pin.icon) font-size=17 color="surface.island" aria-hidden=true
     else
-      column width=22 height=22 border-radius=8 align-items="center" justify-content="center" background-color=softColor(pin.tone)
+      column width=22 height=22 border-radius="radius.search" align-items="center" justify-content="center" background-color=softColor(pin.tone)
         image (["requests", "history", "lake", "ontology", "mapper", "connections", "flows", "purchasing", "collections", "dashboards"].includes(pin.id) ? glyph(pin.id) : iconSource(pin.icon)) class=IconControl color=tagInk(pin.tone) aria-hidden=true
 
 style RailView
@@ -771,12 +771,12 @@ component SpaceRail
                   if collaboration and !narrow
                     text pin.label font="type.meta" font-size=11 font-weight=500 color=tagInk(pin.tone) max-width="94%" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
                   if pin.badge != ""
-                    row position="absolute" top=0 inset-inline-end=0 padding="2px 5px" background-color="action.fill" border-radius=8
+                    row position="absolute" top=0 inset-inline-end=0 padding="2px 5px" background-color="action.fill" border-radius="radius.search"
                       text pin.badge id=`badge-${space}-${pin.id}` aria-label=`${pin.badge} open` font="type.meta" color="action.text"
             if !narrow
               for active in pins.filter(pin => pin.pageIds.includes(destination) and pin.pageIds.length > 1) key=active.id
                 row gap=8 align-items="center" padding="5px 8px"
-                  view width=7 height=7 border-radius=4 background-color=vizColor(active.tone)
+                  view class=Dot background-color=vizColor(active.tone)
                   text active.label font="type.meta" font-weight=500 color="space.caption" overflow-wrap="anywhere"
           else
             if !narrow and !choosing and query.trim() != ""
@@ -935,7 +935,7 @@ component OrgOption
       text item.name font="type.row" font-weight=(item.active ? 500 : 400) color=(state == "" ? "ink.primary" : "ink.muted") direction=labelDirection(item.name) text-align=(locale.dir == "rtl" ? "right" : "left") min-width=0 line-clamp=2 overflow-wrap="anywhere"
       if state != ""
         row align-items="center" gap=6 min-width=0
-          view width=6 height=6 flex-shrink=0 border-radius="radius.pill" background-color=(state == "pending" ? "viz.gold" : state == "expired" or state == "revoked" ? "viz.rose" : "viz.neutral") aria-hidden=true
+          view class=DotSmall flex-shrink=0 background-color=(state == "pending" ? "viz.gold" : state == "expired" or state == "revoked" ? "viz.rose" : "viz.neutral") aria-hidden=true
           text (state == "pending" ? t("Access pending") : state == "expired" ? t("Expired") : state == "revoked" ? t("Access removed") : state == "cell" ? t("Cell unavailable") : t("Unavailable")) font="type.meta" color="ink.muted" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       else if item.contextNote != ""
         text formatOrgContext(item.contextNote) font="type.meta" color="ink.muted" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -1018,7 +1018,7 @@ component OrganizationPicker
       if alert != ""
         column padding="10px 10px 0"
           row role="alert" gap=10 align-items="flex-start" padding="10px 12px" border-radius="radius.card" background-color="viz.rose.soft" testId="org-notice"
-            row width=24 height=24 flex-shrink=0 align-items="center" justify-content="center" border-radius=8 background-color="surface.island" aria-hidden=true
+            row width=24 height=24 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.search" background-color="surface.island" aria-hidden=true
               image glyph("help") class=IconControl color="ink.rose"
             column flex=1 min-width=0 gap=8 align-items="flex-start"
               text alert font="type.row" color="ink.primary" overflow-wrap="anywhere"
@@ -1118,6 +1118,6 @@ component Metric
     column class=MetricTile
       text label font="type.meta" color="ink.muted"
       text value font="type.figure" letter-spacing=(locale.lang.startsWith("ar") ? "0" : "-0.025em") font-variant-numeric="tabular-nums" testId=tid
-      row height=4 border-radius=999 background-color="viz.track" overflow="hidden" aria-hidden=true
-        view flex-grow=share flex-basis=0 background-color=vizColor(tone) border-radius=999
+      row height=4 border-radius="radius.pill" background-color="viz.track" overflow="hidden" aria-hidden=true
+        view flex-grow=share flex-basis=0 background-color=vizColor(tone) border-radius="radius.pill"
         view flex-grow=(100 - share) flex-basis=0

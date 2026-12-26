@@ -42,11 +42,11 @@ export const nativeSurfaces = {
   },
   analytics: {
     title: "Data and analytics",
-    components: ["app-dashboards.contract#SavedDashboards", "app-automation.contract#LocalWhatIf", "app-records.contract#RecordExplorer"],
-    modules: ["dashboard.ts"],
+    components: ["app-dashboards.contract#SavedDashboards", "app-automation.contract#LocalWhatIf", "app-records.contract#RecordExplorer", "goals.contract#GoalBoard"],
+    modules: ["dashboard.ts", "goals.ts"],
     routes: ["saved"],
     tools: ["views"],
-    evidence: ["saved-dashboards", "local-what-if", "record-count"],
+    evidence: ["saved-dashboards", "local-what-if", "record-count", "goal-board"],
   },
   security: {
     title: "Security and permissions",

@@ -394,9 +394,24 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         id: &str,
         version: Option<u64>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
+        Ok(self
+            .field_and_occurrence_markings(world, object_type, id, version)?
+            .map(|(fields, _occurrence)| fields))
+    }
+
+    pub fn field_and_occurrence_markings(
+        &self,
+        world: &str,
+        object_type: &str,
+        id: &str,
+        version: Option<u64>,
+    ) -> Result<Option<(EffectiveMarkings, BTreeSet<String>)>, CellError> {
         self.conn.read_snapshot(|| {
             self.joined_markings(world, object_type, id, version)?
-                .map(|(stored, _)| self.protected_markings(world, object_type, id, version, stored))
+                .map(|(stored, occurrence)| {
+                    self.protected_markings(world, object_type, id, version, stored)
+                        .map(|fields| (fields, occurrence))
+                })
                 .transpose()
         })
     }
