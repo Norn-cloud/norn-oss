@@ -238,7 +238,11 @@ impl CellThread {
                     )
                 });
                 let unverified = resolver.accepts_unverified_callers(runtime.scope());
-                for line in ignored.chain(runtime.access_refusals(unverified)) {
+                let laws = runtime.laws_only_actions_decide();
+                for line in ignored
+                    .chain(runtime.access_refusals(unverified))
+                    .chain(laws)
+                {
                     if let Some(line) = crate::ignored_rule::at_open(opening, &line) {
                         tracing::warn!("{line}");
                     }

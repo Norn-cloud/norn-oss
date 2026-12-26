@@ -101,6 +101,31 @@ impl Hierarchy {
         }
         Ok(laws)
     }
+
+    fn interfaces_of_each(&self) -> BTreeMap<String, BTreeSet<InterfaceName>> {
+        let lookup = |name: &InterfaceName| self.interfaces.get(name);
+        self.implements
+            .keys()
+            .map(|name| {
+                let lineage = ancestor_chain(&self.parents, name)
+                    .into_iter()
+                    .chain([name]);
+                let owners = lineage
+                    .filter_map(|ty| self.implements.get(ty))
+                    .flatten()
+                    .filter_map(lookup)
+                    .flat_map(|interface| interface.contract_owners(lookup))
+                    .map(|owner| owner.name.clone());
+                (name.as_str().to_owned(), owners.collect())
+            })
+            .collect()
+    }
+}
+
+pub(super) fn interfaces_of_each(
+    artifacts: &[ArtifactEnvelope],
+) -> Result<BTreeMap<String, BTreeSet<InterfaceName>>, String> {
+    Ok(parse_hierarchy(artifacts)?.interfaces_of_each())
 }
 
 pub(super) fn interface_laws(artifacts: &[ArtifactEnvelope]) -> Result<LawsByType, String> {
