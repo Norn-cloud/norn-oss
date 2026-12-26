@@ -52,6 +52,8 @@
   } },
   { "file": "core-dates.ts", "probes": {
     "/corePrograms/shop.return_by/body/lets/2/op": {"kind":"add-days","date":0,"days":1},
+    "/corePrograms/shop.nights_away/body/lets/0/op": {"kind":"param","param":0},
+    "/corePrograms/shop.nights_away/body/lets/1/op": {"kind":"param","param":1},
     "/corePrograms/shop.nights_away/body/lets/2/op": {"kind":"days-between","from":0,"to":1},
     "/diagnostics/0": null
   } },

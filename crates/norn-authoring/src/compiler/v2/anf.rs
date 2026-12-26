@@ -638,11 +638,12 @@ impl<'a> Core<'a> {
         if ty == CoreType::Date {
             return Ok(id);
         }
-        Err(CompileError::new(
-            "NORN-V2-TYPE",
-            "day arithmetic takes a plain date; give an optional date a value with E.orElse first",
-            value,
-        ))
+        let message = if matches!(&ty, CoreType::Option { inner } if **inner == CoreType::Date) {
+            "day arithmetic takes a plain date; give an optional date a value with E.orElse first"
+        } else {
+            "day arithmetic takes a plain date"
+        };
+        Err(CompileError::new("NORN-V2-TYPE", message, value))
     }
 
     fn add_days(
