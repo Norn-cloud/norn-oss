@@ -1,0 +1,29 @@
+tasks:
+  install:
+    command: "bun install --frozen-lockfile --ignore-scripts --backend copyfile"
+    inputs:
+      - "package.json"
+      - "bun.lock"
+    deps:
+      - "authoring:install"
+    options:
+      cache: false
+  ui-gates:
+    script: "bun scripts/check-studio-ui.ts && bun scripts/check-studio-surfaces.ts && bun test test/studio-ui-gates.test.ts"
+    inputs:
+      - "exact/**/*"
+      - "packs/**/*"
+      - "public/**/*"
+      - "scripts/**/*"
+      - "src/**/*"
+      - "test/studio-ui-gates.test.ts"
+      - "package.json"
+      - "bun.lock"
+      - "ui-policy.json"
+      - "ui-runtime.json"
+      - "/tools/norn-ts/src/**/*"
+      - "/packages/norn-sdk/src/**/*"
+    deps:
+      - "~:install"
+    options:
+      cache: false

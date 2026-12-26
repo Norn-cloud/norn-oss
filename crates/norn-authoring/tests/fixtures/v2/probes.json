@@ -455,6 +455,7 @@
     "/diagnostics/0": null,
     "/envelopes/0/artifactId": "shop.Lot.entity",
     "/envelopes/0/payload/objectType/implements": ["core.Conversion", "canon.Catalog"],
+    "/envelopes/0/payload/objectType/conceptId": "inventory.Lot",
     "/envelopes/0/payload/objectType/distinctFrom/0/target": "shop.Other",
     "/envelopes/0/payload/objectType/distinctFrom/0/reason": "separate inventory boundary",
     "/envelopes/1/artifactId": "shop.close.action",
@@ -515,6 +516,66 @@
       "/diagnostics/0/code": "NORN-V2-LITERAL",
       "/diagnostics/1/code": "NORN-V2-LITERAL",
       "/diagnostics/2": null
+    }
+  },
+  {
+    "file": "dx/goal.ts",
+    "probes": {
+      "/outcome": "ok",
+      "/diagnostics/0": null,
+      "/definitions/4/binding": "balance",
+      "/definitions/4/kind": "goal",
+      "/definitions/4/payload": {
+        "goalId": "ops.balance",
+        "access": "ops.desk",
+        "constraints": [
+          {
+            "on": "ops.Trip",
+            "law": "ops.some_stops"
+          }
+        ],
+        "objectives": [
+          {
+            "id": "driving",
+            "view": "ops.totals",
+            "column": "minutes",
+            "unit": "min",
+            "per": "60",
+            "direction": "min",
+            "weight": 3,
+            "minWeight": 0,
+            "maxWeight": 5
+          },
+          {
+            "id": "served",
+            "view": "ops.totals",
+            "column": "trips",
+            "unit": "trip",
+            "per": "1.5",
+            "direction": "max",
+            "weight": 1,
+            "minWeight": 1,
+            "maxWeight": 2
+          }
+        ]
+      },
+      "/definitions/5/payload/access": "ops.audit",
+      "/definitions/5/payload/constraints": null
+    }
+  },
+  {
+    "file": "dx/goal_bad.ts",
+    "probes": {
+      "/diagnostics/0/code": "NORN-V2-GOAL",
+      "/diagnostics/1/code": "NORN-V2-GOAL",
+      "/diagnostics/2/code": "NORN-V2-GOAL",
+      "/diagnostics/3/code": "NORN-V2-GOAL",
+      "/diagnostics/4/code": "NORN-V2-GOAL",
+      "/diagnostics/5/code": "NORN-V2-GOAL",
+      "/diagnostics/6/code": "NORN-V2-GOAL",
+      "/diagnostics/7/code": "NORN-V2-GOAL",
+      "/diagnostics/8/code": "NORN-V2-GOAL",
+      "/diagnostics/9": null
     }
   }
 ]

@@ -435,7 +435,7 @@ component Designer
         error = true
         notice = t("Couldn’t confirm the change. Reload before retrying.")
   view
-    WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=activeTool, items=studioPages, pins=panel.rail.pins, pick=pickTool, switchSpace=visitSpace, account=account, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
+    WorkspaceFrame(directoryPin="", openRecord=work, title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=activeTool, items=studioPages, pins=panel.rail.pins, pick=pickTool, switchSpace=visitSpace, account=account, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
       column flex=1 min-width=0 min-height=0 testId="studio-editor"
         if !current(panel)
           column padding=28 align-items="flex-start" gap=16

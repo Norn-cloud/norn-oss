@@ -2,6 +2,59 @@
   "_comment": "Native-vs-wasm parity cases. tests/parity.rs runs each natively; parity.mjs runs each against the built npm package and compares the output bytes. `artifacts`/`base` are repo-relative envelope files joined into JSON arrays; `inlineLayoutOn` adds legacy editor fields for layout regressions; `artifactsText` is raw argument text; `context` members are appended to the context object.",
   "cases": [
     {
+      "name": "weighted-goal",
+      "call": "checkArtifactSet",
+      "artifacts": [
+        "crates/norn-checker/tests/fixtures/v2/weighted_goal/markings.json",
+        "crates/norn-checker/tests/fixtures/v2/weighted_goal/trip.json",
+        "crates/norn-checker/tests/fixtures/v2/weighted_goal/desk.json"
+      ],
+      "base": [
+        "registry/core/artifacts/core.units.json"
+      ],
+      "expectedAdmission": {
+        "admitted": true
+      }
+    },
+    {
+      "name": "weighted-goal-without-its-views",
+      "call": "checkArtifactSet",
+      "artifacts": [
+        "crates/norn-checker/tests/fixtures/v2/weighted_goal/markings.json",
+        "crates/norn-checker/tests/fixtures/v2/weighted_goal/desk.json"
+      ],
+      "base": [
+        "registry/core/artifacts/core.units.json"
+      ],
+      "expectedAdmission": {
+        "admitted": false
+      }
+    },
+    {
+      "name": "concept-diamond",
+      "call": "checkArtifactSet",
+      "base": [
+        "crates/norn-checker-wasm/tests/fixtures/party-concept.json",
+        "crates/norn-checker-wasm/tests/fixtures/party-concept.json"
+      ],
+      "expectedAdmission": {
+        "admitted": true
+      }
+    },
+    {
+      "name": "concept-conflict",
+      "call": "checkArtifactSet",
+      "artifacts": [
+        "crates/norn-checker-wasm/tests/fixtures/contact-concept.json"
+      ],
+      "base": [
+        "crates/norn-checker-wasm/tests/fixtures/party-concept.json"
+      ],
+      "expectedAdmission": {
+        "admitted": false
+      }
+    },
+    {
       "name": "core-policy-implicit",
       "connector": "fixtures/ir/retail-inventory.connector.json",
       "call": "checkPolicyOverlay",
@@ -214,6 +267,15 @@
       "name": "runtime-value-integer-bounds",
       "call": "canonicalRuntimeValue",
       "value": "[9223372036854775807,-9223372036854775808,18446744073709551615,79228162514264337593543950335,-79228162514264337593543950335]"
+    },
+    {
+      "name": "linear-law-certificates",
+      "call": "ruleGrades",
+      "artifactsText": "[{\"artifactId\":\"stock.Bin.entity\",\"dependencies\":[],\"irVersion\":\"0.1\",\"kind\":\"entity\",\"lifecycle\":\"draft\",\"name\":\"Bin\",\"namespace\":\"stock\",\"payload\":{\"entityVersion\":\"2.0\",\"objectType\":{\"name\":\"stock.Bin\",\"properties\":[{\"id\":\"blocked\",\"type\":{\"kind\":\"boolean\"}},{\"constraints\":{\"max\":\"1000000\",\"min\":\"0\"},\"id\":\"on_hand\",\"type\":{\"additivity\":{\"kind\":\"additive\"},\"kind\":\"integer\"}},{\"constraints\":{\"max\":\"1000000\",\"min\":\"0\"},\"id\":\"reserved\",\"type\":{\"kind\":\"integer\"}}],\"invariants\":[{\"id\":\"reserved_within_on_hand\",\"classification\":\"integrity\",\"rule\":{\"output\":{\"kind\":\"bool\"},\"params\":{},\"program\":{\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"self\",\"property\":\"reserved\"}},\"ty\":{\"hi\":1000000,\"kind\":\"int\",\"lo\":0}},{\"id\":1,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"self\",\"property\":\"on_hand\"}},\"ty\":{\"hi\":1000000,\"kind\":\"int\",\"lo\":0}},{\"id\":2,\"op\":{\"fun\":\"le\",\"kind\":\"bin\",\"lhs\":0,\"rhs\":1},\"ty\":{\"kind\":\"bool\"}}],\"result\":2},\"params\":[]},\"ruleId\":\"reserved_within_on_hand\",\"ruleVersion\":\"3\",\"slice\":[{\"key\":\"triggerObject\",\"name\":\"self\",\"objectType\":\"stock.Bin\"}]},\"message\":\"invariant reserved_within_on_hand failed\"},{\"classification\":\"integrity\",\"id\":\"non_negative\",\"message\":\"A count must be non-negative.\",\"rule\":{\"output\":{\"kind\":\"bool\"},\"params\":{},\"program\":{\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"self\",\"property\":\"on_hand\"}},\"ty\":{\"hi\":1000000,\"kind\":\"int\",\"lo\":0}},{\"id\":1,\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"int\",\"value\":0}},\"ty\":{\"hi\":0,\"kind\":\"int\",\"lo\":0}},{\"id\":2,\"op\":{\"fun\":\"ge\",\"kind\":\"bin\",\"lhs\":0,\"rhs\":1},\"ty\":{\"kind\":\"bool\"}}],\"result\":2},\"params\":[]},\"ruleId\":\"non_negative\",\"ruleVersion\":\"3\"}}]}},\"provenance\":{\"source\":\"authoring_sdk\"},\"scope\":{\"environmentId\":\"dev\",\"orgId\":\"org_demo\"},\"version\":\"1.0.0\"}]",
+      "expectedProofs": {
+        "stock.bin.non_negative": "checked-proof",
+        "stock.bin.reserved_within_on_hand": "unknown"
+      }
     },
     {
       "name": "derived-checks-seeded-bugs",

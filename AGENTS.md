@@ -2,9 +2,20 @@
 
 This repository contains the typed Core engine (`norn-core`), checker, kernel, hosts, CLI and authoring tools.
 Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [QUICK_START.md](QUICK_START.md).
-Use [DESIGN.md](DESIGN.md) for UI boundaries, the [authoring handbook](docs/authoring/agent-handbook.md) for recipes, and [norn-authoring](crates/norn-authoring/README.md) for `@norn/authoring/v2` rules.
 
-- Compile `@norn/authoring/v2` (typed Core / `RuleIR v3` / `ActionContract v2` / `EntityIR v2`) or Rust definitions to canonical JSON IR via `norn compile` / `norn check --source`. Change the source and regenerate IR, OpenAPI and SDK outputs (`--client-out` or `norn-ts codegen --ts`); never edit generated artifacts directly.
+| Work | Read |
+| --- | --- |
+| App, pack, policy or connector | [norn-authoring skill](.agents/skills/norn-authoring/SKILL.md), [handbook](docs/authoring/agent-handbook.md), [typed declarations](crates/norn-authoring/README.md) |
+| Screen, shell, map or agent overlay | [norn-ui-authoring skill](.agents/skills/norn-ui-authoring/SKILL.md), [DESIGN.md](DESIGN.md) |
+| Engine, checker or proofs | this file, [CONTRIBUTING.md](CONTRIBUTING.md) |
+
+## Every change
+
+- State who can do what after the change, what is refused and what stays the same. Before handing over, compare the running result with that intent. Passing checks do not replace this comparison.
+- One owner per change. Design owns screens, engine owns `crates/`, and the coordinator owns scope and wording. Hand over a request instead of editing another owner's area. The author never reviews their own change.
+- Compile `@norn/authoring/v2` (typed Core / `RuleIR v3` / `ActionContract v2` / `EntityIR v2`) or Rust definitions to canonical JSON IR via `norn compile` / `norn check --source`. Change the source and regenerate IR, OpenAPI and SDK outputs (`--client-out` or `norn-ts codegen --ts`). Never edit generated artifacts directly.
+- Code, schemas and executable checks define behavior. Keep commentary out of source, tests and doc attributes. Preserve binding metadata, executable doctests, literal test inputs and tool directives. Derive hover text and API indexes with `bun tools/lint/api.mjs --write`. Run the `source-comments` guard and add no suppression markers.
+- Keep internal and customer names out of tracked files, commits and pull requests.
 
 ## Building an app
 
@@ -24,5 +35,3 @@ Use [DESIGN.md](DESIGN.md) for UI boundaries, the [authoring handbook](docs/auth
   3. **Glue-Mutation Controls**: fault controls must cover caller/boundary glue, not only proof leaves.
   4. **Ungameable Metrics & Zero Grade Inflation**: never invent empty-gap micro-layers or count unit/route membership as whole-journey proof; report all 6 evidence classes separately.
   5. **Strict Test-Deletion Rule**: delete unit tests only when an S-grade relational Verus theorem + sealed type entails the entire assertion surface (including errors and conversions); preserve SQLite/WAL/reopen/VOPR, wire/serde, HTTP/WS/crypto, concurrency, native↔WASM parity, and live conformance tests.
-- Code, schemas and executable checks define behavior. Keep handwritten commentary out of source, tests and doc attributes. Preserve binding metadata, executable doctests, literal test inputs and required tool directives. Derive TypeScript hover text and API indexes with `bun tools/lint/api.mjs --write`. Run the `source-comments` guard. Do not add suppression markers.
-- Keep internal names out of tracked files, commits and pull requests.

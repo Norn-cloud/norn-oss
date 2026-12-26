@@ -13,7 +13,7 @@ use crate::test_support::TempWorkspace;
 
 use super::dev_auth::DevAuth;
 use super::dev_server::{
-    ServeHooks, commit_observed, dispatch_http_request, serve_listener, wall_clock_ms,
+    HostClock, ServeHooks, commit_observed, dispatch_http_request, serve_listener, wall_clock_ms,
 };
 use super::http_wire::{HttpRequest, HttpResponse};
 use super::pack::PackInput;
@@ -33,6 +33,7 @@ use super::{BootFailure, boot_durable_cell, local_scope};
 mod guest;
 mod keyed_view;
 mod saved_input;
+mod weighted_goal;
 
 const ISSUER: &str = "https://studio.test";
 const Q_DEV: &str = "orgId=org_demo&environmentId=dev";
@@ -1180,6 +1181,88 @@ fn signed_upgrade_rechecks_required_fields_after_an_empty_plan()
 }
 
 #[test]
+fn numbering_continues_after_the_project_timezone_changes() -> Result<(), Box<dyn std::error::Error>>
+{
+    let scope = ("org_demo", "dev");
+    let issuer = TestHostIssuer::from_seed([5_u8; 32], "numbering");
+    let keys = spawn_jwks_server(issuer.jwks_json())?;
+    let host = HostTokens::new(keys.url.clone(), ISSUER.into(), HOST_AUDIENCE.into())?
+        .with_environment_scope();
+    let state = ServeState::new(
+        ServeAuth {
+            token: None,
+            host: Some(host),
+        },
+        "127.0.0.1:1".parse()?,
+    );
+    let claims = jwt_claims(ISSUER, HOST_AUDIENCE, scope.0, Some(scope.1), 240);
+    let bearer = format!("Bearer {}", issuer.sign_jwt(&claims));
+    for (reset, codes) in [
+        ("yearly", ["T-2026-0001", "T-2026-0002", "T-2025-0001"]),
+        (
+            "monthly",
+            ["T-202601-0001", "T-202601-0002", "T-202512-0001"],
+        ),
+        ("none", ["T-0001", "T-0002", "T-0003"]),
+    ] {
+        let dir = TempWorkspace::new("numbering-timezone")?;
+        let db = prepare_data_dir(&dir.path().join("data"))?;
+        let pack = |name: &str, timezone: &str| {
+            let source = SERVE_V2_TS
+                .replace(r#"reset: "monthly""#, &format!(r#"reset: "{reset}""#))
+                .replace(
+                    r#"access: "serve.desk","#,
+                    &format!(r#"access: "serve.desk", {timezone}"#),
+                );
+            dir.write(name, &source).map(PackInput::Source)
+        };
+        let cell = boot_durable_cell(scope, None, &db, &[], Some(&pack("old.ts", "")?), None)
+            .map_err(boot_err)?;
+        let post = |path: &str, data: &str| -> Result<String, Box<dyn std::error::Error>> {
+            let request = make_request("POST", path, Q_DEV, &[("authorization", &bearer)], data);
+            let response = dispatch_serve(&cell, &state, &request);
+            assert_eq!(response.status, 200, "{reset} {path}: {}", response.body);
+            Ok(response.body)
+        };
+        let stored = |code: &str| {
+            let path = format!("/v1/objects/serve.Ticket/{code}");
+            let request = make_request("GET", &path, Q_DEV, &[("authorization", &bearer)], "");
+            dispatch_serve(&cell, &state, &request).status
+        };
+        for (index, (zone, code)) in [None, Some("Africa/Cairo"), Some("America/New_York")]
+            .into_iter()
+            .zip(codes)
+            .enumerate()
+        {
+            if let Some(zone) = zone {
+                let next = pack("next.ts", &format!(r#"timezone: "{zone}","#))?;
+                let packs = super::load_boot_packs(scope.0, scope.1, &[], Some(&next), None)
+                    .map_err(boot_err)?;
+                let version = cell
+                    .active_definitions_version()
+                    .ok()
+                    .flatten()
+                    .ok_or("missing definitions")?;
+                let body = format!(
+                    r#"{{"expectedVersion":{version},"artifacts":{}}}"#,
+                    serde_json::to_string(&packs.app_artifacts)?
+                );
+                post("/v1/cell/definitions:apply", &body)?;
+            }
+            assert_ne!(stored(code), 200, "{code} existed before it was issued");
+            let request = json!({"ids": {}, "input": {"amount": "1.00"}, "idempotencyKey": format!("issue-{index}")});
+            let issued = post("/v2/actions/serve.issue", &request.to_string())?;
+            assert_eq!(
+                stored(code),
+                200,
+                "{reset} {zone:?} did not issue {code}: {issued}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn signed_action_replay_preserves_receipt_after_restart_and_backup() {
     let issuer = TestHostIssuer::from_seed([5_u8; 32], "receipt");
     let jwks = spawn_jwks_server(issuer.jwks_json()).unwrap();
@@ -1229,8 +1312,14 @@ fn signed_action_replay_preserves_receipt_after_restart_and_backup() {
     let original = run(&db, Some(&pack), true);
     LocalCell::backup_file(&db, &backup).unwrap();
     let rebuilt = scratch.path().join("rebuilt.db");
-    norn_api::cell_restore::restore_cell(&backup, &rebuilt, &scratch.path().join("journal"), None)
-        .unwrap();
+    norn_api::cell_restore::restore_cell(
+        &backup,
+        &rebuilt,
+        &scratch.path().join("journal"),
+        None,
+        false,
+    )
+    .unwrap();
     for path in [&db, &backup, &rebuilt] {
         assert_eq!(run(path, None, false), original);
     }
@@ -1356,7 +1445,14 @@ fn serve_live_websocket_parity_streams_snapshots_and_drains_cleanly() {
                 live_auth: &live_auth,
                 wal: Some(wal_ref),
             };
-            serve_listener(listener_ref, cell_ref, true, &hooks, state_srv.stop_flag()).unwrap();
+            serve_listener(
+                listener_ref,
+                cell_ref,
+                &HostClock::Live,
+                &hooks,
+                state_srv.stop_flag(),
+            )
+            .unwrap();
         });
 
         let mut reader = exercise_live_websocket_client(bound, &valid_jwt, &issuer, &cell, &state);
@@ -1423,7 +1519,14 @@ fn serve_live_websocket_closes_with_4401_when_jwt_expires() {
                 live_auth: &live_auth,
                 wal: Some(wal_ref),
             };
-            serve_listener(listener_ref, cell_ref, true, &hooks, state_srv.stop_flag()).unwrap();
+            serve_listener(
+                listener_ref,
+                cell_ref,
+                &HostClock::Live,
+                &hooks,
+                state_srv.stop_flag(),
+            )
+            .unwrap();
         });
         let (mut reader, _writer) = open_live_ws(bound, &short_jwt);
         let (close_code, close_reason) = read_server_ws_close(&mut reader).unwrap();
@@ -1473,7 +1576,14 @@ fn serve_live_websocket_does_not_apply_jwt_expiry_to_dotted_static_token() {
                 live_auth: &live_auth,
                 wal: Some(wal_ref),
             };
-            serve_listener(listener_ref, cell_ref, true, &hooks, state_srv.stop_flag()).unwrap();
+            serve_listener(
+                listener_ref,
+                cell_ref,
+                &HostClock::Live,
+                &hooks,
+                state_srv.stop_flag(),
+            )
+            .unwrap();
         });
 
         let (mut reader, mut writer) = open_live_ws(bound, &auth_header);
@@ -1552,7 +1662,14 @@ fn serve_live_websocket_interrupts_incomplete_frame_on_shutdown() {
                 live_auth: &live_auth,
                 wal: Some(wal_ref),
             };
-            serve_listener(listener_ref, cell_ref, true, &hooks, state_srv.stop_flag()).unwrap();
+            serve_listener(
+                listener_ref,
+                cell_ref,
+                &HostClock::Live,
+                &hooks,
+                state_srv.stop_flag(),
+            )
+            .unwrap();
         });
         let (mut reader, mut writer) = open_live_ws(bound, &valid_jwt);
         writer.write_all(&[0x81, 0x8A]).unwrap();

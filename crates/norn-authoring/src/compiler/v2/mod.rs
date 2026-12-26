@@ -9,6 +9,7 @@ mod dx_action;
 mod dx_catalog;
 mod dx_count;
 mod dx_effects;
+mod dx_goal;
 mod dx_lexicon;
 mod dx_object;
 mod dx_policy;
@@ -63,6 +64,7 @@ pub const SDK_MODULE: &str = "@norn/authoring/v2";
 #[derive(Clone, Debug)]
 pub struct Options {
     pub tool_root: String,
+    pub timezone: Option<String>,
     pub limits: CompilerLimits,
     pub base_objects: BTreeMap<ObjectTypeName, BaseObjectSchema>,
 }
@@ -71,6 +73,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             tool_root: "/".to_owned(),
+            timezone: None,
             limits: CompilerLimits::default(),
             base_objects: BTreeMap::new(),
         }
@@ -92,6 +95,7 @@ pub enum DefinitionKind {
     Access,
     NoOverlap,
     View,
+    Goal,
     Lexicon,
 }
 
@@ -109,6 +113,7 @@ pub enum Payload {
     Access(AccessDecl),
     NoOverlap(NoOverlapDecl),
     View(Box<norn_ir::v2::view::ViewIrV2>),
+    Goal(Box<norn_ir::v2::goal::GoalIr>),
     Lexicon(Box<LexiconDecl>),
 }
 
@@ -178,6 +183,7 @@ impl Output {
                 | Payload::Setting(_)
                 | Payload::Access(_)
                 | Payload::NoOverlap(_)
+                | Payload::Goal(_)
                 | Payload::Lexicon(_) => {}
             }
         }
@@ -201,6 +207,14 @@ impl Output {
 pub enum Outcome {
     Ok(Box<Output>),
     Err { diagnostics: Vec<ProfileDiagnostic> },
+}
+
+#[must_use]
+pub fn is_timezone_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| byte.is_ascii_graphic())
+        && !name.starts_with('/')
+        && !name.ends_with('/')
 }
 
 #[must_use]
@@ -392,7 +406,7 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
         let before_component = diagnostics.len();
         let mut files = Vec::new();
         for &source in &component.sources {
-            let scope = match Scope::new(source, &options.tool_root, component.exports.as_ref()) {
+            let scope = match Scope::new(source, options, component.exports.as_ref()) {
                 Ok(scope) => scope,
                 Err(err) => {
                     diagnostics.push(err.into_diagnostic());
@@ -612,6 +626,7 @@ impl Session {
             ) {
                 self.namespaced.push((declared.id.clone(), component, call));
             }
+            self.registry.locals.references.insert(&binding, &declared);
             self.record_definition(&declared, component, call);
             if self.record_modules {
                 self.output
@@ -680,6 +695,7 @@ impl Session {
                         | Payload::Access(_)
                         | Payload::NoOverlap(_)
                         | Payload::View(_)
+                        | Payload::Goal(_)
                         | Payload::Lexicon(_) => Vec::new(),
                     },
                     payload,
@@ -707,6 +723,7 @@ impl Session {
                     self.access.push((policy.clone(), call));
                 }
             }
+            Payload::Goal(goal) => self.access.push((goal.access.clone(), call)),
             Payload::Access(policy) => {
                 self.policies.insert(policy.policy_id.clone());
                 self.project_policies
@@ -937,7 +954,8 @@ fn is_domain_form(builder: Builder, call: P<Node>) -> bool {
         | Builder::Ledger
         | Builder::Access
         | Builder::NoOverlap
-        | Builder::View => true,
+        | Builder::View
+        | Builder::Goal => true,
         Builder::Law | Builder::Lexicon => call.as_call_expression().arguments().nodes().len() == 2,
         Builder::Rule | Builder::Affine => false,
     }

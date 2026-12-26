@@ -256,23 +256,26 @@ test("a signed cell supplies the catalog, purchases, native calls and cross-work
     const receipt = await write()
     expect(receipt).toMatchObject({ok:true})
     const paths:string[] = []
-    const host = withStudioTools({async fetch(request) {
+    const native = {async fetch(request:Request) {
       const url = new URL(request.url)
       if (url.origin !== "https://norn-host") throw Error("Unexpected host")
       paths.push(url.pathname+url.search)
       return fetch(new URL(url.pathname+url.search,cell.baseUrl),{method:request.method,headers:request.headers,
         redirect:"error",...(request.method === "POST" ? {body:await request.text()} : {})})
-    }},catalog)
-    const rpc = async (name:string,authorization = granted,environment = environmentId) => {
-      const response = await host.fetch(new Request("https://norn-host/v1/mcp?orgId="+orgId+"&environmentId="+environment,{
+    }}
+    const host = withStudioTools(native,catalog)
+    const rpc = async (name:string,authorization = granted,environment = environmentId,server = host) => {
+      const response = await server.fetch(new Request("https://norn-host/v1/mcp?orgId="+orgId+"&environmentId="+environment,{
         method:"POST",headers:{"content-type":"application/json",...(authorization ? {authorization} : {})},
         body:JSON.stringify({jsonrpc:"2.0",id:2,method:name ? "tools/call" : "tools/list",params:name ? {name} : {}}),
       }))
       return response.status === 200 ? response.json() : {status:response.status}
     }
-    const tools = (await rpc("")).result.tools.map((t:{name:string})=>t.name)
-    expect(tools).toContain("norn_order_metrics")
-    expect(tools.length).toBeGreaterThan(catalog.tools.length)
+    const names = async (server:typeof native) =>
+      (await rpc("",granted,environmentId,server)).result.tools.map((t:{name:string})=>t.name)
+    const base = await names(native)
+    expect(base.length).toBeGreaterThan(0)
+    expect(await names(host)).toEqual([...base,"norn_pages","norn_order_metrics","norn_search_types","norn_type_detail"])
     expect((await rpc("norn_pages")).result.structuredContent.pages).toContainEqual({id:"Orders",owner:"purchasing"})
     expect(paths.some(path=>path.startsWith("/v1/objects/"))).toBe(false)
     expect(paths.filter(path=>path.startsWith("/v1/views/")).every(path=>path.includes("limit=1&"))).toBe(true)

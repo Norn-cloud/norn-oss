@@ -88,6 +88,30 @@ impl Invariant {
     }
 
     #[must_use]
+    pub fn governs(&self, owner: &str) -> bool {
+        self.rule.rule_id == self.id.as_str() && self.binds_owner(owner)
+    }
+
+    pub fn integrity_on(
+        &self,
+        owner: &str,
+        target: &crate::ObjectTypeName,
+    ) -> Result<Option<RulePayloadV3>, String> {
+        if !self.governs(owner) {
+            return Err(format!(
+                "invariant {} has an invalid snapshot binding",
+                self.id.as_str()
+            ));
+        }
+        Ok(self.classification.is_integrity().then(|| {
+            let mut rule = self.rule.clone();
+            rule.rule_id = Self::law_id(owner, self.id.as_str());
+            rule.slice = vec![Self::snapshot(target.clone())];
+            rule
+        }))
+    }
+
+    #[must_use]
     pub fn law_id(owner: &str, id: &str) -> String {
         let (prefix, name) = owner.rsplit_once('.').unwrap_or(("", owner));
         let mut output = prefix.to_owned();

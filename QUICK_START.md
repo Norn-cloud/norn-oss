@@ -48,9 +48,14 @@ cargo build --locked --release -p norn-cli
 export PATH="${CARGO_TARGET_DIR:-$PWD/target}/release:$PATH"
 ```
 
-The binary is at `target/release/norn` (or under `CARGO_TARGET_DIR`). You can
-also install a tagged CLI with
-`cargo install --locked --git https://github.com/Norn-cloud/norn-oss --tag TAG norn-cli`.
+The binary is at `target/release/norn` (or under `CARGO_TARGET_DIR`). To
+install a tagged CLI instead, check out the tag and install from inside the
+checkout, because the build reads its `.cargo/config.toml`:
+
+```sh
+git checkout TAG
+cargo install --locked --path crates/norn-cli
+```
 
 For TypeScript SDK declarations, install Bun dependencies in `tools/norn-ts`
 and run its `codegen` command.
@@ -91,6 +96,8 @@ For embedded execution, use `norn-cell::SqliteCell` via `norn-kernel::CellHost` 
 Load foundation packs and `privacy` markings with `--base std` on `norn serve`. The `check`, `test`, `explain` and `dev` commands also accept `--foundation`. In an empty directory, `norn add <pack> --init orders --org org_demo --env dev --from <repo> --ref <commit>` creates and checks a scoped project. In a `norn.json` project, use `norn add <pack> --from <repo>` and `norn pack diff|update <pack>` (see [registry](registry/README.md) and [packs](packs/README.md)).
 
 For native V2 actions, `norn serve` returns an opaque `receiptHash`. An authorized retry with the same idempotency key keeps that handle after restart, reopening a post-action SQLite backup, or using `norn cell restore` on that database with a prefix containing the action. Journal exports alone exclude the key. Protect the database and backups because they contain the cell’s receipt key. Upgrading from a host with a process-local key changes existing handles once. Use the original idempotency key to retry.
+
+`norn cell backup` writes a journal export that leaves out which version of a record a person had open when they saved. Add `--companion <file> --companion-key <keyfile>` to keep that in a sealed file next to the export; both files must stay outside the export directory. The key file holds exactly 32 random bytes and only its owner may read it (`(umask 077; head -c 32 /dev/urandom > companion.key)`). Use one key per cell, store it away from the backups, and run these commands by hand on a trusted workstation: never put the key on a host that serves the cell or takes backups unattended. To restore, pass the export directory as the source of `norn cell restore` with the same two options. Without the companion, or with a lost key, only `--without-version-records` goes on, and the restored cell records which commits lack this information. Actions saved by an older engine, by a timer or by a guest never have such a record, and a restore doesn't list those as missing. The size of a companion file shows roughly how much it holds.
 
 For local execution, run an ephemeral loopback cell with `norn dev --source <path> --org <org> --env <env> [--foundation]`. Use `norn serve --source <path> --org <org> --env <env> --data-dir <path>` when the cell needs durable local state, restart recovery, probes, and operator authentication. Use `norn cell plan|apply` against a provisioned hosted cell for governed hosted pack changes. See the [authoring handbook](docs/authoring/agent-handbook.md).
 

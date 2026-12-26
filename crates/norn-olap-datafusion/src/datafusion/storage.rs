@@ -300,16 +300,12 @@ pub(super) struct Sink {
 
 impl Sink {
     pub(super) fn create(path: &Path, schema: &SchemaRef) -> Outcome<Self> {
-        Self::bounded(path, schema, ROW_GROUP_BYTES)
-    }
-
-    pub(super) fn bounded(path: &Path, schema: &SchemaRef, bytes: usize) -> Outcome<Self> {
         let level = ZstdLevel::try_new(3).unwrap_or_default();
         let props = WriterProperties::builder()
             .set_compression(Compression::ZSTD(level))
             .set_statistics_enabled(EnabledStatistics::Page)
             .set_max_row_group_row_count(Some(ROW_GROUP_ROWS))
-            .set_max_row_group_bytes(Some(bytes.clamp(1, ROW_GROUP_BYTES)))
+            .set_max_row_group_bytes(Some(ROW_GROUP_BYTES))
             .build();
         let writer =
             ArrowWriter::try_new(catalog::create_new(path)?, Arc::clone(schema), Some(props))

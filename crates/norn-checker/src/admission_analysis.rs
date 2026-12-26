@@ -1,5 +1,6 @@
 mod structural;
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, EntityRoot, PropertyTypeName};
@@ -7,14 +8,10 @@ use serde_json::{Value, json};
 
 use crate::entity_scopes::{ScopedViews, scope_key};
 
-fn analyze(
-    candidates: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    pool: &[ArtifactEnvelope],
-) -> Value {
+fn analyze<A: Borrow<ArtifactEnvelope>>(candidates: &[A], base: &[A], pool: &[A]) -> Value {
     let (anchoring, structural) = entity_reports(candidates, base, pool);
     json!({
-        "redTeam": crate::red_team::analyze_red_team(pool).to_json_value(),
+        "redTeam": crate::red_team::analyze_red_team(pool.iter().map(Borrow::borrow)).to_json_value(),
         "anchoring": anchoring,
         "structural":structural,
         "governance": {"status": "no_declared_facts"},
@@ -32,23 +29,23 @@ struct Ancestry {
     candidates: Vec<(String, String)>,
 }
 
-fn entity_reports(
-    candidates: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    pool: &[ArtifactEnvelope],
+fn entity_reports<A: Borrow<ArtifactEnvelope>>(
+    candidates: &[A],
+    base: &[A],
+    pool: &[A],
 ) -> (Value, Value) {
     let mut ancestry = Ancestry::default();
     let mut index = structural::Sources::default();
     let mut definitions = BTreeMap::new();
     let base_ids: BTreeSet<_> = base
         .iter()
-        .map(|artifact| artifact.artifact_id.as_str())
+        .map(|artifact| artifact.borrow().artifact_id.as_str())
         .collect();
     let candidate_ids: BTreeSet<_> = candidates
         .iter()
-        .map(|artifact| artifact.artifact_id.as_str())
+        .map(|artifact| artifact.borrow().artifact_id.as_str())
         .collect();
-    for artifact in pool {
+    for artifact in pool.iter().map(Borrow::<ArtifactEnvelope>::borrow) {
         let ArtifactPayload::Entity(payload) = &artifact.payload else {
             continue;
         };
@@ -205,7 +202,9 @@ pub fn scope_reports(
         artifacts
     };
     if roots.is_empty() {
-        return vec![json!({"scope": norn_ir::ScopeRef::default(), "checks":analyze(&[],&[],&[])})];
+        return vec![
+            json!({"scope": norn_ir::ScopeRef::default(), "checks":analyze::<ArtifactEnvelope>(&[],&[],&[])}),
+        ];
     }
     let views = ScopedViews::new(artifacts, base, registry);
     let representatives: BTreeMap<_, _> = roots.iter().map(|a| (scope_key(&a.scope), a)).collect();
@@ -213,14 +212,10 @@ pub fn scope_reports(
         .into_values()
         .map(|artifact| {
             let view = views.known(artifact);
-            let candidates: Vec<_> = view.candidates().iter().map(|a| (**a).clone()).collect();
-            let installed: Vec<_> = view.installed().iter().map(|a| (**a).clone()).collect();
-            let pool: Vec<_> = view
-                .pool()
-                .iter()
-                .map(|artifact| (**artifact).clone())
-                .collect();
-            json!({"scope": artifact.scope, "checks": analyze(&candidates, &installed, &pool)})
+            json!({
+                "scope": artifact.scope,
+                "checks": analyze(view.candidates(), view.installed(), view.pool()),
+            })
         })
         .collect()
 }

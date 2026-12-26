@@ -7,10 +7,16 @@ mod quantity_support;
 
 #[path = "../tests/cell_identity.rs"]
 mod cell_identity;
+#[path = "../tests/companion.rs"]
+mod companion;
 #[path = "../tests/exact_values.rs"]
 mod exact_values;
+#[path = "../tests/kept_counts.rs"]
+mod kept_counts;
 #[path = "../tests/ledger_export.rs"]
 mod ledger_export;
+#[path = "../tests/marked_links.rs"]
+mod marked_links;
 #[path = "../tests/markings.rs"]
 mod markings;
 #[path = "../tests/quantity_refusal_boundary.rs"]

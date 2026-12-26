@@ -1,3 +1,4 @@
+import { roomSession } from "./studio-rooms-model.ts"
 import { WorkCatalogSchema } from "./studio-boundary.ts"
 import { decodeStrict, WorkClockSchema } from "./studio-schema.ts"
 import { modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
@@ -120,16 +121,17 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     ids.add(page.id)
     viewPages.push(page)
   }
-  return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
+  return { rooms:roomSession(me.rooms), pin, org, env, actor, roles, revision, session, versionedReveal, searchEnabled:me.searchEnabled === true, classifierEnabled:me.classifierEnabled === true, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed }
 
 }
 
-export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false) {
+export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false,
+  filter?:{property:string;value:string}) {
   if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
-  const where = timeline === undefined ? "" : "&sort=revision:desc&filter=" +
+  const where = filter ? "&filter="+encodeURIComponent(JSON.stringify({all:[{...filter,op:"eq"}]})) : timeline === undefined ? "" : "&sort=revision:desc&filter=" +
     encodeURIComponent(JSON.stringify({all:[{property:"record_ref",op:"eq",value:timeline}]}))
   let after = "", count = 0, approximate = false, incomplete = false
   for (let page = 0; page < maxPages; page++) {
@@ -244,14 +246,7 @@ export async function currentWork(send: Send, adapters: readonly WorkAdapter[], 
   }
 }
 
-export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
-  {snapshot,detail = ""}: {snapshot?: ReturnType<typeof workSession>; detail?: string} = {}) {
-  const check = () => currentWork(send,adapters,expected)
-  const active = snapshot ?? await check()
-  if (active.pin !== expected) throw Error("Workspace changed")
-  const adapter = active.installed.find(a => a.id === id)
-  const page = active.pages.find(p => p.id === id)
-  if (!adapter || !page) throw Error("Application unavailable")
+export function workRequest(send:Send,active:ReturnType<typeof workSession>) {
   const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
   const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }
   const request: Send = (path, init) => send("/api/host" + scopedPath(path, query), {
@@ -262,6 +257,18 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     if (!response.ok) throw Error("Read unavailable")
     return response.text()
   }
+  return {request,read}
+}
+
+export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
+  {snapshot,detail = ""}: {snapshot?: ReturnType<typeof workSession>; detail?: string} = {}) {
+  const check = () => currentWork(send,adapters,expected)
+  const active = snapshot ?? await check()
+  if (active.pin !== expected) throw Error("Workspace changed")
+  const adapter = active.installed.find(a => a.id === id)
+  const page = active.pages.find(p => p.id === id)
+  if (!adapter || !page) throw Error("Application unavailable")
+  const {request,read} = workRequest(send,active)
   let incomplete = false, hideAt = 0
   const context: WorkContext = {
     actor: active.actor, roles: active.roles, practice: active.practice,

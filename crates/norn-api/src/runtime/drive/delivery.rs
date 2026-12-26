@@ -5,7 +5,8 @@ use norn_ir::{RuntimeObject, RuntimeValue};
 use norn_kernel::world::outbox::{OutboxState, Queue};
 use norn_kernel::world::outbox_ledger::OutcomeSource;
 use norn_kernel::{
-    CellCommit, CellHost as _, Command, Consumed, FreshnessPolicy, Generation, Performed,
+    CellCommit, CellHost as _, Command, Consumed, FreshnessPolicy, Generation, LogicalTime,
+    Performed,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -202,7 +203,9 @@ impl DriveHost {
         } else {
             None
         };
-        session.require_current(self.current_time()?)?;
+        let now = self.current_time()?;
+        session.require_current(now)?;
+        cell.advance_to(LogicalTime::from_millis(now));
         let claim = cell
             .claim_head(&staged.id, staged.generation)
             .map_err(|_err| unknown())?;
@@ -223,10 +226,12 @@ impl DriveHost {
                 new_item = target
                     .rename(session, &self.config.directory.tenant, request, change)
                     .map_err(|_err| unknown())?;
-                let performed = self
-                    .cell
-                    .host()
-                    .cell()?
+                let answered = self.current_time();
+                let mut cell = self.cell.host().cell()?;
+                if let Ok(now) = answered {
+                    cell.advance_to(LogicalTime::from_millis(now));
+                }
+                let performed = cell
                     .complete_perform(claimed, evidence(key, &new_item))
                     .map_err(|_err| unknown())?
                     .ok_or_else(unknown)?;

@@ -20,7 +20,19 @@ shape AutomationFlow
   canStart: bool
   steps: AutomationStep[]
 
+shape OverdueAction
+  id: string
+  overdue: number
+  refused: number
+  oldest: string
+  note: string
+
+shape TimerStatus
+  actions: OverdueAction[]
+  partial: bool
+
 shape AutomationCatalog
+  timers: TimerStatus[]
   pin: string
   flows: AutomationFlow[]
   next: string
@@ -253,6 +265,17 @@ component Automation
                   button class=PillAction press=selectSection("Lab") testId="automation-open-dag"
                     text "View workflow DAG"
             case some(c)
+              if c.pin == expected
+                for status in c.timers key=status.actions.length
+                  if status.partial or status.actions.length > 0
+                    column gap=6 padding=12
+                      text "Overdue actions" font="type.strong" role="heading" aria-level=2
+                      if status.partial
+                        text "Only the oldest 1,000 timers were checked." font="type.meta" color="ink.muted"
+                      for timer in status.actions key=timer.id
+                        text `${timer.id} · ${timer.overdue} overdue · oldest in ${timer.oldest} · ${timer.refused} refused` font="type.row" overflow-wrap="anywhere"
+                        if timer.note != ""
+                          text timer.note font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if c.pin != expected
                 ReviewAlert(title=t("Automations unavailable in this workspace."), message="", code="", actionLabel=t("Try again"), act=retryCatalog, tid="automation-scope-error", actionTid="automation-scope-retry")
               else if c.flows.length == 0

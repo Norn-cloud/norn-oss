@@ -4,11 +4,14 @@
 
 Start with the installed CLI and the nearest `norn.json`. Set `scope.orgId`, `scope.environmentId` and the relative `sources` directories. Choose the appropriate `foundation`, `basePacks` and `strictAnchoring` settings. Reuse an [editable pack](../../packs/README.md) before introducing a second definition of the same concept.
 
+Set `timezone` in the project's `norn.json` to the IANA zone whose calendar day the business uses, such as `"Africa/Cairo"`. Every `Norn.domain` that declares no `timezone` takes it, including those in installed packs, so `ctx.today` and yearly numbering follow the same day. A domain that declares its own `timezone` keeps it. Without either, `norn check` on a project refuses every action that uses `ctx.today`. It also refuses such an action in an installed pack whose domain fixes a zone other than the project's: remove the zone from the pack. Compiled JSON sources do not take the project zone, so an action there must already name one. The check covers `ctx.today` in the actions of the checked sources, not in base packs or with `--artifacts`; yearly numbering and next-day timers without a zone still count in UTC. Changing the zone changes the compiled definitions, so review and publish it like any other change. Older CLI builds silently ignore this key, and an older host refuses the next generated number after the zone changes, so upgrade both first. Existing number counters continue in the new zone.
+
 - Run `norn check` to assemble the project. From an installed source pack, a matching parent lock selects the consuming application. An independent nested project keeps its own manifest. A confined workspace search stops at its boundary. Older versions require `norn check --source .` at its root and explicit source directories for installed packs. Use `norn check --source <path> --org <org> --env <env> --foundation` for a standalone source.
 - A qualified pin such as `pins: { shift: "roster.Shift" }` uses the declared fields of that object across the project's selected sources. Its optional dates, bounds and markings still apply. Independent packs can reuse local TypeScript names. Use an explicit import for a TypeScript binding, an inherited object or an owned row. Actions and their access policies must belong to the same connected set of modules.
 - Source paths in compiled definitions are relative to the owning project. The same source selection, scope, bases and checker options produce the same receipt when a checkout moves. A previously recorded absolute source path can cause a one-time change. Inspect the definition plan before applying it.
 - An explicit file, directory or artifact bundle keeps its own input selection. Inside a locked source pack the consuming project supplies the default scope, base packs, anchoring rules and layout checks. A selected pack directory still uses its own source list. Layout checks examine siblings, including hidden directories. `NORN-PROJECT-UI` identifies recognized independent frontends, JSX and framework imports or dependencies. `NORN-PROJECT-CI` identifies downstream workflow files. Findings include project-relative paths. The checker skips Git internals, installed dependencies, local Norn state and Cargo target directories bearing a cache signature. It ignores `node_modules` without opening it, refuses symlinks in traversed paths, and limits traversal and parsing.
 - This is a structural check of local files. Dynamic code can evade static detection. A remote cell that sees only compiled artifacts cannot attest to the repository layout. The host still enforces admission, scope and permissions.
+- Set `conceptId` on a `Norn.object` that owns a canonical concept, for example `conceptId: "canon.Party"`. Two declarations of the same ID conflict whenever their scopes can overlap. A scope that omits a dimension applies to all values of that dimension. Different workspaces can own the same ID independently. Repeated imports must agree on artifact ID, version and canonical digest. A second owner fails with `object_type.validation.concept_conflict` even with a `distinctFrom` waiver. Use a namespaced `objectTypeExtension` for additive fields or links. A subtype does not inherit the ID. Omitted IDs make no ownership claim. The check cannot establish registry authority or detect synonyms assigned different IDs.
 - Run `norn check --forbid-structural-duplicates` to compare non-trivial objects across the selected project and its bases. Strict anchoring enables this check too. Names and declaration order can change without changing an object’s shape. The checker compares typed fields, identities, links, invariants and lifecycle structure. It includes visible extensions. When authoring types are available on just one side or an extension supplies only EntityIR fields, the checker compares the common structure, retains known type constraints and reports `comparisonBasis` as `entity_ir`. It also flags close matches with at least four members on each side and at least 90% structural overlap. This is a reuse check and cannot establish business equivalence.
 - When `NORN-STRUCTURAL-DUPLICATE` names a pair, reuse the existing object or extend an applicable base. Where two independently governed records really share a shape, document the distinction on the proposed object with `distinctFrom: [{ target: "inventory.Batch", reason: "Inspection samples have a separate retention policy." }]`. A declaration on an installed base cannot exempt a new copy. If comparison is incomplete, strict checking reports `structural.analysis.unavailable`.
 - Generate a client when needed with `norn compile . --client-out generated/norn.ts`. Check behavior with `norn test --source . <scenario-file-or-directory>`. For a live change, use the authorized cell plan, expected revision, signed readback and replay. A passing scenario covers only the cases it runs.
@@ -28,13 +31,27 @@ A refused artifact set can block strict anchoring analysis. Resolve the original
 
 ## Before a new engine version
 
-Check the installed definitions with the new CLI while the old version still serves them. Save the answer of `GET /v1/definitions` as an admin. Pass the file to the new CLI with the organization and environment of the cell, from a folder outside any `norn.json` project:
+Check the installed definitions with the new CLI while the old version still serves them. Save the answer of `GET /v1/definitions` as an admin. Pass the file to the new CLI with the organization and environment of the cell:
 
 ```sh
 norn check --artifacts installed.json --org <ORG> --env <ENV>
 ```
 
-The file holds the app definitions and their foundation, so do not add `--foundation`. Inside a project with `foundation: true` the check loads the foundation a second time and reports `artifact_set.resolution.shadows_base` for every part of it. Correct what the check reports and run it again until it reports no error, because one error can hide another. Do not upgrade before that. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
+The file holds the app definitions and their foundation. The check uses that foundation, also inside a project with `foundation: true`. Pass the whole answer: a list of its artifacts alone does not say which of them are the foundation. Correct what the check reports and run it again until it reports no error, because one error can hide another. Do not upgrade before that. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
+
+A type carries the markings of every type it extends, every interface it implements and their parents. A property also carries those of its shared property type. A marking counts wherever it is stated: in `objectType`, in the type's `norn.v2` form or in an extension. Reads, actions, views and the check before an install apply markings the same way.
+
+`access.inherited_marking` names a marking that a type carries from elsewhere when a role reads its records without the value, when no role reads them, or when an action or a view uses it. It lists those roles, actions and views. State the marking on the type as well, in both forms, if that is right. Give a role the right to reveal it if the role needs the value.
+
+Four findings refuse a new definition. `v2.ifc.flow` names an action or view that would copy a marked value to a place without the marking. `v2.decision.marked` names an action whose mandate or count reads a marked field; use an unmarked field. `v2.definition.unreadable` names a part of a `norn.v2` form that is not written as expected, or a marking on a link or on a field of a link: such a marking has no effect and doesn't hide the link, so mark a field of the type, the type or its interface. It also names an interface that isn't declared or that extends itself, and an interface law whose rule doesn't have the id of the law or whose slice holds anything but the record itself. `artifact_set.marking.unknown` names a marking that no definition declares. If a cell already holds such a definition, it starts and accepts other changes. `norn dev` and `norn serve` name the part in the start log. Until an admin or owner installs a corrected definition, a named action or view stays refused, and a type or a field of a type with an unreadable or unknown marking stays hidden, and its actions apply the laws of all declared interfaces that it reaches. A change to that definition that keeps the fault is refused.
+
+A marking also applies to the records that were saved before it was added, in every version of them. It stays until an action declassifies the exact version of the record. A change that would drop a marking is refused. One exception lets you correct a definition: a marking that came only from a part that could not be read, or that no definition declares, may go. The plan then warns with `defs.marking_dropped` and names the type and the field. Records saved while it applied keep it.
+
+If a change adds a marking to a type that has or ever had records, the plan warns with `defs.marking_on_saved_records`. If the first record is saved between the plan and the change, only the answer to the change says it. From then on the cell needs a release that reads storage version 15. An older release refuses to open it and says so. An older release also refuses a backup that holds commits written this way, before it restores anything. The cell can also write commits this way without a warning. So don't rely on a backup made after the upgrade to go back to the older release. Make a backup right before every upgrade. An older release applies markings by its own rules, so go back only with that backup. Don't open the upgraded cell with an older release.
+
+If a type is marked as a whole and has links, an action that makes or changes a link from or to its records can be refused. Saved links stay. `norn check` names such types with `access.marked_links`, and the plan warns with `defs.marking_on_linked_records` when the type already has saved links. Before an upgrade, run `norn cell restore --mode diagnose` with the new release on a copy of the cell file: it names the types that this release marks as a whole, and how many saved links each has. If only a part of the cell's history can be proven, it says so and counts no links. If a type still needs new links, mark only the fields that need it.
+
+Repeating an accepted action with the same key records nothing new. It returns the recorded result, with only the values the caller may see today. A caller who has lost the right to the action, or to a field that its `authority` reads, is refused.
 
 Compile the sources with the new CLI as well. It refuses these declarations, which older versions accepted:
 
@@ -44,10 +61,17 @@ Compile the sources with the new CLI as well. It refuses these declarations, whi
 - An `abac` rule on an action that creates its primary record. Use `grants`.
 - A `confidentialOutcome` that names a marking no object or property carries.
 - A read rule on a built-in record type.
+- A rule or separation of duties entry that names an action or record type the definitions and their base do not declare. A cell that already holds one still starts and names it in its log, but refuses other definition changes until the policy is corrected.
 
 A person can no longer call `/v2/analytics/range` in a hosted cell. Use an authorized question or view.
 
-A rule that compares a field with the caller's own id (`{ principal: "subject_id" }`) needs a verified sign-in. `norn serve --oidc-issuer` and `--jwks-url` give one. `norn dev` and `--token-file` take the id from a header, so such a rule permits none of their callers. The start log and `norn check` name these rules.
+An action that creates a record answers `action.id_unavailable` for every id it cannot use. A caller that looked for `claim.already_produced` or `claim.already_consumed` after a create should look for that code.
+
+The foundation no longer holds the `analytics.study.*`, `bi.certified_metric.*` and `data.quality_case.*` actions. No engine ran them. The record types stay. Declare your own actions on them with `@norn/authoring/v2`.
+
+A rule that compares a field with the caller's own id (`{ principal: "subject_id" }`) needs a verified sign-in. `norn serve --oidc-issuer` and `--jwks-url` give one. `norn dev` and `--token-file` take the id from a header, so such a rule permits none of their callers. The start log and `norn check` name these rules, and so does the log of a hosted cell that accepts a shared token.
+
+A server that accepts both signed tokens and a `--token-file` token refuses a header id without its kind. Send the id a signed token gives, `user:<id>` or `service:<id>`, so that one person has one id. The start log asks you to remove `--token-file` once no script uses that token.
 
 An access rule is checked against the record as it was before the action, so an action that changes a field the rule uses can move the record out of the caller's own reach. Add a `refuse` rule where that must not happen.
 
@@ -68,6 +92,10 @@ Creating a link can disclose the identity or existence of a record. The cell che
 For an authorized same-person blind count, use the [paired count example](../../crates/norn-cli/tests/fixtures/v2/count_recording.ts) with its [scenario](../../crates/norn-cli/tests/fixtures/v2/count_recording.scenario.json). The same person may open and finish a count. Bind `issuerField` to the immutable authenticated issuer of the standing grant. The engine checks that the issuer differs from the counter, rechecks live authority on retries, matches the source key, consumes the subject and records an immutable observation. Keep balance changes and independent decisions outside those steps. Exercise a different actor, a revoked authorization, a mismatched source, a major difference and a retry. Confirm a denied attempt leaves the subject and any existing evidence intact.
 
 A terminal archive that only withdraws operations may use the [restrictive stop declaration](../../crates/norn-authoring/README.md#close-a-thread-or-archive-a-revision). Keep completion costs, approvals and restoration outside it. Check the original grants and every remaining action on a pending proposal after archive.
+
+A save that sends `seen` back is refused when a field that the action's own rules read or write has changed for that person since they opened the record. A field that only the type's own rules read doesn't count, and neither does a record reached through a link: the type's rules are checked again when the action commits, so a raised limit doesn't stop a save that is still valid.
+
+An action with a `review` clause is accepted against what the reviewer was shown: the claims in the evidence, the fields of the bound records that the action reads or writes, and the resulting values. If one of these changes, the reviewer reviews again. A value that changed and is back to what the reviewer saw doesn't count as a change. A resulting value computed from marked fields of the records, also through `Norn.declassify`, is named but not shown. A field on a linked record counts only through the result. If the action uses it only in a `refuse` rule, the acceptance stands as long as the rule still passes. A field used only by a type's invariant doesn't count either; the invariant is checked again when the action commits. If such a field must count, add it to the evidence as a claim. Marked evidence is first named without its content. Opening it is a separate, recorded step, and the acceptance records whether it was opened. An acceptance belongs to one person, one action and one evidence record, and lasts eight hours.
 
 ## Typed Core (`@norn/authoring/v2`)
 
@@ -103,6 +131,23 @@ export const reasons = Norn.lexicon(desk, {
 A view with presentation or an average carries the stored monetary property's `currencySource` on direct and aggregate columns. Match that path to its projected field, which may have a different name. For a linked amount, project the currency through the same links. When grouping by an amount, group by and display its currency too unless the currency is fixed. Choose a title that can stand on its own. A quantity keeps its unit inside the result type and declares a dependency on the core unit catalog. Never infer units from a label or read additional values to format a result.
 
 Use the stable code in callers and the `refusal:desk.closed` key in the installed label catalog. The optional message is static single-line public text, up to 256 UTF-8 bytes. Put details in the typed payload. A caller without disclosure authority receives no protected values. Visibility and internal errors keep generic messages. In a generated caller, `projectRefusal` returns the message for a declared refusal and a null payload when the reason is withheld. Use `refused` when handling a declared typed payload requires all its fields.
+
+### Weigh objectives against each other
+
+`Norn.goal` combines up to eight measures into one score. Each objective names a `count` or `sum` column of an ungrouped view, its unit, and the amount of that unit that counts as one point. The weight is a whole number inside its declared bounds.
+
+```ts
+export const balance = Norn.goal(ops, {
+  id: "balance",
+  constraints: [someStops],
+  objectives: {
+    takings: { view: takings, column: "fares", unit: "EGP", per: "1000", direction: "max", weight: 4, minWeight: 0, maxWeight: 10 },
+    driving: { view: totals, column: "minutes", unit: "min", per: "60", direction: "min", weight: 3, minWeight: 0, maxWeight: 5 },
+  },
+})
+```
+
+Declare the laws and views above the goal. `constraints` lists row laws that already hold on every commit, so evaluating the goal does not check them again. Every objective view must use the goal's access policy. `POST /v1/goals/ops.balance/evaluate` takes `{"weights":{"takings":7}}` and returns each measure, its contribution and the score, where higher is better. It covers the rows the caller may read. If one objective is withheld, the whole goal is refused with `goal.withheld`.
 
 ### Installed report pages
 

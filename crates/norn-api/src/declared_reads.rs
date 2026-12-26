@@ -1,17 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use norn_cell::Model;
 use norn_ir::access::{AccessCondition, AccessIr, AccessRule, PolicyRoot, SLICE_READ_ACTION};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, ObjectTypeDef, RuntimeObject, RuntimeValue};
 use norn_kernel::authz::cedar_projection::{
-    CedarAttribute, CedarPrincipalAttribute, project_cedar_schema_with_catalog,
-    project_cedar_schema_with_catalog_and_principal_attributes, project_host_access_schema,
+    CedarAttribute, CedarPrincipalAttribute, CedarSchemaProjection,
 };
 use norn_kernel::authz::{
-    self, AccessRequest, ActorKind, AttrValue, AuthzSchema, Binding, Pdp, ResourceInput, ScopeKey,
+    self, AccessRequest, ActorKind, AttrValue, Binding, Pdp, ResourceInput, ScopeKey,
     UnboundProfile, VerifiedPrincipal,
 };
 
+use crate::access_schema::{AccessSchemas, ScalarAttributes};
 use crate::authz::ReadCapability;
 
 #[path = "declared_reads_query.rs"]
@@ -77,6 +78,24 @@ pub struct ReadCaller<'a> {
 }
 
 impl ReadCaller<'_> {
+    pub(crate) fn principal(
+        &self,
+        expected: &BTreeMap<String, CedarPrincipalAttribute>,
+    ) -> Option<VerifiedPrincipal> {
+        let actor_kind = match self.actor_kind {
+            "user" => ActorKind::User,
+            "service" => ActorKind::Service,
+            _ => return None,
+        };
+        VerifiedPrincipal::verify(norn_kernel::authz::PrincipalInput {
+            subject_id: self.subject_id.to_owned(),
+            actor_kind,
+            agent_session_id: None,
+            roles: self.roles.to_vec(),
+            attributes: self.projected_attributes(expected),
+        })
+    }
+
     #[must_use]
     pub fn projected_attributes(
         &self,
@@ -169,18 +188,12 @@ pub enum ReadStage<'a> {
 struct Stage {
     base: Pdp,
     principal_attributes: BTreeMap<String, CedarPrincipalAttribute>,
-    attributes: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
+    attributes: Arc<ScalarAttributes>,
 }
 
 impl Stage {
-    fn compile(
-        types: &[ObjectTypeDef],
-        interfaces: &[norn_ir::InterfaceDef],
-        property_types: &[norn_ir::PropertyTypeDef],
-        documents: &[AccessIr],
-    ) -> Result<Self, String> {
-        let plain = project_cedar_schema_with_catalog(types, interfaces, property_types, &[]);
-        let principal = authz::infer_principal_attributes(documents, &plain)
+    fn compile(schemas: &mut AccessSchemas<'_>, documents: &[AccessIr]) -> Result<Self, String> {
+        let principal = authz::infer_principal_attributes(documents, schemas.plain())
             .map_err(|error| format!("declared read policy: {error}"))?;
         if let Some((name, _)) = principal.iter().find(|(name, kind)| {
             let supported_custom = crate::principal::is_valid_principal_attribute_name(name)
@@ -203,41 +216,17 @@ impl Stage {
                 "declared read policy: principal attribute {name:?} is reserved or has an unsupported type"
             ));
         }
-        let projection = project_cedar_schema_with_catalog_and_principal_attributes(
-            types,
-            interfaces,
-            property_types,
-            &[],
-            &principal,
-        );
-        let host = project_host_access_schema(types);
-        let schema =
-            AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host])
-                .map_err(|error| format!("declared read schema: {error}"))?;
-        let compiled = authz::compile_all_projected(&schema, documents, &projection)
+        let shared = schemas
+            .for_principal(&principal)
+            .map_err(|error| format!("declared read schema: {error}"))?;
+        let compiled = authz::compile_all_projected(&shared.schema, documents, &shared.projection)
             .map_err(|error| format!("declared read policy: {error}"))?;
         let base =
             Pdp::new(compiled, &[]).map_err(|error| format!("declared read policy: {error}"))?;
-        let attributes = projection
-            .attributes
-            .into_iter()
-            .map(|(object_type, attributes)| {
-                let scalar = attributes
-                    .into_iter()
-                    .filter(|(_, kind)| {
-                        matches!(
-                            kind,
-                            CedarAttribute::Bool | CedarAttribute::Long | CedarAttribute::String
-                        )
-                    })
-                    .collect();
-                (object_type, scalar)
-            })
-            .collect();
         Ok(Self {
             base,
             principal_attributes: principal,
-            attributes,
+            attributes: Arc::clone(&shared.scalars),
         })
     }
 
@@ -325,12 +314,10 @@ fn filter_doc_for_stage(mut doc: AccessIr, slice: bool) -> Option<AccessIr> {
 
 fn extract_read_rules(
     model: &Model,
-    types: &[ObjectTypeDef],
     interfaces: &[norn_ir::InterfaceDef],
-    property_types: &[norn_ir::PropertyTypeDef],
+    plain: &CedarSchemaProjection,
     artifacts: &[ArtifactEnvelope],
 ) -> Result<ExtractedRules, String> {
-    let plain = project_cedar_schema_with_catalog(types, interfaces, property_types, &[]);
     let interface_names: BTreeSet<&str> = interfaces.iter().map(|ty| ty.name.as_str()).collect();
     let mut by_governor: BTreeMap<String, Vec<AccessIr>> = BTreeMap::new();
     let mut generic_types: BTreeSet<String> = BTreeSet::new();
@@ -352,7 +339,7 @@ fn extract_read_rules(
             artifact.artifact_id.len(),
             artifact.artifact_id
         );
-        let expanded = authz::expand_generic_access_rules(&access, &plain)
+        let expanded = authz::expand_generic_access_rules(&access, plain)
             .map_err(|error| format!("declared read policy: {error}"))?;
         for rule in expanded {
             if has_read_or_slice_action(&rule.actions) {
@@ -393,9 +380,7 @@ fn extract_read_rules(
 }
 
 fn compile_stage_pair(
-    types: &[ObjectTypeDef],
-    interfaces: &[norn_ir::InterfaceDef],
-    property_types: &[norn_ir::PropertyTypeDef],
+    schemas: &mut AccessSchemas<'_>,
     docs: Vec<AccessIr>,
     slice: bool,
 ) -> Result<Option<Compiled>, String> {
@@ -411,8 +396,8 @@ fn compile_stage_pair(
         .map(|doc| strip_row_conditions(doc, slice))
         .collect();
     Ok(Some(Compiled {
-        rows: Stage::compile(types, interfaces, property_types, &docs)?,
-        collection: Stage::compile(types, interfaces, property_types, &collection)?,
+        rows: Stage::compile(schemas, &docs)?,
+        collection: Stage::compile(schemas, &collection)?,
     }))
 }
 
@@ -495,21 +480,6 @@ fn build_governance_layers(
             }
         }
     }
-    let roots: Vec<&str> = types
-        .iter()
-        .map(|ty| ty.name.as_str())
-        .filter(|root| {
-            reads
-                .caller_scoped_types
-                .iter()
-                .any(|scoped| model.is_a(scoped, root))
-        })
-        .collect();
-    reads.concealed_id_types = types
-        .iter()
-        .filter(|ty| roots.iter().any(|root| model.is_a(ty.name.as_str(), root)))
-        .map(|ty| ty.name.as_str().to_owned())
-        .collect();
     (reads, layers)
 }
 
@@ -518,7 +488,6 @@ pub struct DeclaredReads {
     descendants: BTreeMap<String, Vec<String>>,
     row_conditional_types: BTreeSet<String>,
     caller_scoped_types: BTreeSet<String>,
-    concealed_id_types: BTreeSet<String>,
     compiled: Vec<Option<Compiled>>,
     slice_compiled: Vec<Option<Compiled>>,
     generic_compiled: Option<Compiled>,
@@ -541,7 +510,6 @@ impl DeclaredReads {
             descendants: BTreeMap::new(),
             row_conditional_types: BTreeSet::new(),
             caller_scoped_types: BTreeSet::new(),
-            concealed_id_types: BTreeSet::new(),
             compiled: Vec::new(),
             slice_compiled: Vec::new(),
             generic_compiled: None,
@@ -580,35 +548,22 @@ impl DeclaredReads {
         }
         let types: Vec<_> = model.object_types().cloned().collect();
         let interfaces: Vec<_> = model.interfaces().cloned().collect();
-        let property_types = model.property_types();
-        let extracted = extract_read_rules(model, &types, &interfaces, property_types, artifacts)?;
+        let mut schemas = AccessSchemas::new(&types, &interfaces, model.property_types(), &[]);
+        let extracted = extract_read_rules(model, &interfaces, schemas.plain(), artifacts)?;
         let (mut reads, layers) = build_governance_layers(model, &types, &interfaces, &extracted);
         for layer in layers {
-            reads.compiled.push(compile_stage_pair(
-                &types,
-                &interfaces,
-                property_types,
-                layer.clone(),
-                false,
-            )?);
-            reads.slice_compiled.push(compile_stage_pair(
-                &types,
-                &interfaces,
-                property_types,
-                layer,
-                true,
-            )?);
+            reads
+                .compiled
+                .push(compile_stage_pair(&mut schemas, layer.clone(), false)?);
+            reads
+                .slice_compiled
+                .push(compile_stage_pair(&mut schemas, layer, true)?);
         }
         if !extracted.generic.is_empty() {
-            reads.generic_compiled = compile_stage_pair(
-                &types,
-                &interfaces,
-                property_types,
-                extracted.generic.clone(),
-                false,
-            )?;
+            reads.generic_compiled =
+                compile_stage_pair(&mut schemas, extracted.generic.clone(), false)?;
             reads.generic_slice_compiled =
-                compile_stage_pair(&types, &interfaces, property_types, extracted.generic, true)?;
+                compile_stage_pair(&mut schemas, extracted.generic, true)?;
         }
         Ok(reads)
     }
@@ -626,11 +581,6 @@ impl DeclaredReads {
     #[must_use]
     pub fn is_caller_scoped(&self, object_type: &str) -> bool {
         self.caller_scoped_types.contains(object_type)
-    }
-
-    #[must_use]
-    pub fn conceals_ids(&self, object_type: &str) -> bool {
-        self.concealed_id_types.contains(object_type)
     }
 
     #[must_use]
@@ -801,20 +751,11 @@ impl DeclaredReads {
             ReadStage::Collection => (&compiled.collection, None),
             ReadStage::Row(values) => (&compiled.rows, Some(values)),
         };
-        let actor_kind = match caller.actor_kind {
-            "user" => ActorKind::User,
-            "service" => ActorKind::Service,
-            _ => return false,
+        let Some(principal) = caller.principal(&policy.principal_attributes) else {
+            return false;
         };
-        let principal = caller.projected_attributes(&policy.principal_attributes);
         let request = AccessRequest::new(
-            &VerifiedPrincipal::new(
-                caller.subject_id.to_owned(),
-                actor_kind,
-                None,
-                caller.roles.to_vec(),
-                principal,
-            ),
+            &principal,
             Some(scope.clone()),
             capability,
             READ_ACTION,
@@ -833,7 +774,7 @@ impl DeclaredReads {
             .decide_with_direct_grant(
                 &request,
                 caller.subject_id,
-                actor_kind,
+                principal.kind(),
                 scope,
                 &READ_CAPABILITIES,
             )

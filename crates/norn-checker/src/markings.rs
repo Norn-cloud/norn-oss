@@ -95,7 +95,7 @@ pub(crate) fn marking_catalog<'a>(
     catalog
 }
 
-fn catalog_ids(artifact: &ArtifactEnvelope) -> Vec<(String, usize)> {
+pub(crate) fn catalog_ids(artifact: &ArtifactEnvelope) -> Vec<(String, usize)> {
     if !matches!(&artifact.payload, ArtifactPayload::Entity(payload) if payload.0.contains_key("markings"))
     {
         return Vec::new();
@@ -299,7 +299,10 @@ fn finding(
     Diagnostic::error_at(code, message, Span::from_segments(path)).with_artifact(artifact)
 }
 
-pub(crate) fn dependency_markings(pool: &[ArtifactEnvelope]) -> serde_json::Value {
+pub(crate) fn dependency_markings<A: std::borrow::Borrow<ArtifactEnvelope>>(
+    pool: &[A],
+) -> serde_json::Value {
+    let pool: Vec<&ArtifactEnvelope> = pool.iter().map(std::borrow::Borrow::borrow).collect();
     let seeds: Vec<_> = pool
         .iter()
         .filter(|a| {
@@ -349,9 +352,11 @@ pub(crate) fn sink_markings<'a>(
     if seeds.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let edges: BTreeSet<_> = seeds.iter().map(|(origin, _)| (*origin, "")).collect();
-    let mut labels =
-        norn_datalog::dataflow::propagate(seeds, edges, norn_datalog::ExecBudget::default())?;
+    let mut previous = None;
+    let edges = seeds.iter().filter_map(|&(origin, _)| {
+        (previous.replace(origin) != Some(origin)).then_some((origin, ""))
+    });
+    let mut labels = norn_datalog::dataflow::propagate(seeds.iter().copied(), edges, budget)?;
     Ok(labels.remove("").unwrap_or_default())
 }
 

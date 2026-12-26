@@ -416,6 +416,8 @@ fn load_pinned_base_pack(
             } else if classify_source_file(&display_path).is_some() {
                 let (org, env) = require_base_compile_scope(&display_path, None, scope)?;
                 let _ = (scope.forbid_unsafe_zen, scope.tool_root);
+                let timezone =
+                    super::project::owning_timezone(&parent_dir, scope.boundary_root, budget)?;
                 let opts = CompileDirOptions {
                     org,
                     env,
@@ -423,6 +425,7 @@ fn load_pinned_base_pack(
                     sources: crate::authoring::CompileSourceOptions {
                         allow_empty: false,
                         provenance_root: parent_dir.display_path(),
+                        timezone: timezone.as_deref(),
                     },
                 };
                 let compiled = compile_single_file_pinned(
@@ -457,6 +460,7 @@ fn load_base_directory(
     if let Some(app_manifest) = manifest {
         let (org, env) =
             require_base_compile_scope(root_dir.display_path(), Some(&app_manifest), scope)?;
+        let timezone = super::project::owning_timezone(root_dir, scope.boundary_root, budget)?;
         let opts = CompileDirOptions {
             org,
             env,
@@ -464,6 +468,7 @@ fn load_base_directory(
             sources: crate::authoring::CompileSourceOptions {
                 allow_empty: false,
                 provenance_root: root_dir.display_path(),
+                timezone: timezone.as_deref(),
             },
         };
         let compiled = compile_directory_pinned(root_dir, Some(&app_manifest), &opts, budget)?;
@@ -476,6 +481,7 @@ fn load_base_directory(
         .map_err(AuthoringFailure::Io)?;
     if has_authoring_files(&top_scan) {
         let (org, env) = require_base_compile_scope(root_dir.display_path(), None, scope)?;
+        let timezone = super::project::owning_timezone(root_dir, scope.boundary_root, budget)?;
         let opts = CompileDirOptions {
             org,
             env,
@@ -483,6 +489,7 @@ fn load_base_directory(
             sources: crate::authoring::CompileSourceOptions {
                 allow_empty: false,
                 provenance_root: root_dir.display_path(),
+                timezone: timezone.as_deref(),
             },
         };
         let compiled = compile_directory_pinned(root_dir, None, &opts, budget)?;

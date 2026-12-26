@@ -93,6 +93,9 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     catalog: std::cell::OnceCell<TypeCatalog<'a>>,
     pub(crate) link_read_markings: BTreeSet<String>,
     pub(crate) link_context: crate::link_lineage::WriterLinkContext<'a>,
+    joined_markings: Option<&'a std::cell::Cell<bool>>,
+    pub(crate) recorded: Option<&'a [WrittenRow]>,
+    pub(crate) link_order_needed: bool,
 }
 
 impl<'a, E: SqlEngine> Writer<'a, E> {
@@ -115,7 +118,15 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             catalog: std::cell::OnceCell::new(),
             link_read_markings: BTreeSet::new(),
             link_context: crate::link_lineage::WriterLinkContext::default(),
+            joined_markings: None,
+            recorded: None,
+            link_order_needed: false,
         }
+    }
+
+    pub(crate) const fn with_joined_markings(mut self, joined: &'a std::cell::Cell<bool>) -> Self {
+        self.joined_markings = Some(joined);
+        self
     }
 
     pub(crate) const fn with_verified_receipts(
@@ -128,11 +139,18 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
 
     pub(crate) const fn reader(&self) -> HostReader<'_, E> {
         let r = HostReader::new(self.conn, self.model)
-            .with_pending_digests(self.commit_seq, &self.pending_snapshot_digests);
+            .with_pending_digests(self.commit_seq, &self.pending_snapshot_digests)
+            .with_joined_markings(self.joined_markings);
         match self.verified_receipts {
             Some(cache) => r.with_transaction_verified_receipts(cache),
             None => r,
         }
+    }
+
+    pub(crate) const fn counting_reader<'r>(&'r self, model: &'r Model) -> HostReader<'r, E> {
+        let mut reader = self.reader().with_joined_markings(None);
+        reader.model = model;
+        reader
     }
 
     pub(crate) fn commit_seq_sql(&self) -> Result<i64, CellError> {
@@ -559,10 +577,13 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         }
         let seq = self.commit_seq_sql()?;
         match consumption {
-            Consumption::Timer { timer_id, .. } => self.conn.execute(
-                &format!("DELETE FROM \"{TIMER}\" WHERE \"timer_id\"=?1"),
-                params![timer_id],
-            ),
+            Consumption::Timer { timer_id, .. } => {
+                crate::timer_hold::untrack(self.conn, timer_id)?;
+                self.conn.execute(
+                    &format!("DELETE FROM \"{TIMER}\" WHERE \"timer_id\"=?1"),
+                    params![timer_id],
+                )
+            }
             Consumption::Result {
                 command_id,
                 generation,
@@ -614,9 +635,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     if self.reader().root_row(self.world, ty, key)?.is_some() {
                         return Err(self.obj_missing(ty, key));
                     }
-                    concrete = self
-                        .retained_snapshot_type(ty, key, current)?
-                        .unwrap_or_else(|| ty.to_owned());
+                    concrete = self.deleted_type(ty, key, current, version)?;
                     self.persist_marking_snapshot(&concrete, key, version)?;
                     self.record_version(&concrete, key, version)?;
                     self.clear_current_markings(&concrete, key)?;
@@ -673,6 +692,40 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     fn existing(&self, object_type: &str, key: &str) -> Result<String, CellError> {
         self.live(object_type, key)?
             .ok_or_else(|| self.obj_missing(object_type, key))
+    }
+
+    fn deleted_type(
+        &self,
+        ty: &str,
+        key: &str,
+        current: u64,
+        version: u64,
+    ) -> Result<String, CellError> {
+        let earlier = || -> Result<String, CellError> {
+            Ok(self
+                .retained_snapshot_type(ty, key, current)?
+                .unwrap_or_else(|| ty.to_owned()))
+        };
+        #[cfg(test)]
+        if crate::test_door::earlier_deletion_types() {
+            return earlier();
+        }
+        if let Some(rows) = self.recorded {
+            let earlier = earlier()?;
+            if rows
+                .iter()
+                .any(|row| row.object_type == earlier && row.key == key && row.version == version)
+            {
+                return Ok(earlier);
+            }
+        }
+        if self.reader().ever_held_values(self.world, ty, key)?
+            && let Some(last) =
+                self.retained_snapshot_type(self.reader().root_type(ty)?, key, current)?
+        {
+            return Ok(last);
+        }
+        Ok(ty.to_owned())
     }
 
     fn retained_snapshot_type(
@@ -1512,6 +1565,34 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         self.write_marking_slot(ty, key, prop, ver, &labels)
     }
 
+    fn store_late_markings(&self, target: &MarkingTarget<'_>) -> Result<(), CellError> {
+        let late = self
+            .reader()
+            .late_markings(self.world, target.object_type, target.key)?;
+        if late.is_empty() {
+            return Ok(());
+        }
+        let subject =
+            ensure_marking_subject(self.conn, self.world, target.object_type, target.key)?;
+        for (property, labels) in &late {
+            for current in [false, true] {
+                let slot = target.slot(subject, property);
+                let mut all: BTreeSet<String> = query_marking_slot(self.conn, current, &slot)?
+                    .map(|encoded| serde_json::from_str(&encoded))
+                    .transpose()?
+                    .unwrap_or_default();
+                all.extend(labels.iter().cloned());
+                let edit = if current {
+                    SlotEdit::Current(&all)
+                } else {
+                    SlotEdit::Historical(&all)
+                };
+                edit_marking_slot(self.conn, target, subject, property, edit)?;
+            }
+        }
+        Ok(())
+    }
+
     fn apply_marking_declassifications(&self) -> Result<(), CellError> {
         let bad = |s: &str| CellError::MarkingDeclassificationInvalid(s.to_owned());
         let canonical_events = self
@@ -1591,6 +1672,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             {
                 return Err(bad("the current property marking snapshot is unavailable"));
             }
+            self.store_late_markings(&target)?;
             apply_sparse_declassification(self.conn, &target, &c.property, &c.markings)?;
         }
         Ok(())
@@ -1752,7 +1834,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             quote_identifier(SOURCE_COLUMN),
             quote_identifier(TARGET_COLUMN),
         );
-        for change in &self.batch.links {
+        for (index, change) in self.link_order()? {
             let (ty, link, src, tgt, tgt_ty, values) = match change {
                 LinkChange::Add {
                     object_type,
@@ -1826,8 +1908,15 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &format!("DELETE FROM {qtable} WHERE {w_col}=?1 AND {s_col}=?2 AND {t_col}=?3"),
                 params![self.world, src, tgt],
             )?;
-            if let Some(vals) = values {
-                self.add_link(ty, link, src, tgt, vals)?;
+            if let Some(vals) = values
+                && let Err(error) = self.add_link(ty, link, src, tgt, vals)
+            {
+                let error = error.unique_key_conflict();
+                return Err(if matches!(error, CellError::UniqueConflict) {
+                    self.link_taken(ty, link, src, (&target_type, tgt))?
+                } else {
+                    error
+                });
             }
             self.conn.execute(&format!("DELETE FROM \"{LINK_VERSIONS}\" WHERE \"world\"=?1 AND \"link_table\"=?2 AND \"source\"=?3 AND \"target\"=?4"), params![self.world, tname, src, tgt])?;
             self.conn.execute(
@@ -1841,16 +1930,96 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 creation,
                 (values.is_some(), replaces_same),
             )?;
-            linked.push(LinkedRow {
-                object_type: ty.clone(),
-                link: link.clone(),
-                source: src.clone(),
-                target_type,
-                target: tgt.clone(),
-                version: ver,
-            });
+            linked.push((
+                index,
+                LinkedRow {
+                    object_type: ty.clone(),
+                    link: link.clone(),
+                    source: src.clone(),
+                    target_type,
+                    target: tgt.clone(),
+                    version: ver,
+                },
+            ));
         }
-        Ok(linked)
+        linked.sort_by_key(|(index, _)| *index);
+        Ok(linked.into_iter().map(|(_, row)| row).collect())
+    }
+
+    fn link_order(&mut self) -> Result<Vec<(usize, &'a LinkChange)>, CellError> {
+        #[cfg(test)]
+        if crate::test_door::earlier_link_order() {
+            return Ok(self.batch.links.iter().enumerate().collect());
+        }
+        let mut edges = BTreeSet::new();
+        let (mut sources, mut targets) = (BTreeSet::new(), BTreeSet::new());
+        let mut needed = false;
+        let (mut removes, mut adds) = (Vec::new(), Vec::new());
+        for (index, change) in self.batch.links.iter().enumerate() {
+            let (LinkChange::Add {
+                object_type,
+                link,
+                source,
+                target,
+                ..
+            }
+            | LinkChange::Remove {
+                object_type,
+                link,
+                source,
+                target,
+                ..
+            }) = change;
+            let (decl, table) = self.model.link(object_type, link)?;
+            let table = table.table.as_str();
+            let root = self.reader().root_type(object_type)?;
+            if !edges.insert((root, link.as_str(), source.as_str(), target.as_str())) {
+                return Ok(self.batch.links.iter().enumerate().collect());
+            }
+            if matches!(change, LinkChange::Remove { .. }) {
+                let held = sources.contains(&(table, source.as_str()))
+                    || targets.contains(&(table, target.as_str()));
+                needed = needed
+                    || (held
+                        && self
+                            .reader()
+                            .link_row_live(self.world, table, source, target)?);
+                removes.push((index, change));
+            } else {
+                if decl.cardinality.to == norn_ir::Multiplicity::One {
+                    sources.insert((table, source.as_str()));
+                }
+                if decl.cardinality.from == norn_ir::Multiplicity::One {
+                    targets.insert((table, target.as_str()));
+                }
+                adds.push((index, change));
+            }
+        }
+        removes.append(&mut adds);
+        self.link_order_needed = needed;
+        Ok(removes)
+    }
+
+    fn link_taken(
+        &self,
+        ty: &str,
+        link: &str,
+        src: &str,
+        (target_type, tgt): (&str, &str),
+    ) -> Result<CellError, CellError> {
+        let (decl, _) = self.model.link(ty, link)?;
+        let source_taken = decl.cardinality.to == norn_ir::Multiplicity::One
+            && self
+                .reader()
+                .link_targets(self.world, ty, link, src, 1, u64::MAX)?
+                .is_some_and(|targets| !targets.is_empty());
+        let source = norn_kernel::FactKey::new(ty, src);
+        let target = norn_kernel::FactKey::new(target_type, tgt);
+        let endpoint = if source_taken { &source } else { &target }.clone();
+        Ok(CellError::LinkTaken {
+            key: Box::new(norn_kernel::LinkKey::new(source, link, target)),
+            endpoint: Box::new(endpoint),
+        })
     }
 
     fn add_link(
@@ -2013,10 +2182,13 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     outcome,
                 } => self.record_late_outcome(command_id, *proof, *ok, outcome)?,
                 EffectRow::Schedule { timer } => self.schedule(timer)?,
-                EffectRow::CancelTimer { timer_id } => self.conn.execute(
-                    &format!("DELETE FROM \"{TIMER}\" WHERE \"timer_id\"=?1"),
-                    params![timer_id],
-                )?,
+                EffectRow::CancelTimer { timer_id } => {
+                    crate::timer_hold::untrack(self.conn, timer_id)?;
+                    self.conn.execute(
+                        &format!("DELETE FROM \"{TIMER}\" WHERE \"timer_id\"=?1"),
+                        params![timer_id],
+                    )?;
+                }
             }
         }
         Ok(())
@@ -2063,6 +2235,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     }
 
     fn schedule(&self, timer: &TimerEntry) -> Result<(), CellError> {
+        crate::timer_hold::track(self.conn, timer, self.commit_seq)?;
         self.conn.execute(
             &format!("DELETE FROM \"{TIMER}\" WHERE \"timer_id\"=?1"),
             params![timer.timer_id],

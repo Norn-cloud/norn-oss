@@ -315,6 +315,28 @@
         },
         "backup": {
           "args": {
+            "companion": {
+              "long": "companion",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "companion_key": {
+              "long": "companion-key",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
             "json": {
               "long": "json",
               "short": null,
@@ -499,6 +521,28 @@
         },
         "restore": {
           "args": {
+            "companion": {
+              "long": "companion",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "companion_key": {
+              "long": "companion-key",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
             "json": {
               "long": "json",
               "short": null,
@@ -572,6 +616,20 @@
               "required": false,
               "default": [],
               "values": []
+            },
+            "without_version_records": {
+              "long": "without-version-records",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
             }
           },
           "subcommands": {}
@@ -2504,6 +2562,36 @@
                 "28"
               ],
               "values": []
+            }
+          },
+          "subcommands": {}
+        },
+        "check-services": {
+          "args": {
+            "layout": {
+              "long": null,
+              "short": null,
+              "aliases": [],
+              "positional": true,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "running": {
+              "long": "running",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
             }
           },
           "subcommands": {}

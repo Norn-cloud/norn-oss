@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::value::RawValue;
 
 use super::{
-    Candidate, DefinitionInstall, active_set, admit_submission, authorize_write, preflight_version,
+    Candidate, DefinitionInstall, active_set, authorize_write, not_admitted, preflight_version,
     prepare_change, submission,
 };
 use crate::actions::v2::native::ScenarioActions;
@@ -86,7 +86,12 @@ impl<'a> ScenarioBatch<'a> {
         let body = encode_apply_body(self.artifacts, active.version);
         self.admissions.fetch_add(1, Ordering::Relaxed);
         let result = submission(host.scope(), &body).and_then(|(request, tenant)| {
-            let admitted = admit_submission(&active, &tenant)?;
+            let admitted = kernel_set::AcceptedSet::check(
+                &active.canonical_set,
+                active.admission_receipt.as_deref(),
+                &tenant,
+            )
+            .map_err(|refusal| not_admitted(refusal, &tenant))?;
             Ok((request.expected_version, tenant, admitted))
         });
         let (version, tenant, admitted) = match result {
@@ -96,7 +101,7 @@ impl<'a> ScenarioBatch<'a> {
                 return Err(refusal);
             }
         };
-        let checked = prepare_change(host, active, admitted, &tenant, true, None)?;
+        let checked = prepare_change(host, active, &admitted, &tenant, true, None, None)?;
         let _installed = checked.change().install_if_changed(
             host,
             &checked.active,

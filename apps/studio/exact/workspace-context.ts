@@ -307,12 +307,14 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     if (switching) throw Error("Workspace changing")
     if (key === "") {
       const direct = !!(selected || fence)
+      switching = true
       try {
         if (direct) {
           if (JSON.parse(pin)[0] !== (selected ?? fence)?.actor) throw Error("Session changed")
           await signOut(transport)
-        } else await changeSession(capture(), pin, "")
+        } else await changeSession(transport, pin, "")
       } finally {
+        switching = false
         revision++
         selected = fence = undefined
         save()

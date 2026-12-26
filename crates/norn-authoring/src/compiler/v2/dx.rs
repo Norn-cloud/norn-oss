@@ -26,7 +26,8 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_REQUIRED: [&str; 4] = ["namespace", "version", "scope", "access"];
 const DOMAIN_MEMBERS: [&str; 5] = ["namespace", "version", "scope", "access", "timezone"];
-const OBJECT_MEMBERS: [&str; 19] = [
+const OBJECT_MEMBERS: [&str; 20] = [
+    "conceptId",
     "title",
     "description",
     "titleProperty",
@@ -67,6 +68,7 @@ pub(super) struct Registry {
 
 #[derive(Default)]
 pub(super) struct LocalNames {
+    pub(super) references: super::dx_goal::References,
     objects: BTreeSet<String>,
     pub(super) domains: BTreeMap<String, DomainDecl>,
     object_bindings: BTreeMap<String, ObjectTypeName>,
@@ -225,6 +227,7 @@ pub(super) fn lower(
         Builder::NoOverlap => super::dx_object::no_overlap(scope, registry, &domain, spec)?,
         Builder::Access => super::dx_policy::access_decl(scope, registry, &domain, spec)?,
         Builder::View => super::dx_view::view(scope, registry, &domain, binding, spec, origins)?,
+        Builder::Goal => super::dx_goal::goal(scope, registry, &domain, spec)?,
         Builder::Lexicon => {
             super::dx_lexicon::lexicon(scope, Some(&domain), binding, spec, origins)?
         }
@@ -361,30 +364,23 @@ fn domain(scope: &Scope, call: P<Node>) -> Result<DomainDecl, CompileError> {
             scope_node,
         ));
     }
-    let timezone = match record.get("timezone") {
-        Some(node) => {
-            let tz = scope.string(node)?;
-            if tz.is_empty()
-                || tz.bytes().any(|b| !b.is_ascii_graphic())
-                || tz.starts_with('/')
-                || tz.ends_with('/')
-            {
-                return Err(CompileError::new(
-                    "NORN-V2-TIMEZONE",
-                    "timezone must be a non-empty IANA timezone such as \"Africa/Cairo\"",
-                    node,
-                ));
-            }
-            Some(tz.to_owned())
-        }
-        None => None,
+    let (timezone, timezone_node) = match record.get("timezone") {
+        Some(node) => (Some(scope.string(node)?), node),
+        None => (scope.timezone(), scope_node),
     };
+    if timezone.is_some_and(|name| !super::is_timezone_name(name)) {
+        return Err(CompileError::new(
+            "NORN-V2-TIMEZONE",
+            "timezone must be a non-empty IANA timezone such as \"Africa/Cairo\"",
+            timezone_node,
+        ));
+    }
     Ok(DomainDecl {
         namespace: namespace.to_owned(),
         version: version.to_owned(),
         scope: dimensions,
         access: access.to_owned(),
-        timezone,
+        timezone: timezone.map(str::to_owned),
     })
 }
 
@@ -441,6 +437,20 @@ fn object(
     let distinct_from = distinct_from(scope, record.get("distinctFrom"), true)?;
     let mut decl = ObjectDecl {
         name: ObjectTypeName(type_name.clone()),
+        concept_id: match record.get("conceptId") {
+            Some(node) => {
+                let id = scope.string(node)?;
+                if !is_object_type_name(id) {
+                    return Err(CompileError::new(
+                        "NORN-V2-NAME",
+                        format!("conceptId {id:?} must be a qualified concept name"),
+                        node,
+                    ));
+                }
+                Some(norn_ir::ConceptId(id.to_owned()))
+            }
+            None => None,
+        },
         implements,
         consumption,
         properties: BTreeMap::new(),

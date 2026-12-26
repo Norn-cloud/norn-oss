@@ -131,7 +131,16 @@ async fn restore_portable(source: &Path, target: &Path, owner: &CellOwnership) -
         ("cell_id".to_owned(), owner.cell.as_str().to_owned()),
         ("cell_identity_format".to_owned(), CELL_ID_FORMAT.to_owned()),
     ]);
-    HostStore::restore_from(&mut exporter, target, model, SCOPE, &bindings, opts).await?;
+    HostStore::restore_from(
+        &mut exporter,
+        target,
+        model,
+        SCOPE,
+        &bindings,
+        opts,
+        norn_cell::RestoreSights::Without(norn_cell::WithoutSights { restored_at: None }),
+    )
+    .await?;
     Ok(())
 }
 

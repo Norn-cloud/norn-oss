@@ -2,8 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ArtifactEnvelope;
 
+use crate::obligations::prove::limits::{FieldLimits, UpgradeFields};
+
 pub(crate) mod admission;
 pub mod octagon;
+mod upgrade;
 
 pub use octagon::{
     AllenRelation, Bound, GuardEntailment, GuardLoweringResult, GuardSatResult, MAX_OCTAGON_VARS,
@@ -94,12 +97,78 @@ pub fn check_law_weakening(
 }
 
 #[must_use]
-pub const fn check_upgrade(
-    _before: &[ArtifactEnvelope],
-    _after: &[ArtifactEnvelope],
-    _approved_law_ids: &BTreeSet<String>,
+pub fn check_upgrade(
+    before: &[ArtifactEnvelope],
+    after: &[ArtifactEnvelope],
+    approved_law_ids: &BTreeSet<String>,
 ) -> Vec<crate::Diagnostic> {
-    Vec::new()
+    let installed = upgrade::effective_laws(before);
+    let candidate = upgrade::effective_laws(after);
+    let installed_limits = FieldLimits::of(before);
+    let candidate_limits = FieldLimits::of(after);
+    let mut findings = Vec::new();
+    for (owner, previous) in installed {
+        let current = candidate.get(&owner);
+        let artifact = current.map_or(&previous.artifact, |object| &object.artifact);
+        for (id, old) in previous.laws {
+            if !id.is_empty() && approved_law_ids.contains(&id) {
+                continue;
+            }
+            let new = current.and_then(|object| object.laws.get(&id));
+            let mut pointer = "/payload";
+            let mut assignment = BTreeMap::new();
+            let (verdict, detail) = match (old.as_ref(), new) {
+                (_, None) => ("Removed", "the installed law is absent".to_owned()),
+                (Some(old), Some(Some(new))) => {
+                    if old.source == new.source {
+                        continue;
+                    }
+                    pointer = &new.pointer;
+                    let fields = UpgradeFields {
+                        owner: owner.object(),
+                        installed: &installed_limits,
+                        candidate: &candidate_limits,
+                    };
+                    match new.implication(old, &fields) {
+                        Some(Ok(())) => continue,
+                        Some(Err(model)) => {
+                            assignment = model;
+                            (
+                                "Weaker",
+                                format!(
+                                    "the candidate accepts {assignment:?}, refused by the installed law"
+                                ),
+                            )
+                        }
+                        None => (
+                            "Unknown",
+                            "the candidate could not be proved to imply the installed law"
+                                .to_owned(),
+                        ),
+                    }
+                }
+                (None, Some(_)) | (Some(_), Some(None)) => {
+                    ("Unknown", "duplicate law identity".to_owned())
+                }
+            };
+            let diagnostic = finding(
+                "verification.upgrade.law_lock",
+                crate::DiagnosticSeverity::Error,
+                artifact,
+                pointer,
+                format!("{id}: {verdict}: {detail}"),
+            )
+            .with_witness(Some(crate::DiagnosticWitness::from_counterexample(
+                crate::CounterexampleWitness::LawUpgrade {
+                    law_id: id,
+                    verdict,
+                    assignment,
+                },
+            )));
+            findings.push(diagnostic);
+        }
+    }
+    findings
 }
 
 fn finding(

@@ -119,7 +119,7 @@ test("review binds confirmation to the exact returned claim and a successful pre
     [200, { ...answer, proposal: { ...proposal, confirmed: { present: "unseen" } } }]])
   const read = () => reviewEvidence(transport, action, "event", 3, 5)
   const result = await read()
-  assert(result.ok)
+  assert(result.ok && "proposal" in result)
   assert.equal(historyFor(result, "present")[0]?.confidenceBps, 7800)
   assert.deepEqual(confirmedFacts([result, result], "present"), { ok: true, facts: [claim] })
   const unconfirmed = { ...result, proposal: { ...result.proposal, confirmed: {} } }
@@ -347,7 +347,7 @@ test("capacity plans re-read governed evidence and preflight only the selected i
       frontier: [{ index: 1, changes: 1, cost: 1, uncovered: 0, worstShortfall: 0, coveredPaths: 5 }], feasible: 1, blocker: null },
   }
   const { sent, client } = host([[200, certificate], [200, certificate], [200, certificate], [200, { ok: true }],
-    [200, { ...certificate, snapshotVersion: "12" }]])
+    [200, { ...certificate, certificateId: "c".repeat(64), snapshotVersion: "12" }]])
   const action = actionCaller<{ ids: Record<string, never>; input: { units: number } }, unknown>("demo.staff", {}, { units: { kind: "int", lo: 0, hi: 3 } })
   assert.deepEqual(capacitySchedules(action, "units", [0, 2], [null, 3], 1), [[0, 3], [1, 3]])
   assert.throws(() => capacitySchedules(action, "units", [1, 1, 1, 1, 1, 1], Array(6).fill(null), 1))
@@ -363,7 +363,7 @@ test("capacity plans re-read governed evidence and preflight only the selected i
   assert.equal(sent[0]?.url.pathname, "/v1/views/demo.attendance/decision")
   assert.deepEqual(sent[0]?.body, goal)
   assert.equal(sent.length, 5)
-  const bound = host([[200, certificate], [200, { ok: true }], [200, receipt]])
+  const bound = host([[200, { ...certificate, snapshotVersion: "12" }], [200, { ok: true }], [200, receipt]])
   const call = { ids: {}, input: { units: 1 } }
   const state = await bound.client.checkCapacity(view, goal, plan.certificate, 1, action, call, "units")
   assert(state.canRun)

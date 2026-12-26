@@ -109,6 +109,7 @@ pub(crate) struct TsCompileOptions<'a> {
     pub(crate) env: &'a str,
     pub(crate) boundary_root: Option<&'a Path>,
     pub(crate) provenance_root: &'a Path,
+    pub(crate) timezone: Option<&'a str>,
 }
 
 pub(crate) enum TsCompileTarget<'a> {
@@ -575,6 +576,7 @@ fn run_ts_program_compilation_into(
         &v2_roots,
         &mounted.source_paths,
         &scope,
+        opts.timezone,
         sink,
     )?);
 
@@ -646,6 +648,7 @@ pub(crate) fn compile_ts_targets_into(
             &mounted.source_paths,
             opts.org,
             opts.env,
+            opts.timezone,
             v2::base_objects_cache_key(),
         ),
     );

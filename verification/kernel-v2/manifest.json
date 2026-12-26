@@ -1,7 +1,6 @@
 {
   "schemaVersion": "norn.verification.kernel-v2/1",
-  "quint": "0.35.0",
-  "backend": "spock-0.18.0",
+  "backend": "spock-0.20.0",
   "baseline": "baff794c75dabd2eb908854d072d90ce67da1c37",
   "quantityPrerequisite": {
     "pr": 3356,
@@ -75,7 +74,7 @@
     },
     {
       "path": "models/projection-trust.spock",
-      "backend": "spock-0.18.0",
+      "backend": "spock-0.20.0",
       "replay": "node verification/kernel-v2/projection.mjs spock",
       "historicalTraceSource": "44aae7333525485c3368537ba97913aedca87051:verification/kernel-v2/models/projection-trust.qnt",
       "test": null,
@@ -103,15 +102,15 @@
     }
   ],
   "modelReplayCorrespondence": {
-    "scope": "Nightly conformance replays generated and targeted traces against the compiled Rust drivers for timers, overlay and outbox. Drivers for approval, visibility/migration and historical kernel_quint replay (admission, quantity, projection) are not currently compiled. These are sampled checks, not a proof of Rust refinement.",
+    "scope": "Nightly conformance replays generated and targeted traces against the compiled Rust drivers for timers, overlay and outbox. Drivers for approval, visibility/migration and historical kernel_quint replay (admission, quantity, projection) are not currently compiled. These are sampled checks, not a proof of Rust refinement. The parked approval fixture is pinned as historical input only.",
     "sha256": {
-      "verification/kernel-v2/admission.mjs": "3625dcd8136a2a37aa32ed5c5d9592e15134f3febd8c6659b2225c7126d11fb3",
+      "verification/kernel-v2/admission.mjs": "db2211260d2b242de6a530630d90988e471cb3b16215ea84fac08cc1cc218edc",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad",
-      "verification/kernel-v2/projection.mjs": "51348f0894fc5a14ad66791168517ff66e5a18116dbcad6bb37f3dfd8f281265",
+      "verification/kernel-v2/projection.mjs": "76d2c8ad5494bbcf7f5a2ba6b917f3b84315810a7cef1968957c71e6a96f7493",
       "verification/kernel-v2/models/projection-trust.spock": "1e034881b41f2eb1bb5c2d630a96b5e8c84d554b60760b7df3c028e537bb0c9b",
       "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
       "formal/spock/handoff.spock": "21f3473e2371ecdd49a5db6b10e7aa38acbaf525e4d170db778fba4b2418a28c",
-      "formal/spock/reconciliation.mjs": "075b3deba90722b5da01063093711fbcf67bbc9d296f5dbd763ce5bb62141aba",
+      "formal/spock/reconciliation.mjs": "02e9945e721e38a3000c8c2b58589f410e48ebce5490cfc0018ee211be5b04da",
       "crates/norn-checker-wasm/examples/pack_admission.rs": "23ad8ca026a34c8595dd82d9d30ccb080c2c6dcceda17e0b6770850930c2e9ad",
       "crates/norn-checker/tests/fixtures/composition-bindings.json": "0439af864753d6be7a50ae897547dd8fe8c0a9241da00d2d30ba9628bc98ddd3",
       "formal/spock/reconciliation.spock": "9ef8447752e35c034e81d87eb82c4375893ce0dc99ae54b71acf3147e49a8165",
@@ -124,14 +123,15 @@
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
       "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e",
-      "verification/kernel-v2/conformance.mjs": "3eb8fed96514ef0f84c90dd5c1bd40ec08c1496a63c33b7a26e6e1f57fa1c07e",
+      "verification/kernel-v2/conformance.mjs": "440d00e42289676861120a5f54234012ec6b28d517cd7917a6ae00f2fa445d2a",
       "verification/kernel-v2/drivers/approval.rs": "f49f63dbd541423ccdf9be9f6379a146f63a2ab009baa85e2f8e920bd60b08c0",
+      "crates/norn-api/tests/fixtures/parked-approval.json": "eb969281693b0574faf8416283667a1dc0c3ef59c9167c11648115359560fd5e",
       "verification/kernel-v2/drivers/migration.rs": "74b4c8c88f581c80b9acb03313c4b45b4a3ab89d1a880d556c0cd6d74a99bc5f",
       "verification/kernel-v2/drivers/outbox.rs": "e8ba720673b0d4fdd895f644153f6dc5eb72ea10e48d41e7e998a8f342855775",
       "verification/kernel-v2/drivers/overlay.rs": "ebca491267ea06fcf26715897c8118d5e22a76244e0ecf31fef43c1a1307b30b",
       "verification/kernel-v2/drivers/stream.rs": "2449c72d69ebf4d12ea98b309d4fc7126e37e157ffe1156f54551005658749c7",
       "verification/kernel-v2/drivers/timers.rs": "7c706d8adad21592d60cdee7e0a382c5a524cfe2b85ab9d6cd47ccdfd63455bc",
-      "verification/kernel-v2/drivers/visibility.rs": "98f3236ce930c60dbeff396d95a8d8db65d9e63d5cf61e06860aade2ec00fcf9",
+      "verification/kernel-v2/drivers/visibility.rs": "aa8a918c688de6324f04a3cdf8e8db688b2c305a0c1bafc3dade69a1f62da753",
       "verification/kernel-v2/drivers/lookups.rs": "c56df9e4c88fd134629da29e0cdc51e5dce2e652b7c58c89f7f1fa5851282f6f"
     }
   },
@@ -146,7 +146,7 @@
       "refusalTransparent": "Verdict and frame check compares replay, conflict, stale and five rollback seams to the complete pre-state. A rollback that writes must produce a counterexample.",
       "atomicity": "Version sum, event count, effect count and commits agree. Seam 6 persists despite lost acknowledgment. Dropping its effect must produce a counterexample. Counters, persistence, rollback and lost acknowledgments are model transitions. No storage refinement or crash durability claim."
     },
-    "trust": "Verus frontend, vstd, SMT solver, Rust compilation, Spock encoding and trace replay. checked_next_version has its own kernel-l1 contract.",
+    "trust": "Verus frontend, vstd, SMT solver, Rust compilation, Spock encoding and trace replay. checked_next_version has a Verus successor contract in version_check.rs.",
     "nativeReplay": null,
     "sha256": {
       "crates/norn-kernel/src/commit_versions.rs": "d846f46de3839252daa00104f3b359a057571cab72319c4658ad9f73b6a516f9",
@@ -156,27 +156,26 @@
     }
   },
   "approvalFencingCorrespondence": {
-    "grade": "Spock checks the approval model inductively and requires the self_approval and stale_approval mutant models to fail. This does not establish hosted approval fencing.",
+    "grade": "Finite hosted review model with one offered acceptance, one intervening change, refresh after refusal and an exact or altered replay. The kernel approval model has separate inductive checks.",
     "correspondence": {
-      "decision": "49 parked pairs from two valid people, absence, empty, padded, non-NFC and bidi identities. Check independent_accountable_people, validation and retained_person_matches before collapsing independent grants to one state. Only retry invokes commit_action.",
-      "retry": "Reconstruct the parked sales order with prepare_action_intent. Retry unchanged or rewrite identical values at a new fact version. The latter must return ApprovedIntentChanged with unchanged ledger length before a distinct fresh digest commits. Expected clean frontier is 49 parked + one granted + one executed + one renewed.",
-      "controls": "In approval.spock, self_approval must violate independent and stale_approval must violate current. verification/kernel-v2/drivers/approval.rs is retained as an uncompiled driver reference and is not currently linked into a test binary."
+      "offer": "propose_stored checks the evidence version. accepted_content binds the action, scope, actor, evidence record, evidence graph, input, the values the action relies on, its result and the markings. The API seals that digest for the reader, evidence record, action and retained definitions, with an end time and the shown versions. Source and fact in the model stand for this content, not for a record version.",
+      "accept": "The native review path holds definition_read, checks current authority and opens the sealed code. propose_current and accept_stored propose again from the stored records, compare the digest and pass the approved intent and the current versions to commit_v2_action.",
+      "replay": "The model accepts a retry of the original binding and rejects a different one. The API compares the keyed digest recorded with the decision and returns the original receipt. Receipt lookup and wire encoding are outside the model.",
+      "controls": "The hosted suite removes the definition fence, narrows the binding, reuses a grant, skips the recheck and admits a wrong replay. The separate kernel approval model checks self_approval and stale_approval."
     },
-    "limits": "Kernel projection only. The test composes the identity helper with commit admission and simulates grant storage and renewal. It trusts fixture reconstruction, host authentication, digest construction and Spock trace replay. It does not establish hosted command binding, definition epochs, request-token authority or clock handling. Retain typeOk_holds and noStaleApprovedExecution_holds.",
-    "commandIdentity": "Finite hosted command ID control. Vary definition, gate revision, action, action digest, retry key, requester and input independently over two values each, with three catalog pin states and three trace states. Require identical retries and 1152 distinct IDs from command_id and call_command_id. This checks command construction only. It does not prove collision freedom, the host authorization path or freshness across retries.",
-    "commandReplay": "cargo test --locked -p norn-api --features native --lib approvals::tests::a_parked_call_reads_back_its_exact_input_or_none -- --exact",
+    "limits": "Binding equality abstracts handle construction. One definitions identity represents version and receipt. Interference between checks is a stress case. The end time of a code, the recorded opening and the entry for a refused acceptance are not modelled. The model has one change, so it does not show that content which changes and changes back is accepted. A protected review also gives a code when there was no proposal. Such a code never matches, and the model only offers codes for a proposal. Locking, digest construction, policy evaluation, SQL isolation and Rust refinement are outside this finite check.",
     "nativeReplay": null,
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
-      "crates/norn-api/tests/fixtures/parked-approval.json": "eb969281693b0574faf8416283667a1dc0c3ef59c9167c11648115359560fd5e",
-      "verification/kernel-v2/drivers/approval.rs": "f49f63dbd541423ccdf9be9f6379a146f63a2ab009baa85e2f8e920bd60b08c0",
+      "crates/norn-kernel/src/action_commit/review.rs": "4e1e0756213486361494db72a88e545d4b493325862b81e40f3121881453dbff",
+      "crates/norn-kernel/src/action_commit/v2_exec.rs": "5b250392cde179ac71244c924d973cf906c25f9a32047e3bfe82a2dc62052419",
+      "crates/norn-api/src/actions/v2/native/review.rs": "6d69dc7e9aed9512e82ec397b807f7c912c52c098759faa19f1cf8ad6922fd74",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
-      "verification/hosted-timers-v1/models/approval-fencing.qnt": "13484945ac90dc362de2494a864ff8135cf0c9181ec703945f589fa89445ae00",
-      "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean": "a6a8e71e8c7b0e6bf1a236f5e619d733223650ace788a07d5d82c9be46c9f1c2"
+      "formal/spock/hosted_approval.spock": "c7d78bff0fb7ec802f5a8c760537f013da810f50bb91f3be6331bb5fe30621ab"
     }
   },
   "federationCorrespondence": {
-    "scope": "The signed host and the native actor replay two reservations against ten fixed observations. A second history at the same event position must refuse the first reservation checkpoint when the amount differs. A separate paged replay interrupts sender acknowledgement, restarts, advances local time and retries the signed response. A reviewed mount compares the retained law envelopes against the graph pins and rejects an omitted law. Hosted pins cover both tenant delivery routes, expiry scheduling, the configured mount, alarm dispatch, cursor and timeout handling, and acknowledgement on the cell thread. The Spock transfer model checks one transfer and the SQLite exporter compares three terminal outcomes. The Quint model has a distinct finite domain. The native protocol exporter, its worker and reactivity modules, the trace schema and all four seeded models are pinned alongside the replay harness. Shared source pins record the reviewed revisions without implying a proof of the transport or refinement of the host.",
+    "scope": "The signed host and the native actor replay two reservations against ten fixed observations. A second history at the same event position must refuse the first reservation checkpoint when the amount differs. A separate paged replay interrupts sender acknowledgement, restarts, advances local time and retries the signed response. A reviewed mount compares the retained law envelopes against the graph pins and rejects an omitted law. Hosted pins cover both tenant delivery routes, expiry scheduling, the configured mount, alarm dispatch, cursor and timeout handling, and acknowledgement on the cell thread. The Spock transfer model checks one transfer and the SQLite exporter compares three terminal outcomes. The native protocol exporter, its worker and reactivity modules, the trace schema and all four seeded models are pinned alongside the replay harness. Shared source pins record the reviewed revisions without implying a proof of the transport or refinement of the host.",
     "sha256": {
       "crates/norn-kernel/src/cell_commitment.rs": "78fc0a338da9db06edc9513e34fed21f017f31cb78fb0f0a49796088bf0a1745",
       "crates/norn-kernel/src/escrow.rs": "828e41df48e09ac250d9caa537638a92cf97849041a83d484ae13b48f91edfab",
@@ -184,68 +183,46 @@
       "crates/norn-cell/src/federation/actor.rs": "5073aa6c6cdfee93a724a58e59e65a173f9056d34d12398c408c6dd4aa907f7d",
       "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
       "crates/norn-cell/src/federation/storage.rs": "8cdcca3956ed844591c63d745089ec6287fa1e93884fed2b7203d16059f330b3",
-      "crates/norn-cell-rivet/src/actor.rs": "4074b017acec8b447ddd6d977f1c46b95a5f97f560900a0bbe14862480c19a67",
-      "crates/norn-cell-rivet/src/config.rs": "25b5178b229f084cdf67f99d17c9c8352bf7bbb3fc40ad1c7a4bac5598f46d35",
+      "crates/norn-cell-rivet/src/actor.rs": "b4adc24ca68d3f947c9bd5cca73537be06cdb2bad4dbcec2a49038d718f1441f",
+      "crates/norn-cell-rivet/src/config.rs": "fa193da44ffd23796707abf0902c355ea2c3b2ff4503a4f449c04814dc423c25",
       "crates/norn-cell/examples/commitment_trace.rs": "8828dcc03cd983676dda707d408ca4bebf45c2ec65e1b7651f6af2f253094129",
       "crates/norn-cell/examples/protocol_trace.rs": "75501ccbbf60a4297e751065f368b7f9d5edc23b1b46ec02b81452d332601b46",
       "crates/norn-cell/examples/protocol_trace/worker.rs": "7d2d47ce5400e0c9fd07635bcb6b1da478cd6a95b23533222bd1305c2af11cf4",
       "crates/norn-cell/examples/protocol_trace/reactivity.rs": "69bba32d566aa31c2e6abe6d2770c1539b6aa424ef2870c16afa3d235a5ce6b5",
-      "formal/spock/trace.schema.json": "ce06436fc6b00d6057120985a7e34733a613d5285f80f9c739a2dbd814437ae1",
+      "formal/spock/trace.schema.json": "d016048138e09494f0b902d4a5fac01aa35b53fe88cc432b9d979dfc61e3314d",
       "formal/spock/cell_fork.spock": "3403f7a552a584a377dea5781271782cd91538eaa7366e698bc62b9844a4cc43",
       "formal/spock/definitions_apply.spock": "0b3a0b47a8fe21421f2a146c96bbdb8702232e40b777b401a9f600d70d15f845",
       "formal/spock/upload_worker.spock": "f0ff5487136fe74e318ff71ca7d43501664041395589092463bd6cb118f986f5",
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "da27c52fb030bd6ac45a440cedd274f732ae6078232a2598bf1bbddac10c876c",
-      "formal/spock/native.mjs": "9343457a07ef0e5be89df19657ad1f1f232a854355a92302395808f8ccb29c15",
-      "formal/spock/validate_traces.mjs": "ea56418463028fb1a261446d4a417f8d3b20d0db3e8bce137af111be6847c49b",
-      "verification/protocols-v1/models/cell-commitment-escrow.qnt": "646cae381b5a15c34b4acf9c4c17f63e90deebc6cf755722a957d4cfda779c21"
+      "formal/spock/native.mjs": "00d5a733a1742d3d967f2e837019551c766700b346ac9740db062d9e40e1e970",
+      "formal/spock/validate_traces.mjs": "2a23bb17567bcdabfe2d9e59e85470e3e6b188f410e15ff91371c93186a1270e"
     }
   },
   "timerRetryCorrespondence": {
-    "scope": "Checked arithmetic steps, bounded kernel scheduling and sampled hosted retries. Hosted progress and fairness remain separate obligations.",
+    "scope": "Three unheld action timers start due at zero. run_due selects two by eligible time and timer ID, with one extra row to detect overflow. Overflow wakes immediately, otherwise the earliest pending time wins. A failed action backs off from 5 to 60 seconds. A removed declaration consumes the timer with a refusal. Successful expiry consumes the timer with the action outcome.",
     "sha256": {
-      "crates/norn-kernel/src/timer_schedule.rs": "2dd5a44e836c4b4f498c5b5db7e148cd7ce547baecd47204bfd1e07a077b7038",
-      "crates/norn-cell/src/due_retry.rs": "ebc3b8e292c88f7529fe4abcfb1606f6b063ca4b71b955dd0ad7b73d80afe5be",
-      "verification/hosted-timers-v1/models/hosted-timers.qnt": "46d069260333891b2b6164a4f0bed9cafb9dc965fe58defb68440bd5f6b4fb24",
-      "verification/hosted-timers-v1/models/HostedTimersProofs.lean": "5f23764096a8188ad41df48c2ada07e8adfe2116523b0631aff1b2388c46860c",
-      "verification/hosted-timers-v1/models/HostedTimersProgressProofs.lean": "530b477bfa005d6e6e38a7bfb5002c93517cd457b9ec47c3eb2f39fa38022f55"
-    }
+      "crates/norn-kernel/src/timer_schedule.rs": "b3ac5eda831487f0c3577463f71998e9cc15e239afbfaa2c554a407aed8bac2a",
+      "crates/norn-cell/src/due_retry.rs": "df645ad4351fe3bbf4e8124770e4cd5a377362d7a50c07c51726a524dd9f4eb7",
+      "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
+      "crates/norn-api/src/timer_service.rs": "e5265393c3bc37bad97afea5d7a4cc2d9a3e27c1a5da4159de389ae571e452cd",
+      "crates/norn-cell-rivet/src/alarm.rs": "12d0bd277b859441b6da00e370085cf5963cae56dd4f31ec5f5a8222999bd39d",
+      "crates/norn-api/src/actions/timers.rs": "f3a79d714c21e687ab79d16aedd1b87ec3930058037c21348738957319e3a3b6",
+      "crates/norn-cell/src/host/helpers.rs": "27d2c45e4002f0110ea6a8545980635449962f99080bbf9a0a5be75fbab0368a",
+      "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0"
+    },
+    "limits": "One-second ticks, zero or one second of lag, at most one interrupted turn with a one-second pause or one transient expiry failure. The target can miss one full window before each attempt. Two dispatches take at most two seconds, with up to five seconds of retry delay and two more dispatches after a fault. Weak fairness assumes enabled turns eventually run. The production default budget is 64. Held timers, SQL execution, clock rollback and durable wake delivery are outside this finite check. The alarm source pin tracks drift only."
   },
   "exactArithmeticCorrespondence": {
-    "scope": "Source drift detection only. The retained scaled proofs cover the original arithmetic model. Shared Core rounding and decimal materialization have distinct source and fixture pins and still need implementation correspondence. Replay extraction and Lean before accepting a new implementation or reference model.",
+    "scope": "Source drift detection only. Verus correspondence for Core decimal materialization in num.rs and rounding in rounding.rs remains open. These pins do not establish rational arithmetic, alignment overflow, scale loss or rounding behavior.",
     "sha256": {
       "crates/norn-checker/src/entity_instance.rs": "a14a00c10bbe59a43b237f131242b257c05a8619cba7cc1958e8c3ae9e74df5a",
       "crates/norn-core/src/num.rs": "7cb3247371d5f65325e4f2ecfe52bac00ea0a3412e01f08e40a9d8ab0135f133",
       "crates/norn-ir/src/rounding.rs": "7fef9960fabd402c9a81770cf6b366196d6f78f6e8e7567b2697cc6de010864e",
       "crates/norn-ir/src/runtime.rs": "fe988f91d187582cc23691a312b34d58e8859cc9dc1465ac3882e8dc35329b1b",
       "crates/norn-ir/tests/golden/runtime-decimals.json": "d2c00559c1658176104d5d50a20272560ebd1a0dd6ec95ff1c5e3c7037fbc5da",
-      "crates/norn-checker/src/exact_rational.rs": "2e2490712dc2279e5c186fb811538086ea4574b3ac2c755240048eb0a46b131a",
-      "verification/exact-arith-v1/CoreModels.lean": "d3b693e0cddefc9054c72d416b34fe665e30066de765ae3f207b421c283a5af8",
-      "verification/exact-arith-v1/Decimal/FunsExternal.lean": "bf33eddf5546d035efa0f74b04aaada0209c1810824381f4abce89c5bf5180d0",
-      "verification/exact-arith-v1/DecimalProof.lean": "8fcb15739222a4904f1f1a84efb2784c0f22e44c2137f45b8c17a5da84c41f8f",
-      "verification/exact-arith-v1/DecimalReference.lean": "0449a0934cd4ae1d14e2ebdb95d204e0d3f01cb1cde4d627e315ceaaafac3e62",
-      "verification/exact-arith-v1/ExactRational/FunsExternal.lean": "bf33eddf5546d035efa0f74b04aaada0209c1810824381f4abce89c5bf5180d0",
-      "verification/exact-arith-v1/LedgerProof.lean": "b41fa49ce9ada5fa58f7909093fd370f4df4bb056b0b6c517c0c6e6a50354af3",
-      "verification/exact-arith-v1/LedgerReference.lean": "1531659970b385a42ce6681b574923718b3d6aa364cd185f3d73e46c50d4b49a",
-      "verification/exact-arith-v1/QuotientProof.lean": "b4390ff0109cc31ae913eeba805a2e2f38bbe8cbef3bf42674b9310d513f06f1",
-      "verification/exact-arith-v1/RationalProof.lean": "ad0afb9453d1ec20a219edb395f08b03cb484dfdee8a84cb68ad9a5f48f7f3dd",
-      "verification/exact-arith-v1/RationalReference.lean": "7dd906694fddbd6a231a1d892f0e2cdffff45c7fdd3e2c9cab13e43a732bb196",
-      "verification/exact-arith-v1/RoundingMath.lean": "aca878ede84b55dfcae2ac0088282aa32ddc28a0c0d25aaf67fd2ab40c15f218",
-      "verification/exact-arith-v1/RoundingReference.lean": "ea3044919b289139fa6f1bf453d7c11f84b11541a3013c1e0d6760d9a066cecb",
-      "verification/exact-arith-v1/Scaled/FunsExternal.lean": "cf5970b1c2d58301562cb35898172cd35636df0f22b3e5006210e39d9ac3bff3",
-      "verification/exact-arith-v1/Scaled/TypesExternal.lean": "3173d00f4e92586ad71bb87709e012af81d3d60dbb44512c31f7c82f5e51fbd5",
-      "verification/exact-arith-v1/ScaledProof.lean": "743c7e2f23007b52b315f4f19742fb7baabef8d67c5e35db75598fc45d7cac71",
-      "verification/exact-arith-v1/ScaledReference.lean": "002f1ee5d59d5151e97440abea71398ccbebf241add903cb8ec95a70ac6bcc29"
+      "crates/norn-checker/src/exact_rational.rs": "2e2490712dc2279e5c186fb811538086ea4574b3ac2c755240048eb0a46b131a"
     }
-  },
-  "retainedLeanClaims": {
-    "kernel-l1/VersionProof.lean": "Norn.KernelL1.version_correspondence projects a successful Aeneas result to nextVersion, including successful None at MAX. See kernel-l1/version-contract.toml. Verus successor injectivity alone cannot establish that projection.",
-    "hosted-timers-v1/models/HostedTimersProofs.lean": "typeOk_holds, wakeCovers_holds, expiryRecoverable_holds, expiryAtomic_holds and timerRunsPinnedRule_holds remain hosted obligations. Production next_eligible_timer and next_eligible_action_timer combine SQL-selected fresh and retried timer deadlines via timer_schedule::earliest; timer_schedule::retry_deadline is retained as a verified kernel helper and is not called by SQL queries. These contracts assume accurate inputs. They do not prove that SQL returns all live timers, retries survive a crash, or alarms are durably armed. Kernel next_due only selects ready timers.",
-    "hosted-timers-v1/models/HostedTimersProgressProofs.lean": "typeOk_holds, dueProgress_holds and healthyNotStarved_holds concern bounded faults, recovery, fairness and dispatch budget in timer delivery. Production actions::timers::run_due uses timer_schedule::dispatch_window to bound the prefix and timer_schedule::wake_after_turn to select immediate continuation on overflow. The cell uses retry_attempt for incarnation reset and saturation, double_backoff for each capped doubling and deadline for checked addition. The loop count, SQL range, persistence and host queue are outside those contracts. These local contracts and the kernel Spock timer model do not establish fairness across turns.",
-    "hosted-timers-v1/models/ApprovalFencingProofs.lean": "typeOk_holds and noStaleApprovedExecution_holds require hosted through_gate and approval_of, definition epochs and request-token authority. Kernel bind_approved_intent checks a prepared digest and refuses clock-dependent approval. It cannot replace those fences.",
-    "exact-arith-v1/DecimalProof.lean and LedgerProof.lean": "canonical_parts_correct, canonical_parts_unique, checked_pow10_correct, rescale_correct, checked_add_correct, checked_sub_correct and checked_mul_correct belong to norn-ir/src/quantity_ledger/decimal.rs. Preserve exact refusal variants including scale loss and alignment overflow.",
-    "exact-arith-v1/ScaledProof.lean and QuotientProof.lean": "to_decimal_correct, coefficient_correct, exact_result_scale_correct, rescale_correct, exact_compare_correct, exact_binary_correct, binary_correct, divide_correct, rounding_site_correct and rounded_quotient_correct target vendor/zen/core/expression/src/scaled.rs with decimal and core models.",
-    "exact-arith-v1/RationalProof.lean": "normalize_correct, new_correct, checked_add_correct, checked_sub_correct, checked_mul_correct, checked_div_correct, checked_neg_correct and cmp_correct target norn-checker/src/exact_rational.rs with checked intermediate arithmetic. No replacement by kernel ledger traces."
   },
   "traceProfile": {
     "seeds": [
@@ -284,7 +261,8 @@
       }
     ],
     "expectedSupplementalTraces": 1,
-    "expectedSupplementalTransitions": 6
+    "expectedSupplementalTransitions": 6,
+    "historicalQuintVersion": "0.35.0"
   },
   "temporal": {
     "safety": "always(invariant), all three models; bounded safety checked through invariants",
@@ -306,5 +284,12 @@
     {
       "id": "KERNEL-V2-PROJECTION"
     }
-  ]
+  ],
+  "agentActorCorrespondence": {
+    "scope": "Finite protocol model for one delivery, two lease generations and two payloads. Crash resets volatile actor state while the receipt ledger and bounded mailbox persist. This assumes atomic commit and authorization and makes no storage refinement claim.",
+    "sha256": {
+      "crates/norn-cell-rivet/src/agent_actor.rs": "713d1797fecd97c65fd0333f85c2b5467e701ef184cf4e0b5cd6649237f12848",
+      "formal/spock/agent_actor.spock": "c957c58f130bc96cd518af2ca89538b117162b4a8b5c44834a27d8d580d55af7"
+    }
+  }
 }

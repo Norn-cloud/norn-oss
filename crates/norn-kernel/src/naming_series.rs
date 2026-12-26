@@ -18,6 +18,8 @@ pub const NAMING_SERIES_COUNTER_TYPE: &str = "norn.NamingSeriesCounter";
 
 const MAX_NAMING_COUNTER_WIDTH: u8 = 18;
 const MAX_COLLISION_PROBES: usize = 128;
+const DIFFERENT_DECLARATION: &str =
+    "the stored counter is bound to a different naming-series declaration";
 
 pub fn install_naming_counter_seeds<H>(
     host: &mut H,
@@ -594,22 +596,104 @@ fn validate_counter_binding(
         "objectType",
         "keyName",
         "generatedProperty",
-        "declaration",
         "tzdbVersion",
         "scope",
         "period",
     ] {
         if values.get(field) != expected.get(field) {
-            return Err(
-                "the stored counter is bound to a different naming-series declaration".to_owned(),
-            );
+            return Err(DIFFERENT_DECLARATION.to_owned());
         }
     }
+    let stored = numbering_rules(values);
+    if stored.is_none() || stored != numbering_rules(&expected) {
+        return Err(DIFFERENT_DECLARATION.to_owned());
+    }
     Ok(())
+}
+
+fn numbering_rules(counter: &JsonObject) -> Option<JsonObject> {
+    let mut rules = counter.get("declaration")?.as_object()?.clone();
+    rules.remove("timezone")?.as_str()?;
+    Some(rules)
 }
 
 fn invalid<X>(reason: impl Into<String>) -> DecisionRefusal<X> {
     DecisionRefusal::InvalidOutput {
         reason: reason.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use norn_ir::NamingGapPolicy;
+
+    #[test]
+    fn a_stored_counter_accepts_a_new_timezone_and_no_other_change() {
+        let utc = NamingSeriesIR {
+            pattern: "ORD-{YYYY}-{####}".to_owned(),
+            timezone: "UTC".to_owned(),
+            scope_fields: Vec::new(),
+            reset_policy: NamingResetPolicy::Year,
+            gap_policy: NamingGapPolicy::GaplessWithinCommit,
+        };
+        let owner = ObjectTypeName("shop.Order".to_owned());
+        let key = KeyName("naming_series".to_owned());
+        let property = PropertyId("code".to_owned());
+        let scope = BTreeMap::new();
+        let stored = counter_values(&owner, &key, &utc, &property, &scope, "2026", 41).unwrap();
+        let binds = |counter: &JsonObject, series: &NamingSeriesIR| {
+            validate_counter_binding(counter, &owner, &key, series, &property, &scope, "2026")
+        };
+        let cairo = NamingSeriesIR {
+            timezone: "Africa/Cairo".to_owned(),
+            ..utc.clone()
+        };
+        assert_eq!(binds(&stored, &utc), Ok(()));
+        assert_eq!(binds(&stored, &cairo), Ok(()));
+        for changed in [
+            NamingSeriesIR {
+                pattern: "SO-{YYYY}-{####}".to_owned(),
+                ..cairo.clone()
+            },
+            NamingSeriesIR {
+                pattern: "ORD-{YYYY}-{#####}".to_owned(),
+                ..cairo.clone()
+            },
+            NamingSeriesIR {
+                reset_policy: NamingResetPolicy::Never,
+                ..cairo.clone()
+            },
+            NamingSeriesIR {
+                gap_policy: NamingGapPolicy::AllowGaps,
+                ..cairo.clone()
+            },
+            NamingSeriesIR {
+                scope_fields: vec![PropertyId("branch".to_owned())],
+                ..cairo.clone()
+            },
+        ] {
+            assert_eq!(
+                binds(&stored, &changed),
+                Err(DIFFERENT_DECLARATION.to_owned()),
+                "{changed:?}"
+            );
+        }
+        for (field, value) in [
+            ("objectType", "shop.Return"),
+            ("keyName", "other"),
+            ("generatedProperty", "number"),
+            ("tzdbVersion", "other"),
+            ("period", "2025"),
+            ("declaration", "other"),
+        ] {
+            let mut other = stored.clone();
+            other.insert(field.to_owned(), RuntimeValue::String(value.to_owned()));
+            assert_eq!(
+                binds(&other, &cairo),
+                Err(DIFFERENT_DECLARATION.to_owned()),
+                "{field}"
+            );
+        }
     }
 }

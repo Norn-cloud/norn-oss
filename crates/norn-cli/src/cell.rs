@@ -221,7 +221,7 @@ fn open_no_follow<P: rustix::path::Arg>(
         })
 }
 
-fn read_file_bytes_bounded(
+pub(crate) fn read_file_bytes_bounded(
     path: &Path,
     file: std::fs::File,
     limit: u64,
@@ -250,7 +250,7 @@ pub(crate) fn read_file_bounded(
 }
 
 #[cfg(unix)]
-fn open_regular_file_no_follow(path: &Path) -> Result<std::fs::File, String> {
+pub(crate) fn open_regular_file_no_follow(path: &Path) -> Result<std::fs::File, String> {
     use std::os::unix::ffi::OsStrExt as _;
     let shown = path.display();
     let raw = path.as_os_str().as_bytes();
@@ -270,7 +270,7 @@ fn open_regular_file_no_follow(path: &Path) -> Result<std::fs::File, String> {
 }
 
 #[cfg(not(unix))]
-fn open_regular_file_no_follow(path: &Path) -> Result<std::fs::File, String> {
+pub(crate) fn open_regular_file_no_follow(path: &Path) -> Result<std::fs::File, String> {
     let shown = path.display();
     let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{shown}: {e}"))?;
     if meta.file_type().is_symlink() {

@@ -70,6 +70,42 @@ thread_local! {
     static BUDGETS: Cell<BatchBudgets> = Cell::new(BatchBudgets::default());
     static FALLBACKS: Cell<BatchFallbacks> = Cell::new(BatchFallbacks::default());
     static STATEMENTS: Cell<BatchStatements> = Cell::new(BatchStatements::default());
+    static EARLIER_DELETION_TYPES: Cell<bool> = const { Cell::new(false) };
+    static EARLIER_INSTALL_CHECKS: Cell<bool> = const { Cell::new(false) };
+    static EARLIER_LINK_ORDER: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn earlier_link_order() -> bool {
+    EARLIER_LINK_ORDER.with(Cell::get)
+}
+
+pub(crate) fn with_earlier_link_order<T>(write: impl FnOnce() -> T) -> T {
+    let before = EARLIER_LINK_ORDER.replace(true);
+    let result = write();
+    EARLIER_LINK_ORDER.set(before);
+    result
+}
+
+pub(crate) fn earlier_deletion_types() -> bool {
+    EARLIER_DELETION_TYPES.with(Cell::get)
+}
+
+pub(crate) fn with_earlier_deletion_types<T>(earlier: bool, write: impl FnOnce() -> T) -> T {
+    let before = EARLIER_DELETION_TYPES.replace(earlier);
+    let result = write();
+    EARLIER_DELETION_TYPES.set(before);
+    result
+}
+
+pub(crate) fn earlier_install_checks() -> bool {
+    EARLIER_INSTALL_CHECKS.with(Cell::get)
+}
+
+pub(crate) fn with_earlier_install_checks<T>(install: impl FnOnce() -> T) -> T {
+    let before = EARLIER_INSTALL_CHECKS.replace(true);
+    let result = install();
+    EARLIER_INSTALL_CHECKS.set(before);
+    result
 }
 
 pub(crate) fn batch_budgets() -> BatchBudgets {

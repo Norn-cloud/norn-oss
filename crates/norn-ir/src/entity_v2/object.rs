@@ -28,6 +28,12 @@ pub const MEMBER_ID_PATTERN: &str = r"^[a-z][a-z0-9_]*$";
 #[serde(transparent)]
 pub struct ObjectTypeName(#[schemars(regex(pattern = OBJECT_TYPE_NAME_PATTERN))] pub String);
 
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct ConceptId(#[schemars(regex(pattern = OBJECT_TYPE_NAME_PATTERN))] pub String);
+
 impl ObjectTypeName {
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -93,6 +99,7 @@ crate::members::ir_types! {
         #[doc = " Unique name, across object types and interfaces, within the artifact"]
         #[doc = " set and against every installed base type."]
         pub name: ObjectTypeName,
+        opt pub concept_id: ConceptId,
         #[doc = " Declared concept role; omission inherits, then defaults to `thing`."]
         opt pub role: crate::ConceptRole,
         opt pub description: String,

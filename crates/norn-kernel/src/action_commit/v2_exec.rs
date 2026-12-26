@@ -25,6 +25,7 @@ use super::types::{
 };
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw};
 use super::v2_labels::HostSnapshot;
+use vacant::Vacant;
 
 #[path = "v2_authority.rs"]
 mod authority;
@@ -54,6 +55,9 @@ mod owned;
 #[path = "v2_transitions.rs"]
 mod transitions;
 
+#[path = "v2_seen.rs"]
+pub mod seen;
+
 #[path = "v2_values.rs"]
 pub(crate) mod values;
 
@@ -63,7 +67,13 @@ mod saved_input;
 #[path = "v2_saved_record.rs"]
 mod saved_record;
 
-use bind::{Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input};
+#[path = "v2_vacant.rs"]
+mod vacant;
+
+use bind::{
+    Gate, claims, inputs, is_unavailable, produced_links, record, resolve_clearance, shape,
+    split_input, unused_ids,
+};
 pub use bind::{claim_key, legacy_family_claim_keys};
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
@@ -385,7 +395,26 @@ where
             authorizer,
             &ctx,
             capture.as_deref_mut(),
-        )
+        );
+        let attempt = match attempt {
+            Err(unavailable) if is_unavailable(&unavailable) => {
+                let keys = decl.contract.bindings.iter().filter_map(|binding| {
+                    let id = (binding.mode == BindingMode::Produce)
+                        .then(|| ids.get(&binding.name))
+                        .flatten()?;
+                    Some(FactKey::new(binding.object_type.as_str(), id.clone()))
+                });
+                let mut vacant = Vacant::new(&*host, catalog, keys);
+                let mut captured = None;
+                let slot = capture.is_some().then_some(&mut captured);
+                let found = commit_v2_attempt(&mut vacant, catalog, call, authorizer, &ctx, slot);
+                match found {
+                    Ok(Some(_)) | Err(_) if !vacant.reached() && captured.is_none() => found,
+                    Ok(_) | Err(_) => Err(unavailable),
+                }
+            }
+            Ok(_) | Err(_) => attempt,
+        }
         .map_err(|error| authority::ended(&*host, decl, call, &record_key, error))?;
         if let Some(outcome) = attempt {
             return Ok(outcome);
@@ -459,6 +488,11 @@ where
             recorded,
         } => (bound, deferred, allocations, recorded),
     };
+    if let Err(refusal) = mandate::decides_on_unmarked(decl, policy, labels)
+        && !authority::repeats(&host.load(record_key).map_err(super::host_failure)?, call)
+    {
+        return Err(refusal);
+    }
     if let Some(admission) = review {
         admission.check_bound(&bound)?;
     }
@@ -584,11 +618,36 @@ where
         }
         recorded
     };
-    gate.unused_ids(&bound, &claim_reads)?;
+    unused_ids(&bound, &claim_reads)?;
     if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())
         && mandate::count_status(basis, decl, &bound).is_none()
     {
         return Err(denied(String::new()));
+    }
+    mandate::decides_on_unmarked(decl, policy, labels)?;
+    if call.seen != seen::SeenRecords::NotGiven || review.is_some() {
+        authorize(&record).map_err(denied)?;
+        let action_rules = writes
+            .iter()
+            .chain(guards.iter().flat_map(|(_, rule, payload)| {
+                std::iter::once(rule).chain(payload.iter().map(|(_, rule)| rule))
+            }))
+            .chain(admitted_clauses.rules());
+        let effect_paths = admitted_clauses.snapshot_paths(&decl.slice, &bound);
+        let written_fields = decl
+            .writes
+            .iter()
+            .map(|write| (write.binding.as_str(), write.property.as_str()));
+        let counted = seen::Counted::new(
+            written_fields.chain(admitted_clauses.counted_fields()),
+            action_rules
+                .flat_map(|rule| rule.reads.keys())
+                .chain(&effect_paths),
+        );
+        if let Some(admission) = review {
+            admission.relied_on.replace(counted.values(&bound));
+        }
+        seen::unchanged(&call.seen, ids, &bound, &counted)?;
     }
     let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();
     let writers: BTreeMap<&str, usize> = decl
@@ -763,6 +822,20 @@ where
         rows: &snapshot.0,
         links: &snapshot.1,
     };
+    if let Some(admission) = review {
+        let mut unmarked = BTreeSet::new();
+        let mut marked = BTreeSet::new();
+        for (write, rule) in decl.writes.iter().zip(writes) {
+            let field = (write.binding.clone(), write.property.as_str().to_owned());
+            if view.reads_unmarked(labels, rule, &at) {
+                unmarked.insert(field);
+            } else {
+                marked.insert(field);
+            }
+        }
+        unmarked.retain(|field| !marked.contains(field));
+        admission.unmarked.replace(unmarked);
+    }
     let now_ms = call.turn.now.as_millis();
     let plan = |laws: &[WriteLaw],
                 snapshot: &Snapshot,
@@ -1123,13 +1196,13 @@ where
     } else {
         proof
     };
-    let target = trigger_row.key.clone();
+    let target = commit_model.canonical_key(&trigger_row.key);
     match owned.commit(host, catalog, commit, &admitted, (proof, quantity))? {
         Ok(receipt) => {
             let target_version = receipt
                 .written
                 .iter()
-                .find(|written| written.key == target)
+                .find(|written| commit_model.canonical_key(&written.key) == target)
                 .map_or(trigger_row.state.version, |written| written.version);
             Ok(Some(ActionOutcome::Committed {
                 receipt,

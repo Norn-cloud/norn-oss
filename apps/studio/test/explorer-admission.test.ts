@@ -34,7 +34,11 @@ test("Exact consumes admitted explorer tabs, grouping, palette, and selection po
   expect(view.tabs.items.find(x => x.id === "Lineage")?.label).toBe("Mappings")
   expect(view.tabs.items.map(x => x.id)).toEqual(["Relationships","Fields","Records","Lineage"])
   expect(view.groupings.items.map(x => x.id)).toEqual(["Links","Source"])
-  expect(view.layouts[0]?.windows[0]?.islands[0]?.tone).toBe(config.palette[3])
+  const links = view.layouts.find(layout => layout.id === "Links")
+  expect(links?.windows[0]?.islands[0]).toMatchObject({id:"Unlinked",tone:"neutral"})
+  const sources = config.palette.map((_,i)=>({...types[0]!,id:"asset.Group"+i,sourceDomain:"group"+i}))
+  const grouped = exploreOntology(sources,uiLimits(),{},config).layouts.find(layout => layout.id === "Source")
+  expect(grouped?.windows[0]?.islands.map(island=>island.tone)).toEqual(config.palette)
   expect(view.items.find(x => x.id === "asset.A")?.tone).toBe("gold")
   expect(exploreOntology(types,uiLimits(),{},{...config,selection:"first"}).initial).toBe("asset.A")
   const custom = {...config,palette:[...config.palette].reverse()}

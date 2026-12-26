@@ -7,12 +7,13 @@
 )]
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use hegel::generators as gs;
 use norn_api::LocalActor;
 use norn_api::live::{
-    CHANGES_PROTOCOL, LiveCell, LiveReads, LiveSession, Outgoing, Question, Reply, Rules, Written,
+    CHANGES_PROTOCOL, Doorway, LiveCell, LiveReads, LiveSession, MAX_UNSIGNED, Outgoing, Question,
+    Reply, Rules, Written,
 };
 use serde_json::{Value, json};
 
@@ -780,4 +781,76 @@ fn only_a_read_that_moved_is_held_back(tc: hegel::TestCase) {
         screen.held.map(|(_, status, _)| status),
         (!held_back).then_some(409)
     );
+}
+
+#[hegel::test(crate::hegel_cases(200))]
+fn a_read_that_asks_for_marks_is_not_followed(tc: hegel::TestCase) {
+    let written = |name: &str| -> String {
+        name.bytes()
+            .map(|byte| match tc.draw(crate::ints(0_u8, 2)) {
+                0 => format!("%{byte:02x}"),
+                1 => format!("%{byte:02X}"),
+                _ => char::from(byte).to_string(),
+            })
+            .collect()
+    };
+    let marked = format!("{}={}", written("seen"), written("true"));
+    let unmarked = format!("{}={}", written("seen"), written("false"));
+    let bare = written("seen");
+    let other = format!("{}=1", written("seem"));
+    let path = ["demo.Row", "demo.Row/r1"][tc.draw(crate::ints(0_usize, 1))];
+    let first = tc.draw(gs::booleans());
+    let kinds = [&marked, &unmarked, &bare, &other].map(|asked| {
+        let query = if first {
+            format!("{asked}&limit=50")
+        } else {
+            format!("limit=50&{asked}")
+        };
+        let cell = Cell(RefCell::default(), RefCell::default());
+        let ask = json!({
+            "type": "subscribe", "id": "s", "path": format!("/v1/objects/{path}?{query}"),
+        });
+        let out = Screen::open(0)
+            .session
+            .receive(&LiveReads::default(), &cell, &ask.to_string());
+        let codes: Vec<Value> = out
+            .into_iter()
+            .map(|sent| match sent {
+                Outgoing::Message(text) => serde_json::from_str::<Value>(&text).unwrap(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .filter(|message| message["type"] == "refused")
+            .map(|message| message["code"].clone())
+            .collect();
+        assert_eq!(*cell.1.borrow() > 0, codes.is_empty(), "{query}");
+        codes
+    });
+    let refused = vec![json!("live.not_subscribable")];
+    assert_eq!(kinds, [refused.clone(), refused.clone(), refused, vec![]]);
+}
+
+#[hegel::test(crate::hegel_cases(200))]
+fn a_newcomer_waits_at_the_door_however_many_never_sign_in(tc: hegel::TestCase) {
+    let doorway = Doorway::default();
+    let mut waiting = VecDeque::new();
+    for visitor in 0..tc.draw(crate::ints(0_usize, 3 * MAX_UNSIGNED)) {
+        if !waiting.is_empty() && tc.draw(crate::ints(0_u8, 3)) == 0 {
+            let place = tc.draw(crate::ints(0_usize, waiting.len() - 1));
+            let (turn, _) = waiting.remove(place).unwrap();
+            doorway.leave(turn);
+        }
+        let (turn, turned_away) = doorway.enter(visitor);
+        let longest = (waiting.len() == MAX_UNSIGNED)
+            .then(|| waiting.pop_front())
+            .flatten();
+        assert_eq!(turned_away, longest.map(|(_, visitor)| visitor));
+        waiting.push_back((turn, visitor));
+        assert!(waiting.len() <= MAX_UNSIGNED);
+    }
+    let newcomer = usize::MAX;
+    let (turn, _) = doorway.enter(newcomer);
+    for visitor in 0..tc.draw(crate::ints(0_usize, MAX_UNSIGNED - 1)) {
+        assert_ne!(doorway.enter(visitor).1, Some(newcomer));
+    }
+    doorway.leave(turn);
 }

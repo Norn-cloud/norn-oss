@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -12,7 +10,8 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use norn_cell::engine::SqlEngine;
-use serde_json::json;
+#[cfg(test)]
+use norn_kernel::authz::ActorKind;
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
 
@@ -213,14 +212,13 @@ impl StaticToken {
             .is_ok_and(|secret| constant_time_eq(secret.as_bytes(), candidate.as_bytes()))
     }
 
+    fn admits(&self, scope: &CellScope) -> bool {
+        self.scope.as_ref().is_none_or(|pinned| pinned == scope)
+    }
+
     #[must_use]
     pub fn verify_for_scope(&self, candidate: &str, scope: &CellScope) -> bool {
-        if let Some(pinned) = &self.scope
-            && pinned != scope
-        {
-            return false;
-        }
-        self.verify(candidate)
+        self.admits(scope) && self.verify(candidate)
     }
 }
 
@@ -470,6 +468,15 @@ pub struct ResolvedCaller {
     pub via_jwt: bool,
 }
 
+impl ResolvedCaller {
+    fn signed(principal: &Principal) -> Self {
+        Self {
+            actor: Some(LocalActor::from_principal(principal)),
+            via_jwt: true,
+        }
+    }
+}
+
 pub struct PrincipalResolver {
     pub dev_token: Option<String>,
     pub static_token: Option<StaticToken>,
@@ -512,6 +519,15 @@ impl PrincipalResolver {
     }
 
     #[must_use]
+    pub fn accepts_unverified_callers(&self, scope: &CellScope) -> bool {
+        self.dev_token.is_some()
+            || self
+                .static_token
+                .as_ref()
+                .is_some_and(|token| token.admits(scope))
+    }
+
+    #[must_use]
     pub fn dispatch_guest<E: SqlEngine>(
         &self,
         runtime: &CellRuntime<E>,
@@ -542,54 +558,16 @@ impl PrincipalResolver {
         scope: &CellScope,
         now_secs: u64,
     ) -> Result<ResolvedCaller, Refusal> {
-        validate_headers(req)?;
-        let bearer = req.header("authorization").and_then(|raw| {
-            raw.strip_prefix("Bearer ")
-                .or_else(|| raw.strip_prefix("bearer "))
-        });
-        let dev_hdr = req.header("x-norn-dev-token");
-        let presented = bearer.or(dev_hdr);
-        if let Some(secret) = &self.dev_token {
-            if let Some(tok) = presented
-                && constant_time_eq(secret.as_bytes(), tok.as_bytes())
-            {
-                return Ok(ResolvedCaller {
-                    actor: extract_header_actor(req)?,
-                    via_jwt: false,
-                });
-            }
-            return Err(unauthenticated());
-        }
-        if let Some(static_tok) = &self.static_token
-            && let Some(tok) = presented
-            && static_tok.verify_for_scope(tok, scope)
-        {
-            let actor = extract_header_actor(req)?
-                .map(|actor| actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD));
-            return Ok(ResolvedCaller {
+        match self.presented(req, scope)? {
+            Presented::Asserted(actor) => Ok(ResolvedCaller {
                 actor,
                 via_jwt: false,
-            });
-        }
-        if let Some(jwks) = &self.jwks
-            && let Some(tok) = bearer
-        {
-            if req.header("x-norn-actor").is_some()
-                || req.header("x-norn-roles").is_some()
-                || req.header("x-norn-represents-type").is_some()
-                || req.header("x-norn-represents-key").is_some()
-            {
-                return Err(Refusal::invalid(
-                    "JWT requests may not also carry x-norn-actor/x-norn-roles headers",
-                ));
+            }),
+            Presented::Signed(jwks, token) => {
+                let principal = jwks.verify_async(token, scope, now_secs).await?;
+                Ok(ResolvedCaller::signed(&principal))
             }
-            let principal = jwks.verify_async(tok, scope, now_secs).await?;
-            return Ok(ResolvedCaller {
-                actor: Some(LocalActor::from_principal(&principal)),
-                via_jwt: true,
-            });
         }
-        Err(unauthenticated())
     }
 
     pub fn resolve(
@@ -608,55 +586,77 @@ impl PrincipalResolver {
         scope: &CellScope,
         now_secs: u64,
     ) -> Result<ResolvedCaller, Refusal> {
+        match self.presented(req, scope)? {
+            Presented::Asserted(actor) => Ok(ResolvedCaller {
+                actor,
+                via_jwt: false,
+            }),
+            Presented::Signed(jwks, token) => {
+                let principal = jwks.verify(token, scope, now_secs)?;
+                Ok(ResolvedCaller::signed(&principal))
+            }
+        }
+    }
+
+    fn presented<'a>(
+        &'a self,
+        req: &'a HttpRequest,
+        scope: &CellScope,
+    ) -> Result<Presented<'a>, Refusal> {
         validate_headers(req)?;
         let bearer = req.header("authorization").and_then(|raw| {
             raw.strip_prefix("Bearer ")
                 .or_else(|| raw.strip_prefix("bearer "))
         });
-        let dev_hdr = req.header("x-norn-dev-token");
-        let presented = bearer.or(dev_hdr);
+        let presented = bearer.or_else(|| req.header("x-norn-dev-token"));
         if let Some(secret) = &self.dev_token {
-            if let Some(tok) = presented
-                && constant_time_eq(secret.as_bytes(), tok.as_bytes())
-            {
-                return Ok(ResolvedCaller {
-                    actor: extract_header_actor(req)?,
-                    via_jwt: false,
-                });
-            }
-            return Err(unauthenticated());
+            return match presented {
+                Some(token) if constant_time_eq(secret.as_bytes(), token.as_bytes()) => {
+                    Ok(Presented::Asserted(extract_header_actor(req)?))
+                }
+                Some(_) | None => Err(unauthenticated()),
+            };
         }
-        if let Some(static_tok) = &self.static_token
-            && let Some(tok) = presented
-            && static_tok.verify_for_scope(tok, scope)
+        if let Some(shared) = &self.static_token
+            && let Some(token) = presented
+            && shared.verify_for_scope(token, scope)
         {
             let actor = extract_header_actor(req)?
                 .map(|actor| actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD));
-            return Ok(ResolvedCaller {
-                actor,
-                via_jwt: false,
-            });
-        }
-        if let Some(jwks) = &self.jwks
-            && let Some(tok) = bearer
-        {
-            if req.header("x-norn-actor").is_some()
-                || req.header("x-norn-roles").is_some()
-                || req.header("x-norn-represents-type").is_some()
-                || req.header("x-norn-represents-key").is_some()
+            if self.jwks.is_some()
+                && let Some(actor) = &actor
+                && !actor.user_id.starts_with("user:")
+                && !actor.user_id.starts_with("service:")
             {
                 return Err(Refusal::invalid(
-                    "JWT requests may not also carry x-norn-actor/x-norn-roles headers",
+                    "this server also accepts signed tokens, so x-norn-actor must be the full id a signed token gives: `user:<id>` or `service:<id>`",
                 ));
             }
-            let principal = jwks.verify(tok, scope, now_secs)?;
-            return Ok(ResolvedCaller {
-                actor: Some(LocalActor::from_principal(&principal)),
-                via_jwt: true,
-            });
+            return Ok(Presented::Asserted(actor));
         }
-        Err(unauthenticated())
+        let (Some(jwks), Some(token)) = (&self.jwks, bearer) else {
+            return Err(unauthenticated());
+        };
+        if [
+            "x-norn-actor",
+            "x-norn-roles",
+            "x-norn-represents-type",
+            "x-norn-represents-key",
+        ]
+        .iter()
+        .any(|name| req.header(name).is_some())
+        {
+            return Err(Refusal::invalid(
+                "JWT requests may not also carry x-norn-actor/x-norn-roles headers",
+            ));
+        }
+        Ok(Presented::Signed(jwks, token))
     }
+}
+
+enum Presented<'a> {
+    Asserted(Option<LocalActor>),
+    Signed(&'a JwksVerifier, &'a str),
 }
 
 fn unauthenticated() -> Refusal {
@@ -714,7 +714,8 @@ fn extract_header_actor(req: &HttpRequest) -> Result<Option<LocalActor>, Refusal
                 .map(|r| r.trim().to_owned())
                 .filter(|r| !r.is_empty())
                 .collect();
-            let mut local = LocalActor::new(user_id, roles);
+            let mut local = LocalActor::asserted(user_id, roles)
+                .ok_or_else(|| Refusal::invalid("invalid actor or roles header"))?;
             if let (Some(ty), Some(key)) = (rep_type, rep_key) {
                 local = local.representing(norn_ir::entitlement::ObjectRef {
                     object_type: norn_ir::ObjectTypeName(ty.to_owned()),
@@ -732,98 +733,10 @@ fn extract_header_actor(req: &HttpRequest) -> Result<Option<LocalActor>, Refusal
     }
 }
 
-pub struct ServerState<E: SqlEngine> {
-    pub runtime: Arc<CellRuntime<E>>,
-    pub resolver: Arc<PrincipalResolver>,
-    pub ready: AtomicBool,
-    pub shutdown: Arc<tokio::sync::Notify>,
-    pub live_clock: bool,
-    timer_wake: Arc<(Mutex<()>, Condvar)>,
-}
-
-impl<E: SqlEngine> ServerState<E> {
-    #[must_use]
-    pub fn new(
-        runtime: Arc<CellRuntime<E>>,
-        resolver: Arc<PrincipalResolver>,
-        live_clock: bool,
-    ) -> Self {
-        Self {
-            runtime,
-            resolver,
-            ready: AtomicBool::new(true),
-            shutdown: Arc::new(tokio::sync::Notify::new()),
-            live_clock,
-            timer_wake: Arc::new((Mutex::new(()), Condvar::new())),
-        }
-    }
-
-    pub fn begin_shutdown(&self) {
-        self.ready.store(false, Ordering::Release);
-        self.shutdown.notify_waiters();
-        self.timer_wake.1.notify_all();
-    }
-
-    #[must_use]
-    pub fn handle(&self, req: &HttpRequest) -> HttpResponse {
-        if self.live_clock
-            && let Some(now_ms) = wall_clock_ms()
-        {
-            let _advanced = self.runtime.advance_clock_to(now_ms);
-        }
-        if req.path == "/healthz" {
-            return self.runtime.dispatch(req, None);
-        }
-        if req.path == "/readyz" {
-            if !self.ready.load(Ordering::Acquire) {
-                return HttpResponse::json(
-                    503,
-                    json!({ "ready": false, "reason": "shutting_down" }).to_string(),
-                );
-            }
-            return self.runtime.dispatch(req, None);
-        }
-        if req.path.starts_with("/v1/guest/") {
-            return self.resolver.dispatch_guest(&self.runtime, req);
-        }
-        let now_secs = Duration::from_millis(self.runtime.clock_ms()).as_secs();
-        let actor = match self.resolver.resolve(req, self.runtime.scope(), now_secs) {
-            Ok(actor) => actor,
-            Err(refusal) => return HttpResponse::refusal(&refusal),
-        };
-        if self
-            .runtime
-            .next_due_timer()
-            .ok()
-            .flatten()
-            .is_some_and(|due| due <= self.runtime.clock_ms())
-        {
-            let _work = self.runtime.run_due_timers();
-        }
-        let response = self.runtime.dispatch(req, actor.as_ref());
-        if req.method != "GET" && req.method != "HEAD" {
-            self.timer_wake.1.notify_all();
-        }
-        response
-    }
-}
-
-pub fn router<E: SqlEngine + Send + 'static>(state: Arc<ServerState<E>>) -> Router {
-    wire_router(state)
-}
-
 pub(crate) trait WireHost: Send + Sync + 'static {
     const STRICT_TEXT_HEADERS: bool;
     const MAX_BODY_BYTES: usize = usize::MAX;
     fn respond(&self, request: &HttpRequest) -> HttpResponse;
-}
-
-impl<E: SqlEngine + Send + 'static> WireHost for ServerState<E> {
-    const STRICT_TEXT_HEADERS: bool = false;
-
-    fn respond(&self, request: &HttpRequest) -> HttpResponse {
-        self.handle(request)
-    }
 }
 
 pub(crate) fn wire_router<H: WireHost>(state: Arc<H>) -> Router {
@@ -910,75 +823,6 @@ fn into_axum_response(resp: HttpResponse) -> Response {
         }
     }
     (status, header_map, resp.body).into_response()
-}
-
-pub fn serve_blocking<E: SqlEngine + Send + 'static>(
-    addr: SocketAddr,
-    state: Arc<ServerState<E>>,
-) -> Result<(), String> {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| format!("failed to build tokio runtime: {err}"))?;
-    rt.block_on(serve_async(addr, state))
-}
-
-pub async fn serve_async<E: SqlEngine + Send + 'static>(
-    addr: SocketAddr,
-    state: Arc<ServerState<E>>,
-) -> Result<(), String> {
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|err| format!("failed to bind {addr}: {err}"))?;
-    let wake_task = state.live_clock.then(|| {
-        let wake_state = Arc::clone(&state);
-        tokio::task::spawn_blocking(move || run_timer_wake_loop(&wake_state))
-    });
-    let app = router(Arc::clone(&state));
-    let shutdown = Arc::clone(&state.shutdown);
-    let served = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown.notified().await;
-        })
-        .await
-        .map_err(|err| format!("HTTP server error: {err}"));
-    state.begin_shutdown();
-    if let Some(handle) = wake_task {
-        let _joined = handle.await;
-    }
-    served
-}
-
-fn run_timer_wake_loop<E: SqlEngine>(state: &ServerState<E>) {
-    const IDLE_POLL: Duration = Duration::from_secs(1);
-    while state.ready.load(Ordering::Acquire) {
-        if let Some(now_ms) = wall_clock_ms() {
-            let _advanced = state.runtime.advance_clock_to(now_ms);
-        }
-        let now_ms = state.runtime.clock_ms();
-        let next = match state.runtime.next_due_timer() {
-            Ok(Some(due)) if due <= now_ms => state
-                .runtime
-                .run_due_timers()
-                .ok()
-                .and_then(|work| work.next),
-            Ok(next) => next,
-            Err(_) => None,
-        };
-        let wait = next.map_or(IDLE_POLL, |due| {
-            Duration::from_millis(due.saturating_sub(state.runtime.clock_ms())).min(IDLE_POLL)
-        });
-        if wait.is_zero() {
-            continue;
-        }
-        let Ok(guard) = state.timer_wake.0.lock() else {
-            break;
-        };
-        if !state.ready.load(Ordering::Acquire) {
-            break;
-        }
-        let _waited = state.timer_wake.1.wait_timeout(guard, wait);
-    }
 }
 
 #[allow(
@@ -1070,6 +914,89 @@ mod tests {
             resolver.resolve(&request, &scope, 0),
             Ok(Some(actor)) if !actor.verified
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_shared_token_names_people_as_signed_tokens_do_when_both_are_accepted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("token.txt");
+        let secret = "shared-operator-token-0123456789";
+        std::fs::write(&path, format!("{secret}\n"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        let scope = CellScope {
+            org_id: "org-1".to_owned(),
+            environment_id: "env-1".to_owned(),
+        };
+        let alone = PrincipalResolver::serve(Some(StaticToken::load(&path)?), None)?;
+        let both = PrincipalResolver::serve(
+            Some(StaticToken::load(&path)?),
+            Some(JwksVerifier::new(
+                "https://idp.example.com/jwks".to_owned(),
+                "https://idp.example.com".to_owned(),
+                HOST_AUDIENCE.to_owned(),
+            )?),
+        )?;
+        let parts = &["", "x", ":", "user:", "service:", "User:", " ", "bot"];
+        for name in parts.iter().flat_map(|a| {
+            parts
+                .iter()
+                .flat_map(move |b| parts.iter().map(move |c| format!("{a}{b}{c}")))
+        }) {
+            let request = HttpRequest {
+                method: "GET".to_owned(),
+                path: "/v1/objects".to_owned(),
+                query: String::new(),
+                headers: [
+                    ("authorization", format!("Bearer {secret}")),
+                    ("x-norn-actor", name.clone()),
+                    ("x-norn-roles", "cashier".to_owned()),
+                ]
+                .map(|(header, value)| (header.to_owned(), vec![value]))
+                .into(),
+                body: String::new(),
+            };
+            let resolved = |resolver: &PrincipalResolver| {
+                resolver
+                    .resolve(&request, &scope, 0)
+                    .ok()
+                    .flatten()
+                    .map(|actor| (actor.user_id, actor.actor_kind))
+            };
+            let trimmed = name.trim();
+            let named = match trimmed.split_once(':') {
+                Some(("service", id)) if !id.is_empty() && !id.starts_with(' ') => {
+                    Some(ActorKind::Service)
+                }
+                Some(("user", id)) if !id.is_empty() && !id.starts_with(' ') => {
+                    Some(ActorKind::User)
+                }
+                _ => None,
+            };
+            let explicit = trimmed.starts_with("user:") || trimmed.starts_with("service:");
+            let kind = if explicit {
+                named
+            } else {
+                (!trimmed.is_empty()).then_some(ActorKind::User)
+            };
+            assert_eq!(
+                resolved(&alone),
+                kind.map(|kind| (trimmed.to_owned(), kind))
+            );
+            assert_eq!(
+                resolved(&both),
+                named.map(|kind| (trimmed.to_owned(), kind))
+            );
+            if trimmed == "service:bot" {
+                assert!(matches!(alone.resolve(&request, &scope, 0), Ok(Some(actor))
+                    if actor.actor_kind == ActorKind::Service && actor.is_legacy_static_key() && !actor.verified));
+            }
+        }
         Ok(())
     }
 

@@ -7,6 +7,7 @@ use sha2::{Digest as _, Sha256};
 use crate::law_honesty::LawProofStatus;
 use crate::obligations::agreement::{RuleKind, Solver};
 use crate::obligations::evidence::EvidenceIdentity;
+use crate::obligations::prove::ArtifactSet;
 use crate::receipt::{ArtifactRef, RECEIPT_HASH_PROFILE};
 
 pub const GRADES_FORMAT: &str = "norn-checker/grades@2";
@@ -178,12 +179,27 @@ fn local_grade(ev: Option<&Evidence>) -> (Grade, &'static str) {
 #[must_use]
 pub fn grade_rules_with_solver(
     artifacts: &[ArtifactEnvelope],
-    _base: &[ArtifactEnvelope],
-    _registry: &BTreeSet<PropertyTypeName>,
+    base: &[ArtifactEnvelope],
+    registry: &BTreeSet<PropertyTypeName>,
     evidence: &[Evidence],
     derive: bool,
-    _solver: Option<&mut dyn Solver>,
+    solver: Option<&mut dyn Solver>,
 ) -> Grading {
+    let derived;
+    let evidence = if let Some(solver) = solver
+        && derive
+        && evidence.is_empty()
+    {
+        derived = crate::obligations::prove::prove_admitted_artifact_set(
+            artifacts,
+            base,
+            registry,
+            Some(solver),
+        );
+        derived.evidence.as_slice()
+    } else {
+        evidence
+    };
     let mut candidates = BTreeMap::new();
     for item in evidence {
         candidates
@@ -195,10 +211,10 @@ pub fn grade_rules_with_solver(
         .keys()
         .map(|(id, _)| (*id).to_owned())
         .collect::<BTreeSet<_>>();
-    let digests = if derive {
-        exact_unique_artifact_digests(artifacts, &relevant)
+    let set = if derive {
+        ArtifactSet::over(artifacts, base, &relevant)
     } else {
-        BTreeMap::new()
+        ArtifactSet::default()
     };
     let grades = declared_laws(artifacts)
         .into_iter()
@@ -210,8 +226,7 @@ pub fn grade_rules_with_solver(
                 .filter(|ev| {
                     admitted
                         && ev.identity == EvidenceIdentity::Current
-                        && digests.get(artifact_id.as_str()).and_then(Option::as_ref)
-                            == Some(&ev.digest)
+                        && set.current(&artifact_id, &ev.digest)
                 });
             let (grade, reason) = local_grade(ev);
             Graded {

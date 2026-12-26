@@ -6,19 +6,25 @@ pub(crate) mod row_visibility;
 
 pub use disclosure::{
     DisclosedDocument, DisclosedObject, DisclosedObjectPage, DisclosedObjectQueryPage,
-    DisclosedQueriedObject, serialize_disclosed,
+    DisclosedQueriedObject, DisclosedShownRecord, serialize_disclosed,
 };
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use norn_cell::{HostReader, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
-use norn_ir::{MarkingIr, MaskPolicy, RuntimeValue};
+use norn_cell::{
+    CommitOutcome, HostReader, MAIN_WORLD, MarkingReveal, ObjectRecord, Receipt, engine::SqlEngine,
+};
+use norn_ir::{MarkingIr, MaskPolicy, RuntimeValue, provenance::FactRef};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{host::DevHost, refusal::Refusal, scope::CellScope};
+use crate::{
+    host::{ActionCell, DevHost},
+    refusal::Refusal,
+    scope::CellScope,
+};
 
 pub const REDACTED_TEXT: &str = "•••";
 
@@ -338,8 +344,8 @@ pub struct NornRevealRequest {
     #[doc = " Why the caller needs the value; kept in the receipt."]
     #[serde(default)]
     pub purpose: Option<String>,
-    #[doc = " The caller's key for this reveal: a retry with the same key replays"]
-    #[doc = " the first receipt."]
+    #[doc = " The caller's key for this reveal: a retry with the same key returns the"]
+    #[doc = " value and receipt of the first reveal, and is recorded as well."]
     pub idempotency_key: String,
     #[serde(default, deserialize_with = "present_version")]
     #[schema(value_type = Option<u64>, minimum = 1, nullable = false)]
@@ -482,27 +488,73 @@ pub fn reveal<E: SqlEngine>(
     }
     let (_epoch, actor) =
         crate::object_routes::collection(host, scope, actor, object_type, access)?;
-    let (observed, catalog) =
-        crate::object_routes::observed_object(host, access, &actor, object_type, id)?;
+    let wanted = WantedReveal {
+        actor: &actor,
+        object_type,
+        id,
+        property: &request.property,
+        purpose: &purpose,
+        key: format!("reveal:{actor}:{key}"),
+        expected_version: request.expected_version,
+    };
+    let saved = saved_reveal(&host.cell()?.owner().read(), &wanted.key)?;
+    if saved
+        .as_ref()
+        .is_some_and(|(_, first)| !wanted.is_repeat_of(first))
+    {
+        return Err(reveal_conflict());
+    }
+    let (observed, catalog) = crate::object_routes::observed_object(
+        host,
+        access,
+        wanted.actor,
+        wanted.object_type,
+        wanted.id,
+    )?;
     let crate::object_routes::ObservedRow::Projected(identity, values, markings) = observed else {
         return Err(crate::object_routes::not_found());
     };
     let row = identity.with_values(values);
     let ids = markings
-        .get(&request.property)
-        .filter(|ids| !ids.is_empty())
+        .get(wanted.property)
         .cloned()
         .ok_or_else(crate::object_routes::not_found)?;
+    let permitted = |ids: &[String]| {
+        let (_resolved, entries) =
+            resolve_markings(&catalog, ids, |marking| host.reveals(wanted.actor, marking));
+        projection_core::reveal_permitted(&entries)
+    };
+    if let Some((receipt, first)) = saved {
+        if first.object_type != row.object_type {
+            return Err(reveal_conflict());
+        }
+        let marked = host
+            .cell()?
+            .owner()
+            .read()
+            .effective_markings(
+                MAIN_WORLD,
+                &first.object_type,
+                &first.key,
+                Some(first.version),
+            )
+            .map_err(Refusal::host)?
+            .and_then(|mut markings| markings.remove(&first.property))
+            .ok_or_else(reveal_denied)?;
+        if !permitted(&first.markings) || !(marked.is_empty() || permitted(&marked)) {
+            return Err(reveal_denied());
+        }
+        return repeat_reveal(host, &row, &receipt, first, &marked);
+    }
     let value = row
         .values
-        .get(&request.property)
+        .get(wanted.property)
+        .filter(|_| !ids.is_empty())
         .ok_or_else(crate::object_routes::not_found)?;
-    let (_resolved, entries) =
-        resolve_markings(&catalog, &ids, |marking| host.reveals(&actor, marking));
-    if !projection_core::reveal_permitted(&entries) {
+    if !permitted(&ids) {
         return Err(reveal_denied());
     }
-    if request
+    if wanted
         .expected_version
         .is_some_and(|selected| selected.get() != row.version)
     {
@@ -513,69 +565,255 @@ pub fn reveal<E: SqlEngine>(
             "read the latest version and select the property again",
         ));
     }
-    let receipt = record_reveal(host, &actor, &row, (&request.property, ids), &purpose, key)?;
+    let reveal = MarkingReveal {
+        object_type: row.object_type.clone(),
+        key: row.id.clone(),
+        property: wanted.property.to_owned(),
+        version: row.version,
+        markings: ids,
+        actor: wanted.actor.to_owned(),
+        purpose: wanted.purpose.to_owned(),
+        revealed_at: None,
+    };
+    first_reveal(host, &row, &wanted.key, value, reveal)
+}
+
+const REVEAL_ATTEMPTS: usize = 8;
+
+pub(crate) fn settled(
+    mut attempt: impl FnMut() -> Result<NornRevealed, Refusal>,
+) -> Result<NornRevealed, Refusal> {
+    let moved = crate::object_routes::snapshot_moved();
+    for _ in 1..REVEAL_ATTEMPTS {
+        match attempt() {
+            Err(refusal) if refusal.code == moved.code => {}
+            settled => return settled,
+        }
+    }
+    attempt()
+}
+
+struct WantedReveal<'a> {
+    actor: &'a str,
+    object_type: &'a str,
+    id: &'a str,
+    property: &'a str,
+    purpose: &'a str,
+    key: String,
+    expected_version: Option<NonZeroU64>,
+}
+
+impl WantedReveal<'_> {
+    fn is_repeat_of(&self, first: &MarkingReveal) -> bool {
+        first.actor == self.actor
+            && first.key == self.id
+            && first.property == self.property
+            && first.purpose == self.purpose
+            && self
+                .expected_version
+                .is_none_or(|expected| expected.get() == first.version)
+    }
+}
+
+fn reveal_conflict() -> Refusal {
+    Refusal::new(
+        http::StatusCode::CONFLICT,
+        "reveal.idempotency_conflict",
+        "the idempotency key was used for another reveal",
+        "use a new key for a new reveal",
+    )
+}
+
+fn recorded(outcome: CommitOutcome) -> Result<Receipt, Refusal> {
+    match outcome {
+        CommitOutcome::Committed(receipt) => Ok(receipt),
+        CommitOutcome::Replayed(_) => Err(Refusal::host("the reveal was not recorded")),
+    }
+}
+
+fn saved_reveal<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    key: &str,
+) -> Result<Option<(Receipt, MarkingReveal)>, Refusal> {
+    let Some(receipt) = reader
+        .receipt_by_idempotency_key(MAIN_WORLD, key)
+        .map_err(Refusal::host)?
+    else {
+        return Ok(None);
+    };
+    let first = reader
+        .ledger_page(receipt.body.first_event_seq.saturating_sub(1), 1)
+        .map_err(Refusal::host)?
+        .iter()
+        .find(|entry| entry.commit_seq == receipt.body.commit_seq)
+        .and_then(|entry| MarkingReveal::from_ledger_event(&entry.event))
+        .ok_or_else(|| Refusal::host("the stored reveal receipt has no reveal entry"))?;
+    Ok(Some((receipt, first)))
+}
+
+fn first_reveal<E: SqlEngine>(
+    host: &DevHost<E>,
+    row: &ObjectRecord,
+    key: &str,
+    value: &RuntimeValue,
+    reveal: MarkingReveal,
+) -> Result<NornRevealed, Refusal> {
+    let mut cell = host.cell()?;
+    if moved(&cell.owner().read(), row)?
+        || cell
+            .owner()
+            .read()
+            .receipt_by_idempotency_key(MAIN_WORLD, key)
+            .map_err(Refusal::host)?
+            .is_some()
+    {
+        return Err(crate::object_routes::snapshot_moved());
+    }
+    let receipt = recorded(cell.record_reveal(key, &reveal).map_err(Refusal::host)?)?;
+    drop(cell);
     Ok(NornRevealed {
         value: value.clone(),
-        receipt,
+        receipt: reveal_receipt(&receipt, reveal, false),
     })
 }
 
-pub(crate) fn record_reveal<E: SqlEngine>(
+fn repeat_reveal<E: SqlEngine>(
     host: &DevHost<E>,
-    actor: &str,
     row: &ObjectRecord,
-    (property, markings): (&str, Vec<String>),
-    purpose: &str,
-    key: &str,
-) -> Result<NornRevealReceipt, Refusal> {
-    let receipt = norn_cell::MarkingReveal {
-        object_type: row.object_type.clone(),
-        key: row.id.clone(),
-        property: property.to_owned(),
-        version: row.version,
-        markings,
-        actor: actor.to_owned(),
-        purpose: purpose.to_owned(),
-    };
-    let outcome = {
-        let mut cell = host.cell()?;
-        let current = cell
-            .owner()
-            .read()
-            .version(MAIN_WORLD, &row.object_type, &row.id)
-            .map_err(Refusal::host)?;
-        if current != row.version {
-            return Err(crate::object_routes::snapshot_moved());
+    receipt: &Receipt,
+    first: MarkingReveal,
+    marked: &[String],
+) -> Result<NornRevealed, Refusal> {
+    let mut repeated = first.clone();
+    let added = marked.iter().filter(|id| !first.markings.contains(id));
+    repeated.markings.extend(added.cloned());
+    let mut cell = host.cell()?;
+    if moved(&cell.owner().read(), row)? {
+        return Err(crate::object_routes::snapshot_moved());
+    }
+    let value = cell
+        .owner()
+        .read()
+        .object_at_version(MAIN_WORLD, &first.object_type, &first.key, first.version)
+        .map_err(Refusal::host)?
+        .and_then(|mut kept| kept.values.remove(&first.property))
+        .ok_or_else(|| Refusal::host("the revealed version has no such value"))?;
+    let _recorded = recorded(
+        cell.record_repeated_reveal(&repeated)
+            .map_err(Refusal::host)?,
+    )?;
+    drop(cell);
+    Ok(NornRevealed {
+        value,
+        receipt: reveal_receipt(receipt, first, true),
+    })
+}
+
+pub(crate) struct Opening<'a> {
+    pub(crate) actor: &'a str,
+    pub(crate) evidence: &'a FactRef,
+    pub(crate) property: &'a str,
+}
+
+impl Opening<'_> {
+    fn key(&self) -> Result<String, Refusal> {
+        norn_ir::canonical::domain_hash_hex(
+            b"norn.review.opened.v1\0",
+            &(
+                self.actor,
+                &self.evidence.object_type,
+                &self.evidence.key,
+                self.property,
+                self.evidence.version,
+            ),
+        )
+        .map(|hash| format!("review-opened:{hash}"))
+        .map_err(Refusal::host)
+    }
+
+    fn taken<E: SqlEngine>(&self, reader: &HostReader<'_, E>) -> Result<bool, Refusal> {
+        reader
+            .receipt_by_idempotency_key(MAIN_WORLD, &self.key()?)
+            .map(|receipt| receipt.is_some())
+            .map_err(Refusal::host)
+    }
+
+    fn matches(&self, reveal: &MarkingReveal) -> bool {
+        reveal.actor == self.actor
+            && reveal.object_type == self.evidence.object_type.as_str()
+            && reveal.key == self.evidence.key
+            && reveal.property == self.property
+            && reveal.version == self.evidence.version
+    }
+
+    pub(crate) fn recorded<E: SqlEngine>(
+        &self,
+        reader: &HostReader<'_, E>,
+    ) -> Result<bool, Refusal> {
+        Ok(self.taken(reader)?
+            && saved_reveal(reader, &self.key()?)
+                .ok()
+                .flatten()
+                .is_some_and(|(_, reveal)| self.matches(&reveal)))
+    }
+
+    pub(crate) fn record<E: SqlEngine>(
+        &self,
+        host: &DevHost<E>,
+        cell: &mut ActionCell<E>,
+        markings: Vec<String>,
+        purpose: String,
+    ) -> Result<(), Refusal> {
+        let (catalog, first) = {
+            let read = cell.owner().read();
+            (host.marking_catalog(&read)?, !self.taken(&read)?)
+        };
+        let (_resolved, entries) = resolve_markings(&catalog, &markings, |marking| {
+            host.reveals(self.actor, marking)
+        });
+        if !projection_core::reveal_permitted(&entries) {
+            return Err(reveal_denied());
         }
-        cell.record_reveal(&format!("reveal:{actor}:{key}"), &receipt)
-            .map_err(|error| {
-                if matches!(error, norn_cell::CellError::IdempotencyConflict(_)) {
-                    Refusal::new(
-                        http::StatusCode::CONFLICT,
-                        "reveal.idempotency_conflict",
-                        "the idempotency key was used for another reveal",
-                        "use a new key for a new reveal",
-                    )
-                } else {
-                    Refusal::host(error)
-                }
-            })?
-    };
-    let replayed = matches!(outcome, norn_cell::CommitOutcome::Replayed(_));
-    let committed = outcome.receipt();
-    Ok(NornRevealReceipt {
+        let reveal = MarkingReveal {
+            object_type: self.evidence.object_type.as_str().to_owned(),
+            key: self.evidence.key.clone(),
+            property: self.property.to_owned(),
+            version: self.evidence.version,
+            markings,
+            actor: self.actor.to_owned(),
+            purpose,
+            revealed_at: None,
+        };
+        let outcome = if first {
+            cell.record_reveal(&self.key()?, &reveal)
+        } else {
+            cell.record_repeated_reveal(&reveal)
+        };
+        recorded(outcome.map_err(Refusal::host)?).map(drop)
+    }
+}
+
+fn moved<E: SqlEngine>(reader: &HostReader<'_, E>, row: &ObjectRecord) -> Result<bool, Refusal> {
+    reader
+        .version(MAIN_WORLD, &row.object_type, &row.id)
+        .map(|current| current != row.version)
+        .map_err(Refusal::host)
+}
+
+fn reveal_receipt(committed: &Receipt, reveal: MarkingReveal, replayed: bool) -> NornRevealReceipt {
+    NornRevealReceipt {
         commit_seq: committed.body.commit_seq,
         receipt_hash: committed.hash.clone(),
         revealed_at: committed.body.logical_time,
-        actor: receipt.actor,
-        object_type: receipt.object_type,
-        id: receipt.key,
-        property: receipt.property,
-        version: receipt.version,
-        markings: receipt.markings,
-        purpose: receipt.purpose,
+        actor: reveal.actor,
+        object_type: reveal.object_type,
+        id: reveal.key,
+        property: reveal.property,
+        version: reveal.version,
+        markings: reveal.markings,
+        purpose: reveal.purpose,
         replayed,
-    })
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

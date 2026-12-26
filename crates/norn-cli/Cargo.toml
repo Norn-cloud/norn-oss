@@ -12,10 +12,8 @@ path = "src/main.rs"
 
 [features]
 default = []
-smt-oxiz = ["dep:oxiz"]
 
 [dependencies]
-oxiz = { version = "0.3.4", default-features = false, features = ["std"], optional = true }
 norn-ir = { path = "../norn-ir" }
 norn-api = { path = "../norn-api", features = ["datafusion", "scenario-harness"] }
 norn-authoring = { path = "../norn-authoring" }
@@ -41,6 +39,9 @@ zstd = { version = "0.13.6", default-features = false }
 rustix = { version = "1.1.4", features = ["event", "fs"] }
 # `norn serve`: block SIGINT/SIGTERM/SIGHUP and take them on one thread (sigwait).
 nix = { version = "0.31.3", default-features = false, features = ["signal"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemallocator = { version = "0.8.0", features = ["unprefixed_malloc_on_supported_platforms"] }
 
 [dev-dependencies]
 norn-testkit = { path = "../norn-testkit" }

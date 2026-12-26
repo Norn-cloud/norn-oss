@@ -4,11 +4,10 @@
   "license": "Apache-2.0",
   "type": "module",
   "devDependencies": {
-    "@effect/tsgo": "0.77.1",
     "eslint-plugin-no-unsanitized": "4.1.5",
     "eslint-plugin-regexp": "3.3.3",
-    "oxlint": "1.97.0",
-    "tsrs": "7.1.0-rc.3",
-    "typescript": "6.0.3"
+    "oxc-parser": "0.164.0",
+    "oxlint": "1.99.0",
+    "tsrs": "7.1.0"
   }
 }

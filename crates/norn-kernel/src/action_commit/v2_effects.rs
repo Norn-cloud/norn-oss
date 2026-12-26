@@ -499,6 +499,30 @@ impl Admitted<'_> {
         self.effects.accept(host, action_id, input, bound)
     }
 
+    pub(super) fn counted_fields(&self) -> impl Iterator<Item = (&str, &str)> {
+        let unique = self
+            .clauses
+            .unique
+            .iter()
+            .flat_map(|law| law.fields.iter().map(move |field| (&law.binding, field)));
+        let overlap = self.clauses.no_overlap.iter().flat_map(|law| {
+            law.partition
+                .iter()
+                .chain([&law.start, &law.end])
+                .map(move |field| (&law.binding, field))
+        });
+        let makers = self
+            .clauses
+            .maker_checker
+            .iter()
+            .map(|law| (&law.binding, &law.requester_field));
+        unique
+            .chain(overlap)
+            .chain(makers)
+            .map(|(binding, field)| (binding.as_str(), field.as_str()))
+            .chain(self.effects.receipt_writes())
+    }
+
     pub(super) fn register_receipt_writes(&self, action_writes: &mut Writes) {
         for (binding, prop) in self.effects.receipt_writes() {
             action_writes

@@ -1,10 +1,14 @@
 pub mod guest;
 mod install;
+mod marking_changes;
 mod optional_fields;
 mod system_write;
 
 pub use install::DefinitionSnapshot;
 pub(crate) use install::preflight_definition_install;
+pub(crate) use marking_changes::links_marked_by_this_release;
+use marking_changes::marked_after_saving;
+pub use marking_changes::{DroppedMarking, MOST_LINKS_COUNTED, MarkingChanges};
 pub(crate) use optional_fields::is_zero;
 pub use optional_fields::{
     AtomicBackfillSpan, QuantityIntentPin, ReceiptQuantityRequests, ReceiptQuantityResults,
@@ -27,6 +31,7 @@ use crate::codec::{canonical_json, hash_json};
 #[cfg(feature = "native")]
 use crate::engine::NativeEngine;
 use crate::engine::{DefaultEngine, SqlEngine, SqlValue, params};
+use crate::engine_release::{JOINED_MARKINGS_VERSION, LINK_ORDER_VERSION};
 use crate::error::CellError;
 use crate::export_journal;
 use crate::model::{Model, ModelDefinitionSnapshot};
@@ -167,6 +172,13 @@ store_dto! {
     pub struct MarkingReveal {
         pub object_type: String, pub key: String, pub property: String,
         pub version: u64, pub markings: Vec<String>, pub actor: String, pub purpose: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub revealed_at: Option<u64>,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct RefusedAcceptance {
+        pub action_id: String, pub object_type: String, pub key: String,
+        pub version: u64, pub actor: String,
     }
     #[derive(Eq)]
     #[serde(deny_unknown_fields)]
@@ -309,6 +321,21 @@ impl MarkingReveal {
     pub fn ledger_event(&self) -> Result<Value, CellError> {
         tagged_event("marking.revealed", self)
     }
+
+    #[must_use]
+    pub fn from_ledger_event(event: &Value) -> Option<Self> {
+        let mut fields = event.as_object()?.clone();
+        if fields.remove("type")?.as_str() != Some("marking.revealed") {
+            return None;
+        }
+        norn_ir::runtime::decode(&Value::Object(fields)).ok()
+    }
+}
+
+impl RefusedAcceptance {
+    pub fn ledger_event(&self) -> Result<Value, CellError> {
+        tagged_event("review.acceptance_refused", self)
+    }
 }
 
 impl WrittenRow {
@@ -375,7 +402,9 @@ fn preflight_marking_definition_changes(
         for (prop, old_markings) in previous.definition_markings(name)? {
             let new_markings = new.get(&prop).map_or_default(Vec::as_slice);
             for marking in &old_markings {
-                if !new_markings.contains(marking) {
+                if !new_markings.contains(marking)
+                    && !previous.is_loose_marking(name, &prop, marking)
+                {
                     return Err(CellError::DefinitionMigrationRefused(format!(
                         "install removes effective marking `{marking}` from `{name}.{prop}`; declassify the exact fact versions instead"
                     )));
@@ -712,10 +741,13 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) instance_identity: Arc<()>,
     pub(crate) model: Model,
     pub(crate) action_definitions_version: Arc<Mutex<Option<u64>>>,
+    pub(crate) action_sight: crate::action_sight::SightSlot,
     #[cfg(feature = "native")]
     pub(crate) export_notify: Arc<Notify>,
     verified: RefCell<LedgerHead>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
+    pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
+    pub(crate) kept_counts: RefCell<crate::kept_count::KeptCounts>,
     pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
     boundary_validated: Cell<Option<BoundaryValidationStamp>>,
     pub(crate) fork: Option<crate::fork::ForkPin>,
@@ -791,7 +823,7 @@ impl HostStore<NativeEngine> {
     }
 }
 
-fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellError> {
+pub(crate) fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellError> {
     engine.query_optional(
         &format!("SELECT \"value\" FROM \"{META}\" WHERE \"key\" = ?1"),
         params![key],
@@ -799,14 +831,18 @@ fn meta_get<E: SqlEngine>(engine: &E, key: &str) -> Result<Option<String>, CellE
     )
 }
 
-fn meta_insert<E: SqlEngine>(engine: &E, key: &str, value: &str) -> Result<(), CellError> {
+pub(crate) fn meta_insert<E: SqlEngine>(
+    engine: &E,
+    key: &str,
+    value: &str,
+) -> Result<(), CellError> {
     engine.execute(
         &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),
         params![key, value],
     )
 }
 
-fn has_table<E: SqlEngine>(engine: &E, name: &str) -> Result<bool, CellError> {
+pub(crate) fn has_table<E: SqlEngine>(engine: &E, name: &str) -> Result<bool, CellError> {
     Ok(engine
         .query_optional(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -938,7 +974,10 @@ impl<E: SqlEngine> HostStore<E> {
     }
 
     pub(crate) fn admit_reconstructed_model(&mut self) -> Result<(), CellError> {
-        let model = Model::from_snapshot(&self.model.definitions_snapshot())?;
+        let model = Model::from_snapshot(
+            &self.model.definitions_snapshot(),
+            self.model.stated_markings(),
+        )?;
         crate::identity::validate(&HostReader::new(&self.conn, &model))?;
         self.model = model;
         *self.disclosure_catalog.borrow_mut() = None;
@@ -978,7 +1017,8 @@ impl<E: SqlEngine> HostStore<E> {
                 .local_export_record(active.commit_seq)?
                 .and_then(|r| r.definition_install)
                 .ok_or_else(|| CellError::Engine("missing active definition model".to_owned()))?;
-            store.model = Model::from_snapshot(&install.model)?;
+            let stated = crate::model::StatedMarkings::of_installed(&install.installed)?;
+            store.model = Model::from_snapshot(&install.model, &stated)?;
             store
                 .transparency
                 .replace(crate::transparency::load(&store.conn)?);
@@ -1071,10 +1111,13 @@ impl<E: SqlEngine> HostStore<E> {
             instance_identity: Arc::new(()),
             model,
             action_definitions_version: Arc::default(),
+            action_sight: Arc::default(),
             #[cfg(feature = "native")]
             export_notify: Arc::new(Notify::new()),
             verified: RefCell::new(LedgerHead::genesis()),
             verified_receipts: RefCell::default(),
+            record_proofs: RefCell::default(),
+            kept_counts: RefCell::default(),
             quantity_boundary: Cell::new(None),
             boundary_validated: Cell::new(None),
             fork: None,
@@ -1292,7 +1335,7 @@ impl<E: SqlEngine> HostStore<E> {
         validate_store_format(&conn)?;
         let mut store = Self::unverified(conn, model);
         let pass = RefCell::default();
-        let (verified, fork) = store.conn.transaction(|| {
+        let (verified, fork, installed) = store.conn.transaction(|| {
             Self::init_schema(&store.conn, &store.model, source)?;
             if let Some(expected) = expected {
                 store.require_cell_id(expected)?;
@@ -1304,9 +1347,13 @@ impl<E: SqlEngine> HostStore<E> {
             } else {
                 store.verify_history(&pass)?
             };
-            if let Some(active) = Self::read_active_definitions(&store.conn)? {
-                crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
-            }
+            let installed = match Self::read_active_definitions(&store.conn)? {
+                Some(active) => {
+                    crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
+                    store.model.marked_as_installed(&active)?
+                }
+                None => None,
+            };
             let fork = crate::fork::load_pin(&store.conn)?;
             crate::invariant::check_open(&store, verified.head.commits)?;
             if let Some(key) = store.conn.checkpoint_key() {
@@ -1321,8 +1368,11 @@ impl<E: SqlEngine> HostStore<E> {
                     &verified.transparency,
                 )?;
             }
-            Ok::<_, CellError>((verified, fork))
+            Ok::<_, CellError>((verified, fork, installed))
         })?;
+        if let Some(model) = installed {
+            store.model = model;
+        }
         store.verified.replace(verified.head);
         store.quantity_boundary.set(verified.boundary);
         store.transparency.replace(verified.transparency);
@@ -1379,6 +1429,7 @@ impl<E: SqlEngine> HostStore<E> {
     }
     pub(crate) fn served_reader(&self) -> HostReader<'_, E> {
         self.verifier()
+            .with_record_proofs(&self.record_proofs)
             .with_liveness(self.fork.as_ref(), &self.fork_state)
     }
     #[must_use]
@@ -1525,7 +1576,7 @@ impl<E: SqlEngine> HostStore<E> {
             layout: install.installed.layout.clone(),
         };
         self.install_definitions_inner(
-            Model::from_retained_snapshot(&install.model)?,
+            Model::from_retained_install(install)?,
             &input,
             (Some(install.installed.version.saturating_sub(1)), None),
             &record.batch.scope,
@@ -1609,6 +1660,9 @@ impl<E: SqlEngine> HostStore<E> {
         } else {
             origin
         };
+        let deferred_law_check = matches!(origin, CommitOrigin::Retained(_));
+        #[cfg(test)]
+        let deferred_law_check = deferred_law_check || crate::test_door::earlier_install_checks();
         let committed = RefCell::new(None);
         let install = DefinitionInstallContext {
             candidate_model: &candidate_model,
@@ -1618,7 +1672,7 @@ impl<E: SqlEngine> HostStore<E> {
             retained,
             riding,
             committed: Some(&committed),
-            deferred_law_check: matches!(origin, CommitOrigin::Retained(r) if r.receipt.body.is_incomplete_atomic_frontier()),
+            deferred_law_check,
         };
         match self.commit_guarded_inner(
             &batch,
@@ -1760,6 +1814,7 @@ impl<E: SqlEngine> HostStore<E> {
         let installed_law_checked = Cell::new(None::<u64>);
         let provisioned_history = RefCell::new(None);
         let committed_install = RefCell::new(None);
+        let moved_counts = RefCell::new(None);
         let result = self.conn.transaction(|| -> Result<_, GuardedError<X>> {
             probe(CommitPoint::Begun)?;
             if let CommitOrigin::Provisioning(identity, fresh_identity) = origin
@@ -1787,6 +1842,19 @@ impl<E: SqlEngine> HostStore<E> {
                 return Err(CellError::DefinitionVersionConflict { expected: Some(expected), actual: actual_version }.into());
             }
             crate::read::refuse_stale_model(&self.conn, &self.model, actual_version)?;
+            let joined_markings =
+                Cell::new(installation.is_none() && self.model.saves_joined_markings(batch)?);
+            if let Some(install) = &installation {
+                let marks_saved = match retained {
+                    Some(record) => record.storage_version.effective() >= JOINED_MARKINGS_VERSION,
+                    None => !marked_after_saving(&self.conn, &self.model, install.candidate_model)?
+                        .is_empty(),
+                };
+                if marks_saved {
+                    crate::engine_release::raise_stamp(&self.conn, JOINED_MARKINGS_VERSION)?;
+                    joined_markings.set(true);
+                }
+            }
             let (version, install_record, synthetic_batch) = if let Some(install) = &installation {
                 let preflight = preflight_definition_install(
                     &self.conn, &self.model, install, actual_version, retained, Some(batch.scope.as_str()),
@@ -1962,8 +2030,24 @@ impl<E: SqlEngine> HostStore<E> {
             {
                 return Err(CellError::HistoricalValueUnproven("retained replay input differs".to_owned()).into());
             }
-            let mut writer = Writer::new(&self.conn, commit_model, effective_batch, commit_seq)
-                .with_verified_receipts(&tx_verified_receipts);
+            let counted = installation
+                .is_none()
+                .then(|| self.groups_before_write(&reader, effective_batch, old_commits))
+                .flatten();
+            let saving_model = match origin {
+                CommitOrigin::Retained(record)
+                    if record.storage_version.effective() < JOINED_MARKINGS_VERSION =>
+                {
+                    commit_model.as_saved()?
+                }
+                CommitOrigin::Host { .. }
+                | CommitOrigin::Current | CommitOrigin::Guest
+                | CommitOrigin::Provisioning(..)
+                | CommitOrigin::Retained(_) => commit_model,
+            };
+            let mut writer = Writer::new(&self.conn, saving_model, effective_batch, commit_seq)
+                .with_verified_receipts(&tx_verified_receipts)
+                .with_joined_markings(&joined_markings);
             writer.link_context = crate::link_lineage::WriterLinkContext {
                 cleared_markings: match origin {
                     CommitOrigin::Host { link_context, .. } => link_context.cleared_markings,
@@ -1971,6 +2055,9 @@ impl<E: SqlEngine> HostStore<E> {
                 },
                 extra_read_markings: traversed_link_markings,
             };
+            if let CommitOrigin::Retained(record) = origin {
+                writer.recorded = Some(&record.receipt.body.written);
+            }
             let install_record = if let (Some(install), Some(mut record)) = (installation.as_ref(), install_record) {
                 record.installed.commit_seq = commit_seq;
                 persist_definition_rows(&self.conn, version, commit_seq, &record, install.candidate_model.ddl_hash())?;
@@ -2003,6 +2090,9 @@ impl<E: SqlEngine> HostStore<E> {
                 !matches!(origin, CommitOrigin::Retained(_)),
             )?;
             let (first_event_seq, ledger_head, entries) = writer.append_events(self.fork.as_ref())?;
+            if matches!(origin, CommitOrigin::Retained(_)) {
+                writer.reader().recall_holds(&effective_batch.events, commit_seq)?;
+            }
             if let Some(boundary) = new_boundary {
                 crate::quantity::establish_boundary(&self.conn, boundary)?;
             }
@@ -2061,7 +2151,10 @@ impl<E: SqlEngine> HostStore<E> {
             let record_storage_version = match origin {
                 CommitOrigin::Retained(r) => r.storage_version.as_option(),
                 CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => {
-                    Some(crate::engine_release::STORAGE_VERSION)
+                    Some(crate::engine_release::record_version(&[
+                        (joined_markings.get(), JOINED_MARKINGS_VERSION),
+                        (writer.link_order_needed, LINK_ORDER_VERSION),
+                    ]))
                 }
             };
             self.conn.execute(
@@ -2069,11 +2162,16 @@ impl<E: SqlEngine> HostStore<E> {
                 params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash],
             )?;
             crate::transparency::persist_leaf_nodes(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
+            self.record_sight(effective_batch, commit_seq)?;
             let export_head_hash = export_journal::record(
                 &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
                 &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,
             )?;
             crate::invariant::check_commit(self, commit_model, old_commits, &receipt)?;
+            moved_counts.replace(counted.and_then(|before| {
+                let written = writer.counting_reader(commit_model);
+                self.groups_after_write(&written, before)
+            }));
             if let Some(key) = self.conn.checkpoint_key() {
                 let mut next_log = self.transparency.borrow().clone();
                 if next_log.len().checked_add(1) == Some(receipt.body.commit_seq) {
@@ -2124,6 +2222,7 @@ impl<E: SqlEngine> HostStore<E> {
                 Ok((admitted, CommitOutcome::Replayed(receipt)))
             }
             (admitted, CommitOutcome::Committed(receipt)) => {
+                self.keep_counts(moved_counts.into_inner());
                 if self.transparency.borrow().len().checked_add(1) == Some(receipt.body.commit_seq)
                 {
                     self.transparency.borrow_mut().push(&receipt.hash);

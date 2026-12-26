@@ -1,3 +1,4 @@
+import { roomIndex } from "./studio-rooms.ts"
 import { appIcon } from "./blueprint.ts"
 import { workNavigation, type AuthorizedApp } from "./workspace-navigation.ts"
 import { organizationProfile } from "./workspace-context.ts"
@@ -55,7 +56,7 @@ async function readProfile(send: Send, sample = false) {
         }
       }
     }
-    if (response.ok) data = await response.clone().json()
+    if (response.ok && response.status !== 204) data = await response.clone().json()
     return response
   })
   const { accessMode: _accessMode, ...base } = "accessMode" in profile ? profile : { accessMode: "", ...profile }
@@ -70,21 +71,24 @@ function scope(data: unknown) {
 
 type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
-function workEntry(profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string) {
+async function workEntry(send:Send,profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string) {
   const entry = { ...profile, ...ordinary, sample, accountUrl, appPin:profile.pin }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
   const active = workSession(data,adapters)
+  const rooms = await roomIndex(send,active)
+  const shared = rooms?.rooms.find(r=>r.id===active.rooms?.live)?.space
+  const space = rooms?.spaces.find(s=>s.id===shared)?.title ?? "Finance"
   const listed = active.pages.map(({id,title,accent}) => {
     const design = active.designs.find(d => d.id === id)
-    return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:design?.space ?? "Finance",icon:appIcon(design ?? {kind:id === "receivables" || id === "cash-count" ? id : "records"})}
+    return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:design?.space ?? space,icon:appIcon(design ?? {kind:id === "receivables" || id === "cash-count" ? id : "records"})}
   })
-  const navigation = workNavigation(listed,designer)
+  const navigation = workNavigation(listed,designer,rooms)
   const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&
     g.pages.some(p => p.id === app.id))!.id}))
   return { ...entry, ...navigation, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
-    environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }
+    environment: active.env, workHome: workApps.length || rooms ? "@inbox" : "", workApps }
 }
 
 export async function studioIdentity(send: Send, origin = "", accountOrigin = origin) {
@@ -96,15 +100,15 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const browserTools = selected?.browserTools === true
   const entry = { ...profile, ...ordinary, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
   if (profile.signedOut) return entry
-  if (record(data) && data.operations === true) return workEntry(profile,data,sample,accountUrl)
+  if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl)
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
   if (!accountUrl || !expected) return entry
   const managed = await readProfile(mountedWork(send)).catch(() => null)
   if (!managed || !record(managed.data) || managed.data.operations !== true || scope(managed.data) !== expected)
     return entry
-  const apps = workEntry(managed.profile,managed.data,false,accountUrl)
-  if (!apps.designer && !apps.workApps.length) return entry
+  const apps = await workEntry(mountedWork(send),managed.profile,managed.data,false,accountUrl)
+  if (!apps.designer && !apps.workHome) return entry
   const current = await readProfile(send)
   if (current.profile.pin !== profile.pin || JSON.stringify(workspaceScope(current.data)) !== workspacePin)
     throw Error("Workspace changed.")

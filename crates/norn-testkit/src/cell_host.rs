@@ -95,6 +95,7 @@ struct CellCore<E, C, I> {
     law_artifacts: Vec<ArtifactEnvelope>,
     facts: BTreeMap<FactKey, FactState>,
     concrete: BTreeMap<FactKey, ObjectTypeName>,
+    last_concrete: BTreeMap<FactKey, ObjectTypeName>,
     links: BTreeMap<LinkKey, LinkState>,
     ledger: Vec<LedgerEntry<E>>,
     outbox: Vec<Command<C>>,
@@ -116,6 +117,7 @@ impl<E, C, I> Default for CellCore<E, C, I> {
             law_artifacts: Vec::new(),
             facts: BTreeMap::new(),
             concrete: BTreeMap::new(),
+            last_concrete: BTreeMap::new(),
             links: BTreeMap::new(),
             ledger: Vec::new(),
             outbox: Vec::new(),
@@ -190,6 +192,14 @@ impl<E, C, I> CellCore<E, C, I> {
         ))
     }
 
+    fn name_recorded_types(&self, written: &mut [WrittenVersion], fact_keys: &[FactKey]) {
+        for (row, canonical) in written.iter_mut().zip(fact_keys) {
+            if let Some(concrete) = self.last_concrete.get(canonical) {
+                row.key.object_type = concrete.clone();
+            }
+        }
+    }
+
     fn apply_writes_and_links(
         &mut self,
         writes: Vec<FactWrite>,
@@ -202,6 +212,8 @@ impl<E, C, I> CellCore<E, C, I> {
         for ((w, v), canonical) in writes.into_iter().zip(written).zip(fact_keys) {
             let values = match w.mutation {
                 FactMutation::Put { values } => {
+                    self.last_concrete
+                        .insert(canonical.clone(), w.key.object_type.clone());
                     self.concrete.insert(canonical.clone(), w.key.object_type);
                     Some(values)
                 }
@@ -452,7 +464,14 @@ impl<E, C, I> MemoryCell<E, C, I> {
         E: 'static,
         I: Clone + norn_kernel::serde::Serialize,
     {
-        let (CommitVersions { written, linked }, fact_keys, link_keys) = {
+        let (
+            CommitVersions {
+                mut written,
+                linked,
+            },
+            fact_keys,
+            link_keys,
+        ) = {
             let catalog = self.core.catalog();
             for w in &mut commit.writes {
                 if let FactMutation::Put { values } = &mut w.mutation {
@@ -474,7 +493,7 @@ impl<E, C, I> MemoryCell<E, C, I> {
                 .authorize(owned_rows, None)?
                 .check(&model, &view)?
                 .into_versions();
-            let fks = commit
+            let fks: Vec<_> = commit
                 .writes
                 .iter()
                 .map(|w| model.canonical(&w.key))
@@ -487,6 +506,7 @@ impl<E, C, I> MemoryCell<E, C, I> {
             (versions, fks, lks)
         };
         let seq = self.core.seq.checked_next().ok_or(CommitError::Overflow)?;
+        self.core.name_recorded_types(&mut written, &fact_keys);
         match &commit.consumes {
             Some(Consumed::Timer { id, .. }) => {
                 self.core.timers.remove(id);
@@ -730,6 +750,7 @@ pub fn law_object_types() -> Vec<ObjectTypeDef> {
     };
     let ty = |name: &str, extends: Option<&str>, links: Vec<Link>| ObjectTypeDef {
         immutable: false,
+        concept_id: None,
         role: None,
         name: ObjectTypeName(name.to_owned()),
         description: None,
@@ -1108,7 +1129,14 @@ impl CellModel {
             .map_or(FactVersion::ABSENT, |s| s.version)
     }
     fn commit(&mut self, commit: &LawCommit) -> Result<CommitReceipt, CommitError<Infallible>> {
-        let (CommitVersions { written, linked }, fact_keys, link_keys) = {
+        let (
+            CommitVersions {
+                mut written,
+                linked,
+            },
+            fact_keys,
+            link_keys,
+        ) = {
             let catalog = self.core.catalog();
             let model = CommitModel::new(&catalog);
             let versions = Proposed::new(commit)
@@ -1143,6 +1171,7 @@ impl CellModel {
             (versions, fks, lks)
         };
         let seq = self.core.seq.checked_next().ok_or(CommitError::Overflow)?;
+        self.core.name_recorded_types(&mut written, &fact_keys);
         if let Some(unknown) = &mut self.unknown {
             let catalog = self.core.catalog();
             let model = CommitModel::new(&catalog);
@@ -2064,7 +2093,7 @@ fn without_host<X>(error: CommitError<X>) -> Result<CommitError<Infallible>, X> 
         PredicateReadConflict { object_type }, UnsupportedPredicateRead { object_type },
         InvalidPredicateRead { object_type, reason }, DanglingLink { key, missing },
         LinkTarget { key }, LinkCardinality { key, endpoint }, LinkRequired { parent, link },
-        TypeMismatch { key, concrete }, EffectiveValues { key, reason },
+        TypeMismatch { key }, EffectiveValues { key, reason },
         TraversalLimitExceeded { key, reason }, AccountingPosting { key, reason },
         InvariantViolation { key, owner, version, id, message, outcome },
         InvariantBudgetExceeded { key, limit }, InvariantModel { key, interface },

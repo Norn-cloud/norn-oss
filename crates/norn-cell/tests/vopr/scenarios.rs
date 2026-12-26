@@ -135,9 +135,7 @@ fn expect_governed_rows(view: &GovernedReadView<'_>, expected: &[&str]) -> VoprR
     check(
         "query",
         &ok(view.query(IFC_OBJECT, &BTreeMap::new(), None, 10))?,
-    )?;
-    check("export", ok(view.export(IFC_OBJECT, None, 10))?.rows())?;
-    check("mirror", ok(view.mirror(IFC_OBJECT, None, 10))?.rows())
+    )
 }
 
 fn auth(s: &HostStore, critical: bool) -> CallerAuthority {
@@ -151,13 +149,7 @@ fn auth(s: &HostStore, critical: bool) -> CallerAuthority {
         ClassificationLabel::default()
     };
     let scope = BTreeSet::from([SCOPE.to_owned()]);
-    let roles = [
-        DisclosureRole::Read,
-        DisclosureRole::Export,
-        DisclosureRole::Mirror,
-    ]
-    .map(|r| (r, scope.clone()))
-    .into();
+    let roles = BTreeMap::from([(DisclosureRole::Read, scope)]);
     s.issue_caller_authority(AuthorityGrants {
         principal: "caller".to_owned(),
         clearance,

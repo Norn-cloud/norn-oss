@@ -5,6 +5,7 @@ pub mod agent;
 pub mod answerable;
 pub mod artifact_set;
 pub mod cardinality;
+pub mod carried_markings;
 pub mod codes;
 pub mod connector_path;
 pub mod consumption;
@@ -23,6 +24,7 @@ pub mod execution_profile;
 mod expression_diagnostics;
 pub mod feature_reachability;
 pub mod formal;
+pub mod goal;
 pub mod grades;
 pub mod graph;
 pub mod ifc;
@@ -77,14 +79,14 @@ pub use artifact_set::{
 };
 pub use codes::{CodeEntry, Tier, conformance_manifest};
 pub use diagnostic::{
-    CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode, DiagnosticRemediation,
-    DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan, Span, StructuralEvidence,
-    WitnessMove, WitnessSide, WitnessStep, diagnostics_to_json,
+    BoundedIncomplete, CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode,
+    DiagnosticRemediation, DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan,
+    Span, StructuralEvidence, WitnessMove, WitnessSide, WitnessStep, diagnostics_to_json,
 };
 pub use engine_release::{ENGINE_DOWNGRADE, ENGINE_UNKNOWN_VERSION, ENGINE_UPGRADE_UNSUPPORTED};
 pub use entity_artifacts::{
-    EntityArtifactSetContext, TenantLayer, check_artifact_set_entity_model, check_entity_artifacts,
-    check_property_type_catalog_local,
+    ConceptOwnership, EntityArtifactSetContext, TenantLayer, check_artifact_set_entity_model,
+    check_entity_artifacts, check_property_type_catalog_local,
 };
 pub use entity_instance::{
     ComputedInputs, EffectiveCatalog, EffectiveKey, EffectiveKind, EffectiveLifecycle,
@@ -96,6 +98,7 @@ pub use entity_lowering::{EntityForm, EntityObjectType, entity_object_type};
 pub use entity_model::{
     EffectiveViewRefused, EntityContext, EntityModel, check_entity_model, check_interface_local,
     check_object_type_extension_local, check_object_type_local, effective_object_types,
+    effective_object_types_as_saved,
 };
 pub use envelope::{ArtifactValidation, validate_artifact};
 pub use expression_diagnostics::json_source_span_entry;
@@ -124,14 +127,15 @@ pub use metric_interchange::{
 };
 pub use naming_series::{NamingPatternError, NamingPatternToken, parse_naming_series_pattern};
 pub use object_types::check_object_type_defs;
-pub use policy_targets::built_in_read_targets;
+pub use policy_targets::rules_without_effect;
 pub use property_types::{check_property_type_defs, resolved_property_type};
 pub use receipt::{
     ArtifactRef, ArtifactSetRef, CheckReceipt, CheckedArtifactSet, DiagnosticsDigest,
-    IDENTIFIER_ADMISSION_PROFILE, ReceiptError, ReceiptSources, ReceiptVersion, SetCheck,
-    admission_receipt_sha256, check_artifact_set_for_install, check_artifact_set_with_receipt,
-    check_artifact_set_with_verified_receipt, check_artifact_set_with_verified_receipt_by,
-    recover_legacy_admission_receipt, verify_admission_receipt,
+    IDENTIFIER_ADMISSION_PROFILE, ReceiptError, ReceiptSourceReader, ReceiptSources,
+    ReceiptVersion, SetCheck, admission_receipt_sha256, check_artifact_set_for_install,
+    check_artifact_set_with_receipt, check_artifact_set_with_verified_receipt,
+    check_artifact_set_with_verified_receipt_by, recover_legacy_admission_receipt,
+    verify_admission_receipt,
 };
 pub use residual_slicer::{
     LawCertificate, LawSite, ResidualCheck, ResidualPlan, ResidualReason, SliceRefusal,

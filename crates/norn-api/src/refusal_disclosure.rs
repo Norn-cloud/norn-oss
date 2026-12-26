@@ -51,9 +51,6 @@ where
     fn hides_target(&self, request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
         self.inner.hides_target(request)
     }
-    fn conceals_ids(&self, object_type: &str) -> bool {
-        self.inner.conceals_ids(object_type)
-    }
     fn action_read(
         &self,
         request: &norn_kernel::ActionReadAuthzRequest<'_>,
