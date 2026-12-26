@@ -98,7 +98,7 @@ component GoalScore
               text term.heading font="type.strong" color="ink.primary" overflow-wrap="anywhere"
               if shown(term, "value") != ""
                 text shown(term, "value") font="type.row" color="ink.primary" font-variant-numeric="tabular-nums" testId=`goal-value-${term.key}`
-              text `${term.status == "max" ? t("More is better") : t("Less is better")} · ${t("One point per")} ${shown(term, "scale")}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              text `${term.status == "max" ? t("More is better") : t("Less is better")} · ${t("Weight applies per")} ${shown(term, "scale")}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             column flex="0 1 22%" min-width=0
               text `${t("Weight")} ${shown(term, "range")}` font="type.meta" color="ink.muted"
               input class=TextField value=weightOf(drafts, term.key, shown(term, "weight")) input=edit(term.key) disabled=busy inputmode="numeric" direction="ltr" width="100%" font-variant-numeric="tabular-nums" aria-label=`${t("Weight")} · ${term.heading}` testId=`goal-weight-${term.key}`

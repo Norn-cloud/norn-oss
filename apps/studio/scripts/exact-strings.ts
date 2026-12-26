@@ -916,7 +916,7 @@ const messages = {
   "The sum of the points below. Higher is better.": "مجموع النقاط أدناه. الأعلى أفضل.",
   "More is better": "الأكثر أفضل",
   "Less is better": "الأقل أفضل",
-  "One point per": "نقطة لكل",
+  "Weight applies per": "يُحتسب الوزن لكل",
   "Weight": "الوزن",
   "Points": "النقاط",
   "Score these weights": "احسب بهذه الأوزان",
