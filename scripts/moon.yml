@@ -49,6 +49,17 @@ tasks:
       - "authoring:install"
     options:
       runFromWorkspaceRoot: true
+  foundation:
+    command: "bun scripts/ci/foundation-check.ts"
+    inputs:
+      - "group://rust-shared"
+      - "group://crates-native"
+      - "/scripts/ci/foundation-check.ts"
+      - "$NORN_BIN"
+    deps:
+      - "rust:native"
+    options:
+      runFromWorkspaceRoot: true
   clients:
     command: "bun scripts/ci/clients.ts"
     inputs:
@@ -175,6 +186,7 @@ tasks:
       - "wasm:compare-cell"
       - "~:clients"
       - "~:services"
+      - "~:foundation"
       - "rust:clippy"
       - "guard:clippy"
       - "wasm:target"

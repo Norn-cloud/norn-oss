@@ -181,6 +181,7 @@
     "scripts/ci/features.ts",
     "scripts/ci/fixture-patch.ts",
     "scripts/ci/fixtures.ts",
+    "scripts/ci/foundation-check.ts",
     "scripts/ci/guard-suite.ts",
     "scripts/ci/install-githooks.ts",
     "scripts/ci/install-libduckdb.ts",
