@@ -12,7 +12,7 @@ use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CommitBatch, MarkingReveal};
+use norn_cell::{CommitBatch, FactWriteRow, MAIN_WORLD, MarkingDeclassification, MarkingReveal};
 use serde_json::{Value, json};
 
 use crate::carried_markings::{Failure, filled, holds, kept, opened, settled};
@@ -313,5 +313,275 @@ fn links_are_counted_only_in_a_history_that_is_proven_in_full(tc: hegel::TestCas
         counted(saves, lost).map_err(|error| error.to_string()),
         Ok(expected),
         "{saves} {lost}"
+    );
+}
+
+const DAY_MS: u64 = 86_400_000;
+const GOLD: &str = "sample.Gold";
+const CARD: &str = "sample.Card";
+const SCAN: &str = "sample.Scan";
+
+fn with_gold(mut documents: Vec<Value>) -> Result<Vec<Value>, Failure> {
+    let card = documents
+        .iter()
+        .find(|document| document["artifactId"] == "sample.Card.entity");
+    let mut gold = card.ok_or("no card")?.clone();
+    gold["artifactId"] = json!("sample.Gold.entity");
+    gold["name"] = json!("Gold");
+    gold["payload"]["objectType"] = json!({"name": GOLD, "extends": CARD, "properties": []});
+    gold["payload"]["extensions"] = json!({"norn.v2/1.0.0": {"object": {
+        "name": GOLD, "extends": CARD, "properties": {},
+        "scope": ["org", "environment"], "version": "1.0.0"
+    }}});
+    documents.push(gold);
+    let policy = documents
+        .iter_mut()
+        .find(|document| document["kind"] == "policy")
+        .and_then(|policy| policy.pointer_mut("/payload/rules"))
+        .and_then(Value::as_array_mut)
+        .ok_or("no rules")?;
+    let mut rule = policy
+        .iter()
+        .find(|rule| rule["resourceType"] == CARD)
+        .ok_or("no card rule")?
+        .clone();
+    rule["resourceType"] = json!(GOLD);
+    rule["ruleId"] = json!("read_Gold");
+    policy.push(rule);
+    Ok(documents)
+}
+
+#[derive(Debug, Clone)]
+enum Step {
+    Save(Vec<(usize, u8, Option<i64>)>),
+    Rewrite(usize, u16),
+    Remove(usize),
+    Release(usize),
+    Mark(Place),
+}
+
+const RECORDS: [(&str, &str); 6] = [
+    (CARD, "c1"),
+    (CARD, "c2"),
+    (GOLD, "a1"),
+    (GOLD, "g1"),
+    (SCAN, "b1"),
+    (SCAN, "s1"),
+];
+
+fn row(at: usize, label: u8, cost: Option<i64>) -> FactWriteRow {
+    let (object_type, id) = RECORDS[at];
+    let label = format!("label {label}");
+    if object_type == SCAN {
+        return put_row(object_type, id, [("graph", label.into())]);
+    }
+    match cost {
+        Some(cost) => put_row(
+            object_type,
+            id,
+            [("label", label.into()), ("cost", cost.into())],
+        ),
+        None => put_row(object_type, id, [("label", label.into())]),
+    }
+}
+
+fn step(tc: &hegel::TestCase) -> Step {
+    let at = tc.draw(crate::ints(0_usize, RECORDS.len().saturating_sub(1)));
+    match tc.draw(crate::ints(0_u8, 11)) {
+        0 => Step::Remove(at),
+        1 | 2 => Step::Release(at),
+        3 => Step::Mark(tc.draw(gs::sampled_from(PLACES.to_vec()))),
+        4 => Step::Rewrite(at, tc.draw(crate::ints(2_u16, 300))),
+        _ => Step::Save(
+            (0..tc.draw(crate::ints(1_usize, 5)))
+                .map(|_| {
+                    let at = tc.draw(crate::ints(0_usize, RECORDS.len().saturating_sub(1)));
+                    let cost = tc.draw(gs::booleans()).then(|| tc.draw(crate::ints(1, 3)));
+                    (at, tc.draw(crate::ints(0_u8, 2)), cost)
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn release(stored: &Path, at: usize, time: u64) -> Result<Option<CommitBatch>, Failure> {
+    let (object_type, id) = RECORDS[at];
+    let store = kept(stored)?;
+    let reader = store.read();
+    let held = reader
+        .effective_markings(MAIN_WORLD, object_type, id, None)?
+        .and_then(|mut markings| markings.remove("cost"))
+        .unwrap_or_default();
+    if held.is_empty() {
+        return Ok(None);
+    }
+    let release = MarkingDeclassification {
+        object_type: object_type.to_owned(),
+        key: id.to_owned(),
+        property: "cost".to_owned(),
+        expected_version: reader.version(MAIN_WORLD, object_type, id)?,
+        markings: held,
+        actor: "officer".to_owned(),
+        reason: "approved".to_owned(),
+    };
+    let mut batch = writes(demo_scope().key(), time, Vec::new());
+    batch.events = vec![release.ledger_event()?];
+    batch.marking_declassifications = vec![release];
+    Ok(Some(batch))
+}
+
+fn listed(
+    runtime: &CellRuntime<NativeEngine>,
+    role: &str,
+    asked: &str,
+) -> Result<(Vec<Value>, Option<String>), Failure> {
+    let request = HttpRequest {
+        method: "GET".to_owned(),
+        path: "/v1/activity".to_owned(),
+        query: format!("orgId=org_demo&environmentId=dev{asked}"),
+        headers: BTreeMap::new(),
+        body: String::new(),
+    };
+    let actor = LocalActor::new(
+        format!("{role}@demo"),
+        vec![role.to_owned(), "member".to_owned()],
+    );
+    let answer = runtime.dispatch(&request, Some(&actor));
+    if answer.status == 404 {
+        return Ok((Vec::new(), None));
+    }
+    let page: Value = serde_json::from_str(&answer.body)?;
+    let entries = page["entries"]
+        .as_array()
+        .ok_or_else(|| format!("{asked}: {page}"))?;
+    let next = page["nextCursor"].as_str().map(str::to_owned);
+    Ok((entries.clone(), next))
+}
+
+fn place_of(entry: &Value) -> impl Ord + use<> {
+    let text = |name: &str| entry[name].as_str().unwrap_or_default().to_owned();
+    let commit = entry.pointer("/change/commit").and_then(Value::as_u64);
+    (
+        std::cmp::Reverse(text("day")),
+        commit.is_none(),
+        std::cmp::Reverse(commit),
+        text("objectType"),
+        text("id"),
+    )
+}
+
+fn feeds_agree(steps: &[(u64, Step)], limit: u64, bounds: [Option<u64>; 2]) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("feed.sqlite");
+    drop(opened(&stored, &with_gold(documents(None)?)?)?);
+    let mut time = DEFAULT_LOCAL_CLOCK_MS;
+    let (mut open, mut removed, mut marked) = (BTreeSet::new(), BTreeSet::new(), false);
+    for (days, step) in steps {
+        time = time
+            .saturating_add(days.saturating_mul(DAY_MS))
+            .saturating_add(1);
+        let rows: Vec<FactWriteRow> = match step {
+            Step::Save(rows) => rows
+                .iter()
+                .filter(|(at, ..)| !removed.contains(&RECORDS[*at]))
+                .map(|(at, label, cost)| row(*at, *label, *cost))
+                .collect(),
+            Step::Rewrite(at, _) if removed.contains(&RECORDS[*at]) => continue,
+            Step::Rewrite(at, times) => (0..*times)
+                .map(|time| row(*at, u8::from(time % 2 == 0), Some(1)))
+                .collect(),
+            Step::Remove(at) => {
+                let (object_type, id) = RECORDS[*at];
+                let store = kept(&stored)?;
+                if store.read().object(MAIN_WORLD, object_type, id)?.is_none() {
+                    continue;
+                }
+                removed.insert(RECORDS[*at]);
+                vec![FactWriteRow::Delete {
+                    object_type: object_type.to_owned(),
+                    key: id.to_owned(),
+                }]
+            }
+            Step::Release(at) => {
+                if let Some(batch) = release(&stored, *at, time)? {
+                    filled(&stored, &[], &batch)?;
+                    open.insert(RECORDS[*at]);
+                }
+                continue;
+            }
+            Step::Mark(_) if marked => continue,
+            Step::Mark(place) => {
+                drop(opened(&stored, &with_gold(documents(Some(*place))?)?)?);
+                marked = true;
+                continue;
+            }
+        };
+        if rows.is_empty() {
+            continue;
+        }
+        open.retain(|record| rows.iter().all(|row| row.target() != *record));
+        filled(&stored, &[], &writes(demo_scope().key(), time, rows))?;
+    }
+    let runtime = opened(&stored, &[])?;
+    let within: String = ["from", "to"]
+        .iter()
+        .zip(bounds)
+        .filter_map(|(name, at)| {
+            let at = DEFAULT_LOCAL_CLOCK_MS.saturating_add(at?);
+            Some(format!("&{name}={at}"))
+        })
+        .collect();
+    for role in ROLES {
+        for only in [None, Some(CARD), Some(GOLD), Some(SCAN)] {
+            let mut single = Vec::new();
+            for (object_type, id) in RECORDS {
+                if only.is_none_or(|only| only == object_type) {
+                    let asked = format!("{within}&limit=100&objectType={object_type}&id={id}");
+                    let mut next = Some(String::new());
+                    while let Some(cursor) = next {
+                        let (entries, more) = listed(&runtime, role, &format!("{asked}{cursor}"))?;
+                        single.extend(entries);
+                        next = more.map(|cursor| format!("&cursor={cursor}"));
+                    }
+                }
+            }
+            single.sort_by_cached_key(place_of);
+            if role == "clerk" && !marked && only.is_none() {
+                for (object_type, id) in &open {
+                    let mut own = single
+                        .iter()
+                        .filter(|entry| entry["objectType"] == *object_type && entry["id"] == *id);
+                    assert!(own.all(|entry| entry["change"].is_object()));
+                }
+            }
+            let only = only.map_or_else(String::new, |only| format!("&objectType={only}"));
+            let (mut joined, mut next) = (Vec::new(), Some(String::new()));
+            while let Some(cursor) = next {
+                let asked = format!("{within}&limit={limit}{only}{cursor}");
+                let (entries, more) = listed(&runtime, role, &asked)?;
+                assert!(more.is_none() || u64::try_from(entries.len())? == limit);
+                joined.extend(entries);
+                next = more.map(|cursor| format!("&cursor={cursor}"));
+            }
+            assert_eq!(joined, single, "{role}{only}{within}");
+        }
+    }
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn the_feed_is_the_feeds_of_its_records_put_together(tc: hegel::TestCase) {
+    let steps: Vec<(u64, Step)> = (0..tc.draw(crate::ints(2_usize, 9)))
+        .map(|_| (tc.draw(crate::ints(0_u64, 1)), step(&tc)))
+        .collect();
+    let limit = tc.draw(crate::ints(1_u64, 5));
+    let bounds = [(); 2].map(|()| {
+        let bounded = tc.draw(crate::ints(0_u8, 3)) == 0;
+        bounded.then(|| tc.draw(crate::ints(0_u64, DAY_MS.saturating_mul(6))))
+    });
+    assert_eq!(
+        feeds_agree(&steps, limit, bounds).map_err(|error| error.to_string()),
+        Ok(()),
+        "{steps:?}"
     );
 }

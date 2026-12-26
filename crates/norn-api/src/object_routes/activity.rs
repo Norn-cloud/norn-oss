@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::{
-    HistoricalEvidence, HostReader, KnowledgeCutoff, LinkedRow, MAIN_WORLD, ObjectRecord,
+    HistoricalEvidence, HostReader, KnowledgeCutoff, LinkedRow, MAIN_WORLD, ObjectRecord, Receipt,
     ReceiptBody, engine::SqlEngine,
 };
 use norn_ir::{ResourceLimitProfile, RuntimeValue};
@@ -29,6 +29,7 @@ const MAX_LIMIT: usize = 100;
 const MAX_WORK: u32 = 20_000;
 const MAX_VERSIONS: u64 = 100_000;
 const DEPTH: u64 = 4_096;
+const MAX_KEPT: usize = 50_000;
 const BATCH: u8 = 64;
 
 #[derive(Debug, Default, Clone, utoipa::IntoParams)]
@@ -559,6 +560,11 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         })
     }
 
+    fn opened(&self, object_type: &str, id: &str) -> bool {
+        self.records
+            .contains_key(&(object_type.to_owned(), id.to_owned()))
+    }
+
     fn keep(&mut self, object_type: &str, id: &str, known: Option<Known>) {
         self.records
             .insert((object_type.to_owned(), id.to_owned()), known);
@@ -647,6 +653,72 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             known.ahead = next?;
         }
         Ok(known.ahead.take_if(|changes| wanted(changes)))
+    }
+
+    fn receipts(&mut self, after: u64, before: u64) -> Result<Vec<Receipt>, Refusal> {
+        let mut page = self.read(|cell| {
+            cell.receipts_after(after, usize::from(BATCH))
+                .map_err(Refusal::host)
+        })?;
+        page.retain(|receipt| receipt.body.commit_seq < before);
+        Ok(page)
+    }
+
+    fn version_by(
+        &mut self,
+        object_type: &str,
+        id: &str,
+        commit: u64,
+    ) -> Result<Option<u64>, Refusal> {
+        self.read(|cell| {
+            let limits = ResourceLimitProfile::norn_limits_v1();
+            let mut budget = DecodeBudget::new(&ReactiveLimits::from_profile(&limits));
+            let cutoff = KnowledgeCutoff {
+                frontier: commit,
+                recorded_at: LogicalTime::from_millis(u64::MAX),
+            };
+            let known = cell.fact_evidence_known_at_with_budget(
+                MAIN_WORLD,
+                object_type,
+                id,
+                cutoff,
+                &mut budget,
+            );
+            Ok(match known {
+                Ok(HistoricalEvidence::Found(fact)) => Some(fact.snapshot().version),
+                Ok(HistoricalEvidence::Missing | HistoricalEvidence::Exhausted) | Err(_) => None,
+            })
+        })
+    }
+
+    fn surely_reduced(
+        &mut self,
+        filters: &Filters<'_>,
+        page: &[Receipt],
+    ) -> Result<BTreeSet<Key>, Refusal> {
+        let mut sure = BTreeSet::new();
+        if self.audits {
+            return Ok(sure);
+        }
+        let mut written = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for (object_type, id, _version) in page
+            .iter()
+            .flat_map(|receipt| filters.written(&receipt.body))
+        {
+            written.entry(object_type).or_default().insert(id);
+        }
+        written.retain(|object_type, _ids| self.admits(object_type));
+        let revealed = Rc::clone(&self.revealed);
+        self.read(|cell| {
+            for (object_type, ids) in &written {
+                let found = cell
+                    .surely_withheld(MAIN_WORLD, object_type, ids, &revealed)
+                    .unwrap_or_default();
+                sure.extend(found.into_iter().map(|id| ((*object_type).to_owned(), id)));
+            }
+            Ok(())
+        })?;
+        Ok(sure)
     }
 
     fn itemised(&self, known: &Known) -> bool {
@@ -900,6 +972,20 @@ impl<'q> Filters<'q> {
         opens >= self.from && self.to.is_none_or(|to| opens.saturating_add(DAY_MS) <= to)
     }
 
+    fn written<'b>(&self, body: &'b ReceiptBody) -> impl Iterator<Item = (&'b str, &'b str, u64)> {
+        let main = body.world == MAIN_WORLD;
+        body.written
+            .iter()
+            .filter(move |row| {
+                main && row.fork_world.is_none()
+                    && !row.object_type.starts_with("norn.")
+                    && self
+                        .object_type
+                        .is_none_or(|wanted| wanted == row.object_type)
+            })
+            .map(|row| (row.object_type.as_str(), row.key.as_str(), row.version))
+    }
+
     fn reduced(&self) -> bool {
         self.actor.is_none() && self.action_id.is_none()
     }
@@ -911,6 +997,58 @@ impl<'q> Filters<'q> {
                     && self.action_id.is_none_or(|id| taken.action_id == id)
             })
     }
+}
+
+type Key = (String, String);
+
+struct FirstKeys {
+    most: usize,
+    kept: BTreeMap<Key, u64>,
+    more: bool,
+}
+
+impl FirstKeys {
+    const fn new(most: usize) -> Self {
+        Self {
+            most,
+            kept: BTreeMap::new(),
+            more: false,
+        }
+    }
+
+    fn add(&mut self, key: Key, version: u64) {
+        if let Some(oldest) = self.kept.get_mut(&key) {
+            *oldest = version.min(*oldest);
+            return;
+        }
+        if self.kept.len() >= self.most {
+            self.more = true;
+            if self
+                .kept
+                .last_key_value()
+                .is_none_or(|(last, _)| *last < key)
+            {
+                return;
+            }
+            self.kept.pop_last();
+        }
+        self.kept.insert(key, version);
+    }
+
+    fn take(&mut self) -> (BTreeMap<Key, u64>, Option<Key>) {
+        let kept = std::mem::take(&mut self.kept);
+        let more = std::mem::take(&mut self.more);
+        let last = kept.last_key_value().map(|(key, _)| key.clone());
+        (kept, last.filter(|_last| more))
+    }
+}
+
+struct Day {
+    sure: BTreeSet<Key>,
+    keys: FirstKeys,
+    until: Option<u64>,
+    first: u64,
+    last: u64,
 }
 
 struct Feed<'q> {
@@ -1037,17 +1175,59 @@ impl Feed<'_> {
         &mut self,
         reader: &mut ChangeReader<'_, E>,
         day: u64,
-        reduced: &mut BTreeMap<(String, String), u64>,
+        open: &mut Day,
     ) -> Result<(), Refusal> {
-        for ((object_type, id), oldest) in std::mem::take(reduced) {
-            if !self.lists(&Position::reduced(day, &object_type, &id)) {
-                continue;
+        loop {
+            let (keys, more) = open.keys.take();
+            for ((object_type, id), oldest) in keys {
+                if !self.lists(&Position::reduced(day, &object_type, &id)) {
+                    continue;
+                }
+                let newest = match open.until {
+                    Some(commit) if !reader.opened(&object_type, &id) => {
+                        reader.version_by(&object_type, &id, commit)?
+                    }
+                    _ => None,
+                };
+                if let Some(mut known) = reader.known(&object_type, &id, newest, u64::MAX)? {
+                    let closed = if reader.itemised(&known) {
+                        Ok(Some(()))
+                    } else {
+                        self.day(reader, &mut known, day, oldest).map(Some)
+                    };
+                    let kept = absent(closed)?.map(|()| known);
+                    reader.keep(&object_type, &id, kept);
+                }
             }
-            if let Some(mut known) = reader.known(&object_type, &id, None, u64::MAX)? {
-                let closed = self.day(reader, &mut known, day, oldest).map(Some);
-                let kept = absent(closed)?.map(|()| known);
-                reader.keep(&object_type, &id, kept);
+            let Some(last) = more.filter(|_last| !self.full()) else {
+                return Ok(());
+            };
+            self.gather(reader, day, open, &last)?;
+        }
+    }
+
+    fn gather<E: SqlEngine>(
+        &self,
+        reader: &mut ChangeReader<'_, E>,
+        day: u64,
+        open: &mut Day,
+        last: &Key,
+    ) -> Result<(), Refusal> {
+        let mut after = open.first.saturating_sub(1);
+        while after < open.last {
+            let page = reader.receipts(after, open.last.saturating_add(1))?;
+            for receipt in &page {
+                if receipt.body.logical_time.div_euclid(DAY_MS) != day {
+                    continue;
+                }
+                for (object_type, id, version) in self.filters.written(&receipt.body) {
+                    let key = (object_type.to_owned(), id.to_owned());
+                    if key > *last && reader.admits(object_type) {
+                        open.keys.add(key, version);
+                    }
+                }
             }
+            after = after.saturating_add(u64::from(BATCH));
         }
         Ok(())
     }
@@ -1070,31 +1250,23 @@ impl Feed<'_> {
         &mut self,
         reader: &mut ChangeReader<'_, E>,
         body: &ReceiptBody,
-        reduced: &mut BTreeMap<(String, String), u64>,
+        open: &mut Day,
     ) -> Result<(), Refusal> {
-        if body.world != MAIN_WORLD {
-            return Ok(());
-        }
-        let written: BTreeSet<(&str, &str, Reverse<u64>)> = body
-            .written
-            .iter()
-            .filter(|row| {
-                row.fork_world.is_none()
-                    && !row.object_type.starts_with("norn.")
-                    && self
-                        .filters
-                        .object_type
-                        .is_none_or(|wanted| wanted == row.object_type)
-            })
-            .map(|row| {
-                (
-                    row.object_type.as_str(),
-                    row.key.as_str(),
-                    Reverse(row.version),
-                )
-            })
+        let day = body.logical_time.div_euclid(DAY_MS);
+        let written: BTreeSet<(&str, &str, Reverse<u64>)> = self
+            .filters
+            .written(body)
+            .map(|(object_type, id, version)| (object_type, id, Reverse(version)))
             .collect();
         for (object_type, id, Reverse(version)) in written {
+            let key = (object_type.to_owned(), id.to_owned());
+            let listed = self.lists(&Position::reduced(day, object_type, id));
+            if open.sure.contains(&key) {
+                if listed {
+                    open.keys.add(key, version);
+                }
+                continue;
+            }
             let mut known = reader.known(object_type, id, Some(version), u64::MAX)?;
             if let Some(found) = &mut known {
                 reader.look(1)?;
@@ -1103,8 +1275,8 @@ impl Feed<'_> {
                     if absent(self.written(reader, found, at).map(Some))?.is_none() {
                         known = None;
                     }
-                } else {
-                    reduced.insert((object_type.to_owned(), id.to_owned()), version);
+                } else if listed {
+                    open.keys.add(key, version);
                 }
             }
             reader.keep(object_type, id, known);
@@ -1123,33 +1295,39 @@ impl Feed<'_> {
             Some(end) => reader.first_commit_from(end)?,
             None => reader.head()?.saturating_add(1),
         };
-        let mut reduced = BTreeMap::new();
         let mut open = None;
+        let mut gathered = Day {
+            sure: BTreeSet::new(),
+            keys: FirstKeys::new(MAX_KEPT),
+            until: end.map(|_end| before.saturating_sub(1)),
+            first: 0,
+            last: 0,
+        };
         while !self.full() && before > 1 {
             let start = before.saturating_sub(1).saturating_sub(u64::from(BATCH));
-            let mut page = reader.read(|cell| {
-                cell.receipts_after(start, usize::from(BATCH))
-                    .map_err(Refusal::host)
-            })?;
-            page.retain(|receipt| receipt.body.commit_seq < before);
+            let page = reader.receipts(start, before)?;
             before = start.saturating_add(1);
             reader.spend(page.len())?;
+            gathered.sure = reader.surely_reduced(self.filters, &page)?;
             for receipt in page.into_iter().rev() {
                 let body = receipt.body;
                 let day = body.logical_time.div_euclid(DAY_MS);
-                if let Some(previous) = open.replace(day)
-                    && previous != day
-                {
-                    self.close_day(reader, previous, &mut reduced)?;
+                let previous = open.replace(day);
+                if previous != Some(day) {
+                    if let Some(previous) = previous {
+                        self.close_day(reader, previous, &mut gathered)?;
+                    }
+                    gathered.last = body.commit_seq;
                 }
+                gathered.first = body.commit_seq;
                 if body.logical_time < from || self.full() {
                     return Ok(());
                 }
-                self.receipt(reader, &body, &mut reduced)?;
+                self.receipt(reader, &body, &mut gathered)?;
             }
         }
         if let Some(day) = open {
-            self.close_day(reader, day, &mut reduced)?;
+            self.close_day(reader, day, &mut gathered)?;
         }
         Ok(())
     }
@@ -1270,7 +1448,42 @@ pub fn get_activity<E: SqlEngine>(
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_MS, Filters, Position};
+    use super::{DAY_MS, Filters, FirstKeys, Key, Position};
+    use std::collections::BTreeMap;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[hegel::test(crate::hegel_cases(200))]
+    fn every_round_takes_the_next_keys_with_their_oldest_version(tc: hegel::TestCase) {
+        let writes: Vec<(Key, u64)> = (0..tc.draw(crate::ints::<usize>(0, 40)))
+            .map(|_| {
+                let id = tc.draw(crate::ints::<u8>(0, 12)).to_string();
+                (("floor.Note".to_owned(), id), tc.draw(crate::ints(1, 9)))
+            })
+            .collect();
+        let mut oldest = BTreeMap::new();
+        for (key, version) in &writes {
+            let kept = oldest.entry(key.clone()).or_insert(*version);
+            *kept = (*kept).min(*version);
+        }
+        let most = tc.draw(crate::ints::<usize>(1, 14));
+        let mut keys = FirstKeys::new(most);
+        let (mut taken, mut last) = (Vec::new(), None);
+        loop {
+            for (key, version) in &writes {
+                if last.as_ref().is_none_or(|last| key > last) {
+                    keys.add(key.clone(), *version);
+                }
+            }
+            let (round, more) = keys.take();
+            assert!(round.len() <= most);
+            taken.extend(round);
+            if more.is_none() {
+                break;
+            }
+            last = more;
+        }
+        assert_eq!(taken, oldest.into_iter().collect::<Vec<_>>());
+    }
 
     #[test]
     fn the_scan_covers_whole_days_whatever_the_times_within_them() {
