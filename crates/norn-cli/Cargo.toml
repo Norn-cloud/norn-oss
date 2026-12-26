@@ -12,10 +12,11 @@ path = "src/main.rs"
 
 [features]
 default = []
+scenarios = ["norn-api/scenario-harness"]
 
 [dependencies]
 norn-ir = { path = "../norn-ir" }
-norn-api = { path = "../norn-api", features = ["datafusion", "scenario-harness"] }
+norn-api = { path = "../norn-api", features = ["datafusion", "native"] }
 norn-authoring = { path = "../norn-authoring" }
 norn-checker-wasm = { path = "../norn-checker-wasm" }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
@@ -44,6 +45,7 @@ nix = { version = "0.31.3", default-features = false, features = ["signal"] }
 tikv-jemallocator = { version = "0.8.0", features = ["unprefixed_malloc_on_supported_platforms"] }
 
 [dev-dependencies]
+norn-api = { path = "../norn-api", features = ["test-support"] }
 norn-testkit = { path = "../norn-testkit" }
 tempfile = "3.27.0"
 

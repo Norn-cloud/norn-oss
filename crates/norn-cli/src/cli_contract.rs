@@ -32,8 +32,23 @@ fn command(cmd: &clap::Command) -> Value {
         .collect();
     json!({ "args": args, "subcommands": subcommands })
 }
+#[cfg(not(feature = "scenarios"))]
+fn keep_recorded_scenarios(doc: &mut Value) {
+    let text = std::fs::read_to_string(SNAPSHOT).unwrap_or_default();
+    let snapshot: Value = serde_json::from_str(&text).unwrap_or_default();
+    let recorded = snapshot.pointer("/subcommands/test").cloned();
+    if let Some(slot) = doc.get_mut("subcommands") {
+        let mut subcommands: BTreeMap<String, Value> =
+            serde_json::from_value(slot.take()).unwrap_or_default();
+        let built = subcommands.insert("test".to_owned(), recorded.unwrap_or_default());
+        assert_eq!(built, None, "`norn test` needs the scenarios feature");
+        *slot = json!(subcommands);
+    }
+}
 fn contract() -> String {
     let mut doc = command(&super::Cli::command());
+    #[cfg(not(feature = "scenarios"))]
+    keep_recorded_scenarios(&mut doc);
     if let Some(obj) = doc.as_object_mut() {
         obj.insert("format".to_owned(), json!("norn-cli-contract/2"));
     }

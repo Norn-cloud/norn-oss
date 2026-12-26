@@ -162,6 +162,7 @@ pub(crate) enum Command {
     #[doc = " Copy an upstream pack into this project and lock its source."]
     Add(pack_lock::AddArgs),
     #[doc = " Run declarative scenario suites against an isolated in-memory local cell."]
+    #[cfg(feature = "scenarios")]
     Test(local::TestArgs),
     #[doc = " Run a loopback-only local HTTP/1.1 development cell."]
     Dev(local::DevArgs),
@@ -302,6 +303,7 @@ fn command_wants_json(command: &Command) -> bool {
         Command::Check(args) => args.output_format() != check_render::CheckFormat::Text,
         Command::Cell(args) => args.wants_json(),
         Command::Osi(args) => args.wants_json(),
+        #[cfg(feature = "scenarios")]
         Command::Test(args) => args.json,
         Command::Introspect(args) => args.json,
         Command::Perform(_) => true,
@@ -338,6 +340,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Dashboard(args) => authoring::execute_dashboard(&args),
         Command::Add(args) => pack_lock::execute(&args.into()),
         Command::Pack(args) => pack_lock::execute(&args),
+        #[cfg(feature = "scenarios")]
         Command::Test(args) => local::execute_test(&args),
         Command::Dev(args) => local::execute_dev(&args),
         Command::Serve(args) => local::execute_serve(&args),
@@ -589,20 +592,45 @@ fn source_digest(root: &Path) -> Result<String, String> {
     Ok(serde_json::json!({ "digest": digest, "files": files.len() }).to_string())
 }
 
+#[cfg(not(feature = "scenarios"))]
+fn explain_missing_scenarios(mut error: clap::Error) -> clap::Error {
+    use clap::error::{ContextKind, ContextValue};
+    let named = matches!(
+        error.get(ContextKind::InvalidSubcommand),
+        Some(ContextValue::String(name)) if name == "test"
+    );
+    let top_level = matches!(
+        error.get(ContextKind::Usage),
+        Some(ContextValue::StyledStr(usage))
+            if usage.to_string().split_whitespace().nth(2) == Some("[OPTIONS]")
+    );
+    if named && top_level {
+        let hint = "this build leaves out `norn test`; build norn-cli with `--features scenarios`";
+        let _previous = error.insert(
+            ContextKind::Suggested,
+            ContextValue::StyledStrs(vec![hint.into()]),
+        );
+    }
+    error
+}
+
 fn main() -> ExitCode {
     let Cli {
         cache,
         timings,
         command,
-    } = Cli::parse();
-    if matches!(
+    } = Cli::try_parse().unwrap_or_else(|error| {
+        #[cfg(not(feature = "scenarios"))]
+        let error = explain_missing_scenarios(error);
+        error.exit()
+    });
+    let cached = matches!(
         command,
-        Command::Check(_)
-            | Command::Compile(_)
-            | Command::Test(_)
-            | Command::Cell(_)
-            | Command::Explain(_)
-    ) {
+        Command::Check(_) | Command::Compile(_) | Command::Cell(_) | Command::Explain(_)
+    );
+    #[cfg(feature = "scenarios")]
+    let cached = cached || matches!(command, Command::Test(_));
+    if cached {
         cache::begin(cache, timings);
     }
     let total = cache::stage("total");
@@ -641,6 +669,22 @@ mod tests {
 
     fn digest(workspace: &TempWorkspace) -> Result<String, String> {
         super::source_digest(workspace.path())
+    }
+
+    #[cfg(not(feature = "scenarios"))]
+    #[test]
+    fn only_the_missing_test_command_names_its_feature() {
+        use clap::Parser as _;
+        for (line, named) in [
+            ("norn test --source . cases", true),
+            ("norn --no-cache test cases", true),
+            ("norn tset cases", false),
+            ("norn pack test", false),
+        ] {
+            let error = super::Cli::try_parse_from(line.split(' ')).unwrap_err();
+            let shown = super::explain_missing_scenarios(error).to_string();
+            assert_eq!(shown.contains("--features scenarios"), named, "{shown}");
+        }
     }
 
     #[test]

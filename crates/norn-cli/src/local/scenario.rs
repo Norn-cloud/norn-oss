@@ -2,8 +2,11 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub(super) mod boot;
+pub(super) mod explore;
 mod reveal;
 pub(super) mod seed;
+use boot::{boot_local_cell_with_seeds, collect_referenced_questions};
 use clap::Args;
 use norn_api::actions::ActionQuery;
 use norn_api::local_cell::{LocalActor, LocalCell, ScenarioCell};
@@ -17,10 +20,11 @@ use seed::SeedStep;
 
 use crate::authoring::CommandOutput;
 
+use super::BootFailure;
 use super::pack::{
-    InstalledBase, MAX_VISITED_ENTRIES, PackInput, PackLoadError, encode_definitions_change_body,
-    list_confined, read_confined_text,
+    InstalledBase, MAX_VISITED_ENTRIES, PackInput, PackLoadError, list_confined, read_confined_text,
 };
+use super::perform::encode_action_body;
 use super::scenario_assert::{
     StepExpect, check_action_result, check_apply_result, check_defs_result,
     check_get_object_result, check_list_objects_result, check_plan_result, check_preflight_result,
@@ -28,7 +32,6 @@ use super::scenario_assert::{
 };
 use super::scenario_parse::parse_scenario;
 use super::scenario_schema::scenario_json_schema;
-use super::{BootFailure, boot_local_cell_with_seeds, collect_referenced_questions};
 
 #[derive(Debug)]
 pub(super) struct ScenarioSource {
@@ -232,7 +235,7 @@ pub(crate) struct TestArgs {
     #[command(flatten)]
     pub(crate) selection: ScenarioSelection,
     #[command(flatten)]
-    pub(crate) explore: super::explore::ExploreArgs,
+    pub(crate) explore: explore::ExploreArgs,
     #[command(flatten)]
     pub(crate) pack: TestPack,
     #[command(flatten)]
@@ -313,7 +316,7 @@ fn execute_test_with_boundary(args: &TestArgs, boundary_root: Option<&Path>) -> 
         return CommandOutput::ok(scenario_json_schema());
     }
     if args.explore.explore.is_some() {
-        return super::explore::execute_explore_test(args, boundary_root);
+        return explore::execute_explore_test(args, boundary_root);
     }
     let inputs = match boundary_root {
         Some(root) => match args
@@ -857,22 +860,18 @@ pub(super) fn load_step_pack(
     })
 }
 
-pub(super) fn encode_action_body(
-    input: &RuntimeValue,
-    idempotency_key: &str,
-) -> Result<String, String> {
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct ActionBody<'a> {
-        idempotency_key: &'a str,
-        #[serde(flatten)]
-        input: &'a RuntimeValue,
+fn encode_definitions_change_body(
+    artifacts: &[Box<serde_json::value::RawValue>],
+    expected_version: Option<u64>,
+) -> String {
+    let items: Vec<&str> = artifacts.iter().map(|raw| raw.get()).collect();
+    match expected_version {
+        Some(version) => format!(
+            r#"{{"artifacts":[{}],"expectedVersion":{version}}}"#,
+            items.join(",")
+        ),
+        None => format!(r#"{{"artifacts":[{}]}}"#, items.join(",")),
     }
-    serde_json::to_string(&ActionBody {
-        idempotency_key,
-        input,
-    })
-    .map_err(|err| err.to_string())
 }
 
 fn collect_scenario_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, String> {

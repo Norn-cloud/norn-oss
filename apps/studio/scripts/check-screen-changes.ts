@@ -95,7 +95,10 @@ export function checkScreenChanges(dir: string) {
       "--org","local","--env","dev","--json"],{timeout:30000})
     let report:unknown
     try { report = JSON.parse(run.stdout.toString()) }
-    catch { throw Error("Screen scenario returned invalid native JSON") }
+    catch {
+      const detail = run.stderr.toString().replaceAll(temp,"scratch").trim().slice(0,1000)
+      throw Error("Screen scenario returned invalid native JSON" + (detail ? ": " + detail : ""))
+    }
     const checked = validateScreenRun(run.exitCode,report)
     if (checked !== steps.length) throw Error("Screen scenario returned an incomplete step set")
     return {checked:steps.length,accepted,refused:steps.length-accepted}

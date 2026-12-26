@@ -43,13 +43,15 @@ fn every_advertised_argument_round_trips_through_its_clap_argument() {
                     let c = vs[w.len().checked_rem(vs.len()).unwrap_or(0)];
                     (json!(c), vec![c.to_owned()])
                 }
+                #[cfg(feature = "scenarios")]
                 ParamKind::Flag => {
                     let on = w.len() > 1;
                     (json!(on), vec!["true".into(); usize::from(on)])
                 }
             };
+            let flag = value.is_boolean();
             arguments.insert(p.key.to_owned(), value);
-            sent.push((p.key, p.kind == ParamKind::Flag, texts));
+            sent.push((p.key, flag, texts));
         }
         let argv = build_argv(spec.op, args(&Value::Object(arguments)))
             .map_err(|r| r.explanation)?

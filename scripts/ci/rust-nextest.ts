@@ -105,10 +105,23 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
           ["cargo", "nextest", "--profile", nextestProfile, "run", "--no-fail-fast", ...testArgs, ...selection],
           { cwd, env },
         )
-        if (isRegularFile(junit)) {
-          yield* writeFileText(yield* recordPath(cwd, shard === "shard-2" ? "rust:tests-2" : "rust:tests-1"), yield* readFileText(junit))
+        let record = isRegularFile(junit) ? yield* readFileText(junit) : ""
+        let scenarioCode = 0
+        if (shard === "shard-2" && activePackagesFromScope(["norn-cli"], scope).length > 0) {
+          yield* removePath(junit)
+          scenarioCode = yield* runInherit(
+            [
+              "cargo", "nextest", "--profile", nextestProfile, "run", "--no-fail-fast", "--no-tests=fail", "--locked",
+              "--ignore-default-filter", "-p", "norn-cli", "--features", "scenarios",
+            ],
+            { cwd, env },
+          )
+          if (isRegularFile(junit)) record += yield* readFileText(junit)
         }
-        return code
+        if (record) {
+          yield* writeFileText(yield* recordPath(cwd, shard === "shard-2" ? "rust:tests-2" : "rust:tests-1"), record)
+        }
+        return code || scenarioCode
       }),
     )
   })

@@ -95,6 +95,8 @@ norn test --source registry/packs/cloud --org norn_cloud --env prod \
   registry/packs/cloud/scenarios/cloud.scenario.json
 ```
 
+`norn test` needs a CLI built with `--features scenarios`.
+
 The scenario covers the full lifecycle (request, provisioning, activation,
 drain, deletion, failure and retry), refusals of every non-reconciler role on
 reconciler transitions, invalid transitions (`requested → deleted`, leaving

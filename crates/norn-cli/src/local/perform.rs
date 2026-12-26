@@ -8,16 +8,14 @@ use norn_ir::RuntimeValue;
 use crate::authoring::CommandOutput;
 
 use super::pack::PackInput;
-use super::scenario::encode_action_body;
 use super::{boot_local_cell, format_refusal};
 
 const PERFORM_AFTER_HELP: &str = concat!(
-    "Runs one governed action against a local cell through the same admission, checker, kernel and access rules as `norn dev` and `norn test`.\n",
+    "Runs one governed action against a local cell through the same admission, checker, kernel and access rules as `norn dev`.\n",
     "With --db the cell is a SQLite file shared with `norn dev --db`; without it the cell is in memory and discarded.\n",
     "Example:\n",
     "  norn perform roster.week.open --source roster.ts --org org_demo --env dev --db roster.db \\\n",
     "    --actor planner-1 --role member --idempotency-key open-w49 --input '{\"week_id\": \"w49\"}'\n",
-    "Function receipts (solver results) are retained through `norn test` scenarios: see the retain_function_receipt step in `norn test --schema`.",
 );
 
 #[derive(Debug, Args)]
@@ -82,6 +80,24 @@ impl PerformArgs {
     fn caller(&self) -> Option<LocalActor> {
         LocalActor::asserted(&self.actor, self.roles.clone())
     }
+}
+
+pub(super) fn encode_action_body(
+    input: &RuntimeValue,
+    idempotency_key: &str,
+) -> Result<String, String> {
+    let mut body = input
+        .as_object()
+        .cloned()
+        .ok_or("the action input must be a JSON object")?;
+    let key = RuntimeValue::String(idempotency_key.to_owned());
+    if body.insert("idempotencyKey".to_owned(), key).is_some() {
+        return Err("the action input must not contain idempotencyKey".to_owned());
+    }
+    let bytes = RuntimeValue::Object(body)
+        .canonical_json()
+        .map_err(|error| error.to_string())?;
+    String::from_utf8(bytes).map_err(|error| error.to_string())
 }
 
 pub(crate) fn execute_perform(args: &PerformArgs) -> CommandOutput {

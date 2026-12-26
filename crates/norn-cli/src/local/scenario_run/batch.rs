@@ -12,12 +12,13 @@ use super::progress::Progress;
 use super::scenario_has_external_step_io;
 use crate::cache::{self, Entry, sha256_hex};
 use crate::local::pack::{LoadedPacks, PackInput, effective_base_paths};
+use crate::local::scenario::boot::{
+    append_scenario_seeds, collect_referenced_questions, install_scenario_questions,
+    load_boot_app_layer, load_boot_base_layers, scenario_refusal, scenario_start_ms,
+};
 use crate::local::scenario::seed::{SeedTargetKey, collect_seed_targets};
 use crate::local::scenario::{Scenario, ScenarioOutcome, run_started_scenario};
-use crate::local::{
-    BootFailure, append_scenario_seeds, collect_referenced_questions, install_scenario_questions,
-    load_boot_app_layer, load_boot_base_layers, local_scope, scenario_refusal, scenario_start_ms,
-};
+use crate::local::{BootFailure, local_scope};
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct BaseKey<'a> {

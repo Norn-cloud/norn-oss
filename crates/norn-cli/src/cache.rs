@@ -20,7 +20,7 @@ const CMD_RECORD_HEADER_LEN: usize = 1 + 4 + HASH_HEX_LEN;
 
 #[derive(Debug, Args)]
 pub(crate) struct CacheArgs {
-    #[doc = " Bypass the local compilation, checker, and scenario caches."]
+    #[doc = " Bypass the local caches."]
     #[arg(long, global = true)]
     no_cache: bool,
     #[doc = " Override the directory used for local cache entries."]
@@ -52,6 +52,7 @@ thread_local! {
 #[derive(Clone)]
 pub(crate) struct Context(Option<Arc<Invocation>>);
 
+#[cfg(feature = "scenarios")]
 impl Context {
     pub(crate) fn current() -> Self {
         INVOCATION.with_borrow(Clone::clone)
@@ -153,6 +154,7 @@ impl Drop for Stage {
     }
 }
 
+#[cfg(feature = "scenarios")]
 pub(crate) fn mark_parallel(name: &'static str) {
     stats(name, |stats| {
         stats.parallel = true;

@@ -811,7 +811,7 @@ fn exercise_live_websocket_client(
 
     let input =
         norn_ir::RuntimeValue::from_json_text(r#"{"ids":{"note":"live1"},"input":{}}"#).unwrap();
-    let create_body = super::scenario::encode_action_body(&input, "ws-create-1").unwrap();
+    let create_body = super::perform::encode_action_body(&input, "ws-create-1").unwrap();
     let mut http_client = TcpStream::connect(bound).unwrap();
     let _ht = http_client.set_read_timeout(Some(Duration::from_secs(5)));
     let post_req = format!(

@@ -9,8 +9,13 @@ From this checkout, try an editable project with a purchase request and independ
   norn version --json
   norn fmt --check .
   norn check --source . --foundation --strict-anchoring --forbid-structural-duplicates
-  norn test --source . --foundation tests
 )
+```
+
+The default CLI leaves out the scenario runner. A CLI built with `cargo build --release -p norn-cli --features scenarios` adds it:
+
+```sh
+(cd fixtures/examples/purchase-requests && norn test --source . --foundation tests)
 ```
 
 The example records a supplier, rejects a currency mismatch, allows only the requester to submit, denies self-approval and accepts an independent manager. The ERPNext snapshot is reference input. The scenario makes no network calls.
@@ -33,8 +38,8 @@ Two distinct CLIs ship in this repository:
 |---|---|---|
 | Source | `crates/norn-cli` | `tools/norn-ts` (`src/cli.ts`) |
 | Run it as | `target/release/norn`, `cargo run -p norn-cli --`, or an installed release | `bun tools/norn-ts/src/cli.ts codegen --ts <artifacts>` |
-| Commands | `check`, `compile`, `fmt`, `introspect`, `profile`, `question`, `dashboard`, `explain`, `test`, `dev`, `serve`, `perform`, `capabilities`, `mcp`, `cell`, `pack`, `add`, `openapi`, `osi`, `source-digest`, `version` | `codegen --ts`, `--version`, `--help` |
-| Use it to | compile (`@norn/authoring/v2` typed Core: `RuleIR v3`, `ActionContract v2`, `EntityIR v2`), check, test, explain, manage packs, and run local or self-hosted cells | generate deterministic TypeScript SDK declarations from admitted artifacts |
+| Commands | `check`, `compile`, `fmt`, `introspect`, `profile`, `question`, `dashboard`, `explain`, `dev`, `serve`, `perform`, `capabilities`, `mcp`, `cell`, `pack`, `add`, `openapi`, `osi`, `source-digest`, `version`, and `test` with `--features scenarios` | `codegen --ts`, `--version`, `--help` |
+| Use it to | compile (`@norn/authoring/v2` typed Core: `RuleIR v3`, `ActionContract v2`, `EntityIR v2`), check, explain, manage packs, and run local or self-hosted cells | generate deterministic TypeScript SDK declarations from admitted artifacts |
 
 Authoring references: [authoring handbook](docs/authoring/agent-handbook.md), [`@norn/authoring/v2` typed Core API](tools/norn-ts/src/v2/index.ts), and [v2 guide](crates/norn-authoring/README.md).
 
