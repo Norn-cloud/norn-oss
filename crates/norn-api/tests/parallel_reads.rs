@@ -177,6 +177,14 @@ struct Seen {
     answer: String,
 }
 
+struct Writing<'a>(&'a AtomicBool);
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 #[hegel::test(crate::hegel_cases(24))]
 fn a_parallel_read_answers_as_one_state_between_its_start_and_its_end(tc: hegel::TestCase) {
     let steps = tc.draw(
@@ -206,6 +214,7 @@ fn a_parallel_read_answers_as_one_state_between_its_start_and_its_end(tc: hegel:
     let (started, confirmed) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let done = AtomicBool::new(false);
     let logs = std::thread::scope(|scope| {
+        let writing = Writing(&done);
         let readers: Vec<_> = (0..6_usize)
             .map(|reader| {
                 let (cell, started, confirmed, done) = (&cell, &started, &confirmed, &done);
@@ -252,7 +261,7 @@ fn a_parallel_read_answers_as_one_state_between_its_start_and_its_end(tc: hegel:
             confirmed.fetch_add(1, Ordering::AcqRel);
             states.lock().unwrap().push(alone());
         }
-        done.store(true, Ordering::Release);
+        drop(writing);
         readers
             .into_iter()
             .map(|reader| reader.join().unwrap())
