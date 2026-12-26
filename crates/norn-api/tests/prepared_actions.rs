@@ -17,7 +17,6 @@ use serde_json::{Value, json, value::RawValue};
 use crate::cell_fixture::{demo_query, demo_scope};
 
 const APP: &str = include_str!("fixtures/prepared_actions.json");
-const TOO_LARGE: u64 = 2_000;
 
 #[derive(Debug, Clone, Copy)]
 enum Step {
@@ -29,22 +28,32 @@ enum Step {
     Restart,
 }
 
-fn writing(count: u64) -> Vec<Value> {
-    let mut artifacts: Vec<Value> = serde_json::from_str(APP).unwrap();
-    let rule = artifacts
+fn count_write(artifacts: &mut [Value]) -> &mut Value {
+    artifacts
         .iter_mut()
         .filter_map(|artifact| {
             artifact.pointer_mut("/payload/extensions/norn.v2~11.0.0/action/writes")
         })
         .flat_map(|writes| writes.as_array_mut().unwrap())
         .find(|write| write["property"] == "count")
-        .and_then(|write| write.pointer_mut("/rule/program/body/lets/0"))
-        .unwrap();
-    *rule = json!({
+        .unwrap()
+}
+
+fn writing(count: u64) -> Vec<Value> {
+    let mut artifacts: Vec<Value> = serde_json::from_str(APP).unwrap();
+    count_write(&mut artifacts)["rule"]["program"]["body"]["lets"][0] = json!({
         "id": 0,
         "op": {"kind": "const", "value": {"kind": "int", "value": count}},
         "ty": {"kind": "int", "lo": count, "hi": count}
     });
+    artifacts
+}
+
+fn writing_an_unknown_type(count: u64) -> Vec<Value> {
+    let mut artifacts = writing(count);
+    let object_type = &mut count_write(&mut artifacts)["objectType"];
+    assert!(object_type.is_string());
+    *object_type = json!("desk.Missing");
     artifacts
 }
 
@@ -62,9 +71,9 @@ fn open(folder: &Path, app: &[Box<RawValue>]) -> LocalCell {
     .unwrap_or_else(|refusal| panic!("{refusal:?}"))
 }
 
-fn publish(cell: &LocalCell, count: u64, version: Option<u64>) -> bool {
+fn publish(cell: &LocalCell, artifacts: &[Value], version: Option<u64>) -> bool {
     let owner = LocalActor::new("owner-1", vec!["owner".to_owned(), "admin".to_owned()]);
-    let body = json!({"artifacts": writing(count), "expectedVersion": version}).to_string();
+    let body = json!({"artifacts": artifacts, "expectedVersion": version}).to_string();
     cell.apply_definitions(&demo_query(), Some(&owner), &body)
         .is_ok()
 }
@@ -140,12 +149,12 @@ fn every_save_runs_the_installed_action(tc: hegel::TestCase) {
         match step {
             Step::Save => {}
             Step::Publish => {
-                assert!(publish(&cell, count, version));
+                assert!(publish(&cell, &writing(count), version));
                 installed = count;
             }
             Step::PublishWhileSaving => {
                 std::thread::scope(|scope| {
-                    let publishing = scope.spawn(|| publish(&cell, count, version));
+                    let publishing = scope.spawn(|| publish(&cell, &writing(count), version));
                     while !publishing.is_finished() {
                         check(&cell, &[installed, count]);
                     }
@@ -155,9 +164,11 @@ fn every_save_runs_the_installed_action(tc: hegel::TestCase) {
             }
             Step::RefusedAsOutdated => {
                 let outdated = version.map(|version| version.saturating_sub(1));
-                assert!(!publish(&cell, count, outdated));
+                assert!(!publish(&cell, &writing(count), outdated));
             }
-            Step::RefusedAsInvalid => assert!(!publish(&cell, TOO_LARGE, version)),
+            Step::RefusedAsInvalid => {
+                assert!(!publish(&cell, &writing_an_unknown_type(count), version));
+            }
             Step::Restart => {
                 drop(cell);
                 cell = open(folder.path(), &[]);
