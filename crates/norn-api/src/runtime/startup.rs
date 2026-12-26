@@ -291,10 +291,7 @@ mod tests {
         let store =
             norn_cell::engine::NativeEngine::open(&path, norn_cell::StoreOptions::default())?;
         store.execute(
-            &format!(
-                "UPDATE \"{}\" SET \"value\" = ?1 WHERE \"key\" = ?2",
-                norn_cell::system::META
-            ),
+            "UPDATE _norn_meta SET value = ?1 WHERE key = ?2",
             &[
                 SqlValue::Text(stamp),
                 SqlValue::Text(norn_cell::engine_release::STAMP_KEY.to_owned()),
