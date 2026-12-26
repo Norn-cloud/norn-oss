@@ -380,7 +380,7 @@ fn extract_read_rules(
 }
 
 fn compile_stage_pair(
-    stages: &mut RulesOnce<'_, '_, Stage>,
+    stages: &mut RulesOnce<'_, '_, Stage, String>,
     docs: Vec<AccessIr>,
     slice: bool,
 ) -> Result<Option<Compiled>, String> {
@@ -396,8 +396,8 @@ fn compile_stage_pair(
         .map(|doc| strip_row_conditions(doc, slice))
         .collect();
     Ok(Some(Compiled {
-        rows: stages.compile(docs, Stage::compile)?,
-        collection: stages.compile(collection, Stage::compile)?,
+        rows: stages.compile(docs)?,
+        collection: stages.compile(collection)?,
     }))
 }
 
@@ -552,7 +552,7 @@ impl DeclaredReads {
         let extracted = extract_read_rules(model, &interfaces, schemas.plain(), artifacts)?;
         let (mut reads, layers) = build_governance_layers(model, &types, &interfaces, &extracted);
         for layer in layers {
-            let mut stages = RulesOnce::over(&mut schemas);
+            let mut stages = RulesOnce::over(&mut schemas, Stage::compile);
             reads
                 .compiled
                 .push(compile_stage_pair(&mut stages, layer.clone(), false)?);
@@ -561,7 +561,7 @@ impl DeclaredReads {
                 .push(compile_stage_pair(&mut stages, layer, true)?);
         }
         if !extracted.generic.is_empty() {
-            let mut stages = RulesOnce::over(&mut schemas);
+            let mut stages = RulesOnce::over(&mut schemas, Stage::compile);
             reads.generic_compiled =
                 compile_stage_pair(&mut stages, extracted.generic.clone(), false)?;
             reads.generic_slice_compiled =
@@ -828,7 +828,7 @@ mod shared_rules_tests {
         });
         let mut schemas = AccessSchemas::new(&types, &[], &[], &[]);
         let mut separate = AccessSchemas::new(&types, &[], &[], &[]);
-        let mut shared = RulesOnce::over(&mut schemas);
+        let mut shared = RulesOnce::over(&mut schemas, Stage::compile);
         let mut seen: Vec<(String, Arc<Stage>)> = Vec::new();
         for _ in 0..tc.draw(crate::ints::<usize>(2, 8)) {
             let rules: Vec<Value> = (0..tc.draw(crate::ints::<usize>(1, 2)))
@@ -840,7 +840,7 @@ mod shared_rules_tests {
             .unwrap();
             let text = serde_json::to_string(&documents).unwrap();
             let alone = Stage::compile(&mut separate, &documents).unwrap();
-            let stage = shared.compile(documents, Stage::compile).unwrap();
+            let stage = shared.compile(documents).unwrap();
             assert_eq!(
                 stage.base.policy_set().to_cedar(),
                 alone.base.policy_set().to_cedar()

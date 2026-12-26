@@ -363,14 +363,10 @@ fn compile_policy_artifact(
         return None;
     }
     let attributes = schemas.scalars();
-    let mut rules = RulesOnce::over(schemas);
-    let mut compile = |access: &AccessIr| {
-        rules
-            .compile(vec![access.clone()], |schemas, documents| {
-                ActionPdp::compile(schemas, documents).ok_or(())
-            })
-            .ok()
-    };
+    let mut rules = RulesOnce::over(schemas, |schemas, documents| {
+        ActionPdp::compile(schemas, documents).ok_or(())
+    });
+    let mut compile = |access: &AccessIr| rules.compile(vec![access.clone()]).ok();
     let base = compile(&access)?;
     let confined = match confined_rules(model, reads, &access) {
         Some(confined) => Some(compile(&confined)?),

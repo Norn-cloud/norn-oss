@@ -86,28 +86,31 @@ impl<'a> AccessSchemas<'a> {
     }
 }
 
-pub(crate) struct RulesOnce<'s, 'a, T> {
+type Compile<'a, T, E> = fn(&mut AccessSchemas<'a>, &[AccessIr]) -> Result<T, E>;
+
+pub(crate) struct RulesOnce<'s, 'a, T, E> {
     schemas: &'s mut AccessSchemas<'a>,
+    compile: Compile<'a, T, E>,
     compiled: Vec<(Vec<AccessIr>, Arc<T>)>,
 }
 
-impl<'s, 'a, T> RulesOnce<'s, 'a, T> {
-    pub(crate) const fn over(schemas: &'s mut AccessSchemas<'a>) -> Self {
+impl<'s, 'a, T, E> RulesOnce<'s, 'a, T, E> {
+    pub(crate) const fn over(
+        schemas: &'s mut AccessSchemas<'a>,
+        compile: Compile<'a, T, E>,
+    ) -> Self {
         Self {
             schemas,
+            compile,
             compiled: Vec::new(),
         }
     }
 
-    pub(crate) fn compile<E>(
-        &mut self,
-        rules: Vec<AccessIr>,
-        compile: impl FnOnce(&mut AccessSchemas<'a>, &[AccessIr]) -> Result<T, E>,
-    ) -> Result<Arc<T>, E> {
+    pub(crate) fn compile(&mut self, rules: Vec<AccessIr>) -> Result<Arc<T>, E> {
         if let Some((_, same)) = self.compiled.iter().find(|(known, _)| *known == rules) {
             return Ok(Arc::clone(same));
         }
-        let compiled = Arc::new(compile(self.schemas, &rules)?);
+        let compiled = Arc::new((self.compile)(self.schemas, &rules)?);
         self.compiled.push((rules, Arc::clone(&compiled)));
         Ok(compiled)
     }
