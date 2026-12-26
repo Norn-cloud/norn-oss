@@ -191,17 +191,9 @@ impl ActionReferenceReads {
     }
 
     #[must_use]
-    pub fn matches_governing_laws(&self, laws: &[norn_ir::ArtifactEnvelope]) -> bool {
-        self.matches_governing_laws_and_settings(laws, &[])
-    }
-
-    #[must_use]
-    pub fn matches_governing_laws_and_settings(
-        &self,
-        laws: &[norn_ir::ArtifactEnvelope],
-        settings: &[norn_ir::ArtifactEnvelope],
-    ) -> bool {
-        Self::governing_laws_digest(laws.iter().chain(settings.iter()))
+    pub fn matches_governing_laws(&self, catalog: &crate::TypeCatalog<'_>) -> bool {
+        catalog
+            .governing_laws_digest()
             .is_some_and(|digest| digest == self.laws_digest)
     }
 
