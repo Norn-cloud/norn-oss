@@ -1080,6 +1080,7 @@ mod tests {
         Law(&'static str, &'static str),
         Link(Value),
         LinkField(Value),
+        TypedLinkField,
         Links(Value),
     }
 
@@ -1091,7 +1092,8 @@ mod tests {
         let id = "depot.Crate.entity";
         let cardinality = json!({"from": "many", "required": false, "to": "one"});
         found(&mut pack, id, "/payload/objectType")?["links"] = json!([
-            {"id": "held", "target": "depot.Mandate", "cardinality": cardinality}
+            {"id": "held", "target": "depot.Mandate", "cardinality": cardinality,
+             "properties": [{"id": "since", "type": {"kind": "text"}}]}
         ]);
         found(&mut pack, id, &format!("{OBJECT_FORM}/object"))?["links"] =
             json!({"held": {"target": "depot.Mandate", "cardinality": cardinality}});
@@ -1110,6 +1112,10 @@ mod tests {
             .ok_or("no amount")?;
         if !matches!(stated, Stated::ObjectType) {
             without(property, "markings")?;
+        }
+        if matches!(stated, Stated::TypedLinkField) {
+            let field = "/payload/objectType/links/0/properties/0";
+            found(&mut pack, id, field)?["markings"] = json!(["depot.private"]);
         }
         let object = found(&mut pack, id, &format!("{OBJECT_FORM}/object"))?;
         if matches!(stated, Stated::ObjectType | Stated::Interface(_)) {
@@ -1238,6 +1244,7 @@ mod tests {
             Stated::ObjectType | Stated::ObjectForm => false,
             Stated::Unnamed
             | Stated::Undeclared
+            | Stated::TypedLinkField
             | Stated::Links(_)
             | Stated::Extends(..)
             | Stated::Law(..) => true,
@@ -1276,7 +1283,7 @@ mod tests {
             assert_eq!(told.len(), parts, "{told:?}");
             let on_a_link = matches!(
                 stated,
-                Stated::Link(_) | Stated::LinkField(_) | Stated::Links(_)
+                Stated::Link(_) | Stated::LinkField(_) | Stated::TypedLinkField | Stated::Links(_)
             );
             for line in &told {
                 assert_eq!(
@@ -1411,6 +1418,7 @@ mod tests {
             Stated::Link(json!("depot.private")),
             Stated::LinkField(json!([])),
             Stated::LinkField(json!(["depot.private"])),
+            Stated::TypedLinkField,
             Stated::Links(json!([
                 {"id": "held", "target": "depot.Mandate", "markings": ["depot.private"]}
             ])),

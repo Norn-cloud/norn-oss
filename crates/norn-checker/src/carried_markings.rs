@@ -94,32 +94,56 @@ fn direct<'a>(
 }
 
 #[derive(Default)]
-struct SharedTypes<'a>(BTreeMap<&'a str, Vec<&'a SharedWire>>);
+pub(crate) struct SharedTypes<'a>(BTreeMap<&'a str, Vec<&'a SharedWire>>);
 
 impl<'a> SharedTypes<'a> {
-    fn of(payloads: &'a [EntityMarkings]) -> Self {
+    pub(crate) fn of(payloads: impl IntoIterator<Item = &'a EntityMarkings>) -> Self {
         let mut shared = Self::default();
-        for definition in payloads.iter().flat_map(|payload| &payload.property_types) {
+        let payloads = payloads.into_iter();
+        for definition in payloads.flat_map(|payload| &payload.property_types) {
             let same = shared.0.entry(definition.name.as_str()).or_default();
             same.push(definition);
         }
         shared
     }
 
-    fn used<'b>(&'b self, property: &str, uses: impl IntoIterator<Item = &'b str>) -> Statements {
-        let mut found = Statements::new();
+    fn reached<'b>(
+        &'b self,
+        uses: impl IntoIterator<Item = &'b str>,
+    ) -> Vec<(&'b str, &'b SharedWire)> {
+        let mut found = Vec::new();
         let mut seen = BTreeSet::new();
         let mut pending: Vec<&str> = uses.into_iter().collect();
         while let Some(name) = pending.pop() {
             if seen.insert(name) {
                 for definition in self.0.get(name).into_iter().flatten() {
-                    let stated = StatedIn::SharedType(name.to_owned());
-                    found.extend(direct(&stated, Some(property), &definition.markings));
+                    found.push((name, *definition));
                     pending.extend(definition.shape.shared_types());
                 }
             }
         }
         found
+    }
+
+    pub(crate) fn marked<'b>(
+        &'b self,
+        uses: impl IntoIterator<Item = &'b str>,
+    ) -> BTreeSet<&'b str> {
+        self.reached(uses)
+            .into_iter()
+            .filter(|(_, definition)| !definition.markings.is_empty())
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    fn used<'b>(&'b self, property: &str, uses: impl IntoIterator<Item = &'b str>) -> Statements {
+        self.reached(uses)
+            .into_iter()
+            .flat_map(|(name, definition)| {
+                let stated = StatedIn::SharedType(name.to_owned());
+                direct(&stated, Some(property), &definition.markings)
+            })
+            .collect()
     }
 
     fn named(&self, stated: &StatedIn, properties: &[NamedWire]) -> Statements {

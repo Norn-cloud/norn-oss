@@ -34,6 +34,14 @@ pub struct TypeWire {
     pub markings: Vec<MarkingId>,
     #[serde(default)]
     pub properties: Vec<NamedWire>,
+    #[serde(default)]
+    pub links: Vec<LinkWire>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LinkWire {
+    #[serde(default)]
+    pub properties: Vec<NamedWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,7 +107,7 @@ pub fn texts<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
     }
 }
 
-const MARKED_LINK: &str = "marks a link or a field of a link. A marking here has no effect and doesn't hide the link. Mark a field of the type, the type or its interface instead";
+pub const MARKED_LINK: &str = "marks a link or a field of a link. A marking here has no effect and doesn't hide the link. Mark a field of the type, the type or its interface instead";
 const LINKS_SHAPE: &str =
     "needs an object of links. A marking here has no effect and doesn't hide the link";
 const LINK_SHAPE: &str = "needs an object. A marking here has no effect and doesn't hide the link";
@@ -274,6 +282,8 @@ pub struct ExtensionWire {
     pub target: String,
     #[serde(default)]
     pub properties: Vec<NamedWire>,
+    #[serde(default)]
+    pub links: Vec<LinkWire>,
 }
 
 #[derive(Debug, Deserialize)]
