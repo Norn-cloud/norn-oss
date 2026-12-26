@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Arbitrary, Effect, between, checkProperty, constantFrom, literals } from "../../../tools/norn-ts/test/property.ts"
 import { receivables } from "../exact/receivables.ts"
+import { reportKeeper, shownReport } from "../exact/shown-reports.ts"
 import { workStream } from "../exact/studio-work-stream.ts"
 import { loadQueue, unavailableQueue } from "../exact/work-actions.ts"
 import { workSession, type Send } from "../exact/work-session.ts"
@@ -194,11 +195,15 @@ async function play(input: Case) {
     for (const hear of queue.streams.splice(0)) hear({ type: "error", data: "", ...end })
     await screen.settle()
   }
+  const open = () => reportKeeper()("report", "opened")
+  const hidden = (moment: string) => assert(!shownReport("report"), "An opened report stayed " + moment)
   const hold = (moment: string, ids: readonly string[] = ["work-import"]) => {
     for (const id of ids) assert(screen.find(id), `${id} closed ${moment}: ${screen.text()}`)
   }
   const apply = async (moment: string, changes: readonly Update[], ids?: readonly string[]) => {
     for (const change of changes) {
+      const checked = !queue.lost && ["session outage", "session limit", "unreachable host"].includes(change)
+      if (checked) open()
       if (change in drops) await cut(drops[change as keyof typeof drops])
       else if (change === "requested refresh") await screen.press("work-refresh")
       else {
@@ -206,6 +211,7 @@ async function play(input: Case) {
         else queue.read = change === "recovery" ? "whole" : change as Queue["read"]
         await bump()
       }
+      if (checked) hidden(`after a ${change} ${moment}`)
       hold(`by a ${change} ${moment}`, ids)
     }
   }
@@ -272,13 +278,17 @@ async function play(input: Case) {
       await closed("after its record was withdrawn")
     } else if (input.ending === "denied read") {
       queue.read = input.denial
+      open()
       await screen.press("work-refresh")
       assert(!screen.find("work-import"), "The import stayed after a read reported " + input.denial)
+      hidden("after a read reported " + input.denial)
       await closed("after a denied read")
     } else if (input.ending === "revoke" && !queue.lost || input.ending === "refused stream" && !queue.lost) {
+      open()
       if (input.ending === "revoke") await bump("revoked")
       else await cut({ kind: "Response", status: input.refusal })
       assert(!screen.find("work-import"), "The import stayed after access was withdrawn")
+      hidden("after access was withdrawn")
       gone("after access was withdrawn")
     } else return false
     return true

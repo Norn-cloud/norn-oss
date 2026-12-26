@@ -226,7 +226,9 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
 }
 
 export function unavailableQueue(error: unknown) {
-  return { labels:[], available: false, denied: error instanceof AccessEnded, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
+  const denied = error instanceof AccessEnded
+  if (denied) hideProtected()
+  return { labels:[], available: false, denied, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], sampleImport:false, empty: "", detail: [], offers: [], stamp: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "" }
 }
 
