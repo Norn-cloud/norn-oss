@@ -113,7 +113,9 @@ pub use error::CellError;
 pub use fork::{ForkEngine, ForkPin, ForkState, StoreImage, adopt_fork};
 pub use fork_evidence::{verify_main_export_record, verify_main_receipt};
 pub use function_receipt::ResultAuthority;
-pub use history::{FactSnapshot, FactVersionEvidence, HistoricalEvidence, KnowledgeCutoff};
+pub use history::{
+    FactSnapshot, FactVersionEvidence, HistoricalEvidence, KnowledgeCutoff, ProvenObject,
+};
 pub use host::{ClaimOutcome, CommitRecord, Responder, Settlement, SqliteCell};
 pub use install_backfill::BackfillActionCall;
 pub use mapping_process::{MappingOutcome, QuarantineFieldMismatch, QuarantineReason};
