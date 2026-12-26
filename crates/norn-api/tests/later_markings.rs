@@ -320,10 +320,27 @@ const CARD: &str = "sample.Card";
 const SCAN: &str = "sample.Scan";
 
 fn with_gold(mut documents: Vec<Value>) -> Result<Vec<Value>, Failure> {
+    for (id, path) in [
+        ("sample.Card.entity", "/payload/objectType/properties/0"),
+        ("sample.Carded.entity", "/payload/interface/properties/0"),
+    ] {
+        let field = documents
+            .iter_mut()
+            .find(|document| document["artifactId"] == id)
+            .and_then(|document| document.pointer_mut(path));
+        if let Some(field) = field {
+            field["constraints"]["nullable"] = json!(true);
+        }
+    }
     let card = documents
-        .iter()
-        .find(|document| document["artifactId"] == "sample.Card.entity");
-    let mut gold = card.ok_or("no card")?.clone();
+        .iter_mut()
+        .find(|document| document["artifactId"] == "sample.Card.entity")
+        .ok_or("no card")?;
+    let kind = card
+        .pointer_mut("/payload/extensions/norn.v2~11.0.0/object/properties/cost/type")
+        .ok_or("no cost")?;
+    *kind = json!({"kind": "option", "inner": kind.take()});
+    let mut gold = card.clone();
     gold["artifactId"] = json!("sample.Gold.entity");
     gold["name"] = json!("Gold");
     gold["payload"]["objectType"] = json!({"name": GOLD, "extends": CARD, "properties": []});
