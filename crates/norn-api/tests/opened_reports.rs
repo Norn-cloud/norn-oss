@@ -383,12 +383,14 @@ fn shelf(
     }
     let store = kept(path)?;
     for (index, (marked, _)) in items.iter().enumerate() {
-        let held = store
+        let item = format!("item-{index}");
+        let (held, record) = store
             .read()
-            .effective_markings(MAIN_WORLD, ITEM, &format!("item-{index}"), None)?
+            .field_and_occurrence_markings(MAIN_WORLD, ITEM, &item, None)?
             .ok_or("an item has no markings")?;
         let on = |field: &str| held.get(field).is_some_and(|ids| !ids.is_empty());
-        assert_eq!((on("grade"), on("label"), on("")), (*marked, false, false));
+        assert_eq!((on("grade"), on("label")), (*marked, false));
+        assert!(record.is_empty(), "{record:?}");
     }
     drop(store);
     opened(path, &[])
