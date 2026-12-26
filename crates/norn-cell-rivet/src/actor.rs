@@ -30,7 +30,6 @@ const TURNS_PER_WAKE: usize = 64;
 
 static RESOLVER: OnceLock<Arc<PrincipalResolver>> = OnceLock::new();
 static LIVE_UPDATES: OnceLock<bool> = OnceLock::new();
-static CHECKPOINT_KEY: OnceLock<Option<norn_cell::CheckpointKey>> = OnceLock::new();
 
 #[doc = "`pub fn install_resolver(resolver: Arc<PrincipalResolver>)`"]
 pub fn install_resolver(resolver: Arc<PrincipalResolver>) {
@@ -46,11 +45,6 @@ pub(crate) fn live_updates() -> bool {
     LIVE_UPDATES.get().copied().unwrap_or(false)
 }
 
-#[doc = "`pub fn install_checkpoint_key(key: Option<norn_cell::CheckpointKey>)`"]
-pub fn install_checkpoint_key(key: Option<norn_cell::CheckpointKey>) {
-    let _installed = CHECKPOINT_KEY.set(key);
-}
-
 fn resolver() -> Arc<PrincipalResolver> {
     Arc::clone(RESOLVER.get_or_init(|| {
         Arc::new(PrincipalResolver {
@@ -59,10 +53,6 @@ fn resolver() -> Arc<PrincipalResolver> {
             jwks: None,
         })
     }))
-}
-
-fn checkpoint_key() -> Option<norn_cell::CheckpointKey> {
-    CHECKPOINT_KEY.get().copied().flatten()
 }
 
 #[must_use]
@@ -118,7 +108,6 @@ impl Actor for CellActor {
         let cell = CellThread::spawn(
             ctx.sql().clone(),
             tokio::runtime::Handle::current(),
-            checkpoint_key(),
             Arc::clone(&resolver),
         )?;
         Ok(Self {

@@ -43,7 +43,7 @@ export const hostBindings: CoveredBinding[] = [
   {id:"workQueue",name:"workQueue",effect:"read",arity:queueArity,min_arity:queueArity,arguments:[t,t,t,t,n,t],surfaces:web,covers:[]},
   {id:"checkStep",name:"checkStep",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web,covers:[]},
   {id:"submitStep",name:"submitStep",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web,covers:[]},
-  {id:"showProtected",name:"showProtected",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web,covers:render("route:POST /v1/objects/{type}/{id}/reveal")},
+  {id:"showProtected",name:"showProtected",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web,covers:render("route:POST /v1/objects/{type}/{id}/reveal","route:POST /v1/views/reveal")},
   {id:"inspectImport",name:"inspectImport",effect:"read",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web,covers:[]},
   {id:"recordImport",name:"recordImport",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web,covers:[]},
   {id:"ontology",name:"ontology",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:["preview","web"],covers:[]},

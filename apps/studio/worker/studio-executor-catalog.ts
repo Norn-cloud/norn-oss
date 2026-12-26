@@ -209,12 +209,14 @@ async function catalog(defs:Installed|null,native:Tool[],extra:Tool[],send:Send,
       const result = await send("/v1/views/"+id+"?limit="+count)
       if (result.viewId !== id || !Array.isArray(result.rows) || result.rows.length > count ||
           result.rows.some(row=>!record(row) || Object.keys(row).some(k=>!columns.some(c=>c.name === k)))) refuse()
-      return {rows:result.rows}
+      const withheld = result.withheld ?? []
+      if (!Array.isArray(withheld) || withheld.some(k=>!columns.some(c=>c.name === k))) refuse()
+      return {rows:result.rows,withheld}
     }
     try { await run({limit:1}) } catch { continue }
     add({path:"tools."+id,summary:"Read "+id,requiresConfirmation:false,
       inputSchema:schema({limit:{type:"integer",minimum:1,maximum:limit}},[]),
-      outputSchema:schema({rows:{type:"array",items:schema(Object.fromEntries(columns.map(c=>[c.name,{}])))}}),run})
+      outputSchema:schema({rows:{type:"array",items:schema(Object.fromEntries(columns.map(c=>[c.name,{}])),[])},withheld:{type:"array",items:{type:"string"}}}),run})
   }
   return {entries,bindings:[...bindings]}
 }
