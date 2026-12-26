@@ -71,6 +71,8 @@ An action that creates a record answers `action.id_unavailable` for every id it 
 
 An action whose save isn't confirmed can answer `action.save_unconfirmed` with `retryable: true`. The action may have been saved. Send the same request with the same idempotency key again, so it is not saved twice.
 
+An action answers `commit.link_conflict`, `commit.link_read_conflict` or `commit.predicate_read_conflict` with `retryable: true` when a link or a list it used changed before it was saved. Nothing was saved. Send the same request again.
+
 The foundation no longer holds the `analytics.study.*`, `bi.certified_metric.*` and `data.quality_case.*` actions. No engine ran them. The record types stay. Declare your own actions on them with `@norn/authoring/v2`.
 
 A rule that compares a field with the caller's own id (`{ principal: "subject_id" }`) needs a verified sign-in. `norn serve --oidc-issuer` and `--jwks-url` give one. `norn dev` and `--token-file` take the id from a header, so such a rule permits none of their callers. The start log and `norn check` name these rules, and so does the log of a hosted cell that accepts a shared token.

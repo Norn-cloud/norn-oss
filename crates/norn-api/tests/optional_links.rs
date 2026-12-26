@@ -22,12 +22,14 @@ use serde_json::{Value, json};
 use crate::action_cell::{admitted_install, admitted_store_on};
 use crate::carried_markings::Failure;
 use crate::cell_fixture::{demo_scope, put_row, writes};
-use crate::query_support::governed::GovernedCommit as _;
+use crate::query_support::governed::commit_owned;
 
 #[path = "optional_effects.rs"]
 mod effects;
+#[path = "optional_moves.rs"]
+mod moves;
 
-type Cell = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, NativeEngine>;
+type Cell = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, moves::Moving>;
 
 const MARKING: &str = "yard.private";
 const FORM: &str = "/payload/extensions/norn.v2~11.0.0";
@@ -246,6 +248,8 @@ struct Yard {
     last: Vec<FactKey>,
     asked: u64,
     ends: Vec<(End, usize)>,
+    next: moves::Next,
+    untouched: bool,
 }
 
 const ROUNDS: usize = 360;
@@ -298,7 +302,9 @@ impl Yard {
     ) -> Result<Self, Failure> {
         let open = || NativeEngine::open(stored, StoreOptions::default());
         let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(json!(plain))?;
-        let mut store = admitted_store_on(open()?, plain, |model| {
+        let next = moves::Next::default();
+        let engine = moves::Moving::new(open()?, &next);
+        let store = admitted_store_on(engine, plain, |model| {
             norn_api::kernel_set::prepare_action_model_for(model, &artifacts)
         });
         let mut batch = writes(demo_scope().key(), 2, Vec::new());
@@ -353,7 +359,7 @@ impl Yard {
                 }
             }
         }
-        store.commit(&batch)?;
+        let (mut store, _) = commit_owned(store, &batch)?;
         let engine = open()?;
         lose_targets(&engine, gone)?;
         if let Some(marked) = marked {
@@ -388,6 +394,8 @@ impl Yard {
             last: Vec::new(),
             asked: 0,
             ends: ends.iter().map(|end| (*end, 0)).collect(),
+            next,
+            untouched: true,
         })
     }
 
@@ -424,11 +432,26 @@ impl Yard {
             ids.extend(["from", "to"].map(|purse| (purse, purse.to_owned())));
         }
         *used = used.saturating_add(1);
+        let case = FactKey::new(CASE, ids["case"].clone());
+        if let Some(code) = self.ask(asked, (cleared, releases), (&case, &ids))? {
+            return Ok(code);
+        }
+        let values = self.cell.load(&case)?.values;
+        let values = values.ok_or("the record is gone")?;
+        let copied = values.get("copied");
+        let copied = copied.filter(|value| !matches!(value, RuntimeValue::Null));
+        Ok(format!("{:?} {copied:?}", values.get("seen")))
+    }
+
+    fn ask(
+        &mut self,
+        asked: &Asked,
+        (cleared, releases): (bool, bool),
+        (about, ids): (&FactKey, &BTreeMap<&str, String>),
+    ) -> Result<Option<String>, Failure> {
         let key = format!("look-{}", self.asked);
-        self.last = vec![
-            FactKey::new(CASE, ids["case"].clone()),
-            FactKey::new(ACTION_CALL_TYPE, format!("yard.look/{key}")),
-        ];
+        let recorded = FactKey::new(ACTION_CALL_TYPE, format!("yard.look/{key}"));
+        self.last = vec![about.clone(), recorded];
         self.asked = self.asked.saturating_add(1);
         let RuntimeValue::Object(input) = serde_json::from_value(json!({"ids": ids, "input": {}}))?
         else {
@@ -465,21 +488,25 @@ impl Yard {
             cleared,
             releases,
         };
+        let before = self.cell.owner().read().head_commit_seq()?;
+        let changes = self.next.ready();
         let prepared = preflight_action(&mut self.cell, &catalog, &call, &caller);
         let prepared = prepared.err().map(|refusal| refusal.refusal().code);
-        let saved = commit_action(&mut self.cell, &catalog, &call, &caller);
+        assert_eq!(self.next.ready(), changes, "changed before the save");
+        let mut saved = commit_action(&mut self.cell, &catalog, &call, &caller);
+        self.untouched = self.cell.owner().read().head_commit_seq()? == before
+            && self.cell.load(&self.last[1])?.values.is_none();
+        if changes {
+            let refusal = saved.err().ok_or("the change was not noticed")?.refusal();
+            assert!(self.untouched, "a refused action was saved");
+            moves::conflicted(&refusal, about);
+            saved = commit_action(&mut self.cell, &catalog, &call, &caller);
+        }
         let refused = saved.err().map(|refusal| refusal.refusal().code);
         if prepared != refused.clone().filter(|code| code != CLASSIFIED) {
-            return Ok(format!("prepared {prepared:?}, saved {refused:?}"));
+            return Ok(Some(format!("prepared {prepared:?}, saved {refused:?}")));
         }
-        if let Some(code) = refused {
-            return Ok(code);
-        }
-        let state = self.cell.load(&FactKey::new(CASE, ids["case"].clone()))?;
-        let values = state.values.ok_or("the record is gone")?;
-        let copied = values.get("copied");
-        let copied = copied.filter(|value| !matches!(value, RuntimeValue::Null));
-        Ok(format!("{:?} {copied:?}", values.get("seen")))
+        Ok(refused)
     }
 }
 
