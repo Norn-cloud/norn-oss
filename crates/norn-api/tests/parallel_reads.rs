@@ -92,6 +92,10 @@ fn plain(mut answer: HttpResponse) -> String {
 }
 
 fn ask(reads: &Reads<'_, NativeEngine>, question: Question) -> String {
+    plain(answer(reads, question))
+}
+
+fn answer(reads: &Reads<'_, NativeEngine>, question: Question) -> HttpResponse {
     let actor = LocalActor::new("reader-1", vec!["reader".to_owned()]);
     let (scope, user) = (demo_query(), Some("reader-1"));
     let list = |access: &dyn ObjectAccess| {
@@ -110,7 +114,7 @@ fn ask(reads: &Reads<'_, NativeEngine>, question: Question) -> String {
             |row| HttpResponse::disclosed(&row),
         )
     };
-    plain(with_actor(Some(&actor), || match question {
+    with_actor(Some(&actor), || match question {
         Question::List => list(&PolicyObjectAccess),
         Question::One(id) => one(id, &PolicyObjectAccess),
         Question::ByRecord => list(&EvenCountsOnly),
@@ -120,7 +124,7 @@ fn ask(reads: &Reads<'_, NativeEngine>, question: Question) -> String {
                 |refusal| HttpResponse::refusal(&refusal),
                 |rows| HttpResponse::json(200, serde_json::to_string(&rows).unwrap()),
             ),
-    }))
+    })
 }
 
 fn publish(cell: &LocalCell, set: &str) {
@@ -188,7 +192,14 @@ fn a_parallel_read_answers_as_one_state_between_its_start_and_its_end(tc: hegel:
     let alone = || -> Answers {
         QUESTIONS
             .iter()
-            .map(|question| ask(&cell.host().reads_with_writes(), *question))
+            .map(|question| {
+                let with_writes = answer(&cell.host().reads_with_writes(), *question);
+                for _ in 0..2 {
+                    let beside = answer(&cell.host().reads(), *question);
+                    assert_eq!(beside.body, with_writes.body, "{question:?} between saves");
+                }
+                plain(with_writes)
+            })
             .collect()
     };
     let states = Mutex::new(vec![alone()]);
