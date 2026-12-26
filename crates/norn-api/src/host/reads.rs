@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ops::Deref;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -34,6 +34,7 @@ pub(crate) struct ReadPool<E: SqlEngine> {
 struct Lease<E: SqlEngine> {
     pool: Arc<ReadPool<E>>,
     store: Option<HostStore<E>>,
+    failed: Cell<bool>,
 }
 
 fn try_again(code: &'static str, message: &'static str, detail: &'static str) -> Refusal {
@@ -56,6 +57,10 @@ fn expired() -> Refusal {
         "the read took too long",
         "repeat the read, or ask for less; a page is never returned in part",
     )
+}
+
+fn broken(refusal: &Refusal) -> bool {
+    refusal.status == http::StatusCode::INTERNAL_SERVER_ERROR.as_u16()
 }
 
 fn refused(error: CellError) -> Refusal {
@@ -129,13 +134,16 @@ impl<E: SqlEngine> ReadPool<E> {
         let mut lease = Lease {
             pool: Arc::clone(self),
             store: self.claim()?,
+            failed: Cell::new(true),
         };
         let store = match lease.store.take() {
             Some(store) => store,
             None => self.source.connect().map_err(refused)?,
         };
         let store = lease.store.insert(store);
-        let identity = self.source.begin(store, LONGEST_READ).map_err(refused)?;
+        let begun = self.source.begin(store, LONGEST_READ).map_err(refused);
+        lease.failed.set(begun.as_ref().is_err_and(broken));
+        let identity = begun?;
         if rules
             .into_iter()
             .any(|rules| rules.is_some() && rules != identity.as_ref())
@@ -160,16 +168,15 @@ impl<E: SqlEngine> ReadPool<E> {
 
 impl<E: SqlEngine> Drop for Lease<E> {
     fn drop(&mut self) {
-        let store = self.store.take();
-        if let Some(store) = &store {
-            store.end_snapshot();
-        }
+        let mut store = self.store.take();
+        let spent = store.take_if(|store| !store.end_snapshot() || self.failed.get());
         let mut held = self.pool.connections();
         match store {
             Some(store) => held.idle.push((store, Instant::now())),
             None => held.open = held.open.saturating_sub(1),
         }
         drop(held);
+        drop(spent);
         self.pool.freed.notify_all();
     }
 }
@@ -243,19 +250,20 @@ impl<E: SqlEngine> Reads<'_, E> {
             self.lease.replace(Some(lease));
         }
         let held = self.lease.borrow();
-        let store = held
+        let (lease, store) = held
             .as_ref()
-            .and_then(|lease| lease.store.as_ref())
+            .and_then(|lease| Some((lease, lease.store.as_ref()?)))
             .ok_or_else(crate::object_routes::snapshot_unavailable)?;
         if store.snapshot_expired() {
             return Err(expired());
         }
-        read(store).map_err(|refusal| {
-            if store.snapshot_expired() {
-                expired()
-            } else {
-                refusal
-            }
-        })
+        let answer = read(store);
+        if store.snapshot_expired() {
+            return Err(expired());
+        }
+        if answer.as_ref().is_err_and(broken) {
+            lease.failed.set(true);
+        }
+        answer
     }
 }

@@ -251,7 +251,9 @@ pub trait SqlEngine {
     fn begin_snapshot(&self, _: std::time::Duration) -> Result<(), CellError> {
         Err(state::snapshot_unavailable())
     }
-    fn end_snapshot(&self) {}
+    fn end_snapshot(&self) -> bool {
+        true
+    }
     fn snapshot_expired(&self) -> bool {
         false
     }
@@ -497,6 +499,7 @@ mod native {
         checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
         state: Arc<StoreState>,
         shared_path: Option<PathBuf>,
+        write_ahead: Cell<bool>,
         seen: Cell<Option<(i64, u64)>>,
         rebuilt: Cell<bool>,
         held: Cell<Option<(u64, u64)>>,
@@ -591,6 +594,7 @@ mod native {
                 checkpoint_key: None,
                 state,
                 shared_path: None,
+                write_ahead: Cell::new(false),
                 seen: Cell::new(None),
                 rebuilt: Cell::new(false),
                 held: Cell::new(None),
@@ -923,7 +927,8 @@ mod native {
             self.checkpoint_key
         }
         fn reader_source(&self) -> Option<ReaderSource> {
-            self.shared_path.clone().map(|path| ReaderSource {
+            let path = self.shared_path.clone().filter(|_| self.write_ahead.get());
+            path.map(|path| ReaderSource {
                 path,
                 state: Arc::clone(&self.state),
                 checkpoint_key: self.checkpoint_key,
@@ -944,7 +949,9 @@ mod native {
             Ok(engine)
         }
         fn begin_snapshot(&self, longest: Duration) -> Result<(), CellError> {
-            self.end_snapshot();
+            if !self.end_snapshot() {
+                return Err(state::snapshot_unavailable());
+            }
             let _turn = self.state.opening();
             let opened = || -> Result<(u64, u64), CellError> {
                 let changes = reader::begin(&self.conn, &self.state, &self.began)?;
@@ -964,15 +971,15 @@ mod native {
                     Ok(())
                 }
                 Err(error) => {
-                    self.end_snapshot();
+                    let _usable = self.end_snapshot();
                     Err(error)
                 }
             }
         }
-        fn end_snapshot(&self) {
+        fn end_snapshot(&self) -> bool {
             *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = None;
             self.held.set(None);
-            reader::end(&self.conn, self.began.replace(false));
+            reader::end(&self.conn, self.began.replace(false))
         }
         fn snapshot_expired(&self) -> bool {
             passed(&self.deadline)
@@ -996,9 +1003,10 @@ mod native {
         }
         fn admitted(&self) -> Result<(), CellError> {
             if let Some(mode) = self.journal_mode.take() {
-                let _applied: String =
+                let applied: String =
                     self.conn
                         .query_row(&format!("PRAGMA journal_mode = {mode}"), [], |r| r.get(0))?;
+                self.write_ahead.set(applied.eq_ignore_ascii_case("wal"));
             }
             Ok(())
         }

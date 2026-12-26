@@ -153,7 +153,7 @@ fn a_count_is_the_lists_total_and_an_unlistable_type_has_none(tc: hegel::TestCas
         Some("dev"),
     );
     let actor = (!anonymous).then_some(CALLER);
-    let counts = object_counts(&cell, &scope, actor, &Mapping, bound);
+    let counts = object_counts(&cell, &scope, actor, &Mapping, bound).unwrap();
     let limit = u64::try_from(bound).unwrap();
     for (ty, list) in [(TYPE, listable.0), (OTHER, listable.1)] {
         let expected = (list && !anonymous && !foreign).then(|| {

@@ -201,58 +201,65 @@ pub fn get_defs_counted<E: SqlEngine>(
         org_id: query.org_id.clone(),
         environment_id: query.environment_id.clone(),
     };
-    response.object_counts = object_counts(host, &scope, actor, access, CATALOG_COUNT_BOUND);
+    response.object_counts = object_counts(host, &scope, actor, access, CATALOG_COUNT_BOUND)?;
     Ok(response)
 }
 
-#[must_use]
 pub fn object_counts<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     access: &dyn ObjectAccess,
     bound: usize,
-) -> BTreeMap<String, NornQueryTotal> {
-    let types: Vec<String> = match host.cell() {
-        Ok(cell) => cell
-            .owner()
-            .read()
+) -> Result<BTreeMap<String, NornQueryTotal>, Refusal> {
+    let (types, definitions) = {
+        let cell = host.cell()?;
+        let reader = cell.owner().read();
+        let types: Vec<String> = reader
             .model()
             .object_types()
             .map(|object| object.name.as_str().to_owned())
-            .collect(),
-        Err(_unavailable) => return BTreeMap::new(),
+            .collect();
+        let definitions = reader
+            .active_definitions_identity()
+            .map_err(Refusal::host)?;
+        (types, definitions)
     };
     let first_page = ObjectQueryParams {
         limit: Some("1".into()),
         ..ObjectQueryParams::default()
     };
     let limit = u64::try_from(bound).unwrap_or(u64::MAX);
-    let reads = host.reads();
-    types
-        .into_iter()
-        .filter_map(|object_type| {
-            let page = get_object_query_within(
-                &reads,
-                (scope, actor),
-                &object_type,
-                &first_page,
-                access,
-                bound,
-            )
-            .ok()?;
-            let total = page.total?;
-            let total = NornQueryTotal {
-                count: if total.approximate {
-                    total.count.min(limit)
-                } else {
-                    total.count
-                },
-                approximate: total.approximate,
+    let mut counts = BTreeMap::new();
+    for object_type in types {
+        let reads = host.reads();
+        let page = get_object_query_within(
+            &reads,
+            (scope, actor),
+            &object_type,
+            &first_page,
+            access,
+            bound,
+        );
+        if reads.version()?.1 != definitions {
+            return Err(crate::object_routes::snapshot_moved());
+        }
+        let total = match page {
+            Ok(page) => page.total,
+            Err(refusal) if refusal.retryable || refusal.status >= 500 => return Err(refusal),
+            Err(_unlistable) => None,
+        };
+        if let Some(total) = total {
+            let count = if total.approximate {
+                total.count.min(limit)
+            } else {
+                total.count
             };
-            Some((object_type, total))
-        })
-        .collect()
+            let approximate = total.approximate;
+            counts.insert(object_type, NornQueryTotal { count, approximate });
+        }
+    }
+    Ok(counts)
 }
 
 fn defs_response(set: InstalledDefinitionSet, scope: &CellScope) -> Result<DefsResponse, Refusal> {
