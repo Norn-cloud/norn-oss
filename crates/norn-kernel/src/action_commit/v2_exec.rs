@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
@@ -6,7 +6,9 @@ use norn_core::{CoreEnv, Date, Value};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::core::ReadSource;
 use norn_ir::v2::label::LabelSet;
-use norn_ir::{JsonValue, MarkingIr, PropertyId, RefusalReason, RuntimeValue};
+use norn_ir::{
+    ActionRoot, JsonValue, MarkingIr, PropertyId, RefusalReason, RuntimeValue, SliceReadPolicy,
+};
 
 use crate::cell_host::{
     CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactState, FactWrite, JsonObject,
@@ -117,8 +119,7 @@ type Refused<X> = ActionRefusal<X>;
 struct V2AttemptContext<'a> {
     review: Option<&'a review::Admission<'a>>,
     raw: &'a JsonValue,
-    ext: &'a ActionExt,
-    clauses: &'a effects::Clauses,
+    compiled: &'a CompiledV2Action,
     policy: &'a V2Policy,
     ids: &'a BTreeMap<String, String>,
     input: &'a JsonObject,
@@ -134,12 +135,18 @@ struct V2AttemptContext<'a> {
     today: Date,
 }
 
-const V2_ACTION_CACHE_CAP: usize = 128;
+const COMPILED_ACTIONS_KEPT: usize = 32;
+const ADMITTED_ALIAS_CACHE_CAP: usize = 16;
 const LABEL_CATALOG_CACHE_CAP: usize = 64;
 
-struct CompiledV2Action {
+pub(crate) struct CompiledV2Action {
+    action: Arc<ActionRoot>,
+    reader: Arc<ActionRoot>,
     ext: ActionExt,
     clauses: effects::Clauses,
+    links: Result<bind::LinkExt, String>,
+    owned: Result<owned::Ext, String>,
+    admitted: Mutex<Vec<AdmittedRulesEntry>>,
 }
 
 struct AdmittedActionRules {
@@ -147,37 +154,113 @@ struct AdmittedActionRules {
     guards: Vec<rules::Guard>,
 }
 
-type ActionCacheEntry = (String, JsonValue, Arc<CompiledV2Action>);
 type LabelCatalogEntry = (Vec<MarkingIr>, Arc<LabelCatalog>);
-type AdmittedRulesEntry = (String, JsonValue, Vec<String>, Arc<AdmittedActionRules>);
+type AdmittedRulesEntry = (Vec<String>, Arc<AdmittedActionRules>);
 
-fn cached_v2_action<X>(
-    action_id: &str,
-    raw: &JsonValue,
-) -> Result<Arc<CompiledV2Action>, Refused<X>> {
-    static CACHE: OnceLock<Mutex<Vec<ActionCacheEntry>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some((_, _, compiled)) = guard
-            .iter()
-            .find(|(id, cached_raw, _)| id == action_id && cached_raw == raw)
-    {
-        return Ok(Arc::clone(compiled));
+fn v2_extension<X>(action: &ActionRoot) -> Result<&JsonValue, Refused<X>> {
+    action
+        .extensions
+        .as_ref()
+        .and_then(|ext| ext.get(V2_EXTENSION))
+        .ok_or_else(|| unwired("the action declares no v2 extension"))
+}
+
+impl CompiledV2Action {
+    fn new<X>(action: &ActionRoot) -> Result<Self, Refused<X>> {
+        let raw = v2_extension(action)?;
+        let ext: ActionExt = decode(raw.clone()).map_err(|e| unwired(&e))?;
+        let clauses: effects::Clauses = decode(raw.clone()).map_err(|e| unwired(&e))?;
+        let (links, owned) = (decode(raw.clone()), decode(raw.clone()));
+        let action = Arc::new(action.clone());
+        let reader = if action.slice_read_policy == SliceReadPolicy::ExplicitGrant {
+            Arc::clone(&action)
+        } else {
+            Arc::new(ActionRoot {
+                slice_read_policy: SliceReadPolicy::ExplicitGrant,
+                ..ActionRoot::clone(&action)
+            })
+        };
+        Ok(Self {
+            action,
+            reader,
+            ext,
+            clauses,
+            links,
+            owned,
+            admitted: Mutex::new(Vec::new()),
+        })
     }
-    let ext: ActionExt = decode(raw.clone()).map_err(|e| unwired(&e))?;
-    let clauses: effects::Clauses = decode(raw.clone()).map_err(|e| unwired(&e))?;
-    let compiled = Arc::new(CompiledV2Action { ext, clauses });
-    if let Ok(mut guard) = cache.lock()
-        && !guard
-            .iter()
-            .any(|(id, cached_raw, _)| id == action_id && cached_raw == raw)
-    {
-        if guard.len() >= V2_ACTION_CACHE_CAP {
-            guard.remove(0);
+
+    fn admitted_rules<X>(
+        &self,
+        env: &CoreEnv,
+        alias_key: &[String],
+    ) -> Result<Arc<AdmittedActionRules>, Refused<X>> {
+        if let Ok(guard) = self.admitted.lock()
+            && let Some((_, admitted)) = guard.iter().find(|(key, _)| key.as_slice() == alias_key)
+        {
+            return Ok(Arc::clone(admitted));
         }
-        guard.push((action_id.to_owned(), raw.clone(), Arc::clone(&compiled)));
+        let decl = &self.ext.action;
+        let writes = decl
+            .writes
+            .iter()
+            .map(|write| admit(&write.rule, env))
+            .collect::<Result<Vec<_>, _>>()?;
+        let guards = decl
+            .preconditions
+            .iter()
+            .map(|guard| {
+                let payload = guard
+                    .payload
+                    .iter()
+                    .map(|(name, rule)| admit(rule, env).map(|rule| (name.clone(), rule)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                admit(&guard.rule, env).map(|rule| (guard.refusal.clone(), rule, payload))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let admitted = Arc::new(AdmittedActionRules { writes, guards });
+        if let Ok(mut guard) = self.admitted.lock()
+            && !guard.iter().any(|(key, _)| key.as_slice() == alias_key)
+        {
+            if guard.len() >= ADMITTED_ALIAS_CACHE_CAP {
+                guard.remove(0);
+            }
+            guard.push((alias_key.to_vec(), Arc::clone(&admitted)));
+        }
+        Ok(admitted)
     }
-    Ok(compiled)
+}
+
+#[derive(Default)]
+pub(crate) struct CompiledActions(Mutex<VecDeque<Arc<CompiledV2Action>>>);
+
+impl std::fmt::Debug for CompiledActions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledActions").finish_non_exhaustive()
+    }
+}
+
+impl CompiledActions {
+    fn get<X>(&self, action: &ActionRoot) -> Result<Arc<CompiledV2Action>, Refused<X>> {
+        if let Ok(mut held) = self.0.lock()
+            && let Some(at) = held
+                .iter()
+                .position(|compiled| compiled.action.action_id == action.action_id)
+            && let Some(compiled) = held.remove(at)
+            && *compiled.action == *action
+        {
+            held.push_front(Arc::clone(&compiled));
+            return Ok(compiled);
+        }
+        let compiled = Arc::new(CompiledV2Action::new(action)?);
+        if let Ok(mut held) = self.0.lock() {
+            held.retain(|other| other.action.action_id != action.action_id);
+            held.push_front(Arc::clone(&compiled));
+            held.truncate(COMPILED_ACTIONS_KEPT);
+        }
+        Ok(compiled)
+    }
 }
 
 fn cached_label_catalog(markings: &[MarkingIr]) -> Arc<LabelCatalog> {
@@ -198,59 +281,6 @@ fn cached_label_catalog(markings: &[MarkingIr]) -> Arc<LabelCatalog> {
         guard.push((markings.to_vec(), Arc::clone(&cat)));
     }
     cat
-}
-
-fn cached_admitted_rules<X>(
-    action_id: &str,
-    raw: &JsonValue,
-    ext: &ActionExt,
-    env: &CoreEnv,
-    alias_key: &[String],
-) -> Result<Arc<AdmittedActionRules>, Refused<X>> {
-    static CACHE: OnceLock<Mutex<Vec<AdmittedRulesEntry>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some((_, _, _, admitted)) = guard
-            .iter()
-            .find(|(id, r, ak, _)| id == action_id && r == raw && ak.as_slice() == alias_key)
-    {
-        return Ok(Arc::clone(admitted));
-    }
-    let decl = &ext.action;
-    let writes = decl
-        .writes
-        .iter()
-        .map(|write| admit(&write.rule, env))
-        .collect::<Result<Vec<_>, _>>()?;
-    let guards = decl
-        .preconditions
-        .iter()
-        .map(|guard| {
-            let payload = guard
-                .payload
-                .iter()
-                .map(|(name, rule)| admit(rule, env).map(|rule| (name.clone(), rule)))
-                .collect::<Result<Vec<_>, _>>()?;
-            admit(&guard.rule, env).map(|rule| (guard.refusal.clone(), rule, payload))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let admitted = Arc::new(AdmittedActionRules { writes, guards });
-    if let Ok(mut guard) = cache.lock()
-        && !guard
-            .iter()
-            .any(|(id, r, ak, _)| id == action_id && r == raw && ak.as_slice() == alias_key)
-    {
-        if guard.len() >= V2_ACTION_CACHE_CAP {
-            guard.remove(0);
-        }
-        guard.push((
-            action_id.to_owned(),
-            raw.clone(),
-            alias_key.to_vec(),
-            Arc::clone(&admitted),
-        ));
-    }
-    Ok(admitted)
 }
 
 pub fn replay_action<H>(
@@ -283,13 +313,8 @@ where
     H::Command: From<JsonObject>,
     H::Input: From<JsonObject>,
 {
-    let raw = call
-        .action
-        .extensions
-        .as_ref()
-        .and_then(|ext| ext.get(V2_EXTENSION))
-        .ok_or_else(|| unwired("the action declares no v2 extension"))?;
-    let compiled = cached_v2_action(&call.action.action_id, raw)?;
+    let raw = v2_extension(call.action)?;
+    let compiled = catalog.compiled_actions().get(call.action)?;
     let ext = &compiled.ext;
     let clauses = &compiled.clauses;
     let policy = authorizer
@@ -328,7 +353,7 @@ where
         return Err(invalid("decisionBasis"));
     }
     authority::validate(decl, has_series)?;
-    let gate = Gate::new(call, authorizer, decl);
+    let gate = Gate::new(call, authorizer, decl, &compiled.reader);
     let labels = cached_label_catalog(&policy.markings);
     let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
     let declassify_clearance = resolve_clearance(call, authorizer, &labels, policy, true)?;
@@ -350,8 +375,7 @@ where
     let ctx = V2AttemptContext {
         review,
         raw,
-        ext,
-        clauses,
+        compiled: &compiled,
         policy,
         ids: &ids,
         input: &input,
@@ -428,8 +452,7 @@ where
     let V2AttemptContext {
         review,
         raw,
-        ext,
-        clauses,
+        compiled,
         policy,
         ids,
         input,
@@ -445,6 +468,7 @@ where
         today,
     } = *ctx;
     let outcome_label = outcome_label.as_ref();
+    let CompiledV2Action { ext, clauses, .. } = compiled;
     let decl = &ext.action;
     let log = LinkLog::default();
     let (bound, contradicted, allocations, preloaded_record) = match bind::bind_attempt(
@@ -509,7 +533,7 @@ where
         aliases,
         budget: FUEL_BUDGET,
     };
-    let admitted_rules = cached_admitted_rules(&call.action.action_id, raw, ext, &env, &alias_key)?;
+    let admitted_rules = compiled.admitted_rules(&env, &alias_key)?;
     let writes: &[Rule] = &admitted_rules.writes;
     let guards: &[rules::Guard] = &admitted_rules.guards;
     let admitted_clauses = clauses.admit(&env)?;
@@ -699,7 +723,8 @@ where
             });
     }
     admitted_clauses.register_receipt_writes(&mut action_writes);
-    let links = shape(raw, &bound, policy)?;
+    let link_decls = compiled.links.as_ref().map_err(|e| unwired(e))?;
+    let links = shape(link_decls, &bound, policy);
     let flow = (&action_writes, &links);
     let link_sources = admitted_clauses.link_sources();
     let governed: Vec<_> = bound
@@ -736,8 +761,9 @@ where
             (row.key.clone(), row.state.version),
         );
     }
+    let owned_decls = compiled.owned.as_ref().map_err(|e| unwired(e))?;
     let (mut owned, deferred) = owned::Owned::load(
-        raw,
+        owned_decls,
         (catalog, call),
         (&view, gate, (policy, labels, clearance)),
         (&bound, inputs),
