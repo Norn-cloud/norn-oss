@@ -41,7 +41,10 @@ fn count_write(artifacts: &mut [Value]) -> &mut Value {
 
 fn writing(count: u64) -> Vec<Value> {
     let mut artifacts: Vec<Value> = serde_json::from_str(APP).unwrap();
-    count_write(&mut artifacts)["rule"]["program"]["body"]["lets"][0] = json!({
+    let rule = count_write(&mut artifacts)
+        .pointer_mut("/rule/program/body/lets/0")
+        .unwrap();
+    *rule = json!({
         "id": 0,
         "op": {"kind": "const", "value": {"kind": "int", "value": count}},
         "ty": {"kind": "int", "lo": count, "hi": count}
@@ -51,7 +54,9 @@ fn writing(count: u64) -> Vec<Value> {
 
 fn writing_an_unknown_type(count: u64) -> Vec<Value> {
     let mut artifacts = writing(count);
-    let object_type = &mut count_write(&mut artifacts)["objectType"];
+    let object_type = count_write(&mut artifacts)
+        .pointer_mut("/objectType")
+        .unwrap();
     assert!(object_type.is_string());
     *object_type = json!("desk.Missing");
     artifacts
