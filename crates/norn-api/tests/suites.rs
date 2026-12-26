@@ -63,7 +63,6 @@ mod live_updates;
 mod marked_links;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 mod parallel_reads;
-||||||| 83aeb8be5
 #[cfg(not(target_arch = "wasm32"))]
 mod prepared_actions;
 mod read_authority;
