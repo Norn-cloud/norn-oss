@@ -439,6 +439,7 @@ fn shown_target<E: SqlEngine>(
     let Some(target) = &goal.target else {
         return Ok(BTreeMap::new());
     };
+    let reads = host.reads();
     let mut shown = BTreeMap::new();
     for (binding, object_type) in
         crate::actions::v2::native::binding_types(host, &target.action_id)?
@@ -446,8 +447,14 @@ fn shown_target<E: SqlEngine>(
         let Some(id) = target.ids.get(&binding) else {
             continue;
         };
-        let read =
-            crate::object_routes::get_queried_object(host, scope, actor, &object_type, id, access);
+        let read = crate::object_routes::get_queried_object(
+            &reads,
+            scope,
+            actor,
+            &object_type,
+            id,
+            access,
+        );
         let record = match read {
             Ok(record) => {
                 let record = record.as_inner().clone();

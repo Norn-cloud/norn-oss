@@ -77,9 +77,10 @@ pub fn get_overdue_timers<E: SqlEngine>(
     if !host.audits(actor) {
         return Err(read_denied());
     }
-    let mut reader = ChangeReader::open(host, actor, access)?;
-    let mut counted: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     let (timers, partial) = overdue(host, now_ms, LOOKED_AT)?;
+    let reads = host.reads();
+    let mut reader = ChangeReader::open(&reads, actor, access)?;
+    let mut counted: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     for timer in timers {
         let mut readable = true;
         for (object_type, id) in &timer.records {
