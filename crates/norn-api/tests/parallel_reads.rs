@@ -534,3 +534,87 @@ fn a_total_beside_the_saves_is_the_total_of_the_saves(tc: hegel::TestCase) {
         assert_eq!(totals_beside_the_saves(&cell), (0, before));
     }
 }
+
+#[cfg(feature = "datafusion")]
+fn seed_notes(folder: &std::path::Path, records: usize) {
+    drop(open(folder));
+    let path = folder.join("cell.db");
+    for (tick, from) in (1_u64..).zip((0..records).step_by(500)) {
+        let rows = (from..records.min(from + 500))
+            .map(|id| {
+                let first = if id < CHANGING { 'a' } else { 'b' };
+                let body = format!("{first}{id:05}");
+                let values = [("body", body.as_str().into()), ("count", 0_i64.into())];
+                crate::cell_fixture::put_row(TYPE, &format!("n{id}"), values)
+            })
+            .collect();
+        let batch =
+            crate::cell_fixture::writes(demo_scope().key(), DEFAULT_LOCAL_CLOCK_MS + tick, rows);
+        let store = crate::carried_markings::kept(&path).unwrap();
+        drop(crate::query_support::governed::commit_owned(store, &batch).unwrap());
+    }
+}
+
+#[cfg(feature = "datafusion")]
+const CHANGING: usize = 10;
+
+#[cfg(feature = "datafusion")]
+#[hegel::test(crate::hegel_cases(2))]
+fn views_over_many_records_open_together_at_one_version_during_saves(tc: hegel::TestCase) {
+    let records = tc.draw(crate::ints::<usize>(5_001, 5_200));
+    let recent_first = tc.draw(gs::booleans());
+    let dir = tempfile::tempdir().unwrap();
+    seed_notes(dir.path(), records);
+    let cell = open(dir.path());
+    let reader = LocalActor::new("reader-1", vec!["reader".to_owned()]);
+    let mut views = vec!["desk.tally", "desk.recent"];
+    if recent_first {
+        views.reverse();
+    }
+    let (commits, done) = (AtomicUsize::new(0), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let _writing = Writing(&done);
+        scope.spawn(|| {
+            let mut step = 0_usize;
+            while !done.load(Ordering::Acquire) {
+                act(
+                    &cell,
+                    "count",
+                    &json!({"ids":{"note":format!("n{}", step % CHANGING)},"input":{"count":step % 1000},"idempotencyKey":format!("c{step}")}),
+                );
+                step += 1;
+                commits.fetch_add(1, Ordering::AcqRel);
+            }
+        });
+        let mut overtaken = 0;
+        for turn in 0..12 {
+            let before = commits.load(Ordering::Acquire);
+            let asked = views
+                .iter()
+                .map(|view| json!({"viewId": view}))
+                .collect::<Vec<_>>();
+            let body =
+                json!({"views": asked, "purpose": "audit", "idempotencyKey": format!("o{turn}")});
+            let opened = cell.reveal_views(&demo_query(), Some(&reader), &body.to_string());
+            let opened = opened.unwrap_or_else(|refusal| panic!("opening {turn}: {refusal:?}"));
+            overtaken += usize::from(commits.load(Ordering::Acquire) > before + 1);
+            let rows = |id: &str| {
+                let view = opened.views.iter().find(|view| view.view_id == id).unwrap();
+                assert_eq!(view.snapshot_version, opened.snapshot_version);
+                json!(view.rows)
+            };
+            let (recent, tally) = (rows("desk.recent"), rows("desk.tally"));
+            let recent = recent.as_array().unwrap();
+            let sum = recent
+                .iter()
+                .map(|row| row["count"].as_u64().unwrap())
+                .sum::<u64>();
+            assert_eq!(recent.len(), CHANGING);
+            assert_eq!(tally, json!([{"total": sum, "notes": records}]));
+            if overtaken >= 4 {
+                break;
+            }
+        }
+        assert!(overtaken > 0, "no commit landed during an opening");
+    });
+}

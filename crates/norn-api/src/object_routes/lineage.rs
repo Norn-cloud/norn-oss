@@ -122,21 +122,17 @@ pub(super) fn recorded_calls<E: SqlEngine>(
         if write.object_type != ty || write.version != 1 {
             continue;
         }
-        let Some(call) = reader
-            .object_at_version(MAIN_WORLD, ty, &write.key, write.version)
-            .map_err(|_error| not_found())?
-        else {
+        let (call, proof) = reader
+            .object_and_receipt_at_version(MAIN_WORLD, ty, &write.key, write.version)
+            .map_err(|_error| not_found())?;
+        let Some(call) = call else {
             continue;
         };
         let proven = call.scope == row.scope
             && call.object_type == ty
             && call.id == write.key
             && call.version == write.version
-            && reader
-                .receipt_for_fact_version(MAIN_WORLD, ty, &write.key, write.version)
-                .map_err(|_error| not_found())?
-                .hash
-                == receipt.hash;
+            && proof.ok_or_else(not_found)?.hash == receipt.hash;
         if proven {
             calls.push(call);
         }
@@ -226,14 +222,8 @@ pub(super) fn withheld_fields<E: SqlEngine>(
     revealed: &BTreeSet<String>,
 ) -> Result<Option<BTreeSet<String>>, Refusal> {
     let (ty, id) = (&row.object_type, &row.id);
-    let Some(fields) = reader
-        .effective_markings(MAIN_WORLD, ty, id, version)
-        .map_err(|_error| not_found())?
-    else {
-        return Ok(None);
-    };
-    let Some(occurrence) = reader
-        .fact_occurrence_markings(MAIN_WORLD, ty, id, version)
+    let Some((fields, occurrence)) = reader
+        .field_and_occurrence_markings(MAIN_WORLD, ty, id, version)
         .map_err(|_error| not_found())?
     else {
         return Ok(None);
@@ -481,8 +471,8 @@ impl<E: SqlEngine> History<'_, E> {
         let current = self.current;
         let (object_type, id) = (current.object_type.as_str(), current.id.as_str());
         let seen = locked(self.host, self.access, start, |reader| {
-            let row = reader
-                .object_at_version(MAIN_WORLD, object_type, id, version)
+            let (row, receipt) = reader
+                .object_and_receipt_at_version(MAIN_WORLD, object_type, id, version)
                 .map_err(|_error| not_found())?;
             if version == current.version && row.as_ref() != Some(current) {
                 return Err(not_found());
@@ -497,9 +487,7 @@ impl<E: SqlEngine> History<'_, E> {
             if hidden.is_none() && !self.audits {
                 return Ok(None);
             }
-            let receipt = reader
-                .receipt_for_fact_version(MAIN_WORLD, object_type, id, version)
-                .map_err(|_error| not_found())?;
+            let receipt = receipt.ok_or_else(not_found)?;
             let source = if sources {
                 reported_source(reader, &row, &receipt, self.revealed)?
             } else {

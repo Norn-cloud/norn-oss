@@ -86,10 +86,17 @@ pub fn serves_actions(model: &Model) -> Serving {
 
 pub fn reopen_model(canonical_set: &str, serving: Serving) -> Result<Model, Refusal> {
     let artifacts = crate::kernel_set::retained_artifacts(canonical_set).map_err(Refusal::host)?;
+    reopen_artifacts(&artifacts, serving)
+}
+
+pub(crate) fn reopen_artifacts(
+    artifacts: &[norn_ir::ArtifactEnvelope],
+    serving: Serving,
+) -> Result<Model, Refusal> {
     if serving.serves_actions() {
-        crate::kernel_set::serving_model_keeping(&artifacts, serving).map_err(Refusal::host)
+        crate::kernel_set::serving_model_keeping(artifacts, serving).map_err(Refusal::host)
     } else {
-        crate::kernel_set::kernel_model(&artifacts)
+        crate::kernel_set::kernel_model(artifacts)
             .map_err(|refusal| Refusal::host(format!("{refusal:?}")))
     }
 }
@@ -222,6 +229,7 @@ impl<E: SqlEngine> DevHost<E> {
     }
 
     pub(crate) fn shrink_memory(&self) {
+        self.accepted_sets.forget_all();
         match self.markings.lock() {
             Ok(mut cached) => *cached = None,
             Err(poisoned) => *poisoned.into_inner() = None,
@@ -806,10 +814,7 @@ impl<E: SqlEngine> DevHost<E> {
         };
         let installed = installed.map_err(install_backfill::map_install_error)?;
         self.model_changed(&cell);
-        self.accepted_sets.forget_other_than(
-            &installed.canonical_set,
-            installed.admission_receipt.as_deref(),
-        );
+        self.accepted_sets.forget_other_than(&installed);
         Ok(installed)
     }
 

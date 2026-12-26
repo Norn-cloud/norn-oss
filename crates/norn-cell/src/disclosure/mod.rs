@@ -13,6 +13,24 @@ use crate::{CellError, HostReader, HostStore, MAIN_WORLD, MarkingDeclassificatio
 const SCAN_PAGE: usize = 128;
 type MarkingCatalog = BTreeMap<MarkingId, MarkingIr>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadMarkings {
+    fields: BTreeMap<String, Vec<String>>,
+    deciding: BTreeSet<String>,
+}
+
+impl ReadMarkings {
+    #[must_use]
+    pub const fn by_field(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.fields
+    }
+
+    #[must_use]
+    pub const fn deciding(&self) -> &BTreeSet<String> {
+        &self.deciding
+    }
+}
+
 macro_rules! disclosure_types { ($($item:item)*) => {$($item)*}; }
 
 disclosure_types! {
@@ -122,7 +140,7 @@ impl<E: SqlEngine> HostStore<E> {
         authority: &CallerAuthority,
         reveals: &[String],
         records: &[&'r ObjectRecord],
-    ) -> Result<Vec<ClassifiedRecord<'r>>, CellError> {
+    ) -> Result<Vec<ClassifiedRecord<'r, ReadMarkings>>, CellError> {
         authority
             .check(self, DisclosureRole::Read)
             .map_err(|DisclosureError::Unavailable| {
@@ -138,15 +156,23 @@ impl<E: SqlEngine> HostStore<E> {
                 reveals: Some(reveals),
                 role: DisclosureRole::Read,
             };
-            let mut checks = projection.reader.classified_records(MAIN_WORLD, records)?;
-            for check in &mut checks {
-                if !projection.permits_identity(check)? {
-                    check.markings = None;
-                    check.held = false;
-                    check.occurrence.clear();
-                }
-            }
-            Ok(checks)
+            let checks = projection.reader.classified_records(MAIN_WORLD, records)?;
+            checks
+                .into_iter()
+                .map(|check| {
+                    let deciding = projection.permitted_markings(&check)?;
+                    let markings = check
+                        .markings
+                        .zip(deciding)
+                        .map(|(fields, deciding)| ReadMarkings { fields, deciding });
+                    Ok(ClassifiedRecord {
+                        record: check.record,
+                        held: check.held && markings.is_some(),
+                        occurrence: BTreeSet::new(),
+                        markings,
+                    })
+                })
+                .collect::<Result<Vec<_>, CellError>>()
         })
     }
 
@@ -476,27 +502,41 @@ impl<E: SqlEngine> Projection<'_, E> {
         })
     }
 
-    fn permits_identity(&self, check: &ClassifiedRecord<'_>) -> Result<bool, CellError> {
+    fn deciding_markings(
+        &self,
+        check: &ClassifiedRecord<'_>,
+    ) -> Result<Option<BTreeSet<String>>, CellError> {
         let rec = check.record;
         let Some(markings) = check.markings.as_ref() else {
-            return Ok(false);
+            return Ok(None);
         };
-        if !self.authority.permits_scope(self.role, &rec.scope)
-            || !self.permits(check.occurrence.iter().map(String::as_str))
-            || (rec.object_type == norn_kernel::ACTION_CALL_TYPE
-                && !self.permits(markings.values().flatten().map(String::as_str)))
-        {
-            return Ok(false);
+        let mut deciding = check.occurrence.clone();
+        if rec.object_type == norn_kernel::ACTION_CALL_TYPE {
+            deciding.extend(markings.values().flatten().cloned());
+        }
+        for property in self.reader.identity_properties(&rec.object_type)? {
+            let Some(ids) = markings.get(&property) else {
+                return Ok(None);
+            };
+            deciding.extend(ids.iter().cloned());
+        }
+        Ok(Some(deciding))
+    }
+
+    fn permitted_markings(
+        &self,
+        check: &ClassifiedRecord<'_>,
+    ) -> Result<Option<BTreeSet<String>>, CellError> {
+        if !self.authority.permits_scope(self.role, &check.record.scope) {
+            return Ok(None);
         }
         Ok(self
-            .reader
-            .identity_properties(&rec.object_type)?
-            .iter()
-            .all(|f| {
-                markings
-                    .get(f)
-                    .is_some_and(|ids| self.permits(ids.iter().map(String::as_str)))
-            }))
+            .deciding_markings(check)?
+            .filter(|deciding| self.permits(deciding.iter().map(String::as_str))))
+    }
+
+    fn permits_identity(&self, check: &ClassifiedRecord<'_>) -> Result<bool, CellError> {
+        Ok(self.permitted_markings(check)?.is_some())
     }
 
     fn project_classified(

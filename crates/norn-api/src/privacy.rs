@@ -516,6 +516,7 @@ pub fn reveal<E: SqlEngine>(
     };
     let row = identity.with_values(values);
     let ids = markings
+        .by_field()
         .get(wanted.property)
         .cloned()
         .ok_or_else(crate::object_routes::not_found)?;
@@ -580,9 +581,7 @@ pub fn reveal<E: SqlEngine>(
 
 const REVEAL_ATTEMPTS: usize = 8;
 
-pub(crate) fn settled(
-    mut attempt: impl FnMut() -> Result<NornRevealed, Refusal>,
-) -> Result<NornRevealed, Refusal> {
+pub(crate) fn settled<T>(mut attempt: impl FnMut() -> Result<T, Refusal>) -> Result<T, Refusal> {
     let moved = crate::object_routes::snapshot_moved();
     for _ in 1..REVEAL_ATTEMPTS {
         match attempt() {
@@ -615,7 +614,7 @@ impl WantedReveal<'_> {
     }
 }
 
-fn reveal_conflict() -> Refusal {
+pub(crate) fn reveal_conflict() -> Refusal {
     Refusal::new(
         http::StatusCode::CONFLICT,
         "reveal.idempotency_conflict",
@@ -624,7 +623,7 @@ fn reveal_conflict() -> Refusal {
     )
 }
 
-fn recorded(outcome: CommitOutcome) -> Result<Receipt, Refusal> {
+pub(crate) fn recorded(outcome: CommitOutcome) -> Result<Receipt, Refusal> {
     match outcome {
         CommitOutcome::Committed(receipt) => Ok(receipt),
         CommitOutcome::Replayed(_) => Err(Refusal::host("the reveal was not recorded")),

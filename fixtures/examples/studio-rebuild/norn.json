@@ -4,6 +4,7 @@
   "sources": ["src"],
   "foundation": true,
   "strictAnchoring": true,
+  "timezone": "UTC",
   "scope": { "orgId": "org_routing", "environmentId": "dev" },
   "dev": { "port": 4174, "actor": "local:developer" },
   "cell": ".norn/cell.sqlite"

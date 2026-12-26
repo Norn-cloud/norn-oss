@@ -115,6 +115,24 @@ verus! {
             && same_input
     }
 
+    spec fn with_claim<'a>(
+        call: CallIdentity<'a>,
+        claim_binding: Option<&'a str>,
+    ) -> CallIdentity<'a> {
+        CallIdentity { claim_binding, ..call }
+    }
+
+    spec fn repeats_spec(
+        recorded: CallIdentity,
+        call: CallIdentity,
+        earlier: Option<&str>,
+        same_input: bool,
+    ) -> bool {
+        same_call_spec(recorded, call, same_input)
+            || (earlier.is_some()
+                && same_call_spec(recorded, with_claim(call, earlier), same_input))
+    }
+
     spec fn fixed_trigger_matches(
         recorded: GeneratedCall,
         fixed: Option<(&str, &str)>,
@@ -168,13 +186,14 @@ verus! {
     spec fn replay_decision_spec<'a, 'b, R>(
         slot: Recorded<(R, CallIdentity<'a>, bool)>,
         call: CallIdentity<'b>,
+        earlier: Option<&str>,
         result: ReplayDecision<R>,
     ) -> bool {
         match slot {
             Recorded::Empty => result == ReplayDecision::Fresh,
             Recorded::Unreadable => result == ReplayDecision::Conflict,
             Recorded::Record((record, identity, same_input)) => {
-                if same_call_spec(identity, call, same_input) {
+                if repeats_spec(identity, call, earlier, same_input) {
                     result == ReplayDecision::Replay(record)
                 } else {
                     result == ReplayDecision::Conflict
@@ -234,16 +253,38 @@ verus! {
         record: R,
         identity: CallIdentity<'a>,
         call: CallIdentity<'b>,
+        earlier: Option<&str>,
         same_input: bool,
         result: ReplayDecision<R>,
     )
         requires
-            replay_decision_spec(Recorded::Record((record, identity, same_input)), call, result),
+            replay_decision_spec(
+                Recorded::Record((record, identity, same_input)),
+                call,
+                earlier,
+                result,
+            ),
         ensures
             (result == ReplayDecision::Replay(record))
-                <==> same_call_spec(identity, call, same_input),
+                <==> repeats_spec(identity, call, earlier, same_input),
             (result == ReplayDecision::Conflict)
-                <==> !same_call_spec(identity, call, same_input),
+                <==> !repeats_spec(identity, call, earlier, same_input),
+            earlier.is_none() ==> ((result == ReplayDecision::Replay(record))
+                <==> same_call_spec(identity, call, same_input)),
+    {}
+
+    proof fn an_earlier_claim_changes_nothing_else<'a, 'b>(
+        recorded: CallIdentity<'a>,
+        call: CallIdentity<'b>,
+        earlier: Option<&str>,
+        same_input: bool,
+    )
+        requires repeats_spec(recorded, call, earlier, same_input),
+        ensures
+            same_input,
+            same_call_spec(with_claim(recorded, None), with_claim(call, None), same_input),
+            optional_text_eq(recorded.claim_binding, call.claim_binding)
+                || (earlier.is_some() && optional_text_eq(recorded.claim_binding, earlier)),
     {}
 
     proof fn generated_replay_requires_v2_and_same_identity<'a, 'b, R>(
@@ -314,6 +355,33 @@ pub(crate) fn same_call(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == repeats_spec(*recorded, *call, earlier, same_input),
+))]
+fn repeats(
+    recorded: &CallIdentity<'_>,
+    call: &CallIdentity<'_>,
+    earlier: Option<&str>,
+    same_input: bool,
+) -> bool {
+    if same_call(recorded, call, same_input) {
+        return true;
+    }
+    if earlier.is_none() {
+        return false;
+    }
+    let before = CallIdentity {
+        action: call.action,
+        object_type: call.object_type,
+        object_key: call.object_key,
+        actor: call.actor,
+        rule_binding: call.rule_binding,
+        trace: call.trace,
+        claim_binding: earlier,
+    };
+    same_call(recorded, &before, same_input)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result == same_generated_call_spec(*recorded, *target, same_input),
 ))]
 pub(crate) fn same_generated_call(
@@ -359,17 +427,18 @@ fn disposition<R>(recorded: Recorded<R>, same: bool) -> ReplayDecision<R> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    replay_decision_spec(recorded, *call, r),
+    replay_decision_spec(recorded, *call, earlier, r),
 ))]
 pub(crate) fn decide_replay<R>(
     recorded: Recorded<(R, CallIdentity<'_>, bool)>,
     call: &CallIdentity<'_>,
+    earlier: Option<&str>,
 ) -> ReplayDecision<R> {
     match recorded {
         Recorded::Empty => disposition(Recorded::Empty, false),
         Recorded::Unreadable => disposition(Recorded::Unreadable, false),
         Recorded::Record((record, identity, same_input)) => {
-            let same = same_call(&identity, call, same_input);
+            let same = repeats(&identity, call, earlier, same_input);
             disposition(Recorded::Record(record), same)
         }
     }

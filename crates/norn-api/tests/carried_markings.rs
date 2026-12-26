@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 use crate::cell_fixture::{demo_query, demo_scope, put_row, writes};
 use crate::query_support::governed::commit_owned;
 
-const VAULT: &str = "treasury.Vault";
-const EXTENSION: &str = "norn.v2/1.0.0";
+pub(crate) const VAULT: &str = "treasury.Vault";
+pub(crate) const EXTENSION: &str = "norn.v2/1.0.0";
 const ROLES: [&str; 3] = ["operator", "auditor", "visitor"];
 const MARKINGS: [&str; 2] = ["treasury.balance", "treasury.audit"];
 const OWNERS: [(&str, &[&str]); 5] = [
@@ -88,7 +88,7 @@ fn mark(place: &mut Value, markings: &BTreeSet<&str>) {
     }
 }
 
-fn view(id: &str, columns: &[&str]) -> Value {
+pub(crate) fn view(id: &str, columns: &[&str]) -> Value {
     let select: Vec<Value> = columns
         .iter()
         .map(|column| {
@@ -403,6 +403,13 @@ fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
         (
             "/v1/issues/report",
             json!({"category": "tool_garbage", "receiptId": "none"}),
+        ),
+        (
+            "/v1/views/reveal",
+            json!({
+                "views": [{"viewId": "treasury.all"}], "purpose": "audit",
+                "idempotencyKey": "report"
+            }),
         ),
         (
             "/v1/objects/{type}/{id}:reveal",

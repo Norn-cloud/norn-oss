@@ -402,6 +402,13 @@ impl Desk {
         let store = self.store.as_ref().ok_or("the store is closed")?;
         let (source, beside) = self.beside.as_mut().ok_or("no reads beside the saves")?;
         let _definitions = source.begin(beside, Duration::from_secs(600))?;
+        let mut saved = Vec::new();
+        for object_type in TYPES {
+            let rows = store
+                .read()
+                .list_after(MAIN_WORLD, object_type, None, 1_000)?;
+            saved.push((object_type, rows));
+        }
         let mut counted = 0_usize;
         for shown in SHOWN {
             let cleared = markings
@@ -430,9 +437,11 @@ impl Desk {
                         declassifications: BTreeSet::new(),
                     })
                 });
-                for hidden in [None, Some(MEMO), Some(PAPER)] {
-                    let reads = |name: &str, _: &str| (hidden != Some(name), true);
-                    for object_type in TYPES {
+                for (object_type, rows) in &saved {
+                    let rows = rows.iter().collect::<Vec<_>>();
+                    let mut classified = None;
+                    for hidden in [None, Some(MEMO), Some(PAPER)] {
+                        let reads = |name: &str, _: &str| (hidden != Some(name), true);
                         let kept = store.kept_total(&authority, &reveals, object_type, reads)?;
                         let read =
                             beside.kept_total(&authority_beside, &reveals, object_type, reads)?;
@@ -443,12 +452,12 @@ impl Desk {
                             counted = counted.saturating_add(1);
                             assert_eq!(read, kept, "beside the saves: {object_type} {scope}");
                         }
-                        let rows = store
-                            .read()
-                            .list_after(MAIN_WORLD, object_type, None, 1_000)?;
-                        let rows = rows.iter().collect::<Vec<_>>();
+                        if classified.is_none() {
+                            classified =
+                                Some(store.classified_for_read(&authority, &reveals, &rows)?);
+                        }
                         let mut full = KeptTotal { listed: 0, held: 0 };
-                        for row in store.classified_for_read(&authority, &reveals, &rows)? {
+                        for row in classified.iter().flatten() {
                             let (counts, values) =
                                 reads(&row.record.object_type, &row.record.scope);
                             if row.markings.is_none() {

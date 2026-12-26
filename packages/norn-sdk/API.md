@@ -6,8 +6,8 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 
 | Export | Declaration | Contract |
 | --- | --- | --- |
-| [`ActionCaller`](../../tools/norn-ts/src/client/index.ts#L284) | Interface | Required fields: `ids`, `input`, `refusals`, `consumption`, `requiredConfirmation`, `refusalCodes`, `encode`, `refused`, `projectRefusal`. Optional fields: `reviewSubject`. |
-| [`ActionMeta`](../../tools/norn-ts/src/client/index.ts#L258) | Interface | Optional fields: `reviewSubject`, `consumption`, `requiredConfirmation`. |
+| [`ActionCaller`](../../tools/norn-ts/src/client/index.ts#L305) | Interface | Required fields: `ids`, `input`, `refusals`, `consumption`, `requiredConfirmation`, `refusalCodes`, `encode`, `refused`, `projectRefusal`. Optional fields: `reviewSubject`. |
+| [`ActionMeta`](../../tools/norn-ts/src/client/index.ts#L279) | Interface | Optional fields: `reviewSubject`, `consumption`, `requiredConfirmation`. |
 | [`ActionReceipt`](../../tools/norn-ts/src/client/wire.ts#L161) | Interface | Required fields: `outcome`, `objectType`, `objectId`, `version`, `receiptHash`, `commitSeq`, `recordedAtMs`. |
 | [`BlobRef`](src/perform.ts#L23) | Interface | Required fields: `digest`, `mediaType`, `sizeBytes`. |
 | [`CacheOrigin`](src/perform.ts#L98) | TypeAlias | `` \| { readonly miss: Record<string, never> } \| { readonly hit: { readonly actionKey: Digest } } `` |
@@ -16,9 +16,9 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`CapacityDecisionPanelOptions`](../../tools/norn-ts/src/client/decision-panel.ts#L7) | TypeAlias | — |
 | [`CapacityGoal`](../../tools/norn-ts/src/client/decision.ts#L11) | TypeAlias | — |
 | [`CellWasm`](../../tools/norn-ts/src/client/local-cell.ts#L58) | Interface | Required fields: `loadSnapshot`, `preflight`, `explain`. |
-| [`ClientOptions`](../../tools/norn-ts/src/client/index.ts#L500) | TypeAlias | `` NornClientOptions `` |
+| [`ClientOptions`](../../tools/norn-ts/src/client/index.ts#L524) | TypeAlias | `` NornClientOptions `` |
 | [`CollaborativeBinding`](src/session.ts#L478) | Interface | Required fields: `client`, `doc`. |
-| [`Comparable`](../../tools/norn-ts/src/client/index.ts#L400) | TypeAlias | `` [V] extends [Masked<infer T>] ? T : V `` |
+| [`Comparable`](../../tools/norn-ts/src/client/index.ts#L421) | TypeAlias | `` [V] extends [Masked<infer T>] ? T : V `` |
 | [`Consumption`](../../tools/norn-ts/src/v2/brand.ts#L40) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`CoreTypeJson`](../../tools/norn-ts/src/client/index.ts#L25) | TypeAlias | — |
 | [`CrdtDocAdapter`](src/session.ts#L58) | Interface | Required fields: `driverName`. |
@@ -45,7 +45,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Fencing`](src/perform.ts#L38) | Interface | Required fields: `token`, `issuedAtMillis`. |
 | [`FetchLike`](../../tools/norn-ts/src/client/http.ts#L14) | TypeAlias | — |
 | [`FieldSchema`](../../tools/norn-ts/src/client/index.ts#L38) | TypeAlias | `` CoreTypeJson \| { readonly kind: "link" \| "links"; readonly target: string } `` |
-| [`FilterClause`](../../tools/norn-ts/src/client/index.ts#L402) | TypeAlias | — |
+| [`FilterClause`](../../tools/norn-ts/src/client/index.ts#L423) | TypeAlias | — |
 | [`ForecastHistory`](../../tools/norn-ts/src/client/forecast-history.ts#L319) | Class | — |
 | [`ForecastHistoryBackend`](../../tools/norn-ts/src/client/forecast-history.ts#L59) | Interface | Required fields: `read`, `append`. |
 | [`ForecastHistoryEvent`](../../tools/norn-ts/src/client/forecast-history.ts#L40) | TypeAlias | — |
@@ -57,7 +57,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`FunctionOutcome`](src/perform.ts#L75) | TypeAlias | — |
 | [`FunctionReceipt`](src/perform.ts#L103) | Interface | Required fields: `commandId`, `run`, `attempt`, `dispatch`, `manifest`, `executionProfile`, `inputIdentity`, `dependencyToken`, `outcome`, `provenance`, `resources`, `cache`. |
 | [`HorizonScore`](../../tools/norn-ts/src/client/forecast-history.ts#L93) | Interface | Required fields: `horizon`, `count`, `missing`, `pending`, `meanAbsoluteError`, `intervalCoverage`. |
-| [`HttpTransportOptions`](../../tools/norn-ts/src/client/http.ts#L72) | Interface | Required fields: `baseUrl`, `orgId`, `environmentId`. Optional fields: `live`, `headers`, `fetch`, `newIdempotencyKey`. |
+| [`HttpTransportOptions`](../../tools/norn-ts/src/client/http.ts#L80) | Interface | Required fields: `baseUrl`, `orgId`, `environmentId`. Optional fields: `live`, `headers`, `fetch`, `newIdempotencyKey`. |
 | [`ImpactCapability`](../../tools/norn-ts/src/client/impact.ts#L187) | Interface | Required fields: `role`, `capability`. |
 | [`ImpactEvidence`](../../tools/norn-ts/src/client/impact.ts#L59) | TypeAlias | — |
 | [`ImpactFields`](../../tools/norn-ts/src/client/impact.ts#L1) | TypeAlias | `` Readonly<Record<string, string \| boolean \| number>> `` |
@@ -68,13 +68,13 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ImpactRow`](../../tools/norn-ts/src/client/impact.ts#L42) | Interface | Required fields: `key`, `change`, `fields`. Optional fields: `current`, `candidate`, `proposed`. |
 | [`ImpactRun`](../../tools/norn-ts/src/client/impact.ts#L19) | Interface | Required fields: `observations`. Optional fields: `projection`. |
 | [`ImpactTotal`](../../tools/norn-ts/src/client/impact.ts#L52) | Interface | Required fields: `field`, `current`, `candidate`, `difference`. |
-| [`IntentId`](../../tools/norn-ts/src/client/index.ts#L447) | TypeAlias | `` string & { readonly [intentBrand]: true } `` |
-| [`InvalidateScope`](../../tools/norn-ts/src/client/index.ts#L439) | Interface | Optional fields: `actionId`, `objectType`, `id`. |
+| [`IntentId`](../../tools/norn-ts/src/client/index.ts#L468) | TypeAlias | `` string & { readonly [intentBrand]: true } `` |
+| [`InvalidateScope`](../../tools/norn-ts/src/client/index.ts#L460) | Interface | Optional fields: `actionId`, `objectType`, `id`. |
 | [`IssuedForecast`](../../tools/norn-ts/src/client/forecast-history.ts#L21) | Interface | Required fields: `id`, `model`, `modelVersion`, `evidenceDigest`, `issuedAt`, `steps`. |
-| [`ListQuery`](../../tools/norn-ts/src/client/index.ts#L417) | Interface | Optional fields: `filter`, `sort`, `limit`, `after`. |
-| [`ListedObject`](../../tools/norn-ts/src/client/index.ts#L425) | Interface | Required fields: `id`, `state`. |
-| [`LiveSource`](../../tools/norn-ts/src/client/http.ts#L44) | Interface | Required fields: `subscribe`. |
-| [`LoadedState`](../../tools/norn-ts/src/client/index.ts#L398) | TypeAlias | `` Exclude<ObjectState<Row>, { readonly status: "loading" }> `` |
+| [`ListQuery`](../../tools/norn-ts/src/client/index.ts#L438) | Interface | Optional fields: `filter`, `sort`, `limit`, `after`. |
+| [`ListedObject`](../../tools/norn-ts/src/client/index.ts#L446) | Interface | Required fields: `id`, `state`. |
+| [`LiveSource`](../../tools/norn-ts/src/client/http.ts#L52) | Interface | Required fields: `subscribe`. |
+| [`LoadedState`](../../tools/norn-ts/src/client/index.ts#L419) | TypeAlias | `` Exclude<ObjectState<Row>, { readonly status: "loading" }> `` |
 | [`LocalActionMsg`](../../tools/norn-ts/src/client/local-cell.ts#L5) | Interface | Required fields: `actionId`, `ids`, `input`, `idempotencyKey`. |
 | [`LocalCell`](../../tools/norn-ts/src/client/local-cell.ts#L51) | Interface | Required fields: `preflight`, `explain`, `apply`. |
 | [`LocalPreflight`](../../tools/norn-ts/src/client/local-cell.ts#L31) | Interface | Required fields: `canRun`, `refusal`, `maskedFields`, `revealPrompt`, `optimisticPreview`. |
@@ -91,20 +91,20 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`MemoryCrdtOp`](src/session.ts#L89) | Interface | Required fields: `peerId`, `counter`, `lamport`, `kind`. |
 | [`NOOP_TELEMETRY_SINK`](src/telemetry.ts#L91) | Variable | `` TelemetrySink `` |
 | [`NORN_TELEMETRY_SCHEMA`](src/telemetry.ts#L3) | Variable | — |
-| [`NornClient`](../../tools/norn-ts/src/client/index.ts#L458) | Interface | Required fields: `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `openReview`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `lookupView`, `view`, `invalidate`, `subscribe`. |
-| [`NornClientOptions`](../../tools/norn-ts/src/client/index.ts#L493) | Interface | Optional fields: `newIdempotencyKey`, `local`, `nextTurn`, `now`. |
+| [`NornClient`](../../tools/norn-ts/src/client/index.ts#L479) | Interface | Required fields: `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `openReview`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `lookupView`, `view`, `revealViews`, `invalidate`, `subscribe`. |
+| [`NornClientOptions`](../../tools/norn-ts/src/client/index.ts#L517) | Interface | Optional fields: `newIdempotencyKey`, `local`, `nextTurn`, `now`. |
 | [`NornEventSink`](src/telemetry.ts#L236) | Interface | — |
 | [`NornEventSinkOptions`](src/telemetry.ts#L228) | Interface | Optional fields: `ingestUrl`, `maxBuffer`, `batchSize`, `flushIntervalMs`, `fetch`. |
-| [`NornRequestError`](../../tools/norn-ts/src/client/http.ts#L62) | Class | — |
-| [`NornTransport`](../../tools/norn-ts/src/client/http.ts#L28) | Interface | Required fields: `preflight`, `submit`, `load`. Optional fields: `applyCapacity`, `decision`, `watchView`, `watch`, `review`, `authorize`, `query`, `queryView`, `lookupView`. |
+| [`NornRequestError`](../../tools/norn-ts/src/client/http.ts#L70) | Class | — |
+| [`NornTransport`](../../tools/norn-ts/src/client/http.ts#L35) | Interface | Required fields: `preflight`, `submit`, `load`. Optional fields: `applyCapacity`, `decision`, `watchView`, `watch`, `review`, `authorize`, `query`, `queryView`, `lookupView`, `revealViews`. |
 | [`OUTPUT_MANIFEST_DOMAIN`](src/perform.ts#L6) | Variable | — |
 | [`ObjectDecoder`](../../tools/norn-ts/src/client/index.ts#L210) | Interface | Required fields: `objectType`, `fields`, `markings`, `decode`. |
 | [`ObjectEnvelope`](../../tools/norn-ts/src/client/wire.ts#L192) | Interface | Required fields: `objectType`, `id`, `version`, `values`, `withheld`, `withheldProperties`, `maskedFields`. |
 | [`ObjectId`](../../tools/norn-ts/src/v2/brand.ts#L11) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
 | [`ObjectIdCodec`](../../tools/norn-ts/src/client/index.ts#L47) | Interface | Required fields: `objectType`, `parse`. |
-| [`ObjectPage`](../../tools/norn-ts/src/client/index.ts#L431) | Interface | Required fields: `items`, `next`, `total`, `quarantineCount`. |
+| [`ObjectPage`](../../tools/norn-ts/src/client/index.ts#L452) | Interface | Required fields: `items`, `next`, `total`, `quarantineCount`. |
 | [`ObjectQueryWire`](../../tools/norn-ts/src/client/http.ts#L20) | Interface | Optional fields: `limit`, `sort`, `filter`, `after`. |
-| [`ObjectState`](../../tools/norn-ts/src/client/index.ts#L385) | TypeAlias | — |
+| [`ObjectState`](../../tools/norn-ts/src/client/index.ts#L406) | TypeAlias | — |
 | [`OpenedReview`](../../tools/norn-ts/src/client/review.ts#L54) | TypeAlias | `` Reviewed \| Blocked `` |
 | [`OutputRef`](src/perform.ts#L30) | Interface | Required fields: `name`, `digest`, `mediaType`, `sizeBytes`. |
 | [`PendingDecision`](../../tools/norn-ts/src/v2/hooks.ts#L99) | Interface | Required fields: `id`, `expiresAtMs`. |
@@ -116,17 +116,20 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`PerformerRegistryOptions`](src/perform.ts#L176) | Interface | Required fields: `executor`, `placement`, `runtimeDigest`, `executionProfileDigest`. Optional fields: `clock`. |
 | [`PerformerReturn`](src/perform.ts#L131) | TypeAlias | `` \| O \| { readonly summary: O; readonly outputs: readonly OutputRef[] } `` |
 | [`PostHogSinkOptions`](src/telemetry.ts#L116) | Interface | Required fields: `apiKey`. Optional fields: `host`, `batchSize`, `flushIntervalMs`, `fetch`. |
-| [`PreparedIntent`](../../tools/norn-ts/src/client/index.ts#L450) | Interface | Required fields: `intentId`, `actionId`, `idempotencyKey`, `body`. |
+| [`PreparedIntent`](../../tools/norn-ts/src/client/index.ts#L471) | Interface | Required fields: `intentId`, `actionId`, `idempotencyKey`, `body`. |
 | [`PresenceCursor`](src/session.ts#L21) | Interface | Required fields: `field`, `anchor`, `head`. |
-| [`ProjectedRefusal`](../../tools/norn-ts/src/client/index.ts#L264) | TypeAlias | — |
+| [`ProjectedRefusal`](../../tools/norn-ts/src/client/index.ts#L285) | TypeAlias | — |
 | [`ProtectedReview`](../../tools/norn-ts/src/client/review.ts#L53) | TypeAlias | `` typeof Protected.Type & { readonly actionId: string } `` |
 | [`QueryTotal`](../../tools/norn-ts/src/client/wire.ts#L235) | Interface | Required fields: `count`, `approximate`. |
 | [`RealizedOutcome`](../../tools/norn-ts/src/client/forecast-history.ts#L31) | Interface | Required fields: `id`, `forecastId`, `targetAt`, `recordedAt`, `value`. Optional fields: `supersedes`. |
 | [`Refusal`](../../tools/norn-ts/src/v2/hooks.ts#L25) | Interface | Required fields: `format`, `retryable`, `reason`, `code`, `category`, `message`, `explanation`. Optional fields: `diagnostics`, `decidedAt`, `incidentId`, `restatement`, `restatementSha256`. |
 | [`RefusalCategory`](../../tools/norn-ts/src/v2/hooks.ts#L4) | TypeAlias | `` "visibility" \| "permission" \| "precondition" \| "conflict" \| "invalid" \| "limit" \| "internal" `` |
 | [`RegisteredPerformer`](src/perform.ts#L332) | Interface | Required fields: `id`, `version`, `manifest`. |
-| [`RequiredConfirmation`](../../tools/norn-ts/src/client/index.ts#L255) | TypeAlias | `` "none" \| "click" \| "typed" `` |
+| [`RequiredConfirmation`](../../tools/norn-ts/src/client/index.ts#L276) | TypeAlias | `` "none" \| "click" \| "typed" `` |
 | [`ResourceUse`](src/perform.ts#L90) | Interface | Required fields: `cpuMillis`, `wallMillis`, `peakMemoryBytes`, `outputBytes`, `fuel`. |
+| [`RevealReason`](../../tools/norn-ts/src/client/index.ts#L249) | Interface | Required fields: `purpose`, `idempotencyKey`. |
+| [`RevealViewsWire`](../../tools/norn-ts/src/client/http.ts#L28) | Interface | Required fields: `views`, `purpose`, `idempotencyKey`. |
+| [`RevealedViews`](../../tools/norn-ts/src/client/index.ts#L254) | TypeAlias | — |
 | [`ReviewAnswer`](../../tools/norn-ts/src/client/review.ts#L55) | TypeAlias | `` OpenedReview \| ProtectedReview `` |
 | [`ReviewCommit`](../../tools/norn-ts/src/client/review.ts#L149) | TypeAlias | `` { readonly ok: true; readonly receiptHash: string } \| Blocked `` |
 | [`ReviewedClaim`](../../tools/norn-ts/src/client/review.ts#L57) | TypeAlias | `` typeof Claim.Type `` |
@@ -136,7 +139,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`RuntimeValue`](src/perform.ts#L12) | TypeAlias | `` null \| boolean \| number \| RawJSON \| string \| readonly RuntimeValue[] \| { readonly [key: string]: RuntimeValue } `` |
 | [`SESSION_PROTOCOL`](src/session.ts#L12) | Variable | — |
 | [`Schemas`](src/schema.ts#L3) | TypeAlias | `` components["schemas"] `` |
-| [`Send`](../../tools/norn-ts/src/client/index.ts#L360) | TypeAlias | `` (url: string, init?: RequestInit) => Promise<Response> `` |
+| [`Send`](../../tools/norn-ts/src/client/index.ts#L381) | TypeAlias | `` (url: string, init?: RequestInit) => Promise<Response> `` |
 | [`SessionClient`](src/session.ts#L248) | Class | — |
 | [`SessionClientOptions`](src/session.ts#L228) | Interface | Required fields: `url`, `kind`, `scopeKey`, `resourceKey`, `capability`. Optional fields: `connect`, `telemetry`, `onState`, `onOp`, `onSync`, `onPresence`, `onCheckpoint`, `onRevoke`, `onAck`, `onError`. |
 | [`SessionConnectionState`](src/session.ts#L18) | TypeAlias | `` "idle" \| "connecting" \| "authenticating" \| "open" \| "revoked" \| "closed" `` |
@@ -144,7 +147,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`SessionKind`](src/session.ts#L16) | TypeAlias | `` "crdt" \| "presence" \| "connector" \| "stream" `` |
 | [`SessionMode`](src/session.ts#L17) | TypeAlias | `` "read" \| "write" \| "admin" `` |
 | [`Settlement`](../../tools/norn-ts/src/v2/hooks.ts#L114) | TypeAlias | — |
-| [`SortKey`](../../tools/norn-ts/src/client/index.ts#L411) | Interface | Required fields: `property`. Optional fields: `direction`. |
+| [`SortKey`](../../tools/norn-ts/src/client/index.ts#L432) | Interface | Required fields: `property`. Optional fields: `direction`. |
 | [`SubmitOptions`](../../tools/norn-ts/src/v2/hooks.ts#L110) | Interface | Optional fields: `idempotencyKey`. |
 | [`SubmitResult`](../../tools/norn-ts/src/v2/hooks.ts#L104) | TypeAlias | — |
 | [`SuccessOutcome`](src/perform.ts#L61) | Interface | Required fields: `outputManifest`, `outputs`, `summary`. |
@@ -154,23 +157,24 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`TelemetrySink`](src/telemetry.ts#L34) | Interface | Required fields: `sinkName`. |
 | [`ViewKey`](../../tools/norn-ts/src/client/index.ts#L238) | TypeAlias | `` { [K in TextColumn<Row>]: Readonly<Pick<Row, K> & Partial<Pick<Row, TextColumn<Row>>>> }[TextColumn<Row>] `` |
 | [`ViewRead`](../../tools/norn-ts/src/client/index.ts#L229) | Interface | Required fields: `viewId`, `rowCounts`, `limit`, `decode`. |
+| [`ViewToReveal`](../../tools/norn-ts/src/client/index.ts#L243) | Interface | Required fields: `read`. Optional fields: `key`. |
 | [`acceptReview`](../../tools/norn-ts/src/client/review.ts#L151) | Function | `` Promise<ReviewCommit> `` |
-| [`actionCaller`](../../tools/norn-ts/src/client/index.ts#L297) | Variable | — |
+| [`actionCaller`](../../tools/norn-ts/src/client/index.ts#L318) | Variable | — |
 | [`appendForecastHistory`](../../tools/norn-ts/src/client/forecast-history.ts#L164) | Function | `` ReadonlyArray<ForecastHistoryEvent> `` |
 | [`canonicalJson`](src/norn1.ts#L23) | Function | `` string `` |
 | [`capacitySchedules`](../../tools/norn-ts/src/client/decision.ts#L32) | Function | `` ReadonlyArray<ReadonlyArray<number>> `` |
 | [`clientRefusal`](../../tools/norn-ts/src/client/wire.ts#L81) | Variable | — |
 | [`compareCapabilities`](../../tools/norn-ts/src/client/impact.ts#L192) | Function | — |
 | [`compareImpact`](../../tools/norn-ts/src/client/impact.ts#L151) | Function | `` ImpactEvidence `` |
-| [`components`](src/generated/norn-api.ts#L487) | Interface | — |
+| [`components`](src/generated/norn-api.ts#L509) | Interface | — |
 | [`computeOutputManifestDigest`](src/perform.ts#L201) | Function | `` Promise<Digest> `` |
 | [`confirmedFacts`](../../tools/norn-ts/src/client/review.ts#L63) | Function | — |
 | [`createCollaborativeBinding`](src/session.ts#L487) | Function | `` CollaborativeBinding `` |
 | [`createCompositeTelemetrySink`](src/telemetry.ts#L96) | Function | `` TelemetrySink `` |
-| [`createHttpTransport`](../../tools/norn-ts/src/client/http.ts#L85) | Function | `` NornTransport `` |
+| [`createHttpTransport`](../../tools/norn-ts/src/client/http.ts#L93) | Function | `` NornTransport `` |
 | [`createLoroAdapter`](src/session.ts#L67) | Function | `` CrdtDocAdapter `` |
 | [`createMemoryCrdtAdapter`](src/session.ts#L109) | Function | `` MemoryCrdtAdapter `` |
-| [`createNornClient`](../../tools/norn-ts/src/client/index.ts#L550) | Function | `` NornClient `` |
+| [`createNornClient`](../../tools/norn-ts/src/client/index.ts#L582) | Function | `` NornClient `` |
 | [`createNornEventSink`](src/telemetry.ts#L240) | Function | `` NornEventSink `` |
 | [`createPerformerRegistry`](src/perform.ts#L339) | Function | `` PerformerRegistry `` |
 | [`createPostHogSink`](src/telemetry.ts#L214) | Function | `` TelemetrySink `` |
@@ -192,7 +196,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`formatPostHogBatch`](src/telemetry.ts#L124) | Function | `` string `` |
 | [`hashTelemetryId`](src/telemetry.ts#L43) | Function | `` string `` |
 | [`historyFor`](../../tools/norn-ts/src/client/review.ts#L59) | Function | `` readonly ReviewedClaim[] `` |
-| [`hostedTransport`](../../tools/norn-ts/src/client/index.ts#L364) | Function | `` NornTransport `` |
+| [`hostedTransport`](../../tools/norn-ts/src/client/index.ts#L385) | Function | `` NornTransport `` |
 | [`isMasked`](../../tools/norn-ts/src/v2/hooks.ts#L72) | Variable | — |
 | [`isWellFormedDigest`](src/perform.ts#L197) | Function | `` value is Digest `` |
 | [`maskedValue`](../../tools/norn-ts/src/v2/hooks.ts#L62) | Variable | — |
@@ -203,14 +207,14 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`parseDate`](../../tools/norn-ts/src/client/index.ts#L62) | Variable | — |
 | [`parseDecimal`](../../tools/norn-ts/src/client/index.ts#L60) | Variable | — |
 | [`parseExactJson`](src/exact-json.ts#L10) | Function | `` ExactJson \| undefined `` |
-| [`paths`](src/generated/norn-api.ts#L220) | Interface | — |
+| [`paths`](src/generated/norn-api.ts#L231) | Interface | — |
 | [`readJson`](src/exact-json.ts#L16) | Function | `` Json<N> \| undefined `` |
 | [`recordCapacity`](../../tools/norn-ts/src/client/live-forecast.ts#L19) | Function | `` Promise<ForecastHistoryReport> `` |
 | [`revealed`](../../tools/norn-ts/src/v2/hooks.ts#L60) | Variable | — |
 | [`reviewEvidence`](../../tools/norn-ts/src/client/review.ts#L126) | Function | `` Promise<ReviewAnswer> `` |
 | [`trackCapacity`](../../tools/norn-ts/src/client/live-forecast.ts#L72) | Function | `` () => void `` |
 | [`validImpactProjection`](../../tools/norn-ts/src/client/impact.ts#L71) | Function | `` boolean `` |
-| [`viewQuery`](../../tools/norn-ts/src/client/index.ts#L245) | Variable | — |
+| [`viewQuery`](../../tools/norn-ts/src/client/index.ts#L266) | Variable | — |
 | [`wasmLocalCell`](../../tools/norn-ts/src/client/local-cell.ts#L66) | Function | `` LocalCell `` |
 
 ## `@norn/sdk/session`
@@ -321,8 +325,8 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | Export | Declaration | Contract |
 | --- | --- | --- |
 | [`Schemas`](src/schema.ts#L3) | TypeAlias | `` components["schemas"] `` |
-| [`components`](src/generated/norn-api.ts#L487) | Interface | — |
-| [`paths`](src/generated/norn-api.ts#L220) | Interface | — |
+| [`components`](src/generated/norn-api.ts#L509) | Interface | — |
+| [`paths`](src/generated/norn-api.ts#L231) | Interface | — |
 
 ## `@norn/sdk/legacy`
 

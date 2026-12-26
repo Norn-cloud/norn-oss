@@ -883,6 +883,15 @@ profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "authority"]
 entries = ["POST /v1/views/{viewId}/lookup CellAuthz Reads"]
 
+[features.view-opening]
+role = "Authorized reader opening protected reports for a stated reason"
+when = "Every named report admits the caller at one snapshot and the caller may open every protected value it uses"
+success = "Record one opening with its person, reason, reports and markings, then return all named reports at the recorded snapshot"
+forbid = "Returning a protected value without its record, opening some of the named reports when one is refused, or reusing a key for other reports or another reason"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "derived", "authority", "external"]
+entries = ["POST /v1/views/reveal CellAuthz Commits", "sdk reveal_views"]
+
 [features.weighted-goal]
 role = "Authorized reader of every objective of a declared goal"
 when = "Every objective view answers the caller at one snapshot and each weight lies inside its declared bounds"

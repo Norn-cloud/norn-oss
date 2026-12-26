@@ -195,7 +195,7 @@ pub(crate) fn project_listed_row<E: SqlEngine>(
         ObservedRow::Withheld(identity) => Some(DisclosedListed::Withheld(identity)),
         ObservedRow::Projected(identity, values, markings) => {
             let mut row = identity.with_values(values);
-            let projected = project(host, actor, catalog, &markings, &mut row);
+            let projected = project(host, actor, catalog, markings.by_field(), &mut row);
             Some(DisclosedListed::Projected { row, projected })
         }
     }
