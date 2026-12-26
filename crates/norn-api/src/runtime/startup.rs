@@ -1281,9 +1281,15 @@ mod tests {
             assert_eq!(changed.is_err(), !marks.is_subset(&held), "{marks:?}");
             if let Err(refusal) = changed {
                 let errors = refusal.diagnostics.iter();
-                for told in errors.filter(|told| told.severity == "error") {
+                let errors = errors.filter(|told| told.severity == "error");
+                for told in errors.clone() {
                     assert_eq!(told.code, DEFINITION_UNREADABLE);
                     assert!(told.message.contains("depot.Crate.entity"), "{told:?}");
+                }
+                for mark in marks.difference(&held) {
+                    let named = format!("has the marking {mark}.");
+                    let mut errors = errors.clone();
+                    assert!(errors.any(|told| told.message.contains(&named)), "{named}");
                 }
                 assert!(refusal.explanation.contains(STILL_STARTS), "{refusal:?}");
             } else {
