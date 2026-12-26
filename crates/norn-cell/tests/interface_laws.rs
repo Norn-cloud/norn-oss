@@ -378,47 +378,50 @@ fn a_commit_holds_a_record_to_the_interfaces_an_action_would() -> TestResult {
                     let mut store = HostStore::open_in_memory(model)?;
                     store.bind("scope", SCOPE)?;
                     let old: JsonObject = [("on_hand".to_owned(), 4_i64.into())].into();
-                    let row = put_row(SHELF, "old", old.clone());
+                    let row = put_row(SHELF, "old", old);
                     store.commit(&writes_batch(SCOPE, 1, vec![row]))?;
                     let mut cell: Cell = SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
                     cell.advance_to(LogicalTime::from_millis(NOW_MS));
-                    let mut save = |id: &str, on_hand: i64| {
+                    let mut save = |id: &str, on_hand: i64| -> Result<(), String> {
                         let key = FactKey::new(SHELF, id);
+                        let saved = cell.load(&key).map_err(|error| error.to_string())?;
                         let mut values: JsonObject =
                             [("on_hand".to_owned(), on_hand.into())].into();
-                        let (expected, event) = if id == "old" {
+                        let event = if let Some(before) = saved.values {
                             values.insert("note".to_owned(), "moved".into());
-                            let changed = values
+                            let changed_properties = values
                                 .iter()
-                                .filter(|(name, value)| old.get(*name) != Some(*value))
-                                .map(|(name, _)| PropertyId(name.clone()));
-                            let event = FactEvent::Modified {
+                                .filter(|(name, value)| before.get(*name) != Some(*value))
+                                .map(|(name, _)| PropertyId(name.clone()))
+                                .collect();
+                            FactEvent::Modified {
                                 key: key.clone(),
-                                before_version: FactVersion(1),
+                                before_version: saved.version,
                                 after_version: FactVersion(2),
-                                before: old.clone(),
+                                before,
                                 after: values.clone(),
-                                changed_properties: changed.collect(),
-                            };
-                            (FactVersion(1), event)
+                                changed_properties,
+                            }
                         } else {
-                            let event = FactEvent::Created {
+                            FactEvent::Created {
                                 key: key.clone(),
                                 values: values.clone(),
-                            };
-                            (FactVersion::ABSENT, event)
+                            }
                         };
                         cell.commit(CellCommit {
                             writes: vec![FactWrite {
                                 key,
-                                expected,
+                                expected: saved.version,
                                 mutation: FactMutation::Put { values },
                             }],
                             events: vec![event],
                             ..CellCommit::empty()
                         })
                         .map(|_| ())
-                        .map_err(|error| error.code().to_owned())
+                        .map_err(|error| match error.code() {
+                            law @ "commit.invariant_violation" => law.to_owned(),
+                            _ => format!("{error:?}"),
+                        })
                     };
                     let expected = if governed {
                         Err("commit.invariant_violation".to_owned())
