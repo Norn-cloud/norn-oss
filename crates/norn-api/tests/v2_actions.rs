@@ -80,10 +80,10 @@ mod declassify {
         actor: &str,
         limit: Option<u32>,
     ) -> Result<norn_api::view_routes::opening::NornRevealedView, Refusal> {
-        let mut view = json!({"viewId": "hr.v"});
-        if let Some(limit) = limit {
-            view["limit"] = json!(limit);
-        }
+        let view = limit.map_or_else(
+            || json!({"viewId": "hr.v"}),
+            |limit| json!({"viewId": "hr.v", "limit": limit}),
+        );
         let key = format!("{limit:?}");
         let body = json!({"views": [view], "purpose": "review", "idempotencyKey": key});
         let mut opened = norn_api::view_routes::opening::reveal_views(
@@ -337,10 +337,6 @@ mod declassify {
                 let [rev, band, whole] = g.of(actor);
                 let declared = whole || (band && !export);
                 let ok = rev || (raw == 0 && declared);
-                let want: Vec<_> = ppl
-                    .into_iter()
-                    .filter(|p| raw != 2 || p.2 >= 100_000)
-                    .collect();
                 let row = |(_, dept, salary): (&str, &str, i64), high: bool, own: bool| {
                     let mut row = serde_json::Map::new();
                     row.insert("dept".into(), json!(dept));
@@ -386,7 +382,10 @@ mod declassify {
                         assert!(ok, "{actor} opened a withheld view");
                         openings = openings.saturating_add(1);
                         if raw != 3 {
-                            let full = want.into_iter().map(|p| row(p, true, raw == 1));
+                            let full = ppl
+                                .into_iter()
+                                .filter(|p| raw != 2 || p.2 >= 100_000)
+                                .map(|p| row(p, true, raw == 1));
                             assert_eq!(answer.rows, full.collect::<Vec<_>>(), "{actor}");
                         }
                     }
