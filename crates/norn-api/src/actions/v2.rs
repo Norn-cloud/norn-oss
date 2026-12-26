@@ -386,18 +386,7 @@ pub(crate) struct SharedV2Pack {
 }
 
 impl SharedV2Pack {
-    pub(crate) fn from_canonical_set(
-        canonical_set: &str,
-        receipt_sha256: &str,
-    ) -> Result<Option<Self>, String> {
-        let envelopes: Vec<Value> =
-            serde_json::from_str(canonical_set).map_err(|error| error.to_string())?;
-        Self::from_envelopes(&envelopes, receipt_sha256, || {
-            crate::kernel_set::retained_artifacts(canonical_set).map(Cow::Owned)
-        })
-    }
-
-    pub(crate) fn from_envelopes<'a>(
+    pub(crate) fn from_canonical_set<'a>(
         envelopes: &[Value],
         receipt_sha256: &str,
         artifacts: impl Fn() -> Result<Cow<'a, [ArtifactEnvelope]>, String>,
@@ -620,8 +609,12 @@ impl HostedCell {
         key: SigningKey,
         ttl_ms: u64,
     ) -> Result<Option<Self>, String> {
+        let envelopes: Vec<Value> =
+            serde_json::from_str(&set.canonical_set).map_err(|error| error.to_string())?;
+        let artifacts =
+            || crate::kernel_set::retained_artifacts(&set.canonical_set).map(Cow::Owned);
         let Some(shared) =
-            SharedV2Pack::from_canonical_set(&set.canonical_set, &set.receipt_sha256)?
+            SharedV2Pack::from_canonical_set(&envelopes, &set.receipt_sha256, artifacts)?
         else {
             return Ok(None);
         };

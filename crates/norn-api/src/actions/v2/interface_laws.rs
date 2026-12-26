@@ -72,7 +72,11 @@ fn documents(governed: bool) -> TestResult<Vec<Value>> {
 }
 
 fn pack(documents: &[Value]) -> Result<SharedV2Pack, String> {
-    SharedV2Pack::from_canonical_set(&json!(documents).to_string(), "receipt")?
+    let artifacts = || {
+        crate::kernel_set::retained_artifacts(&json!(documents).to_string())
+            .map(std::borrow::Cow::Owned)
+    };
+    SharedV2Pack::from_canonical_set(documents, "receipt", artifacts)?
         .ok_or_else(|| "pack".to_owned())
 }
 

@@ -95,7 +95,7 @@ impl CompiledPack {
         );
         #[cfg(not(target_arch = "wasm32"))]
         let v2_pack = envelopes.and_then(|envelopes| {
-            crate::actions::v2::SharedV2Pack::from_envelopes(
+            crate::actions::v2::SharedV2Pack::from_canonical_set(
                 &envelopes,
                 &set.receipt_sha256,
                 || Ok(artifacts.into()),
