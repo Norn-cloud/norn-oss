@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub mod activity;
 mod indexed_grid;
 pub mod lineage;
+pub mod prose;
 mod snapshot;
 
 pub(crate) use snapshot::{locked, locked_store, version_of};

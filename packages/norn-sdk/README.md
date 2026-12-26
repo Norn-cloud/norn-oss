@@ -14,7 +14,7 @@ implementation for actions, reads and reviews.
   decisions, scenarios, and v1 action methods for explicit migration.
 - `@norn/sdk/legacy/effect`, `/legacy/live`, and `/legacy/schema` preserve the
   corresponding previous entry points and generated wire types.
-- `@norn/sdk/session`, `/telemetry`, and `/performer` keep their independent helpers.
+- `@norn/sdk/telemetry` and `/performer` keep their independent helpers.
 
 The old `@norn/sdk/live` import moved to `@norn/sdk/legacy/live`. For a current
 host, attach its supported live source to the transport. Selecting a legacy

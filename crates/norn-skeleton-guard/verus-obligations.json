@@ -87,6 +87,13 @@
     "proof:public_rows_are_exactly_the_permitted_history": "proof fn public_rows_are_exactly_the_permitted_history<I, V, M>(\n        left: Seq<Candidate<I, V, M>>, right: Seq<Candidate<I, V, M>>,\n    )\n        ensures (public_rows(left) == public_rows(right)) <==> same_public_history(left, right),\n        decreases left.len() + right.len(),",
     "proof:revocation_removes_projection": "proof fn revocation_removes_projection(\n        occurrence: bool, held: bool, evidence: bool, outcome: Presentation,\n    )\n        requires permits(authority(occurrence, false), evidence, held, outcome),\n        ensures outcome != Presentation::Project, outcome != Presentation::CountQuarantine,"
   },
+  "crates/norn-api/src/prose_guard.rs": {
+    "@specification": "06c61378ee17e03555c340af03dd54342914b4821565410dbd7555e45929a003",
+    "covered": "result => ensures\n    result == every_version(base, last, window, seen),",
+    "grounded": "result => ensures\n    result == same_ground(last, earlier, pinned),",
+    "proof:a_repeat_uses_the_first_ground": "proof fn a_repeat_uses_the_first_ground(a: u64, b: u64, earlier: u64, x: bool, y: bool)\n        requires same_ground(a, Some(earlier), x), same_ground(b, Some(earlier), y),\n        ensures a == b,",
+    "proof:no_version_is_left_out": "proof fn no_version_is_left_out(base: u64, last: u64, window: u64, seen: u64, version: u64)\n        requires every_version(base, last, window, seen), base <= version, version <= last,\n        ensures version - base < seen,"
+  },
   "crates/norn-authz/src/scope_core.rs": {
     "@specification": "f73977ae129320d25330ad15e663b406895920c5af636a7e308088b162c358ae",
     "ScopeDimension::label": "r => ensures\n        #![verifier::proof_note(\"label_spec\")]\n        r@ == label_spec(self),",

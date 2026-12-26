@@ -1,6 +1,7 @@
 mod activity;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod drive;
+mod prose;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
 mod shown;
@@ -1321,11 +1322,17 @@ impl<E: SqlEngine> CellRuntime<E> {
             [raw_type, raw_id, "reveal"] if !raw_type.is_empty() && !raw_id.is_empty() => {
                 self.dispatch_reveal(req, scope, actor, raw_type, raw_id)
             }
+            [raw_type, raw_id, "text", raw_field]
+                if !raw_type.is_empty() && !raw_id.is_empty() && !raw_field.is_empty() =>
+            {
+                let raw = [*raw_type, *raw_id, *raw_field];
+                self.dispatch_prose(req, scope, params, actor, raw)
+            }
             _ => HttpResponse::refusal(&Refusal::new(
                 StatusCode::NOT_FOUND,
                 "route.not_found",
                 "unknown object route",
-                "expected /v1/objects/{type}[/{id}[:reveal|/lineage]]",
+                "expected /v1/objects/{type}[/{id}[:reveal|/lineage|/text/{field}]]",
             )),
         }
     }

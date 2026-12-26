@@ -66,7 +66,7 @@ pub fn envelopes_with_base(
                 "artifactId":"core.units", "kind":"entity", "version":"1.0.0", "required":true
             }));
         }
-        let namespace = namespace_of(&id).to_owned();
+        let namespace = module.owner(&id).to_owned();
         let name = id.strip_prefix(&format!("{namespace}.")).unwrap_or(&id);
         let meta = EnvelopeMeta {
             kind: kind.to_owned(),
@@ -96,7 +96,7 @@ pub fn envelopes_with_base(
     }
     for action in &module.actions {
         let id = action.contract.action_id.clone();
-        let version = module.version(namespace_of(&id)).to_owned();
+        let version = module.version(module.owner(&id)).to_owned();
         envelope("action", id, &version, module.action(action))?;
     }
     for (policy_id, version, payload) in module.policies()? {
@@ -205,6 +205,18 @@ impl<'a> Module<'a> {
                 .map(|law| (namespace_of(&law.rule_id), json!({ "law": law }))),
         );
         module
+    }
+
+    fn owner<'i>(&self, id: &'i str) -> &'i str
+    where
+        'a: 'i,
+    {
+        self.actions_by_id
+            .get(id)
+            .copied()
+            .filter(|action| action.prose.is_some())
+            .and_then(primary_type)
+            .map_or_else(|| namespace_of(id), namespace_of)
     }
 
     fn same_component(&self, left: &str, right: &str) -> bool {
@@ -486,6 +498,9 @@ impl<'a> Module<'a> {
             .filter_map(|code| self.refusals.get(code.as_str()).copied())
             .collect();
         let mut extension = json!({ "action": action });
+        if let Some(field) = &action.prose {
+            set(&mut extension, "proseEdit", json!(field));
+        }
         if !refusals.is_empty() {
             set(&mut extension, "refusals", json!(refusals));
         }
@@ -763,8 +778,12 @@ impl<'a> Module<'a> {
                     all_of.push(cond);
                 }
             }
+            let rule_id = action_id
+                .strip_prefix(self.owner(action_id))
+                .and_then(|local| local.strip_prefix('.'))
+                .unwrap_or(action_id);
             rules.push(json!({
-                "ruleId": local_name(action_id),
+                "ruleId": rule_id,
                 "actions": [action_id],
                 "resourceType": resource,
                 "scope": { "dimensions": dimensions },

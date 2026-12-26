@@ -907,6 +907,7 @@ fn require_closed_routes(host: &DriveHost, token: &str) {
             .replace("{viewId}", "other")
             .replace("{goalId}", "other")
             .replace("{id}", "other")
+            .replace("{field}", "other")
             .replace("{org}", "org_demo")
             .replace("{env}", "dev")
             .replace("{repo}", "other");

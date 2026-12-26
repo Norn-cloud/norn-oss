@@ -33,15 +33,6 @@ export type {
 } from "./effect-bridge.ts"
 
 export {
-  createCollaborativeBinding, createLoroAdapter, createMemoryCrdtAdapter, createSessionClient, decodeBase64Url, encodeBase64Url,
-  MAX_OFFLINE_QUEUE, MAX_SESSION_FRAME_BYTES, SESSION_PROTOCOL, SessionClient,
-} from "./session.ts"
-export type {
-  CollaborativeBinding, CrdtDocAdapter, LoroDocLike, MemoryCrdtAdapter, MemoryCrdtOp, PresenceCursor, SessionClientOptions,
-  SessionConnectionState, SessionFrame, SessionKind, SessionMode,
-} from "./session.ts"
-
-export {
   createCompositeTelemetrySink, createNornEventSink, createPostHogSink, createTelemetryEvent, DEFAULT_POSTHOG_HOST,
   DEFAULT_TELEMETRY_BATCH_SIZE, DEFAULT_TELEMETRY_FLUSH_MS, formatNornTelemetryBatch, formatPostHogBatch, hashTelemetryId,
   MAX_TELEMETRY_BUFFER, NOOP_TELEMETRY_SINK, NORN_TELEMETRY_SCHEMA,

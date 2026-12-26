@@ -235,6 +235,10 @@ pub struct RefusalExtra {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = String, required = false)]
     pub decided_at: Option<String>,
+    #[doc = " The record version to read again, only on `prose.base_stale`."]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = u64, required = false)]
+    pub current_version: Option<u64>,
     #[doc = " INCIDENT-1: the error chain, for the operator's log only: never"]
     #[doc = " serialized, never compared."]
     #[serde(skip)]
@@ -255,6 +259,7 @@ impl PartialEq for RefusalExtra {
             && self.restatement_sha256 == other.restatement_sha256
             && self.incident_id == other.incident_id
             && self.decided_at == other.decided_at
+            && self.current_version == other.current_version
     }
 }
 

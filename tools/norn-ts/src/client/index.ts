@@ -28,7 +28,7 @@ export type CoreTypeJson =
   | { readonly kind: "int"; readonly rowType?: string; readonly lo: number | `${bigint}`; readonly hi: number | `${bigint}` }
   | { readonly kind: "decimal"; readonly scale: number; readonly lo: string; readonly hi: string }
   | { readonly kind: "quantity"; readonly amount: { readonly scale: number; readonly lo: string; readonly hi: string } }
-  | { readonly kind: "text"; readonly maxBytes: number }
+  | { readonly kind: "text"; readonly maxBytes: number; readonly prose?: true }
   | { readonly kind: "enum"; readonly values: ReadonlyArray<string> }
   | { readonly kind: "option"; readonly inner: FieldSchema }
   | { readonly kind: "list"; readonly elem: FieldSchema; readonly maxLen: number }

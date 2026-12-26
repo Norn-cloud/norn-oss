@@ -118,11 +118,13 @@ gap = "Credential and policy translation, release authorization and two-run cove
 [layers.commit]
 requires = ["authority"]
 laws = ["conservation", "affine-consumption", "linear-discharge", "atomic-publication", "refusal-frame", "version-conflicts", "replay-idempotence"]
-sources = ["crates/norn-cell/src/action_sight.rs", "crates/norn-cell/src/sight_restore.rs", "crates/norn-kernel/src/commit/acyclic.rs", "crates/norn-kernel/src/commit/canonical_key.rs", "crates/norn-kernel/src/commit/mod.rs", "crates/norn-kernel/src/decision_commit.rs", "crates/norn-kernel/src/decision_commit/object_index.rs", "crates/norn-kernel/src/action_commit/v2_commit.rs", "crates/norn-kernel/src/action_commit/v2_witness.rs", "crates/norn-kernel/src/action_commit/v2_publication.rs", "crates/norn-kernel/src/action_commit/v2_exec.rs", "crates/norn-kernel/src/action_commit/v2_lineage.rs", "crates/norn-kernel/src/action_commit/v2_owned_guard.rs", "crates/norn-kernel/src/action_commit/receipt.rs", "crates/norn-kernel/src/action_commit/series.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/quantity/replay.rs", "crates/norn-kernel/src/quantity.rs", "crates/norn-kernel/src/quantity/status.rs", "crates/norn-kernel/src/action_commit/mod.rs", "crates/norn-kernel/src/action_commit/v2_claims.rs", "crates/norn-kernel/src/action_commit/v2_lcwa.rs", "crates/norn-kernel/src/cell_host.rs", "crates/norn-kernel/src/read_envelope.rs"]
-units = ["crates/norn-cell/src/sight_core.rs", "crates/norn-kernel/src/action_commit/v2_claims_core.rs", "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs", "crates/norn-kernel/src/action_commit/v2_replay_core.rs", "crates/norn-kernel/src/commit/overlay_core.rs", "crates/norn-kernel/src/commit_versions.rs", "crates/norn-kernel/src/counter_identity.rs", "crates/norn-kernel/src/quantity/resolution_core.rs", "crates/norn-kernel/src/read_token_check.rs", "crates/norn-kernel/src/replay_decision.rs", "crates/norn-kernel/src/version_check.rs", "spock:prove:commitment", "spock:prove:quantity-ledger", "spock:prove:overlay", "spock:quantity", "spock:admission"]
+sources = ["crates/norn-api/src/actions/v2/native/prose.rs", "crates/norn-api/src/object_routes/prose/governed.rs", "crates/norn-cell/src/action_sight.rs", "crates/norn-cell/src/sight_restore.rs", "crates/norn-kernel/src/commit/acyclic.rs", "crates/norn-kernel/src/commit/canonical_key.rs", "crates/norn-kernel/src/commit/mod.rs", "crates/norn-kernel/src/decision_commit.rs", "crates/norn-kernel/src/decision_commit/object_index.rs", "crates/norn-kernel/src/action_commit/v2_commit.rs", "crates/norn-kernel/src/action_commit/v2_witness.rs", "crates/norn-kernel/src/action_commit/v2_publication.rs", "crates/norn-kernel/src/action_commit/v2_exec.rs", "crates/norn-kernel/src/action_commit/v2_lineage.rs", "crates/norn-kernel/src/action_commit/v2_owned_guard.rs", "crates/norn-kernel/src/action_commit/receipt.rs", "crates/norn-kernel/src/action_commit/series.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/quantity/replay.rs", "crates/norn-kernel/src/quantity.rs", "crates/norn-kernel/src/quantity/status.rs", "crates/norn-kernel/src/action_commit/mod.rs", "crates/norn-kernel/src/action_commit/v2_claims.rs", "crates/norn-kernel/src/action_commit/v2_lcwa.rs", "crates/norn-kernel/src/cell_host.rs", "crates/norn-kernel/src/read_envelope.rs"]
+units = ["crates/norn-api/src/prose_guard.rs", "crates/norn-cell/src/sight_core.rs", "crates/norn-kernel/src/action_commit/v2_claims_core.rs", "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs", "crates/norn-kernel/src/action_commit/v2_replay_core.rs", "crates/norn-kernel/src/commit/overlay_core.rs", "crates/norn-kernel/src/commit_versions.rs", "crates/norn-kernel/src/counter_identity.rs", "crates/norn-kernel/src/quantity/resolution_core.rs", "crates/norn-kernel/src/read_token_check.rs", "crates/norn-kernel/src/replay_decision.rs", "crates/norn-kernel/src/version_check.rs", "spock:prove:commitment", "spock:prove:quantity-ledger", "spock:prove:overlay", "spock:quantity", "spock:admission"]
 gap = "Atomic publication and ownership across facts, links, classifications, reservations, receipts and pending effects"
 
 [layers.commit.callers]
+"crates/norn-api/src/prose_guard.rs#covered" = ["crates/norn-api/src/object_routes/prose/governed.rs::attempt"]
+"crates/norn-api/src/prose_guard.rs#grounded" = ["crates/norn-api/src/actions/v2/native/prose.rs::commit"]
 "crates/norn-cell/src/sight_core.rs#writes_call" = ["crates/norn-cell/src/action_sight.rs::HostStore::record_sight", "crates/norn-cell/src/sight_restore.rs::restore_sights"]
 "crates/norn-kernel/src/action_commit/v2_claims_core.rs#decide" = ["crates/norn-kernel/src/action_commit/v2_claims.rs::check_delta"]
 "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs#check_watermark" = ["crates/norn-kernel/src/action_commit/v2_lcwa.rs::evaluate_slice_closure"]
@@ -238,7 +240,7 @@ gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, genera
 [layers.ui]
 requires = ["delivery"]
 laws = ["discoverability", "actionable-input", "control-dispatch", "observable-result", "offline-isolation", "conflict-and-retry", "server-revalidation"]
-sources = ["crates/norn-ui-checker/src/lib.rs", "crates/norn-cell-wasm/src/wasm.rs", "apps/studio/exact/screens.ts", "apps/studio/scripts/screen-admission.ts", "packages/norn-sdk/src/session.ts", "packages/norn-reconcile/src/apply.ts"]
+sources = ["crates/norn-ui-checker/src/lib.rs", "crates/norn-cell-wasm/src/wasm.rs", "apps/studio/exact/screens.ts", "apps/studio/scripts/screen-admission.ts", "packages/norn-reconcile/src/apply.ts"]
 units = []
 gap = "Role-specific interaction, rendering, local storage and offline reconciliation"
 
@@ -551,6 +553,18 @@ unit = "crates/norn-api/src/enterprise_effect.rs"
 law = "fencing"
 guard = "crate::enterprise_effect::file_patch"
 
+[mediation."crates/norn-api/src/actions/v2/native/prose.rs::commit -> super::execute"]
+layer = "commit"
+unit = "crates/norn-api/src/prose_guard.rs"
+law = "replay-idempotence"
+guard = "crate::prose_guard::grounded"
+
+[mediation."crates/norn-api/src/object_routes/prose/governed.rs::attempt -> crate::actions::v2::native::prose::commit"]
+layer = "commit"
+unit = "crates/norn-api/src/prose_guard.rs"
+law = "version-conflicts"
+guard = "crate::prose_guard::covered"
+
 [mediation."crates/norn-api/src/runtime/drive.rs::DriveHost::open -> std::fs::File::open"]
 layer = "authority"
 unit = "crates/norn-api/src/enterprise_guard.rs"
@@ -813,6 +827,15 @@ forbid = "Listing an object the reader cannot read with its sources, disclosing 
 profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable", "derived"]
 entries = ["GET /v1/activity CellAuthz Reads", "sdk get_activity"]
+
+[features.prose-text]
+role = "Authorized reader and editor of one running-text field"
+when = "The object is readable, the field has a generated edit action, and the field and object carry no marking in the current version or in any version the edit is moved over"
+success = "Return the saved text with the version to edit it against and whether the caller could edit it now. Decide first whether the caller may edit the field, then look at the version the edit names. Commit through the generated edit action, which decides authority, replay, refusals and the receipt. An edit made against an older version, at most 128 back, is moved over the difference between each saved text and the next: it is either placed clear of what changed, or refused with a retryable prose.base_stale when a change overlaps it or the saved texts do not show where it belongs. Two explicit lists of splices of one text converge whichever is moved, with an insert at the same place going after the one committed first"
+forbid = "Answering a hidden object or a protected, withheld, unknown or ordinary field differently from an absent object, writing text by any way other than the generated edit action, committing over a version that was not taken into account or that the caller may not read in full, guessing the place of an edit, splitting a character, or telling a caller who may not edit anything about the version or place an edit named"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "commit", "durable"]
+entries = ["GET /v1/objects/{type}/{id}/text/{field} CellAuthz Reads", "POST /v1/objects/{type}/{id}/text/{field} CellAuthz Commits"]
 
 [features.timed-actions]
 role = "Reader with the declared audit permission"

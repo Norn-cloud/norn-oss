@@ -14,7 +14,7 @@ export type {
   Rounding,
 } from "./brand.ts"
 export { E, Norn, T } from "./builders.ts"
-export { P, collaborative, marking } from "./define.ts"
+export { P, marking } from "./define.ts"
 export type {
   Abac,
   AccessDef,
@@ -23,13 +23,12 @@ export type {
   ActionDef,
   Cardinality,
   Catalog,
-  Collaborative,
-  CollaborativeOptions,
   Command,
   Consumption,
   Decision,
   DomainDef,
   DomainLaw,
+  EditsRef,
   InterfaceName,
   LedgerDef,
   Lifecycle,
@@ -46,6 +45,7 @@ export type {
   OwnedRows,
   Pattern,
   PrincipalRef,
+  ProseSpec,
   ReceiptSpec,
   ReviewSpec,
   RefuseIf,

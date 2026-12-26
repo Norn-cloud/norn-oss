@@ -160,7 +160,6 @@ export const DraftTypeSchema = Schema.Union([
 export type DraftType = Mutable<Value>
 export const DraftFieldSchema = Schema.Struct({
   name:text,type:DraftTypeSchema,marking:optional(text),
-  collaborative:optional(Schema.Struct({driver:optional(Schema.Literals(["loro","yrs"])),checkpointAction:optional(text),presence:optional(Schema.Boolean)})),
 })
 export type DraftField = Mutable<typeof DraftFieldSchema.Type>
 export const DraftLinkSchema = Schema.Struct({

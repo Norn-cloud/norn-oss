@@ -6009,6 +6009,14 @@
       "tier": "T3"
     },
     {
+      "code": "v2.prose.no_editor",
+      "fix": "Grant Norn.edits(Object, \"field\") to a role in the domain's Norn.access policy, state roles that may use every action, or declare the field T.text. For a protected field, also give each role that edits it the marking in declassify and reveal.",
+      "message": "{field}: a role that should edit this T.prose field has no grant for it, or lacks a right that the edit needs",
+      "no_fix": null,
+      "severity": "warning",
+      "tier": "T3"
+    },
+    {
       "code": "verification.analysis.advisory",
       "fix": "Inspect the named artifact and the evidence for the finding.",
       "message": "Static verification finding: {detail}",

@@ -18,7 +18,7 @@ function definitions(project:Blueprint) {
       const {fields,links,ownedRows,unique,namingSeries,implements:anchors,...rest}=object
       put("object "+id,rest,[rest.title,rest.extends,rest.consumption].filter(Boolean).join(" · "))
       for (const field of fields) put("field "+id+"."+field.name,field,
-        [typeSource(field.type),field.marking,field.collaborative?"collaborative":""].filter(Boolean).join(" · "))
+        [typeSource(field.type),field.marking].filter(Boolean).join(" · "))
       for (const link of links) put("link "+id+"."+link.name,link,link.target+" · "+link.cardinality)
       for (const row of ownedRows) put("collection "+id+"."+row.name,row,row.of+" · "+(row.cascade===false?"retain":"cascade"))
       for (const [index,key] of unique.entries()) put("key "+id+".unique_"+index,key,key.join(" + "))

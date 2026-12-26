@@ -39,6 +39,8 @@ pub mod policy;
 pub mod principal;
 pub mod principal_member;
 pub mod privacy;
+#[cfg(not(target_arch = "wasm32"))]
+mod prose_guard;
 pub mod provision;
 pub mod refusal;
 pub mod refusal_disclosure;

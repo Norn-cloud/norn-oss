@@ -26,7 +26,6 @@ pub(super) enum Namespace {
 enum Import {
     Namespace(Namespace),
     Marking,
-    Collaborative,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,7 +246,6 @@ impl Scope {
                 "P" => Import::Namespace(Namespace::Pat),
                 "Agg" => Import::Namespace(Namespace::Agg),
                 "marking" => Import::Marking,
-                "collaborative" => Import::Collaborative,
                 _ => continue,
             };
             self.imports.insert(local, import);
@@ -347,20 +345,6 @@ impl Scope {
         let callee = Self::unwrap(call.as_call_expression().expression());
         (callee.kind() == Kind::Identifier
             && self.imports.get(callee.text()) == Some(&Import::Marking))
-        .then_some(call)
-    }
-
-    pub(super) fn collaborative_call(&self, input: P<Node>) -> Option<P<Node>> {
-        if let Some((Namespace::Type, "collaborative", call)) = self.builder_call(input) {
-            return Some(call);
-        }
-        let call = self.deref(input);
-        if call.kind() != Kind::CallExpression {
-            return None;
-        }
-        let callee = Self::unwrap(call.as_call_expression().expression());
-        (callee.kind() == Kind::Identifier
-            && self.imports.get(callee.text()) == Some(&Import::Collaborative))
         .then_some(call)
     }
 

@@ -451,7 +451,12 @@ impl SharedV2Pack {
                 definitions.push(json!({ "kind": "object", "payload": object }));
             }
             if let Some(action) = extension.get("action") {
-                let id = action.pointer("/contract/actionId").and_then(Value::as_str);
+                let owner = if extension.get("proseEdit").is_some() {
+                    "/contract/bindings/0/objectType"
+                } else {
+                    "/contract/actionId"
+                };
+                let id = action.pointer(owner).and_then(Value::as_str);
                 namespaces.extend(id.and_then(|id| id.rsplit_once('.')).map(|(ns, _)| ns));
                 definitions.push(json!({ "kind": "action", "payload": action }));
             }

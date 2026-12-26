@@ -18,7 +18,14 @@ const COMMAND_MEMBERS: &[&str] = &["connector", "operation", "doctype", "name", 
 const QUANTITY_EFFECTS: &str = "quantityEffects";
 const QUANTITY_MEMBERS: &[&str] = &["binding", "ledger", "property"];
 const SOURCE_MAPPING: &str = "norn_source_mapping";
-const PLAIN_CLAUSES: &[&str] = &["action", "refusals", "unique", "noOverlap", "makerChecker"];
+const PLAIN_CLAUSES: &[&str] = &[
+    "action",
+    "refusals",
+    "unique",
+    "noOverlap",
+    "makerChecker",
+    "proseEdit",
+];
 const PLAIN_ACTION: &[&str] = &[
     "contract",
     "inputSchema",

@@ -214,6 +214,7 @@ pub(super) fn unique(
         let mut members = BTreeSet::new();
         for item in scope.list(key_node)? {
             let id = scope.string(item)?;
+            super::dx_prose::refuse(Some(&*decl), id, "a unique key", item)?;
             let scalar = decl
                 .properties
                 .get(id)
@@ -265,6 +266,7 @@ pub(super) fn no_overlap(
     let bound = |key: &str| -> Result<(PropertyId, CoreType), CompileError> {
         let node = record.require(key)?;
         let name = scope.string(node)?;
+        super::dx_prose::refuse(Some(decl), name, "a noOverlap bound", node)?;
         match decl.properties.get(name).map(|prop| &prop.ty) {
             Some(ty @ (CoreType::Date | CoreType::Instant)) => {
                 Ok((PropertyId(name.to_owned()), ty.clone()))
@@ -293,6 +295,7 @@ pub(super) fn no_overlap(
     if let Some(node) = record.get("partitionBy") {
         for item in scope.list(node)? {
             let name = scope.string(item)?;
+            super::dx_prose::refuse(Some(decl), name, "a noOverlap key", item)?;
             let known = decl.links.contains_key(name)
                 || decl
                     .properties
@@ -346,7 +349,7 @@ fn keeps(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
         && own.contract.currency_source == inherited.contract.currency_source
         && (inherited.contract.additivity.is_undeclared()
             || own.contract.additivity == inherited.contract.additivity)
-        && (inherited.collaborative.is_none() || own.collaborative.is_some())
+        && (!inherited.prose || own.prose)
 }
 
 fn is_key_type(ty: &CoreType) -> bool {

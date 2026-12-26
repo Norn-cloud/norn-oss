@@ -1,4 +1,5 @@
 pub(super) mod capacity;
+pub(crate) mod prose;
 pub(super) mod review;
 
 use std::collections::BTreeMap;

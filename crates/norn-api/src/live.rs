@@ -672,7 +672,7 @@ impl Question {
         };
         let (kind, key) = route
             .split_once('/')
-            .map_or((route, None), |(kind, key)| (kind, Some(key)));
+            .map_or((route, None), |(kind, rest)| (kind, rest.split('/').next()));
         written
             .iter()
             .any(|row| row.kinds.contains(kind) && key.is_none_or(|key| row.key == key))

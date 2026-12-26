@@ -32,6 +32,7 @@ use super::{BootFailure, boot_durable_cell, local_scope};
 
 mod guest;
 mod keyed_view;
+mod prose_text;
 mod saved_input;
 mod weighted_goal;
 

@@ -8,6 +8,7 @@
     "crates/norn-api/src/privacy/projection_core.rs",
     "crates/norn-api/src/privacy/read_binding.rs",
     "crates/norn-api/src/privacy/row_visibility.rs",
+    "crates/norn-api/src/prose_guard.rs",
     "crates/norn-authz/src/scope_core.rs",
     "crates/norn-cell-rivet/src/ignored_rule.rs",
     "crates/norn-cell-rivet/src/live_delivery.rs",

@@ -18,6 +18,7 @@ pub mod connector_function;
 pub mod counter_identity;
 mod decider;
 pub mod decision_commit;
+pub mod edit_core;
 mod effect;
 #[allow(dead_code, reason = "turn envelope helpers retained for host metering")]
 mod envelope;

@@ -1,3 +1,5 @@
+mod sessions;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::rc::Rc;
@@ -58,6 +60,9 @@ pub struct ActivityParams {
     #[doc = " The `nextCursor` of the page before, with the same filters."]
     #[param(nullable = false)]
     pub cursor: Option<String>,
+    #[doc = " Also return `writingSessions`: the edits of `T.prose` fields on this page, grouped."]
+    #[param(value_type = Option<bool>, nullable = false)]
+    pub group_prose_sessions: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -69,6 +74,10 @@ pub struct ActivityPage {
     #[doc = " The object named by `id` has older versions than were looked at."]
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     truncated: bool,
+    #[doc = " Present when `groupProseSessions` is true, latest first. Only entries of this page are grouped, so a session can go on in the next page."]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    writing_sessions: Option<Vec<sessions::WritingSession>>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1198,6 +1207,7 @@ pub fn get_activity<E: SqlEngine>(
         return Err(Refusal::invalid("limit must be 1 to 100"));
     }
     let filters = Filters::parse(params)?;
+    let grouping = sessions::asked(params.group_prose_sessions.as_deref())?;
     let bound = [
         format!("{filters:?}"),
         Cursor::scope_digest(&host.scope().key()),
@@ -1257,10 +1267,15 @@ pub fn get_activity<E: SqlEngine>(
         .last()
         .filter(|_last| more)
         .map(|(position, _entry)| position.cursor(bound));
+    let entries: Vec<_> = feed.entries.into_iter().map(|(_at, entry)| entry).collect();
+    let writing_sessions = grouping
+        .then(|| sessions::of_page(host, &entries))
+        .transpose()?;
     Ok(ActivityPage {
-        entries: feed.entries.into_iter().map(|(_at, entry)| entry).collect(),
+        entries,
         next_cursor,
         truncated: reader.truncated,
+        writing_sessions,
     })
 }
 

@@ -101,6 +101,12 @@ fn independent_actor(
     let actor_fields_node = record.require("actorFields")?;
     let mut actor_fields = Vec::new();
     for field in names(scope, actor_fields_node)? {
+        super::dx_prose::refuse(
+            registry.object(&resource_type.0),
+            &field,
+            "a separation-of-duties actor",
+            actor_fields_node,
+        )?;
         if !matches!(
             property(registry, &resource_type, &field),
             Some(CoreType::Text { .. })
@@ -358,6 +364,12 @@ fn optional_property(
         return Ok(None);
     };
     let name = scope.string(node)?;
+    super::dx_prose::refuse(
+        registry.object(&object_type.0),
+        name,
+        "a separation-of-duties field",
+        node,
+    )?;
     if property(registry, object_type, name).is_none() {
         return Err(sod_error(
             node,
@@ -377,6 +389,12 @@ fn optional_prop_or_link(
         return Ok(None);
     };
     let name = scope.string(node)?;
+    super::dx_prose::refuse(
+        registry.object(&object_type.0),
+        name,
+        "a separation-of-duties field",
+        node,
+    )?;
     let has_prop = property(registry, object_type, name).is_some();
     let has_link = registry
         .object(&object_type.0)

@@ -28,4 +28,7 @@ mod temporal_views;
 #[cfg(feature = "native")]
 mod avg_views;
 
+#[cfg(feature = "native")]
+mod prose_edits;
+
 mod marked_places;

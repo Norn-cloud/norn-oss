@@ -82,6 +82,7 @@
     "crates/norn-authoring/tests/fixtures/v2/dx/lexicon_bad.ts",
     "crates/norn-authoring/tests/fixtures/v2/dx/numeric.ts",
     "crates/norn-authoring/tests/fixtures/v2/dx/produces.ts",
+    "crates/norn-authoring/tests/fixtures/v2/dx/prose.ts",
     "crates/norn-authoring/tests/fixtures/v2/dx/receipt_bad.ts",
     "crates/norn-authoring/tests/fixtures/v2/dx/rejected.ts",
     "crates/norn-authoring/tests/fixtures/v2/dx/rows_bad.ts",

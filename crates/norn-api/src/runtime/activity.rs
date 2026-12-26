@@ -8,7 +8,7 @@ use crate::policy::{LocalActor, PolicyObjectAccess, with_actor};
 use crate::refusal::Refusal;
 use crate::scope::ScopeQuery;
 
-const KNOWN: [&str; 10] = [
+const KNOWN: [&str; 11] = [
     "orgId",
     "environmentId",
     "objectType",
@@ -19,6 +19,7 @@ const KNOWN: [&str; 10] = [
     "to",
     "limit",
     "cursor",
+    "groupProseSessions",
 ];
 
 impl<E: SqlEngine> CellRuntime<E> {
@@ -52,6 +53,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             to: take("to"),
             limit: take("limit"),
             cursor: take("cursor"),
+            group_prose_sessions: take("groupProseSessions"),
         };
         let result = self
             .definitions_epoch

@@ -166,6 +166,28 @@ export const Balance = Norn.goal(ops,{id:"balance",constraints:[someStops],objec
   },
   {
     prelude: [
+      `import { Norn, T, type WriteShape } from ${at("src/v2/index.ts")}`,
+      'const desk = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org"], access: "desk.ops" })',
+      'const Ticket = Norn.object(desk, { name: "Ticket", properties: { code: T.text({ maxBytes: 32 }), note: T.prose({ maxBytes: 4096 }), reply: T.option(T.prose({ maxBytes: 4096 })), secret: T.protected("desk.private", T.prose({ maxBytes: 4096 })), starts: T.date(), ends: T.date() }, titleProperty: "code", summaryColumns: ["note"], fields: { note: { label: "Note" } }, unique: [["code"]] })',
+      'const Child = Norn.object(desk, { name: "Child", extends: Ticket, properties: { extra: T.prose({ maxBytes: 64 }) } })',
+      'export const free = Norn.noOverlap(desk, { id: "free", on: Ticket, partitionBy: ["code"], start: "starts", end: "ends" })',
+      'export const write: WriteShape<typeof Ticket> = { note: "one", reply: null, secret: "two" }',
+      'export const ops = Norn.access(desk, { id: "ops", grants: { lead: [Norn.edits(Ticket), Norn.edits(Child, "note")] }, abac: { rules: [{ roles: ["owner"], actions: [Norn.edits(Ticket, "secret"), "desk.close"], resource: { code: "open" } }] } })',
+    ].join("\n"),
+    cases: [
+      control,
+      { name: "Shared text needs a byte limit.", source: "void T.prose({})" },
+      { name: "Shared text cannot be a key.", source: 'void Norn.object(desk, { name: "Bad", properties: { note: T.prose({ maxBytes: 64 }) }, unique: [["note"]] })' },
+      { name: "Protected shared text cannot be a key.", source: 'void Norn.object(desk, { name: "Bad", properties: { note: T.protected("desk.private", T.prose({ maxBytes: 64 })) }, unique: [["note"]] })' },
+      { name: "Inherited shared text cannot be a key.", source: 'void Norn.object(desk, { name: "Bad", extends: Ticket, properties: {}, unique: [["reply"]] })' },
+      { name: "Shared text cannot be the display name.", source: 'void Norn.object(desk, { name: "Bad", properties: { note: T.prose({ maxBytes: 64 }) }, titleProperty: "note" })' },
+      { name: "Shared text cannot partition a booking.", source: 'void Norn.noOverlap(desk, { id: "bad", on: Ticket, partitionBy: ["note"], start: "starts", end: "ends" })' },
+      { name: "Shared text cannot bound a booking.", source: 'void Norn.noOverlap(desk, { id: "bad", on: Ticket, start: "note", end: "ends" })' },
+      { name: "Edit grants name shared text only.", source: 'void Norn.edits(Ticket, "code")' },
+    ],
+  },
+  {
+    prelude: [
       `import { actionCaller, type Refusal } from ${at("src/client/index.ts")}`,
       'type Refused = { readonly code: "treasury.variance_out_of_band"; readonly payload: { readonly band: "exact" | "major" } } | { readonly code: "treasury.shift_closed" }',
       'const reconcile = actionCaller<{ readonly ids: Readonly<Record<string, never>>; readonly input: Readonly<Record<string, never>> }, unknown, "treasury.reconcile_count", Refused>("treasury.reconcile_count", {}, {}, { "treasury.variance_out_of_band": { band: { kind: "enum", values: ["exact", "major"] } }, "treasury.shift_closed": {} })',

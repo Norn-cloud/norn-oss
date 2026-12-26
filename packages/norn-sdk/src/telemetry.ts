@@ -7,10 +7,6 @@ export const DEFAULT_TELEMETRY_FLUSH_MS = 2_000
 export const MAX_TELEMETRY_BUFFER = 512
 
 export type TelemetryEventKind =
-  | "session.connected"
-  | "session.disconnected"
-  | "crdt.checkpoint"
-  | "presence.peak"
   | "connector.event"
   | "action.committed"
   | "action.refused"

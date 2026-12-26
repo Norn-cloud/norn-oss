@@ -138,7 +138,7 @@ pub(super) fn action(
     let slice = slice(registry, &bindings, &read, &written);
     let access = parse_action_access(scope, &record, domain)?;
     let commands = super::dx_effects::commands(scope, &record, &inputs, &bindings)?;
-    let finished = finish(lowered, &params, &slice);
+    let mut finished = finish(lowered, &params, &slice);
     let timers = super::dx_effects::timers(scope, registry, &record, &bindings, &finished.writes)?;
     let mut link_writes = bound;
     link_writes.extend(finished.links);
@@ -152,6 +152,12 @@ pub(super) fn action(
         preflight_only: flag(scope, &record, "preflightOnly")?,
         global: flag(scope, &record, "global")?,
     };
+    for (write, core) in
+        super::dx_prose::blanks(registry, &contract, &params, &slice, &finished.writes, spec)?
+    {
+        finished.cores.push((write.rule.rule_id.clone(), core));
+        finished.writes.push(write);
+    }
     let (decision_basis, count_binding) = match record.get("decisionBasis") {
         Some(node) if scope.deref(node).kind() == Kind::ObjectLiteralExpression => {
             let (basis, binding) =
@@ -202,6 +208,7 @@ pub(super) fn action(
         decision_basis,
         count_binding,
         authority,
+        prose: None,
     };
     if decl.authority.is_some() {
         decl.system_params.insert(

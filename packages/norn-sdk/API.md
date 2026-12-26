@@ -17,11 +17,9 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`CapacityGoal`](../../tools/norn-ts/src/client/decision.ts#L11) | TypeAlias | — |
 | [`CellWasm`](../../tools/norn-ts/src/client/local-cell.ts#L58) | Interface | Required fields: `loadSnapshot`, `preflight`, `explain`. |
 | [`ClientOptions`](../../tools/norn-ts/src/client/index.ts#L525) | TypeAlias | `` NornClientOptions `` |
-| [`CollaborativeBinding`](src/session.ts#L478) | Interface | Required fields: `client`, `doc`. |
 | [`Comparable`](../../tools/norn-ts/src/client/index.ts#L422) | TypeAlias | `` [V] extends [Masked<infer T>] ? T : V `` |
 | [`Consumption`](../../tools/norn-ts/src/v2/brand.ts#L40) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`CoreTypeJson`](../../tools/norn-ts/src/client/index.ts#L26) | TypeAlias | — |
-| [`CrdtDocAdapter`](src/session.ts#L58) | Interface | Required fields: `driverName`. |
 | [`DEFAULT_POSTHOG_HOST`](src/telemetry.ts#L4) | Variable | — |
 | [`DEFAULT_TELEMETRY_BATCH_SIZE`](src/telemetry.ts#L5) | Variable | — |
 | [`DEFAULT_TELEMETRY_FLUSH_MS`](src/telemetry.ts#L6) | Variable | — |
@@ -78,23 +76,18 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`LocalActionMsg`](../../tools/norn-ts/src/client/local-cell.ts#L5) | Interface | Required fields: `actionId`, `ids`, `input`, `idempotencyKey`. |
 | [`LocalCell`](../../tools/norn-ts/src/client/local-cell.ts#L51) | Interface | Required fields: `preflight`, `explain`, `apply`. |
 | [`LocalPreflight`](../../tools/norn-ts/src/client/local-cell.ts#L31) | Interface | Required fields: `canRun`, `refusal`, `maskedFields`, `revealPrompt`, `optimisticPreview`. |
-| [`LoroDocLike`](src/session.ts#L50) | Interface | — |
-| [`MAX_OFFLINE_QUEUE`](src/session.ts#L14) | Variable | — |
 | [`MAX_RECEIPT_SUMMARY_BYTES`](src/perform.ts#L8) | Variable | — |
-| [`MAX_SESSION_FRAME_BYTES`](src/session.ts#L13) | Variable | — |
 | [`MAX_TELEMETRY_BUFFER`](src/telemetry.ts#L7) | Variable | — |
 | [`Markings`](../../tools/norn-ts/src/client/index.ts#L159) | TypeAlias | `` Readonly<Record<string, ReadonlyArray<string>>> `` |
 | [`MaskMode`](../../tools/norn-ts/src/v2/hooks.ts#L40) | TypeAlias | `` "pseudonym" \| "redacted" \| "null" \| "last-n" \| "refuse" `` |
 | [`Masked`](../../tools/norn-ts/src/v2/hooks.ts#L50) | TypeAlias | — |
 | [`MaskedField`](../../tools/norn-ts/src/v2/hooks.ts#L43) | Interface | Required fields: `pointer`, `marking`, `revealable`. Optional fields: `mode`. |
-| [`MemoryCrdtAdapter`](src/session.ts#L100) | Interface | — |
-| [`MemoryCrdtOp`](src/session.ts#L89) | Interface | Required fields: `peerId`, `counter`, `lamport`, `kind`. |
-| [`NOOP_TELEMETRY_SINK`](src/telemetry.ts#L91) | Variable | `` TelemetrySink `` |
+| [`NOOP_TELEMETRY_SINK`](src/telemetry.ts#L87) | Variable | `` TelemetrySink `` |
 | [`NORN_TELEMETRY_SCHEMA`](src/telemetry.ts#L3) | Variable | — |
 | [`NornClient`](../../tools/norn-ts/src/client/index.ts#L480) | Interface | Required fields: `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `openReview`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `lookupView`, `view`, `revealViews`, `invalidate`, `subscribe`. |
 | [`NornClientOptions`](../../tools/norn-ts/src/client/index.ts#L518) | Interface | Optional fields: `newIdempotencyKey`, `local`, `nextTurn`, `now`. |
-| [`NornEventSink`](src/telemetry.ts#L236) | Interface | — |
-| [`NornEventSinkOptions`](src/telemetry.ts#L228) | Interface | Optional fields: `ingestUrl`, `maxBuffer`, `batchSize`, `flushIntervalMs`, `fetch`. |
+| [`NornEventSink`](src/telemetry.ts#L232) | Interface | — |
+| [`NornEventSinkOptions`](src/telemetry.ts#L224) | Interface | Optional fields: `ingestUrl`, `maxBuffer`, `batchSize`, `flushIntervalMs`, `fetch`. |
 | [`NornRequestError`](../../tools/norn-ts/src/client/http.ts#L70) | Class | — |
 | [`NornTransport`](../../tools/norn-ts/src/client/http.ts#L35) | Interface | Required fields: `preflight`, `submit`, `load`. Optional fields: `applyCapacity`, `decision`, `watchView`, `watch`, `review`, `authorize`, `query`, `queryView`, `lookupView`, `revealViews`. |
 | [`OUTPUT_MANIFEST_DOMAIN`](src/perform.ts#L6) | Variable | — |
@@ -115,9 +108,8 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`PerformerRegistry`](src/perform.ts#L323) | Interface | Required fields: `execute`, `hasManifest`. |
 | [`PerformerRegistryOptions`](src/perform.ts#L176) | Interface | Required fields: `executor`, `placement`, `runtimeDigest`, `executionProfileDigest`. Optional fields: `clock`. |
 | [`PerformerReturn`](src/perform.ts#L131) | TypeAlias | `` \| O \| { readonly summary: O; readonly outputs: readonly OutputRef[] } `` |
-| [`PostHogSinkOptions`](src/telemetry.ts#L116) | Interface | Required fields: `apiKey`. Optional fields: `host`, `batchSize`, `flushIntervalMs`, `fetch`. |
+| [`PostHogSinkOptions`](src/telemetry.ts#L112) | Interface | Required fields: `apiKey`. Optional fields: `host`, `batchSize`, `flushIntervalMs`, `fetch`. |
 | [`PreparedIntent`](../../tools/norn-ts/src/client/index.ts#L472) | Interface | Required fields: `intentId`, `actionId`, `idempotencyKey`, `body`. |
-| [`PresenceCursor`](src/session.ts#L21) | Interface | Required fields: `field`, `anchor`, `head`. |
 | [`ProjectedRefusal`](../../tools/norn-ts/src/client/index.ts#L286) | TypeAlias | — |
 | [`ProtectedReview`](../../tools/norn-ts/src/client/review.ts#L53) | TypeAlias | `` typeof Protected.Type & { readonly actionId: string } `` |
 | [`QueryTotal`](../../tools/norn-ts/src/client/wire.ts#L235) | Interface | Required fields: `count`, `approximate`. |
@@ -137,24 +129,17 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`RunRef`](src/perform.ts#L17) | Interface | Required fields: `runId`, `generation`. |
 | [`RuntimeObject`](src/perform.ts#L14) | TypeAlias | `` { readonly [key: string]: RuntimeValue } `` |
 | [`RuntimeValue`](src/perform.ts#L12) | TypeAlias | `` null \| boolean \| number \| RawJSON \| string \| readonly RuntimeValue[] \| { readonly [key: string]: RuntimeValue } `` |
-| [`SESSION_PROTOCOL`](src/session.ts#L12) | Variable | — |
 | [`Schemas`](src/schema.ts#L3) | TypeAlias | `` components["schemas"] `` |
 | [`Send`](../../tools/norn-ts/src/client/index.ts#L382) | TypeAlias | `` (url: string, init?: RequestInit) => Promise<Response> `` |
-| [`SessionClient`](src/session.ts#L248) | Class | — |
-| [`SessionClientOptions`](src/session.ts#L228) | Interface | Required fields: `url`, `kind`, `scopeKey`, `resourceKey`, `capability`. Optional fields: `connect`, `telemetry`, `onState`, `onOp`, `onSync`, `onPresence`, `onCheckpoint`, `onRevoke`, `onAck`, `onError`. |
-| [`SessionConnectionState`](src/session.ts#L18) | TypeAlias | `` "idle" \| "connecting" \| "authenticating" \| "open" \| "revoked" \| "closed" `` |
-| [`SessionFrame`](src/session.ts#L27) | TypeAlias | — |
-| [`SessionKind`](src/session.ts#L16) | TypeAlias | `` "crdt" \| "presence" \| "connector" \| "stream" `` |
-| [`SessionMode`](src/session.ts#L17) | TypeAlias | `` "read" \| "write" \| "admin" `` |
 | [`Settlement`](../../tools/norn-ts/src/v2/hooks.ts#L115) | TypeAlias | — |
 | [`SortKey`](../../tools/norn-ts/src/client/index.ts#L433) | Interface | Required fields: `property`. Optional fields: `direction`. |
 | [`SubmitOptions`](../../tools/norn-ts/src/v2/hooks.ts#L110) | Interface | Optional fields: `idempotencyKey`, `openResult`. |
 | [`SubmitResult`](../../tools/norn-ts/src/v2/hooks.ts#L104) | TypeAlias | — |
 | [`SuccessOutcome`](src/perform.ts#L61) | Interface | Required fields: `outputManifest`, `outputs`, `summary`. |
-| [`TelemetryEvent`](src/telemetry.ts#L19) | Interface | Required fields: `event`, `timestampMs`, `scopeHash`, `actorKind`, `resourceHash`, `bytes`, `latencyMs`, `peerCount`. Optional fields: `principalHash`, `refusalCode`, `mode`. |
-| [`TelemetryEventKind`](src/telemetry.ts#L9) | TypeAlias | — |
-| [`TelemetryFetch`](src/telemetry.ts#L41) | TypeAlias | — |
-| [`TelemetrySink`](src/telemetry.ts#L34) | Interface | Required fields: `sinkName`. |
+| [`TelemetryEvent`](src/telemetry.ts#L15) | Interface | Required fields: `event`, `timestampMs`, `scopeHash`, `actorKind`, `resourceHash`, `bytes`, `latencyMs`, `peerCount`. Optional fields: `principalHash`, `refusalCode`, `mode`. |
+| [`TelemetryEventKind`](src/telemetry.ts#L9) | TypeAlias | `` \| "connector.event" \| "action.committed" \| "action.refused" `` |
+| [`TelemetryFetch`](src/telemetry.ts#L37) | TypeAlias | — |
+| [`TelemetrySink`](src/telemetry.ts#L30) | Interface | Required fields: `sinkName`. |
 | [`ViewKey`](../../tools/norn-ts/src/client/index.ts#L239) | TypeAlias | `` { [K in TextColumn<Row>]: Readonly<Pick<Row, K> & Partial<Pick<Row, TextColumn<Row>>>> }[TextColumn<Row>] `` |
 | [`ViewRead`](../../tools/norn-ts/src/client/index.ts#L230) | Interface | Required fields: `viewId`, `rowCounts`, `limit`, `decode`. |
 | [`ViewToReveal`](../../tools/norn-ts/src/client/index.ts#L244) | Interface | Required fields: `read`. Optional fields: `key`. |
@@ -169,18 +154,13 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`components`](src/generated/norn-api.ts#L509) | Interface | — |
 | [`computeOutputManifestDigest`](src/perform.ts#L201) | Function | `` Promise<Digest> `` |
 | [`confirmedFacts`](../../tools/norn-ts/src/client/review.ts#L63) | Function | — |
-| [`createCollaborativeBinding`](src/session.ts#L487) | Function | `` CollaborativeBinding `` |
-| [`createCompositeTelemetrySink`](src/telemetry.ts#L96) | Function | `` TelemetrySink `` |
+| [`createCompositeTelemetrySink`](src/telemetry.ts#L92) | Function | `` TelemetrySink `` |
 | [`createHttpTransport`](../../tools/norn-ts/src/client/http.ts#L93) | Function | `` NornTransport `` |
-| [`createLoroAdapter`](src/session.ts#L67) | Function | `` CrdtDocAdapter `` |
-| [`createMemoryCrdtAdapter`](src/session.ts#L109) | Function | `` MemoryCrdtAdapter `` |
 | [`createNornClient`](../../tools/norn-ts/src/client/index.ts#L583) | Function | `` NornClient `` |
-| [`createNornEventSink`](src/telemetry.ts#L240) | Function | `` NornEventSink `` |
+| [`createNornEventSink`](src/telemetry.ts#L236) | Function | `` NornEventSink `` |
 | [`createPerformerRegistry`](src/perform.ts#L339) | Function | `` PerformerRegistry `` |
-| [`createPostHogSink`](src/telemetry.ts#L214) | Function | `` TelemetrySink `` |
-| [`createSessionClient`](src/session.ts#L473) | Function | `` SessionClient `` |
-| [`createTelemetryEvent`](src/telemetry.ts#L58) | Function | `` TelemetryEvent `` |
-| [`decodeBase64Url`](src/session.ts#L217) | Function | `` Uint8Array `` |
+| [`createPostHogSink`](src/telemetry.ts#L210) | Function | `` TelemetrySink `` |
+| [`createTelemetryEvent`](src/telemetry.ts#L54) | Function | `` TelemetryEvent `` |
 | [`decodeEnvelope`](../../tools/norn-ts/src/client/wire.ts#L215) | Function | `` ObjectEnvelope \| null `` |
 | [`decodeField`](../../tools/norn-ts/src/client/index.ts#L89) | Function | `` Decoded<unknown> `` |
 | [`decodePage`](../../tools/norn-ts/src/client/wire.ts#L248) | Function | `` EnvelopePage \| null `` |
@@ -190,11 +170,10 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`decodeRefusal`](../../tools/norn-ts/src/client/wire.ts#L126) | Function | `` Refusal `` |
 | [`defineEffectPerformer`](src/perform.ts#L225) | Function | `` Performer<I, O> `` |
 | [`definePerformer`](src/perform.ts#L214) | Function | `` Performer<I, O> `` |
-| [`encodeBase64Url`](src/session.ts#L209) | Function | `` string `` |
 | [`evaluateForecastHistory`](../../tools/norn-ts/src/client/forecast-history.ts#L196) | Function | `` ForecastHistoryReport `` |
-| [`formatNornTelemetryBatch`](src/telemetry.ts#L145) | Function | `` string `` |
-| [`formatPostHogBatch`](src/telemetry.ts#L124) | Function | `` string `` |
-| [`hashTelemetryId`](src/telemetry.ts#L43) | Function | `` string `` |
+| [`formatNornTelemetryBatch`](src/telemetry.ts#L141) | Function | `` string `` |
+| [`formatPostHogBatch`](src/telemetry.ts#L120) | Function | `` string `` |
+| [`hashTelemetryId`](src/telemetry.ts#L39) | Function | `` string `` |
 | [`historyFor`](../../tools/norn-ts/src/client/review.ts#L59) | Function | `` readonly ReviewedClaim[] `` |
 | [`hostedTransport`](../../tools/norn-ts/src/client/index.ts#L386) | Function | `` NornTransport `` |
 | [`isMasked`](../../tools/norn-ts/src/v2/hooks.ts#L72) | Variable | — |
@@ -217,32 +196,6 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`viewQuery`](../../tools/norn-ts/src/client/index.ts#L267) | Variable | — |
 | [`wasmLocalCell`](../../tools/norn-ts/src/client/local-cell.ts#L66) | Function | `` LocalCell `` |
 
-## `@norn/sdk/session`
-
-| Export | Declaration | Contract |
-| --- | --- | --- |
-| [`CollaborativeBinding`](src/session.ts#L478) | Interface | Required fields: `client`, `doc`. |
-| [`CrdtDocAdapter`](src/session.ts#L58) | Interface | Required fields: `driverName`. |
-| [`LoroDocLike`](src/session.ts#L50) | Interface | — |
-| [`MAX_OFFLINE_QUEUE`](src/session.ts#L14) | Variable | — |
-| [`MAX_SESSION_FRAME_BYTES`](src/session.ts#L13) | Variable | — |
-| [`MemoryCrdtAdapter`](src/session.ts#L100) | Interface | — |
-| [`MemoryCrdtOp`](src/session.ts#L89) | Interface | Required fields: `peerId`, `counter`, `lamport`, `kind`. |
-| [`PresenceCursor`](src/session.ts#L21) | Interface | Required fields: `field`, `anchor`, `head`. |
-| [`SESSION_PROTOCOL`](src/session.ts#L12) | Variable | — |
-| [`SessionClient`](src/session.ts#L248) | Class | — |
-| [`SessionClientOptions`](src/session.ts#L228) | Interface | Required fields: `url`, `kind`, `scopeKey`, `resourceKey`, `capability`. Optional fields: `connect`, `telemetry`, `onState`, `onOp`, `onSync`, `onPresence`, `onCheckpoint`, `onRevoke`, `onAck`, `onError`. |
-| [`SessionConnectionState`](src/session.ts#L18) | TypeAlias | `` "idle" \| "connecting" \| "authenticating" \| "open" \| "revoked" \| "closed" `` |
-| [`SessionFrame`](src/session.ts#L27) | TypeAlias | — |
-| [`SessionKind`](src/session.ts#L16) | TypeAlias | `` "crdt" \| "presence" \| "connector" \| "stream" `` |
-| [`SessionMode`](src/session.ts#L17) | TypeAlias | `` "read" \| "write" \| "admin" `` |
-| [`createCollaborativeBinding`](src/session.ts#L487) | Function | `` CollaborativeBinding `` |
-| [`createLoroAdapter`](src/session.ts#L67) | Function | `` CrdtDocAdapter `` |
-| [`createMemoryCrdtAdapter`](src/session.ts#L109) | Function | `` MemoryCrdtAdapter `` |
-| [`createSessionClient`](src/session.ts#L473) | Function | `` SessionClient `` |
-| [`decodeBase64Url`](src/session.ts#L217) | Function | `` Uint8Array `` |
-| [`encodeBase64Url`](src/session.ts#L209) | Function | `` string `` |
-
 ## `@norn/sdk/telemetry`
 
 | Export | Declaration | Contract |
@@ -251,22 +204,22 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`DEFAULT_TELEMETRY_BATCH_SIZE`](src/telemetry.ts#L5) | Variable | — |
 | [`DEFAULT_TELEMETRY_FLUSH_MS`](src/telemetry.ts#L6) | Variable | — |
 | [`MAX_TELEMETRY_BUFFER`](src/telemetry.ts#L7) | Variable | — |
-| [`NOOP_TELEMETRY_SINK`](src/telemetry.ts#L91) | Variable | `` TelemetrySink `` |
+| [`NOOP_TELEMETRY_SINK`](src/telemetry.ts#L87) | Variable | `` TelemetrySink `` |
 | [`NORN_TELEMETRY_SCHEMA`](src/telemetry.ts#L3) | Variable | — |
-| [`NornEventSink`](src/telemetry.ts#L236) | Interface | — |
-| [`NornEventSinkOptions`](src/telemetry.ts#L228) | Interface | Optional fields: `ingestUrl`, `maxBuffer`, `batchSize`, `flushIntervalMs`, `fetch`. |
-| [`PostHogSinkOptions`](src/telemetry.ts#L116) | Interface | Required fields: `apiKey`. Optional fields: `host`, `batchSize`, `flushIntervalMs`, `fetch`. |
-| [`TelemetryEvent`](src/telemetry.ts#L19) | Interface | Required fields: `event`, `timestampMs`, `scopeHash`, `actorKind`, `resourceHash`, `bytes`, `latencyMs`, `peerCount`. Optional fields: `principalHash`, `refusalCode`, `mode`. |
-| [`TelemetryEventKind`](src/telemetry.ts#L9) | TypeAlias | — |
-| [`TelemetryFetch`](src/telemetry.ts#L41) | TypeAlias | — |
-| [`TelemetrySink`](src/telemetry.ts#L34) | Interface | Required fields: `sinkName`. |
-| [`createCompositeTelemetrySink`](src/telemetry.ts#L96) | Function | `` TelemetrySink `` |
-| [`createNornEventSink`](src/telemetry.ts#L240) | Function | `` NornEventSink `` |
-| [`createPostHogSink`](src/telemetry.ts#L214) | Function | `` TelemetrySink `` |
-| [`createTelemetryEvent`](src/telemetry.ts#L58) | Function | `` TelemetryEvent `` |
-| [`formatNornTelemetryBatch`](src/telemetry.ts#L145) | Function | `` string `` |
-| [`formatPostHogBatch`](src/telemetry.ts#L124) | Function | `` string `` |
-| [`hashTelemetryId`](src/telemetry.ts#L43) | Function | `` string `` |
+| [`NornEventSink`](src/telemetry.ts#L232) | Interface | — |
+| [`NornEventSinkOptions`](src/telemetry.ts#L224) | Interface | Optional fields: `ingestUrl`, `maxBuffer`, `batchSize`, `flushIntervalMs`, `fetch`. |
+| [`PostHogSinkOptions`](src/telemetry.ts#L112) | Interface | Required fields: `apiKey`. Optional fields: `host`, `batchSize`, `flushIntervalMs`, `fetch`. |
+| [`TelemetryEvent`](src/telemetry.ts#L15) | Interface | Required fields: `event`, `timestampMs`, `scopeHash`, `actorKind`, `resourceHash`, `bytes`, `latencyMs`, `peerCount`. Optional fields: `principalHash`, `refusalCode`, `mode`. |
+| [`TelemetryEventKind`](src/telemetry.ts#L9) | TypeAlias | `` \| "connector.event" \| "action.committed" \| "action.refused" `` |
+| [`TelemetryFetch`](src/telemetry.ts#L37) | TypeAlias | — |
+| [`TelemetrySink`](src/telemetry.ts#L30) | Interface | Required fields: `sinkName`. |
+| [`createCompositeTelemetrySink`](src/telemetry.ts#L92) | Function | `` TelemetrySink `` |
+| [`createNornEventSink`](src/telemetry.ts#L236) | Function | `` NornEventSink `` |
+| [`createPostHogSink`](src/telemetry.ts#L210) | Function | `` TelemetrySink `` |
+| [`createTelemetryEvent`](src/telemetry.ts#L54) | Function | `` TelemetryEvent `` |
+| [`formatNornTelemetryBatch`](src/telemetry.ts#L141) | Function | `` string `` |
+| [`formatPostHogBatch`](src/telemetry.ts#L120) | Function | `` string `` |
+| [`hashTelemetryId`](src/telemetry.ts#L39) | Function | `` string `` |
 
 ## `@norn/sdk/performer`
 
@@ -344,8 +297,6 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`CacheOrigin`](src/perform.ts#L98) | TypeAlias | `` \| { readonly miss: Record<string, never> } \| { readonly hit: { readonly actionKey: Digest } } `` |
 | [`CallOptions`](src/client.ts#L242) | Interface | Required fields: `idempotencyKey`. Optional fields: `signal`, `definitionsVersion`, `trace`. |
 | [`CallResult`](src/client.ts#L85) | TypeAlias | — |
-| [`CollaborativeBinding`](src/session.ts#L478) | Interface | Required fields: `client`, `doc`. |
-| [`CrdtDocAdapter`](src/session.ts#L58) | Interface | Required fields: `driverName`. |
 | [`DEFAULT_POSTHOG_HOST`](src/telemetry.ts#L4) | Variable | — |
 | [`DEFAULT_TELEMETRY_BATCH_SIZE`](src/telemetry.ts#L5) | Variable | — |
 | [`DEFAULT_TELEMETRY_FLUSH_MS`](src/telemetry.ts#L6) | Variable | — |
@@ -401,22 +352,17 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`LiveState`](src/live.ts#L53) | TypeAlias | `` "idle" \| "connecting" \| "open" \| "unavailable" `` |
 | [`LiveStreamItem`](src/live-iterable.ts#L4) | TypeAlias | `` \| { readonly kind: "snapshot"; readonly snapshot: LiveSnapshot } \| { readonly kind: "refused"; readonly refusal: LiveRefusal } `` |
 | [`LiveSubscribeOptions`](src/live.ts#L58) | Interface | Optional fields: `fields`, `resume`, `onStale`, `onRefused`, `onBehind`. |
-| [`LoroDocLike`](src/session.ts#L50) | Interface | — |
-| [`MAX_OFFLINE_QUEUE`](src/session.ts#L14) | Variable | — |
 | [`MAX_RECEIPT_SUMMARY_BYTES`](src/perform.ts#L8) | Variable | — |
-| [`MAX_SESSION_FRAME_BYTES`](src/session.ts#L13) | Variable | — |
 | [`MAX_TELEMETRY_BUFFER`](src/telemetry.ts#L7) | Variable | — |
-| [`MemoryCrdtAdapter`](src/session.ts#L100) | Interface | — |
-| [`MemoryCrdtOp`](src/session.ts#L89) | Interface | Required fields: `peerId`, `counter`, `lamport`, `kind`. |
-| [`NOOP_TELEMETRY_SINK`](src/telemetry.ts#L91) | Variable | `` TelemetrySink `` |
+| [`NOOP_TELEMETRY_SINK`](src/telemetry.ts#L87) | Variable | `` TelemetrySink `` |
 | [`NORN_TELEMETRY_SCHEMA`](src/telemetry.ts#L3) | Variable | — |
 | [`NO_HOST_ERROR`](src/client.ts#L95) | Variable | — |
 | [`NornClient`](src/client.ts#L260) | Interface | Required fields: `scope`, `definitionsVersion`, `objects`, `questions`, `decisions`, `scenarios`. |
 | [`NornClientOptions`](src/client.ts#L233) | Interface | Required fields: `scope`. Optional fields: `baseUrl`, `fetch`, `definitionsVersion`, `headers`. |
 | [`NornDefinitions`](src/client.ts#L35) | Interface | Required fields: `actions`, `objects`, `definitionsDigest`. |
 | [`NornEffectError`](src/effect-bridge.ts#L59) | TypeAlias | `` NornRefusalError \| NornUnavailable `` |
-| [`NornEventSink`](src/telemetry.ts#L236) | Interface | — |
-| [`NornEventSinkOptions`](src/telemetry.ts#L228) | Interface | Optional fields: `ingestUrl`, `maxBuffer`, `batchSize`, `flushIntervalMs`, `fetch`. |
+| [`NornEventSink`](src/telemetry.ts#L232) | Interface | — |
+| [`NornEventSinkOptions`](src/telemetry.ts#L224) | Interface | Optional fields: `ingestUrl`, `maxBuffer`, `batchSize`, `flushIntervalMs`, `fetch`. |
 | [`NornPendingError`](src/effect-bridge.ts#L22) | Class | — |
 | [`NornRefusalError`](src/effect-bridge.ts#L12) | Class | — |
 | [`NornUnavailable`](src/client.ts#L97) | Class | — |
@@ -438,9 +384,8 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`PerformerRegistry`](src/perform.ts#L323) | Interface | Required fields: `execute`, `hasManifest`. |
 | [`PerformerRegistryOptions`](src/perform.ts#L176) | Interface | Required fields: `executor`, `placement`, `runtimeDigest`, `executionProfileDigest`. Optional fields: `clock`. |
 | [`PerformerReturn`](src/perform.ts#L131) | TypeAlias | `` \| O \| { readonly summary: O; readonly outputs: readonly OutputRef[] } `` |
-| [`PostHogSinkOptions`](src/telemetry.ts#L116) | Interface | Required fields: `apiKey`. Optional fields: `host`, `batchSize`, `flushIntervalMs`, `fetch`. |
+| [`PostHogSinkOptions`](src/telemetry.ts#L112) | Interface | Required fields: `apiKey`. Optional fields: `host`, `batchSize`, `flushIntervalMs`, `fetch`. |
 | [`PostRoute`](src/client.ts#L149) | TypeAlias | `` DocumentRoutesWith<"post"> `` |
-| [`PresenceCursor`](src/session.ts#L21) | Interface | Required fields: `field`, `anchor`, `head`. |
 | [`PutRoute`](src/client.ts#L150) | TypeAlias | `` DocumentRoutesWith<"put"> `` |
 | [`QuestionInput`](src/resources.ts#L55) | TypeAlias | — |
 | [`Questions`](src/resources.ts#L62) | Interface | — |
@@ -456,7 +401,6 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`RunRef`](src/perform.ts#L17) | Interface | Required fields: `runId`, `generation`. |
 | [`RuntimeObject`](src/perform.ts#L14) | TypeAlias | `` { readonly [key: string]: RuntimeValue } `` |
 | [`RuntimeValue`](src/perform.ts#L12) | TypeAlias | `` null \| boolean \| number \| RawJSON \| string \| readonly RuntimeValue[] \| { readonly [key: string]: RuntimeValue } `` |
-| [`SESSION_PROTOCOL`](src/session.ts#L12) | Variable | — |
 | [`Scenario`](src/scenarios.ts#L12) | TypeAlias | Uses `NornScenario` from `Wire`. |
 | [`ScenarioDiff`](src/scenarios.ts#L16) | TypeAlias | Uses `NornScenarioDiff` from `Wire`. |
 | [`ScenarioList`](src/scenarios.ts#L14) | TypeAlias | Uses `NornScenarioList` from `Wire`. |
@@ -465,20 +409,14 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Scenarios`](src/scenarios.ts#L38) | Interface | — |
 | [`Schemas`](src/legacy/schema.ts#L3) | TypeAlias | `` components["schemas"] `` |
 | [`Scope`](src/client.ts#L47) | Interface | Required fields: `orgId`, `environmentId`. |
-| [`SessionClient`](src/session.ts#L248) | Class | — |
-| [`SessionClientOptions`](src/session.ts#L228) | Interface | Required fields: `url`, `kind`, `scopeKey`, `resourceKey`, `capability`. Optional fields: `connect`, `telemetry`, `onState`, `onOp`, `onSync`, `onPresence`, `onCheckpoint`, `onRevoke`, `onAck`, `onError`. |
-| [`SessionConnectionState`](src/session.ts#L18) | TypeAlias | `` "idle" \| "connecting" \| "authenticating" \| "open" \| "revoked" \| "closed" `` |
-| [`SessionFrame`](src/session.ts#L27) | TypeAlias | — |
-| [`SessionKind`](src/session.ts#L16) | TypeAlias | `` "crdt" \| "presence" \| "connector" \| "stream" `` |
-| [`SessionMode`](src/session.ts#L17) | TypeAlias | `` "read" \| "write" \| "admin" `` |
 | [`SocketLike`](src/live.ts#L67) | Interface | Required fields: `readyState`. Optional fields: `protocol`, `binaryType`. |
 | [`Success`](src/client.ts#L196) | TypeAlias | `` O extends { readonly responses: infer R } ? ResponseJson<R[Extract<keyof R, SuccessStatus>]> : never `` |
 | [`SuccessMedia`](src/client.ts#L145) | TypeAlias | `` O extends { readonly responses: infer R } ? MediaOf<R[Extract<keyof R, SuccessStatus>]> : never `` |
 | [`SuccessOutcome`](src/perform.ts#L61) | Interface | Required fields: `outputManifest`, `outputs`, `summary`. |
-| [`TelemetryEvent`](src/telemetry.ts#L19) | Interface | Required fields: `event`, `timestampMs`, `scopeHash`, `actorKind`, `resourceHash`, `bytes`, `latencyMs`, `peerCount`. Optional fields: `principalHash`, `refusalCode`, `mode`. |
-| [`TelemetryEventKind`](src/telemetry.ts#L9) | TypeAlias | — |
-| [`TelemetryFetch`](src/telemetry.ts#L41) | TypeAlias | — |
-| [`TelemetrySink`](src/telemetry.ts#L34) | Interface | Required fields: `sinkName`. |
+| [`TelemetryEvent`](src/telemetry.ts#L15) | Interface | Required fields: `event`, `timestampMs`, `scopeHash`, `actorKind`, `resourceHash`, `bytes`, `latencyMs`, `peerCount`. Optional fields: `principalHash`, `refusalCode`, `mode`. |
+| [`TelemetryEventKind`](src/telemetry.ts#L9) | TypeAlias | `` \| "connector.event" \| "action.committed" \| "action.refused" `` |
+| [`TelemetryFetch`](src/telemetry.ts#L37) | TypeAlias | — |
+| [`TelemetrySink`](src/telemetry.ts#L30) | Interface | Required fields: `sinkName`. |
 | [`TraceContext`](src/client.ts#L58) | TypeAlias | Uses `TraceContext` from `Wire`. |
 | [`UiEffects`](src/client.ts#L52) | TypeAlias | Uses `NornActionUiEffects` from `Wire`. |
 | [`UntypedActions`](src/client.ts#L31) | TypeAlias | `` { readonly [actionId: string]: { readonly input: { readonly [field: string]: unknown }; readonly output: object } } `` |
@@ -486,25 +424,19 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`canonicalJson`](src/norn1.ts#L23) | Function | `` string `` |
 | [`components`](src/legacy/generated/norn-api.ts#L1611) | Interface | — |
 | [`computeOutputManifestDigest`](src/perform.ts#L201) | Function | `` Promise<Digest> `` |
-| [`createCollaborativeBinding`](src/session.ts#L487) | Function | `` CollaborativeBinding `` |
-| [`createCompositeTelemetrySink`](src/telemetry.ts#L96) | Function | `` TelemetrySink `` |
+| [`createCompositeTelemetrySink`](src/telemetry.ts#L92) | Function | `` TelemetrySink `` |
 | [`createEffectNornClient`](src/effect-bridge.ts#L102) | Function | — |
 | [`createIntentKey`](src/client.ts#L122) | Variable | — |
-| [`createLoroAdapter`](src/session.ts#L67) | Function | `` CrdtDocAdapter `` |
-| [`createMemoryCrdtAdapter`](src/session.ts#L109) | Function | `` MemoryCrdtAdapter `` |
 | [`createNornClient`](src/client.ts#L306) | Function | `` NornClient<D["actions"], D["objects"]> `` |
-| [`createNornEventSink`](src/telemetry.ts#L240) | Function | `` NornEventSink `` |
+| [`createNornEventSink`](src/telemetry.ts#L236) | Function | `` NornEventSink `` |
 | [`createPerformerRegistry`](src/perform.ts#L339) | Function | `` PerformerRegistry `` |
-| [`createPostHogSink`](src/telemetry.ts#L214) | Function | `` TelemetrySink `` |
-| [`createSessionClient`](src/session.ts#L473) | Function | `` SessionClient `` |
-| [`createTelemetryEvent`](src/telemetry.ts#L58) | Function | `` TelemetryEvent `` |
-| [`decodeBase64Url`](src/session.ts#L217) | Function | `` Uint8Array `` |
+| [`createPostHogSink`](src/telemetry.ts#L210) | Function | `` TelemetrySink `` |
+| [`createTelemetryEvent`](src/telemetry.ts#L54) | Function | `` TelemetryEvent `` |
 | [`defineEffectPerformer`](src/perform.ts#L225) | Function | `` Performer<I, O> `` |
 | [`definePerformer`](src/perform.ts#L214) | Function | `` Performer<I, O> `` |
-| [`encodeBase64Url`](src/session.ts#L209) | Function | `` string `` |
-| [`formatNornTelemetryBatch`](src/telemetry.ts#L145) | Function | `` string `` |
-| [`formatPostHogBatch`](src/telemetry.ts#L124) | Function | `` string `` |
-| [`hashTelemetryId`](src/telemetry.ts#L43) | Function | `` string `` |
+| [`formatNornTelemetryBatch`](src/telemetry.ts#L141) | Function | `` string `` |
+| [`formatPostHogBatch`](src/telemetry.ts#L120) | Function | `` string `` |
+| [`hashTelemetryId`](src/telemetry.ts#L39) | Function | `` string `` |
 | [`isWellFormedDigest`](src/perform.ts#L197) | Function | `` value is Digest `` |
 | [`liveSubscriptionIterable`](src/live-iterable.ts#L8) | Function | `` AsyncIterable<LiveStreamItem> `` |
 | [`parseExactJson`](src/exact-json.ts#L10) | Function | `` ExactJson \| undefined `` |

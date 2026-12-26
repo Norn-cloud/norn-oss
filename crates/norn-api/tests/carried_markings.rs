@@ -425,6 +425,13 @@ fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<
             "/v1/objects/{type}/{id}:reveal",
             json!({"property": "balance", "purpose": "audit", "idempotencyKey": "again"}),
         ),
+        (
+            "/v1/objects/{type}/{id}/text/{field}",
+            json!({
+                "baseVersion": 1, "ops": [{"pos": 0, "insert": "x"}],
+                "idempotencyKey": "prose"
+            }),
+        ),
     ]);
     ROUTE_TABLE
         .iter()
@@ -442,6 +449,7 @@ fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<
                 ("{org}", "org_demo"),
                 ("{env}", "dev"),
                 ("{repo}", "main"),
+                ("{field}", "label"),
                 ("{id}", "v1"),
             ]
             .into_iter()
