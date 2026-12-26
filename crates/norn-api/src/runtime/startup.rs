@@ -120,6 +120,27 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     #[must_use]
+    pub fn laws_only_actions_decide(&self) -> Vec<String> {
+        let laws = match self.host.cell() {
+            Ok(cell) => cell.owner().model().laws_only_actions_decide(),
+            Err(refusal) => {
+                return vec![format!(
+                    "which laws only actions decide can't be read: {}",
+                    refusal.explanation
+                )];
+            }
+        };
+        laws.into_iter()
+            .map(|(law, types)| {
+                format!(
+                    "the law {law} reads a setting or a link, so only actions decide it. A save without an action isn't held to it. Types: {}",
+                    types.join(", ")
+                )
+            })
+            .collect()
+    }
+
+    #[must_use]
     pub fn marked_parts(&self) -> Vec<String> {
         if let Some((version, known)) = &self.marked_parts
             && self

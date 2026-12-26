@@ -20,8 +20,9 @@ use norn_cell::export::{
     ExportError, ExportManifest, ExportRecord, Exporter, MANIFEST_PATH, object_path,
 };
 use norn_cell::{
-    CellError, CommitBatch, Consumption, EffectRow, HostStore, InstalledDefinitionInput,
-    LinkChange, Model, OutboxCommand, RestoreError, StoreOptions, TimerEntry,
+    CellError, CommitBatch, CommitDecides, Consumption, EffectRow, HostStore,
+    InstalledDefinitionInput, LinkChange, ListedRecords, MOST_RECORDS_NAMED, Model, OutboxCommand,
+    RestoreError, SavedRecordsUnderLaw, SavedRecordsUnderLaws, StoreOptions, TimerEntry,
 };
 use norn_ir::RuntimeValue as Value;
 use serde_json::json;
@@ -234,18 +235,28 @@ fn a_restore_repeats_every_deletion_an_earlier_release_recorded(tc: TestCase) {
 }
 
 fn shelf_definitions(
-    laws: &serde_json::Value,
+    (laws, own, stated): (&serde_json::Value, &serde_json::Value, &serde_json::Value),
     at: u64,
 ) -> Result<(Model, InstalledDefinitionInput), Box<dyn std::error::Error>> {
-    let on_hand = json!([{"id": "on_hand", "type": {"kind": "integer"}}]);
+    let on_hand = json!({"id": "on_hand", "type": {"kind": "integer"},
+        "constraints": {"nullable": true}});
+    let shown = json!({"id": "shown", "type": {"kind": "integer"}, "computed": {
+        "params": [], "body": {"result": 0, "lets": [
+            {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 1000},
+             "op": {"kind": "read", "path": {"alias": "self", "property": "on_hand"}}}
+        ]}
+    }});
     let interface = json!({
-        "name": "restore.Stocked", "properties": on_hand, "invariants": laws
+        "name": "restore.Stocked", "properties": [on_hand], "invariants": laws
     });
     let object = json!({
-        "name": "restore.Shelf", "implements": ["restore.Stocked"], "properties": on_hand
+        "name": "restore.Shelf", "implements": ["restore.Stocked"],
+        "properties": [on_hand, shown], "invariants": own
     });
+    let rack = json!({"name": "restore.Rack", "extends": "restore.Shelf", "properties": []});
     let mut types = norn_cell::kernel_record_types_recording_claim_deltas();
     types.push(serde_json::from_value(object.clone())?);
+    types.push(serde_json::from_value(rack.clone())?);
     let model = Model::from_definitions_with_interfaces(
         &types,
         &[],
@@ -267,7 +278,14 @@ fn shelf_definitions(
         entity(
             "Shelf",
             json!({
-                "entityVersion": "2.0", "extensions": {"norn.v2/1.0.0": {}}, "objectType": object
+                "entityVersion": "2.0", "objectType": object,
+                "extensions": {"norn.v2/1.0.0": {"laws": stated}}
+            })
+        ),
+        entity(
+            "Rack",
+            json!({
+                "entityVersion": "2.0", "extensions": {"norn.v2/1.0.0": {}}, "objectType": rack
             })
         ),
     ]);
@@ -276,28 +294,35 @@ fn shelf_definitions(
     Ok((model, input))
 }
 
-#[test]
-fn restore_replays_a_retained_install_over_rows_a_live_install_refuses()
--> Result<(), Box<dyn std::error::Error>> {
-    let scope = "org_demo/dev";
-    let law = json!([{
-        "id": "keeps_a_reserve", "classification": "integrity",
+fn five() -> serde_json::Value {
+    json!({"kind": "const", "value": {"kind": "int", "value": 5}})
+}
+
+fn reserve_law((owner, id): (&str, &str), floor: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "id": id, "classification": "integrity",
         "message": "a shelf keeps five units", "rule": {
-            "ruleId": "keeps_a_reserve", "ruleVersion": "3", "params": {},
+            "ruleId": id, "ruleVersion": "3", "params": {},
             "output": {"kind": "bool"},
-            "slice": [{"name": "self", "objectType": "restore.Stocked", "key": "triggerObject"}],
+            "slice": [{"name": "self", "objectType": owner, "key": "triggerObject"}],
             "program": {"params": [], "body": {"result": 2, "lets": [
                 {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 1000},
                  "op": {"kind": "read", "path": {"alias": "self", "property": "on_hand"}}},
-                {"id": 1, "ty": {"kind": "int", "lo": 5, "hi": 5},
-                 "op": {"kind": "const", "value": {"kind": "int", "value": 5}}},
+                {"id": 1, "ty": {"kind": "int", "lo": 5, "hi": 5}, "op": floor},
                 {"id": 2, "ty": {"kind": "bool"},
                  "op": {"kind": "bin", "fun": "ge", "lhs": 0, "rhs": 1}}
             ]}}
         }
-    }]);
-    let (first, first_input) = shelf_definitions(&json!([]), 1)?;
-    let (second, second_input) = shelf_definitions(&law, 3)?;
+    })
+}
+
+#[test]
+fn restore_replays_a_retained_install_over_rows_a_live_install_refuses()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let law = json!([reserve_law(("restore.Stocked", "keeps_a_reserve"), &five())]);
+    let (first, first_input) = shelf_definitions((&json!([]), &json!([]), &json!([])), 1)?;
+    let (second, second_input) = shelf_definitions((&law, &json!([]), &json!([])), 3)?;
     let mut store = HostStore::open_in_memory(first.clone())?;
     store.bind("scope", scope)?;
     store.install_definitions(first, first_input, Some(0), scope)?;
@@ -347,6 +372,215 @@ fn restore_replays_a_retained_install_over_rows_a_live_install_refuses()
         assert_eq!(kept.values.get("on_hand"), Some(&Value::from(4_i64)));
         Ok(())
     })
+}
+
+const STOCKS: &[Option<i64>] = &[None, Some(4), Some(5)];
+const LOW: &[Option<i64>] = &[Some(4)];
+const MISSING: &[Option<i64>] = &[None];
+const KINDS: [&str; 2] = ["restore.Rack", "restore.Shelf"];
+
+type Stock = (&'static str, Option<i64>);
+
+fn laws_found(
+    stocks: &[Stock],
+    saved_after: usize,
+    names_the_record: bool,
+) -> Result<SavedRecordsUnderLaws, Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let counted = |owner: &str| {
+        let mut law = reserve_law((owner, "is_counted"), &five());
+        law["rule"]["program"]["body"] = json!({"result": 0, "lets": [
+            {"id": 0, "ty": {"kind": "bool"},
+             "op": {"kind": "exists", "path": {"alias": "self", "property": "on_hand"}}}
+        ]});
+        law
+    };
+    let shown = |owner: &str, id: &str| {
+        let mut law = reserve_law((owner, id), &five());
+        law["rule"]["program"]["body"]["lets"][0]["op"]["path"]["property"] = json!("shown");
+        law
+    };
+    let mut laws = json!([
+        counted("restore.Stocked"),
+        shown("restore.Stocked", "shows_a_reserve"),
+        reserve_law(("restore.Stocked", "keeps_a_reserve"), &five()),
+        reserve_law(
+            ("restore.Stocked", "keeps_the_floor"),
+            &json!({"kind": "read-setting", "key": "restore.floor"})
+        ),
+    ]);
+    if !names_the_record {
+        for law in laws.as_array_mut().into_iter().flatten() {
+            law["rule"]["slice"] = json!([]);
+        }
+    }
+    let own = json!([
+        counted("restore.Shelf"),
+        reserve_law(("restore.Shelf", "is_filled"), &five())
+    ]);
+    let stated = json!([
+        reserve_law(("restore.Shelf", "stays_filled"), &five())["rule"],
+        shown("restore.Shelf", "stays_shown")["rule"]
+    ]);
+    let rows = |count: usize| {
+        stocks
+            .iter()
+            .enumerate()
+            .take(count)
+            .map(|(index, (kind, stock))| {
+                let on_hand = stock.map(|units| ("on_hand".to_owned(), Value::from(units)));
+                put_row(*kind, shelf_id(index), on_hand.into_iter().collect())
+            })
+            .collect::<Vec<_>>()
+    };
+    let (first, first_input) = shelf_definitions((&json!([]), &json!([]), &json!([])), 1)?;
+    let (second, second_input) = shelf_definitions((&laws, &own, &stated), 3)?;
+    let mut store = HostStore::open_in_memory(first.clone())?;
+    store.bind("scope", scope)?;
+    store.install_definitions(first, first_input, Some(0), scope)?;
+    store.commit(&writes_batch(scope, 2, rows(stocks.len())))?;
+    with_earlier_install_checks(|| {
+        store.install_definitions(second.clone(), second_input, Some(1), scope)
+    })?;
+    store.commit(&writes_batch(scope, 4, rows(saved_after)))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let dir = tempfile::tempdir()?;
+        let mut exporter = Exporter::local(&dir.path().join("export"))?;
+        export_all(&store, &mut exporter).await;
+        let target = dir.path().join("restored.sqlite");
+        let report = super::common::restore_with_source_identity(
+            &mut exporter,
+            &target,
+            second.clone(),
+            scope,
+        )
+        .await?;
+        assert_eq!(report.ledger_head, store.read().verify_ledger()?);
+        let restored = HostStore::open(&target, second, StoreOptions::default())?;
+        assert_eq!(
+            restored.read().receipts_after(0, 8)?,
+            store.read().receipts_after(0, 8)?
+        );
+        drop(restored);
+        let found = HostStore::diagnose_store(&target, Some(5))?;
+        Ok(found.laws.ok_or("the history isn't proven")??)
+    })
+}
+
+fn shelf_id(index: usize) -> String {
+    format!("shelf-{index:02}")
+}
+
+#[hegel::test(cases(24))]
+fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept(tc: TestCase) {
+    let stocks: Vec<Stock> = (0..draw(&tc, 1_usize..24))
+        .map(|_| {
+            (
+                KINDS[draw(&tc, 0_usize..KINDS.len())],
+                STOCKS[draw(&tc, 0_usize..STOCKS.len())],
+            )
+        })
+        .collect();
+    let saved_after = draw(&tc, 1_usize..stocks.len().saturating_add(1));
+    let listed = |kind: &str, states: &[Option<i64>]| {
+        let mut records = ListedRecords::default();
+        for (index, (of, stock)) in stocks.iter().enumerate() {
+            if *of == kind && states.contains(stock) {
+                records.count = records.count.saturating_add(1);
+                records.ids.push(shelf_id(index));
+            }
+        }
+        records.ids.truncate(MOST_RECORDS_NAMED);
+        records
+    };
+    let mut expected = SavedRecordsUnderLaws::new();
+    for kind in KINDS {
+        let laws = [
+            (
+                "restore.stocked.keeps_a_reserve",
+                Some("restore.Stocked"),
+                (CommitDecides::WhenItsFieldsChange, false),
+                LOW,
+                MISSING,
+            ),
+            (
+                "restore.stocked.is_counted",
+                Some("restore.Stocked"),
+                (CommitDecides::WhenItsFieldsChange, true),
+                MISSING,
+                [].as_slice(),
+            ),
+            (
+                "restore.stocked.keeps_the_floor",
+                Some("restore.Stocked"),
+                (CommitDecides::Never, true),
+                [].as_slice(),
+                STOCKS,
+            ),
+            (
+                "restore.stocked.shows_a_reserve",
+                Some("restore.Stocked"),
+                (CommitDecides::WhenItsFieldsChange, false),
+                [].as_slice(),
+                STOCKS,
+            ),
+            (
+                "stays_shown",
+                None,
+                (CommitDecides::Never, false),
+                [].as_slice(),
+                STOCKS,
+            ),
+            (
+                "restore.shelf.is_counted",
+                None,
+                (CommitDecides::AtEverySave, true),
+                MISSING,
+                [].as_slice(),
+            ),
+            (
+                "stays_filled",
+                None,
+                (CommitDecides::Never, false),
+                LOW,
+                MISSING,
+            ),
+            (
+                "restore.shelf.is_filled",
+                None,
+                (CommitDecides::AtEverySave, false),
+                LOW,
+                MISSING,
+            ),
+        ];
+        for (law, interface, (commit, at_every_action), breaking, undecided) in laws {
+            let records = SavedRecordsUnderLaw {
+                interface: interface.map(str::to_owned),
+                commit,
+                at_every_action,
+                reads_computed: ["restore.stocked.shows_a_reserve", "stays_shown"].contains(&law),
+                breaking: listed(kind, breaking),
+                undecided: listed(kind, undecided),
+            };
+            if commit == CommitDecides::Never
+                || !records.breaking.ids.is_empty()
+                || !records.undecided.ids.is_empty()
+            {
+                expected.insert((kind.to_owned(), law.to_owned()), records);
+            }
+        }
+    }
+    let names_the_record = tc.draw(hegel::generators::booleans());
+    let found =
+        laws_found(&stocks, saved_after, names_the_record).map_err(|error| error.to_string());
+    assert_eq!(
+        found,
+        Ok(expected),
+        "{stocks:?} {saved_after} {names_the_record}"
+    );
 }
 
 const PARTS: [&str; 2] = ["x", "y"];

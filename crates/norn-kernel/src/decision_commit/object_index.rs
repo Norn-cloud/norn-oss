@@ -48,10 +48,17 @@ impl<'a> TypeCatalog<'a> {
         &self,
         object_type: &ObjectTypeName,
     ) -> Result<Vec<&'a InterfaceDef>, InterfaceName> {
+        let stated = self
+            .stated_interfaces
+            .and_then(|types| types.get(object_type.as_str()))
+            .into_iter()
+            .flatten()
+            .filter(|name| self.interfaces.contains_key(name.as_str()));
         InterfaceDef::required_owners(
             self.ancestry(object_type)
                 .into_iter()
-                .flat_map(|def| &def.implements),
+                .flat_map(|def| &def.implements)
+                .chain(stated),
             |name| self.interfaces.get(name.as_str()).copied(),
         )
     }

@@ -338,6 +338,12 @@ impl V2Policy {
         super::inherit::interface_laws(artifacts)
     }
 
+    pub fn interfaces_of_each(
+        artifacts: &[ArtifactEnvelope],
+    ) -> Result<BTreeMap<String, BTreeSet<InterfaceName>>, String> {
+        super::inherit::interfaces_of_each(artifacts)
+    }
+
     pub fn stated_interfaces(
         value: &JsonValue,
         known: impl Fn(&InterfaceName) -> bool,

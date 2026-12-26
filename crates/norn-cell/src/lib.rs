@@ -117,6 +117,9 @@ pub use history::{FactSnapshot, FactVersionEvidence, HistoricalEvidence, Knowled
 pub use host::{ClaimOutcome, CommitRecord, Responder, Settlement, SqliteCell};
 pub use install_backfill::BackfillActionCall;
 pub use mapping_process::{MappingOutcome, QuarantineFieldMismatch, QuarantineReason};
+pub use migration::v2_laws::{
+    CommitDecides, ListedRecords, MOST_RECORDS_NAMED, SavedRecordsUnderLaw, SavedRecordsUnderLaws,
+};
 pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapshot};
 pub use observation_quality::AuthoritativePage;
 pub use read::{
@@ -125,8 +128,8 @@ pub use read::{
 };
 #[cfg(feature = "native")]
 pub use restore::{
-    HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, RestoreSights, UnprovenEntry,
-    WithoutSights,
+    HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, RestoreSights, StoreDiagnosis,
+    UnprovenEntry, WithoutSights,
 };
 pub use sealed_fields::{
     SEALED_FIELD_VERSION, SealedFieldEnvelope, SealedFieldError, ShredReceipt, SubjectKey,
