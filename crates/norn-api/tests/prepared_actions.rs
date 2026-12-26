@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use hegel::generators as gs;
+use norn_api::actions::{ActionAnswer, ActionQuery};
 use norn_api::local_cell::{DEFAULT_LOCAL_CLOCK_MS, LocalActor, LocalCell, LocalCellPacks};
 use norn_api::object_routes::get_queried_object;
 use norn_api::policy::{PolicyObjectAccess, with_actor};
@@ -107,26 +108,35 @@ fn publish(cell: &LocalCell, artifacts: &[Value], version: Option<u64>) -> bool 
         .is_ok()
 }
 
-fn save(cell: &LocalCell, id: usize) -> Value {
+fn call_of(id: usize) -> (LocalActor, String) {
     let keeper = LocalActor::new("keeper-1", vec!["keeper".to_owned()]);
     let body = json!({"ids": {"note": format!("n{id}")}, "input": {"body": INPUT}, "idempotencyKey": format!("k{id}")});
-    let answer = cell.serve_v2_action(
-        Some(&keeper),
-        "POST",
-        "/v2/actions/desk.write",
-        &body.to_string(),
-    );
+    (keeper, body.to_string())
+}
+
+fn save(cell: &LocalCell, id: usize) {
+    let (keeper, body) = call_of(id);
+    let answer = cell.serve_v2_action(Some(&keeper), "POST", "/v2/actions/desk.write", &body);
     assert!(
         answer
             .as_ref()
             .is_some_and(|(status, _)| status.is_success()),
         "{answer:?}"
     );
-    answer.unwrap().1
 }
 
-fn version_in(receipt: &Value) -> Option<u64> {
-    receipt.pointer("/receipt/definitionsVersion")?.as_u64()
+fn version_of_save(cell: &LocalCell, id: usize) -> u64 {
+    let (keeper, body) = call_of(id);
+    let (scope, action) = (demo_query(), "desk.write");
+    let query = ActionQuery {
+        org_id: scope.org_id,
+        environment_id: scope.environment_id,
+        version: None,
+    };
+    match cell.call_action(&query, Some(&keeper), action, &body) {
+        Ok(ActionAnswer::Receipt(answer)) => answer.receipt.definitions_version,
+        other => panic!("{other:?}"),
+    }
 }
 
 fn saved(cell: &LocalCell, id: usize) -> u64 {
@@ -179,7 +189,7 @@ fn every_save_runs_the_installed_action(tc: hegel::TestCase) {
     let mut check = |cell: &LocalCell, allowed: &[u64]| {
         let id = next;
         next = next.saturating_add(1);
-        let _receipt = save(cell, id);
+        save(cell, id);
         let count = saved(cell, id);
         assert!(allowed.contains(&count), "{count} is not in {allowed:?}");
     };
@@ -229,7 +239,7 @@ fn a_version_published_during_a_save_waits_for_it(tc: hegel::TestCase) {
     let folder = tempfile::tempdir().unwrap();
     let app: Vec<Box<RawValue>> = serde_json::from_str(APP).unwrap();
     let cell = open(folder.path(), &app);
-    let _first = save(&cell, 0);
+    save(&cell, 0);
     let mut installed = saved(&cell, 0);
     for (turn, count) in counts.into_iter().enumerate() {
         let version = cell.active_definitions_version().unwrap();
@@ -239,7 +249,7 @@ fn a_version_published_during_a_save_waits_for_it(tc: hegel::TestCase) {
         std::thread::scope(|scope| {
             let (saving, publishing) = other
                 .transaction(|| {
-                    let saving = scope.spawn(|| save(&cell, held));
+                    let saving = scope.spawn(|| version_of_save(&cell, held));
                     std::thread::sleep(Duration::from_millis(400));
                     let publishing = scope.spawn(|| publish(&cell, &writing(count), version));
                     std::thread::sleep(Duration::from_millis(400));
@@ -248,15 +258,14 @@ fn a_version_published_during_a_save_waits_for_it(tc: hegel::TestCase) {
                     Ok::<_, CellError>((saving, publishing))
                 })
                 .unwrap();
-            let receipt = saving.join().unwrap();
-            assert_eq!(version_in(&receipt), version, "{receipt}");
+            assert_eq!(Some(saving.join().unwrap()), version);
             assert!(publishing.join().unwrap());
         });
         assert_eq!(saved(&cell, held), installed, "stored by the held save");
-        let receipt = save(&cell, held.saturating_add(1));
+        let used = version_of_save(&cell, held.saturating_add(1));
         let now = cell.active_definitions_version().unwrap();
         assert!(now > version);
-        assert_eq!(version_in(&receipt), now, "{receipt}");
+        assert_eq!(Some(used), now);
         assert_eq!(saved(&cell, held.saturating_add(1)), count);
         installed = count;
     }
