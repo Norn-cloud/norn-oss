@@ -11,12 +11,6 @@ export const Item = Norn.object(shelf, {
   },
 })
 
-export const copy = Norn.action(shelf, {
-  id: "copy",
-  pins: { source: Item, item: Item },
-  decide: (ctx) => ({ write: { item: { grade: ctx.source.grade } } }),
-})
-
 export const shown = Norn.view(shelf, {
   id: "shown", from: Item,
   select: { label: (row) => row.label, grade: (row) => row.grade },
@@ -50,5 +44,4 @@ export const desk = Norn.access(shelf, {
   id: "desk",
   roles: ["clerk", "lead"],
   reveal: { lead: ["shelf.private"] },
-  grants: { lead: [copy] },
 })

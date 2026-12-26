@@ -486,7 +486,7 @@ fn built_in_records_are_refused_on_every_public_read() -> Test {
             assert!(counts.keys().all(|name| !name.starts_with("norn.")));
         }
         call("clerk", "/v2/actions/archive.insert", &insert(1), 200)?;
-        let found = call("clerk", LOOKUP, KEY, 200)?;
+        let found = open(call, "clerk", &located("R2"), 200)?;
         assert_eq!(found.pointer("/rows/0/reference"), Some(&json!("R2")));
         Ok(())
     })

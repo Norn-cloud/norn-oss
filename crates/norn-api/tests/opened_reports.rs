@@ -11,7 +11,7 @@ use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{FactWriteRow, MAIN_WORLD, OpenedReports};
+use norn_cell::{MAIN_WORLD, OpenedReports};
 use norn_kernel::{FactExpectation, FactKey, FactVersion};
 use serde_json::{Value, json};
 
@@ -361,11 +361,14 @@ fn shelf(
     };
     let mut rows = vec![(row("base", 0), false)];
     for (index, (marked, grade)) in items.iter().enumerate() {
+        let item = format!("item-{index}");
         if *marked {
-            rows.push((row(&format!("source-{index}"), *grade), true));
+            if sources {
+                rows.push((row(&format!("source-{index}"), *grade), true));
+            }
+            rows.push((row(&item, 9_i64.saturating_sub(*grade)), false));
         }
-        let first = if *marked { 0 } else { *grade };
-        rows.push((row(&format!("item-{index}"), first), false));
+        rows.push((row(&item, *grade), *marked));
     }
     for (tick, (row, marked)) in (1_u64..).zip(rows) {
         let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
@@ -378,30 +381,7 @@ fn shelf(
         }
         drop(commit_owned(kept(path)?, &batch)?);
     }
-    let runtime = opened(path, &[])?;
-    for (index, _) in items.iter().enumerate().filter(|(_, (marked, _))| *marked) {
-        let asked = json!({
-            "ids": {"source": format!("source-{index}"), "item": format!("item-{index}")},
-            "input": {}, "idempotencyKey": format!("copy-{index}")
-        });
-        let (status, answer) = told(&runtime, "lead", "/v2/actions/shelf.copy", Some(&asked));
-        assert_eq!(status, 200, "{answer}");
-    }
-    drop(runtime);
-    let gone: Vec<FactWriteRow> = items
-        .iter()
-        .enumerate()
-        .filter(|(_, (marked, _))| *marked && !sources)
-        .map(|(index, _)| FactWriteRow::Delete {
-            object_type: ITEM.to_owned(),
-            key: format!("source-{index}"),
-        })
-        .collect();
-    let mut store = kept(path)?;
-    if !gone.is_empty() {
-        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(1_000);
-        store = commit_owned(store, &writes(demo_scope().key(), time, gone))?.0;
-    }
+    let store = kept(path)?;
     for (index, (marked, _)) in items.iter().enumerate() {
         let held = store
             .read()
