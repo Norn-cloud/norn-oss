@@ -45,18 +45,32 @@ export ARCHIVE_SHA256=ed84ae5da583aa03aec18e6589843a068ebaf422ec1df341e0b7505f76
 
 ## 2. Publish tools for a new pin
 
-Skip this step unless the Exact pin changes. After changing the pin on `main`,
-dispatch the workflow.
+Skip this step unless the Exact pin changes. Make every change on one branch, so
+`main` never names tools that are not published.
 
-```sh
-gh workflow run exact-tools.yml --repo Norn-cloud/norn-oss --ref main
-```
+1. On the branch, set the new revision in:
+   - `EXACT_REV` and `EXACT_REV_SHORT`, and the uploaded artifact's name, in
+     `.github/workflows/exact-tools.yml`
+   - `revision` in `apps/studio/scripts/exact-studio.sh`
+   - `PINNED_COMMIT` in `scripts/tools/install-exact.py`
+   - the SDK checkout commit in `.github/workflows/ci.yml` and
+     `.github/workflows/studio-sweep.yml`
+   - `apps/studio/ui-runtime.json`, by running
+     `bun scripts/studio-ui-runtime.ts EXACT_CHECKOUT` in `apps/studio`
+   - this page and the Exact link in `apps/studio/README.md`
+2. Push the branch and build the tools from it.
 
-Read `ARCHIVE_SHA256` from the run's step summary. Each run can produce a
-different value for the same pin. Its artifact expires after 90 days, so publish
-the files, with a `SHA256SUMS` file, as release `exact-tools-<short revision>`
-with `--prerelease --latest=false`. Then update the release name and SHA-256 in
-`ci.yml`, `studio-sweep.yml` and this page.
+   ```sh
+   gh workflow run exact-tools.yml --repo Norn-cloud/norn-oss --ref <branch>
+   ```
+
+3. Read `ARCHIVE_SHA256` from the run's step summary. Each run can produce a
+   different value for the same pin. Download the run's artifact, which expires
+   after 90 days, and check the archive against that value.
+4. Publish the artifact's files, with a `SHA256SUMS` file, as release
+   `exact-tools-<short revision>` with `--prerelease --latest=false`.
+5. On the same branch, update the release name and SHA-256 in `ci.yml`,
+   `studio-sweep.yml` and this page. Merge everything together once CI passes.
 
 ## 3. Prepare the pinned SDK checkout and install the tool set
 
