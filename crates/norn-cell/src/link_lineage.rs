@@ -131,7 +131,7 @@ pub(crate) fn fact_property_markings<E: SqlEngine>(
     properties: Option<&[&str]>,
 ) -> Result<Option<BTreeSet<String>>, CellError> {
     let unknown = || "norn.unknown-lineage".to_owned();
-    let Some((snap, mut labels)) = reader.recorded_markings(
+    let Some((snap, mut labels)) = reader.field_and_occurrence_markings(
         crate::MAIN_WORLD,
         key.object_type.as_str(),
         &key.key,

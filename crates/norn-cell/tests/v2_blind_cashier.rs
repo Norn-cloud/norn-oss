@@ -1746,6 +1746,152 @@ fn assert_pin_write_and_consume_desk(
     Ok(())
 }
 
+fn affine_shifts() -> [Value; 3] {
+    let status = json!({"id": "status", "type": {"kind": "text"}});
+    [
+        json!({"name": SHIFT, "consumption": "affine", "properties": [status]}),
+        json!({"name": BRANCH, "extends": SHIFT}),
+        json!({"name": DESK, "extends": BRANCH}),
+    ]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Named {
+    object_type: &'static str,
+    key: &'static str,
+    consumed: bool,
+}
+
+impl Named {
+    fn digest(self) -> Result<ClaimBinding, Box<dyn std::error::Error>> {
+        let claims = BTreeSet::from([ClaimRef {
+            object_type: ObjectTypeName(self.object_type.into()),
+            object_id: self.key.into(),
+        }]);
+        let delta = if self.consumed {
+            ClaimDelta {
+                consume: claims,
+                ..ClaimDelta::default()
+            }
+        } else {
+            ClaimDelta {
+                pin: claims,
+                ..ClaimDelta::default()
+            }
+        };
+        Ok(ClaimBinding::Delta(claim_delta_digest(&delta)?))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Differs {
+    Nowhere,
+    Actor,
+    Input,
+}
+
+fn check_repeated_call(
+    asked: Named,
+    recorded: Named,
+    differs: Differs,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use norn_kernel::action_commit::v2_exec::V2Policy;
+    use norn_kernel::cell_host::JsonObject;
+    use norn_kernel::{ActionOutcome, ActionRefusal, FactEvent, LogicalTime, TypeCatalog};
+
+    let (model, input) = entity_bundle(&affine_shifts(), "repeated-call", 1)?;
+    let store = HostStore::open_in_memory(model.clone())?;
+    let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject> =
+        SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
+    cell.install_definitions(model.clone(), input, Some(0))?;
+    cell.advance_to(LogicalTime::from_millis(10_000));
+    cell.commit(CellCommit {
+        writes: vec![put_field(asked.object_type, asked.key, 0, "status", "open")],
+        ..CellCommit::empty()
+    })?;
+    let (policy, types) = (V2Policy::default(), TypeCatalog::new(model.object_types()));
+    let mode = if asked.consumed { "consume" } else { "pin" };
+    let action = affine_v2_action(
+        "till.close",
+        &json!([{"name": "shift", "objectType": asked.object_type, "mode": mode}]),
+        "shift",
+        asked.object_type,
+        "closed",
+    );
+    let ids: RuntimeValue = from_value(json!({"shift": asked.key}))?;
+    let first = run_affine_call(&mut cell, &types, &policy, &action, ids.clone(), "close-1")?;
+    let ActionOutcome::Committed { mut record, .. } = first else {
+        return Err("the first call is saved".into());
+    };
+    let root = Named {
+        object_type: SHIFT,
+        ..asked
+    };
+    assert_eq!(record.claim_binding, root.digest()?);
+    record.claim_binding = recorded.digest()?;
+    match differs {
+        Differs::Nowhere => {}
+        Differs::Actor => "another cashier".clone_into(&mut record.actor),
+        Differs::Input => {
+            record
+                .input
+                .insert("note".to_owned(), RuntimeValue::Bool(true));
+        }
+    }
+    let key = FactKey::new(ACTION_CALL_TYPE, "till.close/close-1");
+    let expected = cell.load(&key)?.version;
+    cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key,
+            expected,
+            mutation: FactMutation::Put {
+                values: record.to_values(),
+            },
+        }],
+        ..CellCommit::empty()
+    })?;
+    let before = cell.owner().image()?;
+    let again = run_affine_call(&mut cell, &types, &policy, &action, ids, "close-1");
+    if differs == Differs::Nowhere && [asked, root].contains(&recorded) {
+        assert_eq!(again?, ActionOutcome::Replayed { record });
+    } else {
+        assert!(
+            matches!(&again, Err(ActionRefusal::IdempotencyConflict { key }) if key == "close-1"),
+            "{again:?}"
+        );
+    }
+    assert_eq!(cell.owner().image()?, before);
+    Ok(())
+}
+
+#[test]
+fn a_repeated_call_returns_its_receipt_and_no_other_call_does() {
+    assert_hegel(96, |tc| {
+        let named = || Named {
+            object_type: [SHIFT, BRANCH, DESK][draw(&tc, 0_usize..3)],
+            key: ["s1", "s2"][draw(&tc, 0_usize..2)],
+            consumed: draw(&tc, 0_u8..2) == 0,
+        };
+        let asked = named();
+        let recorded = match draw(&tc, 0_u8..4) {
+            0 => named(),
+            1 => Named {
+                object_type: SHIFT,
+                ..asked
+            },
+            _ => asked,
+        };
+        let differs = [
+            Differs::Nowhere,
+            Differs::Nowhere,
+            Differs::Actor,
+            Differs::Input,
+        ][draw(&tc, 0_usize..4)];
+        check_repeated_call(asked, recorded, differs)
+            .unwrap_or_else(|error| panic!("{asked:?} {recorded:?} {differs:?}: {error}"));
+    });
+}
+
 #[test]
 fn inherited_affine_claims_canonicalize_to_storage_root() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -1755,13 +1901,7 @@ fn inherited_affine_claims_canonicalize_to_storage_root() -> Result<(), Box<dyn 
 
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("affine-alias.sqlite");
-    let status = json!({"id": "status", "type": {"kind": "text"}});
-    let defs_json = [
-        json!({"name": SHIFT, "consumption": "affine", "properties": [status]}),
-        json!({"name": BRANCH, "extends": SHIFT}),
-        json!({"name": DESK, "extends": BRANCH}),
-    ];
-    let (model, bundle_input) = entity_bundle(&defs_json, "affine-alias-v1", 1)?;
+    let (model, bundle_input) = entity_bundle(&affine_shifts(), "affine-alias-v1", 1)?;
     let store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
     let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject> =
         SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;

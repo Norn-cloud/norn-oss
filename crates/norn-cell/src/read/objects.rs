@@ -409,11 +409,11 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         version: Option<u64>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
         Ok(self
-            .recorded_markings(world, object_type, id, version)?
-            .map(|(markings, _)| markings))
+            .field_and_occurrence_markings(world, object_type, id, version)?
+            .map(|(fields, _occurrence)| fields))
     }
 
-    pub fn recorded_markings(
+    pub fn field_and_occurrence_markings(
         &self,
         world: &str,
         object_type: &str,
@@ -421,13 +421,12 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         version: Option<u64>,
     ) -> Result<Option<(EffectiveMarkings, BTreeSet<String>)>, CellError> {
         self.conn.read_snapshot(|| {
-            let Some((stored, occurrence)) =
-                self.joined_markings(world, object_type, id, version)?
-            else {
-                return Ok(None);
-            };
-            let markings = self.protected_markings(world, object_type, id, version, stored)?;
-            Ok(Some((markings, occurrence)))
+            self.joined_markings(world, object_type, id, version)?
+                .map(|(stored, occurrence)| {
+                    self.protected_markings(world, object_type, id, version, stored)
+                        .map(|fields| (fields, occurrence))
+                })
+                .transpose()
         })
     }
 

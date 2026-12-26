@@ -6,12 +6,12 @@ export async function start(dir: string, name = "cash-desk") {
   return startLocalCell(join(dir,name==="cash-desk" ? "cell.sqlite" : name+".sqlite"),"local","dev",name,join(dir,name+".ts"))
 }
 
-export async function startLocalCell(db:string, org:string, env:string, name:string, source?:string) {
+export async function startLocalCell(db:string, org:string, env:string, name:string, source?:string, base:readonly string[] = []) {
   const token = crypto.randomUUID()
   const binary = nativeCli()
   const started = performance.now()
   const child = Bun.spawn([binary, "dev", "--org", org, "--env", env, "--bind", "127.0.0.1:0",
-    ...(source ? ["--source",source] : []), "--db", db], {
+    ...(source ? ["--source",source] : []), ...base, "--db", db], {
     ...(source ? {} : {cwd:dirname(db)}),
     env: { HOME: homedir(), PATH: process.env.PATH, NORN_DEV_TOKEN: token },
     stdout: "pipe", stderr: "pipe",

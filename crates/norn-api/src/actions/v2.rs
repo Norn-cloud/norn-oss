@@ -351,7 +351,7 @@ fn marks<E: SqlEngine>(
     let unknown = || UNKNOWN_LINEAGE.to_owned();
     let (object_type, id) = (key.object_type.as_str(), key.key.as_str());
     let (snapshot, mut row) =
-        match reader.recorded_markings(MAIN_WORLD, object_type, id, Some(version.0))? {
+        match reader.field_and_occurrence_markings(MAIN_WORLD, object_type, id, Some(version.0))? {
             Some((markings, occurrence)) => (Some(markings), occurrence),
             None => (None, BTreeSet::new()),
         };

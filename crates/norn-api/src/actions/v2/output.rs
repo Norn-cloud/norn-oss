@@ -64,7 +64,7 @@ fn labels<E: SqlEngine>(
     version: Option<u64>,
 ) -> Option<Markings> {
     let (markings, occurrence) = reader
-        .recorded_markings(MAIN_WORLD, object_type, id, version)
+        .field_and_occurrence_markings(MAIN_WORLD, object_type, id, version)
         .ok()??;
     occurrence.is_empty().then_some(markings)
 }
