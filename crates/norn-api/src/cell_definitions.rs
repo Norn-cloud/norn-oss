@@ -338,6 +338,14 @@ pub(crate) fn admit_installed<E: SqlEngine>(
     .map_err(|refusal| not_admitted(refusal, &own))
 }
 
+pub(crate) fn base_findings<E: SqlEngine>(
+    host: &DevHost<E>,
+) -> Result<Vec<norn_checker::Diagnostic>, Refusal> {
+    let active = active_set(host)?;
+    kernel_set::base_findings(&active.canonical_set, active.admission_receipt.as_deref())
+        .map_err(|refusal| not_admitted(refusal, &[]))
+}
+
 pub(crate) fn types_with_unapplied_laws<E: SqlEngine>(
     host: &DevHost<E>,
 ) -> Result<BTreeMap<String, Vec<String>>, Refusal> {

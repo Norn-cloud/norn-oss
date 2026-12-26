@@ -1014,6 +1014,40 @@ fn admit_over_artifacts(
     admitted_set(&artifacts, (checked, values))
 }
 
+pub(crate) fn base_findings(
+    canonical_set: &str,
+    receipt: Option<&str>,
+) -> Result<Vec<norn_checker::Diagnostic>, KernelRefusal> {
+    let ids = base_ids(receipt).map_err(KernelRefusal::Invalid)?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let installed = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
+    let base: Vec<_> = installed
+        .iter()
+        .filter(|artifact| ids.contains(&artifact.artifact_id))
+        .cloned()
+        .collect();
+    let marked = |finding: &norn_checker::Diagnostic| {
+        norn_checker::v2_ext::codes::MARKED_PARTS.contains(&finding.code.as_str())
+    };
+    let (alone, _) = check_partition(&base, |_, _| false)?;
+    if !alone.diagnostics.iter().any(marked) {
+        return Ok(Vec::new());
+    }
+    let (mut checked, _) = check_partition(&installed, |_, _| false)?;
+    let mut told = BTreeSet::new();
+    checked.diagnostics.retain(|finding| {
+        marked(finding)
+            && finding
+                .artifact_id
+                .as_ref()
+                .is_some_and(|id| ids.contains(id))
+            && told.insert(finding.message.clone())
+    });
+    Ok(checked.diagnostics)
+}
+
 pub fn retained_artifacts(canonical_set: &str) -> Result<Vec<ArtifactEnvelope>, String> {
     let RuntimeValue::Array(sources) =
         RuntimeValue::from_json_text(canonical_set).map_err(|error| error.to_string())?
