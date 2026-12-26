@@ -254,8 +254,26 @@ impl Stage {
 }
 
 struct Compiled {
-    rows: Stage,
-    collection: Stage,
+    rows: Arc<Stage>,
+    collection: Arc<Stage>,
+}
+
+#[derive(Default)]
+struct Stages(Vec<(Vec<AccessIr>, Arc<Stage>)>);
+
+impl Stages {
+    fn compile(
+        &mut self,
+        schemas: &mut AccessSchemas<'_>,
+        documents: Vec<AccessIr>,
+    ) -> Result<Arc<Stage>, String> {
+        if let Some((_, same)) = self.0.iter().find(|(known, _)| *known == documents) {
+            return Ok(Arc::clone(same));
+        }
+        let stage = Arc::new(Stage::compile(schemas, &documents)?);
+        self.0.push((documents, Arc::clone(&stage)));
+        Ok(stage)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -381,6 +399,7 @@ fn extract_read_rules(
 
 fn compile_stage_pair(
     schemas: &mut AccessSchemas<'_>,
+    stages: &mut Stages,
     docs: Vec<AccessIr>,
     slice: bool,
 ) -> Result<Option<Compiled>, String> {
@@ -391,13 +410,13 @@ fn compile_stage_pair(
     if docs.is_empty() {
         return Ok(None);
     }
-    let collection: Vec<_> = docs
+    let collection = docs
         .iter()
         .map(|doc| strip_row_conditions(doc, slice))
         .collect();
     Ok(Some(Compiled {
-        rows: Stage::compile(schemas, &docs)?,
-        collection: Stage::compile(schemas, &collection)?,
+        rows: stages.compile(schemas, docs)?,
+        collection: stages.compile(schemas, collection)?,
     }))
 }
 
@@ -552,18 +571,23 @@ impl DeclaredReads {
         let extracted = extract_read_rules(model, &interfaces, schemas.plain(), artifacts)?;
         let (mut reads, layers) = build_governance_layers(model, &types, &interfaces, &extracted);
         for layer in layers {
-            reads
-                .compiled
-                .push(compile_stage_pair(&mut schemas, layer.clone(), false)?);
+            let mut stages = Stages::default();
+            reads.compiled.push(compile_stage_pair(
+                &mut schemas,
+                &mut stages,
+                layer.clone(),
+                false,
+            )?);
             reads
                 .slice_compiled
-                .push(compile_stage_pair(&mut schemas, layer, true)?);
+                .push(compile_stage_pair(&mut schemas, &mut stages, layer, true)?);
         }
         if !extracted.generic.is_empty() {
+            let mut stages = Stages::default();
             reads.generic_compiled =
-                compile_stage_pair(&mut schemas, extracted.generic.clone(), false)?;
+                compile_stage_pair(&mut schemas, &mut stages, extracted.generic.clone(), false)?;
             reads.generic_slice_compiled =
-                compile_stage_pair(&mut schemas, extracted.generic, true)?;
+                compile_stage_pair(&mut schemas, &mut stages, extracted.generic, true)?;
         }
         Ok(reads)
     }

@@ -23,9 +23,9 @@ struct ActionPdp {
 }
 
 struct CompiledActionPolicy {
-    base: ActionPdp,
-    standing: ActionPdp,
-    confined: Option<ActionPdp>,
+    base: Arc<ActionPdp>,
+    standing: Arc<ActionPdp>,
+    confined: Option<Arc<ActionPdp>>,
     row_scoped: BTreeSet<String>,
     attributes: Arc<ScalarAttributes>,
     action_ids: BTreeSet<String>,
@@ -226,7 +226,7 @@ impl DeclaredActions {
         &self,
         caller: &ReadCaller<'_>,
         request: &ActionAuthzRequest<'_>,
-        policy: impl FnOnce(&CompiledActionPolicy) -> Option<&ActionPdp>,
+        policy: impl FnOnce(&CompiledActionPolicy) -> Option<&Arc<ActionPdp>>,
     ) -> bool {
         let Some(access_ref) = &request.action.access else {
             return false;
@@ -348,17 +348,23 @@ fn compile_policy_artifact(
     if access.rules.is_empty() && access.generic_rules.is_empty() {
         return None;
     }
+    let mut known: Vec<(AccessIr, Arc<ActionPdp>)> = Vec::new();
     let mut compile = |access: &AccessIr| {
+        if let Some((_, same)) = known.iter().find(|(known, _)| known == access) {
+            return Some(Arc::clone(same));
+        }
         let documents = std::slice::from_ref(access);
         let principal_attributes =
             authz::infer_principal_attributes(documents, schemas.plain()).ok()?;
         let shared = schemas.for_principal(&principal_attributes).ok()?;
         let compiled =
             authz::compile_all_projected(&shared.schema, documents, &shared.projection).ok()?;
-        Some(ActionPdp {
+        let compiled = Arc::new(ActionPdp {
             pdp: Pdp::new(compiled, &[]).ok()?,
             principal_attributes,
-        })
+        });
+        known.push((access.clone(), Arc::clone(&compiled)));
+        Some(compiled)
     };
     let base = compile(&access)?;
     let confined = match confined_rules(model, reads, &access) {
