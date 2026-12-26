@@ -302,7 +302,7 @@ impl ViewIndex {
             decision: std::sync::Mutex::default(),
             policies: authority::Policies::from_envelopes(envelopes, &views),
             views,
-            goals: declared_goals(&envelopes),
+            goals: declared_goals(envelopes),
             objects,
             declared_object_types,
             #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
