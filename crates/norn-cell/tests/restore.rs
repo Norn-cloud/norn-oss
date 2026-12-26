@@ -8,7 +8,7 @@
 
 use super::builders::{add_link, delete_row, install_input, links_batch, put_row, writes_batch};
 use super::common::{export_all, with_gap};
-use crate::hegel_support::{TestCase, cases, draw};
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 use norn_cell::engine_release;
 use norn_cell::test_door::{
     TestCommit as _, with_earlier_deletion_types, with_earlier_install_checks,
@@ -438,11 +438,15 @@ fn laws_found(
     let mut store = HostStore::open_in_memory(first.clone())?;
     store.bind("scope", scope)?;
     store.install_definitions(first, first_input, Some(0), scope)?;
-    store.commit(&writes_batch(scope, 2, rows(stocks.len())))?;
+    if !stocks.is_empty() {
+        store.commit(&writes_batch(scope, 2, rows(stocks.len())))?;
+    }
     with_earlier_install_checks(|| {
         store.install_definitions(second.clone(), second_input, Some(1), scope)
     })?;
-    store.commit(&writes_batch(scope, 4, rows(saved_after)))?;
+    if saved_after > 0 {
+        store.commit(&writes_batch(scope, 4, rows(saved_after)))?;
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -474,17 +478,32 @@ fn shelf_id(index: usize) -> String {
     format!("shelf-{index:02}")
 }
 
-#[hegel::test(cases(24))]
-fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept(tc: TestCase) {
-    let stocks: Vec<Stock> = (0..draw(&tc, 1_usize..24))
-        .map(|_| {
-            (
-                KINDS[draw(&tc, 0_usize..KINDS.len())],
-                STOCKS[draw(&tc, 0_usize..STOCKS.len())],
-            )
-        })
-        .collect();
-    let saved_after = draw(&tc, 1_usize..stocks.len().saturating_add(1));
+const NOTHING_BREAKS: [&[Stock]; 2] = [
+    &[],
+    &[("restore.Rack", Some(5)), ("restore.Shelf", Some(5))],
+];
+
+#[test]
+fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept() {
+    for stocks in NOTHING_BREAKS {
+        check_laws_found(stocks, stocks.len(), true);
+    }
+    assert_hegel(24, |tc| {
+        let stocks: Vec<Stock> = (0..draw(&tc, 1_usize..24))
+            .map(|_| {
+                (
+                    KINDS[draw(&tc, 0_usize..KINDS.len())],
+                    STOCKS[draw(&tc, 0_usize..STOCKS.len())],
+                )
+            })
+            .collect();
+        let saved_after = draw(&tc, 1_usize..stocks.len().saturating_add(1));
+        let names_the_record = tc.draw(hegel::generators::booleans());
+        check_laws_found(&stocks, saved_after, names_the_record);
+    });
+}
+
+fn check_laws_found(stocks: &[Stock], saved_after: usize, names_the_record: bool) {
     let listed = |kind: &str, states: &[Option<i64>]| {
         let mut records = ListedRecords::default();
         for (index, (of, stock)) in stocks.iter().enumerate() {
@@ -573,9 +592,8 @@ fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept(tc: TestCas
             }
         }
     }
-    let names_the_record = tc.draw(hegel::generators::booleans());
     let found =
-        laws_found(&stocks, saved_after, names_the_record).map_err(|error| error.to_string());
+        laws_found(stocks, saved_after, names_the_record).map_err(|error| error.to_string());
     assert_eq!(
         found,
         Ok(expected),

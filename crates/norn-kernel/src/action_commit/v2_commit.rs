@@ -704,7 +704,7 @@ mod tests {
                 values: Some(bound.to_values()),
             };
             assert!(matches!(
-                super::super::replay::<E>(&slot, &bound, "k"),
+                super::super::replay::<E>(&slot, &bound, None, "k"),
                 Ok(Some(super::super::ActionOutcome::Replayed { .. }))
             ));
         });
