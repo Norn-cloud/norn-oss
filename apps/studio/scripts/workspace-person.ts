@@ -19,7 +19,7 @@ export async function signIn(url: string, id: string, workspace: string): Promis
 
 const bounds: Record<string, string> = { least: "The least allowed is", latest: "The latest allowed is", earliest: "The earliest allowed is" }
 const reason = ({ message, problem }: Pick<Awaited<ReturnType<typeof prepareStep>>, "message" | "problem">) =>
-  message || `${problem.cell} is ${problem.rule === "used" ? "already used" : "refused"}`
+  message || (problem.cell && `${problem.cell} is ${problem.rule === "used" ? "already used" : "refused"}`)
 const form = (values: Record<string, string>) => ({ value: "", answers: Object.entries(values).map(([key, value]) => ({ key, value })) })
 
 export async function openPerson(url: string, id: string, workspace: string) {
