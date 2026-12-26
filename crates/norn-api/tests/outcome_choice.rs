@@ -16,6 +16,9 @@ const ACTION: &str = "/v2/actions/treasury.disburse";
 const CALL: &str = "norn.ActionCall";
 const REASON: &str = "Result of my own action";
 const HOLDER: &str = "auditor";
+const BOTH: &str = "controller";
+const AUDIT: &str = "treasury.audit";
+const TREASURY: &str = "treasury.balance";
 const ROLES: [&str; 2] = ["operator", HOLDER];
 const AMOUNTS: [(i64, bool); 2] = [(3, true), (900, false)];
 
@@ -94,8 +97,38 @@ fn marked() -> Result<Vec<Value>, Failure> {
         .and_then(Value::as_array_mut)
         .ok_or("no markings")?;
     let mut audit = markings.first().cloned().ok_or("no marking")?;
-    put(&mut audit, "", "id", json!("treasury.audit"))?;
+    put(&mut audit, "", "id", json!(AUDIT))?;
     markings.push(audit);
+    let policy = part(&mut documents, "treasury.policy.policy")?;
+    let rules = policy
+        .pointer_mut("/payload/rules")
+        .and_then(Value::as_array_mut)
+        .ok_or("no rules")?;
+    let mut reveal = rules.last().cloned().ok_or("no rule")?;
+    for rule in rules.iter_mut() {
+        if let Some(roles) = rule.pointer_mut("/allOf/0/role/anyOf")
+            && roles == &json!(ROLES)
+        {
+            *roles = json!(["operator", HOLDER, BOTH]);
+        }
+    }
+    put(&mut reveal, "", "ruleId", json!("reveal_controller"))?;
+    put(&mut reveal, "/allOf/0/role", "anyOf", json!([BOTH]))?;
+    put(
+        &mut reveal,
+        "/allOf/1/marking",
+        "anyOf",
+        json!([AUDIT, TREASURY]),
+    )?;
+    rules.push(reveal);
+    let access = format!("{RULES}/access");
+    put(policy, &access, "roles", json!(["operator", HOLDER, BOTH]))?;
+    put(
+        policy,
+        &format!("{access}/reveal"),
+        BOTH,
+        json!([AUDIT, TREASURY]),
+    )?;
     Ok(documents)
 }
 
@@ -411,16 +444,108 @@ fn a_closed_result_reads_the_same_everywhere_later() -> Result<(), Failure> {
     Ok(())
 }
 
-#[test]
-fn a_result_that_cannot_be_opened_is_answered_alike() -> Result<(), Failure> {
-    let wider = ["_norn_marking_current", "_norn_marking_version"]
+fn wider() -> String {
+    ["_norn_marking_current", "_norn_marking_version"]
         .map(|table| {
             format!(
-                "UPDATE \"{table}\" SET \"markings\"='[\"treasury.audit\",\"treasury.balance\"]' \
+                "UPDATE \"{table}\" SET \"markings\"='[\"{AUDIT}\",\"{TREASURY}\"]' \
                  WHERE \"object_type\"='{CALL}' AND \"property\"='';"
             )
         })
-        .concat();
+        .concat()
+}
+
+fn closed_calls(stored: &Path) -> Result<Vec<Value>, Failure> {
+    let mut closed = Vec::new();
+    for role in [HOLDER, BOTH] {
+        for (amount, _) in AMOUNTS {
+            let body = call(&format!("{role}-{amount}"), amount, Choice::Closed);
+            let told = asked(stored, role, "", &body)?;
+            assert_eq!(told.status, 200, "{role} {amount}: {}", told.body);
+            closed.push(settled(told.body));
+        }
+    }
+    Ok(closed)
+}
+
+fn opened_by_both(stored: &Path, key: &str, amount: (i64, bool)) -> Result<(), Failure> {
+    let before = state(stored)?.1.len();
+    let told = asked(stored, BOTH, "", &call(key, amount.0, Choice::Open))?;
+    truth(&told, amount.1, key);
+    let after = state(stored)?.1;
+    let [entry] = &after[before..] else {
+        return Err(format!("{key}: {} openings", after.len().saturating_sub(before)).into());
+    };
+    assert_eq!(entry.markings, [AUDIT, TREASURY], "{key}");
+    assert_eq!(entry.actor, "controller@demo", "{key}");
+    Ok(())
+}
+
+#[test]
+fn a_result_with_two_markings_opens_for_a_holder_of_both() -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("vault.sqlite");
+    vault(&stored)?;
+    closed_calls(&stored)?;
+    altered(&stored, &wider())?;
+    for amount in AMOUNTS {
+        let body = call(&format!("{HOLDER}-{}", amount.0), amount.0, Choice::Open);
+        let told = asked(&stored, HOLDER, "", &body)?;
+        assert_eq!(told.status, 503, "{}", told.body);
+        assert_eq!(code(&told), "action.outcome_unopened");
+        opened_by_both(&stored, &format!("{BOTH}-{}", amount.0), amount)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_result_from_before_another_marking_stays_closed() -> Result<(), Failure> {
+    let mut later = marked()?;
+    let both = json!([AUDIT, TREASURY]);
+    let form = format!("{RULES}/object/properties/balance");
+    let vault_type = part(&mut later, VAULT)?;
+    for place in ["/payload/objectType/properties/1", form.as_str()] {
+        put(vault_type, place, "markings", both.clone())?;
+    }
+    let action = part(&mut later, "treasury.disburse.action")?;
+    put(
+        action,
+        &format!("{RULES}/action"),
+        "confidentialOutcome",
+        both,
+    )?;
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("vault.sqlite");
+    vault(&stored)?;
+    let closed = closed_calls(&stored)?;
+    drop(opened(&stored, &later)?);
+    let before = state(&stored)?;
+    for (role, refused) in [
+        (HOLDER, (403, "action.outcome_withheld")),
+        (BOTH, (503, "action.outcome_unopened")),
+    ] {
+        let mut answers = Vec::new();
+        for (amount, _) in AMOUNTS {
+            let body = call(&format!("{role}-{amount}"), amount, Choice::Open);
+            let told = asked(&stored, role, "", &body)?;
+            assert_eq!((told.status, code(&told)), refused, "{role} {amount}");
+            answers.push(settled(told.body));
+        }
+        assert!(answers.iter().all(|told| Some(told) == answers.first()));
+    }
+    let again = closed_calls(&stored)?;
+    let first = closed.first().ok_or("no closed answer")?;
+    assert!(closed.iter().chain(&again).all(|told| told == first));
+    assert_eq!(state(&stored)?, before);
+    for amount in AMOUNTS {
+        opened_by_both(&stored, &format!("new-{}", amount.0), amount)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_result_that_cannot_be_opened_is_answered_alike() -> Result<(), Failure> {
+    let wider = wider();
     let unwritten = "CREATE TRIGGER unwritten BEFORE INSERT ON \"_norn_ledger\" \
                      BEGIN SELECT RAISE(ABORT, 'fault'); END;";
     let mut answers = Vec::new();

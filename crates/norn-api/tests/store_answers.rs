@@ -1,17 +1,18 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use norn_api::policy::LocalActor;
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
-use norn_cell::{CellError, MAIN_WORLD, StoreOptions};
+use norn_cell::{CellError, CommitBatch, MAIN_WORLD, MarkingReveal, StoreOptions};
 use norn_ir::RuntimeValue;
 use serde_json::{Value, json};
 
 use crate::carried_markings::{Failure, VAULT, filled, kept, opened};
 use crate::cell_fixture::{demo_scope, put_row, writes};
+use crate::query_support::governed::commit_owned;
 
 const KEY: &str = "once";
 const UNCONFIRMED: &str = "action.save_unconfirmed";
@@ -129,10 +130,33 @@ fn fault() -> CellError {
 struct Faults {
     call: Left,
     commit: Left,
+    change: Left,
+    record: Rc<Cell<Record>>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Record {
+    #[default]
+    Read,
+    Written,
+}
+
+fn renamed(record: Record) -> CommitBatch {
+    let row = match record {
+        Record::Read => put_row("treasury.Ledger", "l1", [("note", "new".into())]),
+        Record::Written => put_row(
+            VAULT,
+            "v1",
+            [("label", "new".into()), ("balance", 500_i64.into())],
+        ),
+    };
+    let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+    writes(demo_scope().key(), time, vec![row])
 }
 
 struct Faulty {
     inner: NativeEngine,
+    stored: PathBuf,
     faults: Faults,
 }
 
@@ -143,6 +167,14 @@ impl Faulty {
         } else {
             Ok(())
         }
+    }
+
+    fn change(&self) -> Result<(), CellError> {
+        if due(&self.faults.change) {
+            let store = kept(&self.stored).map_err(|error| CellError::Engine(error.to_string()))?;
+            drop(commit_owned(store, &renamed(self.faults.record.get()))?);
+        }
+        Ok(())
     }
 }
 
@@ -157,6 +189,7 @@ impl SqlEngine for Faulty {
         self.inner.query(sql, params)
     }
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
+        self.change()?;
         let done = self.inner.transaction(f)?;
         if due(&self.faults.commit) {
             Err(fault().into())
@@ -170,6 +203,7 @@ fn faulty(stored: &Path) -> Result<(CellRuntime<Faulty>, Faults), Failure> {
     let faults = Faults::default();
     let engine = Faulty {
         inner: NativeEngine::open(stored, StoreOptions::default())?,
+        stored: stored.to_owned(),
         faults: faults.clone(),
     };
     let packs = LocalCellPacks {
@@ -265,6 +299,65 @@ fn a_call_or_commit_that_fails_at_any_step_is_answered_alike() -> Result<(), Fai
         assert!(!first.unconfirmed.is_empty() && !second.unconfirmed.is_empty());
         for told in first.unconfirmed.into_iter().chain(second.unconfirmed) {
             assert_eq!(&told, known.get_or_insert_with(|| told.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn at_every_change(
+    record: Record,
+    role: &str,
+    (amount, saved): (i64, u16),
+) -> Result<BTreeMap<u32, Told>, Failure> {
+    let mut answers = BTreeMap::new();
+    for step in 0..STEPS {
+        let label = format!("{record:?} {role} {amount} {step}");
+        let directory = tempfile::tempdir()?;
+        let stored = directory.path().join("vault.sqlite");
+        vault(&stored)?;
+        let before = kept(&stored)?.read().head_commit_seq()?;
+        let (runtime, faults) = faulty(&stored)?;
+        faults.record.set(record);
+        faults.change.set(Some(step));
+        let told = dispatched(&runtime, role, KEY, amount);
+        let reached = faults.change.take().is_none();
+        drop(runtime);
+        if told.0 != saved {
+            assert!(reached, "{label}: {told:?}");
+            let store = kept(&stored)?;
+            let read = store.read();
+            let after = read.head_commit_seq()?;
+            assert_eq!(after, before.saturating_add(1), "{label}: {told:?}");
+            let entries = read.ledger_page(0, 10_000)?;
+            let opened = |event| MarkingReveal::from_ledger_event(event).is_some();
+            assert!(
+                !entries.iter().any(|entry| opened(&entry.event)),
+                "{label}: {told:?}"
+            );
+            answers.insert(step, told);
+        }
+        let again = asked(&stored, role, amount)?;
+        assert_eq!(again.0, saved, "{label}: {again:?}");
+        if !reached {
+            return Ok(answers);
+        }
+    }
+    Err(format!("{record:?} {role} {amount}: more than {STEPS} saves").into())
+}
+
+#[test]
+fn a_record_changed_before_the_save_is_answered_alike() -> Result<(), Failure> {
+    for record in [Record::Read, Record::Written] {
+        for (role, status, saved) in [("operator", 503, [200, 200]), ("auditor", 409, [200, 422])] {
+            let [first, second] =
+                [(3, saved[0]), (900, saved[1])].map(|asked| at_every_change(record, role, asked));
+            let (first, second) = (first?, second?);
+            assert_eq!(first, second, "{record:?} {role}");
+            assert!(!first.is_empty(), "{record:?} {role}: nothing was noticed");
+            for told in first.values() {
+                assert_eq!(told.0, status, "{record:?} {role}: {told:?}");
+                assert_eq!(code(told)? == UNCONFIRMED, status == 503, "{told:?}");
+            }
         }
     }
     Ok(())

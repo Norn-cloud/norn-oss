@@ -4,17 +4,18 @@ use std::rc::Rc;
 use norn_api::refusal::Refusal;
 use norn_cell::CellError;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
+use norn_ir::RuntimeValue;
 use norn_kernel::{FactKey, RefusalCategory};
 use serde_json::{Value, json};
 
+use super::effects::{NEVER, OTHER, asked_with, sealed};
 use super::{
-    Asked, BAY, BTreeMap, End, FORM, Failure, Held, ROUNDS, SLOT, Use, base, documents, found,
-    saved, stores,
+    Asked, BAY, BTreeMap, End, FORM, Failure, Held, MARKING, ROUNDS, SLOT, Use, base, documents,
+    found, saved, stores, unmarked,
 };
 
 const LOOK: &str = "yard.look.action";
 const TAKEN: &str = "action.id_unavailable";
-const NEVER: &str = "yard.never";
 
 #[derive(Clone, Copy)]
 enum Side {
@@ -147,6 +148,43 @@ fn a_link_changed_before_the_save_asks_for_another_try() -> Result<(), Failure> 
         }
         Ok(())
     })
+}
+
+#[test]
+fn a_link_changed_before_a_confidential_save_asks_for_another_try() -> Result<(), Failure> {
+    let plain = unmarked(base()?)?;
+    let ends = [End::Filled, End::EmptyAt(0)];
+    let mut spare = ROUNDS;
+    for refuses in [false, true] {
+        let (documents, asked) = sealed([&[MARKING, OTHER], &[MARKING]], refuses)?;
+        asked_with(&ends, (&plain, &documents), |yard| {
+            for cleared in [false, true] {
+                for (before, after) in [(0, 1), (1, 0)] {
+                    spare = spare.saturating_sub(1);
+                    let case = format!("case{before}-{}", yard.ends[before].1);
+                    let other = format!("case{after}-{spare}");
+                    let (now, from) = if before == 0 {
+                        (other, case)
+                    } else {
+                        (case, other)
+                    };
+                    let side = Side::From;
+                    yard.next.set(Move { side, now, from });
+                    let told = yard.told(&asked, (cleared, false), ends[before])?;
+                    assert!(!yard.next.ready(), "nothing was saved");
+                    let copied = (!refuses).then(|| RuntimeValue::from([2_i64, 1][after]));
+                    let wanted = if refuses && cleared {
+                        NEVER.to_owned()
+                    } else {
+                        format!("{:?} {copied:?}", Some(RuntimeValue::from(false)))
+                    };
+                    assert_eq!(told, wanted, "{refuses} {cleared} {before} {after}");
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 fn adding(refused: bool) -> Result<Asked, Failure> {

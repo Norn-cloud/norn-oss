@@ -25,8 +25,8 @@ const EFFECTS: [Effect; 6] = [
 ];
 const RIGHTS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
 const LOOK: &str = "yard.look.action";
-const OTHER: &str = "yard.sealed";
-const NEVER: &str = "yard.never";
+pub(super) const OTHER: &str = "yard.sealed";
+pub(super) const NEVER: &str = "yard.never";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -233,7 +233,7 @@ fn kept(effect: Effect, filled: bool) -> String {
     format!("{:?} {:?}", Some(seen), copied.map(RuntimeValue::from))
 }
 
-fn asked_with<T>(
+pub(super) fn asked_with<T>(
     ends: &[End],
     documents: (&[Value], &[Value]),
     ask: impl FnOnce(&mut Yard) -> Result<T, Failure>,
@@ -490,7 +490,10 @@ fn a_computed_field_brings_the_markings_of_its_sources() -> Result<(), Failure> 
     })
 }
 
-fn sealed(markings: [&[&str]; 2], refuses: bool) -> Result<(Vec<Value>, Asked), Failure> {
+pub(super) fn sealed(
+    markings: [&[&str]; 2],
+    refuses: bool,
+) -> Result<(Vec<Value>, Asked), Failure> {
     let mut documents = quiet(&unmarked(base()?)?)?;
     let marks = documents
         .iter_mut()
