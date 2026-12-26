@@ -1,12 +1,14 @@
-use norn_cell::{compute::lineage::keyed_receipt_handle, engine::SqlEngine};
+use http::StatusCode;
+use norn_cell::{CellError, compute::lineage::keyed_receipt_handle, engine::SqlEngine};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::v2::label::IntegrityLevel;
 use norn_ir::{ActionRoot, JsonValue, MarkingId, RuntimeValue};
-use norn_kernel::ActionOutcome;
 use norn_kernel::action_commit::v2_exec::{V2_EXTENSION, V2Policy};
+use norn_kernel::{ActionOutcome, ActionRefusal};
 
 use super::{ActionCallOutcome, ActionCommit, ActionReceipt};
 use crate::host::DevHost;
+use crate::refusal::Refusal;
 
 #[must_use]
 pub fn should_redact_outcome<E: SqlEngine>(
@@ -35,6 +37,31 @@ pub fn should_redact_outcome<E: SqlEngine>(
         return true;
     };
     !catalog.flows_to(&outcome_label, &clearance)
+}
+
+pub(super) fn unconfirmed<E: SqlEngine>(
+    host: &DevHost<E>,
+    policy: &V2Policy,
+    action: &ActionRoot,
+    actor: &str,
+    error: &ActionRefusal<CellError>,
+) -> Option<Refusal> {
+    if !matches!(
+        error,
+        ActionRefusal::Decision(_) | ActionRefusal::StalePreconditionRead { .. }
+    ) || !should_redact_outcome(host, policy, action, actor)
+    {
+        return None;
+    }
+    let mut refusal = Refusal::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "action.save_unconfirmed",
+        "It isn't confirmed whether the action was saved. Send it again with the same idempotency key.",
+        "send the same action and idempotency key again",
+    )
+    .with_cause(format!("{error:?}"));
+    refusal.retryable = true;
+    Some(refusal)
 }
 
 #[must_use]
