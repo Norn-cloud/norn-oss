@@ -269,11 +269,13 @@ export async function installedWork(send:Transport, expected:string, dashboardSu
 
 export const reportPage = "installed-report"
 
+const shownAs = (status: "confirmed" | "denied" | "long") => ({ status, message: "", proof: "", receipt: "", after: "" })
+
 export async function showReport(send: Transport, expected: string, id: string, key: string, purpose: string) {
   const reason = purpose.trim()
   const pin: unknown = JSON.parse(expected)
   if (!qualified(id) || !Array.isArray(pin) || pin.length !== 3 || typeof pin[0] !== "string" || !pin[0] || key !== "reason" || !reason) throw Error("Missing view selection")
-  if (Array.from(reason).length > 500) return { status: "long" }
+  if (Array.from(reason).length > 500) return shownAs("long")
   const keep = reportKeeper()
   const { query, request, read, denied, recheck } = await catalogSession(send, pin[0])
   const defs = await read()
@@ -286,12 +288,12 @@ export async function showReport(send: Transport, expected: string, id: string, 
     if (error !== denied) throw error
     return null
   })
-  if (text === null) return { status: "denied" }
+  if (text === null) return shownAs("denied")
   const { page, numbers } = openedPage(text)
   if (projection(page, numbers, view).locked) throw Error("Incomplete opened view")
   await recheck(defs, [id])
   keep(JSON.stringify([expected, id]), text)
-  return { status: "confirmed" }
+  return shownAs("confirmed")
 }
 
 function openedPage(text: string) {

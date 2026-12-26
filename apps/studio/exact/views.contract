@@ -2,6 +2,7 @@ use IconControl, IconLarge, PillAction, PrimaryAction, TextField, glyph, Writing
 use ReviewAlert, ReviewReceipt, ReviewRow, ReviewSearch, ReviewReadings, ReviewSource from "./review.contract"
 use PageNotice from "./shell.contract"
 use StudioPanes, ViewMetric from "./studio-panes.contract"
+use WorkResult from "./studio-stream.contract"
 use StatusPill, Well, tagInk from "./registry.contract"
 
 use ReviewPagedList, ReviewMatches, ReviewIndexRow from "./directory.contract"
@@ -111,9 +112,6 @@ shape StoredEvidence
   pages: SubmittedPage[]
   pairs: RepeatedLine[]
 
-shape ShowResult
-  status: string
-
 shape ReportResult
   status: string
   message: string
@@ -183,7 +181,7 @@ component ProtectedView
   props
     page: InstalledPage
     reloadPage: action
-  mutation answer as shape ShowResult then finish
+  mutation answer as shape WorkResult then finish
   state reason = ""
   derive refused = match answer { case some(r) => r.status == "denied", case none => false }
   derive tooLong = match answer { case some(r) => r.status == "long", case none => false }
