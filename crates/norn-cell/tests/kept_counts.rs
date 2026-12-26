@@ -380,6 +380,13 @@ impl Desk {
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
         let store = self.store()?;
+        let mut saved = Vec::new();
+        for object_type in TYPES {
+            let rows = store
+                .read()
+                .list_after(MAIN_WORLD, object_type, None, 1_000)?;
+            saved.push((object_type, rows));
+        }
         let mut counted = 0_usize;
         for shown in SHOWN {
             let cleared = markings
@@ -406,21 +413,23 @@ impl Desk {
                     roles,
                     declassifications: BTreeSet::new(),
                 });
-                for hidden in [None, Some(MEMO), Some(PAPER)] {
-                    let reads = |name: &str, _: &str| (hidden != Some(name), true);
-                    for object_type in TYPES {
+                for (object_type, rows) in &saved {
+                    let rows = rows.iter().collect::<Vec<_>>();
+                    let mut classified = None;
+                    for hidden in [None, Some(MEMO), Some(PAPER)] {
+                        let reads = |name: &str, _: &str| (hidden != Some(name), true);
                         let kept = store.kept_total(&authority, &reveals, object_type, reads)?;
                         let TotalState::Counted(kept) = kept else {
                             assert_eq!(kept, TotalState::Counting);
                             continue;
                         };
                         counted = counted.saturating_add(1);
-                        let rows = store
-                            .read()
-                            .list_after(MAIN_WORLD, object_type, None, 1_000)?;
-                        let rows = rows.iter().collect::<Vec<_>>();
+                        if classified.is_none() {
+                            classified =
+                                Some(store.classified_for_read(&authority, &reveals, &rows)?);
+                        }
                         let mut full = KeptTotal { listed: 0, held: 0 };
-                        for row in store.classified_for_read(&authority, &reveals, &rows)? {
+                        for row in classified.iter().flatten() {
                             let (counts, values) =
                                 reads(&row.record.object_type, &row.record.scope);
                             if row.markings.is_none() {
