@@ -788,6 +788,16 @@ struct Position {
 }
 
 impl Position {
+    fn reduced(day: u64, object_type: &str, id: &str) -> Self {
+        Self {
+            day,
+            commit: None,
+            object_type: object_type.to_owned(),
+            id: id.to_owned(),
+            nth: 0,
+        }
+    }
+
     fn text(&self) -> String {
         let commit = self
             .commit
@@ -959,19 +969,13 @@ impl Feed<'_> {
         Ok(())
     }
 
+    fn lists(&self, position: &Position) -> bool {
+        self.filters.reduced() && self.filters.whole_day(position.day) && self.wants(position)
+    }
+
     fn reduce(&mut self, known: &Known, day: u64, names: BTreeSet<String>) -> Result<(), Refusal> {
-        let position = Position {
-            day,
-            commit: None,
-            object_type: known.current.object_type.clone(),
-            id: known.current.id.clone(),
-            nth: 0,
-        };
-        if !names.is_empty()
-            && self.filters.reduced()
-            && self.filters.whole_day(day)
-            && self.wants(&position)
-        {
+        let position = Position::reduced(day, &known.current.object_type, &known.current.id);
+        if !names.is_empty() && self.lists(&position) {
             let entry = ActivityEntry {
                 object_type: position.object_type.clone(),
                 id: position.id.clone(),
@@ -1036,6 +1040,9 @@ impl Feed<'_> {
         reduced: &mut BTreeMap<(String, String), u64>,
     ) -> Result<(), Refusal> {
         for ((object_type, id), oldest) in std::mem::take(reduced) {
+            if !self.lists(&Position::reduced(day, &object_type, &id)) {
+                continue;
+            }
             if let Some(mut known) = reader.known(&object_type, &id, None, u64::MAX)? {
                 let closed = self.day(reader, &mut known, day, oldest).map(Some);
                 let kept = absent(closed)?.map(|()| known);
