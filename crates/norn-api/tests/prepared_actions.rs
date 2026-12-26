@@ -13,8 +13,8 @@ use hegel::generators as gs;
 use norn_api::local_cell::{DEFAULT_LOCAL_CLOCK_MS, LocalActor, LocalCell, LocalCellPacks};
 use norn_api::object_routes::get_queried_object;
 use norn_api::policy::{PolicyObjectAccess, with_actor};
-use norn_cell::StoreOptions;
 use norn_cell::engine::{NativeEngine, SqlEngine as _};
+use norn_cell::{CellError, StoreOptions};
 use serde_json::{Value, json, value::RawValue};
 
 use crate::cell_fixture::{demo_query, demo_scope};
@@ -235,16 +235,19 @@ fn a_version_published_during_a_save_waits_for_it(tc: hegel::TestCase) {
         let version = cell.active_definitions_version().unwrap();
         let other = NativeEngine::open(&folder.path().join("cell.db"), StoreOptions::default());
         let other = other.unwrap();
-        other.execute_batch("BEGIN IMMEDIATE").unwrap();
         let held = turn.saturating_mul(2).saturating_add(1);
         std::thread::scope(|scope| {
-            let saving = scope.spawn(|| save(&cell, held));
-            std::thread::sleep(Duration::from_millis(400));
-            let publishing = scope.spawn(|| publish(&cell, &writing(count), version));
-            std::thread::sleep(Duration::from_millis(400));
-            assert!(!saving.is_finished(), "the save was not held");
-            assert!(!publishing.is_finished(), "published during the save");
-            other.execute_batch("ROLLBACK").unwrap();
+            let (saving, publishing) = other
+                .transaction(|| {
+                    let saving = scope.spawn(|| save(&cell, held));
+                    std::thread::sleep(Duration::from_millis(400));
+                    let publishing = scope.spawn(|| publish(&cell, &writing(count), version));
+                    std::thread::sleep(Duration::from_millis(400));
+                    assert!(!saving.is_finished(), "the save was not held");
+                    assert!(!publishing.is_finished(), "published during the save");
+                    Ok::<_, CellError>((saving, publishing))
+                })
+                .unwrap();
             let receipt = saving.join().unwrap();
             assert_eq!(version_in(&receipt), version, "{receipt}");
             assert!(publishing.join().unwrap());
