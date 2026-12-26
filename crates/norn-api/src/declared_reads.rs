@@ -12,7 +12,7 @@ use norn_kernel::authz::{
     UnboundProfile, VerifiedPrincipal,
 };
 
-use crate::access_schema::{AccessSchemas, ScalarAttributes};
+use crate::access_schema::{AccessSchemas, RulesOnce, ScalarAttributes};
 use crate::authz::ReadCapability;
 
 #[path = "declared_reads_query.rs"]
@@ -258,24 +258,6 @@ struct Compiled {
     collection: Arc<Stage>,
 }
 
-#[derive(Default)]
-struct Stages(Vec<(Vec<AccessIr>, Arc<Stage>)>);
-
-impl Stages {
-    fn compile(
-        &mut self,
-        schemas: &mut AccessSchemas<'_>,
-        documents: Vec<AccessIr>,
-    ) -> Result<Arc<Stage>, String> {
-        if let Some((_, same)) = self.0.iter().find(|(known, _)| *known == documents) {
-            return Ok(Arc::clone(same));
-        }
-        let stage = Arc::new(Stage::compile(schemas, &documents)?);
-        self.0.push((documents, Arc::clone(&stage)));
-        Ok(stage)
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 struct TypeGovernance {
     depth: usize,
@@ -398,8 +380,7 @@ fn extract_read_rules(
 }
 
 fn compile_stage_pair(
-    schemas: &mut AccessSchemas<'_>,
-    stages: &mut Stages,
+    stages: &mut RulesOnce<'_, '_, Stage>,
     docs: Vec<AccessIr>,
     slice: bool,
 ) -> Result<Option<Compiled>, String> {
@@ -415,8 +396,8 @@ fn compile_stage_pair(
         .map(|doc| strip_row_conditions(doc, slice))
         .collect();
     Ok(Some(Compiled {
-        rows: stages.compile(schemas, docs)?,
-        collection: stages.compile(schemas, collection)?,
+        rows: stages.compile(docs, Stage::compile)?,
+        collection: stages.compile(collection, Stage::compile)?,
     }))
 }
 
@@ -571,23 +552,20 @@ impl DeclaredReads {
         let extracted = extract_read_rules(model, &interfaces, schemas.plain(), artifacts)?;
         let (mut reads, layers) = build_governance_layers(model, &types, &interfaces, &extracted);
         for layer in layers {
-            let mut stages = Stages::default();
-            reads.compiled.push(compile_stage_pair(
-                &mut schemas,
-                &mut stages,
-                layer.clone(),
-                false,
-            )?);
+            let mut stages = RulesOnce::over(&mut schemas);
+            reads
+                .compiled
+                .push(compile_stage_pair(&mut stages, layer.clone(), false)?);
             reads
                 .slice_compiled
-                .push(compile_stage_pair(&mut schemas, &mut stages, layer, true)?);
+                .push(compile_stage_pair(&mut stages, layer, true)?);
         }
         if !extracted.generic.is_empty() {
-            let mut stages = Stages::default();
+            let mut stages = RulesOnce::over(&mut schemas);
             reads.generic_compiled =
-                compile_stage_pair(&mut schemas, &mut stages, extracted.generic.clone(), false)?;
+                compile_stage_pair(&mut stages, extracted.generic.clone(), false)?;
             reads.generic_slice_compiled =
-                compile_stage_pair(&mut schemas, &mut stages, extracted.generic, true)?;
+                compile_stage_pair(&mut stages, extracted.generic, true)?;
         }
         Ok(reads)
     }
@@ -803,6 +781,77 @@ impl DeclaredReads {
                 &READ_CAPABILITIES,
             )
             .is_allow()
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[allow(clippy::unwrap_used, reason = "every drawn definition is well formed")]
+mod shared_rules_tests {
+    use super::{AccessIr, AccessSchemas, Arc, ObjectTypeDef, RulesOnce, Stage};
+    use hegel::generators as gs;
+    use serde_json::{Value, json};
+
+    fn rule(tc: &hegel::TestCase, at: usize) -> Value {
+        let one = |first: &str, second: &str| {
+            let first_one = tc.draw(gs::booleans());
+            json!(if first_one { first } else { second })
+        };
+        let mut all_of = vec![json!({"role": {"anyOf": [one("manager", "clerk")]}})];
+        if one("yes", "no") == "yes" {
+            let value = if one("yes", "no") == "yes" {
+                json!({"principalAttribute": one("company", "subject_id")})
+            } else {
+                one("north", "south")
+            };
+            all_of.push(json!({"resource": {
+                "name": one("company", "asked_by"), "op": one("eq", "ne"), "value": value
+            }}));
+        }
+        let dimensions = if one("yes", "no") == "yes" {
+            json!(["org"])
+        } else {
+            json!(["org", "environment"])
+        };
+        json!({"ruleId": format!("rule{at}"), "actions": ["norn.read"],
+            "resourceType": one("floor.Expense", "floor.Note"),
+            "scope": {"dimensions": dimensions}, "allOf": all_of})
+    }
+
+    #[hegel::test(crate::hegel_cases(100))]
+    fn only_identical_rules_share_a_result_and_it_is_their_own(tc: hegel::TestCase) {
+        let types = ["floor.Expense", "floor.Note"].map(|name| {
+            serde_json::from_value::<ObjectTypeDef>(json!({"name": name, "properties": [
+                {"id": "company", "type": {"kind": "text"}},
+                {"id": "asked_by", "type": {"kind": "text"}}
+            ]}))
+            .unwrap()
+        });
+        let mut schemas = AccessSchemas::new(&types, &[], &[], &[]);
+        let mut separate = AccessSchemas::new(&types, &[], &[], &[]);
+        let mut shared = RulesOnce::over(&mut schemas);
+        let mut seen: Vec<(String, Arc<Stage>)> = Vec::new();
+        for _ in 0..tc.draw(crate::ints::<usize>(2, 8)) {
+            let rules: Vec<Value> = (0..tc.draw(crate::ints::<usize>(1, 2)))
+                .map(|at| rule(&tc, at))
+                .collect();
+            let documents: Vec<AccessIr> = serde_json::from_value(json!([
+                {"accessVersion": "0.1", "policyId": "floor.desk", "rules": rules}
+            ]))
+            .unwrap();
+            let text = serde_json::to_string(&documents).unwrap();
+            let alone = Stage::compile(&mut separate, &documents).unwrap();
+            let stage = shared.compile(documents, Stage::compile).unwrap();
+            assert_eq!(
+                stage.base.policy_set().to_cedar(),
+                alone.base.policy_set().to_cedar()
+            );
+            assert_eq!(stage.principal_attributes, alone.principal_attributes);
+            assert_eq!(stage.attributes, alone.attributes);
+            for (other, earlier) in &seen {
+                assert_eq!(Arc::ptr_eq(&stage, earlier), text == *other);
+            }
+            seen.push((text, stage));
+        }
     }
 }
 

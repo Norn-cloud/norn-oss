@@ -11,7 +11,7 @@ use norn_kernel::authz::{
     self, AccessRequest, AttrValue, Binding, Pdp, ResourceInput, ScopeKey, UnboundProfile,
 };
 
-use crate::access_schema::{AccessSchemas, ScalarAttributes};
+use crate::access_schema::{AccessSchemas, RulesOnce, ScalarAttributes};
 use crate::actions::timers::primary_binding;
 use crate::declared_reads::{ReadCaller, has_read_or_slice_action, row_attributes};
 
@@ -20,6 +20,20 @@ pub(super) type ScopedReads = BTreeMap<String, Vec<AccessRule>>;
 struct ActionPdp {
     pdp: Pdp,
     principal_attributes: BTreeMap<String, CedarPrincipalAttribute>,
+}
+
+impl ActionPdp {
+    fn compile(schemas: &mut AccessSchemas<'_>, documents: &[AccessIr]) -> Option<Self> {
+        let principal_attributes =
+            authz::infer_principal_attributes(documents, schemas.plain()).ok()?;
+        let shared = schemas.for_principal(&principal_attributes).ok()?;
+        let compiled =
+            authz::compile_all_projected(&shared.schema, documents, &shared.projection).ok()?;
+        Some(Self {
+            pdp: Pdp::new(compiled, &[]).ok()?,
+            principal_attributes,
+        })
+    }
 }
 
 struct CompiledActionPolicy {
@@ -348,23 +362,14 @@ fn compile_policy_artifact(
     if access.rules.is_empty() && access.generic_rules.is_empty() {
         return None;
     }
-    let mut known: Vec<(AccessIr, Arc<ActionPdp>)> = Vec::new();
+    let attributes = schemas.scalars();
+    let mut rules = RulesOnce::over(schemas);
     let mut compile = |access: &AccessIr| {
-        if let Some((_, same)) = known.iter().find(|(known, _)| known == access) {
-            return Some(Arc::clone(same));
-        }
-        let documents = std::slice::from_ref(access);
-        let principal_attributes =
-            authz::infer_principal_attributes(documents, schemas.plain()).ok()?;
-        let shared = schemas.for_principal(&principal_attributes).ok()?;
-        let compiled =
-            authz::compile_all_projected(&shared.schema, documents, &shared.projection).ok()?;
-        let compiled = Arc::new(ActionPdp {
-            pdp: Pdp::new(compiled, &[]).ok()?,
-            principal_attributes,
-        });
-        known.push((access.clone(), Arc::clone(&compiled)));
-        Some(compiled)
+        rules
+            .compile(vec![access.clone()], |schemas, documents| {
+                ActionPdp::compile(schemas, documents).ok_or(())
+            })
+            .ok()
     };
     let base = compile(&access)?;
     let confined = match confined_rules(model, reads, &access) {
@@ -384,7 +389,7 @@ fn compile_policy_artifact(
         standing,
         confined,
         row_scoped,
-        attributes: schemas.scalars(),
+        attributes,
         action_ids,
     })
 }
@@ -414,11 +419,12 @@ fn project_scalar_attributes(
 #[cfg(test)]
 mod tests {
     use super::{
-        AccessIr, AccessSchemas, ActionRoot, BTreeSet, Model, ObjectTypeDef, ScopedReads,
-        compile_policy_artifact, stays_in_scope,
+        AccessIr, AccessSchemas, ActionPdp, ActionRoot, Arc, BTreeSet, Model, ObjectTypeDef,
+        ScopedReads, compile_policy_artifact, confined_rules, stays_in_scope,
     };
     use norn_ir::access::AccessRule;
     use serde_json::{from_value, json};
+    use std::slice;
 
     #[test]
     fn a_rule_is_confined_only_by_every_related_read() -> Result<(), Box<dyn std::error::Error>> {
@@ -517,17 +523,43 @@ mod tests {
                         "accessVersion": "0.1", "policyId": "floor.desk",
                         "rules": [rule(1, "floor.approve", first), rule(2, "floor.approve", second)]
                     }))?;
-                    assert!(
-                        compile_policy_artifact(
-                            &model,
-                            &mut AccessSchemas::new(&types, &[], &[], &actions),
-                            (&BTreeSet::new(), &named),
-                            &reads,
-                            access,
-                        )
-                        .is_some(),
-                        "{read} {first} {second}"
-                    );
+                    let mut schemas = AccessSchemas::new(&types, &[], &[], &actions);
+                    let compiled = compile_policy_artifact(
+                        &model,
+                        &mut schemas,
+                        (&BTreeSet::new(), &named),
+                        &reads,
+                        access.clone(),
+                    )
+                    .ok_or_else(|| format!("{read} {first} {second}"))?;
+                    let mut standing = access.clone();
+                    for rule in &mut standing.rules {
+                        rule.all_of.retain(|condition| !condition.reads_row());
+                    }
+                    let confined = confined_rules(&model, &reads, &access);
+                    assert_eq!(compiled.confined.is_some(), confined.is_some());
+                    let forms = [
+                        (Some(&compiled.base), Some(access)),
+                        (Some(&compiled.standing), Some(standing)),
+                        (compiled.confined.as_ref(), confined),
+                    ];
+                    for (shared, rules) in &forms {
+                        let (Some(shared), Some(rules)) = (shared, rules) else {
+                            continue;
+                        };
+                        let alone = ActionPdp::compile(&mut schemas, slice::from_ref(rules))
+                            .ok_or("alone")?;
+                        assert_eq!(
+                            shared.pdp.policy_set().to_cedar(),
+                            alone.pdp.policy_set().to_cedar()
+                        );
+                        assert_eq!(shared.principal_attributes, alone.principal_attributes);
+                        for (other, others) in &forms {
+                            if let (Some(other), Some(others)) = (other, others) {
+                                assert_eq!(Arc::ptr_eq(shared, other), rules == others);
+                            }
+                        }
+                    }
                 }
             }
         }

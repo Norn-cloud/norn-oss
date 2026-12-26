@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use norn_ir::access::AccessIr;
 use norn_ir::{ActionRoot, InterfaceDef, ObjectTypeDef, PropertyTypeDef};
 use norn_kernel::authz::cedar_projection::{
     CedarAttribute, CedarPrincipalAttribute, CedarSchemaProjection,
@@ -82,6 +83,33 @@ impl<'a> AccessSchemas<'a> {
         self.by_principal
             .insert(principal.clone(), Arc::clone(&shared));
         Ok(shared)
+    }
+}
+
+pub(crate) struct RulesOnce<'s, 'a, T> {
+    schemas: &'s mut AccessSchemas<'a>,
+    compiled: Vec<(Vec<AccessIr>, Arc<T>)>,
+}
+
+impl<'s, 'a, T> RulesOnce<'s, 'a, T> {
+    pub(crate) const fn over(schemas: &'s mut AccessSchemas<'a>) -> Self {
+        Self {
+            schemas,
+            compiled: Vec::new(),
+        }
+    }
+
+    pub(crate) fn compile<E>(
+        &mut self,
+        rules: Vec<AccessIr>,
+        compile: impl FnOnce(&mut AccessSchemas<'a>, &[AccessIr]) -> Result<T, E>,
+    ) -> Result<Arc<T>, E> {
+        if let Some((_, same)) = self.compiled.iter().find(|(known, _)| *known == rules) {
+            return Ok(Arc::clone(same));
+        }
+        let compiled = Arc::new(compile(self.schemas, &rules)?);
+        self.compiled.push((rules, Arc::clone(&compiled)));
+        Ok(compiled)
     }
 }
 
