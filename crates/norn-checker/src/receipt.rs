@@ -204,28 +204,45 @@ pub struct ReceiptSources {
     source_spans: BTreeMap<String, crate::SourceSpan>,
 }
 
+#[derive(Debug, Default)]
+pub struct ReceiptSourceReader {
+    artifacts: Vec<ArtifactEnvelope>,
+    base: Vec<ArtifactEnvelope>,
+    source_spans: BTreeMap<String, crate::SourceSpan>,
+}
+
+impl ReceiptSourceReader {
+    pub fn push(&mut self, source: &RuntimeValue) -> Result<(), ReceiptError> {
+        self.source_spans
+            .extend(crate::expression_diagnostics::runtime_source_span(source));
+        self.artifacts.push(decode_source(source)?);
+        Ok(())
+    }
+
+    pub fn push_base(&mut self, source: &RuntimeValue) -> Result<(), ReceiptError> {
+        self.base.push(decode_source(source)?);
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<ReceiptSources, ReceiptError> {
+        ReceiptSources::from_decoded(self.artifacts, self.base, self.source_spans)
+    }
+}
+
+fn decode_source(source: &RuntimeValue) -> Result<ArtifactEnvelope, ReceiptError> {
+    norn_ir::runtime::decode(source).map_err(|error| invalid_receipt(format!("{error:?}")))
+}
+
 impl ReceiptSources {
     pub fn new(artifacts: &[RuntimeValue], base: &[RuntimeValue]) -> Result<Self, ReceiptError> {
-        let decode = |sources: &[RuntimeValue]| {
-            sources
-                .iter()
-                .map(norn_ir::runtime::decode)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|errors| invalid_receipt(format!("{errors:?}")))
-        };
-        let source_spans = artifacts
-            .iter()
-            .filter_map(crate::expression_diagnostics::runtime_source_span)
-            .collect();
-        let artifacts = decode(artifacts)?;
-        let base = decode(base)?;
-        let identity = ArtifactSetRef::of(&artifacts, &base)?;
-        Ok(Self {
-            artifacts,
-            base,
-            identity,
-            source_spans,
-        })
+        let mut reader = ReceiptSourceReader::default();
+        for source in artifacts {
+            reader.push(source)?;
+        }
+        for source in base {
+            reader.push_base(source)?;
+        }
+        reader.finish()
     }
 
     pub fn from_decoded(

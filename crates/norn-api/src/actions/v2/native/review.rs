@@ -268,7 +268,8 @@ fn review<E: SqlEngine>(
         actor: Some(&subject),
         operation: Operation::CallAction(action_id.to_owned()),
     })?;
-    let (artifact, action) = retained.actions.get(action_id).ok_or_else(not_found)?;
+    let artifact = retained.actions.get(action_id).ok_or_else(not_found)?;
+    let action = artifact.root()?;
     let seal = ShownSeal::new(&key, SealPurpose::ApprovalShown).map_err(Refusal::host)?;
     let place = format!(
         "{}\0{MAIN_WORLD}\0{action_id}\0{}",

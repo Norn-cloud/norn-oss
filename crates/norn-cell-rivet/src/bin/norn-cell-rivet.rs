@@ -16,6 +16,16 @@ use norn_cell_rivet::services::{GitHosting, StorageServices, switch};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
+#[cfg(target_os = "linux")]
+const _: &str = env!(
+    "JEMALLOC_SYS_WITH_MALLOC_CONF",
+    "build with the repository's .cargo/config.toml, which sets how freed memory is returned"
+);
+
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_LOG: &str =
     "info,rivetkit_core=warn,rivetkit_sqlite_profile=warn,rivet_envoy_client=warn,rivetkit=warn";
