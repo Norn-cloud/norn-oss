@@ -49,7 +49,10 @@ fn type_catalog_tail(expr: &syn::Expr) -> bool {
     let Some(properties) = method(&settings.receiver, "with_property_types") else {
         return false;
     };
-    let Some(interfaces) = method(&properties.receiver, "with_interfaces") else {
+    let Some(stated) = method(&properties.receiver, "with_stated_interfaces") else {
+        return false;
+    };
+    let Some(interfaces) = method(&stated.receiver, "with_interfaces") else {
         return false;
     };
     let syn::Expr::Call(indexed) = interfaces.receiver.as_ref() else {
@@ -60,6 +63,7 @@ fn type_catalog_tail(expr: &syn::Expr) -> bool {
         && argument_field(settings, 0, "self", &["inner", "setting_artifacts"])
         && argument_self_method(properties, 0, "property_types")
         && argument_self_method(interfaces, 0, "interfaces")
+        && argument_field(stated, 0, "self", &["inner", "stated_markings", "interfaces"])
         && indexed.args.first().is_some_and(|arg| matches!(arg, syn::Expr::Reference(reference)
             if field_chain(&reference.expr, "self", &["inner", "types"])))
         && work.args.len() == 1
@@ -409,6 +413,10 @@ mod tests {
             (
                 ".with_settings(&self.inner.setting_artifacts)",
                 ".with_settings(&[])",
+            ),
+            (
+                ".with_stated_interfaces(&self.inner.stated_markings.interfaces)",
+                "",
             ),
             (
                 "from_indexed_types(&self.inner.types)",

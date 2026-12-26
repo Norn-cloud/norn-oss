@@ -306,7 +306,8 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         ));
     }
     let refusals = cell.access_refusals(resolver.accepts_unverified_callers(cell.scope()));
-    for refusal in refusals.into_iter().chain(cell.marked_parts()) {
+    let laws = cell.laws_only_actions_decide();
+    for refusal in refusals.into_iter().chain(cell.marked_parts()).chain(laws) {
         log(&format!("warning: {refusal}"));
     }
     let listener = match TcpListener::bind(addr) {

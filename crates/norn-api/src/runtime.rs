@@ -1685,8 +1685,8 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
         options: norn_cell::StoreOptions,
         seal: Option<PackSeal>,
     ) -> Result<Self, Refusal> {
-        let engine =
-            norn_cell::engine::NativeEngine::open(db_path, options).map_err(Refusal::host)?;
+        let engine = norn_cell::engine::NativeEngine::open(db_path, options)
+            .map_err(|error| Refusal::from_open_error(&error))?;
         Self::open_engine(engine, scope, clock_ms, packs, seal)
     }
 

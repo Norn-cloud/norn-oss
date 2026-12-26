@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::HostStore;
+use super::{HostStore, InstalledDefinitionSet};
 use crate::engine::{SqlEngine, SqlValue, params};
 use crate::error::CellError;
 use crate::model::Model;
@@ -192,14 +192,23 @@ fn newly_marked_links<E: SqlEngine>(
 pub(crate) fn links_marked_by_this_release<E: SqlEngine>(
     engine: &E,
 ) -> Result<BTreeMap<String, u64>, CellError> {
-    let Some(active) = HostStore::read_active_definitions(engine)? else {
+    let Some((_, model)) = active_model(engine)? else {
         return Ok(BTreeMap::new());
+    };
+    newly_marked_links(engine, model.as_saved()?, &model, MOST_LINKS_COUNTED)
+}
+
+pub(crate) fn active_model<E: SqlEngine>(
+    engine: &E,
+) -> Result<Option<(InstalledDefinitionSet, Model)>, CellError> {
+    let Some(active) = HostStore::read_active_definitions(engine)? else {
+        return Ok(None);
     };
     let install = crate::export_journal::read_record(engine, active.commit_seq)?
         .and_then(|record| record.definition_install)
         .ok_or_else(|| CellError::Engine("missing active definition model".to_owned()))?;
     let model = Model::from_retained_install(&install)?;
-    newly_marked_links(engine, model.as_saved()?, &model, MOST_LINKS_COUNTED)
+    Ok(Some((active, model)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
