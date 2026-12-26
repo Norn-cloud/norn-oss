@@ -159,6 +159,7 @@ pub(super) fn summarize_v2_series(
     sink_label: impl Fn(&ObjectTypeName, &str) -> norn_ir::v2::label::LabelSet,
     rows: &BTreeMap<norn_ir::v2::core::ReadPath, (FactKey, FactVersion)>,
     links: &BTreeMap<norn_ir::v2::core::ReadPath, Vec<LinkKey>>,
+    traced: &BTreeMap<norn_ir::v2::core::ReadPath, super::v2_labels::Traced>,
     sinks: &mut BTreeMap<(ObjectTypeName, PropertyId), norn_ir::v2::label::LabelSet>,
     summary: &mut norn_ir::v2::label::IfcSummary,
 ) {
@@ -177,7 +178,13 @@ pub(super) fn summarize_v2_series(
             });
         }
         for path in &alloc.scope_paths {
-            parts.push(super::v2_labels::occurrences(path, Vec::new(), rows, links));
+            parts.push(super::v2_labels::occurrences(
+                path,
+                Vec::new(),
+                rows,
+                links,
+                traced,
+            ));
         }
         let has_scope = !parts.is_empty();
         let scope_expr = if has_scope {
@@ -287,7 +294,7 @@ pub(super) fn classify_v2_commit_error<H: CellHost + ?Sized>(
                 return Ok(V2CommitRetry::Retry);
             }
         } else if let Some(ActionOutcome::Replayed { record }) =
-            super::replay(&raced, record, &call.idempotency_key)?
+            super::replay(&raced, record, None, &call.idempotency_key)?
         {
             return Ok(V2CommitRetry::Replayed(Box::new(record)));
         }

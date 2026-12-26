@@ -30,12 +30,9 @@ jobs:
           bun-version: 1.4.5
           no-cache: true
       - name: Fetch pinned Exact web tools
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50627707275
-          name: exact-tools-linux-x86_64-bd65cc14
-          path: tools-bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download exact-tools-bd65cc14 -R "$GITHUB_REPOSITORY" -p exact-tools.tar.gz -D tools-bundle
       - name: Install checked tools
         run: |
           set -euo pipefail
@@ -49,6 +46,7 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: 1.100.0
           CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_DEV_OPT_LEVEL: "1"
           CARGO_INCREMENTAL: "0"
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update

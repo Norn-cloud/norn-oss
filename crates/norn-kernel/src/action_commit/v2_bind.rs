@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::v2_ext::law_flow;
 use norn_core::{Abs, CoreEnv, Date, Value, persisted::core};
+use norn_ir::function::Digest;
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{ReadPath, ReadSource};
 use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
@@ -579,7 +580,7 @@ fn allocate_series_slots<H: CellHost + ?Sized>(
             (JsonObject::new(), LabelSet::default(), Vec::new())
         } else {
             series_scope_values(
-                host,
+                (host, catalog),
                 (
                     decl,
                     &binding.name,
@@ -689,7 +690,7 @@ fn bind_one<H: CellHost + ?Sized>(
 }
 
 fn clear_scope_rule<H: CellHost + ?Sized>(
-    host: &H,
+    (host, catalog): (&H, &TypeCatalog<'_>),
     view: &View<'_, H>,
     rule: &Rule,
     existing_by_name: &BTreeMap<&str, &Bound>,
@@ -723,6 +724,7 @@ fn clear_scope_rule<H: CellHost + ?Sized>(
                 host,
                 rows: &rows,
                 links: &links,
+                traced: &BTreeMap::new(),
             };
             let occ = instantiate(&LabelExpr::RowMarkings { path: lpath }, &snap, labels)
                 .map_err(refused)?;
@@ -730,15 +732,22 @@ fn clear_scope_rule<H: CellHost + ?Sized>(
         }
     }
     check_clear(scope_label)?;
-    let mut local_snap = (BTreeMap::new(), BTreeMap::new());
-    view.snapshot(rule.reads.keys(), &mut local_snap)?;
+    let mut local_snap = super::rules::Snapshot::default();
+    view.snapshot(catalog, rule.reads.keys(), &mut local_snap)?;
     let snap = HostSnapshot {
         host,
         rows: &local_snap.0,
         links: &local_snap.1,
+        traced: &local_snap.2,
     };
     for path in rule.reads.keys() {
-        let expr = occurrences(path, Vec::new(), &local_snap.0, &local_snap.1);
+        let expr = occurrences(
+            path,
+            Vec::new(),
+            &local_snap.0,
+            &local_snap.1,
+            &local_snap.2,
+        );
         let dyn_lbl = instantiate(&expr, &snap, labels).map_err(refused)?;
         *scope_label = labels.join(scope_label, &dyn_lbl);
         scope_paths.push(path.clone());
@@ -747,7 +756,7 @@ fn clear_scope_rule<H: CellHost + ?Sized>(
 }
 
 fn series_scope_values<H: CellHost + ?Sized>(
-    host: &H,
+    (host, catalog): (&H, &TypeCatalog<'_>),
     (decl, binding_name, object_type, scope_fields): (
         &ActionDecl,
         &str,
@@ -811,7 +820,7 @@ fn series_scope_values<H: CellHost + ?Sized>(
         if write.binding == binding_name && BTreeSet::contains(&needed, &write.property) {
             let rule = admit(&write.rule, &env)?;
             clear_scope_rule(
-                host,
+                (host, catalog),
                 &view,
                 &rule,
                 &existing_by_name,
@@ -844,6 +853,7 @@ fn endpoint_label<H: CellHost + ?Sized>(
             host,
             rows: &rows,
             links: &links,
+            traced: &BTreeMap::new(),
         };
         let occurrence =
             instantiate(&LabelExpr::RowMarkings { path }, &snapshot, labels).map_err(refused)?;
@@ -867,10 +877,13 @@ fn resolve_linked_target<H: CellHost + ?Sized>(
             bound: clearance.clone(),
         }))));
     }
-    let Some(target_key) = read_target(host, &source.key, link, log)? else {
+    let Some(holder) = link_holder(host, policy, &source.key, link)? else {
         return Ok(None);
     };
-    let edge = LinkKey::new(source.key.clone(), link, target_key.clone());
+    let Linked::To(target_key) = read_target(host, &holder, link, log)? else {
+        return Ok(None);
+    };
+    let edge = LinkKey::new(holder, link, target_key.clone());
     let path = ReadPath {
         alias: source.name.clone(),
         hops: vec![LinkId(link.to_owned())],
@@ -905,21 +918,53 @@ pub(super) fn link_cleared<H: CellHost + ?Sized>(
     }))))
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Linked {
+    To(FactKey),
+    Empty,
+    Unknown,
+}
+
+pub(super) fn link_holder<H: CellHost + ?Sized>(
+    host: &H,
+    policy: &V2Policy,
+    source: &FactKey,
+    link: &str,
+) -> Result<Option<FactKey>, Refused<H::Error>> {
+    let named = (source.object_type.clone(), link.to_owned());
+    let Some(restating) = policy.restated_links.get(&named) else {
+        return Ok(Some(source.clone()));
+    };
+    let found = host
+        .load_reference(source, MAX_LINK_KEY_BYTES)
+        .map_err(super::super::host_failure)?;
+    Ok(found.and_then(|row| row.concrete_type).map(|concrete| {
+        if restating.contains(&concrete) {
+            FactKey::new(concrete.as_str(), source.key.clone())
+        } else {
+            source.clone()
+        }
+    }))
+}
+
 pub(super) fn read_target<H: CellHost + ?Sized>(
     host: &H,
     source: &FactKey,
     link: &str,
     log: &LinkLog,
-) -> Result<Option<FactKey>, Refused<H::Error>> {
-    let targets = host
+) -> Result<Linked, Refused<H::Error>> {
+    let read = host
         .read_link_targets(source, link, 2, MAX_LINK_KEY_BYTES)
-        .map_err(super::super::host_failure)?
-        .unwrap_or_default();
+        .map_err(super::super::host_failure)?;
+    let known = read.is_some();
+    let targets = read.unwrap_or_default();
     log.borrow_mut()
-        .insert((source.clone(), link.to_owned()), targets.clone());
+        .entry((source.clone(), link.to_owned()))
+        .or_insert_with(|| targets.clone());
     match targets.as_slice() {
-        [one] => Ok(Some(one.key.target.clone())),
-        [] => Ok(None),
+        [one] => Ok(Linked::To(one.key.target.clone())),
+        [] if known => Ok(Linked::Empty),
+        [] => Ok(Linked::Unknown),
         [_, _, ..] => Err(ActionRefusal::SliceObjectMissing {
             entry: link.to_owned(),
         }),
@@ -999,6 +1044,34 @@ pub(super) fn claims<H: CellHost + ?Sized>(
         });
     }
     Ok((delta, reads))
+}
+
+pub(super) fn earlier_claims<X>(
+    recorded: &FactState,
+    bound: &[Bound],
+    delta: &ClaimDelta,
+) -> Result<Option<Digest>, Refused<X>> {
+    if !recorded.exists() {
+        return Ok(None);
+    }
+    let refs: Vec<(BindingMode, ClaimRef)> = bound
+        .iter()
+        .map(|row| {
+            let claim = ClaimRef {
+                object_type: row.key.object_type.clone(),
+                object_id: row.key.key.clone(),
+            };
+            (row.mode, claim)
+        })
+        .collect();
+    let as_named = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
+        .map_err(|refused| stopped(V2Stop::Claims(refused)))?;
+    if as_named == *delta {
+        return Ok(None);
+    }
+    claim_delta_digest(&as_named)
+        .map(Some)
+        .map_err(|e| unwired(&e.to_string()))
 }
 
 pub(super) fn produced_links<H: CellHost + ?Sized>(

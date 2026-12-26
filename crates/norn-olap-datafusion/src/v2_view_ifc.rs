@@ -4,19 +4,25 @@ use std::sync::Arc;
 use datafusion::arrow::record_batch::RecordBatch;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::entity_v2::object::PropertyId;
-use norn_ir::v2::core::{Block, CoreProgram, Footprint, Op};
+use norn_ir::v2::core::{Block, CoreProgram, Footprint, Op, RulePayloadV3};
 use norn_ir::v2::idx::{TableId, ValueId};
 use norn_ir::v2::integrity::integrity_join;
 use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport};
-use norn_ir::v2::view::ViewIrV2;
+use norn_ir::v2::view::{ViewIrV2, ViewValue};
 
 use crate::snapshot_bus::{
     ArrowSnapshotBus, GovernedSlice, LABEL_METADATA_KEY, ROWS_LABEL_METADATA_KEY,
     label_flows_to_in_catalog, label_join,
 };
 
-use super::{Program, ViewError};
+use super::{Program, ViewError, cached_program};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClosedParts {
+    pub rows: bool,
+    pub columns: BTreeSet<String>,
+}
 
 pub(super) fn resolve_declassified_slice(
     bus: &ArrowSnapshotBus,
@@ -347,6 +353,79 @@ impl ProgramIfc<'_> {
         }
         Ok(step_pc.join(&acc_label))
     }
+}
+
+pub fn closed_parts(
+    view: &ViewIrV2,
+    labels: &BTreeMap<PropertyId, LabelSet>,
+    clearance: &LabelSet,
+    catalog: &LabelCatalog,
+    declassify_rules: &BTreeMap<String, LabelSet>,
+) -> Result<ClosedParts, ViewError> {
+    let stored = |property: &PropertyId| {
+        labels
+            .get(property)
+            .is_none_or(|label| !label_flows_to_in_catalog(Some(catalog), label, clearance))
+    };
+    let computed = |rule: &RulePayloadV3| {
+        let program = cached_program(rule)?;
+        let fallback = PropertyId(view.view_id.clone());
+        match check_program_ifc(
+            &program,
+            labels,
+            clearance,
+            Some(catalog),
+            declassify_rules,
+            &fallback,
+        ) {
+            Ok(_) => Ok(false),
+            Err(ViewError::Withheld(_)) => Ok(true),
+            Err(error) => Err(error),
+        }
+    };
+    if let Some((_, path)) = view
+        .paths()
+        .into_iter()
+        .find(|(_, path)| !path.hops.is_empty())
+    {
+        return Err(ViewError::HopUnsupported(path));
+    }
+    let mut closed = ClosedParts {
+        rows: view.group_by.iter().any(stored),
+        columns: BTreeSet::new(),
+    };
+    if let Some(filter) = &view.filter {
+        closed.rows |= computed(filter)?;
+    }
+    for column in &view.select {
+        let hidden = match &column.value {
+            ViewValue::Field { path }
+            | ViewValue::Aggregate {
+                path: Some(path), ..
+            } => stored(&path.property),
+            ViewValue::Aggregate { path: None, .. } => false,
+            ViewValue::Computed { rule } => computed(rule)?,
+        };
+        if hidden {
+            closed.columns.insert(column.name.clone());
+        }
+    }
+    closed.rows |= view
+        .order_by
+        .iter()
+        .any(|order| closed.columns.contains(&order.column))
+        || view
+            .select
+            .iter()
+            .all(|column| closed.columns.contains(&column.name));
+    let mut open = view.select.iter();
+    closed.rows |= super::grouped(view)
+        && view.group_by.is_empty()
+        && !open.any(|column| {
+            matches!(column.value, ViewValue::Aggregate { .. })
+                && !closed.columns.contains(&column.name)
+        });
+    Ok(closed)
 }
 
 fn check_program_ifc(

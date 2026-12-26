@@ -250,10 +250,10 @@ export async function presentViews(pages: Page[], identity: string) {
         c.id === "report_reconciliation.revisions_by_status" ? "Count report revisions by review status" : domain+" · "+type
       return reviewEntry({id:c.id,title:title(c.id),subtitle,tone:"indigo",icon:"symbol:layers"},[c.id,c.from,type,domain])
     }).sort((a,b) => a.title.localeCompare(b.title))
-    const {id,pin,version,denied,from,snapshot,limit,atLimit} = page
+    const {id,pin,version,denied,from,snapshot,limit,atLimit,locked,until,hideAfter} = page
     const canSubmit = review && "canSubmit" in page && page.canSubmit === true
     const canDecide = review && "canDecide" in page && page.canDecide === true
-    return { id,pin,version,denied,from,snapshot,limit,atLimit,incomplete,choices,heading:title(id),type:objectLabel(from),review,rows,
+    return { id,pin,version,denied,from,snapshot,limit,atLimit,locked,until,hideAfter,incomplete,choices,heading:title(id),type:objectLabel(from),review,rows,
       canSubmit,canDecide,writable:(canSubmit || canDecide) && "bound" in page && page.bound === true }
   }))
 }

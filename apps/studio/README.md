@@ -36,7 +36,7 @@ Sign in with an existing Norn account and choose a workspace. **My work** opens 
 
 The [operator guide](WORK-HOST.md#hosted-workspace-setup) describes the source packs, account mount and initial authoring access. The [local sample](WORK-HOST.md#start-with-synthetic-data) uses isolated fictional accounts.
 
-Use `bun run verify:work` for a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery. Use `bun run check:authoring` for editor and draft checks and `bun run verify:authoring` for native scenarios, publication, access changes and recovery. These checks use the native `norn` on PATH.
+Use `bun run verify:work` for a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery. Use `bun run check:authoring` for editor and draft checks and `bun run verify:authoring` for native scenarios, publication, access changes and recovery. These checks use the native `norn` on PATH. `check:authoring` also compiles the Work screen, so it needs `EXACT_CHECKOUT` set to a checkout of the pinned Exact revision and that revision’s prebuilt tools, installed with `scripts/tools/install-exact.py` from the repository root.
 
 ## Work with installed views
 
@@ -408,12 +408,13 @@ An audited exception needs `--allow-unverified-ui-tokens` or `--allow-omitted-st
 `ui-runtime.json` holds the colours and variables of the pinned Exact revision. After changing that revision, run `bun scripts/studio-ui-runtime.ts EXACT_CHECKOUT`.
 
 ```sh
-bun test ./test/*.test.ts
+bun run test
 bun run check
 CHROME=/path/to/chromium bun run proof
 ```
 
-The first command exercises projections, refusal handling and screen rules.
+The first command builds the Work package outside the project, then runs every test. It accepts `bun test` filters and options.
+Without that package, `bun test` fails its packaged Work test.
 The next two build the web target and exercise Exact contract scenarios and browser flows.
 Run them separately with the preview stopped.
 

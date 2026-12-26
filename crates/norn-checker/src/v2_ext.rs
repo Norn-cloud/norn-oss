@@ -13,6 +13,7 @@ mod goal;
 pub mod interfaces;
 pub use fuel::rule_fuel_risks;
 pub mod law_flow;
+pub mod link_fields;
 mod obligations;
 mod presentation;
 pub(crate) use obligations::laws;

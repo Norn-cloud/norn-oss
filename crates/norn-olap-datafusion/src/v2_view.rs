@@ -30,6 +30,7 @@ mod grouped;
 #[path = "v2_view_ifc.rs"]
 mod ifc;
 pub use grouped::PagedView;
+pub use ifc::{ClosedParts, closed_parts};
 
 const DECIMAL_PRECISION: u8 = 38;
 const MAX_PROGRAM_CACHE_ENTRIES: usize = 256;

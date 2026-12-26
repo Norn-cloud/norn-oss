@@ -1,5 +1,5 @@
 use StudioPanes, ViewMetric from "./studio-panes.contract"
-use glyph, iconSource, Writing, glyphDir from "./controls.contract"
+use glyph, iconSource, Writing, glyphDir, Dot, DotSmall, IconAction, IconControl, IconLarge, IconMicro, IconSmall from "./controls.contract"
 use Workspace, WorkspaceFrame, PublishedSpace, Applet, Choice, OrgTrigger, Well, vizColor, tagInk from "./registry.contract"
 
 use ReviewIndexRow from "./directory.contract"
@@ -128,6 +128,7 @@ shape WorkQueue
   blocks: WorkBlock[]
   sampleImport: bool
   available: bool
+  denied: bool
   hideAfter: number
   title: string
   accent: string
@@ -190,7 +191,7 @@ fn answerText(kind: string, value: string): string = kind == "bool" ? value == "
 
 style WorkPrimary
   display="flex" flex-direction="row" align-items="center" justify-content="center" box-sizing="border-box" min-width=0 min-height=36 padding="7px 16px" gap=7
-  border-radius=999 cursor="pointer" font="type.strong" color="action.text" background-color="action.fill"
+  border-radius="radius.pill" cursor="pointer" font="type.strong" color="action.text" background-color="action.fill"
   border-width=0 box-shadow="shadow.action"
   :hover
     opacity=0.86
@@ -203,7 +204,7 @@ style WorkPrimary
 
 style WorkIcon
   display="flex" align-items="center" justify-content="center" box-sizing="border-box"
-  width=32 height=32 flex-shrink=0 padding=0 border-width=0 border-radius=16 cursor="pointer"
+  width=32 height=32 flex-shrink=0 padding=0 border-width=0 border-radius="radius.pill" cursor="pointer"
   background-color="transparent" color="ink.muted"
   :hover
     background-color="fill.hover"
@@ -213,10 +214,10 @@ style WorkIcon
   :disabled
     opacity=0.4
   @media (max-width: 819px)
-    width=44 height=44 border-radius=22
+    width=44 height=44 border-radius="radius.pill"
 
 style WorkLink
-  display="flex" flex-direction="row" align-items="center" gap=6 padding="5px 7px" border-width=0 border-radius=8 cursor="pointer"
+  display="flex" flex-direction="row" align-items="center" gap=6 padding="5px 7px" border-width=0 border-radius="radius.search" cursor="pointer"
   color="ink.muted" font="type.row" background-color="transparent" text-align="start" min-height=30 box-sizing="border-box"
   :hover
     background-color="fill.hover"
@@ -229,7 +230,7 @@ style WorkLink
     min-height=44
 
 style WorkInput
-  font="type.row" color="ink.primary" background-color="surface.island" border-radius=10
+  font="type.row" color="ink.primary" background-color="surface.island" border-radius="radius.card"
   border-width=1 border-style="solid" border-color="line.input" padding="10px 12px" min-width=0 box-sizing="border-box"
   :focus-visible
     outline="2px solid rail.focus" outline-offset=1
@@ -239,7 +240,7 @@ style WorkInput
     min-height=44 font-size=16
 
 style WorkDateInput
-  font="type.row" color="ink.primary" background-color="surface.island" border-radius=10
+  font="type.row" color="ink.primary" background-color="surface.island" border-radius="radius.card"
   border-width=1 border-style="solid" border-color="line.input" padding="10px 12px" min-width=0 box-sizing="border-box"
   @media (max-width: 819px)
     min-height=44 font-size=16
@@ -496,11 +497,11 @@ component WorkSpace
             row align-items="center" min-height=41 padding="max(4px, env(safe-area-inset-top)) 0 0" padding-inline=12 gap=6
               OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact")
               if sample or practice
-                view width=6 height=6 border-radius=3 background-color="viz.gold" aria-hidden=true
+                view class=DotSmall background-color="viz.gold" aria-hidden=true
                 text (sample ? "Local sample" : "Practice workspace") color="ink.muted" font="type.meta"
           if testing != ""
             button class=WorkLink press=switchSpace("studio") testId="manage-test" title="Manage test" min-width=0
-              view width=6 height=6 border-radius=3 flex-shrink=0 background-color="viz.gold" aria-hidden=true
+              view class=DotSmall flex-shrink=0 background-color="viz.gold" aria-hidden=true
               text ("Testing as " + testing + " · Separate data") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           column flex=1 min-height=0 min-width=0 overflow="hidden"
             if page == "@inbox" and (apps.length > 0 or collaboration)
@@ -597,11 +598,11 @@ component ThreadList
       for thread in threads.rows key=thread.id
         button class=WorkListEntry press=visit(thread.page, thread.id) testId=`thread-${thread.id}` aria-current=(active == thread.id ? "true" : "false") padding=10 border-bottom-width=0 border-radius="radius.card" background-color=(active == thread.id ? "surface.well" : "transparent")
           row width=32 height=32 flex-shrink=0 border-radius="radius.card" background-color=(active == thread.id ? "surface.island" : "surface.well") align-items="center" justify-content="center"
-            image glyph(thread.important ? "bookmark" : laneIcon(thread.attention)) font-size=16 color="ink.muted" aria-hidden=true
+            image glyph(thread.important ? "bookmark" : laneIcon(thread.attention)) class=IconAction color="ink.muted" aria-hidden=true
           column gap=4 flex=1 min-width=0
             text thread.title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
             row align-items="center" gap=6
-              view width=7 height=7 border-radius=4 background-color=laneColor(thread.attention) aria-hidden=true
+              view class=Dot background-color=laneColor(thread.attention) aria-hidden=true
               text (threads.room == "" ? thread.room : laneName(thread.attention)) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       if threads.start > 0 or threads.next < threads.total
         row justify-content="space-between"
@@ -717,7 +718,7 @@ component RoomPanel
         text "Threads" font="type.strong" role="heading" aria-level=2
         text threads.total.toString() font="type.meta" color="ink.muted" flex=1
         button class=WorkIcon press=retry disabled=busy aria-label="Refresh threads"
-          image glyph("refresh") font-size=14 aria-hidden=true
+          image glyph("refresh") class=IconControl aria-hidden=true
       AttentionTabs(filter=filter, choose=choose)
       ThreadList(threads=threads, active="", visit=visit, move=move, busy=busy)
     else
@@ -728,7 +729,7 @@ component RoomPanel
               row align-items="center" gap=8 padding="10px 14px"
                 text (threads.room == "" ? laneName(page.slice(7)) : threads.title) font="type.strong" role="heading" aria-level=1 flex=1 overflow-wrap="anywhere"
                 if threads.icon != ""
-                  image glyph(threads.icon) font-size=16 color="ink.muted" aria-hidden=true
+                  image glyph(threads.icon) class=IconAction color="ink.muted" aria-hidden=true
                 button class=WorkIcon press=retry disabled=busy aria-label="Refresh threads"
                   image glyph("refresh") font-size=15 aria-hidden=true
               view class=WorkRule
@@ -805,20 +806,20 @@ component ThreadDetail
       column gap=12 min-width=0
         row gap=12 align-items="center"
           row width=42 height=42 flex-shrink=0 border-radius=12 background-color="surface.well" align-items="center" justify-content="center"
-            image glyph(threads.icon) font-size=20 color="ink.muted" aria-hidden=true
+            image glyph(threads.icon) class=IconLarge color="ink.muted" aria-hidden=true
           column gap=4 flex=1 min-width=0
             text thread.title font="type.hero" role="heading" aria-level=2 overflow-wrap="anywhere"
             row gap=6 align-items="center" flex-wrap="wrap"
-              view width=7 height=7 border-radius=4 background-color=laneColor(thread.attention)
+              view class=Dot background-color=laneColor(thread.attention)
               text laneName(thread.attention) font="type.row"
               text (thread.desk ? "Desk queue" : thread.room) font="type.meta" color="ink.muted"
               if thread.until != ""
                 text ("Until " + thread.until.slice(0, 10)) font="type.meta" color="ink.muted"
           if thread.reply and threads.live
             button class=WorkIcon press=reply aria-label="Reply to thread" title="Reply to thread" aria-expanded=replying background-color="surface.well"
-              image glyph("compose") font-size=16 aria-hidden=true
+              image glyph("compose") class=IconAction aria-hidden=true
           button class=WorkIcon press=toggle aria-label="Thread actions" title="Thread actions" aria-expanded=actions background-color="surface.well"
-            image glyph("more") font-size=16 aria-hidden=true
+            image glyph("more") class=IconAction aria-hidden=true
         if actions
           column class=Well padding=10 gap=8
             if thread.canTriage
@@ -834,8 +835,8 @@ component ThreadDetail
               text "Activity unavailable" font="type.row" color="ink.muted"
         for entry in threads.entries key=entry.id
           row align-items="flex-start" gap=10
-            row width=28 height=28 flex-shrink=0 align-items="center" justify-content="center" border-radius=14 background-color="viz.sky.soft"
-              image glyph("person") font-size=14 color="ink.sky" aria-hidden=true
+            row width=28 height=28 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color="viz.sky.soft"
+              image glyph("person") class=IconControl color="ink.sky" aria-hidden=true
             column flex=1 gap=3 min-width=0
               row align-items="center" gap=8 flex-wrap="wrap"
                 text entry.author font="type.strong" overflow-wrap="anywhere"
@@ -875,6 +876,7 @@ component WorkInbox
   state inspecting = ""
   state selected = ""
   state reviewing = ""
+  state intakeOpen = false
   state message = ""
   state receipt = ""
   state outcome = ""
@@ -898,6 +900,7 @@ component WorkInbox
     inspecting = ""
     selected = ""
     reviewing = ""
+    intakeOpen = false
     if failed(inboxes)
       reload()
     else
@@ -907,6 +910,7 @@ component WorkInbox
     refreshInbox()
   action reviewSource(id: string)
     clearNotice()
+    intakeOpen = false
     reviewing = id
   action inspect(app: string, id: string)
     if compact
@@ -914,6 +918,7 @@ component WorkInbox
     else
       clearNotice()
       reviewing = ""
+      intakeOpen = false
       inspecting = app
       selected = id
   action done(result: string, hash: string, after: string, status: string)
@@ -925,6 +930,15 @@ component WorkInbox
     visit(active, id)
   action openPage
     visit(active, currentRow)
+  action holdIntake(id: string)
+    intakeOpen = id != ""
+    if intakeOpen
+      inspecting = active
+      selected = id
+  action releaseIntake
+    intakeOpen = false
+  task followPin when true key=pin
+    change(releaseIntake)
   view
     if message != ""
       WorkNotice(message=message, receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
@@ -934,7 +948,7 @@ component WorkInbox
       WorkLoadingRows(label="Checking your work")
     else
       row flex=1 min-width=0 min-height=0
-        if !compact or reviewing == ""
+        if !compact or (reviewing == "" and !intakeOpen)
           column class=WorkDirectory
             column class=Workspace flex=1 min-height=0 overflow="hidden"
               row gap=8 padding="11px 0" padding-inline="20 15" align-items="center"
@@ -948,7 +962,7 @@ component WorkInbox
                     RoomPanel(pin=pin, page="@inbox", selected="", visit=visit, compact=compact, refreshHighlights=refreshHighlights)
                   for inbox in inboxes key=inbox.id
                     AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, retry=retry)
-        if !compact or reviewing != ""
+        if !compact or reviewing != "" or intakeOpen
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             match first(inboxes.filter(i => i.id == reviewing and i.incoming > 0))
               case some(target)
@@ -956,10 +970,10 @@ component WorkInbox
                   column class=WorkCanvas
                     SourceReview(inbox=target, pin=pin, retry=retry)
               case none
-                if !compact
+                if !compact or intakeOpen
                   match first(inboxes.filter(i => i.id == active))
                     case some(group)
-                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done)
+                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, asked=0, openRecord=openRecord, back=openPage, done=done, holdIntake=holdIntake, releaseIntake=releaseIntake)
                     case none
                       column flex=1 align-items="center" justify-content="center" padding=28 gap=12
                         if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -976,7 +990,7 @@ component WorkInbox
                           text "Open a thread to read the conversation." font="type.row" color="ink.muted" text-align="center"
                         else
                           row width=54 height=54 align-items="center" justify-content="center" background-color="surface.well" border-radius=27
-                            image glyph("checkmark") font-size=20 color="ink.emerald" aria-hidden=true
+                            image glyph("checkmark") class=IconLarge color="ink.emerald" aria-hidden=true
                           text "You’re caught up" font="type.stat" role="status" text-align="center"
                           text "Open an app to create a record or check previous work." font="type.row" color="ink.muted" text-align="center"
 
@@ -1001,7 +1015,7 @@ component AppInbox
           text `${inbox.waiting}` color="ink.muted" font="type.meta"
         view flex=1
         text inbox.space font="type.meta" overflow-wrap="anywhere"
-        image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
+        image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
       if inbox.sourceUnavailable
         row gap=8 align-items="center" flex-wrap="wrap" padding="4px 9px"
           text "Source records unavailable." font="type.row" color="ink.amber" role="status" flex=1 min-width=128
@@ -1031,7 +1045,7 @@ component AppInbox
           text (inbox.all == 0 ? "No records yet." : "Nothing needs your attention.") font="type.meta" color="ink.muted" padding="3px 9px 8px"
       else
         for record in inbox.rows key=record.id
-          button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius=10 border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
+          button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius="radius.card" border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
             WorkListLabel(initials=record.initials, title=record.title, amount=record.amount, amountLabel=record.amountLabel, status=(record.next == "" ? record.status : record.next), tone=record.tone, reference=record.id)
         if inbox.waiting > inbox.rows.length
           button class=WorkLink press=visit(inbox.id, "") align-self="flex-start" margin="6px 6px 0"
@@ -1113,6 +1127,10 @@ component WorkBoard
   state setup = ""
   state composing = false
   state showViews = false
+  state intakeId = ""
+  state intakeFrom = ""
+  state intakeOpen = false
+  state asked = 0
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, "", term, start, filter) as shape WorkQueue else empty()
   resource changes = workStream(app.id, pin, "") as shape StreamUpdate else empty()
@@ -1121,10 +1139,13 @@ component WorkBoard
   task followBoard when current(changes) and changes.state != "revoked" and changes.sequence > 1 key=changes.sequence
     change(reread)
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
-  derive activeId = mode != "" ? "" : selected != "" ? selected : compact ? "" : firstId
+  derive activeId = mode != "" ? "" : selected != "" ? selected : intakeId != "" ? intakeId : compact ? "" : firstId
   derive autoImport = current(board) and board.available and board.all == 0 and board.imports and board.offers.length == 0
   derive startHere = current(board) and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1
   derive showPane = activeId != "" or mode != "" or autoImport
+  derive denied = (current(changes) and changes.state == "revoked") or (current(board) and board.denied)
+  derive offline = failed(changes) or failed(board) or (current(board) and !board.available)
+  derive importing = mode == "import" or (intakeOpen and intakeId != "" and intakeId == activeId)
   derive activeMetric = match first(board.metrics.filter(m => m.id == filter)) { case some(m) => m.label, case none => "" }
   action dismiss
     notice = ""
@@ -1134,14 +1155,34 @@ component WorkBoard
     mode = ""
     setup = ""
     showViews = false
+  action dropHold
+    intakeId = ""
+    intakeOpen = false
   action refreshWork
     dismiss()
-    clearMode()
+    asked = asked + 1
+    if !importing
+      dropHold()
+      clearMode()
     refresh board
   action reread
     refresh board
-  action afterImport(outcome: string)
+  action beginImport
     mode = "import"
+  action holdIntake(id: string)
+    intakeId = id
+    intakeFrom = selected
+    intakeOpen = id != ""
+  action releaseIntake
+    intakeOpen = false
+  action endImport
+    dropHold()
+    clearMode()
+  task endDenied when denied key=app.id
+    change(endImport)
+  task followPin when true key=pin
+    change(endImport)
+  action afterImport(outcome: string)
     refresh board
   action seeQueue
     chooseFilter(board.waiting > 0 ? "attention" : "all")
@@ -1152,11 +1193,14 @@ component WorkBoard
     last = ""
     start = 0
     requestedFilter = ""
+    dropHold()
     dismiss()
     clearMode()
   task followPage when true key=app.id
     change(switchPage)
   action positionRecord
+    if selected != intakeFrom
+      dropHold()
     if compact and selected != ""
       focus("work-back")
     else if compact and notice == "" and last != "" and board.rows.map(r => r.id).includes(last)
@@ -1168,6 +1212,7 @@ component WorkBoard
     reload()
   action openRecord(id: string)
     last = id
+    dropHold()
     clearMode()
     dismiss()
     if selected != id
@@ -1178,12 +1223,14 @@ component WorkBoard
   action list
     if current(board)
       start = board.start
+    dropHold()
     clearMode()
     if selected != ""
       visit(app.id, "")
   action back
     if current(board)
       start = board.start
+    dropHold()
     clearMode()
     if selected != ""
       returnToList(app.id)
@@ -1236,33 +1283,33 @@ component WorkBoard
   view
     if notice != ""
       WorkNotice(message=notice, receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-    if failed(changes) or (current(changes) and changes.state == "revoked") or failed(board) or (current(board) and !board.available)
+    if denied or (offline and !importing)
       WorkOffline(reloadApp=reloadApp)
     else
       if current(board) and board.incomplete
         row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
           text "Some records are unavailable. Totals and changes are paused until the workspace can be read in full." font="type.row" color="ink.amber" flex=1 min-width=160
           button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
-            image glyph("refresh") font-size=14 aria-hidden=true
+            image glyph("refresh") class=IconControl aria-hidden=true
             text "Refresh"
       row flex=1 min-width=0 min-height=0
-        column class=WorkDirectory display=(compact and showPane ? "none" : "flex")
+        column class=WorkDirectory display=(offline or (compact and showPane) ? "none" : "flex")
           column class=Workspace flex=1 min-height=0 overflow="hidden"
             row align-items="center" gap=3 padding="11px 0" padding-inline="19 12" min-height=32 flex-shrink=0
               text app.title font="type.strong" role="heading" aria-level=(!compact and activeId != "" ? 2 : 1) flex=1 min-width=0 overflow-wrap="anywhere"
               if current(board) and board.available
                 if board.all > 0 or board.incomplete
                   button class=WorkIcon press=pane("overview") aria-label="Queue overview" title="Queue overview" aria-pressed=(mode == "overview") testId="queue-overview"
-                    image glyph("chart") font-size=16 aria-hidden=true
+                    image glyph("chart") class=IconAction aria-hidden=true
                 if board.imports and !autoImport
                   button class=WorkIcon press=pane("import") aria-label="Import records" aria-pressed=(mode == "import") title="Import records" testId="show-import"
-                    image glyph("document") font-size=16 aria-hidden=true
+                    image glyph("document") class=IconAction aria-hidden=true
               button class=WorkIcon press=refreshWork aria-label="Refresh" title="Refresh" disabled=pending(board) testId="work-refresh"
                 image glyph("refresh") font-size=15 aria-hidden=true
               if current(board) and board.available and board.offers.length == 1 and !startHere
                 for offer in board.offers key=offer.id
                   button class=WorkIcon press=create(offer.id) aria-label=offer.label title=offer.label background-color="surface.well" color="ink.primary" testId=`offer-${offer.id}`
-                    image glyph("plus") font-size=16 aria-hidden=true
+                    image glyph("plus") class=IconAction aria-hidden=true
             view class=WorkRule
             if (current(board) or composing) and board.available and !board.incomplete and board.all > 0
               button class=WorkLink press=toggleComposer aria-expanded=composing testId="toggle-composer"
@@ -1278,21 +1325,21 @@ component WorkBoard
                   column flex=1 min-width=0 gap=4 title=(block.label + " · " + block.value + " · " + block.detail)
                     text block.label class=WorkMuted
                     text block.value font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
+                image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
               view class=WorkRule
             if !current(board)
               WorkLoadingRows(label="Loading records")
             else if board.all > 0 or board.incomplete
               row align-items="center" padding="7px 0" padding-inline="15 12" gap=7 min-height=32
                 button class=WorkIcon press=search aria-label="Search" title="Search" background-color="surface.well" disabled=(query.trim().length > 200)
-                  image glyph("search") font-size=14 aria-hidden=true
+                  image glyph("search") class=IconControl aria-hidden=true
                 input id="work-query" value=query input=typeSearch submit=search flex=1 min-width=0 padding="7px 3px" color="ink.primary" font="type.row" border-width=0 placeholder="Search" background-color="transparent" aria-label="Search records" testId="work-search"
                 if query != "" or term != ""
                   button class=WorkIcon press=clearSearch aria-label="Clear search" title="Clear search"
                     image glyph("close") font-size=13 aria-hidden=true
                 if board.metrics.length > 0
                   button class=WorkIcon press=toggleViews title="Filter records" aria-label="Filter records" aria-expanded=showViews background-color=(showViews or activeMetric != "" ? "surface.well" : "transparent") testId="work-views"
-                    image glyph("filter") font-size=16 aria-hidden=true
+                    image glyph("filter") class=IconAction aria-hidden=true
               if query.trim().length > 200
                 text "Use up to 200 characters to search." role="alert" color="ink.rose" font="type.meta" padding="0 17px 9px"
               if app.initialFilter == "attention" or board.waiting > 0 or filter == "attention" or board.incomplete
@@ -1326,7 +1373,7 @@ component WorkBoard
                       else if startHere and compact
                         for offer in board.offers key=offer.id
                           button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
-                            image glyph("plus") font-size=14 aria-hidden=true
+                            image glyph("plus") class=IconControl aria-hidden=true
                             text offer.label
                   else
                     for item in board.rows key=item.id
@@ -1345,22 +1392,22 @@ component WorkBoard
         if !compact or showPane
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             if activeId != ""
-              WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done)
+              WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, asked=asked, openRecord=moveRecord, back=back, done=done, holdIntake=holdIntake, releaseIntake=releaseIntake)
             else if !current(board)
               if compact and showPane
                 column flex=1 min-width=0 min-height=0
                   WorkLoadingRows(label="Loading records")
-            else if board.available and (!compact or showPane)
+            else if (board.available or importing) and (!compact or showPane)
               scroll flex=1 min-height=0 min-width=0 testId="work-scroll"
                 column class=WorkCanvas
                   if mode != "create" and (!startHere or mode == "import")
                     row align-items="center" gap=12
                       text (mode == "import" or autoImport ? board.sampleImport ? "Import sample records" : "Import records" : "Queue overview") font="type.stat" role="heading" aria-level=2 flex=1
                       if mode != "" and !autoImport
-                        button class=WorkIcon press=clearMode aria-label=(mode == "import" ? "Close import" : "Close") title="Close"
-                          image glyph("close") font-size=14 aria-hidden=true
-                  if board.imports and (mode == "import" or autoImport)
-                    ImportRecords(page=app.id, pin=pin, practice=board.sampleImport, linkedSource=board.linkedSource, hint=board.importHint, refreshWork=afterImport, finish=seeQueue, finishLabel="Open queue")
+                        button class=WorkIcon press=clearMode aria-label=(mode == "import" ? "Close import" : "Close") title="Close" testId=(mode == "import" ? "work-close-import" : "work-close-pane")
+                          image glyph("close") class=IconControl aria-hidden=true
+                  if mode == "import" or autoImport
+                    ImportRecords(page=app.id, pin=pin, practice=board.sampleImport, linkedSource=board.linkedSource, hint=board.importHint, begin=beginImport, refreshWork=afterImport, finish=seeQueue, finishLabel="Open queue")
                   else if mode == "create"
                     match first(board.offers.filter(o => o.id == setup))
                       case some(step)
@@ -1372,18 +1419,18 @@ component WorkBoard
                   else if startHere
                     for offer in board.offers key=offer.id
                       column gap=16 align-items="flex-start" min-width=0 max-width=520 padding="18px 0"
-                        row width=42 height=42 border-radius=14 align-items="center" justify-content="center" background-color="surface.well"
-                          image glyph("list") font-size=20 aria-hidden=true color="ink.muted"
+                        row width=42 height=42 border-radius="radius.segmentTrack" align-items="center" justify-content="center" background-color="surface.well"
+                          image glyph("list") class=IconLarge aria-hidden=true color="ink.muted"
                         column gap=7
                           text app.title font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
                           text board.empty font="type.row" color="ink.muted" overflow-wrap="anywhere"
                         row gap=9 align-items="center" flex-wrap="wrap"
                           button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
-                            image glyph("plus") font-size=14 aria-hidden=true
+                            image glyph("plus") class=IconControl aria-hidden=true
                             text offer.label overflow-wrap="anywhere"
                           if board.imports
                             button class=WorkButton press=pane("import")
-                              image glyph("document") font-size=14 aria-hidden=true
+                              image glyph("document") class=IconControl aria-hidden=true
                               text "Import CSV"
                   else
                     WorkBlocks(blocks=board.blocks.filter(b => b.kind != "field"))
@@ -1393,14 +1440,14 @@ component WorkBoard
                           button class=WorkLink padding="13px 10px" color="ink.primary" press=chooseFilter(metric.id) aria-pressed=(filter == metric.id)
                             text metric.label font="type.row" flex=1 overflow-wrap="anywhere"
                             text metric.value font="type.strong" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
-                            image glyphDir("forward", writing.dir) font-size=12 color="ink.muted" aria-hidden=true
+                            image glyphDir("forward", writing.dir) class=IconSmall color="ink.muted" aria-hidden=true
                           view class=WorkRule
                     else if board.blocks.length == 0
                       text (board.all > 0 ? "Choose a record to see details." : board.empty) font="type.row" color="ink.muted"
                     if board.rows.length > 0
                       button class=WorkButton press=openRecord(firstId) align-self="flex-start"
                         text "Open first record"
-                        image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
+                        image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
 
 component WorkBlocks
   props
@@ -1453,7 +1500,7 @@ component WorkTimeline
       column gap=0 padding="1px 16px" background-color="surface.subtle" border-radius="radius.well" border-color="line.hairline" border-width=1 border-style="solid"
         for event in entries key=event.id
           row id=("work-event-" + event.id) gap=11 align-items="flex-start" padding="13px 0" border-top-width=(event.id == "0" ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
-            view width=7 height=7 border-radius=4 margin-top=7 flex-shrink=0 background-color=(event.id == "0" ? "ink.primary" : "viz.neutral") aria-hidden=true
+            view class=Dot margin-top=7 flex-shrink=0 background-color=(event.id == "0" ? "ink.primary" : "viz.neutral") aria-hidden=true
             column flex=1 min-width=0 gap=3
               row gap=10 align-items="baseline" flex-wrap="wrap" min-width=0
                 text event.label font="type.strong" flex=1 min-width=110 overflow-wrap="anywhere"
@@ -1489,11 +1536,11 @@ component WorkStageSummary
         else
           text progressLabel color="ink.primary" font="type.meta" overflow-wrap="anywhere"
           text `Step ${finished + 1 > progress.length ? progress.length : finished + 1} of ${progress.length}` color="ink.muted" font="type.meta"
-        image glyph("dropdown") font-size=10 rotate=(expanded ? "180deg" : "0deg") aria-hidden=true
+        image glyph("dropdown") class=IconMicro rotate=(expanded ? "180deg" : "0deg") aria-hidden=true
       if expanded
         for phase in progress key=phase.id
           row gap=8 align-items="center"
-            view width=6 height=6 border-radius=3 background-color=(phase.state == "upcoming" ? "line.border" : phase.state == "current" ? "ink.primary" : "ink.muted")
+            view class=DotSmall background-color=(phase.state == "upcoming" ? "line.border" : phase.state == "current" ? "ink.primary" : "ink.muted")
             text phase.label font="type.meta" color=(phase.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
 
 component WorkListLabel
@@ -1517,7 +1564,7 @@ component WorkListLabel
                 text amountLabel font="type.row" white-space="nowrap" min-width=0 overflow="hidden" text-overflow="ellipsis"
               text amount font="type.row" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" flex-shrink=0
         row align-items="center" min-width=0 gap=6
-          view width=6 height=6 border-radius=3 background-color=vizColor(tone) flex-shrink=0 aria-hidden=true
+          view class=DotSmall background-color=vizColor(tone) flex-shrink=0 aria-hidden=true
           text status class=WorkMuted testId=`state-${reference}` flex=1
           text reference class=WorkMuted max-width="46%" direction="ltr"
 
@@ -1537,7 +1584,7 @@ component WorkRecordLabel
         text title role="heading" aria-level=(sample ? 2 : 1) font="type.stat" overflow-wrap="anywhere"
         row align-items="center" flex-wrap="wrap" gap=7
           text reference font="type.meta" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
-          view width=6 height=6 border-radius=3 background-color=vizColor(tone) aria-hidden=true
+          view class=DotSmall background-color=vizColor(tone) aria-hidden=true
           text status font="type.meta" color="ink.muted" testId=(sample ? "layout-record-status" : "work-status")
           if owner != ""
             text ("· With " + owner) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -1603,7 +1650,7 @@ component WorkSummary
           column class=WorkHighlightBox background-color=(toned ? "surface.well" : "surface.subtle") testId=`work-highlight-${fact.id}`
             row gap=7 align-items="center" min-width=0
               if fact.tone != ""
-                view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(fact.tone) aria-hidden=true
+                view class=Dot flex-shrink=0 background-color=vizColor(fact.tone) aria-hidden=true
               text fact.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
             if fact.money
               text fact.value font="type.stat" color=(fact.tone == "" ? "ink.primary" : tagInk(fact.tone)) font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" align-self="flex-start" max-width="100%"
@@ -1623,7 +1670,7 @@ component WorkSummary
           if record.history.length > 3
             button class=WorkLink press=showAll
               text "View all" font="type.meta"
-              image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
+              image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
         WorkTimeline(entries=record.history.slice(0, 3))
 
 component WorkRecord
@@ -1637,33 +1684,52 @@ component WorkRecord
     filter: string
     compact: bool
     inbox: bool
+    asked: number
     openRecord: action
     back: action
     done: action
+    holdIntake: action
+    releaseIntake: action
   resource writing = exactPage() as shape Writing
   state tab = "overview"
   state offer = ""
   state chosenAt = ""
   state initialChoice = ""
   state markedField = ""
-  state importing = false
+  state intakeFor = ""
   state importOutcome = ""
+  state sealed = false
   resource info = workQueue(page, pin, recordId, term, start, filter) when recordId != "" as shape WorkQueue else empty()
   resource changes = workStream(page, pin, recordId) when recordId != "" as shape StreamUpdate else empty()
+  derive denied = (current(changes) and changes.state == "revoked") or (current(info) and info.denied)
+  derive missing = current(info) and info.available and !info.incomplete and info.detail.length == 0
+  derive importing = intakeFor != "" and intakeFor == pin + ":" + page + ":" + recordId
+  action dropIntake
+    intakeFor = ""
+    releaseIntake()
+  task endIntake when denied or missing key=recordId
+    change(dropIntake)
+  derive covered = sealed and info.hideAfter > 0
+  derive visible = covered ? [] : info.detail
+  action unseal
+    sealed = false
+  task endSeal when !importing and !pending(info) key=recordId
+    change(unseal)
   resource activity = workActivity(page, pin, recordId) when tab == "history" and current(info) and info.available and info.detail.length == 1 as shape RecordActivity else empty()
   task followDetail when current(changes) and changes.state != "revoked" and changes.sequence > 1 key=changes.sequence
     change(reread)
   action jumpMarker(id: string)
     scrollIntoView("work-event-" + id, block="nearest", behavior="instant")
   action reset
-    initialChoice = ""
-    markedField = ""
-    tab = "overview"
-    importing = false
-    offer = ""
-    chosenAt = ""
-    scrollIntoView("work-top", block="start", behavior="instant")
-  task followRecord when current(info) and info.available key=(page + ":" + recordId)
+    if !importing
+      initialChoice = ""
+      markedField = ""
+      tab = "overview"
+      intakeFor = ""
+      offer = ""
+      chosenAt = ""
+      scrollIntoView("work-top", block="start", behavior="instant")
+  task followRecord when current(info) and info.available key=(pin + ":" + page + ":" + recordId)
     change(reset)
   action refreshWork
     offer = ""
@@ -1672,6 +1738,8 @@ component WorkRecord
     refresh info
     if tab == "history"
       refresh activity
+  task followRefresh when asked > 0 key=asked
+    change(reread)
   task conceal when current(info) and info.available and info.hideAfter > 0 key=info.stamp
     after(info.hideAfter, refreshWork)
   action nextTab(id: string)
@@ -1693,13 +1761,21 @@ component WorkRecord
         reread()
   action cancel
     offer = ""
-    importing = false
+    if intakeFor != ""
+      refresh info
+    intakeFor = ""
+    holdIntake("")
+  action beginIntake
+    holdIntake(recordId)
   action intake
-    importing = true
+    intakeFor = pin + ":" + page + ":" + recordId
+    beginIntake()
+    sealed = true
     importOutcome = ""
     offer = ""
   action afterIntake(outcome: string)
     importOutcome = outcome
+    refresh info
   action finishIntake
     cancel()
     if importOutcome == "recorded"
@@ -1733,16 +1809,19 @@ component WorkRecord
               button class=WorkLink press=openRecord(info.next, info.nextStart)
                 text "Next case"
                 image glyphDir("forward", writing.dir) font-size=13 aria-hidden=true
-        if failed(changes) or (current(changes) and changes.state == "revoked") or failed(info) or (current(info) and !info.available)
+        if denied or (!importing and (failed(changes) or failed(info) or (current(info) and !info.available)))
           WorkOffline(reloadApp=reloadApp)
         else if !current(info)
           WorkLoadingRows(label="Loading record")
         else
-          match first(info.detail)
+          match first(visible)
             case none
-              text "This record is unavailable. Return to the queue to see your current work." role="status" font="type.row"
-              button class=WorkButton press=back align-self="flex-start"
-                text "Return to queue"
+              if covered
+                text "Opened values stay hidden during an import." font="type.row" color="ink.muted" role="status" testId="work-covered"
+              else if !importing
+                text "This record is unavailable. Return to the queue to see your current work." role="status" font="type.row"
+                button class=WorkButton press=back align-self="flex-start"
+                  text "Return to queue"
             case some(record)
               row gap=14 align-items="center" min-width=0 flex-wrap="wrap"
                 WorkRecordLabel(initials=record.initials, title=record.title, reference=record.id, tone=record.tone, status=record.status, owner=record.owner, sample=false)
@@ -1757,7 +1836,7 @@ component WorkRecord
                     if inbox
                       button class=WorkLink press=back aria-label=("Open in " + title) title=("Open in " + title)
                         text title font="type.meta" overflow-wrap="anywhere"
-                        image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
+                        image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
                     else
                       if info.next != ""
                         button class=WorkIcon press=openRecord(info.next, info.nextStart) aria-label="Next case" title="Next case" background-color="surface.well"
@@ -1772,15 +1851,19 @@ component WorkRecord
                 row gap=10 align-items="center" flex-wrap="wrap" role="status" testId="record-incomplete"
                   text "Some records are unavailable. Refresh before making a change." color="ink.amber" font="type.row" flex=1 min-width=160
                   button class=WorkButton press=reread disabled=pending(info) testId="record-incomplete-refresh"
-                    image glyph("refresh") font-size=14 aria-hidden=true
+                    image glyph("refresh") class=IconControl aria-hidden=true
                     text "Refresh"
-              if importing
-                row align-items="center"
-                  text "Statement" font="type.strong" flex=1
-                  button class=WorkLink press=finishIntake
-                    text "Close import"
-                ImportRecords(page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, refreshWork=afterIntake, finish=finishIntake, finishLabel="Return to record")
-              else if offer != "" and chosenAt == info.stamp
+          if importing
+            row align-items="center"
+              text "Statement" font="type.strong" flex=1
+              button class=WorkLink press=finishIntake testId="work-close-import"
+                text "Close import"
+            ImportRecords(page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, begin=beginIntake, refreshWork=afterIntake, finish=finishIntake, finishLabel="Return to record")
+          match first(visible)
+            case none
+              view height=0
+            case some(record)
+              if !importing and offer != "" and chosenAt == info.stamp
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)
                     WorkSteps(initial=initialChoice, page=page, pin=pin, recordId=record.id, stamp=info.stamp, step=step, done=complete, close=cancel, again=reread)
@@ -1905,7 +1988,7 @@ component WorkSteps
           text step.consequence font="type.row" color="ink.muted" overflow-wrap="anywhere"
         if recordId == ""
           button class=WorkIcon press=close disabled=busy aria-label="Close" title="Close" background-color="surface.well"
-            image glyph("close") font-size=14 aria-hidden=true
+            image glyph("close") class=IconControl aria-hidden=true
       if confirming
         ActionConfirm(title="", effect="", policy=(step.recovery ? "Receipt found" : "Ready to confirm"), allowed=ready, confirmLabel=(step.recovery ? "Get receipt" : "Confirm"), busyLabel=(step.recovery ? "Retrieving…" : "Recording…"), busy=submitting, confirm=confirm, cancel=revise, tid="work")
           if summarized
@@ -1934,11 +2017,11 @@ component WorkSteps
                 row role="radiogroup" aria-label=arg.label gap=6 align-self="flex-start"
                   button class=WorkButton role="radio" aria-checked=(answerOf(answers, arg.key, arg.value) == "true") press=editField(arg.key, "true") disabled=busy background-color=(answerOf(answers, arg.key, arg.value) == "true" ? "surface.well" : "surface.island") testId=`step-${arg.key}-yes`
                     if answerOf(answers, arg.key, arg.value) == "true"
-                      image glyph("checkmark") font-size=12 aria-hidden=true
+                      image glyph("checkmark") class=IconSmall aria-hidden=true
                     text "Yes"
                   button class=WorkButton role="radio" aria-checked=(answerOf(answers, arg.key, arg.value) == "false") press=editField(arg.key, "false") disabled=busy background-color=(answerOf(answers, arg.key, arg.value) == "false" ? "surface.well" : "surface.island") testId=`step-${arg.key}-no`
                     if answerOf(answers, arg.key, arg.value) == "false"
-                      image glyph("checkmark") font-size=12 aria-hidden=true
+                      image glyph("checkmark") class=IconSmall aria-hidden=true
                     text "No"
               else if arg.kind == "date"
                 input class=WorkDateInput type="date" value=answerOf(answers, arg.key, arg.value) input=editField(arg.key) aria-label=arg.label aria-required=arg.required disabled=busy testId=`step-${arg.key}`
@@ -1954,11 +2037,11 @@ component WorkSteps
           input class=WorkInput value=entry input=edit aria-label=step.field disabled=busy testId="step-entry"
       if checking
         row gap=8 align-items="center" role="status" testId="work-step-status"
-          view width=7 height=7 border-radius=4 flex-shrink=0 background-color="viz.neutral" aria-hidden=true
+          view class=Dot flex-shrink=0 background-color="viz.neutral" aria-hidden=true
           text (step.recovery ? "Looking up the receipt…" : "Checking the change…") font="type.row" color="ink.muted"
       else if submitting and !confirming
         row gap=8 align-items="center" role="status" testId="work-step-status"
-          view width=7 height=7 border-radius=4 flex-shrink=0 background-color="viz.neutral" aria-hidden=true
+          view class=Dot flex-shrink=0 background-color="viz.neutral" aria-hidden=true
           text (step.reveal ? "Opening the protected value…" : step.recovery ? "Retrieving the original receipt…" : "Recording…") font="type.row" color="ink.muted"
       else if failed(prepared)
         WorkProblem(status="unchecked", message="Couldn’t check this change, so nothing was submitted. Try again.", busy=busy, again=again)
@@ -1986,6 +2069,7 @@ component ImportRecords
     practice: bool
     hint: string
     linkedSource: string
+    begin: action
     refreshWork: action
     finish: action
     finishLabel: string
@@ -2002,6 +2086,7 @@ component ImportRecords
   derive approval = match plan { case some(result) => result.proof, case none => "" }
   derive settled = match saved { case some(result) => result.outcome, case none => "" }
   action picked(files: Picked[])
+    begin()
     match files.at(0)
       case some(file)
         pathName = file.path
@@ -2016,6 +2101,7 @@ component ImportRecords
         plan = none
   action useSource
     if !waiting and linkedSource != ""
+      begin()
       sourceKind = "records"
       upload = false
       pasteMode = false
@@ -2025,6 +2111,7 @@ component ImportRecords
       saved = none
       send plan = inspectImport(page, pin, "", "", "records")
   action useSample
+    begin()
     upload = false
     pasteMode = false
     sourceKind = "sample"
@@ -2035,6 +2122,7 @@ component ImportRecords
     send plan = inspectImport(page, pin, "", "", "sample")
   action changeMode(paste: bool)
     if sourceKind != "file" or paste != pasteMode or (!paste and practice and !upload)
+      begin()
       upload = !paste
       pasteMode = paste
       sourceKind = "file"
@@ -2044,6 +2132,7 @@ component ImportRecords
       saved = none
       plan = none
   action edit(value: string)
+    begin()
     pasted = value
     sourceKind = "file"
     saved = none
@@ -2054,6 +2143,7 @@ component ImportRecords
       send plan = inspectImport(page, pin, "", pasted, "file")
   action save
     if !waiting and approval != ""
+      begin()
       send saved = recordImport(page, pin, pathName, pasted, sourceKind, approval)
   action complete
     plan = none
@@ -2107,10 +2197,10 @@ component ImportRecords
         text (pending(saved) ? "Recording rows…" : sourceKind == "records" ? "Checking source records…" : "Checking the file…") role="status" font="type.row"
       else if failed(plan) or failed(saved)
         row role="alert" align-items="center" gap=10 flex-wrap="wrap" testId="work-import-failed"
-          view width=7 height=7 border-radius=4 flex-shrink=0 background-color="viz.rose" aria-hidden=true
+          view class=Dot flex-shrink=0 background-color="viz.rose" aria-hidden=true
           text (failed(saved) ? "Couldn’t confirm the import. Check the queue for new records before importing again." : "Couldn’t check these rows, so nothing was imported. Try again.") font="type.row" color="ink.primary" flex=1 min-width=160
           button class=WorkButton press=retryPlan testId="work-import-retry"
-            image glyph("refresh") font-size=14 aria-hidden=true
+            image glyph("refresh") class=IconControl aria-hidden=true
             text "Check again"
       else
         if fileName != ""
@@ -2129,10 +2219,10 @@ component ImportRecords
                   if result.created > 0
                     button class=WorkPrimary press=finish testId="work-finish-import"
                       text finishLabel
-                      image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
+                      image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
                   if !result.failed and (result.held > 0 or result.unconfirmed > 0)
                     button class=WorkButton press=retryPlan testId="work-import-review-again"
-                      image glyph("refresh") font-size=14 aria-hidden=true
+                      image glyph("refresh") class=IconControl aria-hidden=true
                       text "Review rows again"
               case none
                 view height=0
@@ -2155,16 +2245,16 @@ component ImportResults
     column gap=13 min-width=0 testId="work-import-results"
       if result.failed
         row role="alert" align-items="center" gap=10 flex-wrap="wrap" testId="work-import-failed"
-          view width=7 height=7 border-radius=4 flex-shrink=0 background-color="viz.rose" aria-hidden=true
+          view class=Dot flex-shrink=0 background-color="viz.rose" aria-hidden=true
           text result.message font="type.row" color="ink.primary" flex=1 min-width=160 overflow-wrap="anywhere"
           button class=WorkButton press=retry testId="work-import-retry"
-            image glyph("refresh") font-size=14 aria-hidden=true
+            image glyph("refresh") class=IconControl aria-hidden=true
             text "Try again"
       row align-items="center" gap=9 flex-wrap="wrap"
         if !result.failed
           row gap=8 align-items="center" flex=1 min-width=160 role="status" testId=`work-import-outcome-${result.outcome}`
             if result.outcome != ""
-              view width=7 height=7 border-radius=4 flex-shrink=0 background-color=(caution ? "viz.amber" : result.outcome == "recorded" ? "viz.emerald" : "viz.neutral") aria-hidden=true
+              view class=Dot flex-shrink=0 background-color=(caution ? "viz.amber" : result.outcome == "recorded" ? "viz.emerald" : "viz.neutral") aria-hidden=true
             if result.outcome == "recorded"
               text "Recorded" font="type.strong" color="ink.primary"
             else if result.outcome == "partial"
@@ -2178,7 +2268,7 @@ component ImportResults
             text result.message font="type.row" color="ink.primary" flex=1 min-width=128 overflow-wrap="anywhere"
         if issues.length > 0 and result.rows.length > issues.length
           button class=WorkLink press=toggleIssues aria-pressed=issuesOnly testId="work-held-filter" color="ink.amber"
-            image glyph("filter") font-size=14 aria-hidden=true
+            image glyph("filter") class=IconControl aria-hidden=true
             text (issuesOnly ? "Show all rows" : `Needs review · ${issues.length}`) font="type.meta"
       if rows.length < result.rows.length and result.ready > 0
         text `The ${result.ready} ready ${result.ready == 1 ? "row is" : "rows are"} hidden. Import will record ${result.ready == 1 ? "it" : "them"}.` color="ink.amber" font="type.meta" role="status" overflow-wrap="anywhere"
@@ -2187,7 +2277,7 @@ component ImportResults
           column gap=0 min-width=0
             for line in rows key=line.line
               row gap=11 min-width=0 align-items="flex-start" padding="13px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" testId=`import-row-${line.line}`
-                view width=6 height=6 border-radius=4 margin-top=7 flex-shrink=0 background-color=(line.state == "held" or line.state == "unconfirmed" ? "viz.amber" : line.state == "ready" or line.state == "recorded" ? "viz.emerald" : "viz.neutral") aria-hidden=true
+                view class=DotSmall margin-top=7 flex-shrink=0 background-color=(line.state == "held" or line.state == "unconfirmed" ? "viz.amber" : line.state == "ready" or line.state == "recorded" ? "viz.emerald" : "viz.neutral") aria-hidden=true
                 column gap=5 flex=1 min-width=0
                   row gap=10 align-items="center" flex-wrap="wrap"
                     text line.label font="type.strong" color="ink.primary" overflow-wrap="anywhere"
@@ -2266,6 +2356,7 @@ component LiveRoom
   state reviewed = ""
   state editSequence = 0
   state editRevision = 0
+  resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape RoomViewport
   resource live = roomLive(pin, room) when focus != "" as shape LiveState else empty()
   resource panes = roomPane(pin, room, mode) when focus == "plan" and expanded as shape LivePanes else empty()
@@ -2344,11 +2435,11 @@ component LiveRoom
             column class=Well padding="0 6px" border-width=0
               row align-items="center" gap=5 flex-wrap="wrap" padding="6px 8px" min-height=48 box-sizing="border-box"
                 button class=WorkLink press=expand aria-expanded=expanded aria-label="Pinned plan" gap=7
-                  image glyph(expanded ? "dropdown" : "chevronRight") font-size=14 aria-hidden=true
-                  image glyph("bookmark") font-size=14 color="ink.indigo" aria-hidden=true
+                  image (expanded ? glyph("dropdown") : glyphDir("forward", writing.dir)) class=IconControl aria-hidden=true
+                  image glyph("bookmark") class=IconControl color="ink.indigo" aria-hidden=true
                   text "Pinned plan" font="type.strong" color="ink.primary"
                 row gap=5 align-items="center" flex=1 min-width=100
-                  view width=6 height=6 border-radius=4 background-color="viz.emerald"
+                  view class=DotSmall background-color="viz.emerald"
                   text ("Live · Loro · v" + live.revision.toString()) font="type.meta" color="ink.muted"
                 row gap=2 role="group" aria-label="Plan views" padding=3 border-radius="radius.pill" background-color="rail.wash"
                   for option in ["list", "gallery", "compare"] key=option
@@ -2356,7 +2447,7 @@ component LiveRoom
                       text (option == "list" ? "List" : option == "gallery" ? "Gallery" : "Compare") font="type.meta" color=(mode == option ? "ink.primary" : "ink.muted")
                 if !editing
                   button class=WorkLink press=edit disabled=busy
-                    image glyph("compose") font-size=14 aria-hidden=true
+                    image glyph("compose") class=IconControl aria-hidden=true
                     text "Edit pin" font="type.meta"
               column class=ThreadCanvas min-height=(expanded ? 144 : 96)
                 if editing
@@ -2403,7 +2494,7 @@ component LiveRoom
             column class=Well padding="0 6px" border-width=0
               row gap=8 align-items="center" flex-wrap="wrap" min-height=48 padding="6px 12px" box-sizing="border-box"
                 row width=26 height=26 border-radius=9 align-items="center" justify-content="center" background-color="viz.violet.soft"
-                  image glyph("connections") font-size=14 color="ink.violet" aria-hidden=true
+                  image glyph("connections") class=IconControl color="ink.violet" aria-hidden=true
                 text live.author font="type.strong" flex=1 min-width=145
                 text live.lease font="type.meta" color="ink.muted"
               column class=ThreadCanvas
@@ -2414,7 +2505,7 @@ component LiveRoom
           else if focus == "roster"
             column class=Well padding="0 6px" border-width=0
               row gap=8 align-items="center" min-height=48 padding="0 12px"
-                image glyph("timer") font-size=16 color="ink.indigo" aria-hidden=true
+                image glyph("timer") class=IconAction color="ink.indigo" aria-hidden=true
                 text (live.poll.closed ? "Closed poll" : "Shift poll") font="type.strong" flex=1
                 text (live.poll.total.toString() + (live.poll.total == 1 ? " vote" : " votes")) font="type.meta" color="ink.muted"
               column class=ThreadCanvas id="room-poll"

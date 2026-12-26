@@ -8,7 +8,7 @@
 
 use super::builders::{add_link, delete_row, install_input, links_batch, put_row, writes_batch};
 use super::common::{export_all, with_gap};
-use crate::hegel_support::{TestCase, cases, draw};
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 use norn_cell::engine_release;
 use norn_cell::test_door::{
     TestCommit as _, with_earlier_deletion_types, with_earlier_install_checks,
@@ -21,8 +21,9 @@ use norn_cell::export::{
 };
 use norn_cell::{
     CellError, CommitBatch, CommitDecides, Consumption, EffectRow, HostStore,
-    InstalledDefinitionInput, LinkChange, ListedRecords, MOST_RECORDS_NAMED, Model, OutboxCommand,
-    RestoreError, SavedRecordsUnderLaw, SavedRecordsUnderLaws, StoreOptions, TimerEntry,
+    InstalledDefinitionInput, LinkChange, ListedRecords, MOST_RECORDS_NAMED, Model, OpenedReport,
+    OpenedReports, OutboxCommand, RestoreError, SavedRecordsUnderLaw, SavedRecordsUnderLaws,
+    StoreOptions, TimerEntry,
 };
 use norn_ir::RuntimeValue as Value;
 use serde_json::json;
@@ -438,11 +439,15 @@ fn laws_found(
     let mut store = HostStore::open_in_memory(first.clone())?;
     store.bind("scope", scope)?;
     store.install_definitions(first, first_input, Some(0), scope)?;
-    store.commit(&writes_batch(scope, 2, rows(stocks.len())))?;
+    if !stocks.is_empty() {
+        store.commit(&writes_batch(scope, 2, rows(stocks.len())))?;
+    }
     with_earlier_install_checks(|| {
         store.install_definitions(second.clone(), second_input, Some(1), scope)
     })?;
-    store.commit(&writes_batch(scope, 4, rows(saved_after)))?;
+    if saved_after > 0 {
+        store.commit(&writes_batch(scope, 4, rows(saved_after)))?;
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -474,17 +479,32 @@ fn shelf_id(index: usize) -> String {
     format!("shelf-{index:02}")
 }
 
-#[hegel::test(cases(24))]
-fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept(tc: TestCase) {
-    let stocks: Vec<Stock> = (0..draw(&tc, 1_usize..24))
-        .map(|_| {
-            (
-                KINDS[draw(&tc, 0_usize..KINDS.len())],
-                STOCKS[draw(&tc, 0_usize..STOCKS.len())],
-            )
-        })
-        .collect();
-    let saved_after = draw(&tc, 1_usize..stocks.len().saturating_add(1));
+const NOTHING_BREAKS: [&[Stock]; 2] = [
+    &[],
+    &[("restore.Rack", Some(5)), ("restore.Shelf", Some(5))],
+];
+
+#[test]
+fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept() {
+    for stocks in NOTHING_BREAKS {
+        check_laws_found(stocks, stocks.len(), true);
+    }
+    assert_hegel(24, |tc| {
+        let stocks: Vec<Stock> = (0..draw(&tc, 1_usize..24))
+            .map(|_| {
+                (
+                    KINDS[draw(&tc, 0_usize..KINDS.len())],
+                    STOCKS[draw(&tc, 0_usize..STOCKS.len())],
+                )
+            })
+            .collect();
+        let saved_after = draw(&tc, 1_usize..stocks.len().saturating_add(1));
+        let names_the_record = tc.draw(hegel::generators::booleans());
+        check_laws_found(&stocks, saved_after, names_the_record);
+    });
+}
+
+fn check_laws_found(stocks: &[Stock], saved_after: usize, names_the_record: bool) {
     let listed = |kind: &str, states: &[Option<i64>]| {
         let mut records = ListedRecords::default();
         for (index, (of, stock)) in stocks.iter().enumerate() {
@@ -573,9 +593,8 @@ fn a_restored_store_lists_exactly_the_records_its_laws_do_not_accept(tc: TestCas
             }
         }
     }
-    let names_the_record = tc.draw(hegel::generators::booleans());
     let found =
-        laws_found(&stocks, saved_after, names_the_record).map_err(|error| error.to_string());
+        laws_found(stocks, saved_after, names_the_record).map_err(|error| error.to_string());
     assert_eq!(
         found,
         Ok(expected),
@@ -757,6 +776,110 @@ fn link_store() -> Result<(Model, HostStore), Box<dyn std::error::Error>> {
             .collect(),
     ))?;
     Ok((model, store))
+}
+
+const WITHOUT_OPENED_REPORTS: engine_release::EngineVersion = engine_release::EngineVersion {
+    reads_through: engine_release::OPENED_REPORTS_VERSION.saturating_sub(1),
+    ..engine_release::THIS_ENGINE
+};
+
+fn refuses_newer(path: &std::path::Path) -> Result<bool, Box<dyn std::error::Error>> {
+    let engine = norn_cell::engine::NativeEngine::open_read_only(path)?;
+    let stamp = engine_release::stored_version(&engine)?;
+    engine_release::admit(&stamp, engine_release::THIS_ENGINE)?;
+    match engine_release::admit(&stamp, WITHOUT_OPENED_REPORTS) {
+        Ok(_) => Ok(false),
+        Err(CellError::EngineDowngrade { cell, engine, .. }) => {
+            assert_eq!(cell, engine_release::OPENED_REPORTS_VERSION);
+            assert_eq!(engine, WITHOUT_OPENED_REPORTS.reads_through);
+            Ok(true)
+        }
+        Err(other) => Err(other.into()),
+    }
+}
+
+fn check_opened_reports(openings: &[bool]) -> Result<(), Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let dir = tempfile::tempdir()?;
+    let (source, target) = (
+        dir.path().join("source.sqlite"),
+        dir.path().join("restored.sqlite"),
+    );
+    let mut store = HostStore::open(&source, model(), StoreOptions::default())?;
+    store.bind("scope", scope)?;
+    let mut expected = Vec::new();
+    for (time, opens) in (1_u64..).zip(openings) {
+        let entry = OpenedReports {
+            reports: vec![OpenedReport {
+                view_id: "restore.items".to_owned(),
+                limit: 5,
+                key_fields: Vec::new(),
+                found: None,
+                markings: vec!["restore.private".to_owned()],
+            }],
+            snapshot_version: time,
+            actor: "reader".to_owned(),
+            purpose: "review".to_owned(),
+            revealed_at: time,
+        };
+        let mut next = batch(time);
+        if *opens {
+            next = CommitBatch {
+                world: next.world,
+                scope: next.scope,
+                logical_time: next.logical_time,
+                idempotency_key: next.idempotency_key,
+                events: vec![entry.ledger_event()?],
+                ..CommitBatch::default()
+            };
+            expected.push(entry);
+        }
+        store.commit(&next)?;
+        let record = store
+            .export_record(store.export_commit_count()?)?
+            .ok_or("the commit has no export record")?;
+        let storage = record.storage_version.as_option();
+        engine_release::admit_export(storage, engine_release::THIS_ENGINE)?;
+        assert_eq!(
+            engine_release::admit_export(storage, WITHOUT_OPENED_REPORTS).is_err(),
+            *opens
+        );
+    }
+    let entries = |store: &HostStore| -> Result<Vec<_>, CellError> {
+        let ledger = store.read().ledger(1)?;
+        let opened = ledger
+            .iter()
+            .filter_map(|entry| OpenedReports::from_ledger_event(&entry.event));
+        Ok(opened.collect())
+    };
+    assert_eq!(entries(&store)?, expected);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut exporter = Exporter::local(&dir.path().join("export"))?;
+        export_all(&store, &mut exporter).await;
+        super::common::restore_with_source_identity(&mut exporter, &target, model(), scope).await?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })?;
+    drop(store);
+    for path in [&source, &target] {
+        assert_eq!(refuses_newer(path)?, !expected.is_empty());
+        let kept = HostStore::open(path, model(), StoreOptions::default())?;
+        assert_eq!(entries(&kept)?, expected);
+        drop(kept);
+        assert_eq!(refuses_newer(path)?, !expected.is_empty());
+    }
+    Ok(())
+}
+
+#[hegel::test(cases(24))]
+fn only_a_store_with_an_opened_report_needs_the_engine_that_knows_it(tc: TestCase) {
+    let openings: Vec<bool> = (0..draw(&tc, 1_usize..5))
+        .map(|_| draw(&tc, 0_u8..3) == 0)
+        .collect();
+    let checked = check_opened_reports(&openings).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{openings:?}");
 }
 
 const WITHOUT_LINK_ORDER: engine_release::EngineVersion = engine_release::EngineVersion {

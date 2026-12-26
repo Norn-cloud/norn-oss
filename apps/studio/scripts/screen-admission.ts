@@ -1,6 +1,7 @@
 import { purchasingIssue, purchasingViewIds } from "../exact/view-sources.ts"
 import { domainPath, isPreviewSource } from "./work-sources.ts"
 import { nativeCli } from "./native-cli.ts"
+import { nativeFailure } from "./studio-native-failure.ts"
 import { createHash } from "node:crypto"
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -8,6 +9,8 @@ import { dirname, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { cashDesk, chart, columns, heading, note, orders as orderTable, present, review, row, screen } from "../exact/screens.ts"
 import { uiLimits, validateLimits } from "../exact/cardinality.ts"
+
+const nativeLimit = 10000
 
 type Plan = ReturnType<typeof screen>
 type Transition = { base: number; parent: number; revision: number; mode: "apply" | "merge" }
@@ -34,11 +37,8 @@ export function uiPack(dir: string) {
 
 function run(args: string[], cwd?:string) {
   const binary = nativeCli()
-  const result = Bun.spawnSync([binary, ...args, "--org", "local", "--env", "dev"], {...(cwd ? {cwd} : {}),timeout: 10000})
-  if (result.exitCode !== 0) {
-    const code = /refused \(\d+\) ([a-z0-9._]+):/i.exec(result.stdout.toString() + result.stderr.toString())?.[1]
-    throw Error("Native admission refused" + (code ? " (" + code + ")" : ""))
-  }
+  const result = Bun.spawnSync([binary, ...args, "--org", "local", "--env", "dev"], {...(cwd ? {cwd} : {}),timeout: nativeLimit})
+  if (result.exitCode !== 0) throw nativeFailure(args[0]!, result, nativeLimit)
   return JSON.parse(result.stdout.toString())
 }
 

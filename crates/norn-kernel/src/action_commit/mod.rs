@@ -135,6 +135,7 @@ fn recorded_call(state: &FactState) -> Recorded<ActionCallRecord> {
 fn replay<X>(
     recorded: &FactState,
     call: &ActionCallRecord,
+    earlier: Option<&norn_ir::function::Digest>,
     key: &str,
 ) -> Result<Option<ActionOutcome>, ActionRefusal<X>> {
     let stored = recorded_call(recorded);
@@ -145,7 +146,8 @@ fn replay<X>(
             Recorded::Record((record, record.call_identity(), record.input == call.input))
         }
     };
-    match decide_replay(candidate, &call.call_identity()) {
+    let earlier = earlier.map(norn_ir::function::Digest::as_str);
+    match decide_replay(candidate, &call.call_identity(), earlier) {
         ReplayDecision::Fresh => Ok(None),
         ReplayDecision::Replay(record) => Ok(Some(ActionOutcome::Replayed {
             record: record.clone(),
@@ -174,7 +176,7 @@ fn replay_refuses_a_deleted_call_record() {
         assert!(replay_slot_occupied(&deleted));
         assert!(!replay_slot_occupied(&absent));
         assert!(
-            matches!(replay::<()>(&deleted, &call, "key"), Err(ActionRefusal::IdempotencyConflict { key }) if key == "key")
+            matches!(replay::<()>(&deleted, &call, None, "key"), Err(ActionRefusal::IdempotencyConflict { key }) if key == "key")
         );
     })
     .run();

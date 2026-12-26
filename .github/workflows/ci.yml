@@ -29,6 +29,7 @@ jobs:
       selection: ${{ steps.plan.outputs.selection }}
       started: ${{ steps.clock.outputs.started }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
+      studio: ${{ steps.plan.outputs.studio }}
       base_sha: ${{ steps.plan.outputs.base_sha }}
       is_writer: ${{ steps.plan.outputs.is_writer }}
       promoted_run_id: ${{ steps.plan.outputs.promoted_run_id }}
@@ -69,6 +70,14 @@ jobs:
           echo "Compared with \`$base_sha\`, $(git rev-list --count "$base_sha..$head_sha") commits." >> "$GITHUB_STEP_SUMMARY"
           export NORN_CI_BASE="$base_sha"
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+          studio_paths=(
+            apps/studio packs packages/norn-sdk tools/norn-ts registry sdks/openapi
+            crates/norn-ir/schema crates/norn-cli/tests/fixtures/v2/weighted_goal.ts
+            fixtures/demo/explorer fixtures/examples
+            scripts/tools/install-exact.py .github/workflows/ci.yml
+          )
+          if git diff --quiet "$base_sha" "$head_sha" -- "${studio_paths[@]}"; then studio=false; else studio=true; fi
+          echo "studio=$studio" >> "$GITHUB_OUTPUT"
 
           promoted_run_id=""
           if [[ $EVENT_NAME == push && $REF_NAME == refs/heads/main ]]; then
@@ -748,6 +757,86 @@ jobs:
           NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
         run: bun scripts/ci/test-report.ts "$RUNNER_TEMP/tests"
 
+  studio:
+    name: studio
+    needs: plan
+    if: ${{ needs.plan.outputs.studio == 'true' && needs.plan.outputs.promoted_run_id == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # Check out this commit and read published CLI and Exact releases.
+    env:
+      BASE: ${{ needs.plan.outputs.base_sha }}
+      EXACT_CHECKOUT: ${{ github.workspace }}/../exact
+      EXACT_STUDIO_PREBUILT_ONLY: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install the nearest published CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cli"
+          released=$(git merge-base "$BASE" origin/main || echo "$BASE")
+          for commit in $(git rev-list --first-parent -n 20 "$released"); do
+            release="$RUNNER_TEMP/release/$commit"
+            gh release download "cli-$commit" -R "$GITHUB_REPOSITORY" -p norn-linux-x86_64.tar.gz -p SHA256SUMS -D "$release" || continue
+            [ -f "$release/norn-linux-x86_64.tar.gz" ] || continue
+            (cd "$release" && sha256sum --check --ignore-missing SHA256SUMS)
+            tar -xzf "$release/norn-linux-x86_64.tar.gz" -C "$RUNNER_TEMP/cli" norn
+            echo "Using the published CLI from \`$commit\`." >> "$GITHUB_STEP_SUMMARY"
+            break
+          done
+          [ -x "$RUNNER_TEMP/cli/norn" ] || { echo "::error::no published CLI in the last 20 commits of $released"; exit 1; }
+          ln -s "$GITHUB_WORKSPACE/registry" "$RUNNER_TEMP/cli/registry"
+          echo "$RUNNER_TEMP/cli" >> "$GITHUB_PATH"
+      - name: Fetch pinned Exact web tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download exact-tools-bd65cc14 -R "$GITHUB_REPOSITORY" -p exact-tools.tar.gz -D "$RUNNER_TEMP/exact-tools"
+      - name: Install packages and web tools
+        id: tools
+        run: |
+          set -euo pipefail
+          git init -q "$EXACT_CHECKOUT"
+          git -C "$EXACT_CHECKOUT" fetch -q --no-tags --depth=1 https://github.com/expo/exact.git bd65cc14719c60eec5823098dd8f2d532248ff55
+          git -C "$EXACT_CHECKOUT" checkout -q --detach FETCH_HEAD
+          (cd "$EXACT_CHECKOUT" && bun install --frozen-lockfile)
+          (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
+          (cd apps/studio && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
+          python3 scripts/tools/install-exact.py --archive "$RUNNER_TEMP/exact-tools/exact-tools.tar.gz" \
+            --sha256 ed84ae5da583aa03aec18e6589843a068ebaf422ec1df341e0b7505f76846527 --checkout "$EXACT_CHECKOUT"
+      - name: Contracts
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        working-directory: apps/studio
+        run: |
+          set -euo pipefail
+          tsc="$PWD/node_modules/typescript/bin/tsc"
+          stage=$(bash scripts/exact-studio.sh stage | tail -1)
+          cd "$stage"
+          bun exact.mjs forma check .
+          bun exact.mjs contract types app.contract -o app.contract.d.ts
+          bun "$tsc" --noEmit --strict --target esnext --module esnext --moduleResolution bundler \
+            --allowImportingTsExtensions --skipLibCheck --lib esnext,dom app.ts
+      - name: Interface lint
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        working-directory: apps/studio
+        run: UI_LINT_BASE="$BASE" bun scripts/check-ui-lint.ts
+      - name: API coverage
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        working-directory: apps/studio
+        run: NORN_COVERAGE_BASE="$BASE" bun scripts/coverage-admission.ts
+      - name: Types and authoring
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        working-directory: apps/studio
+        run: UI_LINT_BASE="$BASE" NORN_COVERAGE_BASE="$BASE" bun run check:authoring
+
   assurance:
     name: engine assurance
     needs: [plan, gate, verus, spock]
@@ -1189,7 +1278,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [plan, names, core, test, tests, verus, spock, assurance]
+    needs: [plan, names, core, test, tests, studio, verus, spock, assurance]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1207,6 +1296,8 @@ jobs:
           CORE: ${{ needs.core.result }}
           TEST: ${{ needs.test.result }}
           TESTS: ${{ needs.tests.result }}
+          STUDIO: ${{ needs.studio.result }}
+          STUDIO_CHANGED: ${{ needs.plan.outputs.studio }}
           VERUS: ${{ needs.verus.result }}
           SPOCK: ${{ needs.spock.result }}
           ASSURANCE: ${{ needs.assurance.result }}
@@ -1227,6 +1318,7 @@ jobs:
           [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
           [ "$TEST" = success ] || { [ "$EVENT" = pull_request ] && [ "$TEST_GROUPS" = '[]' ] && [ "$TEST" = skipped ]; } || { echo "::error::test ended $TEST"; exit 1; }
           [ "$TESTS" = success ] || { echo "::error::tests run and left out ended $TESTS"; exit 1; }
+          [ "$STUDIO" = success ] || { [ "$STUDIO_CHANGED" = false ] && [ "$STUDIO" = skipped ]; } || { echo "::error::studio ended $STUDIO"; exit 1; }
           [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
           [ "$SPOCK" = success ] || { echo "::error::spock ended $SPOCK"; exit 1; }
           [ "$ASSURANCE" = success ] || { echo "::error::assurance ended $ASSURANCE"; exit 1; }

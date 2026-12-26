@@ -8,7 +8,8 @@ import { recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 import { scopedPath } from "./installed.ts"
-import { businessDay, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
+import { hideReports } from "./shown-reports.ts"
+import { AccessEnded, businessDay, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 
@@ -197,6 +198,7 @@ let disclosureEpoch = 0
 export function hideProtected() {
   disclosureEpoch++
   revealed.clear()
+  hideReports()
 }
 
 export class StaleSelection extends Error {}
@@ -233,12 +235,23 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   return receipt.receiptHash
 }
 
+export const accessEnded = (status: number) => status >= 400 && status < 500 && ![408,425,429].includes(status)
+
+function refusedRead(status: number, message: string) {
+  return accessEnded(status) ? new AccessEnded(message) : Error(message)
+}
+
+function admitted(me: unknown, adapters: readonly WorkAdapter[]) {
+  try { return workSession(me,adapters) }
+  catch (error) { throw new AccessEnded(error instanceof Error ? error.message : "No active workspace") }
+}
+
 export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string) {
   try {
     const response = await send("/api/me",readOptions)
-    if (!response.ok) throw Error("Session expired")
-    const active = workSession(await response.json(),adapters)
-    if (expected !== active.pin) throw Error("Workspace changed")
+    if (!response.ok) throw refusedRead(response.status,"Session expired")
+    const active = admitted(await response.json(),adapters)
+    if (expected !== active.pin) throw new AccessEnded("Workspace changed")
     return active
   } catch (error) {
     hideProtected()
@@ -254,27 +267,47 @@ export function workRequest(send:Send,active:ReturnType<typeof workSession>) {
   })
   async function read(path: string) {
     const response = await request(path, {})
-    if (!response.ok) throw Error("Read unavailable")
+    if (!response.ok) throw refusedRead(response.status,"Read unavailable")
     return response.text()
   }
   return {request,read}
+}
+
+const siblingWaitMs = 2000
+
+function parallelReads(read: WorkContext["read"]): WorkContext["read"] {
+  const started: Promise<CellRow[]>[] = []
+  return async type => {
+    const reading = read(type)
+    started.push(reading)
+    try { return await reading }
+    catch (error) {
+      if (error instanceof AccessEnded) throw error
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const expired = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined),siblingWaitMs) })
+      const settled = await Promise.race([Promise.allSettled(started),expired])
+      clearTimeout(timer)
+      const refused = settled?.flatMap(result => result.status === "rejected" && result.reason instanceof AccessEnded ? [result.reason] : [])
+      throw refused?.[0] ?? error
+    }
+  }
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
   {snapshot,detail = ""}: {snapshot?: ReturnType<typeof workSession>; detail?: string} = {}) {
   const check = () => currentWork(send,adapters,expected)
   const active = snapshot ?? await check()
-  if (active.pin !== expected) throw Error("Workspace changed")
+  if (active.pin !== expected) throw new AccessEnded("Workspace changed")
   const adapter = active.installed.find(a => a.id === id)
   const page = active.pages.find(p => p.id === id)
-  if (!adapter || !page) throw Error("Application unavailable")
+  if (!adapter || !page) throw new AccessEnded("Application unavailable")
   const {request,read} = workRequest(send,active)
   let incomplete = false, hideAt = 0
   const context: WorkContext = {
     actor: active.actor, roles: active.roles, practice: active.practice,
     ...(active.assignees ? {assignees:active.assignees} : {}),
     ...(active.clock ? {clock:active.clock} : {}),
-    read: async type => {
+    read: parallelReads(async type => {
       if (!type.startsWith(adapter.namespace + ".")) throw Error("Wrong application")
       const data = await readRows(read, active.org + "/" + active.env, type)
       incomplete ||= data.incomplete
@@ -294,7 +327,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
         })
       }
       return data.rows
-    },
+    }),
   }
   const timeline = async (reference:string) => {
     return readRows(read,active.org + "/" + active.env,adapter.namespace + ".StepEvent",reference)

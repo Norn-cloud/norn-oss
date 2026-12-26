@@ -780,13 +780,13 @@ impl Model {
     }
 
     pub(crate) fn v2_write_laws(
-        canonical_set: &str,
+        artifacts: &[ArtifactEnvelope],
     ) -> Result<norn_kernel::action_commit::v2_exec::V2Policy, CellError> {
-        let artifacts: Vec<ArtifactEnvelope> =
-            serde_json::from_str::<Vec<ArtifactEnvelope>>(canonical_set)?
-                .into_iter()
-                .filter(|a| matches!(a.kind(), ArtifactKind::Setting | ArtifactKind::Entity))
-                .collect();
+        let artifacts: Vec<ArtifactEnvelope> = artifacts
+            .iter()
+            .filter(|a| matches!(a.kind(), ArtifactKind::Setting | ArtifactKind::Entity))
+            .cloned()
+            .collect();
         if artifacts.iter().all(|a| a.kind() == ArtifactKind::Setting) {
             return Ok(norn_kernel::action_commit::v2_exec::V2Policy::default());
         }
@@ -794,9 +794,11 @@ impl Model {
             .map_err(CellError::DefinitionReceiptInvalid)
     }
 
-    pub(crate) fn check_governing_laws(&self, canonical_set: &str) -> Result<(), CellError> {
-        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(canonical_set)?;
-        let expected = canonical_law_artifacts(&artifacts)?;
+    pub(crate) fn check_governing_laws(
+        &self,
+        artifacts: &[ArtifactEnvelope],
+    ) -> Result<(), CellError> {
+        let expected = canonical_law_artifacts(artifacts)?;
         if self.inner.law_artifacts.is_empty() && !expected.is_empty() {
             return Err(CellError::LegacyLawSnapshot);
         }
@@ -805,7 +807,7 @@ impl Model {
                 "retained governing laws differ from the installed artifact set".to_owned(),
             ));
         }
-        if self.setting_artifacts() != canonical_setting_artifacts(&artifacts)? {
+        if self.setting_artifacts() != canonical_setting_artifacts(artifacts)? {
             return Err(CellError::DefinitionReceiptInvalid(
                 "retained setting artifacts differ from the installed artifact set".to_owned(),
             ));

@@ -6,6 +6,8 @@ import { admittedCatalog, objectPageLimit } from "./objects.ts"
 import { purchasingIssue, purchasingViewIds, viewSource } from "./view-sources.ts"
 import { caseView, caseObject, reportDuties, reviewBinding, reviewPermissions, reviewProjection } from "./review-binding.ts"
 import { formatBoolean, formatDate, formatInstant, formatMoney, formatNumber, humanize } from "./record-model.ts"
+import { hideProtected } from "./work-session.ts"
+import { reportKeeper, shownReport } from "./shown-reports.ts"
 import { decodeEnvelope } from "@norn/authoring/client"
 
 type Transport = Parameters<typeof workspace>[0]
@@ -150,31 +152,40 @@ function currencyColumn(c: Column, columns: Column[]) {
     (other.kind === "currency" || other.kind === "text" || other.kind === "enum"))?.name
 }
 
-function projection(text: string, view: View) {
-  const { document: doc, numbers } = readDocument<unknown>(text, "live")
+function closedColumns(doc: Record<string, unknown>, view: View) {
+  const names = doc.withheld ?? []
+  if (!Array.isArray(names) || !names.every(name => view.columns.some(c => c.name === name)) || new Set(names).size !== names.length ||
+      names.length === view.columns.length) throw Error("Invalid withheld columns")
+  return new Set<unknown>(names)
+}
+
+function projection(doc: unknown, numbers: Numbers, view: View) {
   if (!record(doc) || doc.viewId !== view.id || doc.limit !== view.limit ||
       !Number.isSafeInteger(doc.snapshotVersion) || Number(doc.snapshotVersion) < 0 ||
       !Array.isArray(doc.rows) || doc.rows.length > view.limit) throw Error("Invalid view response")
+  const closed = closedColumns(doc, view)
+  const columns = view.columns.filter(c => !closed.has(c.name))
   const markings = labels(doc.fieldMarkings, view.columns)
   const purposes = labels(doc.revealPurposes, view.columns)
-  const currencies = new Map(view.columns.map(c => [c.name, currencyColumn(c, view.columns)]))
+  const currencies = new Map(columns.map(c => [c.name, currencyColumn(c, columns)]))
   const rows = doc.rows.map((row: unknown, i) => {
-    if (!record(row) || Object.keys(row).length !== view.columns.length) throw Error("Invalid view row")
-    const raw = view.columns.map(c => {
+    if (!record(row) || Object.keys(row).length !== columns.length) throw Error("Invalid view row")
+    const raw = columns.map(c => {
       if (!Object.hasOwn(row, c.name)) throw Error("Missing view field")
       return { id: c.name, label: viewLabel(c.name), type: c.kind, source: c.source,
         ...display(row[c.name], c, "/rows/" + i + "/" + member(c.name), numbers),
         markings: markings.get(c.name) ?? "", purposes: purposes.get(c.name) ?? "" }
     })
     const fields = raw.map(({ text, ...field }, index) => {
-      const c = view.columns[index]!
+      const c = columns[index]!
       const bound = currencies.get(field.id)
       const code = bound === undefined ? undefined : raw.find(other => other.id === bound && !other.missing)?.value
       return { ...field, display: field.missing ? "" : text ?? formatted(field.value, c.kind, c.schema, c.name, code) }
     })
     return { id: String(i), fields }
   })
-  return { snapshot: String(doc.snapshotVersion), rows, limit: view.limit, atLimit: rows.length === view.limit }
+  return { snapshot: String(doc.snapshotVersion), rows, limit: view.limit, atLimit: rows.length === view.limit,
+    locked: !closed.size ? "" : doc.revealable === true ? "columns" : "hidden" }
 }
 
 const host = "/api/host/v1/"
@@ -186,15 +197,16 @@ export function requireCurrentViews(defs:Installed, current:Installed, ids:reado
       ids.some(id => JSON.stringify(current.views.get(id)) !== JSON.stringify(defs.views.get(id)))) throw Error("View definitions changed")
 }
 
-async function catalogSession(send: Transport, expected: string, requested:readonly string[] = [], optional = false) {
+export async function catalogSession(send: Transport, expected: string, requested:readonly string[] = [], optional = false) {
   const denied = Error("View read denied")
+  const locked = Error("View has protected values")
   const { active, query, request, pin, confirm, duties } = await workspace(async (path, init) => {
     const response = await send(path, init)
     const dataRead = path.startsWith(host + "views/") || path.startsWith(host + "objects/")
     if ((dataRead && (response.status === 403 || (optional && [409,413,422].includes(response.status)))) ||
         (optional && path.startsWith(host) && [403,404,501].includes(response.status))) {
-      await response.body?.cancel()
-      throw denied
+      const refusal: unknown = path.startsWith(host + "views/") ? await response.json().catch(() => null) : await response.body?.cancel()
+      throw record(refusal) && refusal.code === "view.reveal_required" ? locked : denied
     }
     return response
   }, expected, requested)
@@ -203,7 +215,7 @@ async function catalogSession(send: Transport, expected: string, requested:reado
     requireCurrentViews(defs,await read(),ids)
     await confirm()
   }
-  return { active, query, request, pin, confirm, read, denied, recheck, duties }
+  return { active, query, request, pin, confirm, read, denied, locked, recheck, duties }
 }
 
 export async function installedReport(send:Transport, pin:string, id:string) {
@@ -232,9 +244,9 @@ export async function purchasingAvailable(get:(path:string)=>Promise<string>, de
 
 export async function installedWork(send:Transport, expected:string, dashboardSupport:boolean, details = true) {
   if (!expected) throw Error("Missing workspace scope")
-  const { active, query, request, confirm, read, denied, recheck } = await catalogSession(send,expected,[],true)
+  const { active, query, request, confirm, read, denied, locked, recheck } = await catalogSession(send,expected,[],true)
   const unavailable = (error:unknown) => {
-    if (error !== denied && !(error instanceof IncompletePurchase)) throw error
+    if (error !== denied && error !== locked && !(error instanceof IncompletePurchase)) throw error
     return undefined
   }
   const defs = await read().catch(unavailable)
@@ -255,14 +267,61 @@ export async function installedWork(send:Transport, expected:string, dashboardSu
   return {catalog:true,saved,snapshot}
 }
 
-export async function installedViews(send: Transport, id: string, expected: string, identity: string, workspacePin = "") {
+export const reportPage = "installed-report"
+
+const shownAs = (status: "confirmed" | "denied" | "long") => ({ status, message: "", proof: "", receipt: "", after: "" })
+
+export async function showReport(send: Transport, expected: string, id: string, key: string, purpose: string) {
+  const reason = purpose.trim()
+  const pin: unknown = JSON.parse(expected)
+  if (!qualified(id) || !Array.isArray(pin) || pin.length !== 3 || typeof pin[0] !== "string" || !pin[0] || key !== "reason" || !reason) throw Error("Missing view selection")
+  if (Array.from(reason).length > 500) return shownAs("long")
+  const keep = reportKeeper()
+  const { query, request, read, denied, recheck } = await catalogSession(send, pin[0])
+  const defs = await read()
+  const view = defs.views.get(id)
+  if (!view || JSON.stringify([pin[0], defs.version, defs.receipt]) !== expected) throw Error("View selection changed")
+  const text = await request(host + "views/reveal?" + query, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ views: [{ viewId: id, limit: view.limit }], purpose: reason, idempotencyKey: crypto.randomUUID() }),
+  }).catch((error: unknown) => {
+    if (error !== denied) throw error
+    return null
+  })
+  if (text === null) return shownAs("denied")
+  const { page, numbers } = openedPage(text)
+  if (projection(page, numbers, view).locked) throw Error("Incomplete opened view")
+  await recheck(defs, [id])
+  keep(JSON.stringify([expected, id]), text)
+  return shownAs("confirmed")
+}
+
+function openedPage(text: string) {
+  const { document: doc, numbers } = readDocument<unknown>(text, "live")
+  if (!record(doc) || !record(doc.receipt) || typeof doc.receipt.receiptHash !== "string" || !/^[a-f0-9]{64}$/.test(doc.receipt.receiptHash) ||
+      !Array.isArray(doc.views) || doc.views.length !== 1) throw Error("Invalid opened view")
+  const at = "/views/0"
+  return { page: doc.views[0] as unknown,
+    numbers: new Map(Array.from(numbers).flatMap(([path, value]) => path.startsWith(at + "/") ? [[path.slice(at.length), value] as const] : [])) }
+}
+
+export async function installedViews(...args: Parameters<typeof readViews>) {
+  try {
+    return await readViews(...args)
+  } catch (error) {
+    hideProtected()
+    throw error
+  }
+}
+
+async function readViews(send: Transport, id: string, expected: string, identity: string, workspacePin = "") {
   if (id ? (!expected && !workspacePin) || !qualified(id) : !!expected) throw Error("Missing view selection")
   const selection: unknown = expected ? JSON.parse(expected) : [workspacePin]
   if (!Array.isArray(selection) || typeof selection[0] !== "string" ||
       (expected && (selection.length !== 3 || !selection[0]))) throw Error("Invalid view selection")
   if (workspacePin && workspacePin !== selection[0]) throw Error("Workspace changed")
   const route = host + "views/" + encodeURIComponent(id) + "?"
-  const { active, query, request, pin, confirm, read, denied, recheck, duties } =
+  const { active, query, request, pin, confirm, read, denied, locked, recheck, duties } =
     await catalogSession(send, selection[0], id === caseView ? reportDuties : [])
   if (identity !== JSON.stringify([active.user, active.org])) throw Error("Session changed")
   const defs = await read()
@@ -272,20 +331,31 @@ export async function installedViews(send: Transport, id: string, expected: stri
     const choices = Array.from(defs.views.values(), v => ({ id: v.id, from: v.from, label: viewLabel(v.id.slice(v.id.lastIndexOf(".") + 1)) }))
     choices.sort((a, b) => a.id.localeCompare(b.id))
     await confirm()
-    return [{ id, pin: scope, version: defs.version, denied: false, choices, from: "", snapshot: "", rows: [], limit: 0, atLimit: false }]
+    return [{ id, pin: scope, version: defs.version, denied: false, choices, from: "", snapshot: "", rows: [], limit: 0, atLimit: false, locked: "", until: "", hideAfter: 0 }]
   }
   const view = defs.views.get(id)
   if (!view) throw Error("View unavailable")
   requirePresentation({ kind: "collection" }, "list-detail")
-  const text = await request(route + query + "&limit=" + view.limit).catch((error: unknown) => {
+  const closed = { snapshot: "", rows: [], limit: 0, atLimit: false, locked: "" }
+  const held = shownReport(JSON.stringify([scope, id]))
+  let refused = false
+  const readPage = async () => {
+    const text = await request(route + query + "&limit=" + view.limit)
+    const { document: doc, numbers } = readDocument<unknown>(text, "live")
+    return projection(doc, numbers, view)
+  }
+  const shown = held && openedPage(held.text)
+  const result = shown ? projection(shown.page, shown.numbers, view) : await readPage().catch((error: unknown) => {
+    if (error === locked) return { ...closed, locked: "report" }
     if (error !== denied) throw error
-    return null
+    refused = true
+    return closed
   })
-  const result = text === null ? { snapshot: "", rows: [], limit: 0, atLimit: false } : projection(text, view)
   await recheck(defs,[id])
-  return [{ id, pin: scope, version: defs.version, denied: text === null, choices: [], from: view.from, ...result,
-    ...(text === null ? {} : { bound: id === caseView && defs.review && !!active.revision }),
+  return [{ id, pin: scope, version: defs.version, denied: refused, choices: [], from: view.from, ...result,
+    until: held ? String(held.until) : "", hideAfter: held ? Math.max(1, held.until - Date.now()) : 0,
+    ...(refused ? {} : { bound: id === caseView && defs.review && !!active.revision }),
     ...(id === caseView && reviewProjection(view) ? {
-      report: true, ...reviewPermissions(text !== null && defs.review && active.revision ? duties : []),
+      report: true, ...reviewPermissions(!refused && defs.review && active.revision ? duties : []),
     } : {}) }]
 }

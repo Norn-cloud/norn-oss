@@ -18,7 +18,6 @@ pub struct RivetEngine {
     runtime: Handle,
     active: RefCell<Option<SqliteTransaction>>,
     revision: WriteRevision,
-    checkpoint_key: Option<norn_cell::CheckpointKey>,
 }
 
 impl std::fmt::Debug for RivetEngine {
@@ -38,15 +37,7 @@ impl RivetEngine {
             runtime,
             active: RefCell::new(None),
             revision: WriteRevision::new(),
-            checkpoint_key: None,
         }
-    }
-
-    #[must_use]
-    #[doc = "`pub const fn with_checkpoint_key(mut self, key: Option<norn_cell::CheckpointKey>) -> Self`"]
-    pub const fn with_checkpoint_key(mut self, key: Option<norn_cell::CheckpointKey>) -> Self {
-        self.checkpoint_key = key;
-        self
     }
 
     fn block<T>(&self, future: impl Future<Output = anyhow::Result<T>>) -> Result<T, CellError> {
@@ -190,10 +181,6 @@ impl Drop for Active<'_> {
 impl SqlEngine for RivetEngine {
     fn platform_table_globs(&self) -> &'static [&'static str] {
         PLATFORM_TABLE_GLOBS
-    }
-
-    fn checkpoint_key(&self) -> Option<norn_cell::CheckpointKey> {
-        self.checkpoint_key
     }
 
     fn read_isolation(&self) -> ReadIsolation {

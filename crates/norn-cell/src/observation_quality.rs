@@ -22,9 +22,8 @@ struct CachedFields {
 #[derive(Default, Debug)]
 pub(crate) struct ObservationCache(Mutex<Option<CachedFields>>);
 
-pub(crate) fn fields(set: &str) -> Result<EvidenceFields, CellError> {
-    let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_str(set)?;
-    evidence_fields(&artifacts).map_err(CellError::DefinitionReceiptInvalid)
+pub(crate) fn fields(artifacts: &[norn_ir::ArtifactEnvelope]) -> Result<EvidenceFields, CellError> {
+    evidence_fields(artifacts).map_err(CellError::DefinitionReceiptInvalid)
 }
 
 pub(crate) fn effective_fields(model: &crate::Model, fields: &EvidenceFields) -> EvidenceFields {
@@ -61,7 +60,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .installed_definitions(Some(identity.0))?
             .filter(|d| d.receipt_sha256 == identity.1)
             .ok_or(CellError::ComputeRefused("object.snapshot_moved"))?;
-        let subjects = fields(&installed.canonical_set)?
+        let subjects = fields(&serde_json::from_str::<Vec<_>>(&installed.canonical_set)?)?
             .into_keys()
             .map(|ty| ty.as_str().to_owned())
             .collect::<Arc<[String]>>();
