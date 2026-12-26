@@ -1,4 +1,4 @@
-#![cfg(not(target_arch = "wasm32"))]
+#![cfg(all(feature = "native", not(target_arch = "wasm32")))]
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -17,44 +17,65 @@ use serde_json::{Value, json, value::RawValue};
 use crate::cell_fixture::{demo_query, demo_scope};
 
 const APP: &str = include_str!("fixtures/prepared_actions.json");
+const INPUT: &str = "b";
 
 #[derive(Debug, Clone, Copy)]
 enum Step {
     Save,
     Publish,
-    PublishWhileSaving,
+    PublishBetweenSaves,
     RefusedAsOutdated,
     RefusedAsInvalid,
     Restart,
 }
 
-fn count_write(artifacts: &mut [Value]) -> &mut Value {
+fn write_of<'a>(artifacts: &'a mut [Value], property: &str) -> &'a mut Value {
     artifacts
         .iter_mut()
         .filter_map(|artifact| {
             artifact.pointer_mut("/payload/extensions/norn.v2~11.0.0/action/writes")
         })
         .flat_map(|writes| writes.as_array_mut().unwrap())
-        .find(|write| write["property"] == "count")
+        .find(|write| write["property"] == property)
         .unwrap()
 }
 
-fn writing(count: u64) -> Vec<Value> {
-    let mut artifacts: Vec<Value> = serde_json::from_str(APP).unwrap();
-    let rule = count_write(&mut artifacts)
+fn write_constant(artifacts: &mut [Value], property: &str, value: &Value, ty: &Value) {
+    let rule = write_of(artifacts, property)
         .pointer_mut("/rule/program/body/lets/0")
         .unwrap();
-    *rule = json!({
-        "id": 0,
-        "op": {"kind": "const", "value": {"kind": "int", "value": count}},
-        "ty": {"kind": "int", "lo": count, "hi": count}
-    });
+    *rule = json!({"id": 0, "op": {"kind": "const", "value": value}, "ty": ty});
+}
+
+fn body_of(count: u64) -> String {
+    if count == 0 {
+        INPUT.to_owned()
+    } else {
+        format!("v{count}")
+    }
+}
+
+fn writing(count: u64) -> Vec<Value> {
+    let (mut artifacts, body): (Vec<Value>, _) =
+        (serde_json::from_str(APP).unwrap(), body_of(count));
+    write_constant(
+        &mut artifacts,
+        "count",
+        &json!({"kind": "int", "value": count}),
+        &json!({"kind": "int", "lo": count, "hi": count}),
+    );
+    write_constant(
+        &mut artifacts,
+        "body",
+        &json!({"kind": "text", "value": body}),
+        &json!({"kind": "text", "maxBytes": body.len()}),
+    );
     artifacts
 }
 
 fn writing_an_unknown_type(count: u64) -> Vec<Value> {
     let mut artifacts = writing(count);
-    let object_type = count_write(&mut artifacts)
+    let object_type = write_of(&mut artifacts, "count")
         .pointer_mut("/objectType")
         .unwrap();
     assert!(object_type.is_string());
@@ -85,7 +106,7 @@ fn publish(cell: &LocalCell, artifacts: &[Value], version: Option<u64>) -> bool 
 
 fn save(cell: &LocalCell, id: usize) {
     let keeper = LocalActor::new("keeper-1", vec!["keeper".to_owned()]);
-    let body = json!({"ids": {"note": format!("n{id}")}, "input": {"body": "b"}, "idempotencyKey": format!("k{id}")});
+    let body = json!({"ids": {"note": format!("n{id}")}, "input": {"body": INPUT}, "idempotencyKey": format!("k{id}")});
     let answer = cell.serve_v2_action(
         Some(&keeper),
         "POST",
@@ -115,9 +136,15 @@ fn saved(cell: &LocalCell, id: usize) -> u64 {
     .unwrap_or_else(|refusal| panic!("{refusal:?}"));
     let body = norn_api::runtime::HttpResponse::disclosed(&record).body;
     let body: Value = serde_json::from_str(&body).unwrap();
-    body.pointer("/values/count")
-        .and_then(|count| count.as_u64().or_else(|| count["value"].as_u64()))
-        .unwrap_or_else(|| panic!("no count in {body}"))
+    let value = |property: &str| {
+        let value = body.pointer(&format!("/values/{property}")).unwrap();
+        value.get("value").unwrap_or(value).clone()
+    };
+    let count = value("count")
+        .as_u64()
+        .unwrap_or_else(|| panic!("no count in {body}"));
+    assert_eq!(value("body"), body_of(count), "both fields of one version");
+    count
 }
 
 #[hegel::test(crate::hegel_cases(24))]
@@ -127,7 +154,7 @@ fn every_save_runs_the_installed_action(tc: hegel::TestCase) {
             gs::sampled_from(vec![
                 Step::Save,
                 Step::Publish,
-                Step::PublishWhileSaving,
+                Step::PublishBetweenSaves,
                 Step::RefusedAsOutdated,
                 Step::RefusedAsInvalid,
                 Step::Restart,
@@ -157,7 +184,7 @@ fn every_save_runs_the_installed_action(tc: hegel::TestCase) {
                 assert!(publish(&cell, &writing(count), version));
                 installed = count;
             }
-            Step::PublishWhileSaving => {
+            Step::PublishBetweenSaves => {
                 std::thread::scope(|scope| {
                     let publishing = scope.spawn(|| publish(&cell, &writing(count), version));
                     while !publishing.is_finished() {
