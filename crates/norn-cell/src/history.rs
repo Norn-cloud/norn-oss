@@ -227,6 +227,7 @@ fn unwrap_observed(value: &Value) -> Result<&Value, CellError> {
 }
 
 type ProvenSnapshot = (FactSnapshot, Option<Arc<Receipt>>);
+pub type ProvenObject = (Option<ObjectRecord>, Option<Arc<Receipt>>);
 
 struct SnapshotQuery<'a> {
     world: &'a str,
@@ -522,14 +523,26 @@ impl<E: SqlEngine> HostReader<'_, E> {
         key: &str,
         version: u64,
     ) -> Result<Option<ObjectRecord>, CellError> {
-        let (snapshot, _receipt) = self.proven_snapshot(world, object_type, key, version)?;
-        Ok(snapshot.values.map(|values| ObjectRecord {
+        self.object_and_receipt_at_version(world, object_type, key, version)
+            .map(|(record, _receipt)| record)
+    }
+
+    pub fn object_and_receipt_at_version(
+        &self,
+        world: &str,
+        object_type: &str,
+        key: &str,
+        version: u64,
+    ) -> Result<ProvenObject, CellError> {
+        let (snapshot, receipt) = self.proven_snapshot(world, object_type, key, version)?;
+        let record = snapshot.values.map(|values| ObjectRecord {
             object_type: snapshot.object_type,
             id: snapshot.key,
             scope: snapshot.scope,
             version: snapshot.version,
             values,
-        }))
+        });
+        Ok((record, receipt))
     }
 
     fn fact_evidence_query(

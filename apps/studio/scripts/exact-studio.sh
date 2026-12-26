@@ -266,7 +266,7 @@ bun -e '
           if (configured.split(mark).length !== 2) throw Error("Unexpected Work origin")
           writeFileSync(tmp, configured.replace(mark, "const operationsOrigin: string = " + JSON.stringify(origin)))
         } else writeFileSync(tmp, configured)
-      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts" || file === "review-input.ts" || file === "work-session.ts" || file === "studio-intent-router.ts") {
+      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts" || file === "goals.ts" || file === "review-input.ts" || file === "work-session.ts" || file === "studio-intent-router.ts") {
         const module = readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts")
         if (file === "installed.ts" && module.split(live).length !== 2) throw Error("Unexpected action origin")
         writeFileSync(tmp, file === "installed.ts" ? module.replace(live,origin) : module)
@@ -309,7 +309,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts studio-stream.contract studio-stream-blocks.ts studio-intent-composer.ts studio-intent-router.ts studio-work-stream.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts studio-rooms.ts studio-rooms-model.ts studio-assembly.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts review-binding.ts review-input.ts view-review.ts views.contract studio-panes.contract objects.ts record-history.ts ontology.ts object-governance.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract goals.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts studio-stream.contract studio-stream-blocks.ts studio-intent-composer.ts studio-intent-router.ts studio-work-stream.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts studio-rooms.ts studio-rooms-model.ts studio-assembly.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts goals.ts view-sources.ts view-present.ts review-binding.ts review-input.ts view-review.ts views.contract studio-panes.contract objects.ts record-history.ts ontology.ts object-governance.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then
@@ -331,7 +331,7 @@ if [[ "$mode" == pack ]]; then
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
   cp controls.contract review.contract directory.contract studio-stream.contract views.contract studio-panes.contract "$generation/source/"
-  cp app.contract app-*.contract registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract app.forma app.json "$generation/source/"
+  cp app.contract app-*.contract registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract goals.contract provenance-weave.contract pipeline-showcase.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null
   if command -v strip >/dev/null; then strip -S "$generation/reader"; fi

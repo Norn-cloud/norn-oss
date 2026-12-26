@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::rc::Rc;
 
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
@@ -143,23 +143,60 @@ impl Known {
     }
 }
 
-fn marked<E: SqlEngine>(
-    reader: &HostReader<'_, E>,
-    row: &ObjectRecord,
-    version: Option<u64>,
-    name: &str,
-) -> Result<bool, Refusal> {
-    let (object_type, id) = (row.object_type.as_str(), row.id.as_str());
-    let fields = reader
-        .effective_markings(MAIN_WORLD, object_type, id, version)
-        .map_err(|_error| not_found())?;
-    let occurrence = reader
-        .fact_occurrence_markings(MAIN_WORLD, object_type, id, version)
-        .map_err(|_error| not_found())?;
-    Ok(occurrence.is_none_or(|ids| !ids.is_empty())
-        || fields
-            .and_then(|mut fields| fields.remove(name))
-            .is_none_or(|ids| !ids.is_empty()))
+struct Versions<'r, 'c, E: SqlEngine> {
+    reader: &'r HostReader<'c, E>,
+    object_type: &'r str,
+    id: &'r str,
+    unmarked: BTreeMap<Option<u64>, BTreeSet<String>>,
+    values: BTreeMap<u64, BTreeMap<String, RuntimeValue>>,
+}
+
+impl<'r, 'c, E: SqlEngine> Versions<'r, 'c, E> {
+    const fn of(reader: &'r HostReader<'c, E>, row: &'r ObjectRecord) -> Self {
+        Self {
+            reader,
+            object_type: row.object_type.as_str(),
+            id: row.id.as_str(),
+            unmarked: BTreeMap::new(),
+            values: BTreeMap::new(),
+        }
+    }
+
+    fn marked(&mut self, version: Option<u64>, name: &str) -> Result<bool, Refusal> {
+        let unmarked = match self.unmarked.entry(version) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(open) => {
+                let found = self
+                    .reader
+                    .field_and_occurrence_markings(MAIN_WORLD, self.object_type, self.id, version)
+                    .map_err(|_error| not_found())?;
+                open.insert(
+                    found
+                        .filter(|(_fields, occurrence)| occurrence.is_empty())
+                        .into_iter()
+                        .flat_map(|(fields, _occurrence)| fields)
+                        .filter(|(_name, ids)| ids.is_empty())
+                        .map(|(name, _ids)| name)
+                        .collect(),
+                )
+            }
+        };
+        Ok(!unmarked.contains(name))
+    }
+
+    fn value(&mut self, version: u64, name: &str) -> Result<Option<RuntimeValue>, Refusal> {
+        let values = match self.values.entry(version) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(open) => open.insert(
+                self.reader
+                    .object_at_version(MAIN_WORLD, self.object_type, self.id, version)
+                    .map_err(|_error| not_found())?
+                    .ok_or_else(not_found)?
+                    .values,
+            ),
+        };
+        Ok(values.remove(name))
+    }
 }
 
 fn absent<T>(found: Result<Option<T>, Refusal>) -> Result<Option<T>, Refusal> {
@@ -620,15 +657,16 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         self.spend(1)?;
         let (current, key) = (&known.current, &known.current.id);
         let object_type = current.object_type.as_str();
-        let (written, calls, body) = self.read(|reader| {
-            let receipt = reader
-                .receipt_for_fact_version(MAIN_WORLD, object_type, key, seen.version)
+        let (written, calls, body, row) = self.read(|reader| {
+            let (row, receipt) = reader
+                .object_and_receipt_at_version(MAIN_WORLD, object_type, key, seen.version)
                 .map_err(|_error| not_found())?;
+            let receipt = receipt.ok_or_else(not_found)?;
             let calls = recorded_calls(reader, current, &receipt)?
                 .iter()
                 .filter_map(|call| ActionCallRecord::from_values(&call.values))
                 .collect::<Vec<_>>();
-            Ok((written_calls(&receipt), calls, receipt.body))
+            Ok((written_calls(&receipt), calls, receipt.body.clone(), row))
         })?;
         self.spend(written.saturating_sub(1))?;
         if written > 0 {
@@ -652,21 +690,17 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             Attribution::None
         };
         self.read(|reader| {
-            let at = |version| {
-                reader
-                    .object_at_version(MAIN_WORLD, object_type, key, version)
-                    .map_err(|_error| not_found())?
-                    .ok_or_else(not_found)
-            };
+            let mut versions = Versions::of(reader, current);
+            versions
+                .values
+                .extend(row.map(|row| (seen.version, row.values)));
             let field = |name: &String| {
                 let earlier = seen.earlier.get(name).copied();
-                let masked = marked(reader, current, None, name)?
-                    || marked(reader, current, Some(seen.version), name)?
-                    || earlier.map_or(Ok(false), |earlier| {
-                        marked(reader, current, Some(earlier), name)
-                    })?;
-                let value = |version: Option<u64>| match version.filter(|_version| !masked) {
-                    Some(version) => Ok(at(version)?.values.remove(name)),
+                let masked = versions.marked(None, name)?
+                    || versions.marked(Some(seen.version), name)?
+                    || earlier.map_or(Ok(false), |earlier| versions.marked(Some(earlier), name))?;
+                let mut value = |version: Option<u64>| match version.filter(|_version| !masked) {
+                    Some(version) => versions.value(version, name),
                     None => Ok(None),
                 };
                 Ok(FieldChange {

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::v2_ext::law_flow;
 use norn_core::{Abs, CoreEnv, Date, Value, persisted::core};
+use norn_ir::function::Digest;
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{ReadPath, ReadSource};
 use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
@@ -999,6 +1000,34 @@ pub(super) fn claims<H: CellHost + ?Sized>(
         });
     }
     Ok((delta, reads))
+}
+
+pub(super) fn earlier_claims<X>(
+    recorded: &FactState,
+    bound: &[Bound],
+    delta: &ClaimDelta,
+) -> Result<Option<Digest>, Refused<X>> {
+    if !recorded.exists() {
+        return Ok(None);
+    }
+    let refs: Vec<(BindingMode, ClaimRef)> = bound
+        .iter()
+        .map(|row| {
+            let claim = ClaimRef {
+                object_type: row.key.object_type.clone(),
+                object_id: row.key.key.clone(),
+            };
+            (row.mode, claim)
+        })
+        .collect();
+    let as_named = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
+        .map_err(|refused| stopped(V2Stop::Claims(refused)))?;
+    if as_named == *delta {
+        return Ok(None);
+    }
+    claim_delta_digest(&as_named)
+        .map(Some)
+        .map_err(|e| unwired(&e.to_string()))
 }
 
 pub(super) fn produced_links<H: CellHost + ?Sized>(
