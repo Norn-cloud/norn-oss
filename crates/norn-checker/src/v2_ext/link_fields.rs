@@ -1,47 +1,64 @@
-use norn_ir::marking_wire::{EntityMarkings, LinkWire, MARKED_LINK};
+use norn_ir::marking_wire::{EntityLinks, EntityMarkings, LinkWire, MARKED_LINK};
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 
 use super::{Site, codes, payload_json};
 use crate::Diagnostic;
 use crate::carried_markings::SharedTypes;
 
-fn entities(artifacts: &[ArtifactEnvelope]) -> impl Iterator<Item = (&str, EntityMarkings)> {
+fn entities(artifacts: &[ArtifactEnvelope]) -> impl Iterator<Item = &ArtifactEnvelope> {
     artifacts
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
-        .filter_map(|artifact| {
-            serde_json::from_value(payload_json(artifact))
-                .ok()
-                .map(|entity| (artifact.artifact_id.as_str(), entity))
-        })
 }
 
-fn linked(entity: &EntityMarkings) -> impl Iterator<Item = (&'static str, usize, &LinkWire)> {
-    let object = entity.object_type.iter().map(|object| &object.links);
-    let added = entity.object_type_extension.iter();
-    let added = added.map(|extension| &extension.links);
-    object
-        .map(|links| ("objectType", links))
-        .chain(added.map(|links| ("objectTypeExtension", links)))
-        .flat_map(|(form, links)| {
-            let links = links.iter().enumerate();
-            links.map(move |(index, link)| (form, index, link))
-        })
-        .filter(|(_, _, link)| !link.properties.is_empty())
+fn linked(entity: &EntityLinks) -> impl Iterator<Item = (&'static str, usize, &LinkWire)> {
+    [
+        ("objectType", &entity.object_type),
+        ("objectTypeExtension", &entity.object_type_extension),
+    ]
+    .into_iter()
+    .flat_map(|(form, declared)| {
+        let links = declared.iter().flat_map(|declared| &declared.links);
+        links
+            .enumerate()
+            .map(move |(index, link)| (form, index, link))
+    })
+    .filter(|(_, _, link)| !link.properties.is_empty())
 }
 
 #[must_use]
 pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    let own: Vec<_> = entities(artifacts).collect();
     let mut out = Vec::new();
-    if own
-        .iter()
-        .all(|(_, entity)| linked(entity).next().is_none())
-    {
+    let mut own = Vec::new();
+    for artifact in entities(artifacts) {
+        let id = artifact.artifact_id.as_str();
+        match serde_json::from_value::<EntityLinks>(payload_json(artifact)) {
+            Ok(entity) => {
+                if linked(&entity).next().is_some() {
+                    own.push((id, entity));
+                }
+            }
+            Err(error) => {
+                let mut site = Site {
+                    artifact: id,
+                    out: &mut out,
+                };
+                site.push(
+                    codes::DEFINITION_UNREADABLE,
+                    "/payload",
+                    format!("{id}: the links of this definition can't be read: {error}"),
+                );
+            }
+        }
+    }
+    if own.is_empty() {
         return out;
     }
-    let below: Vec<_> = entities(base).collect();
-    let shared = SharedTypes::of(own.iter().chain(&below).map(|(_, entity)| entity));
+    let types: Vec<EntityMarkings> = entities(artifacts)
+        .chain(entities(base))
+        .filter_map(|artifact| serde_json::from_value(payload_json(artifact)).ok())
+        .collect();
+    let shared = SharedTypes::of(&types);
     for (artifact, entity) in &own {
         let mut site = Site {
             artifact,
@@ -60,10 +77,12 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
                 let marked = shared.marked(field.shape.shared_types());
                 if !marked.is_empty() {
                     let marked = marked.into_iter().collect::<Vec<_>>().join(", ");
+                    let place = format!("{place}/type");
+                    let advice = "Use a type without a marking for this field";
                     site.push(
                         codes::DEFINITION_UNREADABLE,
-                        &format!("/payload{place}/type"),
-                        format!("{place}/type: {artifact} {MARKED_LINK}. Marked types used here: {marked}"),
+                        &format!("/payload{place}"),
+                        format!("{place}: {artifact} {MARKED_LINK}. Marked types used here: {marked}. {advice}"),
                     );
                 }
             }

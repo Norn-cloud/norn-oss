@@ -550,6 +550,21 @@ fn a_marked_link_field_is_named(tc: &TestCase) {
             let Some(object) = document.get_mut(form) else {
                 continue;
             };
+            if tc.draw(ints(0_u8, 7)) == 0 {
+                let marked = json!({"markings": [MARKINGS[0]]});
+                object["links"] = tc.draw(gs::sampled_from(vec![
+                    json!(7),
+                    json!({"to": marked}),
+                    json!([7]),
+                    json!([{"properties": {"since": marked}}]),
+                    json!([{"properties": [marked]}]),
+                ]));
+                if index >= cut {
+                    let artifact = format!("sample.D{index}.entity");
+                    expected.insert((artifact, "/payload".to_owned()));
+                }
+                continue;
+            }
             let links = (0..tc.draw(ints(0_usize, 2))).map(|link| {
                 let fields = (0..tc.draw(ints(0_usize, 2))).map(|field| {
                     let stated: BTreeSet<usize> = (0..MARKINGS.len())

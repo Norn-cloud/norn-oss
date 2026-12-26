@@ -34,6 +34,19 @@ pub struct TypeWire {
     pub markings: Vec<MarkingId>,
     #[serde(default)]
     pub properties: Vec<NamedWire>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityLinks {
+    #[serde(default)]
+    pub object_type: Option<LinksWire>,
+    #[serde(default)]
+    pub object_type_extension: Option<LinksWire>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LinksWire {
     #[serde(default)]
     pub links: Vec<LinkWire>,
 }
@@ -282,8 +295,6 @@ pub struct ExtensionWire {
     pub target: String,
     #[serde(default)]
     pub properties: Vec<NamedWire>,
-    #[serde(default)]
-    pub links: Vec<LinkWire>,
 }
 
 #[derive(Debug, Deserialize)]
