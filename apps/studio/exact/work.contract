@@ -925,6 +925,10 @@ component WorkInbox
     visit(active, id)
   action openPage
     visit(active, currentRow)
+  action holdIntake(id: string)
+    if id != ""
+      inspecting = active
+      selected = id
   view
     if message != ""
       WorkNotice(message=message, receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
@@ -959,7 +963,7 @@ component WorkInbox
                 if !compact
                   match first(inboxes.filter(i => i.id == active))
                     case some(group)
-                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done)
+                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, holdIntake=holdIntake)
                     case none
                       column flex=1 align-items="center" justify-content="center" padding=28 gap=12
                         if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1113,6 +1117,7 @@ component WorkBoard
   state setup = ""
   state composing = false
   state showViews = false
+  state intakeId = ""
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, "", term, start, filter) as shape WorkQueue else empty()
   resource changes = workStream(app.id, pin, "") as shape StreamUpdate else empty()
@@ -1121,10 +1126,13 @@ component WorkBoard
   task followBoard when current(changes) and changes.state != "revoked" and changes.sequence > 1 key=changes.sequence
     change(reread)
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
-  derive activeId = mode != "" ? "" : selected != "" ? selected : compact ? "" : firstId
+  derive activeId = mode != "" ? "" : selected != "" ? selected : compact ? "" : intakeId != "" ? intakeId : firstId
   derive autoImport = current(board) and board.available and board.all == 0 and board.imports and board.offers.length == 0
   derive startHere = current(board) and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1
   derive showPane = activeId != "" or mode != "" or autoImport
+  derive revoked = current(changes) and changes.state == "revoked"
+  derive offline = failed(changes) or failed(board) or (current(board) and !board.available)
+  derive importing = mode == "import" or (intakeId != "" and intakeId == activeId)
   derive activeMetric = match first(board.metrics.filter(m => m.id == filter)) { case some(m) => m.label, case none => "" }
   action dismiss
     notice = ""
@@ -1136,12 +1144,16 @@ component WorkBoard
     showViews = false
   action refreshWork
     dismiss()
-    clearMode()
+    if !importing
+      clearMode()
     refresh board
   action reread
     refresh board
-  action afterImport(outcome: string)
+  action beginImport
     mode = "import"
+  action holdIntake(id: string)
+    intakeId = id
+  action afterImport(outcome: string)
     refresh board
   action seeQueue
     chooseFilter(board.waiting > 0 ? "attention" : "all")
@@ -1152,11 +1164,14 @@ component WorkBoard
     last = ""
     start = 0
     requestedFilter = ""
+    intakeId = ""
     dismiss()
     clearMode()
   task followPage when true key=app.id
     change(switchPage)
   action positionRecord
+    if selected != intakeId and (compact or selected != "")
+      intakeId = ""
     if compact and selected != ""
       focus("work-back")
     else if compact and notice == "" and last != "" and board.rows.map(r => r.id).includes(last)
@@ -1168,6 +1183,7 @@ component WorkBoard
     reload()
   action openRecord(id: string)
     last = id
+    intakeId = ""
     clearMode()
     dismiss()
     if selected != id
@@ -1178,12 +1194,14 @@ component WorkBoard
   action list
     if current(board)
       start = board.start
+    intakeId = ""
     clearMode()
     if selected != ""
       visit(app.id, "")
   action back
     if current(board)
       start = board.start
+    intakeId = ""
     clearMode()
     if selected != ""
       returnToList(app.id)
@@ -1236,7 +1254,7 @@ component WorkBoard
   view
     if notice != ""
       WorkNotice(message=notice, receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-    if failed(changes) or (current(changes) and changes.state == "revoked") or failed(board) or (current(board) and !board.available)
+    if revoked or (offline and !importing)
       WorkOffline(reloadApp=reloadApp)
     else
       if current(board) and board.incomplete
@@ -1246,7 +1264,7 @@ component WorkBoard
             image glyph("refresh") class=IconControl aria-hidden=true
             text "Refresh"
       row flex=1 min-width=0 min-height=0
-        column class=WorkDirectory display=(compact and showPane ? "none" : "flex")
+        column class=WorkDirectory display=(offline or (compact and showPane) ? "none" : "flex")
           column class=Workspace flex=1 min-height=0 overflow="hidden"
             row align-items="center" gap=3 padding="11px 0" padding-inline="19 12" min-height=32 flex-shrink=0
               text app.title font="type.strong" role="heading" aria-level=(!compact and activeId != "" ? 2 : 1) flex=1 min-width=0 overflow-wrap="anywhere"
@@ -1345,22 +1363,22 @@ component WorkBoard
         if !compact or showPane
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             if activeId != ""
-              WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done)
+              WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, holdIntake=holdIntake)
             else if !current(board)
               if compact and showPane
                 column flex=1 min-width=0 min-height=0
                   WorkLoadingRows(label="Loading records")
-            else if board.available and (!compact or showPane)
+            else if (board.available or importing) and (!compact or showPane)
               scroll flex=1 min-height=0 min-width=0 testId="work-scroll"
                 column class=WorkCanvas
                   if mode != "create" and (!startHere or mode == "import")
                     row align-items="center" gap=12
                       text (mode == "import" or autoImport ? board.sampleImport ? "Import sample records" : "Import records" : "Queue overview") font="type.stat" role="heading" aria-level=2 flex=1
                       if mode != "" and !autoImport
-                        button class=WorkIcon press=clearMode aria-label=(mode == "import" ? "Close import" : "Close") title="Close"
+                        button class=WorkIcon press=clearMode aria-label=(mode == "import" ? "Close import" : "Close") title="Close" testId=(mode == "import" ? "work-close-import" : "work-close-pane")
                           image glyph("close") class=IconControl aria-hidden=true
-                  if board.imports and (mode == "import" or autoImport)
-                    ImportRecords(page=app.id, pin=pin, practice=board.sampleImport, linkedSource=board.linkedSource, hint=board.importHint, refreshWork=afterImport, finish=seeQueue, finishLabel="Open queue")
+                  if mode == "import" or autoImport
+                    ImportRecords(page=app.id, pin=pin, practice=board.sampleImport, linkedSource=board.linkedSource, hint=board.importHint, begin=beginImport, refreshWork=afterImport, finish=seeQueue, finishLabel="Open queue")
                   else if mode == "create"
                     match first(board.offers.filter(o => o.id == setup))
                       case some(step)
@@ -1640,29 +1658,33 @@ component WorkRecord
     openRecord: action
     back: action
     done: action
+    holdIntake: action
   resource writing = exactPage() as shape Writing
   state tab = "overview"
   state offer = ""
   state chosenAt = ""
   state initialChoice = ""
   state markedField = ""
-  state importing = false
+  state intakeFor = ""
   state importOutcome = ""
   resource info = workQueue(page, pin, recordId, term, start, filter) when recordId != "" as shape WorkQueue else empty()
   resource changes = workStream(page, pin, recordId) when recordId != "" as shape StreamUpdate else empty()
+  derive revoked = current(changes) and changes.state == "revoked"
+  derive importing = intakeFor != "" and intakeFor == page + ":" + recordId
   resource activity = workActivity(page, pin, recordId) when tab == "history" and current(info) and info.available and info.detail.length == 1 as shape RecordActivity else empty()
   task followDetail when current(changes) and changes.state != "revoked" and changes.sequence > 1 key=changes.sequence
     change(reread)
   action jumpMarker(id: string)
     scrollIntoView("work-event-" + id, block="nearest", behavior="instant")
   action reset
-    initialChoice = ""
-    markedField = ""
-    tab = "overview"
-    importing = false
-    offer = ""
-    chosenAt = ""
-    scrollIntoView("work-top", block="start", behavior="instant")
+    if !importing
+      initialChoice = ""
+      markedField = ""
+      tab = "overview"
+      intakeFor = ""
+      offer = ""
+      chosenAt = ""
+      scrollIntoView("work-top", block="start", behavior="instant")
   task followRecord when current(info) and info.available key=(page + ":" + recordId)
     change(reset)
   action refreshWork
@@ -1693,9 +1715,13 @@ component WorkRecord
         reread()
   action cancel
     offer = ""
-    importing = false
+    intakeFor = ""
+    holdIntake("")
+  action beginIntake
+    holdIntake(recordId)
   action intake
-    importing = true
+    intakeFor = page + ":" + recordId
+    beginIntake()
     importOutcome = ""
     offer = ""
   action afterIntake(outcome: string)
@@ -1733,16 +1759,17 @@ component WorkRecord
               button class=WorkLink press=openRecord(info.next, info.nextStart)
                 text "Next case"
                 image glyphDir("forward", writing.dir) font-size=13 aria-hidden=true
-        if failed(changes) or (current(changes) and changes.state == "revoked") or failed(info) or (current(info) and !info.available)
+        if revoked or (!importing and (failed(changes) or failed(info) or (current(info) and !info.available)))
           WorkOffline(reloadApp=reloadApp)
         else if !current(info)
           WorkLoadingRows(label="Loading record")
         else
           match first(info.detail)
             case none
-              text "This record is unavailable. Return to the queue to see your current work." role="status" font="type.row"
-              button class=WorkButton press=back align-self="flex-start"
-                text "Return to queue"
+              if !importing
+                text "This record is unavailable. Return to the queue to see your current work." role="status" font="type.row"
+                button class=WorkButton press=back align-self="flex-start"
+                  text "Return to queue"
             case some(record)
               row gap=14 align-items="center" min-width=0 flex-wrap="wrap"
                 WorkRecordLabel(initials=record.initials, title=record.title, reference=record.id, tone=record.tone, status=record.status, owner=record.owner, sample=false)
@@ -1774,13 +1801,17 @@ component WorkRecord
                   button class=WorkButton press=reread disabled=pending(info) testId="record-incomplete-refresh"
                     image glyph("refresh") class=IconControl aria-hidden=true
                     text "Refresh"
-              if importing
-                row align-items="center"
-                  text "Statement" font="type.strong" flex=1
-                  button class=WorkLink press=finishIntake
-                    text "Close import"
-                ImportRecords(page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, refreshWork=afterIntake, finish=finishIntake, finishLabel="Return to record")
-              else if offer != "" and chosenAt == info.stamp
+          if importing
+            row align-items="center"
+              text "Statement" font="type.strong" flex=1
+              button class=WorkLink press=finishIntake testId="work-close-import"
+                text "Close import"
+            ImportRecords(page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, begin=beginIntake, refreshWork=afterIntake, finish=finishIntake, finishLabel="Return to record")
+          match first(info.detail)
+            case none
+              view height=0
+            case some(record)
+              if !importing and offer != "" and chosenAt == info.stamp
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)
                     WorkSteps(initial=initialChoice, page=page, pin=pin, recordId=record.id, stamp=info.stamp, step=step, done=complete, close=cancel, again=reread)
@@ -1986,6 +2017,7 @@ component ImportRecords
     practice: bool
     hint: string
     linkedSource: string
+    begin: action
     refreshWork: action
     finish: action
     finishLabel: string
@@ -2002,6 +2034,7 @@ component ImportRecords
   derive approval = match plan { case some(result) => result.proof, case none => "" }
   derive settled = match saved { case some(result) => result.outcome, case none => "" }
   action picked(files: Picked[])
+    begin()
     match files.at(0)
       case some(file)
         pathName = file.path
@@ -2016,6 +2049,7 @@ component ImportRecords
         plan = none
   action useSource
     if !waiting and linkedSource != ""
+      begin()
       sourceKind = "records"
       upload = false
       pasteMode = false
@@ -2025,6 +2059,7 @@ component ImportRecords
       saved = none
       send plan = inspectImport(page, pin, "", "", "records")
   action useSample
+    begin()
     upload = false
     pasteMode = false
     sourceKind = "sample"
@@ -2035,6 +2070,7 @@ component ImportRecords
     send plan = inspectImport(page, pin, "", "", "sample")
   action changeMode(paste: bool)
     if sourceKind != "file" or paste != pasteMode or (!paste and practice and !upload)
+      begin()
       upload = !paste
       pasteMode = paste
       sourceKind = "file"
@@ -2044,6 +2080,7 @@ component ImportRecords
       saved = none
       plan = none
   action edit(value: string)
+    begin()
     pasted = value
     sourceKind = "file"
     saved = none
@@ -2054,6 +2091,7 @@ component ImportRecords
       send plan = inspectImport(page, pin, "", pasted, "file")
   action save
     if !waiting and approval != ""
+      begin()
       send saved = recordImport(page, pin, pathName, pasted, sourceKind, approval)
   action complete
     plan = none
