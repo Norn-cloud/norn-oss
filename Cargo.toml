@@ -230,7 +230,8 @@ opt-level = 2
 [profile.release]
 overflow-checks = true
 strip = "symbols"
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 
 [profile.release.package."*"]
 overflow-checks = false

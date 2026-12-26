@@ -198,6 +198,10 @@ impl<E: SqlEngine> DevHost<E> {
         }
     }
 
+    pub(crate) fn compiled_pack(&self) -> Option<Arc<crate::pack_registry::CompiledPack>> {
+        self.compiled_pack.read().ok()?.as_ref().map(Arc::clone)
+    }
+
     pub(crate) fn compiled_pack_for_receipt(
         &self,
         receipt_sha256: &str,
