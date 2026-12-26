@@ -175,7 +175,6 @@ export function reviewLookup(rows: unknown, query: unknown) {
 }
 
 export type DirectoryRow = ReviewIndexRow & { type: string; version: number }
-export const embeddingPin = Object.freeze({model_id:"embeddinggemma",dims:256,metric:"cosine"} as const)
 type DirectorySend = (path: string, init: RequestInit) => Promise<Response>
 const directoryKey = (row: Pick<DirectoryRow,"type" | "id" | "version">) => JSON.stringify([row.type,row.id,row.version])
 
@@ -189,7 +188,7 @@ export async function rankedDirectory(rows: readonly DirectoryRow[], query: stri
   const text = query.trim().replace(/^@/, "")
   if (!send || !text || text.length > 200) return hits
   const response = await send("/v2/search/query", {
-    method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({text,embedding:embeddingPin}),
+    method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({text}),
     ...(signal ? {signal} : {}),
   }).catch(() => undefined)
   if (response && [401,403,409].includes(response.status)) throw Error("Directory access changed")

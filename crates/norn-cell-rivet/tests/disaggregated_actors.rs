@@ -248,9 +248,12 @@ fn router_parses_specialized_actor_targets_and_rejects_traversal() {
         }
     );
 
-    let search = parse_route_target("/v2/search/query", "orgId=org_acme&environmentId=prod")
-        .expect("valid search query route");
+    let search = parse_route_target("/v2/search/index", "orgId=org_acme&environmentId=prod")
+        .expect("valid search index route");
     assert_eq!(search, RouteTarget::Search(demo_scope()));
+    let live = parse_route_target("/v2/search/query", "orgId=org_acme&environmentId=prod")
+        .expect("valid live search route");
+    assert_eq!(live, RouteTarget::Cell(demo_scope()));
 
     let analytics = parse_route_target("/v2/analytics/range", "orgId=org_acme&environmentId=prod")
         .expect("valid analytics range route");
@@ -304,7 +307,7 @@ fn router_parses_specialized_actor_targets_and_rejects_traversal() {
     }
 
     assert!(
-        parse_route_target("/v2/search/query", "orgId=../escape&environmentId=prod").is_err(),
+        parse_route_target("/v2/search/index", "orgId=../escape&environmentId=prod").is_err(),
         "expected invalid orgId query param to be rejected"
     );
 }
@@ -328,7 +331,7 @@ async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()
         },
     ));
     for (method, path) in [
-        ("POST", "/v2/search/query?orgId=org_acme&environmentId=prod"),
+        ("POST", "/v2/search/index?orgId=org_acme&environmentId=prod"),
         ("GET", "/v2/agents/status?orgId=org_acme&environmentId=prod"),
         (
             "GET",
@@ -1328,13 +1331,13 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     );
     let target = RouteTarget::Search(demo_scope());
     for (role, route, env, expected) in [
-        ("viewer", "query", "prod", true),
+        ("viewer", "query", "prod", false),
         ("viewer", "index", "prod", false),
         ("admin", "index", "prod", true),
         ("admin", "query", "dev", false),
         ("admin", "unknown", "prod", false),
         ("admin", "projections", "prod", false),
-        ("member", "query", "prod", true),
+        ("member", "query", "prod", false),
     ] {
         headers.insert("authorization", issue(role).parse()?);
         let uri = format!("/v2/search/{route}?orgId=org_acme&environmentId={env}").parse()?;

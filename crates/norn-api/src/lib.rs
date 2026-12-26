@@ -47,6 +47,8 @@ pub mod routes;
 pub mod runtime;
 pub mod science_routes;
 pub mod scope;
+pub mod search_lexicon;
+pub mod search_routes;
 #[cfg(not(target_arch = "wasm32"))]
 mod seen;
 pub mod timer_service;

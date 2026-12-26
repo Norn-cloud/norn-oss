@@ -293,12 +293,16 @@ impl<E: SqlEngine> HostStore<E> {
     pub fn has_unproven_records(&self) -> bool {
         let proofs = self.record_proofs.borrow();
         self.has_uncounted_records()
+            || self.has_unindexed_records()
             || !proofs.serves(self.model.model_hash())
             || (!proofs.again && !matches!(proofs.walk, Walk::Rested { .. }))
     }
 
     pub fn prove_next_records(&self, now_ms: u64) -> Result<ProofStep, CellError> {
         if let Some(step) = self.count_next_records(now_ms)? {
+            return Ok(step);
+        }
+        if let Some(step) = self.index_next_records(now_ms)? {
             return Ok(step);
         }
         let receipts = RefCell::default();

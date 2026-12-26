@@ -40,7 +40,7 @@ pub(crate) struct RecordGroup {
 }
 
 type Groups = BTreeMap<RecordGroup, u64>;
-type RecordGroups = Vec<(String, Option<RecordGroup>)>;
+pub(crate) type RecordGroups = Vec<(String, Option<RecordGroup>)>;
 type Seals = BTreeMap<String, String>;
 type SavedCounts = (BTreeMap<String, Root>, Seals);
 type GroupedTypes = BTreeMap<String, Option<GroupedType>>;
@@ -109,12 +109,12 @@ pub(crate) enum KeptGroups {
     NotKept,
 }
 
-enum Which<'a> {
+pub(crate) enum Which<'a> {
     After(&'a str),
     These(&'a BTreeSet<String>),
 }
 
-fn counted_type(name: &str) -> bool {
+pub(crate) fn counted_type(name: &str) -> bool {
     !name.starts_with("norn.")
 }
 
@@ -240,7 +240,7 @@ impl KeptCounts {
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    fn counted_roots(&self) -> BTreeSet<String> {
+    pub(crate) fn counted_roots(&self) -> BTreeSet<String> {
         self.model
             .object_types()
             .map(|object| object.name.as_str())
@@ -250,7 +250,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .collect()
     }
 
-    fn record_groups(&self, root: &str, which: &Which<'_>) -> Result<RecordGroups, CellError> {
+    pub(crate) fn record_groups(
+        &self,
+        root: &str,
+        which: &Which<'_>,
+    ) -> Result<RecordGroups, CellError> {
         if crate::history_selection::storage_root(root, self.model.chain(root)?) != Some(root) {
             return Err(CellError::UnknownObjectType(root.to_owned()));
         }
@@ -374,7 +378,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    fn counting_rules(&self) -> Result<String, CellError> {
+    pub(crate) fn counting_rules(&self) -> Result<String, CellError> {
         let definitions = HostReader::new(&self.conn, &self.model).active_definitions_identity()?;
         canonical_json(&(self.model.model_hash(), definitions))
     }

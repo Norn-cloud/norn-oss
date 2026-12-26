@@ -4,6 +4,7 @@ use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_checker::goal::weighted_score;
 use norn_ir::v2::goal::{GoalIr, GoalObjective};
+use norn_ir::v2::view::ViewIrV2;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -70,6 +71,30 @@ fn refused(reason: &str) -> Refusal {
     .with_category(RefusalCategory::Precondition)
 }
 
+pub(crate) fn admits_objectives(
+    goal: &GoalIr,
+    view: &ViewIrV2,
+    closed: &[String],
+) -> Result<(), Refusal> {
+    let mut measured = goal
+        .objectives
+        .iter()
+        .filter(|objective| objective.view == view.view_id);
+    if measured
+        .clone()
+        .any(|objective| closed.contains(&objective.column))
+    {
+        return Err(withheld());
+    }
+    let current = view.access.as_deref() == Some(goal.access.as_str())
+        && measured.all(|objective| objective.measure(view).is_some());
+    if current {
+        Ok(())
+    } else {
+        Err(snapshot_moved())
+    }
+}
+
 fn read<E: SqlEngine>(
     host: &DevHost<E>,
     caller: (&ScopeQuery, Option<&str>),
@@ -85,19 +110,8 @@ fn read<E: SqlEngine>(
         page,
         access,
         |index, view, rows, _| {
-            if goal.objectives.iter().any(|objective| {
-                objective.view == view_id && rows.withheld.contains(&objective.column)
-            }) {
-                return Err(withheld());
-            }
-            let current = index.goal(&goal.goal_id) == Some(goal)
-                && view.access.as_deref() == Some(goal.access.as_str())
-                && goal
-                    .objectives
-                    .iter()
-                    .filter(|objective| objective.view == view_id)
-                    .all(|objective| objective.measure(view).is_some());
-            if current {
+            admits_objectives(goal, view, &rows.withheld)?;
+            if index.goal(&goal.goal_id) == Some(goal) {
                 Ok(rows)
             } else {
                 Err(snapshot_moved())
