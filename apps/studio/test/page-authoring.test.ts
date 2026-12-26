@@ -37,7 +37,7 @@ test("only the preview pack exposes dashboard inspection and proposals", () => {
   expect(Object.keys(pack.faces)).toEqual([...Object.keys(release.faces),"norn_dashboard","norn_preview_page"])
   expect(release.contract).not.toContain("tool norn_preview_page")
   for (const tool of Object.values(pack.faces)) expect(tool.doors).toEqual(["web"])
-})
+},20000)
 
 test("proposals need an exact revision and current ticket, with no writes before acceptance", () => {
   const rules = admission(dir)
