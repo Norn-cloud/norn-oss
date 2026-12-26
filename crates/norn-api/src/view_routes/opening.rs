@@ -325,3 +325,40 @@ fn record<E: SqlEngine>(
         },
     })
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{OPENING_ATTEMPTS, OPENING_RECORDS, settled_within, snapshot_moved};
+
+    #[hegel::test(crate::hegel_cases(400))]
+    fn tries_end_at_the_shared_limit_and_small_openings_keep_all_of_them(tc: hegel::TestCase) {
+        let largest = tc.draw(crate::ints(1_usize, 90_000));
+        let passes: [usize; OPENING_ATTEMPTS] =
+            std::array::from_fn(|_| tc.draw(crate::ints(0_usize, largest)));
+        let settles = tc.draw(crate::ints(1_usize, 12));
+        let mut tries = 0_usize;
+        let mut total = 0_usize;
+        let result = settled_within(|read| {
+            assert!(tries < OPENING_ATTEMPTS);
+            let pass = passes.get(tries).copied().unwrap_or(0);
+            assert!(total < OPENING_RECORDS || tries == 0);
+            total = total.saturating_add(pass);
+            read.set(read.get().saturating_add(pass));
+            tries = tries.saturating_add(1);
+            if tries == settles {
+                Ok(tries)
+            } else {
+                Err(snapshot_moved())
+            }
+        });
+        let longest = passes.iter().copied().max().unwrap_or(0);
+        assert!(total <= OPENING_RECORDS.saturating_add(longest));
+        assert_eq!(result.is_ok(), tries == settles);
+        if result.is_err() {
+            assert!(tries == OPENING_ATTEMPTS || total >= OPENING_RECORDS);
+        }
+        if passes.iter().sum::<usize>() < OPENING_RECORDS {
+            assert_eq!(tries, settles.min(OPENING_ATTEMPTS));
+        }
+    }
+}

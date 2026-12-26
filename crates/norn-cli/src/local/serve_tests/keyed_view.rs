@@ -46,6 +46,30 @@ fn insert(index: u32) -> String {
     .to_string()
 }
 
+type Ask<'a> = &'a dyn Fn(&str, &str, &str, u16) -> Test<Value>;
+
+fn open(call: Ask<'_>, role: &str, view: &Value, status: u16) -> Test<Value> {
+    static KEYS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let key = KEYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let body = json!({"views": [view], "purpose": "review", "idempotencyKey": key.to_string()});
+    let answer = call(role, "/v1/views/reveal", &body.to_string(), status)?;
+    if status != 200 {
+        return Ok(answer);
+    }
+    let entry = answer.pointer("/receipt/commitSeq").and_then(Value::as_u64);
+    let read = answer.get("snapshotVersion").and_then(Value::as_u64);
+    assert!(read.is_some() && entry > read, "{answer}");
+    let actor = format!("user:{role}");
+    assert_eq!(answer.pointer("/receipt/actor"), Some(&json!(actor)));
+    let view = answer.pointer("/views/0").cloned().ok_or("no view")?;
+    assert_eq!(view.get("snapshotVersion"), answer.get("snapshotVersion"));
+    Ok(view)
+}
+
+fn located(reference: &str) -> Value {
+    json!({"viewId": "archive.located", "key": {"region": "west", "reference": reference}})
+}
+
 fn run(check: impl FnOnce(&dyn Fn(&str, &str, &str, u16) -> Test<Value>) -> Test) -> Test {
     run_with(ARCHIVE, check)
 }
@@ -185,23 +209,24 @@ export const regrade = Norn.action(d, { id: "regrade", pins: { mandate: Mandate 
 #[test]
 fn view_lookup_preserves_snapshot_projection_filter_and_clearance() -> Test {
     run(|call| {
-        let list = call("clerk", "/v1/views/archive.located", "", 200)?;
+        for (path, body) in [("/v1/views/archive.located", ""), (LOOKUP, KEY)] {
+            let closed = call("clerk", path, body, 403)?;
+            assert_eq!(closed.get("code"), Some(&json!("view.reveal_required")));
+        }
+        let list = open(call, "clerk", &json!({"viewId": "archive.located"}), 200)?;
         assert_eq!(list.pointer("/rows/0/reference"), Some(&json!("R1")));
-        let found = call("clerk", LOOKUP, KEY, 200)?;
+        let found = open(call, "clerk", &located("R2"), 200)?;
         assert_eq!(found.get("limit"), Some(&json!(1)));
         assert_eq!(
             found.get("rows"),
             Some(&json!([{"region":"west", "reference":"R2", "channel":"opened", "position":2}]))
         );
-        assert!(found.get("receipt").is_none());
-        assert!(found.get("snapshotVersion").is_some());
-        assert_eq!(found.get("snapshotVersion"), list.get("snapshotVersion"));
         assert_eq!(found.get("fieldMarkings"), list.get("fieldMarkings"));
         for reference in ["R0", "absent", "R2' OR '1'='1"] {
             let query = json!({"key": {"region":"west","reference":reference}}).to_string();
-            let missing = call("clerk", LOOKUP, &query, 200)?;
+            let missing = open(call, "clerk", &located(reference), 200)?;
             assert_eq!(missing.get("rows"), Some(&json!([])));
-            assert_eq!(missing.get("snapshotVersion"), found.get("snapshotVersion"));
+            assert_eq!(missing.get("fieldMarkings"), found.get("fieldMarkings"));
             for role in ["assistant", "guest"] {
                 let absent = call(role, LOOKUP, &query, 403)?;
                 let existing = call(role, LOOKUP, KEY, 403)?;
@@ -227,8 +252,14 @@ fn view_lookup_refuses_non_keys_hidden_fields_and_aggregate_views() -> Test {
             r#"{"key":{"hidden":"secret-2"}}"#,
             r#"{"key":{"region":"a-value-longer-than-thirty-two-bytes","reference":"R2"}}"#,
         ] {
-            let response = call("clerk", LOOKUP, invalid, 400)?;
-            assert!(response.get("rows").is_none());
+            let fields = invalid.strip_prefix('{').ok_or("no key")?;
+            for view in ["archive.located", "archive.groups"] {
+                let body = format!(
+                    r#"{{"views":[{{"viewId":"{view}",{fields}],"purpose":"p","idempotencyKey":"k"}}"#
+                );
+                let response = call("clerk", "/v1/views/reveal", &body, 400)?;
+                assert!(response.get("views").is_none());
+            }
         }
         call("clerk", "/v1/views/archive.groups/lookup", KEY, 400)?;
         Ok(())
@@ -253,26 +284,54 @@ fn signed_view_reads_intersect_the_selected_policy_with_row_and_marking_access()
             ("auditor", list, desk),
             ("clerk", desk, list),
         ] {
-            let visible = call(role, allowed, "", 200)?;
+            let closed = call(role, allowed, "", 403)?;
+            assert_eq!(closed.get("code"), Some(&json!("view.reveal_required")));
+            let id = |path: &str| json!({"viewId": path.trim_start_matches("/v1/views/")});
+            let visible = open(call, role, &id(allowed), 200)?;
             assert!(visible.pointer("/rows/0/reference").is_some());
+            let denied = open(call, role, &id(blocked), 403)?;
+            assert_eq!(denied.get("code"), Some(&json!("authz.denied")));
             let denied = call(role, blocked, "", 403)?;
             assert_eq!(denied.get("code"), Some(&json!("authz.denied")));
             assert!(denied.get("rows").is_none());
         }
-        let entry = call("auditor", lookup, KEY, 200)?;
-        assert_eq!(entry.pointer("/rows/0/reference"), Some(&json!("R2")));
-        let grouped = call("auditor", total, "", 200)?;
-        assert_eq!(grouped.get("snapshotVersion"), entry.get("snapshotVersion"));
-        let advice = call("auditor", planning, &decision, 200)?;
-        let snapshot = grouped
-            .get("snapshotVersion")
-            .and_then(Value::as_u64)
-            .ok_or("missing snapshot")?;
+        let mut entry = located("R2");
+        entry["viewId"] = json!("archive.reviewed");
+        let asked = json!({
+            "views": [entry, {"viewId": "archive.audited"}],
+            "purpose": "review", "idempotencyKey": "both"
+        });
+        let both = call("auditor", "/v1/views/reveal", &asked.to_string(), 200)?;
         assert_eq!(
-            advice.get("snapshotVersion"),
-            Some(&json!(snapshot.to_string()))
+            both.pointer("/views/0/rows/0/reference"),
+            Some(&json!("R2"))
         );
-        assert!(advice.get("certificateId").is_some());
+        assert_eq!(
+            both.pointer("/views/0/snapshotVersion"),
+            both.pointer("/views/1/snapshotVersion")
+        );
+        let planned = call("auditor", planning, &decision, 403)?;
+        assert_eq!(planned.get("code"), Some(&json!("view.withheld")));
+        for (views, status) in [
+            (json!([entry, {"viewId": "archive.located"}]), 403),
+            (json!([entry]), 409),
+            (json!([]), 400),
+            (json!([entry, entry]), 400),
+        ] {
+            let mut other = asked.clone();
+            other["views"] = views;
+            let refused = call("auditor", "/v1/views/reveal", &other.to_string(), status)?;
+            assert!(refused.get("views").is_none());
+        }
+        let again = call("auditor", "/v1/views/reveal", &asked.to_string(), 200)?;
+        assert_eq!(
+            again.pointer("/views/0/rows"),
+            both.pointer("/views/0/rows")
+        );
+        assert_ne!(
+            again.pointer("/receipt/commitSeq"),
+            both.pointer("/receipt/commitSeq")
+        );
         let missing = call("clerk", "/v1/views/archive.unknown", "", 403)?;
         assert_eq!(missing.get("code"), Some(&json!("authz.denied")));
         for (path, body) in [(lookup, KEY), (total, ""), (planning, decision.as_str())] {
@@ -280,7 +339,8 @@ fn signed_view_reads_intersect_the_selected_policy_with_row_and_marking_access()
             assert_eq!(denied.get("code"), Some(&json!("authz.denied")));
             assert!(denied.get("snapshotVersion").is_none());
         }
-        call("observer", desk, "", 200)?;
+        let open_desk = open(call, "observer", &json!({"viewId": "archive.located"}), 200)?;
+        assert!(open_desk.pointer("/rows/0").is_some());
         for (path, body) in [
             (list, ""),
             (lookup, KEY),
@@ -307,19 +367,39 @@ fn the_view_policy_limits_identity_evidence_before_filtering_or_counting() -> Te
     assert!(!identity.contains("markings:"));
     assert!(identity.contains("hidden: marking("));
     run_with(&identity, |call| {
-        let open = call("observer", LOOKUP, KEY, 200)?;
-        assert_eq!(open.pointer("/rows/0/reference"), Some(&json!("R2")));
-        for (path, body) in [
-            ("/v1/views/archive.reviewed", ""),
-            ("/v1/views/archive.reviewed/lookup", KEY),
-            ("/v1/views/archive.audited", ""),
+        let closed = call("observer", LOOKUP, KEY, 403)?;
+        assert_eq!(closed.get("code"), Some(&json!("view.reveal_required")));
+        let desk = open(call, "observer", &located("R2"), 200)?;
+        assert_eq!(desk.pointer("/rows/0/reference"), Some(&json!("R2")));
+        let mut entry = located("R2");
+        entry["viewId"] = json!("archive.reviewed");
+        for (path, body, view) in [
+            (
+                "/v1/views/archive.reviewed",
+                "",
+                json!({"viewId": "archive.reviewed"}),
+            ),
+            ("/v1/views/archive.reviewed/lookup", KEY, entry),
+            (
+                "/v1/views/archive.audited",
+                "",
+                json!({"viewId": "archive.audited"}),
+            ),
         ] {
-            let full = call("auditor", path, body, 200)?;
+            let closed = call("auditor", path, body, 403)?;
+            assert_eq!(closed.get("code"), Some(&json!("view.reveal_required")));
+            assert!(closed.get("rows").is_none());
+            let full = open(call, "auditor", &view, 200)?;
             assert!(full.pointer("/rows/0").is_some());
-            let hidden = call("observer", path, body, 200)?;
-            assert_eq!(hidden.get("rows"), Some(&json!([])));
-            assert_eq!(hidden.get("snapshotVersion"), full.get("snapshotVersion"));
-            assert_eq!(full, call("auditor", path, body, 200)?);
+            let again = open(call, "auditor", &view, 200)?;
+            assert_eq!(again.get("rows"), full.get("rows"));
+            for hidden in [
+                call("observer", path, body, 403)?,
+                open(call, "observer", &view, 403)?,
+            ] {
+                assert_eq!(hidden.get("code"), Some(&json!("view.withheld")));
+                assert!(hidden.get("rows").is_none());
+            }
         }
         Ok(())
     })
@@ -329,18 +409,17 @@ fn the_view_policy_limits_identity_evidence_before_filtering_or_counting() -> Te
 fn signed_aggregate_uses_every_authorized_page_at_the_view_snapshot() -> Test {
     run(|call| {
         let path = "/v1/views/archive.regional";
-        let initial = call("clerk", path, "", 200)?;
+        let regional = json!({"viewId": "archive.regional"});
+        let initial = open(call, "clerk", &regional, 200)?;
         assert_eq!(initial.pointer("/rows/0/total"), Some(&json!(3)));
         for index in 3..=257 {
             call("clerk", "/v2/actions/archive.insert", &insert(index), 200)?;
         }
-        let total = call("clerk", path, "", 200)?;
+        let total = open(call, "clerk", &regional, 200)?;
         assert_eq!(
             total.get("rows"),
             Some(&json!([{"region":"west","count":257,"total":33153,"first":1,"last":257}]))
         );
-        let key = call("clerk", LOOKUP, KEY, 200)?;
-        assert_eq!(key.get("snapshotVersion"), total.get("snapshotVersion"));
         assert_ne!(initial.get("snapshotVersion"), total.get("snapshotVersion"));
         for role in ["assistant", "guest"] {
             let denied = call(role, path, "", 403)?;
