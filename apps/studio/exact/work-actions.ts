@@ -7,7 +7,7 @@ import { recordBlocks } from "./record-blocks.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
-import { digest, recordInitials, timestamp } from "./work-items.ts"
+import { AccessEnded, digest, recordInitials, timestamp } from "./work-items.ts"
 import { currentWork, hideProtected, openWork, revealField, StaleSelection, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
@@ -151,7 +151,10 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
     if (incomplete || rows.length > 40 || expected > 0) steps.push({label:"Earlier changes",value:
       "Showing recorded steps from revision " + (expected + 1) + "."})
     return steps
-  } catch { return [unavailable] }
+  } catch (error) {
+    if (error instanceof AccessEnded) throw error
+    return [unavailable]
+  }
 }
 
 export async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
@@ -225,8 +228,10 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   return entries.sort((a,b) => Number(b.waiting + b.incoming > 0) - Number(a.waiting + a.incoming > 0))
 }
 
-export function unavailableQueue() {
-  return { labels:[], available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
+export function unavailableQueue(error: unknown) {
+  const denied = error instanceof AccessEnded
+  if (denied) hideProtected()
+  return { labels:[], available: false, denied, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], sampleImport:false, empty: "", detail: [], offers: [], stamp: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "" }
 }
 
@@ -289,7 +294,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }
   await work.check()
-  return { ...result, available: true, hideAfter: work.hideAfter }
+  return { ...result, available: true, denied: false, hideAfter: work.hideAfter }
 }
 
 function formValue(raw: unknown) {
