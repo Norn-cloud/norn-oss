@@ -81,6 +81,27 @@ projection at one snapshot. On success the client returns `row` and
 the result unknown. The snapshot version identifies the read and provides
 no authority to reveal a property or commit a change.
 
+## Open a view that has protected values
+
+A view with a protected column answers without that column and names it in
+`withheld`. If the view filters, sorts or groups by a protected value, the
+whole view is refused with `view.reveal_required`. `client.view` and
+`client.lookupView` refuse both cases, because the rows would be incomplete.
+
+A person who may see the values opens the view with a reason:
+
+```ts
+const opened = await client.revealViews(
+  [{ read: tills({ limit: 50 }) }, { read: counts(), key: { till: "T1" } }],
+  { purpose: "Month-end review", idempotencyKey: crypto.randomUUID() },
+)
+```
+
+One call opens up to eight views at one snapshot, or none of them. The cell
+records the person, the reason and the views before it returns the rows.
+Every call is recorded, also one with the same key. `revealViews` never runs
+on its own, so ask the person before you call it.
+
 ## Mix expressions with operators
 
 Within a compiled action, `E.dec("0.00")` can appear beside a decimal property

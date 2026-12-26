@@ -75,6 +75,28 @@ mod declassify {
             (band && m == "pii.salary/band") || (whole && m == "pii.salary")
         }
     }
+    fn open_view(
+        host: &norn_api::host::DevHost<NativeEngine>,
+        actor: &str,
+        limit: Option<u32>,
+    ) -> Result<norn_api::view_routes::opening::NornRevealedView, Refusal> {
+        let view = limit.map_or_else(
+            || json!({"viewId": "hr.v"}),
+            |limit| json!({"viewId": "hr.v", "limit": limit}),
+        );
+        let key = format!("{limit:?}");
+        let body = json!({"views": [view], "purpose": "review", "idempotencyKey": key});
+        let mut opened = norn_api::view_routes::opening::reveal_views(
+            host,
+            (&demo_query(), Some(actor)),
+            &body.to_string(),
+            &super::super::hosted_read::Mapping,
+        )?;
+        opened
+            .views
+            .pop()
+            .ok_or_else(|| Refusal::invalid("no view"))
+    }
     fn hr_docs(purpose: &str, raw_use: u8) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
         let mut docs: Vec<Value> =
             serde_json::from_str(include_str!("fixtures/v2_hr_declassify.json"))?;
@@ -175,30 +197,21 @@ mod declassify {
                 demo_scope(),
                 Grants([[true, false, false], [false; 3]]),
             )?;
-            let query = demo_query();
-            let run = |actor, limit| {
-                norn_api::view_routes::query_view(
-                    &host,
-                    (&query, Some(actor)),
-                    "hr.v",
-                    Some(limit),
-                    &super::super::hosted_read::Mapping,
-                )
-            };
+            let run = |actor, limit| open_view(&host, actor, Some(limit));
             let winner = json!({"dept":"alpha","high":true,"salary":120_000});
-            let answer = run("a", "1").map_err(super::refused)?;
+            let answer = run("a", 1).map_err(super::refused)?;
             assert_eq!(
                 serde_json::to_value(answer.rows)?,
                 json!([winner]),
                 "{count}"
             );
-            let tied = run("a", "2").map_err(super::refused)?;
+            let tied = run("a", 2).map_err(super::refused)?;
             assert_eq!(
                 serde_json::to_value(tied.rows)?,
                 json!([winner, {"dept":"zulu","high":true,"salary":100_000}]),
                 "{count}"
             );
-            assert!(run("b", "1").is_err_and(|error| error.code == "view.withheld"));
+            assert!(run("b", 1).is_err_and(|error| error.code == "view.withheld"));
         }
         Ok(())
     }
@@ -206,9 +219,27 @@ mod declassify {
     #[test]
     fn decisions_use_the_same_disclosure_boundary_as_views()
     -> Result<(), Box<dyn std::error::Error>> {
+        decide_over_periods(true)?;
+        decide_over_periods(false)
+    }
+
+    fn decide_over_periods(marked: bool) -> Result<(), Box<dyn std::error::Error>> {
         let mut docs: Vec<Value> = serde_json::from_str(
             &serde_json::to_string(&hr_docs("band", 0)?)?.replace("\"salary\"", "\"period\""),
         )?;
+        for path in [
+            "/payload/objectType/properties/1",
+            "/payload/extensions/norn.v2~11.0.0/object/properties/period",
+        ] {
+            let property = docs
+                .get_mut(1)
+                .and_then(|document| document.pointer_mut(path))
+                .and_then(Value::as_object_mut)
+                .ok_or("period")?;
+            if !marked {
+                property.remove("markings");
+            }
+        }
         let view = docs
             .get_mut(1)
             .and_then(|d| d.pointer_mut("/payload/extensions/norn.v2~11.0.0/views/0"))
@@ -252,14 +283,21 @@ mod declassify {
                 &super::super::hosted_read::Mapping,
             )
         };
+        if marked {
+            for actor in ["a", "b"] {
+                let refused = run(actor)
+                    .err()
+                    .map(|error| (error.code, error.explanation));
+                assert!(refused.is_some_and(|(code, reason)| {
+                    code == "view.withheld" && reason.ends_with("a plan or goal can't use it.")
+                }));
+            }
+            return Ok(());
+        }
         let answer = run("a").map_err(super::refused)?;
         assert_eq!(
             answer.pointer("/forecast/frontier/0/index"),
             Some(&json!(1))
-        );
-        assert_eq!(
-            run("b").err().map(|e| e.code),
-            Some("view.withheld".to_owned())
         );
         assert_eq!(run("a").map_err(super::refused)?, answer);
         Ok(())
@@ -293,35 +331,68 @@ mod declassify {
                 demo_query(),
                 &super::super::hosted_read::Mapping,
             );
+            let before = host.verified_head().map_err(super::refused)?.commits;
+            let mut openings = 0_u64;
             for actor in ["a", "b", "a"] {
                 let [rev, band, whole] = g.of(actor);
-                let ok = rev || (raw == 0 && (whole || (band && !export)));
+                let declared = whole || (band && !export);
+                let ok = rev || (raw == 0 && declared);
+                let row = |(_, dept, salary): (&str, &str, i64), high: bool, own: bool| {
+                    let mut row = serde_json::Map::new();
+                    row.insert("dept".into(), json!(dept));
+                    if high {
+                        row.insert("high".into(), json!(salary >= 100_000));
+                    }
+                    if own {
+                        row.insert("salary".into(), json!(salary));
+                    }
+                    row
+                };
                 match norn_api::view_routes::query_view(&host, (&q, Some(actor)), "hr.v", None, m) {
+                    Ok(read) => {
+                        assert!(raw < 2, "{actor} read rows a salary decides");
+                        let shown = ppl.map(|person| row(person, declared, false));
+                        assert_eq!(read.rows, shown.to_vec());
+                        let mut closed = Vec::new();
+                        if !declared {
+                            closed.push("high".to_owned());
+                        }
+                        if raw == 1 {
+                            closed.push("salary".to_owned());
+                        }
+                        assert_eq!(read.revealable, rev && !closed.is_empty());
+                        assert_eq!(read.withheld, closed);
+                    }
+                    Err(refusal) => {
+                        let code = if rev {
+                            "view.reveal_required"
+                        } else {
+                            "view.withheld"
+                        };
+                        assert!(raw >= 2);
+                        assert_eq!((refusal.status, refusal.code.as_str()), (403, code));
+                    }
+                }
+                match open_view(&host, actor, None) {
                     Err(e) if !ok => {
                         assert_eq!((e.status, e.code.as_str()), (403, "view.withheld"));
                     }
-                    Err(e) => assert!(raw == 3 && e.code != "view.withheld", "{e:?}"),
-                    Ok(ans) => {
-                        assert!(ok, "{actor} read a withheld view");
-                        if raw == 3 {
-                            continue;
-                        }
-                        let want: Vec<_> = ppl
-                            .into_iter()
-                            .filter(|p| raw != 2 || p.2 >= 100_000)
-                            .collect();
-                        assert_eq!(ans.rows.len(), want.len(), "{actor}");
-                        for (row, (_, d, s)) in ans.rows.iter().zip(want) {
-                            let got = (
-                                row.get("dept").and_then(Value::as_str),
-                                row.get("high").and_then(Value::as_bool),
-                                row.get("salary").and_then(Value::as_i64),
-                            );
-                            assert_eq!(got, (Some(d), Some(s >= 100_000), (raw == 1).then_some(s)));
+                    Err(e) => assert!(raw == 3 && e.code == "view.refused", "{e:?}"),
+                    Ok(answer) => {
+                        assert!(ok, "{actor} opened a withheld view");
+                        openings = openings.saturating_add(1);
+                        if raw != 3 {
+                            let full = ppl
+                                .into_iter()
+                                .filter(|p| raw != 2 || p.2 >= 100_000)
+                                .map(|p| row(p, true, raw == 1));
+                            assert_eq!(answer.rows, full.collect::<Vec<_>>(), "{actor}");
                         }
                     }
                 }
             }
+            let after = host.verified_head().map_err(super::refused)?.commits;
+            assert_eq!(after.saturating_sub(before), openings);
             Ok(())
         };
         let outcome = check();

@@ -263,6 +263,13 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     },
     RouteMeta {
         method: "POST",
+        template: "/v1/views/reveal",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
         template: "/v1/views/{viewId}/lookup",
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,

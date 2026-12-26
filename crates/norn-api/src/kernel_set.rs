@@ -12,7 +12,7 @@ mod accepted;
 
 #[cfg(test)]
 pub(crate) use accepted::installed_advice;
-pub(crate) use accepted::{AcceptedSet, AcceptedSets};
+pub(crate) use accepted::{Accepted, AcceptedSets, Submission};
 pub use norn_checker::admission_analysis::scope_reports;
 
 #[doc = r"```compile_fail,E0616
@@ -22,22 +22,41 @@ fn overwrite(mut admitted: norn_api::kernel_set::AdmittedSet) {
 ```"]
 #[derive(Debug, Clone)]
 pub struct AdmittedSet {
-    diagnostics: Vec<norn_checker::Diagnostic>,
+    admission: Admission,
     model: Model,
+}
+
+#[derive(Debug, Clone)]
+pub struct Admission {
+    diagnostics: Vec<norn_checker::Diagnostic>,
     canonical_set: String,
     receipt: String,
     receipt_sha256: String,
 }
 
-impl AdmittedSet {
-    #[must_use]
-    pub fn diagnostics(&self) -> &[norn_checker::Diagnostic] {
-        &self.diagnostics
-    }
+impl std::ops::Deref for AdmittedSet {
+    type Target = Admission;
 
+    fn deref(&self) -> &Admission {
+        &self.admission
+    }
+}
+
+impl AdmittedSet {
     #[must_use]
     pub const fn model(&self) -> &Model {
         &self.model
+    }
+
+    pub(crate) fn into_install(self, installed_at: u64) -> norn_cell::InstalledDefinitionInput {
+        self.admission.into_install(installed_at)
+    }
+}
+
+impl Admission {
+    #[must_use]
+    pub fn diagnostics(&self) -> &[norn_checker::Diagnostic] {
+        &self.diagnostics
     }
 
     #[must_use]
@@ -55,7 +74,7 @@ impl AdmittedSet {
         &self.receipt_sha256
     }
 
-    pub(crate) fn into_install(self, installed_at: u64) -> norn_cell::InstalledDefinitionInput {
+    fn into_install(self, installed_at: u64) -> norn_cell::InstalledDefinitionInput {
         norn_cell::InstalledDefinitionInput {
             canonical_set: self.canonical_set,
             registry: vec![],
@@ -283,14 +302,16 @@ fn admitted_set(
         .canonical_json()
         .map_err(|e| invalid("receipt")(&e))?;
     Ok(AdmittedSet {
-        diagnostics: checked.diagnostics,
         model,
-        canonical_set,
-        receipt_sha256: checked
-            .receipt
-            .content_sha256()
-            .map_err(|e| invalid("receipt digest")(&e))?,
-        receipt: String::from_utf8(receipt).map_err(|e| invalid("receipt")(&e))?,
+        admission: Admission {
+            diagnostics: checked.diagnostics,
+            canonical_set,
+            receipt_sha256: checked
+                .receipt
+                .content_sha256()
+                .map_err(|e| invalid("receipt digest")(&e))?,
+            receipt: String::from_utf8(receipt).map_err(|e| invalid("receipt")(&e))?,
+        },
     })
 }
 
@@ -944,10 +965,18 @@ pub fn admit_over(
     receipt: Option<&str>,
     added: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
-    let mut artifacts = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
+    let installed = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
+    admit_over_artifacts(&installed, receipt, added)
+}
+
+fn admit_over_artifacts(
+    installed: &[ArtifactEnvelope],
+    receipt: Option<&str>,
+    added: &[ArtifactEnvelope],
+) -> Result<AdmittedSet, KernelRefusal> {
     let base = match receipt {
-        Some(stored) => resolved_base_ids(stored, &artifacts).map_err(KernelRefusal::Invalid)?,
-        None if artifacts.is_empty() => BTreeSet::new(),
+        Some(stored) => resolved_base_ids(stored, installed).map_err(KernelRefusal::Invalid)?,
+        None if installed.is_empty() => BTreeSet::new(),
         None => {
             return Err(KernelRefusal::Invalid(
                 "retained definitions require their admission receipt before extension".to_owned(),
@@ -959,15 +988,18 @@ pub fn admit_over(
         .map(|artifact| artifact.artifact_id.as_str())
         .filter(|id| !base.contains(*id))
         .collect();
-    let installed = artifacts.clone();
-    artifacts.retain(|artifact| !replaced.contains(artifact.artifact_id.as_str()));
+    let mut artifacts: Vec<_> = installed
+        .iter()
+        .filter(|artifact| !replaced.contains(artifact.artifact_id.as_str()))
+        .cloned()
+        .collect();
     let retained = artifacts.len();
     artifacts.extend(added.iter().cloned());
     let (mut checked, values) = check_partition(&artifacts, |index, artifact| {
         index < retained && base.contains(&artifact.artifact_id)
     })?;
     if !checked.receipt.admitted
-        && let Ok((known, _)) = check_partition(&installed, |_, artifact| {
+        && let Ok((known, _)) = check_partition(installed, |_, artifact| {
             base.contains(&artifact.artifact_id)
         })
     {

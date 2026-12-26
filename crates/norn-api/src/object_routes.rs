@@ -30,7 +30,7 @@ use crate::{
 };
 use norn_cell::{
     HostReader, MAIN_WORLD, ObjectRecord,
-    disclosure::{KeptTotal, TotalState},
+    disclosure::{KeptTotal, ReadMarkings, TotalState},
     engine::SqlEngine,
 };
 
@@ -289,7 +289,7 @@ pub fn get_object_page<E: SqlEngine>(
                 &checked.catalog,
                 identity,
                 values,
-                &markings,
+                markings.by_field(),
             ));
             if records.len() == limit {
                 return Ok(project_object_page(
@@ -345,7 +345,12 @@ pub fn get_object<E: SqlEngine>(
         return Err(not_found());
     };
     Ok(project_object(
-        host, &actor, &catalog, identity, values, &markings,
+        host,
+        &actor,
+        &catalog,
+        identity,
+        values,
+        markings.by_field(),
     ))
 }
 
@@ -398,7 +403,7 @@ impl RowIdentity {
     }
 }
 
-pub(crate) type ObservedRow = Disclosure<RowIdentity, RowValues, BTreeMap<String, Vec<String>>>;
+pub(crate) type ObservedRow = Disclosure<RowIdentity, RowValues, ReadMarkings>;
 
 pub(crate) struct RowDisclosures {
     pub(crate) rows: Vec<ObservedRow>,

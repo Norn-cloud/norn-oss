@@ -61,6 +61,8 @@ mod later_markings;
 mod live_updates;
 #[cfg(not(target_arch = "wasm32"))]
 mod marked_links;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+mod opened_reports;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal_expected_version;

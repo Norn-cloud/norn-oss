@@ -5,8 +5,11 @@ use serde_json::{Value, json};
 const SOURCE: &str = include_str!("../../../tests/fixtures/v2/weighted_goal.ts");
 const EVALUATE: &str = "/v1/goals/ops.balance/evaluate";
 
-fn run(check: impl FnOnce(&dyn Fn(&str, &str, &str, u16) -> Test<Value>) -> Test) -> Test {
-    serve(SOURCE, &json!({}), |call| {
+fn run(
+    source: &str,
+    check: impl FnOnce(&dyn Fn(&str, &str, &str, u16) -> Test<Value>) -> Test,
+) -> Test {
+    serve(source, &json!({}), |call| {
         for (trip, travel, fare) in [("T1", "30", "100.00"), ("T2", "90", "50.00")] {
             let body = json!({
                 "ids": {"trip": trip},
@@ -37,14 +40,21 @@ fn column(answer: &Value, name: &str) -> Vec<Value> {
 
 #[test]
 fn a_goal_scores_its_objectives_under_declared_and_live_weights() -> Test {
-    run(|call| {
+    let source = SOURCE
+        .replace(r#"fare: T.protected("ops.private", T.decimal({"#, "fare: T.decimal({")
+        .replace(
+            "    })),\n  },\n  unique",
+            "    }),\n    note: T.protected(\"ops.private\", T.option(T.text({ maxBytes: 8 }))),\n  },\n  unique",
+        );
+    assert!(source.contains("fare: T.decimal(") && source.contains("note: "));
+    run(&source, |call| {
         let declared = call("clerk", EVALUATE, "{}", 200)?;
         assert_eq!(declared.get("goalId"), Some(&json!("ops.balance")));
         assert_eq!(
             declared.get("constraints"),
             Some(&json!(["ops.some_stops"]))
         );
-        assert_eq!(declared.get("markings"), Some(&json!(["ops.private"])));
+        assert_eq!(declared.get("markings"), Some(&json!([])));
         assert_eq!(column(&declared, "value"), ["150.00", "120", "2"]);
         assert_eq!(column(&declared, "unit"), ["EGP", "min", "trip"]);
         assert_eq!(column(&declared, "weight"), [4, 3, 1]);
@@ -77,12 +87,12 @@ fn a_goal_scores_its_objectives_under_declared_and_live_weights() -> Test {
 
 #[test]
 fn a_goal_is_refused_whole_when_one_objective_is_withheld() -> Test {
-    run(|call| {
+    run(SOURCE, |call| {
         call("assistant", "/v1/views/ops.totals", "", 200)?;
         call("assistant", "/v1/views/ops.takings", "", 403)?;
         let unknown = call("clerk", "/v1/goals/ops.missing/evaluate", "{}", 403)?;
         assert_eq!(unknown.get("code"), Some(&json!("goal.withheld")));
-        for role in ["assistant", "guest"] {
+        for role in ["clerk", "assistant", "guest"] {
             for body in [
                 "{}",
                 r#"{"weights":{"takings":0}}"#,

@@ -765,7 +765,8 @@ impl ArtifactPayload {
         }
     }
 
-    fn as_object_map(&self) -> &BTreeMap<String, JsonValue> {
+    #[must_use]
+    pub fn as_object_map(&self) -> &BTreeMap<String, JsonValue> {
         match self {
             Self::Entity(p)
             | Self::Relation(p)

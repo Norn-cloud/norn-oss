@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use http::StatusCode;
 mod authority;
+pub mod opening;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod pages;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
@@ -13,6 +14,8 @@ use crate::object_routes::{
 };
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_cell::MAIN_WORLD;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+use norn_cell::disclosure::ReadMarkings;
 use norn_cell::engine::SqlEngine;
 use norn_checker::carried_markings::CarriedMarkings;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
@@ -33,6 +36,8 @@ use norn_ir::v2::goal::GoalIr;
 use norn_ir::v2::view::ViewIrV2;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_ir::v2::view::ViewValue;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+use norn_olap_datafusion::snapshot_bus::{ArrowSnapshotBus, SnapshotTable};
 
 use crate::host::DevHost;
 use crate::object_routes::ObjectAccess;
@@ -72,6 +77,20 @@ fn text_key<'de, D: serde::Deserializer<'de>>(
 pub(crate) enum ViewRequest<'a> {
     Page(Option<&'a str>),
     Lookup(&'a NornViewLookup),
+    Open(
+        Option<u32>,
+        Option<&'a NornViewLookup>,
+        &'a std::cell::Cell<usize>,
+    ),
+}
+
+#[derive(Default)]
+pub struct ReadOf {
+    actor: String,
+    definitions: u64,
+    markings: BTreeSet<String>,
+    allowed: BTreeSet<String>,
+    found: Option<String>,
 }
 
 const EXT: &str = "norn.v2/1.0.0";
@@ -95,6 +114,12 @@ pub struct NornViewRows {
     #[doc = " The purposes each selected column's program declassifies under."]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reveal_purposes: BTreeMap<String, Vec<String>>,
+    #[doc = " The selected columns left out of every row because their values are protected."]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<String>,
+    #[doc = " The caller may open the view with every value (`POST /v1/views/reveal`)."]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub revealable: bool,
 }
 
 fn view_rows_schema() -> utoipa::openapi::schema::Array {
@@ -108,7 +133,7 @@ fn view_rows_schema() -> utoipa::openapi::schema::Array {
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-type DynamicMarkings = Option<BTreeMap<String, Vec<String>>>;
+type DynamicMarkings = Option<ReadMarkings>;
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 struct ViewScan {
@@ -382,7 +407,7 @@ pub fn query_view<E: SqlEngine>(
         view_id,
         ViewRequest::Page(limit),
         access,
-        |_, _, rows| Ok(rows),
+        |_, _, rows, _| Ok(rows),
     )
 }
 
@@ -417,7 +442,7 @@ pub fn lookup_view<E: SqlEngine>(
         view_id,
         ViewRequest::Lookup(&request),
         access,
-        |_, _, rows| Ok(rows),
+        |_, _, rows, _| Ok(rows),
     )
 }
 
@@ -488,67 +513,98 @@ pub fn query_decision<E: SqlEngine>(
     #[cfg(target_arch = "wasm32")]
     let target = BTreeMap::<String, ()>::new();
     let page = ViewRequest::Page(None);
-    with_view(host, caller, view_id, page, access, |index, view, rows| {
-        let actor = caller.1.ok_or_else(crate::authz::read_denied)?;
-        let mut slot = std::mem::take(&mut *index.decision.lock().map_err(Refusal::host)?);
-        if slot.actor != actor || slot.view != view_id {
-            slot = DecisionSlot {
-                actor: actor.to_owned(),
-                view: view_id.to_owned(),
-                cache: norn_checker::decision::DecisionCache::default(),
+    with_view(
+        host,
+        caller,
+        view_id,
+        page,
+        access,
+        |index, view, rows, _| {
+            if rows.withheld.contains(&goal.period) || rows.withheld.contains(&goal.count) {
+                return Err(plan_withheld());
+            }
+            let actor = caller.1.ok_or_else(crate::authz::read_denied)?;
+            let mut slot = std::mem::take(&mut *index.decision.lock().map_err(Refusal::host)?);
+            if slot.actor != actor || slot.view != view_id {
+                slot = DecisionSlot {
+                    actor: actor.to_owned(),
+                    view: view_id.to_owned(),
+                    cache: norn_checker::decision::DecisionCache::default(),
+                };
+            }
+            let evaluated = slot.cache.evaluate(&goal, view, &rows.rows);
+            *index.decision.lock().map_err(Refusal::host)? = slot;
+            let (forecast, blocker) = match evaluated {
+                Ok(forecast) => (Some(forecast), None),
+                Err(blocker) => (None, Some(blocker)),
             };
-        }
-        let evaluated = slot.cache.evaluate(&goal, view, &rows.rows);
-        *index.decision.lock().map_err(Refusal::host)? = slot;
-        let (forecast, blocker) = match evaluated {
-            Ok(forecast) => (Some(forecast), None),
-            Err(blocker) => (None, Some(blocker)),
-        };
-        let series = norn_ir::canonical::canonical_json_exact_of(&(
-            "seasonal-block-v1",
-            host.scope().key(),
-            actor,
-            view,
-            &rows.field_markings,
-            &rows.reveal_purposes,
-            &goal.period,
-            &goal.count,
-            goal.horizon,
-            goal.history_blocks,
-        ))
-        .map_err(Refusal::host)?;
-        let series_id = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(series));
-        let binding = norn_ir::canonical::canonical_json_exact_of(&(
-            "norn.capacity/1",
-            &series_id,
-            host.scope().key(),
-            actor,
-            &rows.view_id,
-            &target,
-            &rows.field_markings,
-            &rows.reveal_purposes,
-            &goal,
-            &forecast,
-            &blocker,
-        ))
-        .map_err(Refusal::host)?;
-        let certificate_id = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(binding));
-        Ok(serde_json::json!({
-            "format": "norn.capacity/1",
-            "certificateId": certificate_id,
-            "seriesId": series_id,
-            "actor": actor,
-            "scope": host.scope().key(),
-            "model": "seasonal-block-v1",
-            "viewId": rows.view_id,
-            "snapshotVersion": rows.snapshot_version.to_string(),
-            "fieldMarkings": rows.field_markings,
-            "revealPurposes": rows.reveal_purposes,
-            "population": goal.population,
-            "blocker": blocker,
-            "forecast": forecast,
-        }))
-    })
+            let series = norn_ir::canonical::canonical_json_exact_of(&(
+                "seasonal-block-v1",
+                host.scope().key(),
+                actor,
+                view,
+                &rows.field_markings,
+                &rows.reveal_purposes,
+                &goal.period,
+                &goal.count,
+                goal.horizon,
+                goal.history_blocks,
+            ))
+            .map_err(Refusal::host)?;
+            let series_id = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(series));
+            let binding = norn_ir::canonical::canonical_json_exact_of(&(
+                "norn.capacity/1",
+                &series_id,
+                host.scope().key(),
+                actor,
+                &rows.view_id,
+                &target,
+                &rows.field_markings,
+                &rows.reveal_purposes,
+                &goal,
+                &forecast,
+                &blocker,
+            ))
+            .map_err(Refusal::host)?;
+            let certificate_id = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(binding));
+            Ok(serde_json::json!({
+                "format": "norn.capacity/1",
+                "certificateId": certificate_id,
+                "seriesId": series_id,
+                "actor": actor,
+                "scope": host.scope().key(),
+                "model": "seasonal-block-v1",
+                "viewId": rows.view_id,
+                "snapshotVersion": rows.snapshot_version.to_string(),
+                "fieldMarkings": rows.field_markings,
+                "revealPurposes": rows.reveal_purposes,
+                "population": goal.population,
+                "blocker": blocker,
+                "forecast": forecast,
+            }))
+        },
+    )
+    .map_err(for_a_plan)
+}
+
+pub(crate) fn plan_withheld() -> Refusal {
+    Refusal::new(
+        StatusCode::FORBIDDEN,
+        "view.withheld",
+        "the view has protected values",
+        "This report has protected values, so a plan or goal can't use it.",
+    )
+}
+
+pub(crate) fn for_a_plan(refusal: Refusal) -> Refusal {
+    if matches!(
+        refusal.code.as_str(),
+        "view.withheld" | "view.reveal_required"
+    ) {
+        plan_withheld()
+    } else {
+        refusal
+    }
 }
 
 pub(crate) struct AuthorizedView<'a> {
@@ -618,7 +674,7 @@ pub(crate) fn with_view<E: SqlEngine, T>(
     view_id: &str,
     request: ViewRequest<'_>,
     access: &dyn ObjectAccess,
-    project: impl FnOnce(&ViewIndex, &ViewIrV2, NornViewRows) -> Result<T, Refusal>,
+    project: impl FnOnce(&ViewIndex, &ViewIrV2, NornViewRows, ReadOf) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let AuthorizedView {
         selected,
@@ -629,15 +685,18 @@ pub(crate) fn with_view<E: SqlEngine, T>(
         index,
     } = authorize_view(host, (scope, actor), view_id, access)?;
     let (view, object) = index.view(view_id).ok_or_else(|| not_found(view_id))?;
-    let (limit, lookup) = match request {
+    let (limit, lookup, opening) = match request {
         ViewRequest::Page(limit) => (
             limit
                 .map(str::parse::<u32>)
                 .transpose()
                 .map_err(|_bad| Refusal::invalid("limit must be a positive integer"))?,
             None,
+            None,
         ),
-        ViewRequest::Lookup(lookup) => (Some(1), Some(lookup)),
+        ViewRequest::Lookup(lookup) => (Some(1), Some(lookup), None),
+        ViewRequest::Open(_, Some(lookup), read) => (Some(1), Some(lookup), Some(read)),
+        ViewRequest::Open(limit, None, read) => (limit, None, Some(read)),
     };
     #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
     {
@@ -650,118 +709,303 @@ pub(crate) fn with_view<E: SqlEngine, T>(
             object,
             limit,
             lookup,
+            opening,
             project,
         );
         Err(views_unavailable())
     }
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     {
-        let rows = run_datafusion_view(
+        let (clearance, declassify_rules) =
+            view_grants(host, &actor, &index, view, selected.as_ref());
+        let (rows, read) = read_view(&Reading {
             host,
             access,
-            &actor,
-            selected.as_ref(),
-            (def_version, index_foreign, &index),
-            (view, object),
-            (limit, lookup),
-        )?;
-        project(&index, view, rows)
+            actor: &actor,
+            selected: selected.as_ref(),
+            clearance,
+            declassify_rules,
+            definitions: (def_version, index_foreign, &index),
+            view,
+            object,
+            lookup,
+            limit,
+            opened: opening.is_some(),
+            opening,
+        })?;
+        project(&index, view, rows, read)
     }
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-fn run_datafusion_view<E: SqlEngine>(
-    host: &DevHost<E>,
-    access: &dyn ObjectAccess,
-    actor: &str,
-    selected: Option<&authority::Selected>,
-    (def_version, index_foreign, index): (u64, Option<u64>, &ViewIndex),
-    (view, object): (&ViewIrV2, &ViewObjectDescriptor),
-    (limit, lookup): (Option<u32>, Option<&NornViewLookup>),
-) -> Result<NornViewRows, Refusal> {
-    let (clearance, declassify_rules) = view_grants(host, actor, index, view, selected);
-    if let Some(request) = lookup {
-        check_key_projection(view, object, &request.key)?;
+const VIEW_ATTEMPTS: usize = 4;
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+type Read = (NornViewRows, ReadOf);
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+struct Reading<'a, E: SqlEngine> {
+    host: &'a DevHost<E>,
+    access: &'a dyn ObjectAccess,
+    actor: &'a str,
+    selected: Option<&'a authority::Selected>,
+    clearance: Vec<&'a norn_ir::MarkingId>,
+    declassify_rules: BTreeSet<String>,
+    definitions: (u64, Option<u64>, &'a ViewIndex),
+    view: &'a ViewIrV2,
+    object: &'a ViewObjectDescriptor,
+    lookup: Option<&'a NornViewLookup>,
+    limit: Option<u32>,
+    opened: bool,
+    opening: Option<&'a std::cell::Cell<usize>>,
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn read_view<E: SqlEngine>(reading: &Reading<'_, E>) -> Result<Read, Refusal> {
+    let key = reading.lookup.map(|request| &request.key);
+    if let Some(key) = key {
+        check_key_projection(reading.view, reading.object, key)?;
     }
-    let grants = (index.markings(), clearance.as_slice(), &declassify_rules);
+    let grants = (
+        reading.definitions.2.markings(),
+        reading.clearance.as_slice(),
+        &reading.declassify_rules,
+    );
+    let identity = {
+        let cell = reading.host.cell()?;
+        let reader = cell.owner().read();
+        let source = reading.view.from.0.as_str();
+        if !reader.model().has_type(source) {
+            return Err(object_not_found());
+        }
+        reader.identity_properties(source).map_err(Refusal::host)?
+    };
+    let mut labels = pages::Labels::new(reading.view, reading.object, grants, reading.opened, key)
+        .with_identity(reading.object, &identity);
+    for _ in 0..VIEW_ATTEMPTS {
+        if let Some(read) = run_datafusion_view(reading, &mut labels)? {
+            return Ok(read);
+        }
+        if reading
+            .opening
+            .is_some_and(|read| read.get() >= opening::OPENING_RECORDS)
+        {
+            break;
+        }
+    }
+    Err(crate::object_routes::snapshot_moved())
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn run_datafusion_view<E: SqlEngine>(
+    reading: &Reading<'_, E>,
+    labels: &mut pages::Labels,
+) -> Result<Option<Read>, Refusal> {
+    let &Reading {
+        host,
+        access,
+        actor,
+        selected,
+        view,
+        lookup,
+        limit,
+        ..
+    } = reading;
+    let ceiling = selected.map(|policy| &policy.reveal);
+    let source = view.from.0.as_str();
     let catalog = Arc::new(norn_checker::ifc::v2::lattice::LabelCatalog::new(
-        index.markings(),
+        reading.definitions.2.markings(),
     ));
     let scope = host.scope().key();
-    let publish_page = |version, table| execute(view, &scope, Arc::clone(&catalog), version, table);
+    let snapshot = |view: &ViewIrV2, version, table| {
+        execute(view, &scope, Arc::clone(&catalog), version, table)
+    };
+    let closed = labels.closed(view)?;
+    let mut only_labels = reading.refuses(&closed);
+    if only_labels && (lookup.is_some() || !labels.may_open(view)?) {
+        return Err(reading.closed_refusal(labels)?);
+    }
+    let open = open_columns(view, &closed);
     let grouped = norn_olap_datafusion::v2_view::grouped(view);
-    let mut paged = None;
-    let mut budget = pages::Budget::new();
+    let (mut paged, mut budget, mut kept) = (None, pages::Budget::new(), 0_usize);
     let mut reduce = |rows: &[pages::SourceRow], examined, version| {
         budget.charge_records(examined)?;
+        if let Some(read) = reading.opening {
+            read.set(read.get().saturating_add(examined));
+        }
+        let fresh = rows.get(std::mem::take(&mut kept)..).unwrap_or_default();
+        if labels.absorb(fresh) && !only_labels {
+            only_labels = labels.closed(view)? != closed;
+        }
+        if only_labels {
+            return Ok(true);
+        }
         if paged.is_none() && budget.cacheable_scan(grouped, examined) {
+            kept = rows.len();
             return Ok(false);
         }
         let state = match paged.take() {
             Some(state) => state,
-            None => pages::PageScan::new(view, object, grants, limit)?,
+            None => pages::PageScan::new(&open, labels, limit)?,
         };
-        paged = Some(state.consume(rows, &mut budget, |table| publish_page(version, table))?);
+        let table = labels.table(&open, rows, &mut budget)?;
+        paged = Some(state.consume(&snapshot(&open, version, table)?)?);
         Ok(true)
     };
-    let source = view.from.0.as_str();
-    let ceiling = selected.map(|policy| &policy.reveal);
     let scan = scan_view_rows(host, access, actor, ceiling, source, lookup, &mut reduce)?;
     if !scan.exhausted {
         return Err(crate::object_routes::scan_bound_exceeded());
     }
-    let snapshot_version = scan.version;
-    let rows = if let Some(state) = paged {
-        state.finish()?
-    } else {
-        let cache_key = scan
+    if lookup.is_some() {
+        return reading.find(&scan, labels, closed, snapshot).map(Some);
+    }
+    let now = labels.closed(view)?;
+    if reading.refuses(&now) {
+        return Err(reading.closed_refusal(labels)?);
+    }
+    if now != closed {
+        return Ok(None);
+    }
+    let rows = match paged {
+        Some(state) => state.finish()?,
+        None => reading.small(&open, labels, &scan, snapshot)?,
+    };
+    reading
+        .answer(labels.clone(), now, rows, scan.version, None)
+        .map(Some)
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn open_columns(view: &ViewIrV2, closed: &norn_olap_datafusion::v2_view::ClosedParts) -> ViewIrV2 {
+    let mut open = view.clone();
+    open.select
+        .retain(|column| !closed.columns.contains(&column.name));
+    open
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+impl<E: SqlEngine> Reading<'_, E> {
+    fn refuses(&self, closed: &norn_olap_datafusion::v2_view::ClosedParts) -> bool {
+        closed.rows || (self.opened && !closed.columns.is_empty())
+    }
+
+    fn closed_refusal(&self, labels: &pages::Labels) -> Result<Refusal, Refusal> {
+        Ok(if !self.opened && labels.may_open(self.view)? {
+            reveal_required(&self.view.view_id)
+        } else {
+            view_refusal(
+                &self.view.view_id,
+                norn_olap_datafusion::v2_view::ViewError::Withheld(
+                    norn_ir::entity_v2::object::PropertyId(self.view.view_id.clone()),
+                ),
+            )
+        })
+    }
+
+    fn answer(
+        &self,
+        labels: pages::Labels,
+        closed: norn_olap_datafusion::v2_view::ClosedParts,
+        rows: Vec<serde_json::Map<String, Value>>,
+        snapshot_version: u64,
+        found: Option<String>,
+    ) -> Result<Read, Refusal> {
+        let (field_markings, reveal_purposes) = column_metadata(self.view, self.object);
+        let withheld: Vec<String> = closed.columns.into_iter().collect();
+        let revealable = !withheld.is_empty() && labels.may_open(self.view)?;
+        Ok((
+            NornViewRows {
+                view_id: self.view.view_id.clone(),
+                limit: self.limit.unwrap_or(self.view.default_limit),
+                rows,
+                snapshot_version,
+                field_markings,
+                reveal_purposes,
+                withheld,
+                revealable,
+            },
+            ReadOf {
+                actor: self.actor.to_owned(),
+                definitions: self.definitions.0,
+                allowed: self
+                    .clearance
+                    .iter()
+                    .map(|id| id.as_str().to_owned())
+                    .collect(),
+                markings: labels.markings,
+                found,
+            },
+        ))
+    }
+
+    fn find(
+        &self,
+        scan: &ViewScan,
+        labels: &pages::Labels,
+        closed: norn_olap_datafusion::v2_view::ClosedParts,
+        snapshot: impl FnOnce(&ViewIrV2, u64, SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>,
+    ) -> Result<Read, Refusal> {
+        let mut seen = labels.clone();
+        seen.absorb(&scan.rows);
+        let now = seen.closed(self.view)?;
+        if !self.refuses(&now) {
+            let open = open_columns(self.view, &now);
+            let table = seen.table(&open, &scan.rows, &mut pages::Budget::new())?;
+            let page = snapshot(&open, scan.version, table)?;
+            let rows = seen.read(&open, &page, self.limit)?;
+            if !rows.is_empty() {
+                let found = scan.row_keys.first().map(|(id, _)| id.clone());
+                return self.answer(seen, now, rows, scan.version, found);
+            }
+        }
+        self.answer(labels.clone(), closed, Vec::new(), scan.version, None)
+    }
+
+    fn small(
+        &self,
+        open: &ViewIrV2,
+        labels: &pages::Labels,
+        scan: &ViewScan,
+        snapshot: impl FnOnce(&ViewIrV2, u64, SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>,
+    ) -> Result<Vec<serde_json::Map<String, Value>>, Refusal> {
+        let (version, index_foreign, index) = self.definitions;
+        let key = scan
             .revision
-            .filter(|&(_, foreign)| lookup.is_none() && index_foreign == Some(foreign))
+            .filter(|&(_, foreign)| !self.opened && index_foreign == Some(foreign))
             .map(|revision| {
                 view_result_cache_key(
-                    &view.view_id,
-                    (def_version, index.receipt()),
+                    open,
+                    (version, index.receipt()),
                     revision,
-                    limit,
-                    (&clearance, &declassify_rules),
-                    &scan,
+                    self.limit,
+                    (&self.clearance, &self.declassify_rules),
+                    scan,
                 )
             });
-        if let Some(key) = cache_key
-            && let Some(cached) = host.cached_view_rows(&key)?
+        if let Some(key) = key
+            && let Some(cached) = self.host.cached_view_rows(&key)?
         {
-            cached.to_vec()
-        } else {
-            let answer = |rows: &[_]| {
-                pages::read(view, object, grants, rows, limit, |table| {
-                    publish_page(snapshot_version, table)
-                })
-            };
-            let computed = match answer(&scan.rows) {
-                Err(error)
-                    if lookup.is_some()
-                        && !scan.rows.is_empty()
-                        && error.code == "view.withheld" =>
-                {
-                    answer(&[])?
-                }
-                result => result?,
-            };
-            if let Some(key) = cache_key {
-                host.cache_view_rows(key, &computed)?;
-            }
-            computed
+            return Ok(cached.to_vec());
         }
-    };
-    let (field_markings, reveal_purposes) = column_metadata(view, object);
-    Ok(NornViewRows {
-        view_id: view.view_id.clone(),
-        limit: limit.unwrap_or(view.default_limit),
-        rows,
-        snapshot_version,
-        field_markings,
-        reveal_purposes,
-    })
+        let table = labels.table(open, &scan.rows, &mut pages::Budget::new())?;
+        let rows = labels.read(open, &snapshot(open, scan.version, table)?, self.limit)?;
+        if let Some(key) = key {
+            self.host.cache_view_rows(key, &rows)?;
+        }
+        Ok(rows)
+    }
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn reveal_required(view_id: &str) -> Refusal {
+    Refusal::new(
+        StatusCode::FORBIDDEN,
+        "view.reveal_required",
+        "the view has protected values and must be opened",
+        format!(
+            "open {view_id} with POST /v1/views/reveal and a reason; every opening is recorded"
+        ),
+    )
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
@@ -941,8 +1185,8 @@ fn execute(
     scope: &str,
     catalog: Arc<norn_checker::ifc::v2::lattice::LabelCatalog>,
     version: u64,
-    table: norn_olap_datafusion::snapshot_bus::SnapshotTable,
-) -> Result<norn_olap_datafusion::snapshot_bus::ArrowSnapshotBus, Refusal> {
+    table: SnapshotTable,
+) -> Result<ArrowSnapshotBus, Refusal> {
     let bus = norn_olap_datafusion::snapshot_bus::ArrowSnapshotBus::scoped(scope, 0)
         .with_catalog(catalog);
     bus.publish(version, &[table])
@@ -963,7 +1207,7 @@ fn feed_bytes(hasher: &mut Sha256, bytes: &[u8]) {
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn view_result_cache_key(
-    view_id: &str,
+    open: &ViewIrV2,
     (def_version, def_receipt): (u64, &str),
     (local, foreign): (u64, u64),
     limit: Option<u32>,
@@ -971,7 +1215,11 @@ fn view_result_cache_key(
     scan: &ViewScan,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    feed_bytes(&mut hasher, view_id.as_bytes());
+    feed_bytes(&mut hasher, open.view_id.as_bytes());
+    feed_len(&mut hasher, open.select.len());
+    for column in &open.select {
+        feed_bytes(&mut hasher, column.name.as_bytes());
+    }
     hasher.update(def_version.to_le_bytes());
     feed_bytes(&mut hasher, def_receipt.as_bytes());
     hasher.update(local.to_le_bytes());
@@ -997,10 +1245,14 @@ fn view_result_cache_key(
         hasher.update(version.to_le_bytes());
         match dyn_markings {
             None => hasher.update([0_u8]),
-            Some(map) => {
+            Some(markings) => {
                 hasher.update([1_u8]);
-                feed_len(&mut hasher, map.len());
-                for (prop, ids) in map {
+                feed_len(&mut hasher, markings.deciding().len());
+                for id in markings.deciding() {
+                    feed_bytes(&mut hasher, id.as_bytes());
+                }
+                feed_len(&mut hasher, markings.by_field().len());
+                for (prop, ids) in markings.by_field() {
                     feed_bytes(&mut hasher, prop.as_bytes());
                     feed_len(&mut hasher, ids.len());
                     for mid in ids {

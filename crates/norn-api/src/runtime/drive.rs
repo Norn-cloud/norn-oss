@@ -277,12 +277,18 @@ impl DriveHost {
             let record = self.record(&observation)?;
             self.check_snapshot(&record, item)?;
             if path == "/v1/views/drive.pending" {
-                let rows = self.cell.query_view(
-                    &self.scope(),
-                    Some(observation.session(self)?.actor()),
-                    "drive.pending",
-                    None,
-                )?;
+                let rows = self
+                    .cell
+                    .query_view(
+                        &self.scope(),
+                        Some(observation.session(self)?.actor()),
+                        "drive.pending",
+                        None,
+                    )
+                    .map_err(crate::view_routes::for_a_plan)?;
+                if !rows.withheld.is_empty() {
+                    return Err(crate::view_routes::plan_withheld());
+                }
                 if !crate::enterprise_delivery::pending_projection(
                     &rows.view_id,
                     rows.limit,
