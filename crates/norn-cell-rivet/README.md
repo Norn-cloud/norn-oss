@@ -15,7 +15,7 @@ operator choice.
 | Enable with | Additional actor | Route prefix |
 | --- | --- | --- |
 | `NORN_ANALYTICS_ENABLED=true` | Analytics | `/v2/analytics/` |
-| `NORN_SEARCH_ENABLED=true` | Search | `/v2/search/` |
+| `NORN_SEARCH_ENABLED=true` | Search | `/v2/search/`, except `/v2/search/query` |
 | `NORN_AGENTS_ENABLED=true` | Agent | `/v2/agents/` |
 | `NORN_GIT_HOSTING_ENABLED=true` | Git repository | `/git/` |
 
@@ -29,17 +29,23 @@ no longer enables either service. With all switches off the runner leaves the
 directory unopened. The startup message lists the enabled and disabled
 services and warns when a configured directory is unused.
 
-For any enabled service, use an HTTPS Rivet endpoint and set `NORN_LAKE_DIR`
+`POST /v2/search/query` is not a storage service. The tenant cell always answers
+it from an index it keeps in memory, with the same code and the same access
+checks as `norn serve`. The body is `{"text": "...", "limit": 20}`. After a start
+or a restore the cell indexes its records again; until it finishes, the answer
+says `"complete": false`.
+
+For any enabled service, use an HTTPS Rivet endpoint. Plain HTTP is accepted only
+for `localhost`, `127.0.0.1` or `[::1]` with no user name in the URL. If an HTTP
+proxy is configured, list that host in `NO_PROXY`. Set `NORN_LAKE_DIR`
 to a persistent, case-sensitive directory with file locking and one exclusive
 runner owner. Startup requires a JWT verifier and rejects development
 credentials and invalid or already owned directories. Storage actors require
 a configured store. The router and the selected actor both check current
 authority. Legacy static keys cannot authorize storage requests.
 
-Search and analytics require explicit `orgId` and `environmentId`. Raw analytics,
-indexing, raw manifests and compaction require admin or owner. Search checks
-each live document against the main world's cell projection before scoring.
-A stale, masked, withheld or mismatched row contributes no hits.
+The search index and analytics require explicit `orgId` and `environmentId`. Raw
+analytics, indexing, raw manifests and compaction require admin or owner.
 
 Agent requests require explicit `orgId` and `environmentId` and the rooms
 model. Members can register personal agents under their own JWT subject.

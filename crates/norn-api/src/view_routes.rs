@@ -39,10 +39,11 @@ use norn_ir::v2::view::ViewValue;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_olap_datafusion::snapshot_bus::{ArrowSnapshotBus, SnapshotTable};
 
+use crate::authz::Authorizer;
 use crate::host::DevHost;
 use crate::object_routes::ObjectAccess;
 use crate::refusal::{Refusal, RefusalCategory};
-use crate::scope::ScopeQuery;
+use crate::scope::{CellScope, ScopeQuery};
 
 pub const VIEW_PREFIX: &str = "/v1/views/";
 
@@ -353,6 +354,54 @@ impl ViewIndex {
 
     pub(crate) fn goal(&self, goal_id: &str) -> Option<&GoalIr> {
         self.goals.get(goal_id)?.as_ref()
+    }
+
+    pub(crate) fn view_ids(&self) -> impl Iterator<Item = &str> {
+        self.views.keys().map(String::as_str)
+    }
+
+    pub(crate) fn goal_ids(&self) -> impl Iterator<Item = &str> {
+        self.goals
+            .iter()
+            .filter(|(_, goal)| goal.is_some())
+            .map(|(id, _)| id.as_str())
+    }
+
+    pub(crate) fn offers_view(
+        &self,
+        view_id: &str,
+        reads: &dyn Fn(&str) -> bool,
+        scope: &CellScope,
+        authorizer: &dyn Authorizer,
+        actor: &str,
+    ) -> bool {
+        self.view(view_id).is_some_and(|(view, _)| {
+            reads(view.from.0.as_str())
+                && self.policies.select(view, scope, authorizer, actor).is_ok()
+        })
+    }
+
+    pub(crate) fn offers_goal(
+        &self,
+        goal_id: &str,
+        reads: &dyn Fn(&str) -> bool,
+        scope: &CellScope,
+        authorizer: &dyn Authorizer,
+        actor: &str,
+    ) -> bool {
+        self.goal(goal_id).is_some_and(|goal| {
+            !goal.objectives.is_empty()
+                && goal
+                    .constraints
+                    .iter()
+                    .all(|constraint| reads(constraint.on.0.as_str()))
+                && goal.objectives.iter().all(|objective| {
+                    self.views
+                        .get(&objective.view)
+                        .is_some_and(|view| view.access.as_deref() == Some(goal.access.as_str()))
+                        && self.offers_view(&objective.view, reads, scope, authorizer, actor)
+                })
+        })
     }
 
     fn declared_object_types(&self) -> &[String] {

@@ -114,7 +114,7 @@ enum Which<'a> {
     These(&'a BTreeSet<String>),
 }
 
-fn counted_type(name: &str) -> bool {
+pub(crate) fn counted_type(name: &str) -> bool {
     !name.starts_with("norn.")
 }
 
@@ -240,7 +240,7 @@ impl KeptCounts {
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    fn counted_roots(&self) -> BTreeSet<String> {
+    pub(crate) fn counted_roots(&self) -> BTreeSet<String> {
         self.model
             .object_types()
             .map(|object| object.name.as_str())
@@ -374,7 +374,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    fn counting_rules(&self) -> Result<String, CellError> {
+    pub(crate) fn counting_rules(&self) -> Result<String, CellError> {
         let definitions = HostReader::new(&self.conn, &self.model).active_definitions_identity()?;
         canonical_json(&(self.model.model_hash(), definitions))
     }

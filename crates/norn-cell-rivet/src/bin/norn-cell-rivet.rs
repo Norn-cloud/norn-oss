@@ -12,7 +12,9 @@ use norn_cell_rivet::config::RivetAuthConfig;
 use norn_cell_rivet::git_actor::{RivetCellGovernanceBridge, install_governance_bridge};
 use norn_cell_rivet::readiness::Probe;
 use norn_cell_rivet::router::{Router, app};
-use norn_cell_rivet::services::{GitHosting, StorageServices, switch};
+use norn_cell_rivet::services::{
+    GitHosting, StorageServices, reaches_loopback_directly, switch,
+};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
 
@@ -78,6 +80,10 @@ async fn main() -> Result<()> {
     let directory = services
         .directory(&endpoint, lake)
         .map_err(anyhow::Error::msg)?;
+    if directory.is_some() {
+        reaches_loopback_directly(&endpoint, |key| std::env::var_os(key))
+            .map_err(anyhow::Error::msg)?;
+    }
     let auth_config = RivetAuthConfig::from_lookup(|key| std::env::var(key).ok())
         .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
     let principal_resolver = auth_config

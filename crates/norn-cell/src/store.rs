@@ -788,6 +788,7 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
     pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
     pub(crate) kept_counts: RefCell<crate::kept_count::KeptCounts>,
+    pub(crate) live_search: RefCell<crate::search::live::LiveSearch>,
     pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
     boundary_validated: Cell<Option<BoundaryValidationStamp>>,
     pub(crate) fork: Option<crate::fork::ForkPin>,
@@ -1158,6 +1159,7 @@ impl<E: SqlEngine> HostStore<E> {
             verified_receipts: RefCell::default(),
             record_proofs: RefCell::default(),
             kept_counts: RefCell::default(),
+            live_search: RefCell::default(),
             quantity_boundary: Cell::new(None),
             boundary_validated: Cell::new(None),
             fork: None,
@@ -2268,6 +2270,7 @@ impl<E: SqlEngine> HostStore<E> {
             }
             (admitted, CommitOutcome::Committed(receipt)) => {
                 self.keep_counts(moved_counts.into_inner());
+                self.note_written(&receipt.body);
                 if self.transparency.borrow().len().checked_add(1) == Some(receipt.body.commit_seq)
                 {
                     self.transparency.borrow_mut().push(&receipt.hash);

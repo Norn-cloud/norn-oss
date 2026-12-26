@@ -11,9 +11,10 @@ use anyhow::{Context as _, Result, anyhow};
 use axum::body::Body;
 use http::{HeaderMap, Method, Request, StatusCode, Uri};
 use norn_api::route_table::ROUTE_TABLE;
+use norn_api::search_routes::SEARCH_PATH;
 use norn_cell_rivet::blob_store::{InMemoryBlobStore, blob_store, install_blob_store};
-use norn_cell_rivet::router::{Router, parse_route_target};
-use norn_cell_rivet::services::{ActorKind, StorageServices};
+use norn_cell_rivet::router::{RouteTarget, Router, parse_route_target};
+use norn_cell_rivet::services::{ActorKind, StorageServices, reaches_loopback_directly};
 use rivetkit::client::{Client, ClientConfig};
 use rivetkit::{EngineSpawnMode, ServeConfig, ServerlessRequest};
 use tokio_util::sync::CancellationToken;
@@ -72,6 +73,85 @@ fn storage_configuration_is_explicit_and_never_uses_an_implicit_memory_store() -
     assert!(blob_store().is_err());
     install_blob_store(Arc::new(InMemoryBlobStore::new()))?;
     assert!(blob_store().is_ok());
+    Ok(())
+}
+
+#[test]
+fn loopback_http_only() {
+    let hosts = [
+        ("localhost", true),
+        ("LocalHost", true),
+        ("127.0.0.1", true),
+        ("[::1]", true),
+        ("0.0.0.0", false),
+        ("127.0.0.2", false),
+        ("[::]", false),
+        ("localhost.", false),
+        ("localhost.evil.example", false),
+        ("evil.example", false),
+    ];
+    let services = StorageServices {
+        search: true,
+        ..StorageServices::default()
+    };
+    let folder = || Some(PathBuf::from("storage"));
+    for (host, loopback) in hosts {
+        for (scheme, secure) in [("http", false), ("https", true)] {
+            for port in ["", ":6420"] {
+                for path in ["", "/", "/base?key=value"] {
+                    for user in ["", "default:t@", "localhost@"] {
+                        let endpoint = format!("{scheme}://{user}{host}{port}{path}");
+                        let taken = services.directory(&endpoint, folder());
+                        let expected = secure || (loopback && user.is_empty());
+                        assert_eq!(taken == Ok(folder()), expected, "{endpoint}");
+                        assert_eq!(taken.is_err(), !expected, "{endpoint}");
+                    }
+                }
+            }
+        }
+        for proxy in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+            for (unproxied, exempt) in [
+                (None, false),
+                (Some("other.example"), false),
+                (Some("other.example, localhost,127.0.0.1,::1"), true),
+                (Some("*"), true),
+            ] {
+                let direct = reaches_loopback_directly(&format!("http://{host}:6420"), |name| {
+                    if name == proxy {
+                        Some(OsString::from("http://proxy.example"))
+                    } else {
+                        unproxied.filter(|_| name == "NO_PROXY").map(OsString::from)
+                    }
+                });
+                assert_eq!(direct.is_ok(), exempt || !loopback, "{host} {proxy}");
+            }
+        }
+        let unset = reaches_loopback_directly(&format!("http://{host}:6420"), |_| None);
+        assert_eq!(unset, Ok(()), "{host}");
+    }
+}
+
+#[test]
+fn the_cell_answers_search_and_the_index_keeps_its_own_actor() -> Result<()> {
+    let query = "orgId=org_acme&environmentId=prod";
+    for route in ROUTE_TABLE
+        .iter()
+        .filter(|route| route.template.starts_with("/v2/search/"))
+    {
+        let target = parse_route_target(route.template, query)?;
+        assert_eq!(
+            matches!(target, RouteTarget::Cell(_)),
+            route.template == SEARCH_PATH,
+            "{}",
+            route.template
+        );
+        assert_eq!(
+            matches!(target, RouteTarget::Search(_)),
+            route.template != SEARCH_PATH,
+            "{}",
+            route.template
+        );
+    }
     Ok(())
 }
 
@@ -157,12 +237,13 @@ async fn registry_and_routes_select_the_same_independent_services() -> Result<()
                     };
                     let endpoints = ROUTE_TABLE
                         .iter()
-                        .filter(|r| r.template.starts_with(prefix));
-                    assert_eq!(
-                        endpoints.clone().count(),
-                        if kind == "agent" { 10 } else { 4 },
-                        "{prefix}"
-                    );
+                        .filter(|r| r.template.starts_with(prefix) && r.template != SEARCH_PATH);
+                    let known = match kind {
+                        "agent" => 10,
+                        "search" => 3,
+                        _ => 4,
+                    };
+                    assert_eq!(endpoints.clone().count(), known, "{prefix}");
                     for spec in endpoints {
                         let path = spec
                             .template
@@ -227,7 +308,7 @@ async fn analytics_only_authorizes_administrators_and_leaves_other_services_unav
         for (method, path) in [
             (Method::GET, "/v2/analytics/manifest"),
             (Method::POST, "/v2/analytics/range"),
-            (Method::POST, "/v2/search/query"),
+            (Method::POST, "/v2/search/index"),
             (Method::GET, "/v2/agents/status"),
             (Method::GET, "/git/org_acme/prod/core-repo/info/refs"),
         ] {

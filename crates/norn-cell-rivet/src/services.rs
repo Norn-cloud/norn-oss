@@ -41,6 +41,9 @@ pub enum ActorKind {
 
 impl ActorKind {
     pub(crate) fn for_path(path: &str) -> Self {
+        if path == norn_api::search_routes::SEARCH_PATH {
+            return Self::Cell;
+        }
         let mut segments = path.split('/').skip(1);
         match (segments.next(), segments.next()) {
             (Some("v2"), Some("analytics")) => Self::Analytics,
@@ -60,6 +63,46 @@ pub fn switch(name: &str, value: Option<OsString>) -> Result<bool, String> {
             .and_then(|value| value.parse::<bool>().ok())
             .ok_or_else(|| format!("{name} must be true or false"))
     })
+}
+
+fn is_loopback_http(uri: &http::Uri) -> bool {
+    uri.scheme() == Some(&http::uri::Scheme::HTTP)
+        && uri
+            .authority()
+            .is_some_and(|authority| !authority.as_str().contains('@'))
+        && uri.host().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || matches!(host, "127.0.0.1" | "::1" | "[::1]")
+        })
+}
+
+#[doc = "`pub fn reaches_loopback_directly<F>(endpoint: &str, mut lookup: F) -> Result<(), &'static str>`\n\n# Errors\n\n`Result<(), &'static str>`"]
+pub fn reaches_loopback_directly<F>(endpoint: &str, mut lookup: F) -> Result<(), &'static str>
+where
+    F: FnMut(&str) -> Option<OsString>,
+{
+    let Some(uri) = endpoint.parse::<http::Uri>().ok().filter(is_loopback_http) else {
+        return Ok(());
+    };
+    let proxied = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+        .into_iter()
+        .any(|name| lookup(name).is_some_and(|value| !value.is_empty()));
+    let bare = uri.host().unwrap_or_default().trim_matches(['[', ']']);
+    let exempt = ["NO_PROXY", "no_proxy"]
+        .into_iter()
+        .filter_map(lookup)
+        .any(|value| {
+            value.to_str().is_some_and(|hosts| {
+                hosts
+                    .split(',')
+                    .map(str::trim)
+                    .any(|host| host == "*" || host.eq_ignore_ascii_case(bare))
+            })
+        });
+    if proxied && !exempt {
+        return Err("a loopback engine endpoint must be listed in NO_PROXY");
+    }
+    Ok(())
 }
 
 impl StorageServices {
@@ -91,11 +134,12 @@ impl StorageServices {
             return Ok(None);
         }
         let secure = endpoint.parse::<http::Uri>().is_ok_and(|uri| {
-            uri.scheme() == Some(&http::uri::Scheme::HTTPS)
-                && uri.host().is_some_and(|host| !host.is_empty())
+            is_loopback_http(&uri)
+                || (uri.scheme() == Some(&http::uri::Scheme::HTTPS)
+                    && uri.host().is_some_and(|host| !host.is_empty()))
         });
         if !secure {
-            return Err("storage services require an HTTPS engine endpoint");
+            return Err("storage services require an HTTPS or loopback HTTP engine endpoint");
         }
         let path = dir
             .filter(|d| !d.as_os_str().as_encoded_bytes().trim_ascii().is_empty())

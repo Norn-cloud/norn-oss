@@ -3,6 +3,7 @@ mod activity;
 pub mod drive;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
+mod search;
 mod shown;
 mod startup;
 pub mod timers;
@@ -1045,6 +1046,9 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         if path == PROVISION_PATH {
             return self.dispatch_provision(method, &scope, actor, &req.body);
+        }
+        if path == crate::search_routes::SEARCH_PATH {
+            return self.dispatch_search(method, &scope, actor, &req.body);
         }
         self.dispatch_v1(req, &scope, &params, actor)
     }

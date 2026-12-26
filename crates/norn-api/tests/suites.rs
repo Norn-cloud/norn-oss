@@ -58,6 +58,8 @@ mod host_perimeter;
 mod issues;
 #[cfg(not(target_arch = "wasm32"))]
 mod later_markings;
+#[cfg(not(target_arch = "wasm32"))]
+mod live_search;
 mod live_updates;
 #[cfg(not(target_arch = "wasm32"))]
 mod marked_links;
