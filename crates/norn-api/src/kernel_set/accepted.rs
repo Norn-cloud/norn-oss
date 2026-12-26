@@ -109,14 +109,7 @@ fn opened<'a>(
 }
 
 impl<'a> Accepted<'a> {
-    pub(crate) fn check(
-        installed: &Arc<InstalledDefinitionSet>,
-        submission: &'a Submission,
-    ) -> Result<Self, KernelRefusal> {
-        Self::check_over(installed, Live::of(installed), submission)
-    }
-
-    fn check_over(
+    fn check(
         installed: &Arc<InstalledDefinitionSet>,
         live: Live,
         submission: &'a Submission,
@@ -242,7 +235,7 @@ impl AcceptedSets {
                 after: OnceCell::new(),
             });
         }
-        let accepted = Accepted::check_over(installed, live, submission)?;
+        let accepted = Accepted::check(installed, live, submission)?;
         self.keep(&accepted.kept);
         Ok(accepted)
     }
@@ -317,6 +310,7 @@ mod tests {
     use crate::refusal::Refusal;
     use hegel::generators as gs;
     use norn_cell::InstalledDefinitionSet;
+    use norn_cell::store::DefinitionSnapshot;
     use norn_ir::ArtifactEnvelope;
     use serde_json::value::RawValue;
     use serde_json::{Value, json};
@@ -431,18 +425,16 @@ mod tests {
             let after = retained_artifacts(full.canonical_set()).unwrap();
             let advice = installed_advice(&after, full.receipt()).unwrap();
             assert!(step > 0 || !advice.is_empty());
-            let approved: BTreeSet<String> = if tc.draw(gs::booleans()) {
-                BTreeSet::from(["example".to_owned()])
-            } else {
-                BTreeSet::new()
-            };
-            let serving = if tc.draw(gs::booleans()) {
-                Serving::ACTIONS
-            } else {
-                Serving::of(full.model())
-            };
-            let model = reopen_model(full.canonical_set(), serving).unwrap();
-            let upgrade = norn_checker::formal::check_upgrade(&before, &after, &approved);
+            let mut approvals = [BTreeSet::new(), BTreeSet::from(["example".to_owned()])];
+            let mut servings = [Serving::ACTIONS, Serving::of(full.model())];
+            if tc.draw(gs::booleans()) {
+                approvals.reverse();
+            }
+            if tc.draw(gs::booleans()) {
+                servings.reverse();
+            }
+            let at = tc.draw(crate::ints::<u64>(0, 4_102_444_800_000));
+            let dates = DefinitionSnapshot::law_dates(&after, at).unwrap();
             let again = sets.admit(&installed, &added).unwrap();
             assert!(Arc::ptr_eq(&kept.kept, &again.kept));
             for accepted in [&kept, &again] {
@@ -451,10 +443,19 @@ mod tests {
                     accepted.difference().unwrap(),
                     difference(added.artifacts(), &before).unwrap()
                 );
-                let served = accepted.served(serving).unwrap();
-                assert_eq!(served.model_hash(), model.model_hash());
-                assert_eq!(served.ddl_hash(), model.ddl_hash());
-                assert_eq!(accepted.upgrade(&approved).unwrap(), upgrade);
+                for serving in servings {
+                    let served = accepted.served(serving).unwrap();
+                    let model = reopen_model(full.canonical_set(), serving).unwrap();
+                    assert_eq!(served.model_hash(), model.model_hash());
+                    assert_eq!(served.ddl_hash(), model.ddl_hash());
+                }
+                for approved in &approvals {
+                    assert_eq!(
+                        accepted.upgrade(approved).unwrap(),
+                        norn_checker::formal::check_upgrade(&before, &after, approved)
+                    );
+                }
+                assert_eq!(accepted.law_dates(at).unwrap(), dates);
             }
         }
     }

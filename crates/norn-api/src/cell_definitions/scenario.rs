@@ -87,7 +87,8 @@ impl<'a> ScenarioBatch<'a> {
         self.admissions.fetch_add(1, Ordering::Relaxed);
         let result = submission(host.scope(), &body);
         let result = match &result {
-            Ok((request, added)) => kernel_set::Accepted::check(&active, added)
+            Ok((request, added)) => kernel_set::AcceptedSets::default()
+                .admit(&active, added)
                 .map(|accepted| (request.expected_version, accepted))
                 .map_err(|refusal| not_admitted(refusal, added.artifacts())),
             Err(refusal) => Err(refusal.clone()),
