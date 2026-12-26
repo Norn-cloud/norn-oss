@@ -431,6 +431,7 @@ pub fn dedupe_findings(findings: impl IntoIterator<Item = Diagnostic>) -> Vec<Di
                 && diagnostic.message.starts_with("UI law:"))
                 || diagnostic.code.as_str() == "consistency.normative.conflict"
                 || diagnostic.code.as_str() == "labels.lint.missing_label"
+                || diagnostic.code.as_str() == crate::v2_ext::codes::DEFINITION_UNREADABLE
                 || matches!(
                     diagnostic.code.as_str(),
                     crate::object_types::codes::MISSING_INTERFACE_PROPERTY

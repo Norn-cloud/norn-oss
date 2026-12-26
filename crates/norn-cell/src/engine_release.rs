@@ -10,7 +10,8 @@ pub const STORAGE_VERSION: u32 = 14;
 pub const UPGRADES_FROM: u32 = 14;
 pub const JOINED_MARKINGS_VERSION: u32 = 15;
 pub const LINK_ORDER_VERSION: u32 = 16;
-pub const RECORD_VERSIONS: [(u32, &str); 2] = [
+pub const OPENED_REPORTS_VERSION: u32 = 17;
+pub const RECORD_VERSIONS: [(u32, &str); 3] = [
     (
         JOINED_MARKINGS_VERSION,
         "the commit joins installed markings to records",
@@ -18,6 +19,10 @@ pub const RECORD_VERSIONS: [(u32, &str); 2] = [
     (
         LINK_ORDER_VERSION,
         "the commit adds a link before it removes the one that held its place",
+    ),
+    (
+        OPENED_REPORTS_VERSION,
+        "the commit records reports opened with their protected values",
     ),
 ];
 pub const WRITER: &str = match option_env!("NORN_RELEASE") {

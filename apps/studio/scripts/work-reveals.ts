@@ -20,6 +20,16 @@ export function revealTarget(endpoint:string) {
   return /^\/v1\/objects\/([^/]+)\/([^/]+?)(?:\/reveal|:reveal)$/.exec(endpoint)
 }
 
+export function revealedViews(bytes:Uint8Array | undefined) {
+  if (!bytes?.length) return null
+  try {
+    const asked = field(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)),"views")
+    if (!Array.isArray(asked) || !asked.length || asked.length > 8) return null
+    const ids = asked.map(view => field(view,"viewId"))
+    return ids.every((id):id is string => typeof id === "string" && /^[A-Za-z0-9._-]+$/.test(id)) ? ids : null
+  } catch { return null }
+}
+
 function field(object:unknown, key:string):unknown {
   if (!object || typeof object !== "object" || Array.isArray(object) || !Object.hasOwn(object,key)) return undefined
   return Reflect.get(object,key)

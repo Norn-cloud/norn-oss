@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::classification::ClassificationLabel;
-use norn_cell::disclosure::{AuthorityGrants, CallerAuthority, DisclosureRole};
+use norn_cell::disclosure::{AuthorityGrants, CallerAuthority, DisclosureRole, ReadMarkings};
 use norn_cell::{HostStore, engine::SqlEngine};
 
 use super::MarkingCatalog;
@@ -73,7 +73,7 @@ pub(crate) fn kept_total<E: SqlEngine>(
         .map_err(disclosure_refusal)
 }
 
-type Evidence = super::row_visibility::RowEvidence<BTreeMap<String, Vec<String>>>;
+type Evidence = super::row_visibility::RowEvidence<ReadMarkings>;
 
 pub(crate) fn disclosed_batch<E: SqlEngine>(
     host: &DevHost<E>,
