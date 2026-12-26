@@ -15,6 +15,7 @@ pub struct StoreState {
 pub struct ReaderSource {
     pub(crate) path: PathBuf,
     pub(crate) state: Arc<StoreState>,
+    pub(crate) checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
 }
 
 pub(crate) const fn snapshot_unavailable() -> CellError {

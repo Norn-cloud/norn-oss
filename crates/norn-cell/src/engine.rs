@@ -926,6 +926,7 @@ mod native {
             self.shared_path.clone().map(|path| ReaderSource {
                 path,
                 state: Arc::clone(&self.state),
+                checkpoint_key: self.checkpoint_key,
             })
         }
         fn open_reader(source: &ReaderSource) -> Result<Self, CellError> {
@@ -935,6 +936,7 @@ mod native {
                 .set_prepared_statement_cache_capacity(READER_STATEMENTS);
             reader::prepare(&engine.conn)?;
             engine.state = Arc::clone(&source.state);
+            engine.checkpoint_key = source.checkpoint_key;
             let deadline = Arc::clone(&engine.deadline);
             engine
                 .conn
