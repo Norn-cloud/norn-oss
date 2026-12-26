@@ -1,0 +1,169 @@
+#![cfg(not(target_arch = "wasm32"))]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    missing_docs,
+    reason = "saves against the definitions that are installed"
+)]
+
+use std::path::Path;
+
+use hegel::generators as gs;
+use norn_api::local_cell::{DEFAULT_LOCAL_CLOCK_MS, LocalActor, LocalCell, LocalCellPacks};
+use norn_api::object_routes::get_queried_object;
+use norn_api::policy::{PolicyObjectAccess, with_actor};
+use serde_json::{Value, json, value::RawValue};
+
+use crate::cell_fixture::{demo_query, demo_scope};
+
+const APP: &str = include_str!("fixtures/prepared_actions.json");
+const TOO_LARGE: u64 = 2_000;
+
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Save,
+    Publish,
+    PublishWhileSaving,
+    RefusedAsOutdated,
+    RefusedAsInvalid,
+    Restart,
+}
+
+fn writing(count: u64) -> Vec<Value> {
+    let mut artifacts: Vec<Value> = serde_json::from_str(APP).unwrap();
+    let rule = artifacts
+        .iter_mut()
+        .filter_map(|artifact| {
+            artifact.pointer_mut("/payload/extensions/norn.v2~11.0.0/action/writes")
+        })
+        .flat_map(|writes| writes.as_array_mut().unwrap())
+        .find(|write| write["property"] == "count")
+        .and_then(|write| write.pointer_mut("/rule/program/body/lets/0"))
+        .unwrap();
+    *rule = json!({
+        "id": 0,
+        "op": {"kind": "const", "value": {"kind": "int", "value": count}},
+        "ty": {"kind": "int", "lo": count, "hi": count}
+    });
+    artifacts
+}
+
+fn open(folder: &Path, app: &[Box<RawValue>]) -> LocalCell {
+    let packs = LocalCellPacks {
+        app_artifacts: app,
+        ..LocalCellPacks::default()
+    };
+    LocalCell::open_wal_file(
+        &folder.join("cell.db"),
+        demo_scope(),
+        DEFAULT_LOCAL_CLOCK_MS,
+        &packs,
+    )
+    .unwrap_or_else(|refusal| panic!("{refusal:?}"))
+}
+
+fn publish(cell: &LocalCell, count: u64, version: Option<u64>) -> bool {
+    let owner = LocalActor::new("owner-1", vec!["owner".to_owned(), "admin".to_owned()]);
+    let body = json!({"artifacts": writing(count), "expectedVersion": version}).to_string();
+    cell.apply_definitions(&demo_query(), Some(&owner), &body)
+        .is_ok()
+}
+
+fn save(cell: &LocalCell, id: usize) {
+    let keeper = LocalActor::new("keeper-1", vec!["keeper".to_owned()]);
+    let body = json!({"ids": {"note": format!("n{id}")}, "input": {"body": "b"}, "idempotencyKey": format!("k{id}")});
+    let answer = cell.serve_v2_action(
+        Some(&keeper),
+        "POST",
+        "/v2/actions/desk.write",
+        &body.to_string(),
+    );
+    assert!(
+        answer
+            .as_ref()
+            .is_some_and(|(status, _)| status.is_success()),
+        "{answer:?}"
+    );
+}
+
+fn saved(cell: &LocalCell, id: usize) -> u64 {
+    let reader = LocalActor::new("reader-1", vec!["reader".to_owned()]);
+    let record = with_actor(Some(&reader), || {
+        get_queried_object(
+            cell.host(),
+            &demo_query(),
+            Some("reader-1"),
+            "desk.Note",
+            &format!("n{id}"),
+            &PolicyObjectAccess,
+        )
+    })
+    .unwrap_or_else(|refusal| panic!("{refusal:?}"));
+    let body = norn_api::runtime::HttpResponse::disclosed(&record).body;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    body.pointer("/values/count")
+        .and_then(|count| count.as_u64().or_else(|| count["value"].as_u64()))
+        .unwrap_or_else(|| panic!("no count in {body}"))
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn every_save_runs_the_installed_action(tc: hegel::TestCase) {
+    let steps = tc.draw(
+        gs::vecs(norn_testkit::hegel::tuples!(
+            gs::sampled_from(vec![
+                Step::Save,
+                Step::Publish,
+                Step::PublishWhileSaving,
+                Step::RefusedAsOutdated,
+                Step::RefusedAsInvalid,
+                Step::Restart,
+            ]),
+            crate::ints::<u64>(1, 1_000)
+        ))
+        .min_size(6)
+        .max_size(16),
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let app: Vec<Box<RawValue>> = serde_json::from_str(APP).unwrap();
+    let mut cell = open(folder.path(), &app);
+    let (mut installed, mut next) = (0, 0_usize);
+    let mut check = |cell: &LocalCell, allowed: &[u64]| {
+        let id = next;
+        next = next.saturating_add(1);
+        save(cell, id);
+        let count = saved(cell, id);
+        assert!(allowed.contains(&count), "{count} is not in {allowed:?}");
+    };
+    check(&cell, &[installed]);
+    for (step, count) in steps {
+        let version = cell.active_definitions_version().unwrap();
+        match step {
+            Step::Save => {}
+            Step::Publish => {
+                assert!(publish(&cell, count, version));
+                installed = count;
+            }
+            Step::PublishWhileSaving => {
+                std::thread::scope(|scope| {
+                    let publishing = scope.spawn(|| publish(&cell, count, version));
+                    while !publishing.is_finished() {
+                        check(&cell, &[installed, count]);
+                    }
+                    assert!(publishing.join().unwrap());
+                });
+                installed = count;
+            }
+            Step::RefusedAsOutdated => {
+                let outdated = version.map(|version| version.saturating_sub(1));
+                assert!(!publish(&cell, count, outdated));
+            }
+            Step::RefusedAsInvalid => assert!(!publish(&cell, TOO_LARGE, version)),
+            Step::Restart => {
+                drop(cell);
+                cell = open(folder.path(), &[]);
+            }
+        }
+        check(&cell, &[installed]);
+        check(&cell, &[installed]);
+    }
+}
