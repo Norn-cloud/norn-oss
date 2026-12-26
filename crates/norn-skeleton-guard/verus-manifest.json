@@ -13,6 +13,7 @@
     "crates/norn-cell-rivet/src/live_delivery.rs",
     "crates/norn-cell/src/companion_core.rs",
     "crates/norn-cell/src/count_groups.rs",
+    "crates/norn-cell/src/engine/snapshot_core.rs",
     "crates/norn-cell/src/history_selection.rs",
     "crates/norn-cell/src/marking_evidence.rs",
     "crates/norn-cell/src/record_vouch.rs",

@@ -211,6 +211,10 @@ pub fn validate_bindings_ref(sql: &str, params: &[SqlValueRef<'_>]) -> Result<()
     Ok(())
 }
 
+#[cfg(feature = "native")]
+mod reader;
+#[cfg(feature = "native")]
+mod snapshot_core;
 mod state;
 pub use state::{ReaderSource, StoreState};
 
@@ -470,7 +474,7 @@ mod native {
     use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
     use super::{
-        ReadIsolation, ReaderSource, SqlEngine, SqlValue, SqlValueRef, StoreState,
+        ReadIsolation, ReaderSource, SqlEngine, SqlValue, SqlValueRef, StoreState, reader,
         validate_bindings, validate_bindings_ref, validate_value,
     };
     use crate::CellError;
@@ -496,6 +500,7 @@ mod native {
         seen: Cell<Option<(i64, u64)>>,
         rebuilt: Cell<bool>,
         held: Cell<Option<(u64, u64)>>,
+        began: Cell<bool>,
         deadline: Arc<Mutex<Option<Instant>>>,
     }
 
@@ -507,15 +512,6 @@ mod native {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some_and(|until| Instant::now() >= until)
-    }
-
-    fn fresh_number(conn: &Connection) -> Result<u64, CellError> {
-        let number: i64 = conn.query_row("SELECT random() & 9007199254740991", [], |r| r.get(0))?;
-        u64::try_from(number).map_err(|_negative| CellError::OutOfRange("store opening number"))
-    }
-
-    fn data_version(conn: &Connection) -> Result<i64, CellError> {
-        Ok(conn.query_row("PRAGMA data_version", [], |r| r.get(0))?)
     }
 
     fn retained_table(table: &str) -> bool {
@@ -584,7 +580,7 @@ mod native {
                     Authorization::Allow
                 }
             }))?;
-            let state = Arc::new(StoreState::opened_as(fresh_number(&conn)?));
+            let state = Arc::new(StoreState::opened_as(reader::fresh_number(&conn)?));
             Ok(Self {
                 conn,
                 user_sql,
@@ -598,15 +594,12 @@ mod native {
                 seen: Cell::new(None),
                 rebuilt: Cell::new(false),
                 held: Cell::new(None),
+                began: Cell::new(false),
                 deadline: Arc::default(),
             })
         }
 
         fn run_batch(&self, sql: &str) -> Result<(), CellError> {
-            if !self.definitions.load(Ordering::Relaxed) {
-                self.conn.execute_batch(sql)?;
-                return Ok(());
-            }
             let mut batch = rusqlite::Batch::new(&self.conn, sql);
             while let Some(mut stmt) =
                 rusqlite::fallible_iterator::FallibleIterator::next(&mut batch)?
@@ -628,16 +621,21 @@ mod native {
             let _turn = self.state.publishing();
             let before = self.conn.total_changes();
             let out = run();
-            if self.rebuilt.replace(false) || self.conn.total_changes() != before {
+            if self.changed_rows(before) {
                 self.state.raise();
             }
             out
         }
 
+        fn changed_rows(&self, before: u64) -> bool {
+            reader::rows_changed(&self.conn, self.rebuilt.replace(false), before)
+        }
+
         fn notice_outside_writes(&self) -> Result<(), CellError> {
-            let now = data_version(&self.conn)?;
-            if self.seen.get().is_some_and(|(seen, _)| seen != now) {
-                self.state.changed_outside(fresh_number(&self.conn)?);
+            let (now, outside) = reader::outside_change(&self.conn, self.seen.get(), 0)?;
+            if outside {
+                self.state
+                    .changed_outside(reader::fresh_number(&self.conn)?);
             }
             self.seen.set(Some((now, 0)));
             Ok(())
@@ -935,10 +933,7 @@ mod native {
             engine
                 .conn
                 .set_prepared_statement_cache_capacity(READER_STATEMENTS);
-            engine.conn.execute_batch(&format!(
-                "PRAGMA query_only = ON; PRAGMA temp_store = MEMORY; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -{}",
-                crate::store::DEFAULT_CACHE_KIB
-            ))?;
+            reader::prepare(&engine.conn)?;
             engine.state = Arc::clone(&source.state);
             let deadline = Arc::clone(&engine.deadline);
             engine
@@ -949,18 +944,12 @@ mod native {
         fn begin_snapshot(&self, longest: Duration) -> Result<(), CellError> {
             self.end_snapshot();
             let _turn = self.state.opening();
-            self.conn.execute_batch("BEGIN DEFERRED")?;
             let opened = || -> Result<(u64, u64), CellError> {
-                let _tables: i64 =
-                    self.conn
-                        .query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
-                let (now, changes) = (data_version(&self.conn)?, self.state.changes());
-                if self
-                    .seen
-                    .get()
-                    .is_some_and(|(seen, at)| seen != now && at == changes)
-                {
-                    self.state.changed_outside(fresh_number(&self.conn)?);
+                let changes = reader::begin(&self.conn, &self.state, &self.began)?;
+                let (now, outside) = reader::outside_change(&self.conn, self.seen.get(), changes)?;
+                if outside {
+                    self.state
+                        .changed_outside(reader::fresh_number(&self.conn)?);
                 }
                 self.seen.set(Some((now, changes)));
                 Ok(self.state.revision())
@@ -981,9 +970,7 @@ mod native {
         fn end_snapshot(&self) {
             *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = None;
             self.held.set(None);
-            if !self.conn.is_autocommit() {
-                let _ended = self.conn.execute_batch("ROLLBACK");
-            }
+            reader::end(&self.conn, self.began.replace(false));
         }
         fn snapshot_expired(&self) -> bool {
             passed(&self.deadline)
@@ -1147,7 +1134,12 @@ mod native {
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
             self.rebuilt.set(true);
-            self.write_alone(|| self.run_batch(sql))
+            self.write_alone(|| {
+                if self.definitions.load(Ordering::Relaxed) {
+                    return self.run_batch(sql);
+                }
+                Ok(self.conn.execute_batch(sql)?)
+            })
         }
         fn transaction<T, X: From<CellError>>(
             &self,
@@ -1162,15 +1154,12 @@ mod native {
             self.rebuilt.set(false);
             match f() {
                 Ok(v) => {
-                    let wrote = self.rebuilt.replace(false) || self.conn.total_changes() != before;
-                    if wrote {
-                        let _turn = self.state.publishing();
-                        let ended = tx.commit();
+                    let turn = self.changed_rows(before).then(|| self.state.publishing());
+                    let ended = tx.commit();
+                    if turn.is_some() {
                         self.state.raise();
-                        ended.map_err(CellError::from)?;
-                    } else {
-                        tx.commit().map_err(CellError::from)?;
                     }
+                    ended.map_err(CellError::from)?;
                     Ok(v)
                 }
                 Err(e) if self.conn.is_autocommit() => Err(e),
