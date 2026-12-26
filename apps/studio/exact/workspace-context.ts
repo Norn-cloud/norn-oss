@@ -1,5 +1,5 @@
 import { accountProfile, changeSession, legacyMemberships, signOut } from "./dashboard.ts"
-import { recordInitials } from "./work-items.ts"
+import { AccessEnded, recordInitials } from "./work-items.ts"
 import type { Send } from "./work-session.ts"
 
 export type OrganizationOption = {
@@ -163,7 +163,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     selected = undefined
     fence = { actor, reason }
     save()
-    return Error(reasons[reason])
+    return new AccessEnded(reasons[reason])
   }
   try {
     const saved: unknown = JSON.parse(storage?.getItem(storageKey) ?? "null")
@@ -179,7 +179,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
   } catch { storage?.removeItem(storageKey) }
 
   function check(version: number) {
-    if (version !== revision) throw Error("Workspace changed")
+    if (version !== revision) throw new AccessEnded("Workspace changed")
   }
 
   async function checkError(response: Response, actor: string, version: number, account: boolean) {
@@ -198,7 +198,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     const me = path === "/api/me" || path === "/work/api/me"
     if ((path.startsWith("/api/host/") || path.startsWith("/api/connectors/")) && (init.method ?? "GET") !== "GET") {
       for (const [name, value] of [["x-norn-expected-org", entry.id], ["x-norn-expected-env", entry.environmentId]] as const) {
-        if (headers.has(name) && headers.get(name) !== value) throw Error("Workspace changed")
+        if (headers.has(name) && headers.get(name) !== value) throw new AccessEnded("Workspace changed")
         headers.set(name, value)
       }
     }
@@ -231,7 +231,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
       check(version)
       const path = route(input)
       const bound = path === "/api/me" || ["/api/host/", "/api/connectors/", "/work/api/"].some(p => path.startsWith(p))
-      if (bound && (switching || fence)) throw Error(fence ? reasons[fence.reason] : "Workspace changing")
+      if (bound && (switching || fence)) throw new AccessEnded(fence ? reasons[fence.reason] : "Workspace changing")
       const response = bound && selected ? await scoped(path, init, selected, version) : await transport(path, init)
       check(version)
       return response
