@@ -2566,7 +2566,7 @@ mod confidential_outcome {
 
     fn named_by_kim(host: &DevHost<NativeEngine>, actor: &str, key: &str) -> bool {
         let page = get_activity(
-            host,
+            &host.reads(),
             &super::super::cell_fixture::demo_query(),
             Some(actor),
             &ActivityParams {
