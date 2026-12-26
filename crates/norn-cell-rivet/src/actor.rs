@@ -300,7 +300,9 @@ impl CellActor {
         }
         let is_mutating = method != "GET"
             && method != "HEAD"
-            && !(method == "POST" && raw_path == crate::access::PROJECTIONS);
+            && !(method == "POST"
+                && (raw_path == crate::access::PROJECTIONS
+                    || raw_path == norn_api::search_routes::SEARCH_PATH));
         let http_req = HttpRequest {
             method,
             path: raw_path,

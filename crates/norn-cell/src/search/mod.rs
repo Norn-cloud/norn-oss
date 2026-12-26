@@ -1,3 +1,5 @@
+mod analyzer;
+pub mod live;
 pub mod manifest;
 mod revision_core;
 pub mod scoring;
@@ -9,6 +11,11 @@ mod tests;
 pub mod types;
 mod visibility_core;
 
+pub use analyzer::{Term, search_terms, search_words};
+pub use live::{
+    Asking, Candidate, CandidateSource, Candidates, Disclosed, LiveHit, LiveQuery, Meaning,
+    Proposal, RECORD_ID_FIELD, SearchScope, Snippet, confirm_candidate,
+};
 pub use manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 pub use revision_core::{LiveDocRef, selects_live_revision};
 pub use scoring::{

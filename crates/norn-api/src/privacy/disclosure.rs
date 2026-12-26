@@ -26,6 +26,9 @@ impl DisclosedDocument for crate::object_routes::lineage::ObjectLineage {}
 impl sealed::Sealed for crate::object_routes::activity::ActivityPage {}
 impl DisclosedDocument for crate::object_routes::activity::ActivityPage {}
 
+impl sealed::Sealed for crate::search_routes::SearchAnswer {}
+impl DisclosedDocument for crate::search_routes::SearchAnswer {}
+
 pub fn serialize_disclosed(document: &impl DisclosedDocument) -> Result<String, Refusal> {
     serde_json::to_string(document).map_err(Refusal::host)
 }

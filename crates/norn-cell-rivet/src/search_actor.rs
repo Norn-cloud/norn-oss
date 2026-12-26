@@ -555,22 +555,6 @@ impl SearchActorService {
                     Err(err) => search_error_response(&err),
                 }
             }
-            ("POST", "/v2/search/query") => {
-                let req = match serde_json::from_slice::<SearchQueryRequest>(body) {
-                    Ok(parsed) => parsed,
-                    Err(err) => {
-                        return json_refusal_rivet_response(
-                            400,
-                            "search.invalid_request",
-                            &format!("invalid search query payload: {err}"),
-                        );
-                    }
-                };
-                match self.governed_query(&req.query, request.headers()).await {
-                    Ok(resp) => json_ok(&resp),
-                    Err(err) => search_error_response(&err),
-                }
-            }
             ("POST", "/v2/search/compact") => {
                 let req = if body.is_empty() {
                     SearchCompactRequest::default()

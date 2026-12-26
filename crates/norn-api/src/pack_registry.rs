@@ -9,6 +9,7 @@ use crate::kernel_set::Serving;
 use crate::label_routes::ResolvedLabelsTemplate;
 use crate::policy::PolicySnapshot;
 use crate::privacy::MarkingCatalog;
+use crate::search_lexicon::SearchLexicon;
 use crate::view_routes::ViewIndex;
 
 pub const DEFAULT_REGISTRY_MAX_BYTES: usize = 256 * 1024 * 1024;
@@ -56,6 +57,7 @@ pub struct CompiledPack {
     policy_snapshot: Arc<PolicySnapshot>,
     markings: MarkingCatalog,
     views: Arc<ViewIndex>,
+    lexicon: Arc<SearchLexicon>,
     #[cfg(not(target_arch = "wasm32"))]
     v2_pack: Result<Option<Arc<crate::actions::v2::SharedV2Pack>>, String>,
     labels_cache: RwLock<BTreeMap<String, Arc<ResolvedLabelsTemplate>>>,
@@ -86,6 +88,12 @@ impl CompiledPack {
                 },
             ),
         );
+        let lexicon = Arc::new(SearchLexicon::build(
+            &model,
+            &set.canonical_set,
+            artifacts,
+            &views,
+        ));
         #[cfg(not(target_arch = "wasm32"))]
         let v2_pack = crate::actions::v2::SharedV2Pack::from_canonical_set(
             &set.canonical_set,
@@ -107,6 +115,7 @@ impl CompiledPack {
             .len()
             .saturating_mul(2)
             .saturating_add(views.estimated_bytes())
+            .saturating_add(lexicon.estimated_bytes())
             .saturating_add(markings.len().saturating_mul(128))
             .saturating_add(8192)
             .saturating_add(v2_bytes);
@@ -118,6 +127,7 @@ impl CompiledPack {
             policy_snapshot,
             markings,
             views,
+            lexicon,
             #[cfg(not(target_arch = "wasm32"))]
             v2_pack,
             labels_cache: RwLock::new(BTreeMap::new()),
@@ -153,6 +163,11 @@ impl CompiledPack {
     #[must_use]
     pub(crate) fn views(&self) -> Arc<ViewIndex> {
         Arc::clone(&self.views)
+    }
+
+    #[must_use]
+    pub(crate) fn lexicon(&self) -> Arc<SearchLexicon> {
+        Arc::clone(&self.lexicon)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

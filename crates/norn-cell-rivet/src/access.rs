@@ -84,9 +84,9 @@ pub async fn authorize(
             roles: vec!["member".into(), "admin".into(), "owner".into()],
             law: None,
         },
-        "/v2/search/query"
-        | "/git/{org}/{env}/{repo}/info/refs"
-        | "/git/{org}/{env}/{repo}/git-upload-pack" => Operation::QueryStorage,
+        "/git/{org}/{env}/{repo}/info/refs" | "/git/{org}/{env}/{repo}/git-upload-pack" => {
+            Operation::QueryStorage
+        }
         "/git/{org}/{env}/{repo}/git-receive-pack" => {
             Operation::CallAction(crate::git_actor::GIT_GOVERNANCE_ACTION.to_owned())
         }

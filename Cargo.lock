@@ -3335,6 +3335,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "wasm-bindgen",
  "zeroize",
 ]

@@ -12,6 +12,7 @@ use crate::object_routes::{
     MAX_QUERY_SCAN, ObservedRow, RowVisibilityCache, SCAN_BATCH, grid_visibility_cached,
     held_marked_disclosed, locked, not_found as object_not_found, rows_with_sources,
 };
+use norn_cell::HostReader;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_cell::MAIN_WORLD;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
@@ -39,10 +40,11 @@ use norn_ir::v2::view::ViewValue;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_olap_datafusion::snapshot_bus::{ArrowSnapshotBus, SnapshotTable};
 
+use crate::authz::Authorizer;
 use crate::host::DevHost;
 use crate::object_routes::ObjectAccess;
 use crate::refusal::{Refusal, RefusalCategory};
-use crate::scope::ScopeQuery;
+use crate::scope::{CellScope, ScopeQuery};
 
 pub const VIEW_PREFIX: &str = "/v1/views/";
 
@@ -353,6 +355,57 @@ impl ViewIndex {
 
     pub(crate) fn goal(&self, goal_id: &str) -> Option<&GoalIr> {
         self.goals.get(goal_id)?.as_ref()
+    }
+
+    pub(crate) fn view_ids(&self) -> impl Iterator<Item = &str> {
+        self.views.keys().map(String::as_str)
+    }
+
+    pub(crate) fn goal_ids(&self) -> impl Iterator<Item = &str> {
+        self.goals
+            .iter()
+            .filter(|(_, goal)| goal.is_some())
+            .map(|(id, _)| id.as_str())
+    }
+
+    pub(crate) fn offers_view(
+        &self,
+        view_id: &str,
+        reads: &dyn Fn(&str) -> bool,
+        scope: &CellScope,
+        authorizer: &dyn Authorizer,
+        actor: &str,
+    ) -> bool {
+        self.view(view_id).is_some_and(|(view, _)| {
+            reads(view.from.0.as_str())
+                && self.policies.select(view, scope, authorizer, actor).is_ok()
+        })
+    }
+
+    pub(crate) fn offers_goal<E: SqlEngine>(
+        &self,
+        goal_id: &str,
+        reads: &dyn Fn(&str) -> bool,
+        (host, reader): (&DevHost<E>, &HostReader<'_, E>),
+        actor: &str,
+    ) -> bool {
+        self.goal(goal_id).is_some_and(|goal| {
+            !goal.objectives.is_empty()
+                && goal
+                    .constraints
+                    .iter()
+                    .all(|constraint| reads(constraint.on.0.as_str()))
+                && goal.objectives.iter().all(|objective| {
+                    self.view(&objective.view).is_some_and(|(view, _)| {
+                        reads(view.from.0.as_str())
+                            && closed_columns((host, reader), actor, self, view)
+                                .and_then(|closed| {
+                                    crate::goal_routes::admits_objectives(goal, view, &closed)
+                                })
+                                .is_ok()
+                    })
+                })
+        })
     }
 
     fn declared_object_types(&self) -> &[String] {
@@ -1177,6 +1230,43 @@ fn view_grants<'a, E: SqlEngine>(
         })
         .collect();
     (clearance, declassify_rules)
+}
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+fn closed_columns<E: SqlEngine>(
+    (host, reader): (&DevHost<E>, &HostReader<'_, E>),
+    actor: &str,
+    index: &ViewIndex,
+    view: &ViewIrV2,
+) -> Result<Vec<String>, Refusal> {
+    let (_, object) = index
+        .view(&view.view_id)
+        .ok_or_else(|| not_found(&view.view_id))?;
+    let selected = index
+        .policies
+        .select(view, host.scope(), host.authorizer.as_ref(), actor)?;
+    let (clearance, declassify_rules) = view_grants(host, actor, index, view, selected.as_ref());
+    let identity = reader
+        .identity_properties(view.from.0.as_str())
+        .map_err(Refusal::host)?;
+    let grants = (index.markings(), clearance.as_slice(), &declassify_rules);
+    let closed = pages::Labels::new(view, object, grants, false, None)
+        .with_identity(object, &identity)
+        .closed(view)?;
+    if closed.rows {
+        return Err(plan_withheld());
+    }
+    Ok(closed.columns.into_iter().collect())
+}
+
+#[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
+fn closed_columns<E: SqlEngine>(
+    _read: (&DevHost<E>, &HostReader<'_, E>),
+    _actor: &str,
+    _index: &ViewIndex,
+    _view: &ViewIrV2,
+) -> Result<Vec<String>, Refusal> {
+    Err(views_unavailable())
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]

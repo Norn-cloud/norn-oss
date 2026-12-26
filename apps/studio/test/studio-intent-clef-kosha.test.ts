@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { resolver, scopedReader, sha } from "../../../packs/lake-intent/adapter/resolve.ts"
 import { intentComposer, parseIntent } from "../exact/studio-intent-composer.ts"
 import { clairic, routeIntent, type ClairicGrant, type IntentBinding } from "../exact/studio-intent-router.ts"
-import { embeddingPin, type DirectoryRow } from "../exact/lookup.ts"
+import type { DirectoryRow } from "../exact/lookup.ts"
 import { intentHints, workDirectory } from "../exact/studio-work-stream.ts"
 import type { WorkAdapter } from "../exact/work-items.ts"
 import { workRequest, workSession, type Send } from "../exact/work-session.ts"
@@ -64,42 +64,38 @@ test("pinned signed search sends only query data and orders disclosed current ve
     return searchDirectory(bytes(init),async body => {
       wire.push(JSON.parse(body))
       return Response.json({hits:[
-        {object_type:"notes.Entry",object_id:"east",version:1},
-        {object_type:"notes.Entry",object_id:"east",version:2,scope:"elsewhere"},
-        {object_type:"other.Entry",object_id:"east",version:2},
-        {object_type:"notes.Entry",object_id:"missing",version:2},
-        {object_type:"notes.Entry",object_id:"west",version:2,snippet:"ignored"},
-      ]})
+        {type:"notes.Entry",id:"east",version:1,score:9},
+        {type:"notes.Entry",id:"east",version:2,score:9,scope:"elsewhere"},
+        {type:"other.Entry",id:"east",version:2,score:9},
+        {type:"notes.Entry",id:"missing",version:2,score:9},
+        {type:"notes.Entry",id:"west",version:2,score:4,snippet:{field:"title",text:"ignored"}},
+      ],hasMore:true,complete:false,interpretation:[{text:"river",meanings:[]}],catalog:[]})
     },path => path === "/v1/objects/notes.Entry",current)
   }
   const {picker} = composer({page:page.id,searchEnabled:true,request:workRequest(send,active).request})
   picker.edit(local,rows)
   expect(requests).toEqual([])
   expect((await picker.resolve())?.matches).toEqual([rows[1]!,rows[0]!])
-  const embedding = {model_id:"embeddinggemma",dims:256,metric:"cosine"}
-  expect(requests).toEqual([["/api/host/v2/search/query?orgId=org&environmentId=dev","POST","current",{text:"river 5000",embedding}]])
-  expect(wire).toEqual([{embedding,query:{mode:"hybrid_rrf",text:"river 5000",substring:"river 5000",
-    filters:[],top_k:24,include_snippets:false}}])
+  expect(requests).toEqual([["/api/host/v2/search/query?orgId=org&environmentId=dev","POST","current",{text:"river 5000"}]])
+  expect(wire).toEqual([{text:"river 5000",limit:24}])
 })
 
-test("only host embeddings of the pinned dimension reach governed search, provenance refusal stays local", async () => {
-  const wire:unknown[] = []
-  const vector = Array(256).fill(0.0625)
-  const request:Send = async (_,init) => searchDirectory(bytes(init),async body => {
-    wire.push(JSON.parse(body))
-    return new Response(null,{status:400})
-  },() => true,current,async () => vector)
-  const {picker} = composer({page:page.id,searchEnabled:true,request})
-  picker.edit(local,rows)
-  expect((await picker.resolve())?.matches).toEqual(rows)
-  expect(wire).toMatchObject([{embedding:embeddingPin,query:{vector}}])
-  vector.pop()
-  await picker.resolve()
-  expect(wire).toHaveLength(1)
-  const invalid = await searchDirectory(bytes({body:JSON.stringify({text:"test",embedding:{...embeddingPin,dims:4}})}),
-    async body => {wire.push(body); return Response.json({})},() => true,current)
-  expect(invalid.status).toBe(400)
-  expect(wire).toHaveLength(1)
+test("a refused or unknown search answer keeps the local order, and a changed session gets no answer", async () => {
+  const hit = {type:"notes.Entry",id:"west",version:2,score:4}
+  const answer = {hits:[hit],hasMore:false,complete:true,interpretation:[],catalog:[]}
+  const answers = [new Response(null,{status:400}),new Response(null,{status:503}),
+    Response.json({...answer,total:1}),Response.json({hits:[{object_type:"notes.Entry",object_id:"west",version:2}]})]
+  for (const given of answers) {
+    const {picker} = composer({page:page.id,searchEnabled:true,
+      request:async (_,init) => searchDirectory(bytes(init),async () => given,() => true,current)})
+    picker.edit(local,rows)
+    expect((await picker.resolve())?.matches).toEqual(rows)
+  }
+  const asked = bytes({body:JSON.stringify({text:"river"})})
+  const changed = await searchDirectory(asked,async () => Response.json(answer),() => true,async () => false)
+  expect([changed.status,await changed.text()]).toEqual([409,""])
+  const long = bytes({body:JSON.stringify({text:"r".repeat(201)})})
+  expect((await searchDirectory(long,async () => Response.json(answer),() => true,current)).status).toBe(400)
 })
 
 test("edits cancel requests and late hits cannot restore a previous generation", async () => {

@@ -399,7 +399,7 @@ pub(crate) fn resolve_template_from_canonical_set(
     })
 }
 
-fn label_layers(
+pub(crate) fn label_layers(
     canonical_set: &str,
 ) -> Result<Vec<(u8, String, String, LabelCatalogRoot)>, Refusal> {
     let envelopes: Vec<Value> = serde_json::from_str(canonical_set).map_err(Refusal::host)?;

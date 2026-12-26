@@ -341,14 +341,16 @@ pub(crate) fn holds(value: &Value, wanted: i64) -> bool {
 
 const DEFINING: [&str; 3] = ["/definitions ", "/v1/defs", "/v1/labels"];
 const FIXED: &str = "/v1/openapi.json";
-const OUTSIDE_THIS_RUNTIME: [&str; 7] = [
+const OUTSIDE_THIS_RUNTIME: [&str; 9] = [
     "/git/",
     "/v1/drive/",
     "/v1/guest/",
     "/v1/subscribe",
     "/v2/agents/",
     "/v2/analytics/",
-    "/v2/search/",
+    "/v2/search/compact",
+    "/v2/search/index",
+    "/v2/search/manifest",
 ];
 
 fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
@@ -415,6 +417,7 @@ fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
             "/v1/objects/{type}/{id}:reveal",
             json!({"property": "balance", "purpose": "audit", "idempotencyKey": "again"}),
         ),
+        ("/v2/search/query", json!({"text": "main"})),
     ]);
     ROUTE_TABLE
         .iter()
@@ -446,7 +449,12 @@ fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
                     .cloned()
                     .unwrap_or_else(|| json!({}))
             };
-            (route.method, path, String::new(), body)
+            let query = if route.template == "/v1/labels" {
+                "&locale=en"
+            } else {
+                ""
+            };
+            (route.method, path, query.to_owned(), body)
         })
         .collect()
 }
@@ -600,7 +608,8 @@ fn received(heard: Vec<Outgoing>) -> Value {
 }
 
 fn actor(role: &str) -> LocalActor {
-    LocalActor::new(format!("{role}@demo"), vec![role.to_owned()])
+    let roles = [role, "viewer"].map(str::to_owned).into();
+    LocalActor::new(format!("{role}@demo"), roles)
 }
 
 fn ask(
