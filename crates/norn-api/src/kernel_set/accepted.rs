@@ -109,14 +109,7 @@ fn opened<'a>(
 }
 
 impl<'a> Accepted<'a> {
-    pub(crate) fn check(
-        installed: &Arc<InstalledDefinitionSet>,
-        submission: &'a Submission,
-    ) -> Result<Self, KernelRefusal> {
-        Self::check_over(installed, Live::of(installed), submission)
-    }
-
-    fn check_over(
+    fn check(
         installed: &Arc<InstalledDefinitionSet>,
         live: Live,
         submission: &'a Submission,
@@ -242,7 +235,7 @@ impl AcceptedSets {
                 after: OnceCell::new(),
             });
         }
-        let accepted = Accepted::check_over(installed, live, submission)?;
+        let accepted = Accepted::check(installed, live, submission)?;
         self.keep(&accepted.kept);
         Ok(accepted)
     }
@@ -317,22 +310,60 @@ mod tests {
     use crate::refusal::Refusal;
     use hegel::generators as gs;
     use norn_cell::InstalledDefinitionSet;
+    use norn_cell::store::DefinitionSnapshot;
     use norn_ir::ArtifactEnvelope;
     use serde_json::value::RawValue;
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
+    fn definition(kind: &str, name: &str, payload: &Value) -> Value {
+        json!({
+            "irVersion":"0.1","artifactId":format!("demo.{name}.{kind}"),"kind":kind,
+            "name":name,"namespace":"demo","scope":{},"version":"1.0.0","lifecycle":"draft",
+            "provenance":{"source":"authoring_sdk"},"dependencies":[],"payload":payload
+        })
+    }
+
     fn entity(name: &str) -> Value {
         let text =
             |id: &str| json!({"id":id,"type":{"kind":"text"},"constraints":{"maxLength":40}});
-        json!({
-            "irVersion":"0.1","artifactId":format!("demo.{name}.entity"),"kind":"entity",
-            "name":name,"namespace":"demo","scope":{},"version":"1.0.0","lifecycle":"draft",
-            "provenance":{"source":"authoring_sdk"},"dependencies":[],
-            "payload":{"entityVersion":"2.0","objectType":{"name":format!("demo.{name}"),
-                "properties":[text("a"),text("b"),text("c")]}}
-        })
+        definition(
+            "entity",
+            name,
+            &json!({"entityVersion":"2.0","objectType":{"name":format!("demo.{name}"),
+                "properties":[text("a"),text("b"),text("c")]}}),
+        )
+    }
+
+    fn closed_setting() -> Value {
+        definition(
+            "setting",
+            "closed",
+            &json!({"settingVersion":"0.1","settingKey":"demo.closed","valueType":"text",
+                "value":"closed","effectiveFrom":"2020-01-01T00:00:00Z",
+                "review":{"state":"draft"},"scopeRequired":[]}),
+        )
+    }
+
+    fn with_dated_law(name: &str) -> Value {
+        let text = json!({"kind":"text","maxBytes":160});
+        let laws = json!({"norn.v2/1.0.0":{"laws":[{
+            "ruleId":format!("demo.{name}.open"),"ruleVersion":"3","params":{},
+            "output":{"kind":"bool"},
+            "slice":[{"name":"self","objectType":format!("demo.{name}"),"key":"triggerObject"}],
+            "program":{"params":[],"body":{"result":2,"lets":[
+                {"id":0,"ty":text,"op":{"kind":"read","path":{"alias":"self","property":"a"}}},
+                {"id":1,"ty":text,"op":{"kind":"read-setting","key":"demo.closed"}},
+                {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}
+            ]}}
+        }]}});
+        let mut entity = entity(name);
+        let payload = entity
+            .pointer_mut("/payload")
+            .and_then(Value::as_object_mut);
+        payload.unwrap().insert("extensions".to_owned(), laws);
+        entity
     }
 
     fn seen(result: Result<&Admission, &KernelRefusal>) -> Result<[String; 4], String> {
@@ -372,14 +403,14 @@ mod tests {
     #[hegel::test(crate::hegel_cases(48))]
     fn a_kept_result_is_the_full_check_of_exactly_that_input(tc: hegel::TestCase) {
         let first: Vec<ArtifactEnvelope> =
-            serde_json::from_value(json!([entity("Prior")])).unwrap();
+            serde_json::from_value(json!([with_dated_law("Prior"), closed_setting()])).unwrap();
         let live = admit_kernel_set(&first).unwrap();
         let sets = AcceptedSets::default();
         let scope = crate::scope::demo_scope();
         let mut asked = vec![[
             live.canonical_set().to_owned(),
             live.receipt().to_owned(),
-            json!([entity("New"), entity("Other")]).to_string(),
+            json!([with_dated_law("New"), entity("Other"), entity("Prior")]).to_string(),
         ]];
         for step in 0..tc.draw(crate::ints::<usize>(2, 9)) {
             let last = asked.len().saturating_sub(1);
@@ -431,18 +462,25 @@ mod tests {
             let after = retained_artifacts(full.canonical_set()).unwrap();
             let advice = installed_advice(&after, full.receipt()).unwrap();
             assert!(step > 0 || !advice.is_empty());
-            let approved: BTreeSet<String> = if tc.draw(gs::booleans()) {
-                BTreeSet::from(["example".to_owned()])
-            } else {
-                BTreeSet::new()
-            };
-            let serving = if tc.draw(gs::booleans()) {
-                Serving::ACTIONS
-            } else {
-                Serving::of(full.model())
-            };
-            let model = reopen_model(full.canonical_set(), serving).unwrap();
-            let upgrade = norn_checker::formal::check_upgrade(&before, &after, &approved);
+            let law = "demo.Prior.open".to_owned();
+            let mut approvals = [BTreeSet::new(), BTreeSet::from([law])].map(|approved| {
+                let upgrade = norn_checker::formal::check_upgrade(&before, &after, &approved);
+                assert!(step > 0 || upgrade.is_empty() != approved.is_empty());
+                (approved, upgrade)
+            });
+            let mut servings = [Serving::ACTIONS, Serving::of(full.model())];
+            if tc.draw(gs::booleans()) {
+                approvals.reverse();
+            }
+            if tc.draw(gs::booleans()) {
+                servings.reverse();
+            }
+            let dates = [(); 2].map(|()| {
+                let at = tc.draw(crate::ints::<u64>(0, 4_102_444_800_000));
+                let dates = DefinitionSnapshot::law_dates(&after, at).unwrap();
+                assert!(step > 0 || !dates.is_empty());
+                (at, dates)
+            });
             let again = sets.admit(&installed, &added).unwrap();
             assert!(Arc::ptr_eq(&kept.kept, &again.kept));
             for accepted in [&kept, &again] {
@@ -451,10 +489,18 @@ mod tests {
                     accepted.difference().unwrap(),
                     difference(added.artifacts(), &before).unwrap()
                 );
-                let served = accepted.served(serving).unwrap();
-                assert_eq!(served.model_hash(), model.model_hash());
-                assert_eq!(served.ddl_hash(), model.ddl_hash());
-                assert_eq!(accepted.upgrade(&approved).unwrap(), upgrade);
+                for serving in servings {
+                    let served = accepted.served(serving).unwrap();
+                    let model = reopen_model(full.canonical_set(), serving).unwrap();
+                    assert_eq!(served.model_hash(), model.model_hash());
+                    assert_eq!(served.ddl_hash(), model.ddl_hash());
+                }
+                for (approved, upgrade) in &approvals {
+                    assert_eq!(&accepted.upgrade(approved).unwrap(), upgrade);
+                }
+                for (at, expected) in &dates {
+                    assert_eq!(&accepted.law_dates(*at).unwrap(), expected);
+                }
             }
         }
     }
