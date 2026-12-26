@@ -739,7 +739,8 @@ ael.Operation(ref.component("checker"), "admit_definitions") {
 
 ael.Operation(ref.component("kernel"), "authorize_and_seal") {
     title = "Authorize and seal"
-    statement = "Moves a proposed commit through authorization, version and invariant checks to a seal that storage requires."
+    statement = "Checks the grant, then moves a proposed commit through version and invariant checks to a seal that storage requires."
+    description = "The action code checks the grant. The Proposed, Authorized and Checked types enforce the order of the commit steps and do not look for a grant."
     pre = ["The principal comes from a verified token, not from the request body."]
     post = ["Only a sealed commit can be written.", "The versions read are the versions fenced."]
     errors = {
@@ -847,8 +848,10 @@ ael.Flow("agent_to_human_approval") {
 
 ael.Flow("optimise_safely") {
     mode = "pipeline"
-    title = "Optimise safely"
-    statement = "A solver proposes a plan on a fork, a person compares it and the kernel rechecks what is applied."
+    subtype = "planned"
+    title = "Optimise safely (planned)"
+    statement = "Planned: a solver proposes a plan on a fork, a person compares it and the kernel rechecks what is applied."
+    description = "No solver exists yet, see solver_in_the_engine. The capacity choice that exists today is the separate apply_capacity_choice operation."
     trigger = "A person asks for a better plan."
     steps = [
         ref.component("cell").operation("fork")
@@ -856,7 +859,6 @@ ael.Flow("optimise_safely") {
         "The person compares the fork with the main world"
         ref.component("kernel").operation("authorize_and_seal")
     ]
-    satisfies = [ref.requirement("try_before_commit")]
     preserves = [ref.invariant("solver_only_proposes"), ref.invariant("fork_never_leaks")]
 }
 
@@ -995,7 +997,7 @@ impl.Bind(ref.component("checker").operation("admit_definitions")) {
 }
 impl.Bind(ref.component("kernel").operation("authorize_and_seal")) {
     code = [
-        impl.symbol("Proposed::authorize", file = "crates/norn-kernel/src/commit/mod.rs")
+        impl.symbol("Proposed::authorize", file = "crates/norn-kernel/src/commit/mod.rs", purpose = "Fixes the step order. It checks no grant.")
         impl.symbol("Authorized::check", file = "crates/norn-kernel/src/commit/mod.rs")
         impl.symbol("Checked::seal", file = "crates/norn-kernel/src/commit/mod.rs", purpose = "Produces the CommitSeal that the write door consumes.")
         impl.symbol("VerifiedPrincipal::verify", file = "crates/norn-authz/src/request.rs", purpose = "Refuses conflicting identity data. The host authenticates the credential first.")
@@ -1046,10 +1048,13 @@ impl.Bind(ref.invariant("law_1_zero_ci_apps")) {
 
 impl.Bind(ref.invariant("law_2_one_typed_model")) {
     verified_by = [
-        impl.symbol("authored_attendance_to_closed_periods_and_capacity", file = "crates/norn-tests-runtime/tests/capacity_journey.rs", purpose = "Follows one typed model from action through analytics to a capacity choice.")
+        impl.symbol("authored_attendance_to_closed_periods_and_capacity", file = "crates/norn-tests-runtime/tests/capacity_journey.rs", purpose = "Compiles one typed source, queries synthetic rows through its view and evaluates a capacity decision. It runs no action.")
         impl.symbol("scoped_storage_authority_and_cell_judgments", file = "crates/norn-cell-rivet/tests/disaggregated_actors.rs", purpose = "Search and Git actors defer to the cell's judgment.")
     ]
-    unverified = [impl.Gap { reason = "Nothing detects a downstream project that keeps business facts in its own database." }]
+    unverified = [
+        impl.Gap { reason = "Nothing detects a downstream project that keeps business facts in its own database." }
+        impl.Gap { reason = "The capacity test starts from synthetic rows, so the step from a committed action to analytics is not covered by it." }
+    ]
 }
 
 impl.Bind(ref.invariant("law_3_l0_no_duplicates")) {
@@ -1119,8 +1124,11 @@ impl.Bind(ref.invariant("fork_never_leaks")) {
 }
 
 impl.Bind(ref.invariant("solver_only_proposes")) {
-    verified_by = [impl.symbol("authored_attendance_to_closed_periods_and_capacity", file = "crates/norn-tests-runtime/tests/capacity_journey.rs")]
-    unverified = [impl.Gap { reason = "The engine has no general solver. This evidence covers the bounded capacity choice only." }]
+    verified_by = [impl.symbol("authored_attendance_to_closed_periods_and_capacity", file = "crates/norn-tests-runtime/tests/capacity_journey.rs", purpose = "Evaluates a capacity decision. It applies nothing.")]
+    unverified = [
+        impl.Gap { reason = "The linked test evaluates a decision and applies nothing, so the recheck and commit on apply are not covered by it." }
+        impl.Gap { reason = "The engine has no general solver. This evidence covers evaluation of the bounded capacity choice only." }
+    ]
 }
 
 impl.Bind(ref.invariant("connector_cannot_stop_product")) {

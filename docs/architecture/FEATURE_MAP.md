@@ -24,13 +24,13 @@ State of `main` at [`077b74e1a`](https://github.com/Norn-cloud/norn-oss/commit/0
 | Typed authoring to canonical IR | Live & Proven | Sampled, structural | `crates/norn-authoring`, `crates/norn-ir` |
 | Admission of a whole model with a receipt | Live & Proven | Runtime enforced, sampled | `crates/norn-checker/src/receipt.rs`. A plan and its apply read each definition set once (#790) |
 | Sealed identity and admission types | Live & Proven | Structural | `VerifiedPrincipal` and `AdmittedSet` have private fields (#756). The host authenticates the credential |
-| Commit order: authorize, check, seal | Live & Proven | Structural, some checked proofs | `crates/norn-kernel/src/commit` |
+| Commit order: authorize, check, seal | Live & Proven | Structural for the step order, some checked proofs | `crates/norn-kernel/src/commit`. `Proposed::authorize` fixes the order and checks no grant. The grant check runs separately in `crates/norn-kernel/src/action_commit/v2_exec.rs` |
 | Laws inherited from interfaces | Live & Proven | Runtime enforced, sampled | `crates/norn-kernel/tests/interface_laws.rs` (#772, #780, #783) |
 | Harmless replay of a repeated command | Live & Proven | Runtime enforced, sampled, checked proof of the replay decision | `crates/norn-kernel/src/action_commit/v2_commit.rs` (#787) |
 | Row and field disclosure, uniform denial | Live & Proven | Structural for the sealed types, sampled | `crates/norn-cell/src/disclosure`. End-to-end secrecy for every observer is unknown |
 | Markings carried through types and extensions | Live & Proven | Runtime enforced, sampled | `crates/norn-api/tests/carried_markings.rs` (#771). `norn check` names a marking on a link, or on a field of a link, that has no effect (#779, #791) |
 | Protected report openings | Wired / Needs Polish | Runtime enforced, sampled | `POST /v1/views/reveal` (#793). Up to eight views at one snapshot with a recorded reason. The first opening raises storage to version 17. Studio opens one view at a time |
-| Project time zone | Live & Proven | Runtime enforced, sampled | `timezone` in `norn.json` (#765). `norn check` refuses an action that uses today's date without it (#766). Yearly numbering, next-day timers and dated settings still use UTC when no zone is set |
+| Project time zone | Live & Proven | Runtime enforced, sampled | `timezone` in `norn.json` (#765). A definition can declare its own zone. `norn check` refuses an action that uses today's date when neither supplies one, or when an installed pack's zone differs from the project's (#766). Yearly numbering, next-day timers and dated settings still use UTC when no zone is set |
 | What-if forks | Live & Proven | Sampled. The protocol is also modelled in Spock | `crates/norn-cell/src/fork.rs` |
 | Backup and restore with tamper refusal | Live & Proven | Sampled | `crates/norn-cell/src/restore.rs` |
 | Full history check when a hosted cell opens | Live & Proven | Runtime enforced, sampled | `crates/norn-cell-rivet` (#796). The local engine keeps an optional checkpoint |
@@ -69,7 +69,7 @@ State of `main` at [`077b74e1a`](https://github.com/Norn-cloud/norn-oss/commit/0
 |---|---|---|---|
 | Governed analytics on DataFusion | Live & Proven | Runtime enforced, sampled | `crates/norn-olap-datafusion` |
 | Weighted goals | Wired / Needs Polish | Runtime enforced, sampled | `POST /v1/goals/{goalId}/evaluate` (#773), with editable weights on the Studio Views page (#785, #789). It scores the current state. It does not search for a better plan or save weights |
-| Staffing decision and apply | Wired / Needs Polish | Sampled | `POST /v1/views/{viewId}/decision`. No Studio screen |
+| Staffing decision and apply | Wired / Needs Polish | Sampled | `POST /v1/views/{viewId}/decision` evaluates and `POST /v2/actions/{actionId}/apply-capacity` applies. No Studio screen |
 | Seasonal forecast against a naive baseline | Wired / Needs Polish | Sampled | Engine only, no Studio screen |
 | General solver | Planned | None | Earlier optimisation compilers were removed in #535 |
 | General forecasting, anomalies, risk, survival | Planned | None | Removed in #535 |
