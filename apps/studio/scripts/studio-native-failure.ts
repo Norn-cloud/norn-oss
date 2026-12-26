@@ -19,5 +19,5 @@ export function nativeFailure(command: string, result: Outcome, limit: number, e
     : "Native admission refused" + (code ? " (" + code + ")" : "")
   const detail = ["norn " + command + ": exit " + (result.exitCode ?? "none") + ", signal " + (result.signalCode ?? "none"),
     ...(stderr ? ["stderr: " + stderr] : []), ...(stdout ? ["stdout: " + stdout] : [])]
-  return Error(message, { cause: detail.join("\n") })
+  return Error(message, { cause: Error(detail.join("\n")) })
 }
