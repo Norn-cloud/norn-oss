@@ -63,6 +63,8 @@ mod live_updates;
 mod marked_links;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod opened_reports;
+#[cfg(not(target_arch = "wasm32"))]
+mod optional_links;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 mod parallel_reads;
 mod read_authority;

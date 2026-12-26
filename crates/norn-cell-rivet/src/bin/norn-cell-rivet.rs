@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use norn_api::http_server::install_post_quantum_tls_provider;
-use norn_cell_rivet::actor::{install_checkpoint_key, install_live_updates, install_resolver};
+use norn_cell_rivet::actor::{install_live_updates, install_resolver};
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
 use norn_cell_rivet::git_actor::{RivetCellGovernanceBridge, install_governance_bridge};
@@ -85,13 +85,9 @@ async fn main() -> Result<()> {
         .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
     let resolver = Arc::new(principal_resolver);
     install_resolver(Arc::clone(&resolver));
-    let checkpoint_key = std::env::var("NORN_CHECKPOINT_KEY")
-        .ok()
-        .as_deref()
-        .map(norn_cell::CheckpointKey::from_hex)
-        .transpose()
-        .context("NORN_CHECKPOINT_KEY")?;
-    install_checkpoint_key(checkpoint_key);
+    let unused_key = std::env::var_os("NORN_CHECKPOINT_KEY").map(
+        |_set| "NORN_CHECKPOINT_KEY has no effect; every cell is checked in full when it opens",
+    );
     let client = Client::new(ClientConfig::new(endpoint));
     if let Some(dir) = directory.as_ref() {
         norn_cell_rivet::access::install(resolver, client.clone(), services)?;
@@ -124,7 +120,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, ?services, live_updates, warning, "norn-cell-rivet serving");
+    tracing::info!(listen = %listen, ?services, live_updates, warning, unused_key, "norn-cell-rivet serving");
     let routing = axum::serve(listener, app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }

@@ -41,6 +41,9 @@ mod rules;
 #[path = "v2_inherit.rs"]
 mod inherit;
 
+#[path = "v2_beyond.rs"]
+mod beyond;
+
 #[path = "v2_bind.rs"]
 mod bind;
 
@@ -713,6 +716,7 @@ where
         .chain(admitted_clauses.rules());
     let extra_paths = admitted_clauses.snapshot_paths(&decl.slice, &bound);
     view.snapshot(
+        catalog,
         rules
             .flat_map(|rule| rule.reads.keys())
             .chain(extra_paths.iter())
@@ -720,6 +724,7 @@ where
         &mut snapshot,
     )?;
     produced.snapshot(
+        catalog,
         governing
             .iter()
             .filter(|p| p.hops.is_empty() || link_sources.is_empty()),
@@ -786,6 +791,7 @@ where
         |object_type, prop| policy.label(labels, object_type, prop),
         &snapshot.0,
         &snapshot.1,
+        &snapshot.2,
         &mut sinks,
         &mut summaries.main,
     );
@@ -805,6 +811,7 @@ where
         host: &*host,
         rows: &snapshot.0,
         links: &snapshot.1,
+        traced: &snapshot.2,
     };
     if let Some(admission) = review {
         let mut unmarked = BTreeSet::new();
@@ -838,6 +845,7 @@ where
                 sinks: &sinks,
                 rows: &snapshot.0,
                 links: &snapshot.1,
+                traced: &snapshot.2,
                 delta: &delta,
                 claim_reads: &claim_reads,
                 laws,
@@ -868,6 +876,9 @@ where
     )?;
     if let Some(refusal) = contradicted {
         return Err(refusal);
+    }
+    if let Some(outcome) = outcome_label {
+        confidential::check_beyond(labels, outcome, &snapshot, &summaries.main)?;
     }
     let staged_turn = (|| -> Result<_, Refused<H::Error>> {
         clauses.check_makers(&call.actor, &bound)?;
@@ -1020,7 +1031,8 @@ where
             ..view
         };
         if !link_sources.is_empty() {
-            after.post_link_reads(&bound, &governing, &mut snapshot, &mut summaries.main)?;
+            let read = (bound.as_slice(), governing.as_slice());
+            after.post_link_reads(catalog, read, &mut snapshot, &mut summaries.main)?;
             plan(&[], &snapshot, &summaries.main)?;
         }
         let mut laws = after.laws(&bound, &framed, now_ms)?;
@@ -1117,6 +1129,29 @@ where
     {
         return Err(invalid("review"));
     }
+    commit.effects = staged
+        .effects
+        .iter()
+        .cloned()
+        .map(crate::decision_commit::widen_effect)
+        .collect();
+    let mut targets: Vec<FactKey> = decl
+        .writes
+        .iter()
+        .filter_map(|write| named.get(write.binding.as_str()))
+        .map(|row| row.key.clone())
+        .collect();
+    targets.extend(series_targets);
+    let proof = if commit.consumes.is_some() {
+        None
+    } else {
+        lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets)
+    };
+    let missing = outcome_label.is_none()
+        && !lineage::beyond_empty(&snapshot.2, &summaries.main, proof.is_none()).is_empty();
+    if missing && commit.links.is_empty() {
+        return Err(unproven());
+    }
     let mut intent_reads = commit.reads.clone();
     intent_reads.extend(admitted.fences().iter().map(|fence| FactExpectation {
         key: FactKey::new(
@@ -1143,27 +1178,16 @@ where
         },
         capture,
     )?;
-    commit.effects = staged
-        .effects
-        .into_iter()
-        .map(crate::decision_commit::widen_effect)
-        .collect();
+    if missing {
+        let refusal = crate::cell_host::CommitError::ClassifiedLinkMutation;
+        return Err(ActionRefusal::Decision(DecisionRefusal::from_commit(
+            refusal,
+        )));
+    }
     let quantity = staged
         .quantity
         .as_ref()
         .map(|(request, key)| (request, key.as_str(), crate::QuantityFenceMode::AutoResolve));
-    let mut targets: Vec<FactKey> = decl
-        .writes
-        .iter()
-        .filter_map(|write| named.get(write.binding.as_str()))
-        .map(|row| row.key.clone())
-        .collect();
-    targets.extend(series_targets);
-    let proof = if commit.consumes.is_some() {
-        None
-    } else {
-        lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets)
-    };
     let proof = confidential::attach_outcome_markings(decl, outcome_label, proof)?;
     let proof = if let Some(admission) = review {
         Some(
@@ -1314,6 +1338,14 @@ fn stopped<X>(stop: V2Stop<X>) -> Refused<X> {
         | V2Stop::Host(_)
         | V2Stop::StaleRead { .. } => super::v2_live::refusal(stop),
     }
+}
+
+fn unproven<X>() -> Refused<X> {
+    typed(
+        "ifc.v2.lineage_unavailable",
+        RefusalCategory::Permission,
+        "the caller's clearance does not cover the data this action reads",
+    )
 }
 
 fn denied<X>(reason: String) -> Refused<X> {
