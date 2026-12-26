@@ -9,7 +9,6 @@ use super::{CellRuntime, encode_apply_body};
 use crate::cell_definitions::{
     admit_installed, already_installed, codes, types_with_unapplied_laws,
 };
-use crate::kernel_set::AdmittedSet;
 use crate::refusal::{Refusal, RefusalDiagnostic};
 
 const STILL_STARTS: &str =
@@ -151,7 +150,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         match admit_installed(&self.host) {
             Ok(installed) => {
-                let findings = installed.iter().flat_map(AdmittedSet::diagnostics);
+                let findings = installed.iter().flat_map(|set| set.diagnostics());
                 self.marked_lines(
                     findings.map(|found| (found.code.as_str(), found.message.as_str())),
                 )

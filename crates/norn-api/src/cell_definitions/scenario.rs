@@ -82,26 +82,24 @@ impl<'a> ScenarioBatch<'a> {
                 Checked::Admitted(prepared) => prepared.install_fresh(cell),
             };
         }
-        let active = active_set(host)?;
+        let active = Arc::new(active_set(host)?);
         let body = encode_apply_body(self.artifacts, active.version);
         self.admissions.fetch_add(1, Ordering::Relaxed);
-        let result = submission(host.scope(), &body).and_then(|(request, tenant)| {
-            let admitted = kernel_set::AcceptedSet::check(
-                &active.canonical_set,
-                active.admission_receipt.as_deref(),
-                &tenant,
-            )
-            .map_err(|refusal| not_admitted(refusal, &tenant))?;
-            Ok((request.expected_version, tenant, admitted))
-        });
-        let (version, tenant, admitted) = match result {
+        let result = submission(host.scope(), &body);
+        let result = match &result {
+            Ok((request, added)) => kernel_set::Accepted::check(&active, added)
+                .map(|accepted| (request.expected_version, accepted))
+                .map_err(|refusal| not_admitted(refusal, added.artifacts())),
+            Err(refusal) => Err(refusal.clone()),
+        };
+        let (version, accepted) = match result {
             Ok(valid) => valid,
             Err(refusal) => {
                 *slot = Some(Checked::Rejected(Arc::new(refusal.clone())));
                 return Err(refusal);
             }
         };
-        let checked = prepare_change(host, active, &admitted, &tenant, true, None, None)?;
+        let checked = prepare_change(host, active, &accepted, true, None, None)?;
         let _installed = checked.change().install_if_changed(
             host,
             &checked.active,
@@ -120,7 +118,7 @@ impl Candidate {
         let mut active = active_set(host)?;
         let installed_at = active.installed_at;
         active.installed_at = self.active.installed_at;
-        if active != self.active {
+        if active != *self.active {
             return Err(Refusal::host("scenario base changed after admission"));
         }
         active.installed_at = installed_at;

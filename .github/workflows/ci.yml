@@ -764,8 +764,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      contents: read # Check out this commit and read published CLI releases.
-      actions: read # Read the pinned Exact web tools.
+      contents: read # Check out this commit and read published CLI and Exact releases.
     env:
       BASE: ${{ needs.plan.outputs.base_sha }}
       EXACT_CHECKOUT: ${{ github.workspace }}/../exact
@@ -798,12 +797,9 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/registry" "$RUNNER_TEMP/cli/registry"
           echo "$RUNNER_TEMP/cli" >> "$GITHUB_PATH"
       - name: Fetch pinned Exact web tools
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50627707275
-          name: exact-tools-linux-x86_64-bd65cc14
-          path: ${{ runner.temp }}/exact-tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download exact-tools-bd65cc14 -R "$GITHUB_REPOSITORY" -p exact-tools.tar.gz -D "$RUNNER_TEMP/exact-tools"
       - name: Install packages and web tools
         id: tools
         run: |
