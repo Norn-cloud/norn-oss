@@ -836,6 +836,10 @@ jobs:
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         working-directory: apps/studio
         run: UI_LINT_BASE="$BASE" NORN_COVERAGE_BASE="$BASE" bun run check:authoring
+      - name: Studio tests
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        working-directory: apps/studio
+        run: bun run test
 
   assurance:
     name: engine assurance
