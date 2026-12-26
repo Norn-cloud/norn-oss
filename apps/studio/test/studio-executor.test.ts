@@ -2,6 +2,7 @@ import { withSignedCell } from "@norn/authoring/testing"
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { join } from "node:path"
+import { Arbitrary, Effect, checkProperty, constantFrom, oneOf } from "../../../tools/norn-ts/test/property.ts"
 import { decide, type Confirmation } from "../exact/studio-stream-blocks.ts"
 import { agentDefinition, projectAgents } from "../scripts/agent-admission.ts"
 import { readAppTemplate } from "../scripts/interface-admission.ts"
@@ -27,6 +28,10 @@ const artifacts = [
   action("domain.deliver",[{connector:"domain.mail.connector",operation:"create",doctype:"Notice"}]),
   {kind:"connector",artifactId:"domain.mail.connector",name:"mail",scope,payload:{auth:{secretRef:"private-reference"}}},
 ]
+
+const choiceRequired = "action.outcome_choice_required"
+const refusalStatus:Record<string,number> = {[choiceRequired]:400,"action.invalid":400,"action.outcome_withheld":403,
+  "action.outcome_unopened":503,"domain.short":422}
 
 function approvals() {
   const blocks = new Map<string,Confirmation>()
@@ -79,6 +84,7 @@ function fixture() {
   const {options,blocks,approve} = approvals()
   const state = {paged:false,digest:"native",connected:true,expired:false,allowed:true,drift:false,active:0,peak:0,hang:false}
   const writes:string[] = [], reads:string[] = []
+  const saves:Record<string,unknown>[] = [], refusals:(string|null)[] = []
   options.connectors = async (_,path,init) => {
     expect(init.headers).toEqual({"x-norn-expected-org":"org","x-norn-expected-env":"dev"})
     if (path === "/api/connectors/status") return Response.json({gateway:"https://gateway.example.test",linked:true})
@@ -102,6 +108,9 @@ function fixture() {
       if (url.pathname.endsWith("/capability")) return Response.json({claims:{actionId:id,
         decision:member && state.allowed && id !== "domain.hidden" ? "allow" : "deny"}})
       expect(body).toMatchObject(args)
+      saves.push(body)
+      const code = refusals.shift()
+      if (code) return Response.json({ok:false,refusal:{code}},{status:refusalStatus[code] ?? 500})
       writes.push(id)
       return Response.json({ok:true,receiptHash:receipt,output:{id}})
     }
@@ -127,7 +136,7 @@ function fixture() {
     const rows = Array.from({length:500},(_,id)=>({id,label:"item"+id}))
     return rpc({isError:name === "failure",structuredContent:name === "rows" ? {rows} : body.params.arguments})
   }},catalog,req=>req.headers.get("authorization") === "Bearer member" ? {bots,installation:"bot"} : undefined,options)
-  return {...client(host),other:client(host,"Bearer other"),db,access,state,reads,writes,approve,blocks}
+  return {...client(host),other:client(host,"Bearer other"),db,access,state,reads,writes,saves,refusals,approve,blocks}
 }
 
 test("six tools expose only this principal's admitted paths, schemas, skills and connector gates",async () => {
@@ -316,3 +325,23 @@ test("signed cell capability controls domain discovery, approval, commit and sco
     expect(view.structuredContent.results[0].value.rows[0]).toMatchObject({orders:1,total:10})
   })
 },30000)
+
+test("an assistant's save is sent again only to answer the engine's question about its result",async () => {
+  const answer = constantFrom([null,...Object.keys(refusalStatus)])
+  await Effect.runPromise(checkProperty("one key, at most two sends, and a choice only after the engine asked for it",
+    Arbitrary.all({first:oneOf(constantFrom([choiceRequired]),answer),second:answer}),({first,second})=>Effect.promise(async()=>{
+      const {list,call,approve,saves,refusals,writes} = fixture()
+      refusals.push(first,second)
+      const {catalogDigest:d} = await list()
+      const paused = (await call(d,"call",{calls:{path:"tools.domain.record",input:args}})).structuredContent
+      expect(saves).toEqual([])
+      await call(d,"resume",{pauseId:paused.pauseId,decision:"approve",approvalReceipt:approve(paused.proposalId)})
+      const again = first === choiceRequired
+      expect(saves).toHaveLength(again ? 2 : 1)
+      const [before,after] = saves
+      expect(before).not.toHaveProperty("outcome")
+      expect(typeof before!.idempotencyKey).toBe("string")
+      if (again) expect(after).toEqual({...before,outcome:{open:"Result for an assistant acting for me"}})
+      expect(writes).toHaveLength((again ? second : first) === null ? 1 : 0)
+    }),{runs:40}))
+})

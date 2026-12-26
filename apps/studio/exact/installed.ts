@@ -112,6 +112,7 @@ export async function purchasingRead(get:Read, scope:string) {
 type Send = (path: string, init: RequestInit) => Promise<Response>
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
 const hostedBase = "https://studio.example.invalid"
+const ownResultReason = "Result of my own action"
 
 function v2Transport(send: Send) {
   let uncertain = false
@@ -180,7 +181,7 @@ export async function installedAction(send: Send, action: string, ids: Record<st
   const transport = v2Transport(send)
   const check = await checkAction(transport, action, body)
   if (check.kind !== "ready") return check
-  const submitted = await transport.client.submit(action, body, { idempotencyKey })
+  const submitted = await transport.client.submit(action, body, { idempotencyKey, openResult: ownResultReason })
   if (transport.uncertain()) return { kind: "unknown" as const, code: submitted.ok ? "norn.submit.unknown" : submitted.refusal.code }
   if (!submitted.ok) {
     if (unknownCode(submitted.refusal.code)) return { kind: "unknown" as const, code: submitted.refusal.code }
