@@ -164,7 +164,7 @@ fn only_adds_optional_properties(previous: &Model, candidate: &Model, name: &str
 fn each_saved_object<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     name: &str,
-    mut visit: impl FnMut(&str, ObjectRecord) -> Result<(), CellError>,
+    mut visit: impl FnMut(&str, Result<ObjectRecord, CellError>) -> Result<(), CellError>,
 ) -> Result<(), CellError> {
     let root = reader
         .model()
@@ -184,7 +184,7 @@ fn each_saved_object<E: SqlEngine>(
             let row = SqlRow(values);
             let (world, id): (String, String) = (row.get(0)?, row.get(1)?);
             if world == crate::MAIN_WORLD
-                && let Some(object) = reader.authoritative_object(&world, name, &id)?
+                && let Some(object) = reader.authoritative_object(&world, name, &id).transpose()
             {
                 visit(&id, object)?;
             }
@@ -313,6 +313,9 @@ pub(crate) fn saved_records_under_laws<E: SqlEngine>(
             .ok_or_else(|| refused(format!("no local date for `{name}`")))?;
         let mut findings = Vec::new();
         each_saved_object(&reader, name, |id, object| {
+            let object = object.map_err(|_unread| {
+                refused(format!("the record `{id}` of `{name}` can't be read"))
+            })?;
             decide_laws(
                 &reader,
                 (name, id),
@@ -383,7 +386,8 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
         }
         let settings = RowSettings::for_type(&policy, object_type, installed_at)
             .ok_or_else(|| refused(format!("no local date at install time for `{name}`")))?;
-        each_saved_object(&reader, &name, |id, mut object| {
+        each_saved_object(&reader, &name, |id, object| {
+            let mut object = object?;
             checked = checked.saturating_add(1);
             if checked > MAX_LAW_CHECKED_OBJECTS {
                 return Err(CellError::DefinitionLawUnbounded {

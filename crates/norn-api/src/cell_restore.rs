@@ -7,8 +7,8 @@ use norn_cell::export::EXPORT_FORMAT;
 use norn_cell::restore::HistoryDiagnosis;
 use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
 use norn_cell::{
-    CommitDecides, HostStore, ListedRecords, RestoreReport, RestoreSights, SightGap, StoreOptions,
-    WithoutSights,
+    CellError, CommitDecides, HostStore, ListedRecords, RestoreReport, RestoreSights, SightGap,
+    StoreOptions, WithoutSights,
 };
 use serde_json::{Value, json};
 
@@ -59,7 +59,13 @@ fn laws_json(source: &Path) -> Value {
         return json!({"unreadable": "the current date isn't known"});
     };
     HostStore::saved_records_under_laws(source, now).map_or_else(
-        |error| json!({"unreadable": error.to_string()}),
+        |error| {
+            if let CellError::DefinitionMigrationRefused(reason) = &error {
+                json!({"unreadable": reason})
+            } else {
+                json!({"unreadable": error.to_string()})
+            }
+        },
         |found| {
             found
                 .iter()
