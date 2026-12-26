@@ -73,6 +73,24 @@ pub(super) fn outcome_marking_ids(decl: &ActionDecl) -> BTreeSet<String> {
         .collect()
 }
 
+pub(super) fn check_beyond<X>(
+    labels: &LabelCatalog,
+    outcome: &LabelSet,
+    snapshot: &Snapshot,
+    summary: &IfcSummary,
+) -> Result<(), Refused<X>> {
+    let beyond = lineage::beyond_empty(&snapshot.2, summary, false);
+    let ids: Vec<MarkingId> = beyond.into_iter().map(MarkingId).collect();
+    let label = labels
+        .label(&ids)
+        .map_err(|unknown| unwired(&format!("undeclared marking {}", unknown.0.as_str())))?;
+    if labels.flows_to(&label, outcome) {
+        Ok(())
+    } else {
+        Err(super::unproven())
+    }
+}
+
 pub(super) fn attach_outcome_markings<X>(
     decl: &ActionDecl,
     outcome_label: Option<&LabelSet>,

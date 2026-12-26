@@ -14,7 +14,7 @@ use crate::refusal::{Refusable, Refusal, RefusalCategory, RefusalReason};
 use super::types::{ActionCallRecord, ClaimBinding};
 use super::v2_claims::{ClaimFence, ClaimRead, claim_delta_digest, verify_claim_delta};
 use super::v2_labels::{
-    ClearanceStage, ClearedLabels, HostSnapshot, LabelRefusal, clear_with_outcome,
+    ClearanceStage, ClearedLabels, HostSnapshot, LabelRefusal, Traced, clear_with_outcome,
 };
 use super::v2_lcwa::{
     Kleene, KleeneVal, LawAdmission, SliceCoverage, UnknownPolicy, admit_write_law,
@@ -97,6 +97,7 @@ pub struct V2CommitPlan<'a, H: ?Sized> {
     pub sinks: &'a BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
     pub rows: &'a BTreeMap<ReadPath, (FactKey, FactVersion)>,
     pub links: &'a BTreeMap<ReadPath, Vec<LinkKey>>,
+    pub traced: &'a BTreeMap<ReadPath, Traced>,
     pub delta: &'a ClaimDelta,
     pub claim_reads: &'a [ClaimRead],
     pub laws: &'a [WriteLaw],
@@ -215,6 +216,7 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
             host: plan.host,
             rows: plan.rows,
             links: plan.links,
+            traced: plan.traced,
         };
         let labels = clear_with_outcome(
             plan.summary,
@@ -611,6 +613,7 @@ mod tests {
             sinks: &sinks,
             rows: &rows,
             links: &links,
+            traced: &BTreeMap::new(),
             delta: &delta,
             claim_reads: &[],
             laws,
