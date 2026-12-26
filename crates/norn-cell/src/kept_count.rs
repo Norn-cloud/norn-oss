@@ -390,8 +390,11 @@ impl<E: SqlEngine> HostStore<E> {
             definitions: active_definition_version(&self.conn)?,
             storage: crate::engine_release::STORAGE_VERSION,
         };
-        let untouched = self.kept_counts.borrow().untouched(external, &rules, now);
-        if !untouched {
+        let (untouched, finished) = {
+            let kept = self.kept_counts.borrow();
+            (kept.untouched(external, &rules, now), kept.finished)
+        };
+        if !(untouched && finished) {
             let shown = self
                 .shown_counts
                 .lock()
@@ -400,6 +403,7 @@ impl<E: SqlEngine> HostStore<E> {
                 .filter(|shown| shown.untouched(external, &rules, now));
             let (roots, saved) = match shown {
                 Some(shown) => (shown.roots.clone(), Seals::new()),
+                None if untouched => return Ok(now),
                 None => self.saved_counts(now, &rules)?.unwrap_or_default(),
             };
             let mut fresh = KeptCounts {

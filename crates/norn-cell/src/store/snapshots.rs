@@ -91,8 +91,9 @@ impl<E: SqlEngine> HostStore<E> {
         self.conn.snapshot_expired()
     }
 
-    pub fn end_snapshot(&self) {
-        self.conn.end_snapshot();
+    #[must_use]
+    pub fn end_snapshot(&self) -> bool {
+        self.conn.end_snapshot()
     }
 }
 
@@ -124,12 +125,12 @@ impl SnapshotSource {
         match store.read().active_definitions_identity() {
             Ok(identity) if identity == served.identity => Ok(identity),
             Ok(_) => {
-                store.conn.end_snapshot();
+                let _usable = store.conn.end_snapshot();
                 Err(moved())
             }
             Err(error) => {
                 let expired = store.conn.snapshot_expired();
-                store.conn.end_snapshot();
+                let _usable = store.conn.end_snapshot();
                 Err(if expired {
                     CellError::ComputeRefused("object.read_expired")
                 } else {

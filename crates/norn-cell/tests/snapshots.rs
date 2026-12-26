@@ -93,7 +93,7 @@ fn a_snapshot_keeps_its_state_and_its_version_names_it(tc: TestCase) {
                 *held = Some(committed);
             }
             3 => {
-                store.end_snapshot();
+                assert!(store.end_snapshot());
                 *held = None;
             }
             _ => {}
@@ -160,7 +160,7 @@ fn the_log_shrinks_after_a_long_read_ends(tc: TestCase) {
         committed += 1;
     }
     assert_eq!(stored(&store, committed).unwrap(), 1);
-    store.end_snapshot();
+    assert!(store.end_snapshot());
     for _ in 0..=extra {
         add(&mut ours, committed, &body);
         committed += 1;

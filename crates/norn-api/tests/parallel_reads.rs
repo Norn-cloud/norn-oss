@@ -31,6 +31,12 @@ use crate::cell_fixture::{demo_query, demo_scope};
 const TYPE: &str = "desk.Note";
 const OPEN: &str = include_str!("fixtures/parallel_reads.json");
 const WITHDRAWN: &str = include_str!("fixtures/parallel_reads_withdrawn.json");
+const MARKED: [&str; 3] = [
+    include_str!("fixtures/parallel_totals.json"),
+    include_str!("fixtures/parallel_totals_closed.json"),
+    include_str!("fixtures/parallel_totals_narrow.json"),
+];
+const ROLES: [&str; 3] = ["reader", "clerk", "keeper"];
 const IDS: usize = 5;
 const QUEUE: usize = 64;
 
@@ -143,7 +149,11 @@ fn act(cell: &LocalCell, action: &str, body: &Value) {
 }
 
 fn open(folder: &std::path::Path) -> LocalCell {
-    let app: Vec<Box<RawValue>> = serde_json::from_str(OPEN).unwrap();
+    open_with(folder, OPEN)
+}
+
+fn open_with(folder: &std::path::Path, set: &str) -> LocalCell {
+    let app: Vec<Box<RawValue>> = serde_json::from_str(set).unwrap();
     LocalCell::open_wal_file(
         &folder.join("cell.db"),
         demo_scope(),
@@ -381,4 +391,126 @@ fn a_first_page_under_constant_commits_is_never_refused(tc: hegel::TestCase) {
             assert!(reader.unwrap() > 0, "no commit landed during a read");
         }
     });
+}
+
+fn first_page(reads: &Reads<'_, NativeEngine>, role: &str, pending: bool) -> Value {
+    let user = format!("{role}-1");
+    let actor = LocalActor::new(user.clone(), vec![role.to_owned()]);
+    let query = ObjectQueryParams {
+        limit: Some("2".to_owned()),
+        total_pending: pending.then(|| "true".to_owned()),
+        ..ObjectQueryParams::default()
+    };
+    let page = with_actor(Some(&actor), || {
+        get_object_query(
+            reads,
+            &demo_query(),
+            Some(&user),
+            TYPE,
+            &query,
+            &PolicyObjectAccess,
+        )
+    });
+    let page = page.unwrap_or_else(|refusal| panic!("{role}: {refusal:?}"));
+    let mut page = serde_json::to_value(&page).unwrap();
+    let next = page.as_object_mut().unwrap().remove("next");
+    page["more"] = json!(next.is_some_and(|next| !next.is_null()));
+    page
+}
+
+fn totals_beside_the_saves(cell: &LocalCell) -> (usize, Vec<Value>) {
+    let mut pending = 0;
+    let mut totals = Vec::new();
+    for role in ROLES {
+        let alone = cell.host().reads_with_writes();
+        let full = first_page(&alone, role, false);
+        let kept = first_page(&alone, role, true);
+        let read = first_page(&cell.host().reads(), role, true);
+        if read["totalPending"] == json!(true) {
+            assert_eq!(read, kept, "{role}: still counting beside the saves only");
+            pending += 1;
+        } else {
+            assert_eq!(read, full, "{role}");
+        }
+        totals.push(full["total"].clone());
+    }
+    (pending, totals)
+}
+
+fn finish_counting(cell: &LocalCell) {
+    let rested =
+        (0..256).any(|_| cell.prove_next_records().unwrap() == norn_cell::ProofStep::Rested);
+    assert!(rested, "the count did not finish");
+}
+
+#[hegel::test(crate::hegel_cases(16))]
+fn a_total_beside_the_saves_is_the_total_of_the_saves(tc: hegel::TestCase) {
+    let steps = tc.draw(
+        gs::vecs(norn_testkit::hegel::tuples!(
+            crate::ints::<u8>(0, 7),
+            crate::ints::<usize>(0, 99)
+        ))
+        .min_size(4)
+        .max_size(20),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let cell = open_with(dir.path(), MARKED[0]);
+    let mut set = 0;
+    let mut notes = 0;
+    let write = |note: usize, key: &str| {
+        act(
+            &cell,
+            "write",
+            &json!({"ids":{"note":format!("n{note}")},"input":{"body":format!("b{note}"),"cost":note},"idempotencyKey":key}),
+        );
+    };
+    for (step, (kind, value)) in steps.iter().enumerate() {
+        let key = format!("k{step}");
+        match kind {
+            0 => {
+                set = if set == 1 { 2 } else { 1 };
+                publish(&cell, MARKED[set]);
+            }
+            1 => finish_counting(&cell),
+            2 => {
+                let _step = cell.prove_next_records().unwrap();
+            }
+            3 | 4 if notes > 0 => {
+                let note = format!("n{}", value % notes);
+                let (action, input) = if *kind == 3 {
+                    ("count", json!({"count": value}))
+                } else {
+                    ("settle", json!({}))
+                };
+                act(
+                    &cell,
+                    action,
+                    &json!({"ids":{"note":note},"input":input,"idempotencyKey":key}),
+                );
+            }
+            _ => {
+                write(notes, &key);
+                notes += 1;
+            }
+        }
+        let _seen = totals_beside_the_saves(&cell);
+    }
+    for turn in 0..2 {
+        write(notes, &format!("last{turn}"));
+        notes += 1;
+        set = if set == 1 { 2 } else { 1 };
+        publish(&cell, MARKED[set]);
+        let (pending, before) = totals_beside_the_saves(&cell);
+        assert_eq!(pending, ROLES.len(), "nothing was left to count");
+        let counts: Vec<_> = before.iter().map(|total| total["count"].as_u64()).collect();
+        let all = u64::try_from(notes).ok();
+        let reader = if set == 1 { all } else { Some(0) };
+        assert_eq!(
+            counts,
+            [reader, Some(0), all],
+            "each role has its own total"
+        );
+        finish_counting(&cell);
+        assert_eq!(totals_beside_the_saves(&cell), (0, before));
+    }
 }

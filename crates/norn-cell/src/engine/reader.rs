@@ -52,8 +52,9 @@ pub(super) fn begin(
         .ok_or_else(snapshot_unavailable)
 }
 
-pub(super) fn end(conn: &Connection, began: bool) {
+pub(super) fn end(conn: &Connection, began: bool) -> bool {
     if crate::engine::snapshot_core::ends_snapshot(began, !conn.is_autocommit()) {
         let _ended = conn.execute_batch("ROLLBACK");
     }
+    conn.is_autocommit()
 }

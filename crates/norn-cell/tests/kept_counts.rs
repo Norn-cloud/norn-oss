@@ -7,11 +7,13 @@
 use crate::hegel_support::{TestCase, assert_hegel, draw};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use norn_cell::classification::ClassificationLabel;
 use norn_cell::disclosure::{AuthorityGrants, DisclosureRole, KeptTotal, TotalState};
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
+use norn_cell::store::snapshots::SnapshotSource;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
     CellError, CheckpointKey, CommitBatch, CommitOutcome, CommitPoint, FactWriteRow, HostStore,
@@ -137,6 +139,7 @@ fn model(edition: Edition) -> Outcome<Model> {
 struct Desk {
     path: PathBuf,
     store: Option<HostStore>,
+    beside: Option<(SnapshotSource, HostStore)>,
     edition: Edition,
     clock: u64,
     last: Option<CommitBatch>,
@@ -158,11 +161,13 @@ impl Desk {
                 model(Edition::default())?,
                 Self::options(),
             )?),
+            beside: None,
             edition: Edition::default(),
             clock: 1,
             last: None,
         };
         desk.install()?;
+        desk.read_beside()?;
         let fields = ["first", "second"].map(|name| (name.to_owned(), RuntimeValue::from("x")));
         let source = put_row(SOURCE, "source".to_owned(), BTreeMap::from(fields));
         let seeds = (0..SEEDED).map(|record| Self::record(record, "seed"));
@@ -177,6 +182,21 @@ impl Desk {
         self.store
             .as_mut()
             .ok_or_else(|| "the store is closed".into())
+    }
+
+    fn read_beside(&mut self) -> Outcome<()> {
+        let source = self
+            .store()?
+            .snapshots()
+            .ok_or("no reads beside the saves")?;
+        let reader = source.connect()?;
+        self.beside = Some((source, reader));
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        drop(self.beside.take());
+        drop(self.store.take());
     }
 
     fn kind(record: usize) -> &'static str {
@@ -220,13 +240,13 @@ impl Desk {
     }
 
     fn reopen(&mut self) -> Outcome<()> {
-        drop(self.store.take());
+        self.close();
         self.store = Some(HostStore::open(
             &self.path,
             model(self.edition)?,
             Self::options(),
         )?);
-        Ok(())
+        self.read_beside()
     }
 
     fn drawn_write(&mut self, tc: &TestCase) -> Outcome<CommitBatch> {
@@ -306,7 +326,7 @@ impl Desk {
             1 => "UPDATE _norn_meta SET value = replace(value, '1', '2') WHERE key LIKE 'count:%'",
             _ => "DELETE FROM _norn_meta WHERE key = 'count:head'",
         };
-        drop(self.store.take());
+        self.close();
         NativeEngine::open(&self.path, Self::options())?.execute_batch(change)?;
         self.reopen()
     }
@@ -379,7 +399,9 @@ impl Desk {
             .map(|id| serde_json::from_value::<MarkingIr>(marking(id)))
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
-        let store = self.store()?;
+        let store = self.store.as_ref().ok_or("the store is closed")?;
+        let (source, beside) = self.beside.as_mut().ok_or("no reads beside the saves")?;
+        let _definitions = source.begin(beside, Duration::from_secs(600))?;
         let mut counted = 0_usize;
         for shown in SHOWN {
             let cleared = markings
@@ -400,21 +422,27 @@ impl Desk {
             for scope in READER_SCOPES {
                 let roles =
                     BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([scope.to_owned()]))]);
-                let authority = store.issue_caller_authority(AuthorityGrants {
-                    principal: "reader".to_owned(),
-                    clearance: clearance.clone(),
-                    roles,
-                    declassifications: BTreeSet::new(),
+                let [authority, authority_beside] = [store, &*beside].map(|store| {
+                    store.issue_caller_authority(AuthorityGrants {
+                        principal: "reader".to_owned(),
+                        clearance: clearance.clone(),
+                        roles: roles.clone(),
+                        declassifications: BTreeSet::new(),
+                    })
                 });
                 for hidden in [None, Some(MEMO), Some(PAPER)] {
                     let reads = |name: &str, _: &str| (hidden != Some(name), true);
                     for object_type in TYPES {
                         let kept = store.kept_total(&authority, &reveals, object_type, reads)?;
-                        let TotalState::Counted(kept) = kept else {
-                            assert_eq!(kept, TotalState::Counting);
+                        let read =
+                            beside.kept_total(&authority_beside, &reveals, object_type, reads)?;
+                        if kept == TotalState::Counting && read == TotalState::Counting {
                             continue;
-                        };
-                        counted = counted.saturating_add(1);
+                        }
+                        if kept != TotalState::Counting {
+                            counted = counted.saturating_add(1);
+                            assert_eq!(read, kept, "beside the saves: {object_type} {scope}");
+                        }
                         let rows = store
                             .read()
                             .list_after(MAIN_WORLD, object_type, None, 1_000)?;
@@ -432,11 +460,13 @@ impl Desk {
                                 full.listed = full.listed.saturating_add(1);
                             }
                         }
-                        assert_eq!(kept, full, "{object_type} {scope} {reveals:?} {hidden:?}");
+                        let full = TotalState::Counted(full);
+                        assert_eq!(read, full, "{object_type} {scope} {reveals:?} {hidden:?}");
                     }
                 }
             }
         }
+        assert!(beside.end_snapshot());
         Ok(counted)
     }
 }
