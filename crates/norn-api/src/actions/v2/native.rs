@@ -362,6 +362,11 @@ fn execute<E: SqlEngine>(
         })
         .map_err(Refusal::host)?
         .map_err(|err| {
+            if let Some(refusal) =
+                confidential::unconfirmed(host, &retained.policy, action, &call.actor, &err)
+            {
+                return refusal;
+            }
             let detail = matches!(&err, ActionRefusal::SeenChanged { .. })
                 || super::may_disclose(host, &call.actor, action_id);
             Refusal::from_action_host_error(&err)
