@@ -950,7 +950,7 @@ mod native {
         }
         fn begin_snapshot(&self, longest: Duration) -> Result<(), CellError> {
             if !self.end_snapshot() {
-                return Err(state::snapshot_unavailable());
+                return Err(super::state::snapshot_unavailable());
             }
             let _turn = self.state.opening();
             let opened = || -> Result<(u64, u64), CellError> {
