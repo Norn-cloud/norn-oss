@@ -50,7 +50,7 @@ export function isTitleText(value: unknown): value is string {
     !/^[-+−]?\d[\d.,]*$/.test(text) && !/^\d{4}-\d{2}-\d{2}(?:[T ].*)?$/.test(text) && !/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(text)
 }
 
-export function singular(title: string): string {
+function singular(title: string): string {
   const word = title.trim()
   if (/(?:ss|us|is)$/i.test(word)) return word
   if (/ies$/i.test(word)) return word.slice(0, -3) + "y"

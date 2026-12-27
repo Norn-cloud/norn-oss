@@ -137,7 +137,7 @@ function decodeRun(raw: unknown): AutomationRun {
     createdCommit: raw.createdCommitSeq, updatedCommit: raw.updatedCommitSeq, terminal: raw.terminal, steps }
 }
 
-export async function launchAutomationRun(send: Send, flowId: string, runId: string, expected: string) {
+async function launchAutomationRun(send: Send, flowId: string, runId: string, expected: string) {
   if (!validFlowId(flowId) || !text(expected) || !validRunId(runId))
     throw Error("Enter a stable run ID before starting")
   const { active, pin, query, confirm } = await workspace(send, expected)

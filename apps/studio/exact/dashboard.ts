@@ -99,7 +99,7 @@ export async function accountProfile(send: Transport) {
   }
 }
 
-export async function memberships(send: Transport, pin: string) {
+async function memberships(send: Transport, pin: string) {
   if (!pin) throw Error("Missing session")
   const { workspaces } = await sessionData(send, "/api/workspaces")
   return legacyMemberships(send, pin, workspaces)

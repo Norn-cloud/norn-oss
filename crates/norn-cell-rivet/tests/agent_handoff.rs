@@ -1,7 +1,6 @@
 #![doc = module_path!()]
 
-mod signed;
-
+use crate::signed;
 use norn_api::scope::CellScope;
 use norn_cell_rivet::agent_actor::{
     Agent, AgentError, AgentGovernanceBridge, AgentMode, AgentService, CellAuthority,
@@ -21,6 +20,9 @@ impl AgentGovernanceBridge for Setup {
 #[tokio::test]
 async fn cell_authority_requires_the_same_delegator_for_both_sides_of_a_handoff()
 -> anyhow::Result<()> {
+    if signed::ran_in_child()? {
+        return Ok(());
+    }
     let scope = CellScope {
         org_id: "org_acme".into(),
         environment_id: "prod".into(),

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { SocketLike } from "@norn/sdk/legacy/live"
+import type { SocketLike } from "@norn/sdk/live"
 import { followStudio, scheduleWake, triage, visibleTriage, type StudioUpdate, type Triage } from "../exact/studio-live-stream.ts"
 import { disclosedActivity, overdueActions, searchDirectory, studioEvents } from "../scripts/studio-live-bridge.ts"
 import { directoryLookup, rankedDirectory, type DirectoryRow } from "../exact/lookup.ts"
@@ -75,6 +75,19 @@ test("two live sessions isolate changes, permission loss and late frames", async
   b.socket.emit("message",{type:"access",scope:"one",model:1})
   b.socket.emit("message",{type:"access",scope:"two",model:1})
   expect(b.updates.at(-1)).toEqual({state:"revoked"})
+})
+
+test("retained live windows survive later frames and closure before their first read", async () => {
+  const {socket, stream, updates} = await session("retained")
+  const first = updates.at(-1)!
+  socket.snapshot("s2","new")
+  const next = updates.at(-1)!
+  stream.close()
+  if (first.state !== "current" || next.state !== "current") throw Error("Missing live window")
+  expect(first.answers).toBe(first.answers)
+  expect(first.answers).not.toBe(next.answers)
+  expect([...first.answers.values()].map(item => item.digest)).toEqual(["room","thread"])
+  expect([...next.answers.values()].map(item => item.digest)).toEqual(["room","new"])
 })
 
 test("reconnect, broken chains and behind replace only the requested subscription", async () => {

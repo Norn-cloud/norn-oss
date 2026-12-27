@@ -1,7 +1,7 @@
 import { resolve } from "node:path"
 import { checkStudioPackage, checkStudioSources, takeWaivers } from "./studio-ui-gates.ts"
 
-const { waivers, rest } = takeWaivers(process.argv.slice(2))
+const { waivers, rest } = takeWaivers(import.meta.main ? process.argv.slice(2) : [])
 const [web, extra] = rest
 if (extra || web?.startsWith("-")) throw Error("Usage: bun scripts/check-studio-ui.ts [WEB_DIRECTORY] [--allow-unverified-ui-tokens] [--allow-omitted-studio-surfaces[=ID,ID]]")
 try {

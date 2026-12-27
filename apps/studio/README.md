@@ -396,6 +396,8 @@ The [signed release flow](WORK.md#preview-a-change) covers a new mapping, withhe
 
 ## Checks and boundaries
 
+Run `bun run check:hygiene` to find unused production dependencies and exported values in the static import graph of `exact/app.ts` with no Studio consumers. It counts imports from tests, treats namespace and literal dynamic imports conservatively, and excludes public entry points. Check generated bindings and consumers outside Studio before removing a flagged export.
+
 ### Token and native surface gates
 
 `bun run check:ui` checks the sources. Pass a build directory to check a compiled workspace too. The same gates run in `check-exact-ui.ts`, `check-studio-surfaces.ts`, `check-work-package.ts`, every web build in `exact-studio.sh`, each `work.js` command and the pull request checks. They need no option to run, and they refuse by default.

@@ -69,8 +69,13 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`IntentId`](../../tools/norn-ts/src/client/index.ts#L469) | TypeAlias | `` string & { readonly [intentBrand]: true } `` |
 | [`InvalidateScope`](../../tools/norn-ts/src/client/index.ts#L461) | Interface | Optional fields: `actionId`, `objectType`, `id`. |
 | [`IssuedForecast`](../../tools/norn-ts/src/client/forecast-history.ts#L21) | Interface | Required fields: `id`, `model`, `modelVersion`, `evidenceDigest`, `issuedAt`, `steps`. |
+| [`LIVE_CHANGES_PROTOCOL`](src/live.ts#L8) | Variable | — |
 | [`ListQuery`](../../tools/norn-ts/src/client/index.ts#L439) | Interface | Optional fields: `filter`, `sort`, `limit`, `after`. |
 | [`ListedObject`](../../tools/norn-ts/src/client/index.ts#L447) | Interface | Required fields: `id`, `state`. |
+| [`LiveClient`](src/live.ts#L145) | Class | — |
+| [`LiveOptions`](src/live.ts#L77) | Interface | Required fields: `url`. Optional fields: `connect`, `maxFailures`, `delay`, `schedule`, `onState`, `onRefused`, `onCurrent`, `onAccess`. |
+| [`LiveRefusal`](src/live.ts#L42) | Interface | Required fields: `code`, `message`. |
+| [`LiveSnapshot`](src/live.ts#L20) | Interface | Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `at`, `keep`. |
 | [`LiveSource`](../../tools/norn-ts/src/client/http.ts#L52) | Interface | Required fields: `subscribe`. |
 | [`LoadedState`](../../tools/norn-ts/src/client/index.ts#L420) | TypeAlias | `` Exclude<ObjectState<Row>, { readonly status: "loading" }> `` |
 | [`LocalActionMsg`](../../tools/norn-ts/src/client/local-cell.ts#L5) | Interface | Required fields: `actionId`, `ids`, `input`, `idempotencyKey`. |
@@ -132,6 +137,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Schemas`](src/schema.ts#L3) | TypeAlias | `` components["schemas"] `` |
 | [`Send`](../../tools/norn-ts/src/client/index.ts#L382) | TypeAlias | `` (url: string, init?: RequestInit) => Promise<Response> `` |
 | [`Settlement`](../../tools/norn-ts/src/v2/hooks.ts#L115) | TypeAlias | — |
+| [`SocketLike`](src/live.ts#L67) | Interface | Required fields: `readyState`. Optional fields: `protocol`, `binaryType`. |
 | [`SortKey`](../../tools/norn-ts/src/client/index.ts#L433) | Interface | Required fields: `property`. Optional fields: `direction`. |
 | [`SubmitOptions`](../../tools/norn-ts/src/v2/hooks.ts#L110) | Interface | Optional fields: `idempotencyKey`, `openResult`. |
 | [`SubmitResult`](../../tools/norn-ts/src/v2/hooks.ts#L104) | TypeAlias | — |
@@ -195,6 +201,28 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`validImpactProjection`](../../tools/norn-ts/src/client/impact.ts#L71) | Function | `` boolean `` |
 | [`viewQuery`](../../tools/norn-ts/src/client/index.ts#L267) | Variable | — |
 | [`wasmLocalCell`](../../tools/norn-ts/src/client/local-cell.ts#L66) | Function | `` LocalCell `` |
+
+## `@norn/sdk/live`
+
+| Export | Declaration | Contract |
+| --- | --- | --- |
+| [`LIVE_CHANGES_PROTOCOL`](src/live.ts#L8) | Variable | — |
+| [`LIVE_PROTOCOL`](src/live.ts#L7) | Variable | — |
+| [`LIVE_UNAVAILABLE`](src/live.ts#L105) | Variable | `` LiveRefusal `` |
+| [`LiveAccess`](src/live.ts#L31) | Interface | Required fields: `scope`, `model`. |
+| [`LiveChangesClientMessage`](src/live.ts#L12) | TypeAlias | — |
+| [`LiveClient`](src/live.ts#L145) | Class | — |
+| [`LiveClientMessage`](src/live.ts#L10) | TypeAlias | `` components["schemas"]["LiveClientMessage"] `` |
+| [`LiveClientRefusal`](src/live.ts#L48) | Interface | Required fields: `id`, `path`. |
+| [`LiveListener`](src/live.ts#L55) | TypeAlias | `` (snapshot: LiveSnapshot) => void `` |
+| [`LiveOptions`](src/live.ts#L77) | Interface | Required fields: `url`. Optional fields: `connect`, `maxFailures`, `delay`, `schedule`, `onState`, `onRefused`, `onCurrent`, `onAccess`. |
+| [`LivePoint`](src/live.ts#L37) | Interface | Required fields: `at`. |
+| [`LiveRefusal`](src/live.ts#L42) | Interface | Required fields: `code`, `message`. |
+| [`LiveServerMessage`](src/live.ts#L11) | TypeAlias | `` components["schemas"]["LiveServerMessage"] `` |
+| [`LiveSnapshot`](src/live.ts#L20) | Interface | Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `at`, `keep`. |
+| [`LiveState`](src/live.ts#L53) | TypeAlias | `` "idle" \| "connecting" \| "open" \| "unavailable" `` |
+| [`LiveSubscribeOptions`](src/live.ts#L58) | Interface | Optional fields: `fields`, `resume`, `onStale`, `onRefused`, `onBehind`. |
+| [`SocketLike`](src/live.ts#L67) | Interface | Required fields: `readyState`. Optional fields: `protocol`, `binaryType`. |
 
 ## `@norn/sdk/telemetry`
 

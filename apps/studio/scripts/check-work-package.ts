@@ -18,7 +18,7 @@ import { encodePlan } from "./studio-ui-plan.ts"
 import { checkStudioPackage, checkStudioSources, takeWaivers } from "./studio-ui-gates.ts"
 
 const app=resolve(import.meta.dir,"..")
-const {waivers,rest}=takeWaivers(process.argv.slice(2))
+const {waivers,rest}=takeWaivers(import.meta.main ? process.argv.slice(2) : [])
 assert.deepEqual(rest,[])
 await checkStudioSources(app,waivers)
 const scratch=mkdtempSync(join(tmpdir(),"work-package-check-"))

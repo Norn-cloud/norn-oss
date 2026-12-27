@@ -8,7 +8,7 @@ export type StudioReads = Readonly<Pick<ShellReads, "flows">>
 const unsupportedReads: StudioReads = { flows: false }
 const record = (value:unknown): value is Record<string,unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 
-export class StudioUnavailable extends Error {
+class StudioUnavailable extends Error {
   readonly reason: "studio.signed_out" | "studio.source_unavailable"
   readonly source: string
   readonly status: number

@@ -23,7 +23,7 @@ function objective(raw: unknown): Objective {
   return { id, view, column, unit, per, direction, weight: declared, minWeight, maxWeight }
 }
 
-export function declaredGoals(artifacts: readonly unknown[]) {
+function declaredGoals(artifacts: readonly unknown[]) {
   const goals = new Map<string, Goal>()
   for (const raw of artifacts) {
     const artifact = record(raw) && record(raw.artifact) ? raw.artifact : raw
@@ -49,7 +49,7 @@ export function declaredGoals(artifacts: readonly unknown[]) {
   return goals
 }
 
-export function goalWeights(goal: Goal, entered: string) {
+function goalWeights(goal: Goal, entered: string) {
   const weights: Record<string, number> = Object.create(null)
   for (const part of entered ? entered.split("&") : []) {
     const at = part.lastIndexOf("=")
@@ -62,7 +62,7 @@ export function goalWeights(goal: Goal, entered: string) {
   return goal.objectives.some(item => (weights[item.id] ?? item.weight) > 0) ? weights : undefined
 }
 
-export function goalScore(body: string, goal: Goal, weights: Readonly<Record<string, number>>) {
+function goalScore(body: string, goal: Goal, weights: Readonly<Record<string, number>>) {
   const { document: doc } = readDocument<unknown>(body, "live")
   if (!record(doc) || doc.goalId !== goal.id || !decimal(doc.score) || !Number.isSafeInteger(doc.snapshotVersion) ||
       !Array.isArray(doc.markings) || !doc.markings.every(text) ||
