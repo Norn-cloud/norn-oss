@@ -1323,7 +1323,21 @@ impl<T: AgentSql> Store<'_, T> {
         }
         for (id, job) in &ledger.jobs {
             anyhow::ensure!(id == &job.delivery_id, "invalid delivery key");
-            self.put_job(&ledger, job).await?;
+            let orphaned = matches!(
+                job.phase,
+                Phase::Running(lease_id)
+                    if ledger
+                        .leases
+                        .get(&job.task.key())
+                        .is_none_or(|lease| lease.lease_id != lease_id)
+            );
+            if orphaned {
+                let mut ready = job.clone();
+                ready.phase = Phase::Ready;
+                self.put_job(&ledger, &ready).await?;
+            } else {
+                self.put_job(&ledger, job).await?;
+            }
         }
         for (id, (receipt, body)) in &ledger.proposals {
             anyhow::ensure!(
@@ -2713,7 +2727,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn migrates_fixed_main_cda3eccf90_fixture_and_preserves_all_state() -> Result<()> {
+    async fn migrates_main_ledger_fixture_and_preserves_all_state() -> Result<()> {
         let actor = actor();
         let raw = MAIN_CDA3ECCF90_FIXTURE.trim();
         let parsed: MainCda3eccf90Ledger = serde_json::from_str(raw)?;
@@ -2800,7 +2814,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn main_cda3eccf90_engine_refuses_migrated_store_without_modifying_bytes() -> Result<()> {
+    async fn main_ledger_shape_refuses_the_migrated_marker() -> Result<()> {
         let actor = actor();
         let memory = Arc::new(Memory::default());
         let db = open(Arc::clone(&memory)).await?;
@@ -2872,6 +2886,107 @@ mod tests {
                 status.next_alarm_ms,
             ),
             (2, 1, 1, 1, Some(1200))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migration_promotes_orphaned_running_jobs_to_ready() -> Result<()> {
+        let actor = actor();
+        let mut service = AgentService::new(actor.scope.clone(), &Allow);
+        service.register_agent("agent", "room", AgentMode::Workspace)?;
+        let active_lease = service.claim_task("room", "thread-a", "agent", 0, 100)?;
+        let task_a = active_lease.task.clone();
+        let task_b = Task {
+            room_id: "room".into(),
+            thread_id: "thread-b".into(),
+            agent_id: "agent".into(),
+            revision: 1,
+        };
+        let mismatched_id = sha256_hex(b"mismatched-lease");
+        let missing_id = sha256_hex(b"missing-lease");
+        service.ledger.jobs.insert(
+            mismatched_id.clone(),
+            WakeJob {
+                delivery_id: mismatched_id.clone(),
+                task: task_a.clone(),
+                fork_id: None,
+                due_ms: 5,
+                attempt: 1,
+                phase: Phase::Running(active_lease.lease_id.saturating_add(99)),
+            },
+        );
+        service.ledger.jobs.insert(
+            missing_id.clone(),
+            WakeJob {
+                delivery_id: missing_id.clone(),
+                task: task_b.clone(),
+                fork_id: None,
+                due_ms: 6,
+                attempt: 1,
+                phase: Phase::Running(42),
+            },
+        );
+        let legacy = service.snapshot()?.0;
+
+        let db = database(Arc::default()).await?;
+        db.batch(
+            "CREATE TABLE agent_state(id INTEGER PRIMARY KEY CHECK(id=1), ledger TEXT NOT NULL)",
+        )
+        .await?;
+        db.run(
+            "INSERT INTO agent_state(id, ledger) VALUES(1, ?1)".to_owned(),
+            Some(vec![text(&legacy)]),
+        )
+        .await?;
+        migrate(&db, &actor).await?;
+
+        let store = Store {
+            actor: &actor,
+            tx: &db,
+        };
+        let status = store.status(10).await?;
+        assert_eq!((status.leases, status.ready), (1, 2));
+        for id in [&mismatched_id, &missing_id] {
+            assert_eq!(
+                scalar(
+                    &db,
+                    &format!("SELECT status FROM _norn_agent_job WHERE delivery_id='{id}'")
+                )
+                .await?,
+                ColumnValue::Text("Ready".into())
+            );
+        }
+        let due_a = store.due(&service.ledger, &task_a, 10, 10).await?;
+        assert_eq!(due_a.len(), 1);
+        assert_eq!(
+            due_a.first().map(|job| job.delivery_id.as_str()),
+            Some(mismatched_id.as_str())
+        );
+        let due_b = store.due(&service.ledger, &task_b, 10, 10).await?;
+        assert_eq!(due_b.len(), 1);
+        assert_eq!(
+            due_b.first().map(|job| job.delivery_id.as_str()),
+            Some(missing_id.as_str())
+        );
+        let claim_b = store
+            .apply(
+                &Allow,
+                Command::Claim(Claim {
+                    task: task_b,
+                    delivery_id: None,
+                    exclusive: false,
+                    ttl_ms: 50,
+                }),
+                10,
+            )
+            .await?;
+        let claimed: serde_json::Value = serde_json::from_slice(claim_b.body())?;
+        assert_eq!(
+            claimed
+                .pointer("/dispatch/delivery_id")
+                .and_then(serde_json::Value::as_str),
+            Some(missing_id.as_str())
         );
         Ok(())
     }
