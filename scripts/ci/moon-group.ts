@@ -1,5 +1,6 @@
 import { appendFileSync } from "node:fs"
 import { join } from "node:path"
+import { mbxRemoteCacheWarning, readCompilerSessions } from "./affected.ts"
 import {
   type AppError,
   Effect,
@@ -8,10 +9,14 @@ import {
   cpuCount,
   currentEnv,
   currentProcess,
+  defaultTempRoot,
   existsSync,
   isExecutableFile,
   isRegularFile,
+  mkdirSync,
+  mkdtempSync,
   repoRoot,
+  rmSync,
   runCapture,
   runChecked,
   runInherit,
@@ -19,7 +24,6 @@ import {
   spawn,
   statSync,
   which,
-  withTempDir,
   writeErrLine,
   writeLine,
   writeStdout,
@@ -245,7 +249,7 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
 
     const runMoon = (moonArgs: readonly string[]): Effect.Effect<number, AppError> => {
       const needsReports = Boolean(
-        env.GITHUB_STEP_SUMMARY && (group === "checks" || group === "native-1" || group === "native-2"),
+        (env.GITHUB_STEP_SUMMARY || mbxHasRemote) && (group === "checks" || group === "native-1" || group === "native-2"),
       )
       const execute = (reportsDir: string | undefined): Effect.Effect<number, AppError> =>
         Effect.gen(function* () {
@@ -259,6 +263,25 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
             requestedGroup === "checks-lint" && Boolean(env.GITHUB_ACTIONS)
               ? yield* runMoonWithDiagnostics(moonArgs, root, passEnv)
               : yield* runInherit(["moon", "run", ...moonArgs], { cwd: root, env: passEnv })
+
+          if (mbxHasRemote && reportsDir) {
+            yield* Effect.ignoreCause(
+              Effect.gen(function* () {
+                const warning = yield* Effect.try({
+                  try: () =>
+                    mbxRemoteCacheWarning(readCompilerSessions(reportsDir), {
+                      remoteEnabled: true,
+                      ...(env.MBX_REMOTE_MODE ? { remoteMode: env.MBX_REMOTE_MODE } : {}),
+                      ...(env.MBX_REMOTE_NAMESPACE ? { namespace: env.MBX_REMOTE_NAMESPACE } : {}),
+                    }),
+                  catch: cause => cause,
+                })
+                if (warning) {
+                  yield* writeLine(`::warning title=mbx remote cache degraded::${warning}`)
+                }
+              }),
+            )
+          }
 
           const summaryPath = env.GITHUB_STEP_SUMMARY
           if (summaryPath && existsSync(join(root, ".moon/cache/runReport.json"))) {
@@ -276,7 +299,33 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
         })
 
       if (needsReports) {
-        return withTempDir("norn-mbx.", dir => execute(dir))
+        return Effect.gen(function* () {
+          const base = defaultTempRoot(env)
+          const dirRes = yield* Effect.result(
+            Effect.try({
+              try: () => {
+                mkdirSync(base, { recursive: true })
+                return mkdtempSync(join(base, "norn-mbx."))
+              },
+              catch: cause => cause,
+            }),
+          )
+          const reportsDir = dirRes._tag === "Success" ? dirRes.success : undefined
+          if (!reportsDir) {
+            yield* Effect.ignoreCause(writeLine("::notice::mbx report directory unavailable"))
+          }
+          return yield* Effect.ensuring(
+            execute(reportsDir),
+            reportsDir
+              ? Effect.ignoreCause(
+                  Effect.try({
+                    try: () => rmSync(reportsDir, { recursive: true, force: true }),
+                    catch: cause => cause,
+                  }),
+                )
+              : Effect.void,
+          )
+        })
       }
       return execute(undefined)
     }

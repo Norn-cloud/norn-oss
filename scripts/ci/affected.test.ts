@@ -31,11 +31,14 @@ import {
   affectedQueryEnv,
   canUseDocsChecks,
   cargoArgs,
+  compilerSessions,
   docsOnly,
   isDocsOnly,
   loadPlan,
+  mbxRemoteCacheWarning,
   plannedSelection,
   privateSuiteOwner,
+  readCompilerSessions,
   shardPackages,
   splitCell,
   taskArchives,
@@ -1040,5 +1043,141 @@ describe("GraphDrift", () => {
         },
         { runs: 40 },
       ),
+    ))
+
+  test("mbxRemoteCacheWarning flags degraded remote cache sessions, renders two-line alerts, and tolerates bad report dirs", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          mbxRemoteCacheWarning(
+            [{ hits: 0, misses: 1000, downloadedBytes: 0, uploadedBytes: 0, remoteFailures: 1000, remoteSkipped: 0 }],
+            { remoteEnabled: true, remoteMode: "read-only", namespace: "norn-oss-native-2" },
+          ) !== null,
+          true,
+        )
+        assert.equal(
+          mbxRemoteCacheWarning(
+            [{ hits: 100, misses: 1000, downloadedBytes: 0, uploadedBytes: 0, remoteFailures: 1000, remoteSkipped: 0 }],
+            { remoteEnabled: true, remoteMode: "read-only", namespace: "norn-oss-native-2" },
+          ) !== null,
+          true,
+        )
+        assert.equal(
+          mbxRemoteCacheWarning(
+            [
+              { hits: 0, misses: 5, downloadedBytes: 0, uploadedBytes: 0, remoteFailures: 1, remoteSkipped: 0 },
+              { hits: 0, misses: 4, downloadedBytes: 0, uploadedBytes: 0, remoteFailures: 0, remoteSkipped: 0 },
+            ],
+            { remoteEnabled: true, remoteMode: "read-write", namespace: "norn-oss-checks" },
+          ),
+          null,
+        )
+        assert.equal(
+          mbxRemoteCacheWarning(
+            [
+              { hits: 0, misses: 5, downloadedBytes: 0, uploadedBytes: 0, remoteFailures: 1, remoteSkipped: 0 },
+              { hits: 0, misses: 5, downloadedBytes: 0, uploadedBytes: 0, remoteFailures: 0, remoteSkipped: 0 },
+            ],
+            { remoteEnabled: true, remoteMode: "read-write", namespace: "norn-oss-checks" },
+          ) !== null,
+          true,
+        )
+        assert.equal(
+          mbxRemoteCacheWarning(
+            [{ hits: 400, misses: 200, downloadedBytes: 1024, uploadedBytes: 2048, remoteFailures: 1, remoteSkipped: 0 }],
+            { remoteEnabled: true, remoteMode: "read-write", namespace: "norn-oss-checks" },
+          ),
+          null,
+        )
+        assert.equal(
+          mbxRemoteCacheWarning(
+            [{ hits: 0, misses: 0, downloadedBytes: 0, uploadedBytes: 0, remoteFailures: 0, remoteSkipped: 500 }],
+            { remoteEnabled: true, remoteMode: "read-write", namespace: "norn-oss-checks" },
+          ),
+          null,
+        )
+
+        yield* checkProperty(
+          "mbxRemoteCacheWarning is silent when disabled or failure-free and never emits control characters",
+          Arbitrary.all({
+            remoteEnabled: BOOL,
+            readWrite: BOOL,
+            hits: between(0, 50),
+            misses: between(0, 50),
+            remoteFailures: between(0, 20),
+            remoteSkipped: between(0, 80),
+            uploadedBytes: literals([0, 1024]),
+          }),
+          s =>
+            Effect.sync(() => {
+              const msg = mbxRemoteCacheWarning(
+                [
+                  {
+                    hits: s.hits,
+                    misses: s.misses,
+                    downloadedBytes: 0,
+                    uploadedBytes: s.uploadedBytes,
+                    remoteFailures: s.remoteFailures,
+                    remoteSkipped: s.remoteSkipped,
+                  },
+                ],
+                {
+                  remoteEnabled: s.remoteEnabled,
+                  remoteMode: s.readWrite ? "read-write" : "read-only",
+                  namespace: "norn-oss-native-2",
+                },
+              )
+              if (!s.remoteEnabled || s.remoteFailures === 0) {
+                assert.equal(msg, null)
+              }
+              if (msg !== null) {
+                assert(!msg.includes("\n") && !msg.includes("\r") && !msg.includes("%"))
+                assert(msg.includes("norn-oss-native-2"))
+              }
+            }),
+          { runs: 200 },
+        )
+
+        yield* withTempDir("mbx-warn-", root =>
+          Effect.sync(() => {
+            assert.deepEqual(readCompilerSessions(join(root, "does-not-exist")), [])
+            writeFile(root, "shard-2.100.json", "{not valid json")
+            writeFile(
+              root,
+              "shard-2.101.json",
+              JSON.stringify({
+                version: 6,
+                session_duration_ns: 1_500_000_000,
+                hits: 0,
+                misses: 0,
+                unconsulted: 559,
+                prefetched_actions: 0,
+                downloaded_bytes: 0,
+                uploaded_bytes: 0,
+                predictions_loaded: 0,
+                remote_manifest_lookups: 0,
+                remote_failures: 5,
+                remote_skipped: 1038,
+              }),
+            )
+            const sessions = readCompilerSessions(root)
+            assert.equal(sessions.length, 1)
+            const withRemote = compilerSessions(root, {
+              remoteEnabled: true,
+              remoteMode: "read-write",
+              namespace: "norn-oss-native-2\ninjected%0A",
+            })
+            const markerIdx = withRemote.indexOf("> [!WARNING]")
+            assert(markerIdx >= 0)
+            assert(
+              withRemote[markerIdx + 1]!.startsWith(
+                "> mbx remote cache degraded (norn-oss-native-2injected0A, mode=read-write):",
+              ),
+            )
+            const withoutRemote = compilerSessions(root, { remoteEnabled: false })
+            assert(!withoutRemote.some(line => line.includes("[!WARNING]")))
+          }),
+        )
+      }),
     ))
 })

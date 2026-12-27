@@ -780,19 +780,46 @@ const SHARED_STATE_KEYS = [
   "pack_duration_ns",
 ] as const
 
+export interface CompilerSessionStats {
+  readonly session: string
+  readonly durationNs: number
+  readonly hits: number
+  readonly misses: number
+  readonly unconsulted: number
+  readonly prefetchedActions: number
+  readonly downloadedBytes: number
+  readonly uploadedBytes: number
+  readonly predictionsLoaded: number
+  readonly remoteManifestLookups: number
+  readonly remoteFailures: number
+  readonly remoteSkipped: number
+  readonly sharedState: readonly [number, number, number, number, number, number, number] | null
+}
+
 function isU64Int(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value < 2 ** 64
 }
 
-export function compilerSessions(directory: string): string[] {
-  if (!existsSync(directory) || !lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return []
-  const rows: string[] = []
-  let incremental: string[] = []
-  for (const name of readdirSync(directory).sort()) {
+export function readCompilerSessions(directory: string): CompilerSessionStats[] {
+  let names: string[]
+  try {
+    if (!existsSync(directory) || !lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return []
+    names = readdirSync(directory).sort()
+  } catch {
+    return []
+  }
+  const sessions: CompilerSessionStats[] = []
+  for (const name of names) {
     const match = COMPILER_FILE_RE.exec(name)
     if (!match) continue
     const filePath = join(directory, name)
-    if (!isRegularFile(filePath)) continue
+    let regular = false
+    try {
+      regular = isRegularFile(filePath)
+    } catch {
+      continue
+    }
+    if (!regular) continue
     const parsed = Effect.runSync(
       Effect.result(
         Effect.flatMap(readFileText(filePath), text =>
@@ -817,25 +844,105 @@ export function compilerSessions(directory: string): string[] {
       nums.push(v)
     }
     if (!valid) continue
-    const [ns, hits, misses, unknown, fetched, size, sent, predictions, manifests, errors, skipped] = nums as [
-      number, number, number, number, number, number, number, number, number, number, number,
-    ]
-    rows.push(
-      `| ${match[1]!} | ${(ns / 1e9).toFixed(1)} | ${hits} | ${misses} | ${unknown} | ${fetched} | ${(size / 2 ** 20).toFixed(1)} | ` +
-        `${(sent / 2 ** 20).toFixed(1)} | ${predictions} | ${manifests} | ${errors} | ${skipped} |`,
-    )
+    const [
+      durationNs,
+      hits,
+      misses,
+      unconsulted,
+      prefetchedActions,
+      downloadedBytes,
+      uploadedBytes,
+      predictionsLoaded,
+      remoteManifestLookups,
+      remoteFailures,
+      remoteSkipped,
+    ] = nums as [number, number, number, number, number, number, number, number, number, number, number]
     const stateVals = SHARED_STATE_KEYS.map(k => stats[`shared_state_${k}`])
-    if (stateVals.every(isU64Int)) {
-      const [restored, fetchedBytes, fetchNs, unpackNs, packed, packedBytes, packNs] = stateVals as [
-        number, number, number, number, number, number, number,
-      ]
+    const sharedState = stateVals.every(isU64Int)
+      ? (stateVals as [number, number, number, number, number, number, number])
+      : null
+    sessions.push({
+      session: match[1]!,
+      durationNs,
+      hits,
+      misses,
+      unconsulted,
+      prefetchedActions,
+      downloadedBytes,
+      uploadedBytes,
+      predictionsLoaded,
+      remoteManifestLookups,
+      remoteFailures,
+      remoteSkipped,
+      sharedState,
+    })
+  }
+  return sessions
+}
+
+export function mbxRemoteCacheWarning(
+  sessions: readonly Pick<
+    CompilerSessionStats,
+    "hits" | "misses" | "downloadedBytes" | "uploadedBytes" | "remoteFailures" | "remoteSkipped"
+  >[],
+  opts?: { readonly remoteEnabled?: boolean; readonly remoteMode?: string; readonly namespace?: string },
+): string | null {
+  if (!opts?.remoteEnabled || sessions.length === 0) return null
+  let hits = 0
+  let misses = 0
+  let downloadedBytes = 0
+  let uploadedBytes = 0
+  let remoteFailures = 0
+  let remoteSkipped = 0
+  for (const s of sessions) {
+    hits += s.hits
+    misses += s.misses
+    downloadedBytes += s.downloadedBytes
+    uploadedBytes += s.uploadedBytes
+    remoteFailures += s.remoteFailures
+    remoteSkipped += s.remoteSkipped
+  }
+  if (remoteFailures === 0) return null
+  const degraded = BigInt(remoteFailures) + BigInt(remoteSkipped)
+  const missesBig = BigInt(misses)
+  const attempts = BigInt(hits) + (missesBig > degraded ? missesBig : degraded)
+  const majorityDegraded = attempts > 0n && degraded * 2n > attempts
+  const writerUploadsZero = opts.remoteMode === "read-write" && misses >= 10 && uploadedBytes === 0
+  if (!majorityDegraded && !writerUploadsZero) return null
+  const sanitize = (v: string | undefined, fallback: string) =>
+    (v ?? fallback).replace(/[\r\n%]/g, "").trim() || fallback
+  const ns = sanitize(opts.namespace, "unknown")
+  const mode = sanitize(opts.remoteMode, "read-only")
+  return (
+    `mbx remote cache degraded (${ns}, mode=${mode}): ${remoteFailures} failures, ${remoteSkipped} skipped, ` +
+    `${hits} hits, ${misses} misses, ${(downloadedBytes / 2 ** 20).toFixed(1)} MiB downloaded, ` +
+    `${(uploadedBytes / 2 ** 20).toFixed(1)} MiB uploaded`
+  )
+}
+
+export function compilerSessions(
+  directory: string,
+  opts?: { readonly remoteEnabled?: boolean; readonly remoteMode?: string; readonly namespace?: string },
+): string[] {
+  const sessions = readCompilerSessions(directory)
+  if (sessions.length === 0) return []
+  const rows: string[] = []
+  let incremental: string[] = []
+  for (const s of sessions) {
+    rows.push(
+      `| ${s.session} | ${(s.durationNs / 1e9).toFixed(1)} | ${s.hits} | ${s.misses} | ${s.unconsulted} | ${s.prefetchedActions} | ${(s.downloadedBytes / 2 ** 20).toFixed(1)} | ` +
+        `${(s.uploadedBytes / 2 ** 20).toFixed(1)} | ${s.predictionsLoaded} | ${s.remoteManifestLookups} | ${s.remoteFailures} | ${s.remoteSkipped} |`,
+    )
+    if (s.sharedState) {
+      const [restored, fetchedBytes, fetchNs, unpackNs, packed, packedBytes, packNs] = s.sharedState
       incremental.push(
-        `| ${match[1]!} | ${restored} | ${(fetchedBytes / 2 ** 20).toFixed(1)} | ${(fetchNs / 1e9).toFixed(2)} | ` +
+        `| ${s.session} | ${restored} | ${(fetchedBytes / 2 ** 20).toFixed(1)} | ${(fetchNs / 1e9).toFixed(2)} | ` +
           `${(unpackNs / 1e9).toFixed(2)} | ${packed} | ${(packedBytes / 2 ** 20).toFixed(1)} | ${(packNs / 1e9).toFixed(2)} |`,
       )
     }
   }
-  if (rows.length === 0) return []
+  const warning = mbxRemoteCacheWarning(sessions, opts)
+  const warningBlock = warning ? ["", "> [!WARNING]", `> ${warning}`] : []
   if (incremental.length > 0) {
     incremental = [
       "",
@@ -847,6 +954,7 @@ export function compilerSessions(directory: string): string[] {
     ]
   }
   return [
+    ...warningBlock,
     "",
     "| Compiler session | Seconds | Hits | Misses | No lookup | Prefetched | Download MiB | Upload MiB | Predictions | Manifest lookups | Remote errors | Remote skipped |",
     `|---|${"---:|".repeat(11)}`,
@@ -1135,7 +1243,13 @@ export function taskTimes(
       lines.push(`| \`${name}\` | ${secs} | ${status} |`)
     }
     if (env.NORN_CI_MBX_REPORTS) {
-      lines.push(...compilerSessions(env.NORN_CI_MBX_REPORTS))
+      lines.push(
+        ...compilerSessions(env.NORN_CI_MBX_REPORTS, {
+          remoteEnabled: Boolean(env.MBX_REMOTE_URL),
+          ...(env.MBX_REMOTE_MODE ? { remoteMode: env.MBX_REMOTE_MODE } : {}),
+          ...(env.MBX_REMOTE_NAMESPACE ? { namespace: env.MBX_REMOTE_NAMESPACE } : {}),
+        }),
+      )
     }
     if (tests1Failed) {
       const junit = opts?.junit ?? ciRest1Junit(reportPath, env)
