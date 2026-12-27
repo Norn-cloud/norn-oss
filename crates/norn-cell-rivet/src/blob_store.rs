@@ -894,7 +894,7 @@ impl DisposableByteCache {
     #[must_use]
     #[doc = "`pub fn new(max_bytes: u64) -> Self`"]
     pub fn new(max_bytes: u64) -> Self {
-        Self::scoped(
+        Arc::new(SharedByteCache::new(max_bytes, max_bytes)).scoped(
             "standalone",
             &norn_api::scope::CellScope {
                 org_id: String::new(),
@@ -1501,5 +1501,18 @@ mod cache_tests {
         let zero = DisposableByteCache::new(0);
         zero.put("anything", b"");
         assert_eq!(zero.stats().entry_count, 0);
+    }
+
+    #[test]
+    fn standalone_caches_stay_isolated_from_each_other_and_process_pool() {
+        let first = DisposableByteCache::new(1024);
+        let second = DisposableByteCache::new(1024);
+        let payload = b"isolated";
+        let digest = sha256_hex(payload);
+        first.put("k", payload);
+        assert!(first.get_verified("k", &digest).is_some());
+        assert!(second.get_verified("k", &digest).is_none());
+        second.wipe();
+        assert!(first.get_verified("k", &digest).is_some());
     }
 }
