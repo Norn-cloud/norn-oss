@@ -29,11 +29,11 @@ use serde_json::{Value, json};
 
 use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
 use crate::blob_store::{
-    BlobError, DisaggregatedBlobStore, DisposableByteCache, ObjectVersion, blob_store,
+    BlobError, BlockKey, DisaggregatedBlobStore, DisposableByteCache, ObjectVersion, blob_store,
     json_refusal_rivet_response, json_rivet_response, parse_repo_actor_key, validate_safe_segment,
 };
 
-type VerifiedLayers = BTreeMap<String, Option<Arc<[u8]>>>;
+type VerifiedLayers = BTreeMap<BlockKey, Option<Arc<[u8]>>>;
 
 #[doc = "`pub const GIT_REPO_ACTOR: &str`"]
 pub const GIT_REPO_ACTOR: &str = "git_repo";
@@ -515,7 +515,18 @@ impl GitRepoService {
         config: GitRepoConfig,
         governance: Arc<dyn CellGovernanceBridge>,
     ) -> Self {
-        let cache = DisposableByteCache::new(config.cache_max_bytes);
+        let scope = config.scope();
+        let backend = store.storage_scope(&format!(
+            "git/{}/manifest.json",
+            git_repo_key(&scope, &config.repo_id)
+        ));
+        let cache = DisposableByteCache::scoped(
+            GIT_REPO_ACTOR,
+            &scope,
+            &config.repo_id,
+            backend,
+            config.cache_max_bytes,
+        );
         Self {
             store,
             config,
@@ -1062,13 +1073,12 @@ impl GitRepoService {
             .map_err(|err| GitLakeError::Storage(err.to_string()))?;
         self.publish_immutable_layer(&object_path, &built.pack_bytes, &built.pack_sha256)
             .await?;
-        let cache_key = layer_cache_key(&object_path);
-        self.cache
-            .put_verified(&cache_key, &built.pack_sha256, &built.pack_bytes)
-            .map_err(|err| GitLakeError::Storage(err.to_string()))?;
-
         let total_bytes = u64::try_from(built.pack_bytes.len())
             .map_err(|_err| GitLakeError::Pack("pack layer length exceeds u64".to_owned()))?;
+        let cache_key = BlockKey::range(&object_path, 0, total_bytes, &built.pack_sha256);
+        self.cache
+            .put_block_verified(cache_key, &built.pack_bytes)
+            .map_err(|err| GitLakeError::Storage(err.to_string()))?;
         Ok(PackLayerMeta {
             layer_id,
             level,
@@ -1114,10 +1124,10 @@ impl GitRepoService {
         }
     }
 
-    async fn fetch_verified_layer(&self, layer: &PackLayerMeta) -> Result<Vec<u8>, GitLakeError> {
+    async fn fetch_verified_layer(&self, layer: &PackLayerMeta) -> Result<Arc<[u8]>, GitLakeError> {
         let key = self.resolve_layer_key(layer)?;
-        let cache_key = layer_cache_key(&key);
-        if let Some(cached) = self.cache.get_verified(&cache_key, &layer.whole_sha256) {
+        let cache_key = BlockKey::range(&key, 0, layer.total_bytes, &layer.whole_sha256);
+        if let Some(cached) = self.cache.shared_verified(&cache_key) {
             return Ok(cached);
         }
         let (bytes, _) = self
@@ -1133,9 +1143,13 @@ impl GitRepoService {
                 actual,
             });
         }
-        self.cache
-            .put_verified(&cache_key, &layer.whole_sha256, &bytes)
-            .map_err(|err| GitLakeError::Storage(err.to_string()))?;
+        if u64::try_from(bytes.len()) != Ok(layer.total_bytes) {
+            return Err(GitLakeError::Manifest(
+                "pack layer length mismatch".to_owned(),
+            ));
+        }
+        let bytes = Arc::<[u8]>::from(bytes);
+        self.cache.insert(cache_key, Arc::clone(&bytes));
         Ok(bytes)
     }
 
@@ -1195,24 +1209,28 @@ impl GitRepoService {
         let max_obj_usize = usize::try_from(self.config.pack_limits.max_object_bytes)
             .map_err(|_err| GitLakeError::Pack("max_object_bytes exceeds usize".to_owned()))?;
         let key = self.resolve_layer_key(layer)?;
-        let cache_key = layer_cache_key(&key);
-
         let cached = verified
-            .entry(layer.whole_sha256.clone())
-            .or_insert_with(|| self.cache.shared_verified(&cache_key, &layer.whole_sha256));
+            .entry(BlockKey::range(
+                &key,
+                0,
+                layer.total_bytes,
+                &layer.whole_sha256,
+            ))
+            .or_insert_with_key(|block| self.cache.shared_verified(block));
+        let fetched;
         let entry_bytes = if let Some(cached_layer) = cached.as_ref()
             && let Ok(start) = usize::try_from(entry.offset)
             && let Ok(len) = usize::try_from(entry.encoded_len)
             && let Some(end) = start.checked_add(len)
             && let Some(slice) = cached_layer.get(start..end)
         {
-            slice.to_vec()
+            slice
         } else {
             let end = entry
                 .offset
                 .checked_add(entry.encoded_len)
                 .ok_or_else(|| GitLakeError::Pack("pack object range end overflow".to_owned()))?;
-            let fetched = self
+            fetched = self
                 .store
                 .get_range(&key, entry.offset, end)
                 .await
@@ -1226,12 +1244,12 @@ impl GitRepoService {
                     actual: format!("{actual_len} bytes"),
                 });
             }
-            fetched
+            fetched.as_slice()
         };
 
         decode_single_pack_entry(
             manifest.hash_format,
-            &entry_bytes,
+            entry_bytes,
             oid,
             entry.kind,
             max_obj_usize,
@@ -1423,10 +1441,6 @@ fn git_error_response(err: &GitLakeError) -> Response {
         | GitLakeError::Storage(_) => (500, "git.storage_error"),
     };
     json_refusal_rivet_response(status, code, &err.to_string())
-}
-
-fn layer_cache_key(object_path: &str) -> String {
-    format!("git-layer:{object_path}")
 }
 
 fn validate_repo_segments(config: &GitRepoConfig) -> Result<(), GitLakeError> {

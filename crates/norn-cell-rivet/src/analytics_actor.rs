@@ -14,9 +14,9 @@ use rivetkit::{Actor, ActorHttpResponse, Ctx, Request, Response};
 use serde::{Deserialize, Serialize};
 
 use crate::blob_store::{
-    BlobError, ByteCacheStats, DisaggregatedBlobStore, DisposableByteCache, ObjectVersion,
-    blob_store, json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key,
-    validate_safe_segment,
+    BlobError, BlockKey, ByteCacheStats, DisaggregatedBlobStore, DisposableByteCache,
+    ObjectVersion, blob_store, json_refusal_rivet_response, json_rivet_response,
+    parse_tenant_actor_key, validate_safe_segment,
 };
 
 #[doc = "`pub const ANALYTICS_ACTOR: &str`"]
@@ -26,7 +26,7 @@ pub const ANALYTICS_DEFAULT_CACHE_BYTES: u64 = 67_108_864;
 #[doc = "`pub const ANALYTICS_MAX_BODY_BYTES: usize`"]
 pub const ANALYTICS_MAX_BODY_BYTES: usize = 33_554_432;
 
-type CachedBlocksResult = (BTreeMap<u64, Vec<u8>>, Vec<u64>);
+type CachedBlocksResult = (BTreeMap<u64, Arc<[u8]>>, Vec<u64>);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,10 +165,16 @@ impl AnalyticsActorService {
         validate_relative_path(&scope_prefix)?;
         let coordination = store.storage_scope(&scope_prefix);
         Ok(Self {
+            cache: DisposableByteCache::scoped(
+                ANALYTICS_ACTOR,
+                &scope,
+                "segments",
+                Arc::clone(&coordination),
+                cache_max_bytes,
+            ),
             store,
             scope,
             scope_prefix,
-            cache: DisposableByteCache::new(cache_max_bytes),
             coordination,
             validated: Mutex::new(None),
             remote_io: Mutex::new((0, 0)),
@@ -398,7 +404,7 @@ impl AnalyticsActorService {
                     loaded.manifest.generation
                 ))
             })?;
-        let data = self.read_descriptor_range(desc, start, end).await?;
+        let data = self.read_pinned_range(desc, start, end).await?;
         Ok(RangeReadResponse {
             generation: loaded.manifest.generation,
             segment_id: segment_id.to_owned(),
@@ -410,6 +416,25 @@ impl AnalyticsActorService {
 
     #[doc = "`pub async fn read_descriptor_range(&self, desc: &SegmentDescriptor, start: u64, end: u64) -> Result<Vec<u8>, LakeStoreError>`\n\n# Errors\n\n`Result<Vec<u8>, LakeStoreError>`"]
     pub async fn read_descriptor_range(
+        &self,
+        desc: &SegmentDescriptor,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<u8>, LakeStoreError> {
+        let Some((loaded, _pin)) = self.load_and_pin_manifest().await? else {
+            return Err(LakeStoreError::InvalidManifest(
+                "missing analytics manifest".to_owned(),
+            ));
+        };
+        if !loaded.manifest.active_segments(None).contains(&desc) {
+            return Err(LakeStoreError::InvalidManifest(
+                "descriptor is not active in this tenant".to_owned(),
+            ));
+        }
+        self.read_pinned_range(desc, start, end).await
+    }
+
+    async fn read_pinned_range(
         &self,
         desc: &SegmentDescriptor,
         start: u64,
@@ -619,8 +644,9 @@ impl AnalyticsActorService {
             let expected_sha = desc.index.block_sha256s.get(idx).ok_or_else(|| {
                 LakeStoreError::InvalidBlockIndex(format!("missing digest for block {block_idx}"))
             })?;
-            let key = block_cache_key(&desc.index.whole_sha256, block_idx, expected_sha);
-            if let Some(bytes) = self.cache.get_verified(&key, expected_sha) {
+            let (start, end) = block_range_or_err(&desc.index, block_idx)?;
+            let key = BlockKey::range(&desc.object_path, start, end, expected_sha);
+            if let Some(bytes) = self.cache.shared_verified(&key) {
                 blocks.insert(block_idx, bytes);
             } else {
                 missing.push(block_idx);
@@ -635,7 +661,7 @@ impl AnalyticsActorService {
         desc: &SegmentDescriptor,
         run_start: u64,
         run_end: u64,
-        blocks: &mut BTreeMap<u64, Vec<u8>>,
+        blocks: &mut BTreeMap<u64, Arc<[u8]>>,
     ) -> Result<(), LakeStoreError> {
         let (run_byte_start, _) = block_range_or_err(&desc.index, run_start)?;
         let (_, run_byte_end) = block_range_or_err(&desc.index, run_end)?;
@@ -673,11 +699,11 @@ impl AnalyticsActorService {
             let expected_sha = desc.index.block_sha256s.get(idx).ok_or_else(|| {
                 LakeStoreError::InvalidBlockIndex(format!("missing digest for block {block_idx}"))
             })?;
-            verified.push((block_idx, expected_sha.clone(), slice.to_vec()));
+            let key = BlockKey::range(&desc.object_path, block_start, block_end, expected_sha);
+            verified.push((block_idx, key, Arc::<[u8]>::from(slice)));
         }
-        for (block_idx, block_sha, block_bytes) in verified {
-            let key = block_cache_key(&desc.index.whole_sha256, block_idx, &block_sha);
-            self.cache.put(&key, &block_bytes);
+        for (block_idx, key, block_bytes) in verified {
+            self.cache.insert(key, Arc::clone(&block_bytes));
             blocks.insert(block_idx, block_bytes);
         }
         Ok(())
@@ -798,13 +824,9 @@ fn build_next_manifest(
     Ok(manifest)
 }
 
-fn block_cache_key(whole_sha256: &str, block_idx: u64, block_sha256: &str) -> String {
-    format!("lake-block:{whole_sha256}:{block_idx}:{block_sha256}")
-}
-
 fn assemble_range(
     index: &BlockDigestIndex,
-    blocks: &BTreeMap<u64, Vec<u8>>,
+    blocks: &BTreeMap<u64, Arc<[u8]>>,
     first_block: u64,
     last_block: u64,
     start: u64,
