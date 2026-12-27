@@ -26,6 +26,7 @@ import {
   type MoonTask,
   type MoonTasksMap,
   Plan,
+  REPO,
   SHARD_1_CRATES,
   affectedQueryEnv,
   canUseDocsChecks,
@@ -64,7 +65,7 @@ import {
 
 const BOOL = Arbitrary.schema(Schema.Boolean)
 const CRATE_IDS = ["c0", "c1", "c2", "c3", "c4"] as const
-const NATIVE2_MEMBERS = ["rust:tests-2", "rivet-rust:check", "rust:features"] as const
+const NATIVE2_MEMBERS = ["rust:tests-2", "rust:admission-doctests", "rivet-rust:check", "rust:features"] as const
 const CHECKS_MEMBERS = [
   "rust:clippy",
   "guard:clippy",
@@ -130,6 +131,7 @@ function buildSyntheticTasks(opts?: { readonly sharedRunInCI?: boolean; readonly
     rust: {
       format: makeTask(),
       shared: makeTask([], true, opts?.sharedRunInCI ?? true),
+      "admission-doctests": makeTask(),
       features: makeTask(),
       ...Object.fromEntries([...CRATE_SCOPED].map(name => [name.split(":")[1]!, makeTask()])),
     },
@@ -274,84 +276,95 @@ describe("SelectionCorrectness", () => {
         writeFile(root, "crates/c0/Cargo.toml", '[package]\nname = "pkg-c0"\n')
         const projects: MoonProject[] = [{ id: "c0", source: "crates/c0", config: { tags: [CRATE_TAG] } }]
         const tasks = buildSyntheticTasks()
+        const shouldSplitNative2 = (selected: readonly string[]): boolean =>
+          selected.includes("rust:tests-2") &&
+          (selected.includes("rivet-rust:check") || selected.includes("rust:features"))
         return Effect.gen(function* () {
-          const fullWithDoctests: MoonTasksMap = {
-            ...tasks,
-            scripts: {
-              ...tasks.scripts!,
-              "native-2": makeTask(["rust:tests-2", "rust:admission-doctests", "rivet-rust:check", "rust:features"]),
-            },
-            rust: { ...tasks.rust!, "admission-doctests": makeTask() },
-          }
-          const realFullPlan = new Plan(fullWithDoctests, projects, null, null, { root })
-          assert.deepEqual(yield* realFullPlan.groups(), ["native-1", "native-2", "checks"])
-          assert.deepEqual(yield* realFullPlan.groups({ splitChecks: true }), [
-            "native-1",
-            "native-tests",
-            "native-aux",
-            "checks",
-          ])
-          const realDeps = realFullPlan.deps("scripts:native-2")
-          const realTests = yield* realFullPlan.targets("native-tests")
-          const realAux = yield* realFullPlan.targets("native-aux")
-          const combined = [...realTests, ...realAux]
-          assert.equal(new Set(combined).size, combined.length)
-          assert.deepEqual(combined, realDeps)
-          assert.deepEqual(realTests, ["rust:tests-2"])
-          assert.deepEqual(realAux, ["rust:admission-doctests", "rivet-rust:check", "rust:features"])
+          const moonYaml = readFileSync(join(REPO, "scripts/moon.yml"), "utf8")
+          const native2Block = moonYaml.match(/^  native-2:\n(?:    [^\n]*\n)*?    deps:\n((?:      - "[^"]+"\n)+)/m)
+          assert(native2Block, "scripts/moon.yml native-2 deps block must exist")
+          const realNative2Deps = [...native2Block[1]!.matchAll(/^      - "([^"]+)"$/gm)].map(m => m[1]!)
+          assert.deepEqual(realNative2Deps, [...NATIVE2_MEMBERS])
 
-          const fullPartial: MoonTasksMap = {
-            ...tasks,
-            scripts: {
-              ...tasks.scripts!,
-              "native-2": makeTask(["rust:tests-2", "rivet-rust:check"]),
-            },
+          for (let mask = 0; mask < 1 << NATIVE2_MEMBERS.length; mask += 1) {
+            const fullNative2 = subsetFromMask(NATIVE2_MEMBERS, mask)
+            const fullTasks: MoonTasksMap = {
+              ...tasks,
+              scripts: { ...tasks.scripts!, "native-2": makeTask(fullNative2) },
+            }
+            const fullPlan = new Plan(fullTasks, projects, null, null, { root })
+            assert.deepEqual(yield* fullPlan.groups(), ["native-1", "native-2", "checks"])
+            const split = shouldSplitNative2(fullNative2)
+            assert.deepEqual(
+              yield* fullPlan.groups({ splitChecks: true }),
+              split ? ["native-1", "native-tests", "native-aux", "checks"] : ["native-1", "native-2", "checks"],
+            )
+            const native2Deps = fullPlan.deps("scripts:native-2")
+            if (split) {
+              const nativeShards = ["native-tests", "native-aux"] as const
+              const shardTargets: string[] = []
+              for (const shard of nativeShards) {
+                const t = yield* fullPlan.targets(shard)
+                assert(t.length > 0)
+                assert.deepEqual(t, native2Deps.filter(x => t.includes(x)))
+                shardTargets.push(...t)
+              }
+              assert.equal(new Set(shardTargets).size, shardTargets.length)
+              assert.deepEqual([...shardTargets].sort(), [...native2Deps].sort())
+              assert.deepEqual(shardTargets, [
+                ...native2Deps.filter(t => t === "rust:tests-2"),
+                ...native2Deps.filter(t => t !== "rust:tests-2"),
+              ])
+            } else {
+              assert.deepEqual(yield* fullPlan.targets("native-2"), ["scripts:native-2"])
+              if (!fullNative2.includes("rust:tests-2")) {
+                assert(Result.isFailure(yield* Effect.result(fullPlan.targets("native-tests"))))
+              }
+              if (fullNative2.every(t => t === "rust:tests-2")) {
+                assert(Result.isFailure(yield* Effect.result(fullPlan.targets("native-aux"))))
+              }
+            }
+            for (const shard of ["checks-lint", "checks-runtime", "checks-cell"]) {
+              assert(Result.isFailure(yield* Effect.result(fullPlan.targets(shard))))
+            }
+
+            for (const pruneFeatures of [false, true] as const) {
+              const plan = new Plan(tasks, projects, new Set(fullNative2), new Set(["c0"]), { root })
+              if (pruneFeatures) yield* plan.pruneEmptyFeatures({ planRunner: () => Effect.succeed("skip") })
+              const expectedNative2 = pruneFeatures ? fullNative2.filter(t => t !== "rust:features") : fullNative2
+              const groups = yield* plan.groups({ splitChecks: true })
+              const nativeGroups = groups.filter(g => g.startsWith("native-"))
+              assert.deepEqual(
+                nativeGroups,
+                shouldSplitNative2(expectedNative2)
+                  ? ["native-tests", "native-aux"]
+                  : expectedNative2.length > 0
+                    ? ["native-2"]
+                    : [],
+              )
+              const collected: string[] = []
+              for (const g of nativeGroups) {
+                const t = yield* plan.targets(g)
+                assert(t.length > 0)
+                collected.push(...t)
+              }
+              assert.deepEqual(collected, expectedNative2)
+            }
           }
-          const partialFullPlan = new Plan(fullPartial, projects, null, null, { root })
-          assert.deepEqual(yield* partialFullPlan.groups({ splitChecks: true }), ["native-1", "native-2", "checks"])
 
           yield* checkProperty(
-            "splitChecks partitions every affected subset of checks and full/affected native-2 preserving order and collapses when pruned",
+            "splitChecks partitions every affected subset of checks alongside native-2 preserving order and collapses when pruned",
             Arbitrary.all({
               checksMask: between(0, (1 << CHECKS_MEMBERS.length) - 1),
               native2Mask: between(0, (1 << NATIVE2_MEMBERS.length) - 1),
               pruneFeatures: BOOL,
-              full: BOOL,
             }),
-            ({ checksMask, native2Mask, pruneFeatures, full }) =>
+            ({ checksMask, native2Mask, pruneFeatures }) =>
               Effect.gen(function* () {
                 const checksSubset = subsetFromMask(CHECKS_MEMBERS, checksMask)
                 const native2Subset = subsetFromMask(NATIVE2_MEMBERS, native2Mask)
                 const affected = new Set([...checksSubset, ...native2Subset])
-                const plan = new Plan(tasks, projects, full ? null : affected, full ? null : new Set(["c0"]), { root })
-                if (full) {
-                  assert.deepEqual(yield* plan.groups(), ["native-1", "native-2", "checks"])
-                  assert.deepEqual(yield* plan.groups({ splitChecks: true }), [
-                    "native-1",
-                    "native-tests",
-                    "native-aux",
-                    "checks",
-                  ])
-                  const native2Deps = plan.deps("scripts:native-2")
-                  const nativeShards = ["native-tests", "native-aux"] as const
-                  const shardTargets: string[] = []
-                  for (const shard of nativeShards) {
-                    const t = yield* plan.targets(shard)
-                    assert(t.length > 0)
-                    assert.deepEqual(t, native2Deps.filter(x => t.includes(x)))
-                    shardTargets.push(...t)
-                  }
-                  assert.equal(new Set(shardTargets).size, shardTargets.length)
-                  assert.deepEqual([...shardTargets].sort(), [...native2Deps].sort())
-                  assert.deepEqual(shardTargets, [
-                    ...native2Deps.filter(t => t === "rust:tests-2"),
-                    ...native2Deps.filter(t => t !== "rust:tests-2"),
-                  ])
-                  for (const shard of ["checks-lint", "checks-runtime", "checks-cell"]) {
-                    assert(Result.isFailure(yield* Effect.result(plan.targets(shard))))
-                  }
-                  return
-                }
+                const plan = new Plan(tasks, projects, affected, new Set(["c0"]), { root })
                 if (pruneFeatures) yield* plan.pruneEmptyFeatures({ planRunner: () => Effect.succeed("skip") })
                 const expectedNative2 = pruneFeatures ? native2Subset.filter(t => t !== "rust:features") : native2Subset
                 const groups = yield* plan.groups({ splitChecks: true })
@@ -364,7 +377,7 @@ describe("SelectionCorrectness", () => {
                 const nativeGroups = groups.filter(g => g.startsWith("native-"))
                 assert.deepEqual(
                   nativeGroups,
-                  expectedNative2.length === NATIVE2_MEMBERS.length
+                  shouldSplitNative2(expectedNative2)
                     ? ["native-tests", "native-aux"]
                     : expectedNative2.length > 0
                       ? ["native-2"]

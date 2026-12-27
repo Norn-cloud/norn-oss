@@ -155,8 +155,7 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
         targetStr === "rivet-rust:check"
       ) {
         auxJobs = cpus
-      }
-      if (requestedGroup === "native-aux" && cpus >= 6) {
+      } else if (requestedGroup === "native-aux" && cpus >= 6) {
         auxJobs = cpus - 2
       }
       if (env.MOON_CONCURRENCY === "1") {

@@ -1184,31 +1184,59 @@ jobs:
           github-token: ${{ github.token }}
       - name: Unpack the task cache
         id: unpack
+        env:
+          TASK: ${{ matrix.task }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-          archives=("$RUNNER_TEMP"/moon-cache/cache*.tar)
+          dir="$RUNNER_TEMP/moon-cache"
+          archives=("$dir"/cache*.tar)
           if [ ${#archives[@]} -eq 0 ]; then
             echo "No task cache from this group in this run"
             echo "toolchain=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          if [[ $TASK == native-2 ]]; then
+            if [[ -f "$dir/cache-native-tests.tar" || -f "$dir/cache-native-aux.tar" || -f "$dir/toolchain-native-tests" || -f "$dir/toolchain-native-aux" ]]; then
+              for part in native-tests native-aux; do
+                if [[ ! -f "$dir/cache-$part.tar" || ! -f "$dir/toolchain-$part" ]]; then
+                  echo "::warning::incomplete split native-2 task cache (missing $part); skipping cache save"
+                  echo "toolchain=" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+              done
+              archives=("$dir/cache-native-tests.tar" "$dir/cache-native-aux.tar")
+              tc_files=("$dir/toolchain-native-tests" "$dir/toolchain-native-aux")
+            elif [[ -f "$dir/cache-native-2.tar" && -f "$dir/toolchain-native-2" ]]; then
+              archives=("$dir/cache-native-2.tar")
+              tc_files=("$dir/toolchain-native-2")
+            elif [[ -f "$dir/cache.tar" && -f "$dir/toolchain" ]]; then
+              archives=("$dir/cache.tar")
+              tc_files=("$dir/toolchain")
+            else
+              echo "::warning::incomplete native-2 task cache in $dir; skipping cache save"
+              echo "toolchain=" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            tc_files=("$dir"/toolchain*)
+          fi
           toolchain=""
-          for tc_file in "$RUNNER_TEMP"/moon-cache/toolchain*; do
+          for tc_file in "${tc_files[@]}"; do
             tc=$(tr -cd '0-9a-f' < "$tc_file")
             if [ -z "$tc" ]; then
               echo "::error::empty toolchain marker in $tc_file"
               exit 1
             fi
             if [ -n "$toolchain" ] && [ "$toolchain" != "$tc" ]; then
-              echo "::warning::mismatched toolchain markers in $RUNNER_TEMP/moon-cache; skipping cache save"
+              echo "::warning::mismatched toolchain markers in $dir; skipping cache save"
               echo "toolchain=" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             toolchain=$tc
           done
           if [ -z "$toolchain" ]; then
-            echo "::error::missing toolchain marker in $RUNNER_TEMP/moon-cache"
+            echo "::error::missing toolchain marker in $dir"
             exit 1
           fi
           for archive in "${archives[@]}"; do

@@ -371,7 +371,7 @@ export class Plan {
       }
       if (splitChecks && groups.includes("native-2")) {
         const native2 = new Set(full ? getDeps("scripts:native-2") : yield* getTargets("native-2"))
-        if (native2.has("rust:tests-2") && native2.has("rivet-rust:check") && native2.has("rust:features")) {
+        if (native2.has("rust:tests-2") && (native2.has("rivet-rust:check") || native2.has("rust:features"))) {
           const idx = groups.indexOf("native-2")
           groups.splice(idx, 1, "native-tests", "native-aux")
         }
