@@ -86,7 +86,6 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     batch: &'a CommitBatch,
     pub(crate) world: &'a str,
     pub(crate) commit_seq: u64,
-    batch_output_facts: Option<BTreeSet<(String, String, String, u64)>>,
     pending_snapshot_digests: crate::read::PendingDigests,
     verified_receipts: Option<&'a std::cell::RefCell<crate::history::VerifiedReceipts>>,
     scopes_verified: bool,
@@ -111,7 +110,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             batch,
             world: &batch.world,
             commit_seq,
-            batch_output_facts: None,
             pending_snapshot_digests: BTreeMap::new(),
             verified_receipts: None,
             scopes_verified: false,
@@ -245,7 +243,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             self.link_read_markings
                 .extend(crate::link_lineage::endpoint_markings(self)?);
         }
-        self.batch_output_facts = Some(self.emitted_fact_versions()?);
         if let Some(c) = &self.batch.consumes {
             self.consume(c)?;
         }
@@ -1343,29 +1340,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             FactChange::Transition { lifecycle, .. } => Ok(BTreeSet::from([lifecycle.0.clone()])),
             FactChange::Delete { .. } => Ok(BTreeSet::new()),
         }
-    }
-
-    fn emitted_fact_versions(&self) -> Result<BTreeSet<(String, String, String, u64)>, CellError> {
-        let (mut versions, mut emitted) =
-            (BTreeMap::<(String, String), u64>::new(), BTreeSet::new());
-        for (ty, key) in self
-            .batch
-            .writes
-            .iter()
-            .map(FactWriteRow::target)
-            .chain(self.batch.facts.iter().map(Self::fact_target))
-        {
-            let root = self.reader().root_type(ty)?.to_owned();
-            let id = (root.clone(), key.to_owned());
-            let cur = match versions.get(&id) {
-                Some(&v) => v,
-                None => self.reader().high_water(self.world, ty, key)?,
-            };
-            let ver = next(cur, "version")?;
-            versions.insert(id, ver);
-            emitted.insert((self.world.to_owned(), root, key.to_owned(), ver));
-        }
-        Ok(emitted)
     }
 
     fn labels_for_reference(
