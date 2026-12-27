@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -649,6 +650,10 @@ CONTROLS = [
      "Access::Limited => fieldwise", "Access::Limited => true"),
     ("deny-every-read", "feature-completeness", VISIBILITY, "decide",
      "(Grant::Values, false) => Presentation::Project", "(Grant::Values, false) => Presentation::Omit"),
+    ("match-open-endpoint", "execution-refinement", "crates/norn-match/src/soundness.rs",
+     "intervals_overlap", "\n    a.0 <= b.1 && b.0 <= a.1", "\n    a.0 < b.1 && b.0 <= a.1"),
+    ("match-overdraw-expansions", "progress", "crates/norn-match/src/soundness.rs",
+     "reserve_expansion", "if used >= limit {", "if used > limit {"),
     ("reuse-exhausted-fuel", "progress", FUEL, "charge",
      "if !self.exhausted && needed <= self.limit", "if needed <= self.limit"),
 ]
@@ -658,7 +663,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def mutate(source, function, before, after):
+def mutate_body(source, function, before, after):
     matches = list(re.finditer(rf"\bfn {re.escape(function)}(?:<[^>\n]+>)?\(", source))
     if len(matches) != 1 or before == after:
         raise ValueError(f"{function}: expected one executable function and a nontrivial change")
@@ -669,9 +674,135 @@ def mutate(source, function, before, after):
     if body.count(before) != 1:
         raise ValueError(f"{function}: mutation site changed")
     result = source[:start] + body.replace(before, after) + source[end:]
+    return result, start
+
+
+def mutate(source, function, before, after):
+    result, start = mutate_body(source, function, before, after)
     contract = source.rindex("#[cfg_attr(verus_keep_ghost, verus_spec(", 0, start)
     lines = range(source.count("\n", 0, contract) + 1, source.count("\n", 0, start) + 2)
     return result, lines
+
+
+MATCH_FAULTS = {
+    "drop-default": (
+        "compile", "compile_match", "(0..matrix.rows.len()).collect()",
+        "(0..matrix.rows.len()).filter(|&i| matrix.rows.get(i) != Some(&matrix.full())).collect()",
+        "interval_default", "wrong route for",
+    ),
+    "invert-bool": (
+        "compile", "split", "targets.get_mut(idx)",
+        "targets.get_mut(if dom_len == 2 { idx ^ 1 } else { idx })",
+        "enum_routing", "wrong route for",
+    ),
+    "last-match": (
+        "compile", "compile_match", "(0..matrix.rows.len()).collect()",
+        "(0..matrix.rows.len()).rev().collect()",
+        "priority", "wrong route for",
+    ),
+    "hide-gap": (
+        "analyze", "missing", "if found.is_empty()", "if found.len() <= 1",
+        "missing_variant", "missing variant omitted",
+    ),
+    "skip-shadow": (
+        "analyze", "overlaps", ".skip(at.saturating_add(1))", ".skip(at.saturating_add(2))",
+        "priority", "shadowed arm omitted",
+    ),
+}
+
+
+MATCH_ROOT = ROOT / "crates/norn-match"
+
+
+def match_material():
+    source = MATCH_ROOT / "src"
+    inputs = {path.name: sha(path.read_bytes()) for path in sorted(source.glob("*.rs"))}
+    inputs["tests/soundness.rs"] = sha((MATCH_ROOT / "tests/soundness.rs").read_bytes())
+    mutants, rejected = {}, {}
+    for name, (module, fn, before, after, test, reason) in MATCH_FAULTS.items():
+        path = source / (module + ".rs")
+        changed, _ = mutate_body(path.read_text(), fn, before, after)
+        mutants[name] = (path.name, changed, test, reason)
+        rejected[name] = {"mutant_sha256": sha(changed.encode()), "test": test, "failure": reason}
+    example, = re.findall(r'```compile_fail,E0451\n(.*?)\n```', (source / "compile.rs").read_text(), re.S)
+    if example.count("let forged = CompiledMatch { root: u32::MAX, ..seed };") != 1:
+        raise ValueError("missing private-constructor control")
+    rejected["forge-root"] = {"mutant_sha256": sha(example.encode()), "failure": "E0451"}
+    return {"inputs": inputs, "rejected_mutants": rejected}, mutants, example
+
+
+def match_artifacts(output):
+    libraries = {}
+    directories = set()
+    for line in output.splitlines():
+        record = json.loads(line)
+        if record["reason"] != "compiler-artifact":
+            continue
+        name = record["target"]["name"]
+        for filename in record["filenames"]:
+            path = Path(filename)
+            if path.suffix not in {".rlib", ".rmeta", ".so"}:
+                continue
+            directories.add(path.parent)
+            if (path.parent / "deps").is_dir():
+                directories.add(path.parent / "deps")
+            if name in {"norn_ir", "norn_match"} and path.suffix == ".rlib":
+                if name in libraries and not libraries[name].samefile(path):
+                    raise ValueError(f"ambiguous {name} artifacts: {libraries[name]}, {path}")
+                libraries[name] = path.resolve(strict=True)
+    if set(libraries) != {"norn_ir", "norn_match"}:
+        raise ValueError(f"missing Cargo library artifacts: {libraries}")
+    search = [arg for directory in sorted(directories) for arg in ("-L", f"dependency={directory}")]
+    print(f"match artifacts: {libraries}, search: {search}", file=sys.stderr)
+    return libraries, search
+
+
+def check_match(work):
+    evidence, mutants, example = match_material()
+    work.mkdir()
+    target = work / "target"
+    cargo = ["cargo", "build", "--lib", "--locked", "--target-dir", str(target),
+             "--message-format=json-render-diagnostics", "-p", "norn-ir", "-p", "norn-match"]
+    build = subprocess.run(cargo, cwd=ROOT, check=True, text=True, stdout=subprocess.PIPE, timeout=600)
+    libraries, search = match_artifacts(build.stdout)
+    common = ["rustc", "--edition=2024", *search, "--extern", f"norn_ir={libraries['norn_ir']}"]
+    test = MATCH_ROOT / "tests/soundness.rs"
+
+    def exercise(folder, library, *args):
+        library = library.resolve(strict=True)
+        binary = folder / "witnesses"
+        subprocess.run([*common, "--test", str(test), "--extern", f"norn_match={library}",
+                        "-o", str(binary)], cwd=folder, check=True, stdout=sys.stderr, timeout=120)
+        return subprocess.run([str(binary), *args], cwd=folder, text=True, timeout=60,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    clean = libraries["norn_match"]
+    baseline = exercise(work, clean)
+    if baseline.returncode or "4 passed; 0 failed" not in baseline.stdout:
+        raise ValueError(f"expected all four baseline tests\n{baseline.stdout}")
+    print(baseline.stdout, file=sys.stderr)
+    doc = subprocess.run(["cargo", "test", "--locked", "--target-dir", str(target), "-p", "norn-match",
+                          "--doc", "CompiledMatch"], cwd=ROOT, text=True, timeout=600,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if doc.returncode or "1 passed; 0 failed" not in doc.stdout:
+        raise ValueError(f"expected CompiledMatch compile-fail doctest\n{doc.stdout}")
+    probe = subprocess.run([*common, "--crate-type=lib", "--extern", f"norn_match={clean}", "-"],
+                           cwd=work, input=example, text=True, capture_output=True, timeout=60)
+    if probe.returncode != 1 or re.findall(r"^error\[(E\d+)\]", probe.stderr, re.M) != ["E0451"]:
+        raise ValueError(f"expected private field rejection\n{probe.stderr}")
+    print("rejected forge-root with E0451", file=sys.stderr)
+    for name, (filename, changed, case, reason) in mutants.items():
+        folder = shutil.copytree(MATCH_ROOT / "src", work / name)
+        (folder / filename).write_text(changed)
+        library = folder / "libnorn_match.rlib"
+        subprocess.run([*common, "--crate-name=norn_match", "--crate-type=rlib", "lib.rs",
+                        "-o", str(library)], cwd=folder, check=True, stdout=sys.stderr, timeout=120)
+        result = exercise(folder, library, "--exact", case)
+        if (result.returncode != 101 or reason not in result.stdout
+                or "0 passed; 1 failed" not in result.stdout):
+            raise ValueError(f"{name}: expected {case} assertion failure\n{result.stdout}")
+        print(f"rejected {name} by {case}", file=sys.stderr)
+    return evidence
 
 
 def verify(file, work):
@@ -1033,6 +1164,7 @@ def run(work):
         raise ValueError("ambiguous composition identity")
     failures = []
     with ThreadPoolExecutor(max_workers=4) as pool:
+        runtime = pool.submit(check_match, work / "match")
         links = {key: pool.submit(check_bridge, work / key, key) for key in COMPOSITIONS}
         jobs = {unit: pool.submit(check_module, work / str(i), unit, cases)
                 for i, (unit, cases) in enumerate(grouped.items())}
@@ -1048,10 +1180,14 @@ def run(work):
                 group[key] = job.result()
             except Exception:
                 failures.append((f"Verus composition {key}", traceback.format_exc()))
+        try:
+            match_results = runtime.result()
+        except Exception:
+            failures.append(("match runtime", traceback.format_exc()))
     if failures:
         raise ControlFailures(failures)
     return {"scope": "sampled implementation mutations", "policy_sha256": sha(POLICY.read_bytes()),
-            "modules": audited, "controls": controls, "handoffs": handoffs, "local_compositions": local}
+            "match_runtime": match_results, "modules": audited, "controls": controls, "handoffs": handoffs, "local_compositions": local}
 
 
 def main():

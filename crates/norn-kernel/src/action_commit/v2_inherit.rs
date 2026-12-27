@@ -348,17 +348,33 @@ fn inherit_metadata(
     child: &ObjectTypeName,
     chain: &[&ObjectTypeName],
 ) {
-    for &ancestor in chain {
+    for (at, &ancestor) in chain.iter().enumerate() {
         let start = (ancestor.clone(), String::new());
         for ((_, link), target) in own
             .links
             .range(start..)
             .take_while(|((owner, _), _)| owner == ancestor)
         {
-            policy
-                .links
-                .entry((child.clone(), link.clone()))
-                .or_insert_with(|| target.clone());
+            let named = (child.clone(), link.clone());
+            let mut restated = own.links.contains_key(&named);
+            for &below in chain.get(..=at).unwrap_or_default() {
+                let held = (below.clone(), link.clone());
+                let states = own.links.contains_key(&held);
+                if restated {
+                    let restating = policy.restated_links.entry(held).or_default();
+                    restating.insert(child.clone());
+                }
+                restated |= states;
+            }
+            let optional = own
+                .optional_links
+                .contains(&(ancestor.clone(), link.clone()));
+            if !optional {
+                policy.optional_links.remove(&named);
+            } else if !policy.links.contains_key(&named) {
+                policy.optional_links.insert(named.clone());
+            }
+            policy.links.entry(named).or_insert_with(|| target.clone());
         }
         if let Some(inherited) = own.lifecycles.get(ancestor) {
             let held = policy.lifecycles.entry(child.clone()).or_default();

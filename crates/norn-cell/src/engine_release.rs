@@ -11,7 +11,8 @@ pub const UPGRADES_FROM: u32 = 14;
 pub const JOINED_MARKINGS_VERSION: u32 = 15;
 pub const LINK_ORDER_VERSION: u32 = 16;
 pub const OPENED_REPORTS_VERSION: u32 = 17;
-pub const RECORD_VERSIONS: [(u32, &str); 3] = [
+pub const RESULT_SOURCES_VERSION: u32 = 18;
+pub const RECORD_VERSIONS: [(u32, &str); 4] = [
     (
         JOINED_MARKINGS_VERSION,
         "the commit joins installed markings to records",
@@ -23,6 +24,10 @@ pub const RECORD_VERSIONS: [(u32, &str); 3] = [
     (
         OPENED_REPORTS_VERSION,
         "the commit records reports opened with their protected values",
+    ),
+    (
+        RESULT_SOURCES_VERSION,
+        "the commit names what an action's result came from",
     ),
 ];
 pub const WRITER: &str = match option_env!("NORN_RELEASE") {
@@ -36,9 +41,12 @@ pub const THIS_ENGINE: EngineVersion = EngineVersion {
 };
 
 const fn newest_version(storage: u32, records: &[(u32, &str)]) -> u32 {
-    let (mut newest, mut below, mut rest) = (storage, 0, records);
+    let (mut newest, mut below, mut rest) = (storage, 0_u32, records);
     while let [(version, _), later @ ..] = rest {
-        assert!(*version > below, "record versions must rise");
+        assert!(
+            below == 0 || *version == below.saturating_add(1),
+            "record versions must follow each other without a gap"
+        );
         assert!(
             *version != storage,
             "a record version must differ from the storage version"

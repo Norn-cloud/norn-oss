@@ -158,7 +158,6 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
     f.note(field.type.kind)
     f.action("type", "Edit type", () => ({ item: loc(base, index, []), readOnly: true }), "quiet")
     const object = owner && "unique" in owner ? owner : undefined
-    const actions=[...new Set((project?.domains??[]).flatMap(d=>d.declarations.filter(declaration=>declaration.kind==="action").map(declaration=>declaration.id)))]
     const display = object?.presentation?.[field.name]
     f.field("label", "Display label", display?.label ?? "")
     const flags = [{id:"", label:"Default"}, ...choices(["yes", "no"])]
@@ -180,12 +179,6 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
     if (field.marking) labels.add(field.marking)
     f.select("marking", "Information label", [unset, ...choices([...labels]), {id:"__new__",label:"Add label"}], field.marking ?? "")
     f.field("newMarking", "New label", "")
-    f.select("collaborative", "Collaborative editing", choices(["no", "yes"]), field.collaborative ? "yes" : "no")
-    if (field.collaborative) {
-      f.select("driver", "Collaboration driver", [unset, ...choices(["loro", "yrs"])], field.collaborative.driver ?? "")
-      f.select("checkpointAction", "Checkpoint action", [{id:"",label:"Not set"},...closedOptions(actions,field.collaborative.checkpointAction??"")], field.collaborative.checkpointAction ?? "")
-      f.select("presence", "Show presence", [unset, ...choices(["no", "yes"])], field.collaborative.presence === undefined ? "" : field.collaborative.presence ? "yes" : "no")
-    }
     f.action("save", "Save field", (v) => {
       if (owner && "unique" in owner && field.name !== v.name) {
         owner.unique = owner.unique.map((key) => key.map((name) => (name === field.name ? v.name! : name)))
@@ -211,14 +204,6 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
       field.name = v.name!
       if (v.marking === "__new__" && !v.newMarking) throw Error("Enter a label name.")
       field.marking = v.marking === "__new__" ? v.newMarking : v.marking || undefined
-      field.collaborative =
-        v.collaborative === "yes"
-          ? {
-              ...(v.driver ? {driver: v.driver as "loro" | "yrs"} : {}),
-              ...(v.checkpointAction ? {checkpointAction: v.checkpointAction} : {}),
-              ...(v.presence ? {presence: v.presence === "yes"} : {}),
-            }
-          : undefined
       return { item: base + "/field/" + index, message: "Field saved." }
     })
     f.action(

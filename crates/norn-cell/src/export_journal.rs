@@ -77,6 +77,8 @@ struct CompactBatch {
     marking_events: Vec<u64>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     marking_action_call_labels: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result_sources: Option<norn_kernel::action_commit::v2_exec::ResultSources>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     facts: Vec<FactChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -289,6 +291,7 @@ fn reconstruct_normalized(
         marking_value_reads: env.batch.marking_value_reads,
         marking_events: env.batch.marking_events,
         marking_action_call_labels: env.batch.marking_action_call_labels,
+        result_sources: env.batch.result_sources,
         facts: env.batch.facts,
         marking_declassifications: env.batch.marking_declassifications,
         links: env.batch.links,
@@ -576,6 +579,7 @@ pub(crate) fn record<E: SqlEngine>(
         marking_value_reads: batch.marking_value_reads.clone(),
         marking_events: batch.marking_events.clone(),
         marking_action_call_labels: batch.marking_action_call_labels.clone(),
+        result_sources: batch.result_sources.clone(),
         facts: batch.facts.clone(),
         marking_declassifications: batch.marking_declassifications.clone(),
         links: batch.links.clone(),
@@ -615,6 +619,15 @@ pub(crate) fn record<E: SqlEngine>(
         params_ref![cseq_sql, export_hash, stored_record],
     )?;
     Ok(export_hash)
+}
+
+impl<E: SqlEngine> HostReader<'_, E> {
+    pub fn result_sources(
+        &self,
+        commit_seq: u64,
+    ) -> Result<Option<norn_kernel::action_commit::v2_exec::ResultSources>, CellError> {
+        Ok(read_record(self.conn, commit_seq)?.and_then(|record| record.batch.result_sources))
+    }
 }
 
 impl<E: SqlEngine> HostStore<E> {

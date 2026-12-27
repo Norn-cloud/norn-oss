@@ -272,6 +272,58 @@ fn live_count_pins_scopes_and_records_once() {
     assert_eq!(run.exit_code, 0, "{run:?}");
 }
 
+#[test]
+fn resolution_policies_settle_or_send_to_review() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let models = root.join("../norn-authoring/tests/fixtures/v2/dx");
+    for name in ["resolve", "resolve_currency"] {
+        let scenario = format!("tests/fixtures/v2/{name}.scenario.json");
+        let mut args = args_for(vec![root.join(scenario)]);
+        args.pack.source = Some(models.join(format!("{name}.ts")));
+        args.pack.foundation.foundation = true;
+        let run = execute_test(&args);
+        assert_eq!(run.exit_code, 0, "{name}: {run:?}");
+    }
+}
+
+#[test]
+fn a_resolution_keeps_the_markings_of_its_candidates_and_cases() -> Result<(), Box<dyn Error>> {
+    let scenario =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2/resolve.scenario.json");
+    let source = include_str!("../../../norn-authoring/tests/fixtures/v2/dx/resolve.ts");
+    let access = r#"roles: ["clerk"]"#;
+    let reveal = r#"roles: ["clerk"], reveal: { clerk: ["ledger.secret"] }"#;
+    for (property, ty, disputed) in [
+        ("bank_amount", "amount", true),
+        ("settled", "T.bool()", false),
+    ] {
+        let open = format!("    {property}: {ty},");
+        assert!(source.contains(&open) && source.contains(access));
+        let marked = format!(r#"    {property}: T.protected("ledger.secret", {ty}),"#);
+        let ws = TempWorkspace::new(property)?;
+        let model = source.replace(&open, &marked).replace(access, reveal);
+        let mut args = args_for(vec![scenario.clone()]);
+        args.pack.source = Some(ws.write("model.ts", &model)?);
+        args.pack.foundation.foundation = true;
+        let run = execute_test(&args);
+        assert_eq!(run.exit_code, 1, "{property}: {run:?}");
+        for (field, flows) in [
+            ("paid", true),
+            ("paid_source", true),
+            ("paid_outcome", true),
+            ("paid_reason", true),
+            ("disputed", disputed),
+        ] {
+            let flow = format!("ledger.settle_paid.write.payment.{field}: marked");
+            let found = run.stdout.contains(&flow);
+            assert_eq!(found, flows, "{property} {field}: {run:?}");
+        }
+        let refused = run.stdout.contains("v2.ifc.flow");
+        assert!(refused, "{property}: {run:?}");
+    }
+    Ok(())
+}
+
 fn installed_policy(name: &str, rules: &[Value]) -> String {
     json!([{
         "irVersion": "0.1", "artifactId": format!("floor.{name}.policy"), "kind": "policy",

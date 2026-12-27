@@ -56,7 +56,7 @@ impl<E: SqlEngine> DevHost<E> {
                 input,
                 expected_version,
                 backfill,
-                &KernelAuthorizer(self.authorizer.as_ref(), &self.scope, None),
+                &KernelAuthorizer(self.authorizer.as_ref(), &self.scope, None, None),
             )
             .map_err(map_install_error)?;
         self.model_changed(&cell);

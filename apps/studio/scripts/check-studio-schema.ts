@@ -2,7 +2,7 @@ import { deepStrictEqual } from "node:assert/strict"
 import { DecisionCaseSchema, decodeAppDesign, decodeBlueprint, decodeLegacyAppDesign, decodeLegacyBlueprint, decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import { WorkCatalogSchema, WorkPageSchema, boundCommandSchema, type WorkBinding } from "../exact/studio-boundary.ts"
 import { makeDesign } from "./studio-project.ts"
-import { projectOf } from "./studio-ontology.ts"
+import { projectOf, readBlueprint } from "./studio-ontology.ts"
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw Error(message)
@@ -20,6 +20,11 @@ const app = makeDesign("records", "Requests", "Operations", "requests")
 const blueprint = projectOf([app])
 deepStrictEqual(decodeBlueprint(blueprint), blueprint, "current company blueprint round-trips through its strict schema")
 deepStrictEqual(decodeAppDesign(app), app, "resolved app design round-trips through its strict schema")
+
+const domain={namespace:"desk",version:"1.0.0",scope:["org" as const],access:"desk.ops",interfaces:[],settings:[],declarations:[]}
+const note={name:"note",type:{kind:"text" as const,maxBytes:64}}
+const ticket=(field:object)=>({...blueprint,domains:[{...domain,objects:[{name:"Ticket",fields:[field],links:[],implements:[],unique:[],ownedRows:[]}]}]})
+deepStrictEqual(readBlueprint(ticket({...note,collaborative:{driver:"loro"}})),readBlueprint(ticket(note)),"a saved draft opens after the retired editing option is dropped")
 
 const work={objects:blueprint.objects,apps:blueprint.apps}
 deepStrictEqual(decodeStrict(WorkCatalogSchema,work),work)

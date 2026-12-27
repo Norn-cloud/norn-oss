@@ -1350,11 +1350,24 @@ fn invariants_predicate_pins_links_and_bounds_enforce_cell_contracts() {
         "commit.predicate_read_conflict"
     );
     let e = edge(("books.Entry", "E1"), "rel", ("books.Entry", "E2"));
+    let unlinked = || CellCommit {
+        link_reads: vec![LinkReadExpectation {
+            source: FactKey::new("books.Entry", "E1"),
+            link: "rel".into(),
+            targets: Vec::new(),
+        }],
+        ..CellCommit::empty()
+    };
+    c.commit(unlinked()).expect("empty");
     c.commit(CellCommit {
         links: vec![lk(e.clone(), 0, true, json!({}))],
         ..CellCommit::empty()
     })
     .expect("link");
+    assert_eq!(
+        refuse(&mut c, unlinked()).code(),
+        "commit.link_read_conflict"
+    );
     let targets = c
         .read_link_targets(&FactKey::new("books.Entry", "E1"), "rel", 8, 1024)
         .expect("t")

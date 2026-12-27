@@ -6,7 +6,7 @@ use norn_ir::v2::ty::CoreType;
 use tsrs_ast::{Node, get_source_file_of_node, is_node_descendant_of};
 use tsrs_core::P;
 
-use super::{Core, Env, ListBinding, Lowered, ill_typed, unbounded};
+use super::{Binding, Core, Env, ListBinding, Lowered, ill_typed, unbounded};
 use crate::compiler::types::CompileError;
 use crate::compiler::v2::core_ty;
 use crate::compiler::v2::lambda::{Step, step};
@@ -77,7 +77,7 @@ impl<'a> Core<'a> {
         Ok(id)
     }
 
-    pub(super) fn list_binding(&self, reference: P<Node>) -> Result<Option<Lowered>, CompileError> {
+    pub(super) fn list_binding(&self, reference: P<Node>) -> Result<Option<Binding>, CompileError> {
         let owner = self
             .folds
             .last()
@@ -129,7 +129,7 @@ impl<'a> Core<'a> {
     pub(super) fn list_step<const N: usize>(
         &mut self,
         step: &Step<N>,
-        args: [Lowered; N],
+        args: [Binding; N],
         depth: usize,
         lower: impl FnOnce(&mut Self, P<Node>, usize) -> Result<Lowered, CompileError>,
     ) -> Result<(Block, CoreType), CompileError> {
@@ -181,7 +181,7 @@ impl<'a> Core<'a> {
                 self.folds.push(ListBinding {
                     name,
                     owner: step.node,
-                    value: (local.result, ty),
+                    value: Binding::Value((local.result, ty)),
                 });
                 Ok(())
             })
@@ -216,7 +216,7 @@ impl<'a> Core<'a> {
             let item = self.fresh(at)?;
             let (body, ty) = self.list_step(
                 &step,
-                [(acc, acc_ty.clone()), (item, (*elem).clone())],
+                [(acc, acc_ty.clone()), (item, (*elem).clone())].map(Binding::Value),
                 depth,
                 Self::lower,
             )?;

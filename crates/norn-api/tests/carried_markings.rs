@@ -279,7 +279,7 @@ fn questions(secret: i64) -> Vec<Question> {
     asked
 }
 
-fn calls(amount: i64) -> Vec<Question> {
+fn calls(amount: i64, confidential: bool) -> Vec<Question> {
     let action = "/v2/actions/treasury.disburse";
     let call = |amount: i64, key: &str| {
         json!({
@@ -287,14 +287,21 @@ fn calls(amount: i64) -> Vec<Question> {
             "idempotencyKey": key
         })
     };
+    let save = |amount: i64, key: &str| {
+        let mut body = call(amount, key);
+        if confidential {
+            body["outcome"] = json!("closed");
+        }
+        body
+    };
     let reveal = json!({"property": "balance", "purpose": "audit", "idempotencyKey": "seen"});
     let steps = ["/capability", "/definitions", "/snapshot", "/preflight"]
         .into_iter()
         .map(|step| (format!("{action}{step}"), call(amount, "paid")));
     let runs = [
-        (action.to_owned(), call(amount, "paid")),
-        (action.to_owned(), call(amount, "paid")),
-        (action.to_owned(), call(1000, "over")),
+        (action.to_owned(), save(amount, "paid")),
+        (action.to_owned(), save(amount, "paid")),
+        (action.to_owned(), save(1000, "over")),
         (format!("{action}/snapshot"), call(amount, "paid")),
         ("/v1/objects/treasury.Vault/v1/reveal".to_owned(), reveal),
     ];
@@ -351,7 +358,7 @@ const OUTSIDE_THIS_RUNTIME: [&str; 7] = [
     "/v2/search/",
 ];
 
-fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
+fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<Question> {
     let goal = json!({
         "population": "label", "period": "balance", "count": "balance", "through": 1000,
         "horizon": 1, "historyBlocks": 1, "maxMae": 1000, "minCoverageBps": 1,
@@ -368,10 +375,13 @@ fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
     let ids = json!({"ledger": "l1", "vault": "v1"});
     let mut aimed = goal.clone();
     aimed["target"] = json!({"actionId": "treasury.disburse", "ids": ids, "input": "amount"});
-    let selection = json!({
+    let mut selection = json!({
         "viewId": "treasury.all", "certificateId": "none", "goal": aimed, "index": 0,
         "call": {"ids": ids, "input": {"amount": 1}, "idempotencyKey": "capacity"}
     });
+    if confidential {
+        selection["call"]["outcome"] = json!("closed");
+    }
     let evidence = json!({
         "definitionsVersion": 1, "evidence": {"objectType": VAULT, "key": "v1", "version": 1}
     });
@@ -522,8 +532,15 @@ fn answers(documents: &[Value], secret: i64, amount: i64, paid: i64) -> Result<A
     let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
     filled(&stored, documents, &writes(demo_scope().key(), time, rows))?;
     let mut answers = Answers::new();
-    let steps = [questions(secret), calls(amount), questions(secret)];
-    let others = on_every_route(&steps.concat(), &documents[0]);
+    let confidential = documents[3]["payload"]["extensions"][EXTENSION]["action"]
+        .get("confidentialOutcome")
+        .is_some();
+    let steps = [
+        questions(secret),
+        calls(amount, confidential),
+        questions(secret),
+    ];
+    let others = on_every_route(&steps.concat(), &documents[0], confidential);
     let steps = [steps.concat(), others.clone(), questions(paid)];
     ask(
         &opened(&stored, &[])?,
@@ -586,7 +603,7 @@ fn followed(
         .into()
 }
 
-fn received(heard: Vec<Outgoing>) -> Value {
+pub(crate) fn received(heard: Vec<Outgoing>) -> Value {
     heard
         .into_iter()
         .map(|message| match message {

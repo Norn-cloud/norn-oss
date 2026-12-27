@@ -19,8 +19,9 @@ use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, InterfaceName, Invariant, JsonValue, MarkingId, MarkingIr,
-    ObjectTypeName, PropertyId, RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
+    ArtifactEnvelope, ArtifactKind, InterfaceName, Invariant, JsonValue, LinkCardinality, LinkId,
+    MarkingId, MarkingIr, Multiplicity, ObjectTypeName, PropertyId, RuntimeValue, SettingValue,
+    SliceDeclaration, SliceKey,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -35,10 +36,11 @@ use crate::refusal::RefusalCategory;
 use super::super::{
     types::ActionCall,
     v2_claims::claim_commit_pc,
-    v2_labels::{HostSnapshot, instantiate, joined, occurrences, visited},
+    v2_labels::{Beyond, HostSnapshot, Traced, instantiate, joined, occurrences, visited},
     v2_lcwa::{SliceCoverage, UnknownPolicy},
 };
-use super::bind::read_target;
+use super::beyond::beyond;
+use super::bind::{Linked, link_holder, read_target};
 use super::values::{decode, present};
 use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, rule_refusal, typed, unwired};
 use norn_core::persisted::core;
@@ -58,6 +60,8 @@ pub struct V2Policy {
     pub reveals: BTreeMap<String, BTreeSet<String>>,
     pub declassifies: BTreeMap<String, BTreeSet<String>>,
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
+    pub optional_links: BTreeSet<(ObjectTypeName, String)>,
+    pub restated_links: BTreeMap<(ObjectTypeName, String), BTreeSet<ObjectTypeName>>,
     pub sources: Sources,
     pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
     pub lifecycles: BTreeMap<ObjectTypeName, Vec<V2Lifecycle>>,
@@ -192,6 +196,8 @@ struct PropertyWire {
 struct LinkWire {
     id: String,
     target: ObjectTypeName,
+    #[serde(default)]
+    cardinality: Option<JsonValue>,
 }
 
 #[derive(Deserialize)]
@@ -295,9 +301,17 @@ impl V2Policy {
                     .insert(object.name.clone(), object.lifecycles);
             }
             for link in object.links {
-                policy
-                    .links
-                    .insert((object.name.clone(), link.id), link.target);
+                let named = (object.name.clone(), link.id);
+                let optional = link
+                    .cardinality
+                    .and_then(|held| decode::<LinkCardinality>(held).ok())
+                    .is_some_and(|held| held.to == Multiplicity::One && !held.required);
+                let again = policy.links.insert(named.clone(), link.target).is_some();
+                if !optional {
+                    policy.optional_links.remove(&named);
+                } else if !again {
+                    policy.optional_links.insert(named);
+                }
             }
             if let Some(ext) = entity.extensions.get(V2_EXTENSION) {
                 let ext: EntityExt =
@@ -435,6 +449,31 @@ impl V2Policy {
             .any(|prefix| granted.contains(prefix))
     }
 
+    fn declared(
+        &self,
+        start: &ObjectTypeName,
+        (hops, property): (&[LinkId], &str),
+    ) -> Option<BTreeSet<&MarkingId>> {
+        let whole =
+            |object_type: &ObjectTypeName| self.objects.get(object_type).into_iter().flatten();
+        let mut at = start;
+        let mut found: BTreeSet<&MarkingId> = whole(at).collect();
+        for hop in hops {
+            at = self.links.get(&(at.clone(), hop.0.clone()))?;
+            found.extend(whole(at));
+        }
+        let field = (at.clone(), property.to_owned());
+        found.extend(self.properties.get(&field).into_iter().flatten());
+        Some(found)
+    }
+
+    fn every_marking(&self) -> BTreeSet<String> {
+        self.markings
+            .iter()
+            .map(|marking| marking.id.as_str().to_owned())
+            .collect()
+    }
+
     pub(super) fn object_label(
         &self,
         catalog: &LabelCatalog,
@@ -555,7 +594,6 @@ pub(super) struct RefusalDecl {
     _payload: BTreeMap<String, CoreType>,
 }
 
-type Walked = Option<(FactKey, Vec<LinkKey>, Vec<FactKey>)>;
 pub(super) type WrittenLaw<'b> = (&'b Bound, String, Rule);
 pub(super) type Guard = (String, Rule, Vec<(String, Rule)>);
 pub(super) type Framed = BTreeSet<(FactKey, String)>;
@@ -683,12 +721,20 @@ pub(super) struct View<'a, H: ?Sized> {
 pub(super) type Snapshot = (
     BTreeMap<ReadPath, (FactKey, FactVersion)>,
     BTreeMap<ReadPath, Vec<LinkKey>>,
+    BTreeMap<ReadPath, Traced>,
 );
+
+struct Walked {
+    end: Option<FactKey>,
+    links: Vec<LinkKey>,
+    visits: Vec<FactKey>,
+    empty: Option<ObjectTypeName>,
+}
 
 impl<H: CellHost + ?Sized> View<'_, H> {
     fn walk(&self, start: &FactKey, path: &ReadPath) -> Result<Walked, Refused<H::Error>> {
         let mut at = start.clone();
-        let (mut walked, mut visits) = (Vec::new(), Vec::new());
+        let (mut links, mut visits) = (Vec::new(), Vec::new());
         let pending: BTreeMap<(&FactKey, &String), &FactKey> = self
             .links
             .iter()
@@ -697,42 +743,95 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             .collect();
         for hop in &path.hops {
             visits.push(at.clone());
-            let next = match pending.get(&(&at, &hop.0)).map(|&target| target.clone()) {
-                Some(next) => Some((next, false)),
-                None => read_target(self.host, &at, &hop.0, self.log)?.map(|next| (next, true)),
-            };
-            let Some((next, stored)) = next else {
-                return Ok(None);
-            };
-            if stored {
-                walked.push(LinkKey::new(at, hop.0.clone(), next.clone()));
+            if let Some(&next) = pending.get(&(&at, &hop.0)) {
+                at = next.clone();
+                continue;
             }
-            at = next;
+            let holder = link_holder(self.host, self.policy, &at, &hop.0)?;
+            let mut empty = None;
+            if let Some(holder) = holder {
+                match read_target(self.host, &holder, &hop.0, self.log)? {
+                    Linked::To(next) => {
+                        links.push(LinkKey::new(holder, hop.0.clone(), next.clone()));
+                        at = next;
+                        continue;
+                    }
+                    Linked::Empty => {
+                        let named = (holder.object_type, hop.0.clone());
+                        if self.policy.optional_links.contains(&named) {
+                            empty = Some(named.0);
+                        }
+                    }
+                    Linked::Unknown => {}
+                }
+            }
+            return Ok(Walked {
+                end: None,
+                links,
+                visits,
+                empty,
+            });
         }
-        Ok(Some((at, walked, visits)))
+        Ok(Walked {
+            end: Some(at),
+            links,
+            visits,
+            empty: None,
+        })
     }
 
     pub(super) fn snapshot<'r>(
         &self,
+        catalog: &TypeCatalog<'_>,
         paths: impl Iterator<Item = &'r ReadPath>,
-        (rows, links): &mut Snapshot,
+        (rows, links, traced): &mut Snapshot,
     ) -> Result<(), Refused<H::Error>> {
         for path in paths {
             let Some(start) = self.aliases.get(path.alias.as_str()) else {
                 continue;
             };
-            let Some((key, walked, visits)) = self.walk(start, path)? else {
-                continue;
-            };
-            for (hop, row) in visits.into_iter().enumerate() {
+            let walked = self.walk(start, path)?;
+            let hops = walked.visits.len();
+            let mut present = Vec::with_capacity(hops);
+            for (hop, row) in walked.visits.into_iter().enumerate() {
                 let state = self.host.load(&row).map_err(super::super::host_failure)?;
                 if state.exists() {
-                    rows.insert(visited(path, hop), (row, state.version));
+                    present.push((visited(path, hop), (row, state.version)));
                 }
             }
-            if !walked.is_empty() {
-                links.insert(path.clone(), walked);
+            let stopped = walked.empty.filter(|_| present.len() == hops);
+            let proven = stopped.is_some();
+            rows.extend(present);
+            let read = traced.entry(path.clone()).or_default();
+            let declared = self.declared(path);
+            if let Some(stopped) = stopped {
+                let left = path.hops.get(hops.saturating_sub(1)..).unwrap_or_default();
+                let left = (left, path.property.as_str());
+                for stated in [declared, self.declared_from(&stopped, left)] {
+                    let stated = stated.unwrap_or_else(|| self.policy.every_marking());
+                    read.declared.extend(stated);
+                }
+                let every = || self.policy.every_marking();
+                let found =
+                    beyond((catalog, self.policy), &stopped, left).unwrap_or_else(|| Beyond {
+                        record: every(),
+                        field: every(),
+                        every: every(),
+                    });
+                read.declared.extend(found.field.iter().cloned());
+                read.beyond.record.extend(found.record);
+                read.beyond.field.extend(found.field);
+                read.beyond.every.extend(found.every);
+                read.empty = Some(hops);
+            } else {
+                read.declared.extend(declared.unwrap_or_default());
             }
+            if proven || !walked.links.is_empty() {
+                links.insert(path.clone(), walked.links);
+            }
+            let Some(key) = walked.end else {
+                continue;
+            };
             let state = self.host.load(&key).map_err(super::super::host_failure)?;
             if state.exists() {
                 rows.insert(path.clone(), (key, state.version));
@@ -742,16 +841,23 @@ impl<H: CellHost + ?Sized> View<'_, H> {
     }
 
     pub(super) fn path_label(&self, catalog: &LabelCatalog, path: &ReadPath) -> Option<LabelSet> {
-        let mut at = (*self.types.get(path.alias.as_str())?).clone();
-        let mut label = self.policy.object_label(catalog, &at);
-        for hop in &path.hops {
-            at = self.policy.links.get(&(at, hop.0.clone()))?.clone();
-            label = catalog.join(&label, &self.policy.object_label(catalog, &at));
-        }
-        Some(catalog.join(
-            &label,
-            &self.policy.label(catalog, &at, path.property.as_str()),
-        ))
+        let start = self.types.get(path.alias.as_str())?;
+        let read = (path.hops.as_slice(), path.property.as_str());
+        Some(catalog.closed_label(self.policy.declared(start, read)?))
+    }
+
+    fn declared(&self, path: &ReadPath) -> Option<BTreeSet<String>> {
+        let start = self.types.get(path.alias.as_str())?;
+        self.declared_from(start, (path.hops.as_slice(), path.property.as_str()))
+    }
+
+    fn declared_from(
+        &self,
+        start: &ObjectTypeName,
+        read: (&[LinkId], &str),
+    ) -> Option<BTreeSet<String>> {
+        let ids = self.policy.declared(start, read)?.into_iter();
+        Some(ids.map(|id| id.as_str().to_owned()).collect())
     }
 
     pub(super) fn reads_unmarked(
@@ -764,7 +870,8 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             self.path_label(catalog, path)
                 .and_then(|label| {
                     let declared = vec![LabelExpr::Static { label }];
-                    instantiate(&occurrences(path, declared, at.rows, at.links), at, catalog).ok()
+                    let read = occurrences(path, declared, at.rows, at.links, at.traced);
+                    instantiate(&read, at, catalog).ok()
                 })
                 .is_some_and(|label| {
                     label.level == 0 && label.bits == 0 && label.overflow.is_empty()
@@ -877,8 +984,8 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             let Some(start) = aliases.get(path.alias.as_str()) else {
                 continue;
             };
-            let raw = match self.walk(start, path)? {
-                Some((key, _, _)) => self.value(&key, path.property.as_str())?,
+            let raw = match self.walk(start, path)?.end {
+                Some(key) => self.value(&key, path.property.as_str())?,
                 None => None,
             };
             let Some(raw) = raw else {
@@ -948,7 +1055,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     view: &View<'_, H>,
     writes: &[Rule],
     guards: &[Guard],
-    (governing, (rows, links), delta, bound): Facts<'_>,
+    (governing, (rows, links, traced), delta, bound): Facts<'_>,
 ) -> Result<Summaries, Refused<H::Error>> {
     let policy = view.policy;
     let declared: BTreeMap<&str, &MarkingIr> = policy
@@ -1067,7 +1174,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
                         .path_label(catalog, path)
                         .unwrap_or_else(|| every.clone()),
                 }];
-                occurrences(path, parts, rows, links)
+                occurrences(path, parts, rows, links, traced)
             };
             ImplicitRead { guard, label }
         })

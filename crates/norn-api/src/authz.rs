@@ -203,6 +203,7 @@ pub struct KernelAuthorizer<'a>(
     pub &'a dyn Authorizer,
     pub &'a CellScope,
     pub Option<&'a norn_kernel::action_commit::v2_exec::V2Policy>,
+    pub Option<&'a std::cell::Cell<bool>>,
 );
 
 impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
@@ -255,6 +256,14 @@ impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
     }
     fn declassifies_marking(&self, actor: &str, marking_id: &str) -> bool {
         self.0.declassify(actor, marking_id)
+    }
+    fn opens_outcome(&self) -> bool {
+        self.3.is_some()
+    }
+    fn tells_refused_outcome(&self) {
+        if let Some(told) = self.3 {
+            told.set(true);
+        }
     }
 }
 
@@ -444,7 +453,7 @@ mod tests {
             operation: Operation::ReadDefinitions,
         };
         assert!(policy.authorize(&metadata).is_ok());
-        let kernel = KernelAuthorizer(policy, &cell_scope, None);
+        let kernel = KernelAuthorizer(policy, &cell_scope, None, None);
         let envelope: serde_json::Value = serde_json::from_str(include_str!(
             "../../../fixtures/ir/commerce-sales-order-submit-invoice.action.json"
         ))

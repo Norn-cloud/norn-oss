@@ -7,7 +7,7 @@ use tsrs_ast::Node;
 use tsrs_core::P;
 
 use super::dx::Registry;
-use super::syntax::{Scope, is_member_id};
+use super::syntax::{Record, Scope, is_member_id};
 use crate::compiler::types::CompileError;
 
 pub(super) fn count_binding(
@@ -84,6 +84,7 @@ pub(super) fn count_binding(
         ));
     }
     validate_properties(registry, contract, &binding, node)?;
+    refuse_prose(scope, registry, &spec, contract, &binding)?;
     Ok((basis, binding))
 }
 
@@ -107,6 +108,40 @@ fn parse_source(scope: &Scope, node: P<Node>) -> Result<CountSource, CompileErro
         key,
         measurement_field,
     })
+}
+
+fn refuse_prose(
+    scope: &Scope,
+    registry: &Registry,
+    spec: &Record,
+    contract: &ActionContractV2,
+    binding: &CountBinding,
+) -> Result<(), CompileError> {
+    let object = |alias: &str| {
+        contract
+            .bindings
+            .iter()
+            .find(|resource| resource.name == alias)
+            .and_then(|resource| registry.object(resource.object_type.as_str()))
+    };
+    for (member, alias) in [
+        ("actorField", &binding.subject),
+        ("scopeField", &binding.subject),
+        ("principalField", &binding.authority),
+        ("issuerField", &binding.authority),
+        ("authorityScopeField", &binding.authority),
+    ] {
+        let at = spec.require(member)?;
+        super::dx_prose::refuse(object(alias), scope.string(at)?, "a count field", at)?;
+    }
+    if let Some(source) = &binding.source {
+        let at = spec.require("source")?;
+        for (from, to) in &source.key {
+            super::dx_prose::refuse(object(&source.binding), from, "a count source key", at)?;
+            super::dx_prose::refuse(object(&binding.subject), to, "a count source key", at)?;
+        }
+    }
+    Ok(())
 }
 
 fn validate_properties(

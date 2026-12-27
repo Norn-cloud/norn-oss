@@ -4,7 +4,7 @@ use std::error::Error;
 use norn_authoring::{EnvelopeOptions, v2};
 use norn_cell::{
     InstalledDefinitionInput, MAIN_WORLD, Model, SqliteCell, StoreOptions,
-    kernel_record_types_recording_claim_deltas,
+    function_command_record_type, kernel_record_types_recording_claim_deltas,
 };
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue, provenance::FactRef};
 use norn_kernel::action_commit::v2_exec::{
@@ -54,6 +54,7 @@ pub(super) fn definitions(
     };
     let mut docs = v2::envelopes(&output, &EnvelopeOptions::default())?;
     let mut objects = kernel_record_types_recording_claim_deltas();
+    objects.push(function_command_record_type());
     for object in docs
         .iter()
         .filter_map(|doc| doc.pointer("/payload/objectType"))

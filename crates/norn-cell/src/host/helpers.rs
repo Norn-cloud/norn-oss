@@ -59,6 +59,7 @@ pub(crate) struct CommitOptions<'a> {
     pub(crate) write_lineage: Option<&'a norn_kernel::action_commit::ActionWriteLineage>,
     pub(crate) cleared_link_markings: Option<&'a BTreeSet<String>>,
     pub(crate) action_call_markings: BTreeSet<String>,
+    pub(crate) result_sources: Option<norn_kernel::action_commit::v2_exec::ResultSources>,
     pub(crate) admission: Option<&'a norn_kernel::action_commit::v2_commit::V2Admitted>,
 }
 
@@ -116,6 +117,7 @@ impl<'a> CommitOptions<'a> {
             p.action_call_markings()
                 .clone_into(&mut self.action_call_markings);
         }
+        self.result_sources = p.result_sources().cloned();
     }
 
     pub(crate) fn for_owned_rows(

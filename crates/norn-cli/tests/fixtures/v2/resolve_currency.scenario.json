@@ -1,0 +1,25 @@
+{
+  "name": "resolution currencies",
+  "org": "org_demo",
+  "env": "dev",
+  "steps": [
+    {"op": "action", "actionId": "quotes.record", "idempotencyKey": "requal", "actor": {"userId": "c", "roles": ["clerk"]}, "input": {"ids": {"quote": "equal"}, "input": {"bank_currency": "USD", "erp_currency": "USD", "bank_total": "100.00", "erp_total": "100.00", "erp_net": "100.00"}}, "expect": {"assertReceipt": true}},
+    {"op": "action", "actionId": "quotes.settle", "idempotencyKey": "sequal", "actor": {"userId": "c", "roles": ["clerk"]}, "input": {"ids": {"quote": "equal"}, "input": {}}, "expect": {"assertReceipt": true}},
+    {"op": "get_object", "type": "quotes.Quote", "id": "equal", "actor": {"userId": "c", "roles": ["clerk"]}, "expect": {"fields": {"total": 100, "total_reason": null, "disputed": false, "net": 100, "net_reason": null}}},
+    {"op": "action", "actionId": "quotes.record", "idempotencyKey": "rdiffer", "actor": {"userId": "c", "roles": ["clerk"]}, "input": {"ids": {"quote": "differ"}, "input": {"bank_currency": "USD", "erp_currency": "EUR", "bank_total": "100.00", "erp_total": "100.00", "erp_net": "90.00"}}, "expect": {"assertReceipt": true}},
+    {"op": "action", "actionId": "quotes.settle", "idempotencyKey": "sdiffer", "actor": {"userId": "c", "roles": ["clerk"]}, "input": {"ids": {"quote": "differ"}, "input": {}}, "expect": {"assertReceipt": true}},
+    {"op": "get_object", "type": "quotes.Quote", "id": "differ", "actor": {"userId": "c", "roles": ["clerk"]}, "expect": {"fields": {"total": null, "total_reason": "currency_mismatch", "disputed": true, "net": null, "net_reason": "conflict"}}},
+    {"op": "action", "actionId": "quotes.record", "idempotencyKey": "ralone", "actor": {"userId": "c", "roles": ["clerk"]}, "input": {"ids": {"quote": "alone"}, "input": {"bank_currency": "USD", "erp_currency": "EUR", "bank_total": "100.00", "erp_total": null, "erp_net": null}}, "expect": {"assertReceipt": true}},
+    {"op": "action", "actionId": "quotes.settle", "idempotencyKey": "salone", "actor": {"userId": "c", "roles": ["clerk"]}, "input": {"ids": {"quote": "alone"}, "input": {}}, "expect": {"assertReceipt": true}},
+    {"op": "get_object", "type": "quotes.Quote", "id": "alone", "actor": {"userId": "c", "roles": ["clerk"]}, "expect": {"fields": {"total": 100, "total_reason": null, "disputed": false, "net": null, "net_reason": "missing"}}},
+    {"op": "action", "actionId": "quotes.record", "idempotencyKey": "rerp_only", "actor": {"userId": "c", "roles": ["clerk"]}, "input": {"ids": {"quote": "erp_only"}, "input": {"bank_currency": "USD", "erp_currency": "EUR", "bank_total": null, "erp_total": "70.00", "erp_net": null}}, "expect": {"assertReceipt": true}},
+    {"op": "action", "actionId": "quotes.settle", "idempotencyKey": "serp_only", "actor": {"userId": "c", "roles": ["clerk"]}, "input": {"ids": {"quote": "erp_only"}, "input": {}}, "expect": {"assertReceipt": true}},
+    {"op": "get_object", "type": "quotes.Quote", "id": "erp_only", "actor": {"userId": "c", "roles": ["clerk"]}, "expect": {"fields": {"total": 70, "total_reason": null, "disputed": false, "net": 70, "net_reason": null}}},
+    {"op": "action", "actionId": "quotes.record", "idempotencyKey": "rzero", "actor": {"userId": "c", "roles": ["clerk"]}, "input": {"ids": {"quote": "zero"}, "input": {"bank_currency": "USD", "erp_currency": "USD", "bank_total": "0.00", "erp_total": "5.00", "erp_net": null}}, "expect": {"assertReceipt": true}},
+    {"op": "action", "actionId": "quotes.settle", "idempotencyKey": "szero", "actor": {"userId": "c", "roles": ["clerk"]}, "input": {"ids": {"quote": "zero"}, "input": {}}, "expect": {"assertReceipt": true}},
+    {"op": "get_object", "type": "quotes.Quote", "id": "zero", "actor": {"userId": "c", "roles": ["clerk"]}, "expect": {"fields": {"total": 0, "total_reason": "the bank is final", "disputed": true, "net": 5, "net_reason": null}}},
+    {"op": "action", "actionId": "quotes.record", "idempotencyKey": "rnone", "actor": {"userId": "c", "roles": ["clerk"]}, "input": {"ids": {"quote": "none"}, "input": {"bank_currency": "USD", "erp_currency": "EUR", "bank_total": null, "erp_total": null, "erp_net": null}}, "expect": {"assertReceipt": true}},
+    {"op": "action", "actionId": "quotes.settle", "idempotencyKey": "snone", "actor": {"userId": "c", "roles": ["clerk"]}, "input": {"ids": {"quote": "none"}, "input": {}}, "expect": {"assertReceipt": true}},
+    {"op": "get_object", "type": "quotes.Quote", "id": "none", "actor": {"userId": "c", "roles": ["clerk"]}, "expect": {"fields": {"total": null, "total_reason": "missing", "disputed": false, "net": null, "net_reason": "missing"}}}
+  ]
+}

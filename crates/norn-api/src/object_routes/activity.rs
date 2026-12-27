@@ -13,8 +13,8 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::lineage::{
-    DAY_MS, FieldChanges, History, Pin, Trail, WINDOW, calendar_day, recorded_calls,
-    revealed_markings, withheld_fields, written_calls,
+    ClosedOutcomes, DAY_MS, FieldChanges, History, Pin, Trail, WINDOW, calendar_day,
+    recorded_calls, revealed_markings, withheld_fields, written_calls,
 };
 use super::{Cursor, ObjectAccess, Population, continued, locked, mapped, not_found};
 use crate::authz::{ReadRequest, read_denied};
@@ -320,6 +320,7 @@ pub(crate) struct ChangeReader<'a, E: SqlEngine> {
     work: u32,
     versions: u64,
     truncated: bool,
+    closed: ClosedOutcomes,
 }
 
 impl<'a, E: SqlEngine> ChangeReader<'a, E> {
@@ -353,6 +354,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             work: MAX_WORK,
             versions: MAX_VERSIONS,
             truncated: false,
+            closed: ClosedOutcomes::default(),
         })
     }
 
@@ -407,6 +409,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             current,
             revealed: &self.revealed,
             audits: self.audits,
+            closed: &self.closed,
         }
     }
 

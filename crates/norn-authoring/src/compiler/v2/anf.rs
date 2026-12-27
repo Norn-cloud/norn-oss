@@ -25,8 +25,13 @@ mod ext;
 mod lists;
 #[path = "anf_lit.rs"]
 mod lit;
+#[path = "anf_money.rs"]
+mod money;
+#[path = "anf_resolve.rs"]
+mod resolve;
 
 const MAX_DEPTH: usize = 64;
+const CALENDAR_DAYS: i64 = 3_652_058;
 
 pub(super) enum LexicalScope<'a> {
     Rule,
@@ -63,6 +68,7 @@ pub(super) struct Env<'a> {
     pub(super) objects: &'a BTreeMap<String, ObjectDecl>,
     pub(super) base_objects: &'a BTreeMap<String, ObjectDecl>,
     pub(super) settings: &'a BTreeMap<String, SettingConst>,
+    pub(super) money: Option<&'a BTreeSet<String>>,
 }
 
 pub(super) struct SettingConst {
@@ -73,10 +79,48 @@ pub(super) struct SettingConst {
 
 type Lowered = (ValueId, CoreType);
 
+#[derive(Clone)]
+enum Binding {
+    Value(Lowered),
+    Present(BTreeMap<&'static str, Lowered>),
+}
+
+impl Binding {
+    fn value(self, at: P<Node>) -> Result<Lowered, CompileError> {
+        match self {
+            Self::Value(value) => Ok(value),
+            Self::Present(_) => Err(resolve::refused(
+                at,
+                "read one present source at a time, such as v.<source>",
+            )),
+        }
+    }
+
+    fn member<'s>(
+        self,
+        segments: &'s [&'static str],
+        at: P<Node>,
+    ) -> Result<(Lowered, &'s [&'static str]), CompileError> {
+        match (self, segments) {
+            (Self::Value(value), _) => Ok((value, segments)),
+            (Self::Present(mut present), [name, rest @ ..]) => {
+                let value = present.remove(name).ok_or_else(|| {
+                    resolve::refused(
+                        at,
+                        format!("{name:?} is not a source this case requires to be present"),
+                    )
+                })?;
+                Ok((value, rest))
+            }
+            (present @ Self::Present(_), []) => Ok((present.value(at)?, segments)),
+        }
+    }
+}
+
 struct ListBinding {
     name: &'static str,
     owner: P<Node>,
-    value: Lowered,
+    value: Binding,
 }
 
 pub(super) struct Core<'a> {
@@ -89,6 +133,7 @@ pub(super) struct Core<'a> {
     next: u32,
     active: Vec<&'static str>,
     folds: Vec<ListBinding>,
+    amounts: BTreeMap<ValueId, money::Money>,
 }
 
 impl<'a> Core<'a> {
@@ -116,6 +161,7 @@ impl<'a> Core<'a> {
             next: 0,
             active: Vec::new(),
             folds: Vec::new(),
+            amounts: BTreeMap::new(),
         };
         for (name, ty) in env.inputs {
             let id = core
@@ -153,9 +199,9 @@ impl<'a> Core<'a> {
         }
         let next = depth.saturating_add(1);
         if unwrapped.kind() == Kind::Identifier
-            && let Some(param) = self.list_binding(unwrapped)?
+            && let Some(binding) = self.list_binding(unwrapped)?
         {
-            return Ok(param);
+            return binding.value(unwrapped);
         }
         if unwrapped.kind() == Kind::Identifier
             && let Some(init) = self.env.lexical.local(unwrapped)
@@ -187,6 +233,9 @@ impl<'a> Core<'a> {
             return self.bind(setting.ty.clone(), constant(value), unwrapped);
         }
         if unwrapped.kind() == Kind::PropertyAccessExpression {
+            if let Some(resolved) = self.resolution(unwrapped, next)? {
+                return Ok(resolved);
+            }
             return self.path(unwrapped);
         }
         let node = self.scope.deref(unwrapped);
@@ -253,6 +302,10 @@ impl<'a> Core<'a> {
                 format!("{name} is not an expression a lambda can compute"),
                 call,
             )),
+            None if self.chain(node).is_some() => Err(resolve::refused(
+                node,
+                "read a resolution through value, source, outcome, reason or disagreed",
+            )),
             None => Err(CompileError::new(
                 "NORN-V2-LAMBDA",
                 "a pure lambda computes with native operators, E.*, Norn.match, Norn.declassify, Norn.endorse, exact literals, local consts and ctx paths; this construct does not lower",
@@ -267,6 +320,14 @@ impl<'a> Core<'a> {
         init: P<Node>,
         depth: usize,
     ) -> Result<Lowered, CompileError> {
+        self.guarded(name_node, |core| core.lower(init, depth))
+    }
+
+    fn guarded(
+        &mut self,
+        name_node: P<Node>,
+        lower: impl FnOnce(&mut Self) -> Result<Lowered, CompileError>,
+    ) -> Result<Lowered, CompileError> {
         let name = name_node.text();
         if self.active.contains(&name) {
             return Err(CompileError::new(
@@ -276,7 +337,7 @@ impl<'a> Core<'a> {
             ));
         }
         self.active.push(name);
-        let lowered = self.lower(init, depth);
+        let lowered = lower(self);
         self.active.pop();
         lowered
     }
@@ -287,6 +348,9 @@ impl<'a> Core<'a> {
             .next
             .checked_add(1)
             .ok_or_else(|| unbounded(at, "the program exceeds the value id space"))?;
+        if let Some(money) = self.money(&op, &ty) {
+            self.amounts.insert(id, money);
+        }
         self.lets.push(Let {
             id,
             ty: ty.clone(),
@@ -312,8 +376,9 @@ impl<'a> Core<'a> {
             ));
         };
         let root_name = root.text();
-        if let Some(param) = self.list_binding(root)? {
-            return self.fields(param, &segments, node);
+        if let Some(binding) = self.list_binding(root)? {
+            let (value, rest) = binding.member(&segments, node)?;
+            return self.fields(value, rest, node);
         }
         if let Some(segments) = self.env.lexical.ctx_path(node) {
             return self.ctx_read(&segments, node);
@@ -382,6 +447,13 @@ impl<'a> Core<'a> {
         }
     }
 
+    fn object(&self, name: &str) -> Option<&ObjectDecl> {
+        self.env
+            .objects
+            .get(name)
+            .or_else(|| self.env.base_objects.get(name))
+    }
+
     fn read_path(
         &self,
         alias: &str,
@@ -404,13 +476,7 @@ impl<'a> Core<'a> {
                 at,
             ));
         };
-        let lookup = |name: &str| {
-            self.env
-                .objects
-                .get(name)
-                .or_else(|| self.env.base_objects.get(name))
-        };
-        let mut current = lookup(&start.0);
+        let mut current = self.object(&start.0);
         let mut links = Vec::new();
         for &hop in hops {
             if let Some(decl) = current {
@@ -421,7 +487,7 @@ impl<'a> Core<'a> {
                         at,
                     ));
                 };
-                current = lookup(&link.target.0);
+                current = self.object(&link.target.0);
             }
             links.push(LinkId(hop.to_owned()));
         }
@@ -502,6 +568,8 @@ impl<'a> Core<'a> {
             ("dateAddMonths", [date, months, mode]) => {
                 self.date_add_months(*date, *months, *mode, call, depth)
             }
+            ("addDays", [date, days]) => self.add_days(*date, *days, call, depth),
+            ("daysBetween", [from, to]) => self.days_between(*from, *to, call, depth),
             ("record" | "list", [ty, values]) => self.construct(name, *ty, *values, call, depth),
             ("listConcat", [lhs, rhs]) => self.list_concat(*lhs, *rhs, call, depth),
             ("at" | "hasKey" | "lookup" | "distinctCount", _) => {
@@ -628,6 +696,54 @@ impl<'a> Core<'a> {
         let (months, _) = self.lower(months, depth)?;
         let op = Op::DateAddMonths { date, months, mode };
         self.bind(CoreType::Date, op, at)
+    }
+
+    fn plain_date(&mut self, value: P<Node>, depth: usize) -> Result<ValueId, CompileError> {
+        let (id, ty) = self.lower(value, depth)?;
+        if ty == CoreType::Date {
+            return Ok(id);
+        }
+        let message = if matches!(&ty, CoreType::Option { inner } if **inner == CoreType::Date) {
+            "day arithmetic takes a plain date; give an optional date a value with E.orElse first"
+        } else {
+            "day arithmetic takes a plain date"
+        };
+        Err(CompileError::new("NORN-V2-TYPE", message, value))
+    }
+
+    fn add_days(
+        &mut self,
+        date: P<Node>,
+        days: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let date = self.plain_date(date, depth)?;
+        let (days, ty) = self.lower(days, depth)?;
+        if !matches!(ty, CoreType::Int(_)) {
+            return Err(CompileError::new(
+                "NORN-V2-TYPE",
+                "E.addDays(date, days) takes a whole number of days",
+                at,
+            ));
+        }
+        self.bind(CoreType::Date, Op::AddDays { date, days }, at)
+    }
+
+    fn days_between(
+        &mut self,
+        from: P<Node>,
+        to: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let from = self.plain_date(from, depth)?;
+        let to = self.plain_date(to, depth)?;
+        let ty = CoreType::Int(IntRange {
+            lo: -CALENDAR_DAYS,
+            hi: CALENDAR_DAYS,
+        });
+        self.bind(ty, Op::DaysBetween { from, to }, at)
     }
 
     fn decimal(&mut self, value: P<Node>) -> Result<Lowered, CompileError> {

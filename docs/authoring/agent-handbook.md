@@ -43,7 +43,7 @@ A type carries the markings of every type it extends, every interface it impleme
 
 `access.inherited_marking` names a marking that a type carries from elsewhere when a role reads its records without the value, when no role reads them, or when an action or a view uses it. It lists those roles, actions and views. State the marking on the type as well, in both forms, if that is right. Give a role the right to reveal it if the role needs the value.
 
-Four findings refuse a new definition. `v2.ifc.flow` names an action or view that would copy a marked value to a place without the marking. `v2.decision.marked` names an action whose mandate or count reads a marked field; use an unmarked field. `v2.definition.unreadable` names a part of a `norn.v2` form that is not written as expected, or a marking on a link or on a field of a link, also when a field in the links of an object type or of an extension uses a shared type with a marking: such a marking has no effect and doesn't hide the link, so mark a field of the type, the type or its interface, and use a type without a marking for the field of the link. It also names an interface that isn't declared or that extends itself, and an interface law whose rule doesn't have the id of the law or whose slice holds anything but the record itself. `artifact_set.marking.unknown` names a marking that no definition declares. If a cell already holds such a definition, it starts and accepts other changes. `norn dev` and `norn serve` name the part in the start log. Until an admin or owner installs a corrected definition, a named action or view stays refused, and a type or a field of a type with an unreadable or unknown marking stays hidden, and its actions apply the laws of all declared interfaces that it reaches. A change to that definition that keeps the fault is refused.
+Four findings refuse a new definition. `v2.ifc.flow` names an action or view that would copy a marked value to a place without the marking. `v2.decision.marked` names an action whose mandate or count reads a marked field; use an unmarked field. `v2.definition.unreadable` names a part of a `norn.v2` form that is not written as expected, or a marking on a link or on a field of a link, also when a field in the links of an object type or of an extension uses a shared type with a marking: such a marking has no effect and doesn't hide the link, so mark a field of the type, the type or its interface, and use a type without a marking for the field of the link. It also names an interface that isn't declared or that extends itself, and an interface law whose rule doesn't have the id of the law or whose slice holds anything but the record itself. `artifact_set.marking.unknown` names a marking that no definition declares. If a cell already holds such a definition, it starts and accepts other changes. `norn dev` and `norn serve` name the part in the start log, also when it belongs to the base the cell was created with. An install doesn't replace that base, so a fault in it, and what it hides or refuses, stays. For other definitions, until an admin or owner installs a corrected definition, a named action or view stays refused, and a type or a field of a type with an unreadable or unknown marking stays hidden, and its actions apply the laws of all declared interfaces that it reaches. A change to that definition that keeps the fault is refused.
 
 A marking also applies to the records that were saved before it was added, in every version of them. It stays until an action declassifies the exact version of the record. A change that would drop a marking is refused. One exception lets you correct a definition: a marking that came only from a part that could not be read, or that no definition declares, may go. The plan then warns with `defs.marking_dropped` and names the type and the field. Records saved while it applied keep it.
 
@@ -60,12 +60,18 @@ Compile the sources with the new CLI as well. It refuses these declarations, whi
 - A grant or `abac` rule in a policy that the action or object does not use. Move it to the policy that admits the action.
 - An `abac` rule on an action that creates its primary record. Use `grants`.
 - A `confidentialOutcome` that names a marking no object or property carries.
+- A timer that starts an action with a `confidentialOutcome`. Let a person or a service start that action.
+- A `confidentialOutcome` on an action that has a `unique` or `noOverlap` rule, or that writes a record type with a `noOverlap` rule. The engine refuses such an action as well.
 - A read rule on a built-in record type.
 - A rule or separation of duties entry that names an action or record type the definitions and their base do not declare. A cell that already holds one still starts and names it in its log, but refuses other definition changes until the policy is corrected.
 
 A person can no longer call `/v2/analytics/range` in a hosted cell. Use an authorized question or view.
 
 An action that creates a record answers `action.id_unavailable` for every id it cannot use. A caller that looked for `claim.already_produced` or `claim.already_consumed` after a create should look for that code.
+
+An action whose save isn't confirmed can answer `action.save_unconfirmed` with `retryable: true`. The action may have been saved. Send the same request with the same idempotency key again, so it is not saved twice.
+
+An action answers `commit.link_conflict`, `commit.link_read_conflict` or `commit.predicate_read_conflict` with `retryable: true` when a link or a list it used changed before it was saved. Nothing was saved. Send the same request again. An action with `confidentialOutcome` answers `action.save_unconfirmed` instead if the caller didn't ask to open the result.
 
 The foundation no longer holds the `analytics.study.*`, `bi.certified_metric.*` and `data.quality_case.*` actions. No engine ran them. The record types stay. Declare your own actions on them with `@norn/authoring/v2`.
 
@@ -108,6 +114,33 @@ Produces `norn-core/1` (`RuleIR v3`, `ActionContract v2`, `EntityIR v2`).
 - [Commerce](../../fixtures/authoring_v2/commerce/commerce.ts): objects, ledgers, access.
 - [Late fee](../../tools/norn-ts/templates/agent-v2/accepted.ts): Core rule (`norn-core/1`).
 - [Domain examples](../../fixtures/authoring_v2/domain_examples): inferred inputs, guard revisions, schema upgrades.
+
+### Notes and other running text
+
+Use `T.prose({ maxBytes })` for text that people write and revise, such as a note or a description. It holds up to 32,768 bytes. Use `T.text` for names, codes and keys. `T.option(T.prose(...))` and `T.protected(marking, T.prose(...))` work as for other types.
+
+```ts
+export const Ticket = Norn.object(desk, {
+  name: "Ticket",
+  implements: ["desk.Request"],
+  properties: { code: T.text({ maxBytes: 32 }), note: T.prose({ maxBytes: 4096 }) },
+})
+
+export const floor = Norn.access(desk, {
+  id: "floor",
+  grants: { clerk: [open, Norn.edits(Ticket, "note")], lead: [open, Norn.edits(Ticket)] },
+})
+```
+
+Each field gets its own action, here `desk.ticket.note.edit`. It pins the record as `record`, takes `text` and writes only that field. It refuses text equal to the saved text with `desk.prose_unchanged`. An empty optional field counts as empty text. An action that creates the record may leave a required field out; it then starts as empty text, unless `acceptReceipt` fills it.
+
+Each save replaces the whole field; edits by two people are not merged. Send `seen` with the save, and it is refused when the text has changed since that person opened the record. Without `seen`, the later save replaces the earlier one with no warning.
+
+The policy's `roles` may use every edit action of its domain. In `grants` and in the `actions` of an `abac` rule, `Norn.edits(Ticket)` names all of them and `Norn.edits(Ticket, "note")` names one. The right to another action never gives the right to edit text. `norn check` warns with `v2.prose.no_editor` when no role may edit a field, and when a role may edit a protected field but lacks its marking in `declassify` or `reveal`.
+
+A protected field compares the new text with the saved text and releases only whether they are equal. Give each role that edits it the marking in `declassify`, and in `reveal` so that the role can read the text. A caller without `declassify` is refused, also on a direct call. The `declassify` right is not limited to editing: it covers every release of that marking, including releases in views and other actions. If no role has the marking in `declassify`, publishing fails with the error `v2.ifc.flow`. A field can carry one marking, its own or that of its object.
+
+`NORN-V2-PROSE` refuses such a field as a unique key, a `noOverlap` key or bound, a naming series, a row key, `titleProperty`, an access condition, a requester or actor in maker-checker and separation of duties, one of the `immutableTerms` of a prior approval, or the actor, principal, issuer, scope or source key field of a count. It also refuses `T.prose` inside a list, a record or an action input. A subtype cannot redeclare an inherited `T.text` field as `T.prose`, or the reverse (`NORN-V2-EXTENDS`).
 
 ### Display names, scores and refusal messages
 
@@ -181,6 +214,10 @@ Declare `sources: ["src"]` in the pack's `norn.json`. In the adjacent `studio.js
 ```
 
 Use `norn add` at the project root and check the full project. The installed host binds each screen to an admitted view in that company's cell. A report adds no actions, roles or grants. See the [Work host contract](../../apps/studio/WORK-HOST.md#installed-view-pages) for available controls, mixed Work pages and release checks.
+
+### Values reported by several sources
+
+Use `Norn.resolve({ ... })` in `decide` when several sources report the same value. Rank every source with `.prefer(first).fallback(next)` and finish with `.onConflict("review")` or `.onConflict("preferHighest", reason)`. Add `.when(sources, predicate, winner)` before the ranking for a rule that overrides it. Handle `outcome === "review"` explicitly because a review does not refuse the action. Amounts in different currencies go to review with the reason `"currency_mismatch"`, so read each amount directly from a property with a `currencySource`. See [Settle a value that several sources report](../../crates/norn-authoring/README.md#settle-a-value-that-several-sources-report) for the semantics and limits.
 
 ### Bounded list comparisons
 

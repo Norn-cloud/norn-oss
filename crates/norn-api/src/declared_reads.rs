@@ -147,11 +147,13 @@ fn rule_subsumed_by_unconditional_roles(rule: &AccessRule, unconditional: &[&Acc
         !granted.any_of.is_empty()
             && granted.any_of.iter().all(|role_name| {
                 unconditional.iter().any(|grant| {
-                    grant
-                        .scope
-                        .dimensions
-                        .iter()
-                        .all(|dim| rule.scope.dimensions.contains(dim))
+                    (!has_stage_action(&rule.actions, false)
+                        || has_stage_action(&grant.actions, false))
+                        && grant
+                            .scope
+                            .dimensions
+                            .iter()
+                            .all(|dim| rule.scope.dimensions.contains(dim))
                         && grant.all_of.iter().all(|g| match g {
                             AccessCondition::Role(grant_role) => {
                                 grant_role.any_of.iter().any(|r| r == role_name)
@@ -836,5 +838,220 @@ mod caller_projection_tests {
                 .projected_attributes(&wrong_type)
                 .contains_key("subject_id")
         );
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod read_independence_tests {
+    use super::{DeclaredReads, READ_ACTION, ReadCaller, ReadStage, SLICE_READ_ACTION};
+    use super::{read_capability_name, row_attributes};
+    use crate::authz::ReadCapability;
+    use norn_ir::{ArtifactEnvelope, RuntimeObject, RuntimeValue};
+    use norn_kernel::authz::ScopeKey;
+    use serde_json::{Value, json};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    struct DrawnRule {
+        has_read: bool,
+        unconditional: bool,
+        roles: Vec<&'static str>,
+    }
+
+    fn card_entity() -> Value {
+        json!({
+            "irVersion": "0.1",
+            "artifactId": "sample.Card.entity",
+            "kind": "entity",
+            "name": "Card",
+            "namespace": "sample",
+            "scope": {},
+            "version": "1.0.0",
+            "lifecycle": "draft",
+            "provenance": {"source": "authoring_sdk"},
+            "dependencies": [],
+            "payload": {
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": "sample.Card",
+                    "properties": [
+                        {
+                            "id": "status",
+                            "type": {"kind": "text"},
+                            "constraints": {"maxLength": 40}
+                        }
+                    ]
+                }
+            }
+        })
+    }
+
+    fn draw_rule(
+        tc: &hegel::TestCase,
+        policy_index: usize,
+        rule_index: usize,
+    ) -> (Value, DrawnRule) {
+        let action_kind = tc.draw(crate::ints::<u8>(0, 2));
+        let (actions, has_read): (Vec<&str>, bool) = match action_kind {
+            0 => (vec![READ_ACTION], true),
+            1 => (vec![SLICE_READ_ACTION], false),
+            _ => (vec![READ_ACTION, SLICE_READ_ACTION], true),
+        };
+        let roles: Vec<&'static str> = match tc.draw(crate::ints::<u8>(0, 2)) {
+            0 => vec!["clerk"],
+            1 => vec!["auditor"],
+            _ => vec!["clerk", "auditor"],
+        };
+        let cond_kind = tc.draw(crate::ints::<u8>(0, 2));
+        let mut all_of = vec![json!({"role": {"anyOf": roles}})];
+        let unconditional = match cond_kind {
+            0 => true,
+            1 => {
+                all_of.push(json!({
+                    "resource": {"name": "status", "op": "eq", "value": "closed"}
+                }));
+                false
+            }
+            _ => {
+                all_of.push(json!({
+                    "resource": {"name": "status", "op": "eq", "value": "open"}
+                }));
+                false
+            }
+        };
+        let wire = json!({
+            "ruleId": format!("r_{policy_index}_{rule_index}"),
+            "actions": actions,
+            "resourceType": "sample.Card",
+            "scope": {"dimensions": ["org"]},
+            "allOf": all_of
+        });
+        (
+            wire,
+            DrawnRule {
+                has_read,
+                unconditional,
+                roles,
+            },
+        )
+    }
+
+    #[hegel::test(crate::hegel_cases(64))]
+    fn an_independent_type_answers_the_same_for_every_record(tc: hegel::TestCase) {
+        let policy_count = tc.draw(crate::ints::<usize>(1, 3));
+        let mut raw = vec![card_entity()];
+        let mut drawn = Vec::new();
+        for policy_index in 0..policy_count {
+            let rule_count = tc.draw(crate::ints::<usize>(1, 3));
+            let mut rules = Vec::with_capacity(rule_count);
+            for rule_index in 0..rule_count {
+                let (wire, info) = draw_rule(&tc, policy_index, rule_index);
+                rules.push(wire);
+                drawn.push(info);
+            }
+            let policy_id = format!("sample.policy_{policy_index}");
+            raw.push(json!({
+                "irVersion": "0.1",
+                "artifactId": policy_id,
+                "kind": "policy",
+                "name": format!("policy_{policy_index}"),
+                "namespace": "sample",
+                "scope": {},
+                "version": "1.0.0",
+                "lifecycle": "draft",
+                "provenance": {"source": "system"},
+                "dependencies": [],
+                "payload": {
+                    "accessVersion": "0.1",
+                    "policyId": policy_id,
+                    "rules": rules
+                }
+            }));
+        }
+
+        let artifacts: Vec<ArtifactEnvelope> = match serde_json::from_value(Value::Array(raw)) {
+            Ok(artifacts) => artifacts,
+            Err(error) => {
+                assert_eq!(error.to_string(), "");
+                return;
+            }
+        };
+        let reads = match DeclaredReads::compile_artifacts(&artifacts) {
+            Ok(reads) => reads,
+            Err(error) => {
+                assert_eq!(error, "");
+                return;
+            }
+        };
+
+        let broad_read_roles: BTreeSet<&str> = drawn
+            .iter()
+            .filter(|rule| rule.unconditional && rule.has_read)
+            .flat_map(|rule| rule.roles.iter().copied())
+            .collect();
+        let broad_any_roles: BTreeSet<&str> = drawn
+            .iter()
+            .filter(|rule| rule.unconditional)
+            .flat_map(|rule| rule.roles.iter().copied())
+            .collect();
+        let expected_independent = drawn.iter().filter(|rule| !rule.unconditional).all(|rule| {
+            rule.roles.iter().all(|role| {
+                if rule.has_read {
+                    broad_read_roles.contains(role)
+                } else {
+                    broad_any_roles.contains(role)
+                }
+            })
+        });
+        let actual_independent = reads.is_row_independent("sample.Card");
+        assert_eq!(actual_independent, expected_independent);
+
+        if actual_independent {
+            let scope = ScopeKey {
+                org: "org_demo".to_owned(),
+                tenant: None,
+                workspace: None,
+                environment: None,
+                business_unit: None,
+            };
+            let open = row_attributes(&RuntimeObject::from([(
+                "status".to_owned(),
+                RuntimeValue::String("open".to_owned()),
+            )]));
+            let closed = row_attributes(&RuntimeObject::from([(
+                "status".to_owned(),
+                RuntimeValue::String("closed".to_owned()),
+            )]));
+            let empty = BTreeMap::new();
+            let capability = read_capability_name(ReadCapability::Values);
+            for role_set in [
+                Vec::new(),
+                vec!["clerk".to_owned()],
+                vec!["auditor".to_owned()],
+                vec!["clerk".to_owned(), "auditor".to_owned()],
+            ] {
+                let caller = ReadCaller {
+                    subject_id: "user:alice",
+                    roles: &role_set,
+                    actor_kind: "user",
+                    attributes: &empty,
+                    verified: true,
+                };
+                let on_open = reads.permits(
+                    &caller,
+                    Some(&scope),
+                    ("sample.Card", "card-1", &scope),
+                    capability,
+                    ReadStage::Row(&open),
+                );
+                let on_closed = reads.permits(
+                    &caller,
+                    Some(&scope),
+                    ("sample.Card", "card-2", &scope),
+                    capability,
+                    ReadStage::Row(&closed),
+                );
+                assert_eq!(on_open, on_closed);
+            }
+        }
     }
 }

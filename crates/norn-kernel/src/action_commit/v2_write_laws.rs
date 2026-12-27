@@ -2,7 +2,7 @@ use super::super::super::v2_commit::{LawObservation, WriteLaw};
 use super::super::super::v2_lcwa::{SliceClosure, evaluate_slice_closure};
 use super::{
     BTreeMap, BTreeSet, Bound, CellHost, Framed, ObjectTypeName, ReadPath, Refused, Rule,
-    SliceCoverage, Value, View, footprint, rule_refusal, unwired,
+    SliceCoverage, TypeCatalog, Value, View, footprint, rule_refusal, unwired,
 };
 
 fn is_framed(framed: &Framed, row: &Bound, rule: &Rule) -> bool {
@@ -12,8 +12,8 @@ fn is_framed(framed: &Framed, row: &Bound, rule: &Rule) -> bool {
 impl<H: CellHost + ?Sized> View<'_, H> {
     pub(in crate::action_commit::v2_exec) fn post_link_reads(
         &self,
-        bound: &[Bound],
-        governing: &[ReadPath],
+        catalog: &TypeCatalog<'_>,
+        (bound, governing): (&[Bound], &[ReadPath]),
         snapshot: &mut super::Snapshot,
         summary: &mut norn_ir::v2::label::IfcSummary,
     ) -> Result<(), Refused<H::Error>> {
@@ -31,7 +31,10 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 .map(|(alias, key)| (alias.as_str(), *key))
                 .collect(),
             pending: BTreeMap::new(),
-            types: BTreeMap::new(),
+            types: aliases
+                .iter()
+                .map(|(alias, key)| (alias.as_str(), &key.object_type))
+                .collect(),
             ..*self
         };
         let paths: Vec<_> = governing
@@ -42,12 +45,12 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 ..path.clone()
             })
             .collect();
-        post.snapshot(paths.iter(), snapshot)?;
+        post.snapshot(catalog, paths.iter(), snapshot)?;
         summary
             .implicit_reads
             .extend(paths.iter().map(|path| ImplicitRead {
                 guard: ValueId::from_raw(0),
-                label: super::occurrences(path, Vec::new(), &snapshot.0, &snapshot.1),
+                label: super::occurrences(path, Vec::new(), &snapshot.0, &snapshot.1, &snapshot.2),
             }));
         Ok(())
     }

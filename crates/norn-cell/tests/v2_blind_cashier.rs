@@ -178,7 +178,7 @@ fn reconcile_turn(turn: &str) -> Result<(), Box<dyn std::error::Error>> {
         let types = cell.owner().model().action_catalog();
         check_v2_commit(&V2CommitPlan {
             host: cell, idempotency_key: &record.turn, recorded, record, authorize: &allow, summary, catalog: &catalog, clearance: &public, sinks: &sink_map,
-            rows: &read_at(version), links: &links, delta, claim_reads: reads, laws: &[], now_ms: 10, types: norn_kernel::KeyScope::Catalog(&types),
+            rows: &read_at(version), links: &links, traced: &BTreeMap::new(), delta, claim_reads: reads, laws: &[], now_ms: 10, types: norn_kernel::KeyScope::Catalog(&types),
         })
     };
     let live = [ClaimRead { claim: claim.clone(), state: St::Live, version: 1 }];
@@ -341,6 +341,7 @@ fn capture_counter(
         sinks: &BTreeMap::new(),
         rows: &BTreeMap::from([(path, (FactKey::new(source, id), FactVersion(version)))]),
         links: &BTreeMap::new(),
+        traced: &BTreeMap::new(),
         delta: &ClaimDelta::default(),
         claim_reads: &[],
         laws: &[],

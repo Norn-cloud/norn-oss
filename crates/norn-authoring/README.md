@@ -6,11 +6,13 @@ Native TypeScript authoring compiler and formatter for `@norn/authoring/v2`. See
 
 Pinned to `@norn/authoring/v2`, typed Core (`norn-core/1`), `RuleIR v3` (`ruleVersion: "3"`), `ActionContract v2` (`actionVersion: "2"`), and `EntityIR v2`.
 
-Import only from `@norn/authoring/v2`: `Norn` (`domain`, `object`, `action`, `rule`, `law`, `affine`, `access`, `declassify`, `view`, `ledger`, `noOverlap`, `refusal`, `setting`, `lexicon`), `T` (refined Core types), `E` (expressions), `P`, `Agg`, `collaborative`, `marking`. A module holds imports, type declarations and `const` bindings. [`v2::compile_program`](src/compiler/v2/mod.rs) lowers it to canonical envelopes (`CoreProgram`, `RulePayloadV3`, `ActionContractV2`) plus an out-of-band origin map. Check with `norn check --source <path> --org <org> --env <env> [--foundation]` and generate a typed client with `norn compile <path> --org <org> --env <env> --client-out generated/norn.ts`.
+Import only from `@norn/authoring/v2`: `Norn` (`domain`, `object`, `action`, `rule`, `law`, `affine`, `access`, `edits`, `declassify`, `view`, `ledger`, `noOverlap`, `refusal`, `setting`, `lexicon`, `resolve`, `review`), `T` (refined Core types), `E` (expressions), `P`, `Agg`, `marking`. A module holds imports, type declarations and `const` bindings. [`v2::compile_program`](src/compiler/v2/mod.rs) lowers it to canonical envelopes (`CoreProgram`, `RulePayloadV3`, `ActionContractV2`) plus an out-of-band origin map. Check with `norn check --source <path> --org <org> --env <env> [--foundation]` and generate a typed client with `norn compile <path> --org <org> --env <env> --client-out generated/norn.ts`.
 
 - Decimals are strings: `E.dec("0.05")`, `T.decimal({ scale: 2, lo: "0", hi: "100.00" })`. A float literal is `NORN-V2-NUMERIC`.
 - `E.div(num, den, { scale, rounding })` and `E.dateAddMonths(date, months, "clamp" | "reject")` state their mode (`NORN-V2-ROUNDING`, `NORN-V2-OVERFLOW-MODE`).
+- `E.addDays(date, days)` and `E.daysBetween(from, to)` count calendar days on plain dates, without a time zone. `daysBetween` is 0 for the same day and negative when `to` is earlier. Give an optional date a value with `E.orElse` first. On an unrestricted `T.date()`, `addDays` can leave the calendar (years 0001 to 9999), so a lifecycle guard, which must always give an answer, refuses it; `daysBetween` always has an answer.
 - Read objects through declared `slice` aliases: `E.read("loan", "balance")`.
+- `T.prose({ maxBytes })` types running text up to 32,768 bytes and generates `<namespace>.<object>.<field>.edit`. Grant it with `Norn.edits(Object, "field")`. For a protected field, each role that edits it needs the marking in both `declassify` and `reveal`. `norn check` warns with `v2.prose.no_editor` when no role may edit a field or an editing role lacks one of the two. If no role has the marking in `declassify`, publishing fails with `v2.ifc.flow`.
 - `Norn.declassify(value, marking, purpose)` takes a parameter or read, a marking id and a snake_case purpose.
 - Never cast onto `ObjectId`, `Currency`, `ClaimHandle`, `Proof`, `*Proof` or `*Witness`, never write `any`, never add `@ts-ignore`, `@ts-expect-error` or `eslint-disable` to an authoring module: the compiler refuses them (`NORN-V2-BRAND-CAST`, `NORN-V2-ANY`, `NORN-V2-SUPPRESS`) with no escape hatch.
 - Never edit files under `generated/`. The Oxlint preset [`norn-v2-preset.js`](../../tools/lint/norn-v2-preset.js) enforces both rules in app repos.
@@ -133,6 +135,70 @@ For `canon.LineItem` and `canon.ItemizedDocument`, declare the currency locally 
 each object. The metadata describes the amounts. To refuse an incorrect total,
 compare the proposed total to an explicit fold of the submitted lines in the
 action. See the [invoice fixture](../norn-cli/tests/fixtures/monetary_rows.ts.txt).
+
+## Settle a value that several sources report
+
+`Norn.resolve` states which source supplies a value, when a person must review
+it and why. Use it inside the `decide` of an action.
+
+```ts
+const paidAmount = Norn.resolve({ bank: payment.bank_amount, odoo: payment.odoo_amount, postgres: payment.postgres_amount })
+  .when("bank", () => payment.settled === true, "bank")
+  .when(["odoo", "postgres"], (v) => E.abs(v.odoo - v.postgres) > E.dec("50.00"), Norn.review("amounts_differ"))
+  .prefer("odoo").fallback("postgres").fallback("bank")
+  .onConflict("preferHighest", "differences up to 50 are rounding")
+```
+
+- `.when(sources, predicate, winner)` applies only when every listed source has a
+  value. Cases run in order and the first match decides. The winner is one of the
+  listed sources or `Norn.review(reason)`. The predicate reads listed sources as
+  `v.<source>`.
+- `.prefer(first).fallback(next)` ranks every declared source once. The highest
+  ranked source that has a value is the candidate.
+- `.onMissing("useNext")` is the default. `.onMissing("review")` asks for a review
+  when the first ranked source has no value.
+- `.onConflict("review")` asks for a review when any present source differs from
+  the candidate. `.onConflict("preferHighest", reason)` keeps the candidate and
+  records the reason.
+
+The result has five fields:
+
+| Field | Content |
+| --- | --- |
+| `value` | The settled value, or none for a review |
+| `source` | The name of the winning source, or none for a review |
+| `outcome` | `"settled"` or `"review"` |
+| `reason` | The stated reason, `"missing"`, `"conflict"` or `"currency_mismatch"`. None when a source wins without a conflict or through a `.when` case |
+| `disagreed` | Whether any two present sources differ in value or currency, whichever case decided |
+
+A review does not stop the action. Refuse it with
+`Norn.refuseIf(legalName.outcome === "review", NeedsReview)`, or write the
+outcome so that someone can act on it.
+
+`value`, `source`, `outcome` and `reason` carry the markings of every candidate
+and of every value the cases read. `disagreed` carries only the markings of the
+candidates. When the currencies are compared, all five also carry the markings
+of the currency properties. Write a result to a property with those markings or
+declassify it.
+
+When candidates name different currency properties through `currencySource`,
+the currencies of all present candidates are compared before any `.when` case.
+A difference gives a review with the reason `"currency_mismatch"` and sets
+`disagreed`. Candidates that name the same currency property need no comparison.
+If one candidate has a `currencySource`, every candidate must be read directly
+from a property that has one. The compiler refuses an input, a constant or a
+computed amount there because its currency is unknown.
+
+A resolution compares 2 to 8 scalar candidates and has at most 8 cases. Source
+names use snake_case. Candidates share one type, scale and fixed unit. The
+compiler refuses a missing or incomplete policy with `NORN-V2-RESOLVE`. It also
+refuses a built-in reason in `Norn.review`. To compare `source` with a name, use
+`E.orElse(paidAmount.source, "none") === "bank"`.
+
+See the [accepted fixture](tests/fixtures/v2/dx/resolve.ts), its
+[scenario](../norn-cli/tests/fixtures/v2/resolve.scenario.json), the
+[currency fixture](tests/fixtures/v2/dx/resolve_currency.ts) and the
+[refused fixture](tests/fixtures/v2/dx/resolve_bad.ts).
 
 ## Review a connector observation
 
@@ -284,6 +350,33 @@ combined with `review`, `confidentialOutcome` or a produced type that uses a
 naming series. The compiler reserves the boolean system parameter
 `__norn_replay_authority_v1` for these actions. Older native hosts refuse them.
 WebAssembly can load the pack but refuses these actions locally.
+
+### Open a confidential result
+
+An action with `confidentialOutcome` tells its result only on request. Send
+`"outcome": {"open": "<reason>"}` with the save to see whether it was accepted
+or refused. The cell records the person and the reason before it answers, also
+for a repeated call. Send `"outcome": "closed"` to save without seeing the
+result. The answer then looks the same whether the action was accepted or
+refused.
+
+A caller who may reveal every marking of the outcome has to send one of the two.
+Without it the call is refused with `action.outcome_choice_required` and nothing
+is saved. A caller who may not reveal them gets the closed answer, and `open` is
+refused with `action.outcome_withheld`.
+
+To open the result, the caller must also be allowed to reveal every marking on
+the records the action uses, as they are marked now. Otherwise `open` is refused
+with `action.outcome_withheld`, or with `action.outcome_unopened` for a repeated
+call. `closed` still works.
+
+A closed result can be opened later:
+send the same call with the same `idempotencyKey` and `open`. If the call was
+processed but its result can't be opened, the answer is a 503
+`action.outcome_unopened`; the same call with `closed` confirms it. `/preflight`
+never tells the result and refuses `outcome`. The record's history and `/v1/activity` list such
+a save without its properties, accepted or not, and `/snapshot` holds no records
+for it.
 
 ### Record a blind count
 

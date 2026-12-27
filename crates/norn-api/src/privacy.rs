@@ -448,6 +448,18 @@ fn revealed_value_schema() -> utoipa::openapi::schema::Schema {
 
 pub const MAX_PURPOSE_CHARS: usize = 500;
 
+pub(crate) fn check_purpose(purpose: &str) -> Result<(), Refusal> {
+    if purpose.trim().is_empty()
+        || purpose.chars().count() > MAX_PURPOSE_CHARS
+        || purpose.chars().any(char::is_control)
+    {
+        return Err(Refusal::invalid(format!(
+            "purpose must be 1..={MAX_PURPOSE_CHARS} characters without control characters"
+        )));
+    }
+    Ok(())
+}
+
 fn reveal_denied() -> Refusal {
     Refusal::new(
         http::StatusCode::FORBIDDEN,

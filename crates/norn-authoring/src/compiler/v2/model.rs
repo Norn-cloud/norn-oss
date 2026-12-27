@@ -26,15 +26,6 @@ pub struct DomainDecl {
     pub timezone: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CollaborativeDecl {
-    pub driver: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checkpoint_action: Option<String>,
-    pub presence: bool,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PropertyContract {
@@ -55,8 +46,8 @@ pub struct PropertyDecl {
     pub ty: CoreType,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markings: Vec<MarkingId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collaborative: Option<CollaborativeDecl>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prose: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -241,6 +232,8 @@ pub struct ActionDecl {
     pub count_binding: Option<norn_ir::v2::decision::CountBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<String>,
+    #[serde(skip)]
+    pub(super) prose: Option<PropertyId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

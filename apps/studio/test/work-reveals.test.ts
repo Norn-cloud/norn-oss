@@ -135,6 +135,16 @@ test("the receipt identifies this actor, property, reason and record before any 
     expect((await reveal((await queue()).stamp)).status).toBe("denied")
     expect((await queue()).detail[0]?.amount).toBe("")
   }
+  for (const [answer,status,message] of [[{value:null},"confirmed","This field is empty"],[{},"denied","stays hidden"],[{value:""},"denied","stays hidden"]] as const) {
+    hideProtected()
+    const {queue,reveal} = cell(true,({receipt}) => Response.json({receipt,...answer}))
+    const told = await reveal((await queue()).stamp)
+    expect(told.status).toBe(status)
+    expect(told.message).toContain(message)
+    const shown = await queue()
+    expect(shown.detail[0]?.amount).toBe("")
+    expect(shown.offers.some(offer => offer.label === "Reveal opening float")).toBe(status !== "confirmed")
+  }
 })
 
 test("a changed session or invalidated in-flight receipt cannot restore a previous disclosure", async () => {

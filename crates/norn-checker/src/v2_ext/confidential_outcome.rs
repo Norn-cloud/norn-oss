@@ -203,6 +203,7 @@ pub(super) fn check_action(world: &World, site: &mut Site<'_>, decision: CommitD
     check_writes(world, site, action_id, action, l_out);
     check_bindings(world, site, action_id, action);
     check_relations(world, site, action_id, action, aliases, l_out);
+    check_comparisons(world, site, (action_id, ext, action), aliases);
 }
 
 fn check_egress(site: &mut Site<'_>, action_id: &str, ext: &Value, action: &Value) {
@@ -382,6 +383,48 @@ fn check_relations(
                 );
             }
         }
+    }
+}
+
+fn check_comparisons(
+    world: &World,
+    site: &mut Site<'_>,
+    (action_id, ext, action): (&str, &Value, &Value),
+    aliases: &BTreeMap<String, String>,
+) {
+    for rule in ["unique", "noOverlap"] {
+        if !array(at(ext, &format!("/{rule}"))).is_empty() {
+            site.push(
+                codes::IFC_FLOW,
+                &format!("{SLOT}/{rule}"),
+                format!(
+                    "{action_id}: confidentialOutcome cannot be combined with {rule}, because the rule reads other records"
+                ),
+            );
+        }
+    }
+    let sides = array(at(action, "/transfers"))
+        .iter()
+        .flat_map(|transfer| ["/from", "/to"].map(|side| at(transfer, side)));
+    let written: BTreeSet<&str> = array(at(action, "/writes"))
+        .iter()
+        .map(|write| at(write, "/binding"))
+        .chain(sides)
+        .filter_map(Value::as_str)
+        .filter_map(|name| aliases.get(name))
+        .map(String::as_str)
+        .collect();
+    for object_type in written
+        .into_iter()
+        .filter(|object_type| world.compared.contains(*object_type))
+    {
+        site.push(
+            codes::IFC_FLOW,
+            &format!("{SLOT}/action/writes"),
+            format!(
+                "{action_id}: confidentialOutcome cannot write {object_type}, because its noOverlap rule reads other records"
+            ),
+        );
     }
 }
 

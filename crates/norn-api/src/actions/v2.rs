@@ -72,6 +72,17 @@ fn original_receipt<E: SqlEngine>(
         .map_err(crate::refusal::Refusal::host)
 }
 
+fn closed_before<E: SqlEngine>(store: &norn_cell::HostStore<E>, msg: &ActionMsg) -> bool {
+    super::confidential::stays_closed(store, &msg.action_id, &msg.idempotency_key)
+        && original_receipt(store, &msg.action_id, &msg.idempotency_key)
+            .ok()
+            .and_then(|receipt| {
+                let version = receipt.body.definitions_version;
+                store.read().saved_input_policy(version).ok().flatten()
+            })
+            .is_none_or(|policy| policy.closes_outcome(&msg.action_id))
+}
+
 #[derive(Default)]
 pub struct Mount {
     native: Option<Arc<super::timers::RetainedActions>>,
@@ -438,7 +449,12 @@ impl SharedV2Pack {
                 definitions.push(json!({ "kind": "object", "payload": object }));
             }
             if let Some(action) = extension.get("action") {
-                let id = action.pointer("/contract/actionId").and_then(Value::as_str);
+                let owner = if extension.get("proseEdit").is_some() {
+                    "/contract/bindings/0/objectType"
+                } else {
+                    "/contract/actionId"
+                };
+                let id = action.pointer(owner).and_then(Value::as_str);
                 namespaces.extend(id.and_then(|id| id.rsplit_once('.')).map(|(ns, _)| ns));
                 definitions.push(json!({ "kind": "action", "payload": action }));
             }
@@ -570,6 +586,8 @@ struct Body {
     idempotency_key: Option<String>,
     #[serde(default)]
     seen: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    outcome: Option<crate::actions::confidential::OutcomeChoice>,
 }
 
 fn handle_key(key: &SigningKey) -> [u8; 32] {
@@ -751,6 +769,31 @@ impl HostedCell {
         {
             return None;
         }
+        let record = FactKey::new(
+            ACTION_CALL_TYPE,
+            format!("{}/{}", msg.action_id, msg.idempotency_key),
+        );
+        let recorded = cell.load(&record).ok()?.values;
+        if self
+            .shared
+            .defs
+            .actions
+            .get(&msg.action_id)
+            .is_none_or(|action| action.def.has_confidential_outcome())
+            || recorded.is_some() && closed_before(cell.owner(), msg)
+        {
+            let mut snapshot = Snapshot::capture_with(
+                cell,
+                caller.principal.clone(),
+                &[],
+                BTreeSet::new(),
+                caller.now_ms,
+                |_key, _version, _properties| Ok(None),
+            )
+            .ok()?;
+            snapshot.unpredictable = true;
+            return Some(snapshot);
+        }
         let readable = |key: &FactKey| (caller.readable)(cell, key);
         let mut keys: Vec<FactKey> = self
             .bound(msg)
@@ -758,11 +801,6 @@ impl HostedCell {
             .filter(|key| readable(key))
             .collect();
         let consumed = cell.consumed_claims(&keys).ok()?;
-        let record = FactKey::new(
-            ACTION_CALL_TYPE,
-            format!("{}/{}", msg.action_id, msg.idempotency_key),
-        );
-        let recorded = cell.load(&record).ok()?.values;
         let own = recorded
             .as_ref()
             .and_then(ActionCallRecord::from_values)
@@ -841,7 +879,7 @@ fn message(action_id: &str, verb: &str, body: &[u8]) -> Result<ActionMsg, Box<Re
         refusal(
             "action.invalid",
             RefusalCategory::Invalid,
-            "seen is not accepted here",
+            "seen and outcome are sent only with a save",
         )
     })
 }
@@ -892,13 +930,20 @@ fn asked(action_id: &str, verb: &str, body: &[u8]) -> Result<native::Asked, Box<
             "seen is sent with a save, for records named in ids",
         ));
     }
+    if body.outcome.is_some() && !verb.is_empty() {
+        return Err(refusal(
+            "action.invalid",
+            RefusalCategory::Invalid,
+            "outcome is sent with a save",
+        ));
+    }
     let msg = ActionMsg {
         action_id: action_id.to_owned(),
         ids: body.ids,
         input: body.input,
         idempotency_key,
     };
-    Ok(native::Asked::new(msg, body.seen))
+    Ok(native::Asked::new(msg, body.seen, body.outcome))
 }
 
 fn status(refusal: &RefusalV2) -> StatusCode {

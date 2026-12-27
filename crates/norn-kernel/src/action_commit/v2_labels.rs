@@ -28,12 +28,27 @@ pub fn visited(path: &ReadPath, hop: usize) -> ReadPath {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Beyond {
+    pub record: BTreeSet<String>,
+    pub field: BTreeSet<String>,
+    pub every: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Traced {
+    pub declared: BTreeSet<String>,
+    pub empty: Option<usize>,
+    pub beyond: Beyond,
+}
+
 #[must_use]
 pub fn occurrences(
     path: &ReadPath,
     mut parts: Vec<LabelExpr>,
     rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>,
     links: &BTreeMap<ReadPath, Vec<LinkKey>>,
+    traced: &BTreeMap<ReadPath, Traced>,
 ) -> LabelExpr {
     parts.extend(
         (0..path.hops.len())
@@ -41,7 +56,7 @@ pub fn occurrences(
             .filter(|row| rows.contains_key(row))
             .map(|path| LabelExpr::RowMarkings { path }),
     );
-    if rows.contains_key(path) {
+    if rows.contains_key(path) || traced.get(path).is_some_and(|read| read.empty.is_some()) {
         parts.push(LabelExpr::RowMarkings { path: path.clone() });
     }
     if links.contains_key(path) {
@@ -85,28 +100,17 @@ pub struct HostSnapshot<'a, H: ?Sized> {
     pub host: &'a H,
     pub rows: &'a BTreeMap<ReadPath, (FactKey, FactVersion)>,
     pub links: &'a BTreeMap<ReadPath, Vec<LinkKey>>,
+    pub traced: &'a BTreeMap<ReadPath, Traced>,
 }
 
-impl<H: CellHost + ?Sized> SnapshotMarkings for HostSnapshot<'_, H> {
-    type Error = H::Error;
-
-    fn row_markings(&self, path: &ReadPath) -> Result<Option<BTreeSet<String>>, H::Error> {
-        let Some((key, version)) = self.rows.get(path) else {
-            return Ok(None);
-        };
-        let property = [path.property.as_str()];
-        let properties: &[&str] = if path.property.as_str().is_empty() {
-            &[]
-        } else {
-            &property
-        };
-        let Some(mut markings) =
-            self.host
-                .fact_property_markings(key, *version, Some(properties))?
-        else {
-            return Ok(None);
-        };
-        for hop in 0..path.hops.len() {
+impl<H: CellHost + ?Sized> HostSnapshot<'_, H> {
+    fn visited_markings(
+        &self,
+        path: &ReadPath,
+        hops: usize,
+    ) -> Result<Option<BTreeSet<String>>, H::Error> {
+        let mut markings = BTreeSet::new();
+        for hop in 0..hops {
             let Some((key, version)) = self.rows.get(&visited(path, hop)) else {
                 continue;
             };
@@ -119,6 +123,55 @@ impl<H: CellHost + ?Sized> SnapshotMarkings for HostSnapshot<'_, H> {
             markings.extend(found);
         }
         Ok(Some(markings))
+    }
+
+    fn end_markings(
+        &self,
+        path: &ReadPath,
+        (key, version): &(FactKey, FactVersion),
+    ) -> Result<Option<BTreeSet<String>>, H::Error> {
+        let property = [path.property.as_str()];
+        let properties: &[&str] = if path.property.as_str().is_empty() {
+            &[]
+        } else {
+            &property
+        };
+        let Some(mut markings) =
+            self.host
+                .fact_property_markings(key, *version, Some(properties))?
+        else {
+            return Ok(None);
+        };
+        let Some(on_the_way) = self.visited_markings(path, path.hops.len())? else {
+            return Ok(None);
+        };
+        markings.extend(on_the_way);
+        Ok(Some(markings))
+    }
+}
+
+impl<H: CellHost + ?Sized> SnapshotMarkings for HostSnapshot<'_, H> {
+    type Error = H::Error;
+
+    fn row_markings(&self, path: &ReadPath) -> Result<Option<BTreeSet<String>>, H::Error> {
+        let traced = self.traced.get(path);
+        let held = match (self.rows.get(path), traced.and_then(|read| read.empty)) {
+            (Some(end), _) => self.end_markings(path, end)?,
+            (None, Some(hops))
+                if (0..hops).all(|hop| self.rows.contains_key(&visited(path, hop))) =>
+            {
+                self.visited_markings(path, hops)?
+            }
+            (None, _) => None,
+        };
+        Ok(held.map(|mut markings| {
+            markings.extend(
+                traced
+                    .into_iter()
+                    .flat_map(|read| read.declared.iter().cloned()),
+            );
+            markings
+        }))
     }
 
     fn link_markings(&self, path: &ReadPath) -> Result<Option<BTreeSet<String>>, H::Error> {
@@ -672,6 +725,7 @@ mod tests {
             host: &host,
             rows: &rows,
             links: &links,
+            traced: &BTreeMap::new(),
         };
         assert_eq!(
             instantiate(&LabelExpr::RowMarkings { path: deep }, &hops, &cat),

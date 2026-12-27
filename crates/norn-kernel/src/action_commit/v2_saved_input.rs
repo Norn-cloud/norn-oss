@@ -18,7 +18,14 @@ const COMMAND_MEMBERS: &[&str] = &["connector", "operation", "doctype", "name", 
 const QUANTITY_EFFECTS: &str = "quantityEffects";
 const QUANTITY_MEMBERS: &[&str] = &["binding", "ledger", "property"];
 const SOURCE_MAPPING: &str = "norn_source_mapping";
-const PLAIN_CLAUSES: &[&str] = &["action", "refusals", "unique", "noOverlap", "makerChecker"];
+const PLAIN_CLAUSES: &[&str] = &[
+    "action",
+    "refusals",
+    "unique",
+    "noOverlap",
+    "makerChecker",
+    "proseEdit",
+];
 const PLAIN_ACTION: &[&str] = &[
     "contract",
     "inputSchema",
@@ -58,6 +65,7 @@ pub struct SavedInputFlow {
     traced_beside_mapping: bool,
     combined: Option<Combined>,
     confidential: Option<BTreeSet<String>>,
+    closes_outcome: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -112,12 +120,19 @@ impl SavedInputPolicy {
             mentioned(&payload, &names, &mut touched);
             let action: ActionWire =
                 decode(payload).map_err(|error| format!("{}: {error}", artifact.artifact_id))?;
-            let flow = action
-                .extensions
-                .get(V2_EXTENSION)
-                .and_then(traced_flow)
-                .unwrap_or_default();
-            let flow = SavedInputFlow { touched, ..flow };
+            let extension = action.extensions.get(V2_EXTENSION);
+            let closes_outcome = extension
+                .and_then(|extension| {
+                    let action = extension.as_object()?.get("action")?.as_object()?;
+                    action.get("confidentialOutcome")
+                })
+                .is_some_and(|markings| !matches!(markings, JsonValue::Null));
+            let flow = extension.and_then(traced_flow).unwrap_or_default();
+            let flow = SavedInputFlow {
+                touched,
+                closes_outcome,
+                ..flow
+            };
             if actions.insert(action.action_id, flow).is_some() {
                 return Err(format!("{}: duplicate action", artifact.artifact_id));
             }
@@ -128,6 +143,13 @@ impl SavedInputPolicy {
     #[must_use]
     pub fn flow(&self, action_id: &str) -> Option<&SavedInputFlow> {
         self.actions.get(action_id)
+    }
+
+    #[must_use]
+    pub fn closes_outcome(&self, action_id: &str) -> bool {
+        self.actions
+            .get(action_id)
+            .is_none_or(|flow| flow.closes_outcome)
     }
 
     #[must_use]
@@ -269,6 +291,7 @@ fn traced_flow(raw: &JsonValue) -> Option<SavedInputFlow> {
         traced_beside_mapping,
         combined,
         confidential: Some(confidential),
+        closes_outcome: false,
     })
 }
 

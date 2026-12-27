@@ -1,0 +1,1027 @@
+[
+  {
+    "artifactId": "yard.markings.entity",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "entity",
+    "lifecycle": "draft",
+    "name": "markings",
+    "namespace": "yard",
+    "payload": {
+      "entityVersion": "2.0",
+      "markings": [
+        {
+          "category": "yard",
+          "id": "yard.private",
+          "label": "yard.private",
+          "mask": {
+            "kind": "redacted"
+          },
+          "severity": "high"
+        }
+      ]
+    },
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "scope": {
+      "environmentId": "dev",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "yard.Case.entity",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "entity",
+    "lifecycle": "draft",
+    "name": "Case",
+    "namespace": "yard",
+    "payload": {
+      "entityVersion": "2.0",
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "object": {
+            "links": {
+              "bay": {
+                "cardinality": {
+                  "from": "many",
+                  "required": false,
+                  "to": "one"
+                },
+                "target": "yard.Bay"
+              },
+              "moved": {
+                "cardinality": {
+                  "from": "many",
+                  "required": false,
+                  "to": "one"
+                },
+                "target": "yard.Slot"
+              }
+            },
+            "name": "yard.Case",
+            "properties": {
+              "copied": {
+                "type": {
+                  "inner": {
+                    "hi": 1000,
+                    "kind": "int",
+                    "lo": 0
+                  },
+                  "kind": "option"
+                }
+              },
+              "label": {
+                "type": {
+                  "kind": "text",
+                  "maxBytes": 32
+                }
+              },
+              "seen": {
+                "type": {
+                  "kind": "bool"
+                }
+              }
+            },
+            "scope": [
+              "org",
+              "environment"
+            ],
+            "version": "1.0.0"
+          }
+        }
+      },
+      "objectType": {
+        "links": [
+          {
+            "cardinality": {
+              "from": "many",
+              "required": false,
+              "to": "one"
+            },
+            "id": "bay",
+            "target": "yard.Bay"
+          },
+          {
+            "cardinality": {
+              "from": "many",
+              "required": false,
+              "to": "one"
+            },
+            "id": "moved",
+            "target": "yard.Slot"
+          }
+        ],
+        "name": "yard.Case",
+        "properties": [
+          {
+            "id": "label",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "id": "seen",
+            "type": {
+              "kind": "boolean"
+            }
+          },
+          {
+            "constraints": {
+              "nullable": true
+            },
+            "id": "copied",
+            "type": {
+              "kind": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "scope": {
+      "environmentId": "dev",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "yard.Bay.entity",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "entity",
+    "lifecycle": "draft",
+    "name": "Bay",
+    "namespace": "yard",
+    "payload": {
+      "entityVersion": "2.0",
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "object": {
+            "links": {
+              "slot": {
+                "cardinality": {
+                  "from": "many",
+                  "required": false,
+                  "to": "one"
+                },
+                "target": "yard.Slot"
+              }
+            },
+            "name": "yard.Bay",
+            "properties": {
+              "code": {
+                "type": {
+                  "hi": 1000,
+                  "kind": "int",
+                  "lo": 0
+                }
+              }
+            },
+            "scope": [
+              "org",
+              "environment"
+            ],
+            "version": "1.0.0"
+          }
+        }
+      },
+      "objectType": {
+        "links": [
+          {
+            "cardinality": {
+              "from": "many",
+              "required": false,
+              "to": "one"
+            },
+            "id": "slot",
+            "target": "yard.Slot"
+          }
+        ],
+        "name": "yard.Bay",
+        "properties": [
+          {
+            "id": "code",
+            "type": {
+              "kind": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "scope": {
+      "environmentId": "dev",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "yard.Slot.entity",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "entity",
+    "lifecycle": "draft",
+    "name": "Slot",
+    "namespace": "yard",
+    "payload": {
+      "entityVersion": "2.0",
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "object": {
+            "links": {
+              "next": {
+                "cardinality": {
+                  "from": "many",
+                  "required": false,
+                  "to": "one"
+                },
+                "target": "yard.Slot"
+              }
+            },
+            "name": "yard.Slot",
+            "properties": {
+              "code": {
+                "type": {
+                  "hi": 1000,
+                  "kind": "int",
+                  "lo": 0
+                }
+              }
+            },
+            "scope": [
+              "org",
+              "environment"
+            ],
+            "version": "1.0.0"
+          }
+        }
+      },
+      "objectType": {
+        "links": [
+          {
+            "cardinality": {
+              "from": "many",
+              "required": false,
+              "to": "one"
+            },
+            "id": "next",
+            "target": "yard.Slot"
+          }
+        ],
+        "name": "yard.Slot",
+        "properties": [
+          {
+            "id": "code",
+            "type": {
+              "kind": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "scope": {
+      "environmentId": "dev",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "yard.Purse.entity",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "entity",
+    "lifecycle": "draft",
+    "name": "Purse",
+    "namespace": "yard",
+    "payload": {
+      "entityVersion": "2.0",
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "object": {
+            "name": "yard.Purse",
+            "properties": {
+              "held": {
+                "type": {
+                  "hi": 1000000,
+                  "kind": "int",
+                  "lo": 0
+                }
+              }
+            },
+            "scope": [
+              "org",
+              "environment"
+            ],
+            "version": "1.0.0"
+          }
+        }
+      },
+      "objectType": {
+        "name": "yard.Purse",
+        "properties": [
+          {
+            "id": "held",
+            "type": {
+              "kind": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "scope": {
+      "environmentId": "dev",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "yard.Pit.entity",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "entity",
+    "lifecycle": "draft",
+    "name": "Pit",
+    "namespace": "yard",
+    "payload": {
+      "entityVersion": "2.0",
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "object": {
+            "extends": "yard.Slot",
+            "name": "yard.Pit",
+            "properties": {
+              "code": {
+                "type": {
+                  "hi": 1000,
+                  "kind": "int",
+                  "lo": 0
+                }
+              }
+            },
+            "scope": [
+              "org",
+              "environment"
+            ],
+            "version": "1.0.0"
+          }
+        }
+      },
+      "objectType": {
+        "extends": "yard.Slot",
+        "name": "yard.Pit",
+        "properties": [
+          {
+            "id": "code",
+            "type": {
+              "kind": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "scope": {
+      "environmentId": "dev",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "yard.Cold.entity",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "entity",
+    "lifecycle": "draft",
+    "name": "Cold",
+    "namespace": "yard",
+    "payload": {
+      "entityVersion": "2.0",
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "object": {
+            "extends": "yard.Bay",
+            "markings": [
+              "yard.private"
+            ],
+            "name": "yard.Cold",
+            "properties": {},
+            "scope": [
+              "org",
+              "environment"
+            ],
+            "version": "1.0.0"
+          }
+        }
+      },
+      "objectType": {
+        "extends": "yard.Bay",
+        "markings": [
+          "yard.private"
+        ],
+        "name": "yard.Cold",
+        "properties": []
+      }
+    },
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "scope": {
+      "environmentId": "dev",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "yard.Frost.entity",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "entity",
+    "lifecycle": "draft",
+    "name": "Frost",
+    "namespace": "yard",
+    "payload": {
+      "entityVersion": "2.0",
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "object": {
+            "extends": "yard.Cold",
+            "name": "yard.Frost",
+            "properties": {},
+            "scope": [
+              "org",
+              "environment"
+            ],
+            "version": "1.0.0"
+          }
+        }
+      },
+      "objectType": {
+        "extends": "yard.Cold",
+        "name": "yard.Frost",
+        "properties": []
+      }
+    },
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "scope": {
+      "environmentId": "dev",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "yard.look.action",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "action",
+    "lifecycle": "draft",
+    "name": "look",
+    "namespace": "yard",
+    "payload": {
+      "access": {
+        "artifactId": "yard.desk.policy",
+        "version": "1.0.0"
+      },
+      "actionId": "yard.look",
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "action": {
+            "access": "yard.desk",
+            "contract": {
+              "actionId": "yard.look",
+              "actionVersion": "2",
+              "bindings": [
+                {
+                  "mode": "pin",
+                  "name": "case",
+                  "objectType": "yard.Case"
+                }
+              ]
+            },
+            "preconditions": [
+              {
+                "payload": {},
+                "refusal": "yard.never",
+                "rule": {
+                  "output": {
+                    "kind": "bool"
+                  },
+                  "params": {},
+                  "program": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "kind": "exists",
+                            "path": {
+                              "alias": "case",
+                              "hops": [
+                                "bay"
+                              ],
+                              "property": "code"
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 1,
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "bool",
+                              "value": false
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        },
+                        {
+                          "id": 2,
+                          "op": {
+                            "fun": "and",
+                            "kind": "bin",
+                            "lhs": 0,
+                            "rhs": 1
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        }
+                      ],
+                      "result": 2
+                    },
+                    "params": []
+                  },
+                  "ruleId": "yard.look.refuse.0",
+                  "ruleVersion": "3",
+                  "slice": [
+                    {
+                      "key": "triggerObject",
+                      "name": "case",
+                      "objectType": "yard.Case"
+                    }
+                  ]
+                }
+              }
+            ],
+            "refusals": [
+              "yard.never"
+            ],
+            "scope": [
+              "org",
+              "environment"
+            ],
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "case",
+                "objectType": "yard.Case"
+              }
+            ],
+            "writes": [
+              {
+                "binding": "case",
+                "objectType": "yard.Case",
+                "property": "seen",
+                "rule": {
+                  "output": {
+                    "kind": "bool"
+                  },
+                  "params": {},
+                  "program": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "kind": "exists",
+                            "path": {
+                              "alias": "case",
+                              "hops": [
+                                "bay"
+                              ],
+                              "property": "code"
+                            }
+                          },
+                          "ty": {
+                            "kind": "bool"
+                          }
+                        }
+                      ],
+                      "result": 0
+                    },
+                    "params": []
+                  },
+                  "ruleId": "yard.look.write.case.seen",
+                  "ruleVersion": "3",
+                  "slice": [
+                    {
+                      "key": "triggerObject",
+                      "name": "case",
+                      "objectType": "yard.Case"
+                    }
+                  ]
+                }
+              },
+              {
+                "binding": "case",
+                "objectType": "yard.Case",
+                "property": "copied",
+                "rule": {
+                  "output": {
+                    "inner": {
+                      "hi": 1000,
+                      "kind": "int",
+                      "lo": 0
+                    },
+                    "kind": "option"
+                  },
+                  "params": {},
+                  "program": {
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "case",
+                              "hops": [
+                                "bay"
+                              ],
+                              "property": "code"
+                            }
+                          },
+                          "ty": {
+                            "inner": {
+                              "hi": 1000,
+                              "kind": "int",
+                              "lo": 0
+                            },
+                            "kind": "option"
+                          }
+                        }
+                      ],
+                      "result": 0
+                    },
+                    "params": []
+                  },
+                  "ruleId": "yard.look.write.case.copied",
+                  "ruleVersion": "3",
+                  "slice": [
+                    {
+                      "key": "triggerObject",
+                      "name": "case",
+                      "objectType": "yard.Case"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "refusals": [
+            {
+              "category": "precondition",
+              "code": "yard.never"
+            }
+          ]
+        }
+      },
+      "idempotent": false,
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "additionalProperties": false,
+            "properties": {
+              "case": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "case"
+            ],
+            "type": "object"
+          },
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "ledgered": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "scopeRequired": [
+        "orgId",
+        "environmentId"
+      ],
+      "writes": [
+        {
+          "change": "modified",
+          "entityKind": "yard.Case"
+        }
+      ]
+    },
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "scope": {
+      "environmentId": "dev",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "yard.desk.policy",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "policy",
+    "lifecycle": "draft",
+    "name": "desk",
+    "namespace": "yard",
+    "payload": {
+      "accessVersion": "0.1",
+      "extensions": {
+        "norn.v2/1.0.0": {
+          "access": {
+            "policyId": "yard.desk",
+            "reveal": {
+              "auditor": [
+                "yard.private"
+              ]
+            },
+            "roles": [
+              "clerk",
+              "auditor"
+            ],
+            "version": "1.0.0"
+          },
+          "declared": true,
+          "domain": {
+            "access": "yard.desk",
+            "namespace": "yard",
+            "scope": [
+              "org",
+              "environment"
+            ],
+            "version": "1.0.0"
+          }
+        }
+      },
+      "policyId": "yard.desk",
+      "rules": [
+        {
+          "actions": [
+            "yard.look"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "clerk",
+                  "auditor"
+                ]
+              }
+            }
+          ],
+          "resourceType": "yard.Case",
+          "ruleId": "look",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "norn.read"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "clerk",
+                  "auditor"
+                ]
+              }
+            }
+          ],
+          "resourceType": "yard.Case",
+          "ruleId": "read_Case",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "norn.read"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "clerk",
+                  "auditor"
+                ]
+              }
+            }
+          ],
+          "resourceType": "yard.Bay",
+          "ruleId": "read_Bay",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "norn.read"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "clerk",
+                  "auditor"
+                ]
+              }
+            }
+          ],
+          "resourceType": "yard.Slot",
+          "ruleId": "read_Slot",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "norn.read"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "clerk",
+                  "auditor"
+                ]
+              }
+            }
+          ],
+          "resourceType": "yard.Cold",
+          "ruleId": "read_Cold",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "norn.read"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "clerk",
+                  "auditor"
+                ]
+              }
+            }
+          ],
+          "resourceType": "yard.Frost",
+          "ruleId": "read_Frost",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "norn.read"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "clerk",
+                  "auditor"
+                ]
+              }
+            }
+          ],
+          "resourceType": "yard.Pit",
+          "ruleId": "read_Pit",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "norn.read"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "clerk",
+                  "auditor"
+                ]
+              }
+            }
+          ],
+          "resourceType": "yard.Purse",
+          "ruleId": "read_Purse",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "norn.reveal"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "auditor"
+                ]
+              }
+            },
+            {
+              "marking": {
+                "anyOf": [
+                  "yard.private"
+                ]
+              }
+            }
+          ],
+          "resourceType": "norn.Marking",
+          "ruleId": "reveal",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        }
+      ]
+    },
+    "provenance": {
+      "source": "authoring_sdk"
+    },
+    "scope": {
+      "environmentId": "dev",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  }
+]

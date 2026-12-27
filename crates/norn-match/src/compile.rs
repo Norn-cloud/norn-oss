@@ -34,6 +34,13 @@ pub enum EvalStep {
     NoMatch,
 }
 
+#[doc = r"```compile_fail,E0451
+use norn_match::{CompiledMatch, eval_match};
+fn bypass(seed: CompiledMatch) {
+    let forged = CompiledMatch { root: u32::MAX, ..seed };
+    let _ = eval_match(&forged, &[], |_| true);
+}
+```"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledMatch {
     collect: bool,
@@ -91,10 +98,8 @@ impl Builder<'_> {
         if let Some(id) = self.memo.get(&key) {
             return Ok(*id);
         }
-        self.expansions = self.expansions.saturating_add(1);
-        if self.expansions > self.max_nodes {
-            return Err(self.too_large());
-        }
+        self.expansions = crate::soundness::reserve_expansion(self.expansions, self.max_nodes)
+            .ok_or_else(|| self.too_large())?;
         let id = if self.collect {
             self.expand_collect(rows, context)?
         } else {

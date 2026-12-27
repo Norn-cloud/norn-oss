@@ -16,6 +16,7 @@ pub mod law_flow;
 pub mod link_fields;
 mod obligations;
 mod presentation;
+mod prose;
 pub(crate) use obligations::laws;
 mod view;
 
@@ -66,6 +67,7 @@ pub mod codes {
     pub const MC_LAW_VIOLATION: &str = "v2.mc.law_violation";
     pub const MC_STRANDED_LINEAR: &str = "v2.mc.stranded_linear";
     pub const MC_DEADLOCK: &str = "v2.mc.deadlock";
+    pub const PROSE_NO_EDITOR: &str = "v2.prose.no_editor";
 }
 
 pub(crate) enum Unfit {
@@ -220,6 +222,7 @@ pub(crate) fn check_scoped(
             }
         }
     }
+    prose::check(&declared, candidate_start, &world, &mut out);
     coverage::check(&declared, &world, &mut out);
     goal::check(&declared, &world, views, &mut out);
     if has_connector {
@@ -284,6 +287,7 @@ struct World {
     undeclared: BTreeMap<String, Vec<(String, MarkingId)>>,
     actions: BTreeMap<String, Value>,
     governed: BTreeMap<String, Vec<GovernedLaw>>,
+    compared: BTreeSet<String>,
     policies: BTreeMap<String, Grants>,
     declassifies: BTreeMap<String, Grants>,
 }
@@ -328,6 +332,32 @@ impl Audit<'_> {
             endorse_granted: self.grants.keys().any(|marking| grants_endorse(marking)),
         }
     }
+}
+
+fn compared_types<'a>(
+    declared: &[(&ArtifactEnvelope, Value)],
+    contracts: &MarkingContracts,
+    objects: impl Iterator<Item = &'a String>,
+) -> BTreeSet<String> {
+    let stated: BTreeSet<String> = declared
+        .iter()
+        .filter(|(_, payload)| {
+            payload
+                .pointer(EXT)
+                .is_some_and(|ext| !array(at(ext, "/noOverlap")).is_empty())
+        })
+        .filter_map(|(_, payload)| law_flow::entity_object_shape(payload))
+        .map(|(name, _)| name)
+        .collect();
+    objects
+        .filter(|name| {
+            contracts
+                .kinds(name)
+                .into_iter()
+                .any(|kind| stated.contains(kind))
+        })
+        .cloned()
+        .collect()
 }
 
 impl World {
@@ -410,6 +440,7 @@ impl World {
             .keys()
             .map(|name| (name.clone(), contracts.carried_by(name)))
             .collect();
+        let compared = compared_types(declared, &contracts, objects.keys());
         Self {
             catalog,
             every,
@@ -419,6 +450,7 @@ impl World {
             undeclared,
             actions,
             governed,
+            compared,
             policies,
             declassifies,
         }
@@ -1153,12 +1185,21 @@ fn grants(rules: &[AccessRule]) -> Grants {
     out
 }
 
-fn granted(grants: &Grants, marking: &str) -> bool {
+fn covering(marking: &str) -> impl Iterator<Item = &str> {
     marking
         .match_indices('.')
-        .filter_map(|(dot, _)| marking.get(..dot))
+        .filter_map(move |(dot, _)| marking.get(..dot))
         .chain([marking])
-        .any(|prefix| grants.contains_key(prefix))
+}
+
+fn granted(grants: &Grants, marking: &str) -> bool {
+    covering(marking).any(|prefix| grants.contains_key(prefix))
+}
+
+fn holds(grants: &Grants, marking: &str, role: &str) -> bool {
+    covering(marking)
+        .filter_map(|prefix| grants.get(prefix))
+        .any(|roles| roles.contains(role))
 }
 
 pub(crate) fn valid_decision_capability(action: &Value) -> bool {

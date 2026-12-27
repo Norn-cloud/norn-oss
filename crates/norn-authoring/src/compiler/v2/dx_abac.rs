@@ -184,6 +184,12 @@ fn maker_checker(
     }
     let field_node = record.require("requesterField")?;
     let field = scope.string(field_node)?;
+    super::dx_prose::refuse(
+        registry.object(&primary.object_type.0),
+        field,
+        "a maker-checker requester",
+        field_node,
+    )?;
     if !matches!(
         property(registry, &primary.object_type, field),
         Some(CoreType::Text { .. })
@@ -211,34 +217,36 @@ fn rule(scope: &Scope, registry: &Registry, node: P<Node>) -> Result<AbacRuleDec
         &["roles", "resource"],
     )?;
     let roles = names(scope, record.require("roles")?)?;
-    let mut actions = Vec::new();
+    let mut actions: Vec<String> = Vec::new();
     let mut resource_type: Option<ObjectTypeName> = None;
     let mut global = None;
     if let Some(list) = record.get("actions") {
         for item in scope.list(list)? {
-            let action = action_ref(scope, registry, item)?;
-            let binding = primary(registry, &action, item)?;
-            if binding.mode == BindingMode::Produce {
-                return Err(access_error(
-                    item,
-                    "an abac rule cannot govern an action that creates its primary record",
-                ));
+            let known = actions.len();
+            super::dx_prose::action_refs(scope, registry, item, &mut actions)?;
+            for action in actions.iter().skip(known) {
+                let binding = primary(registry, action, item)?;
+                if binding.mode == BindingMode::Produce {
+                    return Err(access_error(
+                        item,
+                        "an abac rule cannot govern an action that creates its primary record",
+                    ));
+                }
+                if registry.locals.global_actions.contains(action) {
+                    global = Some(item);
+                }
+                let object_type = binding.object_type.clone();
+                if resource_type
+                    .as_ref()
+                    .is_some_and(|seen| *seen != object_type)
+                {
+                    return Err(access_error(
+                        item,
+                        "every action of one abac rule governs the same primary object type",
+                    ));
+                }
+                resource_type = Some(object_type);
             }
-            if registry.locals.global_actions.contains(&action) {
-                global = Some(item);
-            }
-            let object_type = binding.object_type.clone();
-            if resource_type
-                .as_ref()
-                .is_some_and(|seen| *seen != object_type)
-            {
-                return Err(access_error(
-                    item,
-                    "every action of one abac rule governs the same primary object type",
-                ));
-            }
-            resource_type = Some(object_type);
-            actions.push(action);
         }
     }
     let reads = record.get("reads");
@@ -274,6 +282,12 @@ fn rule(scope: &Scope, registry: &Registry, node: P<Node>) -> Result<AbacRuleDec
     let mut principal = BTreeMap::new();
     let conditions = record.require("resource")?;
     for (name, value, prop) in scope.entries(conditions)? {
+        super::dx_prose::refuse(
+            registry.object(&resource_type.0),
+            name,
+            "an access condition",
+            prop,
+        )?;
         let ty = property(registry, &resource_type, name);
         if scope.deref(value).kind() == Kind::ObjectLiteralExpression {
             if !matches!(ty, Some(CoreType::Text { .. } | CoreType::Enum { .. })) {

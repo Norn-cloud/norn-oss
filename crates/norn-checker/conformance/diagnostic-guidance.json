@@ -3004,6 +3004,10 @@
     "fix": "Add an action that consumes the object from the state the trace leaves it in."
   },
   {
+    "code": "v2.prose.no_editor",
+    "fix": "Grant Norn.edits(Object, \"field\") to a role in the domain's Norn.access policy, state roles that may use every action, or declare the field T.text. For a protected field, also give each role that edits it the marking in declassify and reveal."
+  },
+  {
     "code": "verification.analysis.advisory",
     "fix": "Inspect the named artifact and the evidence for the finding."
   },

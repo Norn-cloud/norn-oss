@@ -10,7 +10,9 @@ use tsrs_core::P;
 
 use super::anf::{Core, Env, LexicalScope};
 use super::core_ty;
-use super::dx::{Registry, local_id, name_error, object_ref, rule_payload, value_type};
+use super::dx::{
+    Registry, declared_property, local_id, name_error, object_ref, rule_payload, value_type,
+};
 use super::dx_effects::{ID_TYPE, Transfer, bound_target, is_ctx_member};
 use super::lambda::{Lambda, input_uses, lambda};
 use super::model::{
@@ -107,6 +109,7 @@ pub(super) fn action(
         }
         inputs.insert(field, ID_TYPE);
     }
+    let money = money_inputs(scope, registry, &record, &decide, &targets)?;
     let system = super::dx_effects::system_params(&decide);
     let mut params = inputs.clone();
     params.extend(system.clone());
@@ -124,6 +127,7 @@ pub(super) fn action(
         objects: &registry.objects,
         base_objects: &registry.base_objects,
         settings: &registry.locals.settings,
+        money: Some(&money),
     };
     let lowered = lower(scope, &env, &action_id, targets, refuses, moves)?;
     let read = read_aliases(&lowered);
@@ -138,7 +142,7 @@ pub(super) fn action(
     let slice = slice(registry, &bindings, &read, &written);
     let access = parse_action_access(scope, &record, domain)?;
     let commands = super::dx_effects::commands(scope, &record, &inputs, &bindings)?;
-    let finished = finish(lowered, &params, &slice);
+    let mut finished = finish(lowered, &params, &slice);
     let timers = super::dx_effects::timers(scope, registry, &record, &bindings, &finished.writes)?;
     let mut link_writes = bound;
     link_writes.extend(finished.links);
@@ -152,6 +156,19 @@ pub(super) fn action(
         preflight_only: flag(scope, &record, "preflightOnly")?,
         global: flag(scope, &record, "global")?,
     };
+    let blanks = super::dx_prose::blanks(
+        registry,
+        &contract,
+        &params,
+        &slice,
+        &finished.writes,
+        receipt.as_ref(),
+        spec,
+    )?;
+    for (write, core) in blanks {
+        finished.cores.push((write.rule.rule_id.clone(), core));
+        finished.writes.push(write);
+    }
     let (decision_basis, count_binding) = match record.get("decisionBasis") {
         Some(node) if scope.deref(node).kind() == Kind::ObjectLiteralExpression => {
             let (basis, binding) =
@@ -202,6 +219,7 @@ pub(super) fn action(
         decision_basis,
         count_binding,
         authority,
+        prose: None,
     };
     if decl.authority.is_some() {
         decl.system_params.insert(
@@ -758,6 +776,37 @@ fn inputs(
         }
     }
     Ok(schema)
+}
+
+fn money_inputs(
+    scope: &Scope,
+    registry: &Registry,
+    record: &Record,
+    decide: &Lambda,
+    targets: &[Target],
+) -> Result<BTreeSet<String>, CompileError> {
+    let mut out = BTreeSet::new();
+    if let Some(node) = record.get("input") {
+        for (name, value, _) in scope.entries(node)? {
+            if declared_property(scope, registry, Scope::unwrap(value))
+                .is_some_and(|prop| prop.contract.currency_source.is_some())
+            {
+                out.insert(name.to_owned());
+            }
+        }
+    }
+    for target in targets {
+        if let Some(segments) = decide.ctx_path(target.value)
+            && let ["input", name] = segments.as_slice()
+            && registry
+                .local_or_base_object(&target.object_type.0)
+                .and_then(|decl| decl.properties.get(&target.property))
+                .is_some_and(|prop| prop.contract.currency_source.is_some())
+        {
+            out.insert((*name).to_owned());
+        }
+    }
+    Ok(out)
 }
 
 fn refuses(

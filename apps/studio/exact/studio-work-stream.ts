@@ -3,8 +3,8 @@ import { analyticalIntent, routeIntent } from "./studio-intent-router.ts"
 import { rankedDirectory, reviewEntry } from "./lookup.ts"
 import { previewMatches, parseIntent, type IntentAction } from "./studio-intent-composer.ts"
 import { permit, stamp } from "./work-actions.ts"
-import type { WorkAdapter } from "./work-items.ts"
-import { openWork, type Send } from "./work-session.ts"
+import { AccessEnded, type WorkAdapter } from "./work-items.ts"
+import { accessEnded, hideProtected, openWork, type Send } from "./work-session.ts"
 
 function phrases(label:string) {
   return label.trim().toLowerCase() === "send" ? [label,"sent"] : [label]
@@ -61,17 +61,27 @@ export async function workDirectory(send:Send, adapters:readonly WorkAdapter[], 
 }
 
 export async function workStream(send:Send, adapters:readonly WorkAdapter[], page:string, pin:string, record:string) {
-  const work = await openWork(send,adapters,page,pin)
+  const revoked = (sequence = -1) => {
+    hideProtected()
+    return {state:"revoked",sequence}
+  }
+  const work = await openWork(send,adapters,page,pin).catch((error:unknown) => {
+    if (error instanceof AccessEnded) return
+    throw error
+  })
+  if (!work) return revoked()
   const path = "/v1/subscribe?" + new URLSearchParams({page,record})
   const request = {
     headers:{accept:"text/event-stream"},
-    exactStream(event:{type:string; data:unknown}) {
-      if (event.type !== "message") return {state:"revoked",sequence:-1}
+    exactStream(event:{type:string; data:unknown; kind?:string; status?:number}) {
+      if (event.type === "error" && ["Network","Timeout","Response"].includes(event.kind ?? "") && !accessEnded(event.status ?? 0))
+        throw Error("Live connection lost")
+      if (event.type !== "message") return revoked()
       if (typeof event.data !== "string") throw Error("Stream unavailable")
       const {state,sequence} = JSON.parse(event.data)
       if (!["current","offline","behind","revoked"].includes(state) || !Number.isSafeInteger(sequence))
         throw Error("Invalid update")
-      return {state,sequence}
+      return state === "revoked" ? revoked(sequence) : {state,sequence}
     },
   }
   return work.request(path,request)

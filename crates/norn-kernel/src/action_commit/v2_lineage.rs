@@ -8,12 +8,13 @@ use crate::decision_commit::TypeCatalog;
 
 use super::super::receipt::{ActionReferenceReads, ActionWriteLineage};
 use super::super::types::ACTION_CALL_TYPE;
+use super::super::v2_labels::Traced;
 use super::Bound;
 use super::rules::{LinkLog, Snapshot};
 
 pub(super) fn fence<E, C, I>(
     commit: &mut CellCommit<E, C, I>,
-    (rows, _): &Snapshot,
+    (rows, ..): &Snapshot,
     bound: &[Bound],
     log: &LinkLog,
 ) {
@@ -81,6 +82,43 @@ fn operands(
         .collect()
 }
 
+fn inherited(summary: &IfcSummary) -> LabelExpr {
+    LabelExpr::Join {
+        parts: std::iter::once(summary.write_set_pc.clone())
+            .chain(summary.implicit_reads.iter().map(|read| read.label.clone()))
+            .collect(),
+    }
+}
+
+pub(super) fn beyond_empty(
+    traced: &BTreeMap<ReadPath, Traced>,
+    summary: &IfcSummary,
+    every_field: bool,
+) -> BTreeSet<String> {
+    let inherited = inherited(summary);
+    let mut deciding = Vec::new();
+    paths(&inherited, &mut deciding);
+    traced
+        .iter()
+        .filter(|(_, read)| read.empty.is_some())
+        .flat_map(|(path, read)| {
+            let field = deciding.contains(&path).then_some(&read.beyond.field);
+            let every = every_field.then_some(&read.beyond.every);
+            [Some(&read.beyond.record), field, every]
+        })
+        .flatten()
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+fn deciding(
+    rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>,
+    summary: &IfcSummary,
+) -> Vec<(FactExpectation, Vec<String>)> {
+    operands(&inherited(summary), rows)
+}
+
 pub(super) fn proof<E, C, I>(
     catalog: &TypeCatalog<'_>,
     commit: &CellCommit<E, C, I>,
@@ -91,12 +129,7 @@ pub(super) fn proof<E, C, I>(
     if summary.writes.len() != targets.len() {
         return None;
     }
-    let inherited = LabelExpr::Join {
-        parts: std::iter::once(summary.write_set_pc.clone())
-            .chain(summary.implicit_reads.iter().map(|read| read.label.clone()))
-            .collect(),
-    };
-    let counter = operands(&inherited, rows);
+    let counter = deciding(rows, summary);
     let values = summary
         .writes
         .iter()
@@ -138,5 +171,6 @@ pub(super) fn proof<E, C, I>(
         laws_digest,
         cleared_link_markings: BTreeSet::new(),
         action_call_markings: BTreeSet::new(),
+        result_sources: None,
     })
 }

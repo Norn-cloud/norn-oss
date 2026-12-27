@@ -31,7 +31,9 @@ use crate::codec::{canonical_json, hash_json};
 #[cfg(feature = "native")]
 use crate::engine::NativeEngine;
 use crate::engine::{DefaultEngine, SqlEngine, SqlValue, params};
-use crate::engine_release::{JOINED_MARKINGS_VERSION, LINK_ORDER_VERSION, OPENED_REPORTS_VERSION};
+use crate::engine_release::{
+    JOINED_MARKINGS_VERSION, LINK_ORDER_VERSION, OPENED_REPORTS_VERSION, RESULT_SOURCES_VERSION,
+};
 use crate::error::CellError;
 use crate::export_journal;
 use crate::model::{Model, ModelDefinitionSnapshot};
@@ -155,6 +157,7 @@ store_dto! {
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_value_reads: Vec<norn_kernel::FactExpectation>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_events: Vec<u64>,
         #[serde(default, skip_serializing_if = "BTreeSet::is_empty")] pub marking_action_call_labels: BTreeSet<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub result_sources: Option<norn_kernel::action_commit::v2_exec::ResultSources>,
         #[serde(default)] pub facts: Vec<FactChange>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub marking_declassifications: Vec<MarkingDeclassification>,
         #[serde(default)] pub links: Vec<LinkChange>,
@@ -2192,6 +2195,10 @@ impl<E: SqlEngine> HostStore<E> {
             if opens_reports {
                 crate::engine_release::raise_stamp(&self.conn, OPENED_REPORTS_VERSION)?;
             }
+            let names_sources = effective_batch.result_sources.is_some();
+            if names_sources {
+                crate::engine_release::raise_stamp(&self.conn, RESULT_SOURCES_VERSION)?;
+            }
             let record_storage_version = match origin {
                 CommitOrigin::Retained(r) => r.storage_version.as_option(),
                 CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => {
@@ -2199,6 +2206,7 @@ impl<E: SqlEngine> HostStore<E> {
                         (joined_markings.get(), JOINED_MARKINGS_VERSION),
                         (writer.link_order_needed, LINK_ORDER_VERSION),
                         (opens_reports, OPENED_REPORTS_VERSION),
+                        (names_sources, RESULT_SOURCES_VERSION),
                     ]))
                 }
             };

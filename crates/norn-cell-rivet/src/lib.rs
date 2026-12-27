@@ -14,8 +14,6 @@ pub mod analytics_actor;
 pub mod blob_store;
 #[doc = "`pub mod config`"]
 pub mod config;
-#[doc = "`pub mod crdt_seal`"]
-pub mod crdt_seal;
 #[doc = "`pub mod engine`"]
 pub mod engine;
 #[doc = "`pub mod git_actor`"]

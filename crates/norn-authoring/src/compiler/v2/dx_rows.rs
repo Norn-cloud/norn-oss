@@ -101,6 +101,7 @@ fn naming_series(
         Some(property) => member(scope, property)?,
         None => SERIES_PROPERTY,
     };
+    super::dx_prose::refuse(Some(&*decl), property, "a naming series", node)?;
     match decl.properties.get(property) {
         Some(PropertyDecl {
             ty: CoreType::Text { .. },
@@ -124,7 +125,7 @@ fn naming_series(
                         max_bytes: SERIES_BYTES,
                     },
                     markings: Vec::new(),
-                    collaborative: None,
+                    prose: false,
                 },
             );
         }
@@ -176,6 +177,7 @@ fn owned_rows(
     }
     let row_id = child_member(scope, &record, "rowId", "row_id")?;
     let order = child_member(scope, &record, "order", "position")?;
+    super::dx_prose::refuse(Some(child), row_id, "a row key", prop)?;
     let row_ok = matches!(
         child.properties.get(row_id).map(|property| &property.ty),
         Some(CoreType::Text { .. })

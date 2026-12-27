@@ -303,7 +303,9 @@ pub(crate) fn check_verus_manifest(root: &Path, files: &[Entry]) -> Result<Vec<V
             && Path::new(p)
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("rs"))
-            && read_if_file(root, p)?.is_some_and(|t| t.contains("verus!"))
+            && read_if_file(root, p)?.is_some_and(|t| {
+                t.contains("verus!") || t.contains("verus_spec") || t.contains("verus_verify")
+            })
         {
             discovered.insert(p.to_owned());
         }
@@ -312,14 +314,14 @@ pub(crate) fn check_verus_manifest(root: &Path, files: &[Entry]) -> Result<Vec<V
         push(
             &mut out,
             VERUS_MANIFEST_GUARD,
-            format!("{m}: missing `verus!` block"),
+            format!("{m}: missing Verus block or attribute"),
         );
     }
     for e in discovered.difference(&manifest_set) {
         push(
             &mut out,
             VERUS_MANIFEST_GUARD,
-            format!("{e}: unlisted `verus!` block"),
+            format!("{e}: unlisted Verus block or attribute"),
         );
     }
     Ok(out)

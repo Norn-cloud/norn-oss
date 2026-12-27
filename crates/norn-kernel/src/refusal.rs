@@ -275,9 +275,10 @@ impl<X> DecisionRefusal<X> {
             | Self::ImmutableStateWrite { .. }
             | Self::AccountingPosting { .. }
             | Self::InvariantViolation { .. } => RefusalCategory::Precondition,
-            Self::IdentityCollision { .. } | Self::Stale { .. } | Self::NotPending { .. } => {
-                RefusalCategory::Conflict
-            }
+            Self::IdentityCollision { .. }
+            | Self::Stale { .. }
+            | Self::Conflict { .. }
+            | Self::NotPending { .. } => RefusalCategory::Conflict,
             Self::EnvelopeExceeded { .. }
             | Self::IdentifierTooLong { .. }
             | Self::TurnEnvelopeExceeded { .. }
@@ -309,7 +310,7 @@ impl<X> Refusable for DecisionRefusal<X> {
         {
             refusal.reason = Some(invariant_reason(key, owner, version, id, outcome));
         }
-        refusal.retryable = matches!(self, Self::Stale { .. });
+        refusal.retryable = matches!(self, Self::Stale { .. } | Self::Conflict { .. });
         refusal
     }
 }

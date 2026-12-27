@@ -476,6 +476,11 @@ fn built_in_records_are_refused_on_every_public_read() -> Test {
                     assert_eq!(denied.get("code"), Some(&json!("authz.denied")));
                     answers.push(denied);
                 }
+                let asked = json!({"property": "transition", "idempotencyKey": "once"});
+                for id in [recorded, "absent"] {
+                    let path = format!("{list}/{id}/reveal");
+                    answers.push(call(role, &path, &asked.to_string(), 403)?);
+                }
                 assert!(answers.windows(2).all(|pair| pair.first() == pair.last()));
             }
             let definitions = call(role, "/v1/definitions", "", 200)?;
