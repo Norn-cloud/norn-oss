@@ -2685,4 +2685,194 @@ mod tests {
         }
         Ok(())
     }
+
+    const MAIN_CDA3ECCF90_FIXTURE: &str = include_str!("../tests/agent_state_cda3eccf90.json");
+
+    #[derive(Deserialize)]
+    struct MainCda3eccf90Ledger {
+        scope: CellScope,
+        sequence: u64,
+        agents: BTreeMap<String, Agent>,
+        leases: BTreeMap<String, TaskLease>,
+        jobs: BTreeMap<String, WakeJob>,
+        proposals: BTreeMap<String, (ProposalReceipt, String)>,
+    }
+
+    impl Memory {
+        async fn snapshot(&self) -> (u64, Vec<(u32, Vec<u8>)>) {
+            let state = self.0.lock().await;
+            (
+                state.head,
+                state
+                    .pages
+                    .iter()
+                    .map(|(&pgno, page)| (pgno, page.bytes.clone()))
+                    .collect(),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn migrates_fixed_main_cda3eccf90_fixture_and_preserves_all_state() -> Result<()> {
+        let actor = actor();
+        let raw = MAIN_CDA3ECCF90_FIXTURE.trim();
+        let parsed: MainCda3eccf90Ledger = serde_json::from_str(raw)?;
+        assert_eq!(parsed.scope, actor.scope);
+        assert_eq!(
+            (
+                parsed.sequence,
+                parsed.agents.len(),
+                parsed.leases.len(),
+                parsed.jobs.len(),
+                parsed.proposals.len(),
+            ),
+            (3, 2, 1, 4, 1)
+        );
+
+        let db = database(Arc::default()).await?;
+        db.batch(
+            "CREATE TABLE agent_state(id INTEGER PRIMARY KEY CHECK(id=1), ledger TEXT NOT NULL)",
+        )
+        .await?;
+        db.run(
+            "INSERT INTO agent_state(id, ledger) VALUES(1, ?1)".to_owned(),
+            Some(vec![text(raw)]),
+        )
+        .await?;
+        migrate(&db, &actor).await?;
+        migrate(&db, &actor).await?;
+
+        let store = Store {
+            actor: &actor,
+            tx: &db,
+        };
+        let status = store.status(100).await?;
+        assert_eq!(
+            (
+                status.agents,
+                status.leases,
+                status.ready,
+                status.proposals,
+                status.next_alarm_ms,
+            ),
+            (2, 1, 1, 1, Some(1200))
+        );
+        assert_eq!(
+            scalar(&db, "SELECT sequence FROM _norn_agent_meta WHERE id=1").await?,
+            ColumnValue::Text("3".into())
+        );
+        assert_eq!(
+            scalar(&db, "SELECT ledger FROM agent_state WHERE id=1").await?,
+            ColumnValue::Text(MIGRATED.into())
+        );
+
+        let done_id = sha256_hex(b"done-key");
+        let (expected_receipt, expected_body) = parsed
+            .proposals
+            .get(&done_id)
+            .ok_or_else(|| anyhow!("missing fixture proposal"))?;
+        let proposal = AgentProposal {
+            dispatch: expected_receipt.dispatch.clone(),
+            content: expected_body.clone(),
+        };
+        let replayed = store
+            .apply(&Allow, Command::Propose(proposal.clone()), 100)
+            .await?;
+        assert_eq!(
+            serde_json::from_slice::<ProposalReceipt>(replayed.body())?,
+            *expected_receipt
+        );
+        let denied = store
+            .apply(&NoCaller, Command::Propose(proposal.clone()), 100)
+            .await;
+        assert!(denied.is_err_and(|e| e.downcast_ref::<AgentError>() == Some(&AgentError::Denied)));
+        let mut altered = proposal;
+        altered.content.push('!');
+        let conflict = store.apply(&Allow, Command::Propose(altered), 100).await;
+        assert!(
+            conflict.is_err_and(|e| e.downcast_ref::<AgentError>() == Some(&AgentError::Conflict))
+        );
+
+        store.advance(1200).await?;
+        let advanced = store.status(1200).await?;
+        assert_eq!((advanced.ready, advanced.next_alarm_ms), (2, Some(5000)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn main_cda3eccf90_engine_refuses_migrated_store_without_modifying_bytes() -> Result<()> {
+        let actor = actor();
+        let memory = Arc::new(Memory::default());
+        let db = open(Arc::clone(&memory)).await?;
+        db.batch(
+            "CREATE TABLE _norn_host_alarm(id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER NOT NULL, retries INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE _norn_host_scope(id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL);
+             CREATE TABLE agent_state(id INTEGER PRIMARY KEY CHECK(id=1), ledger TEXT NOT NULL);",
+        )
+        .await?;
+        db.run(
+            "INSERT INTO agent_state(id, ledger) VALUES(1, ?1)".to_owned(),
+            Some(vec![text(MAIN_CDA3ECCF90_FIXTURE.trim())]),
+        )
+        .await?;
+        migrate(&db, &actor).await?;
+        db.close_and_wait().await?;
+
+        let before = memory.snapshot().await;
+        assert!(before.0 > 0);
+        assert!(before.1.first().is_some());
+
+        let old_engine_db = open(Arc::clone(&memory)).await?;
+        old_engine_db
+            .batch(
+                "CREATE TABLE IF NOT EXISTS agent_state (id INTEGER PRIMARY KEY CHECK(id = 1), ledger TEXT NOT NULL)",
+            )
+            .await?;
+        let empty_main = r#"{"scope":{"orgId":"org_agent","environmentId":"test"},"sequence":0,"agents":{},"leases":{},"jobs":{},"proposals":{}}"#;
+        old_engine_db
+            .run(
+                "INSERT OR IGNORE INTO agent_state (id, ledger) VALUES (1, ?1)".to_owned(),
+                Some(vec![text(empty_main)]),
+            )
+            .await?;
+        old_engine_db
+            .batch(
+                "CREATE TABLE IF NOT EXISTS _norn_host_alarm (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL, retries INTEGER NOT NULL, generation INTEGER NOT NULL);
+                 CREATE TABLE IF NOT EXISTS _norn_host_scope (id INTEGER PRIMARY KEY CHECK (id = 1), scope TEXT NOT NULL)",
+            )
+            .await?;
+        let ColumnValue::Text(stored) = scalar(
+            &old_engine_db,
+            "SELECT ledger FROM agent_state WHERE id = 1",
+        )
+        .await?
+        else {
+            return Err(anyhow!("missing agent_state row"));
+        };
+        assert_eq!(stored, MIGRATED);
+        assert!(serde_json::from_str::<MainCda3eccf90Ledger>(&stored).is_err());
+        old_engine_db.close_and_wait().await?;
+
+        let after = memory.snapshot().await;
+        assert_eq!(after, before);
+
+        let reopened = open(memory).await?;
+        migrate(&reopened, &actor).await?;
+        let store = Store {
+            actor: &actor,
+            tx: &reopened,
+        };
+        let status = store.status(100).await?;
+        assert_eq!(
+            (
+                status.agents,
+                status.leases,
+                status.ready,
+                status.proposals,
+                status.next_alarm_ms,
+            ),
+            (2, 1, 1, 1, Some(1200))
+        );
+        Ok(())
+    }
 }
