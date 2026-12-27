@@ -135,3 +135,58 @@ pub struct ReadEnvelope<T> {
     pub token: ReadToken,
     pub value: T,
 }
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+mod tests {
+    use crate::read_token_check::{
+        CompletenessKind, ContextMatch, ReadRequirementKind, ReadSemanticsKind, SnapshotFidelity,
+        accepts, validate_read_token,
+    };
+
+    #[test]
+    fn read_token_validation_matches_exact_and_any_laws() {
+        let mut checked = 0_usize;
+        for context_matches in [false, true] {
+            for semantics in [ReadSemanticsKind::Exact, ReadSemanticsKind::Stale] {
+                for completeness in [CompletenessKind::Complete, CompletenessKind::Partial] {
+                    for requirement in [ReadRequirementKind::Any, ReadRequirementKind::Exact] {
+                        let expected = context_matches
+                            && match requirement {
+                                ReadRequirementKind::Any => true,
+                                ReadRequirementKind::Exact => {
+                                    matches!(semantics, ReadSemanticsKind::Exact)
+                                        && matches!(completeness, CompletenessKind::Complete)
+                                }
+                            };
+                        assert_eq!(
+                            validate_read_token(
+                                context_matches,
+                                semantics,
+                                completeness,
+                                requirement,
+                            ),
+                            expected,
+                            "{context_matches} {semantics:?} {completeness:?} {requirement:?}"
+                        );
+                        checked = checked.saturating_add(1_usize);
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 16_usize);
+        for context in [ContextMatch::Matched, ContextMatch::Mismatch] {
+            for fidelity in [SnapshotFidelity::ExactComplete, SnapshotFidelity::Degraded] {
+                for requirement in [ReadRequirementKind::Any, ReadRequirementKind::Exact] {
+                    let expected = matches!(context, ContextMatch::Matched)
+                        && (matches!(requirement, ReadRequirementKind::Any)
+                            || matches!(fidelity, SnapshotFidelity::ExactComplete));
+                    assert_eq!(
+                        accepts(context, fidelity, requirement),
+                        expected,
+                        "{context:?} {fidelity:?} {requirement:?}"
+                    );
+                }
+            }
+        }
+    }
+}

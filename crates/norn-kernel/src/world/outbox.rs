@@ -491,6 +491,97 @@ mod tests {
         }
         events
     }
+    const fn expected_result_step(
+        state: OutboxState,
+        generation: u64,
+        of: u64,
+        ok: bool,
+    ) -> Result<(OutboxState, u64), OutboxRefusal> {
+        match state {
+            OutboxState::Dispatched {
+                generation: claimed,
+            }
+            | OutboxState::OutcomeUnknown {
+                generation: claimed,
+            } => {
+                if of == generation && claimed == generation {
+                    let next_state = if ok {
+                        OutboxState::Succeeded
+                    } else {
+                        OutboxState::Failed
+                    };
+                    Ok((next_state, generation))
+                } else {
+                    Err(OutboxRefusal::StaleGeneration)
+                }
+            }
+            OutboxState::ReconciliationRequired { fenced_at } => {
+                Err(OutboxRefusal::Fenced { fenced_at })
+            }
+            OutboxState::Requested
+            | OutboxState::Succeeded
+            | OutboxState::Failed
+            | OutboxState::CompensationPending { .. }
+            | OutboxState::Compensated
+            | OutboxState::Consumed { .. } => Err(OutboxRefusal::NotPending),
+        }
+    }
+    const fn expected_resolved_step(
+        state: OutboxState,
+        generation: u64,
+        of: u64,
+        ok: bool,
+    ) -> Result<(OutboxState, u64), OutboxRefusal> {
+        match state {
+            OutboxState::Requested => {
+                if of == generation {
+                    let next_state = if ok {
+                        OutboxState::Succeeded
+                    } else {
+                        OutboxState::Failed
+                    };
+                    Ok((next_state, generation))
+                } else {
+                    Err(OutboxRefusal::StaleGeneration)
+                }
+            }
+            OutboxState::ReconciliationRequired { fenced_at } => {
+                Err(OutboxRefusal::Fenced { fenced_at })
+            }
+            OutboxState::Dispatched { .. }
+            | OutboxState::Succeeded
+            | OutboxState::Failed
+            | OutboxState::OutcomeUnknown { .. }
+            | OutboxState::CompensationPending { .. }
+            | OutboxState::Compensated
+            | OutboxState::Consumed { .. } => Err(OutboxRefusal::NotPending),
+        }
+    }
+    const fn expected_reconciled_step(
+        state: OutboxState,
+        generation: u64,
+        authorized: u64,
+    ) -> Result<(OutboxState, u64), OutboxRefusal> {
+        match state {
+            OutboxState::ReconciliationRequired { fenced_at } => {
+                if authorized != generation {
+                    Err(OutboxRefusal::StaleGeneration)
+                } else if authorized > fenced_at {
+                    Ok((OutboxState::Requested, generation))
+                } else {
+                    Err(OutboxRefusal::Fenced { fenced_at })
+                }
+            }
+            OutboxState::Requested
+            | OutboxState::Dispatched { .. }
+            | OutboxState::Succeeded
+            | OutboxState::Failed
+            | OutboxState::OutcomeUnknown { .. }
+            | OutboxState::CompensationPending { .. }
+            | OutboxState::Compensated
+            | OutboxState::Consumed { .. } => Err(OutboxRefusal::NotPending),
+        }
+    }
     #[test]
     fn every_state_event_pair_keeps_the_step_laws() {
         Hegel::new(|tc| {
@@ -505,7 +596,17 @@ mod tests {
                     for &event in &events {
                         let stepped = step(state, generation, event);
                         checked = checked.saturating_add(1);
-                        if state.is_terminal() {
+                        let terminal = matches!(
+                            state,
+                            OutboxState::Compensated | OutboxState::Consumed { .. }
+                        );
+                        assert_eq!(state.is_terminal(), terminal, "{state:?}");
+                        assert_eq!(
+                            state.has_result(),
+                            matches!(state, OutboxState::Succeeded | OutboxState::Failed),
+                            "{state:?}"
+                        );
+                        if terminal {
                             assert_eq!(
                                 stepped,
                                 Err(OutboxRefusal::Terminal),
@@ -530,6 +631,18 @@ mod tests {
                                 state == OutboxState::Requested && claimed == generation,
                                 "{state:?}@{generation} {event:?}"
                             );
+                        }
+                        if let OutboxEvent::Result { generation: g, ok } = event {
+                            let expected = expected_result_step(state, generation, g, ok);
+                            assert_eq!(stepped, expected, "{state:?}@{generation} {event:?}");
+                        }
+                        if let OutboxEvent::Resolved { generation: g, ok } = event {
+                            let expected = expected_resolved_step(state, generation, g, ok);
+                            assert_eq!(stepped, expected, "{state:?}@{generation} {event:?}");
+                        }
+                        if let OutboxEvent::Reconciled { generation: g } = event {
+                            let expected = expected_reconciled_step(state, generation, g);
+                            assert_eq!(stepped, expected, "{state:?}@{generation} {event:?}");
                         }
                         if let OutboxEvent::Reissue {
                             generation: next,
@@ -653,6 +766,8 @@ mod tests {
                 (OperationKey::from_hex(&key.to_hex()), key.to_hex().len()),
                 (Some(key), 64)
             );
+            assert_eq!(key.to_string(), key.to_hex());
+            assert_eq!(OperationKey::from_hex(&key.to_string()), Some(key));
             for bad in ["", "00", &"g".repeat(64), &"A".repeat(64)] {
                 assert_eq!(OperationKey::from_hex(bad), None, "{bad:?}");
             }
