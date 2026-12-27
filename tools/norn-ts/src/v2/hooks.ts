@@ -106,9 +106,10 @@ export type SubmitResult<Out> =
   | { readonly ok: false; readonly status: "pending"; readonly decision: PendingDecision; readonly refusal: Refusal }
   | { readonly ok: false; readonly status: "refused"; readonly refusal: Refusal }
 
-/** Optional fields: `idempotencyKey`. */
+/** Optional fields: `idempotencyKey`, `openResult`. */
 export interface SubmitOptions {
   readonly idempotencyKey?: string
+  readonly openResult?: string
 }
 
 export type Settlement<Out> =

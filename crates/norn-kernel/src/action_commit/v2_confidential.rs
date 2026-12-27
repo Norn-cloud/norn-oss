@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_ir::posting::AccountingError;
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::closure::UnknownPolicy;
 use norn_ir::v2::label::{IfcSummary, IntegrityLevel, LabelSet};
 use norn_ir::{JsonValue, MarkingId, ObjectTypeName};
 
 use crate::cell_host::{
-    CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactState, FactWrite, JsonObject,
+    CellCommit, CellHost, CommitError, FactExpectation, FactKey, FactMutation, FactState,
+    FactWrite, JsonObject, LinkMarkingsLookup,
 };
 use crate::commit::{CanonicalKey, CommitModel};
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
@@ -29,6 +31,88 @@ use super::{Bound, Refused, invalid, typed, unwired};
 pub(super) enum OutcomeClearance {
     Cleared,
     Uncleared,
+}
+
+const STORE_REFUSED: &str = "commit.refused";
+const UNKNOWN_LINEAGE: &str = "norn.unknown-lineage";
+
+#[derive(Clone, Copy)]
+pub(super) struct Opening<'a> {
+    pub(super) asked: OutcomeClearance,
+    pub(super) labels: &'a LabelCatalog,
+    pub(super) clearance: &'a LabelSet,
+    pub(super) authorizer: &'a dyn ActionAuthorizer,
+}
+
+impl Opening<'_> {
+    fn covers(&self, markings: &BTreeSet<String>) -> bool {
+        let ids: Vec<MarkingId> = markings.iter().cloned().map(MarkingId).collect();
+        self.labels
+            .label(&ids)
+            .is_ok_and(|label| self.labels.flows_to(&label, self.clearance))
+    }
+
+    fn of(&self, recorded: Option<&BTreeSet<String>>) -> OutcomeClearance {
+        if recorded.is_some_and(|markings| self.covers(markings)) {
+            self.asked
+        } else {
+            OutcomeClearance::Uncleared
+        }
+    }
+
+    pub(super) fn check<X>(&self, reach: &BTreeSet<String>) -> Result<(), Refused<X>> {
+        if self.asked == OutcomeClearance::Uncleared || self.covers(reach) {
+            Ok(())
+        } else {
+            Err(typed(
+                "action.outcome_withheld",
+                RefusalCategory::Permission,
+                "the caller may not open this result",
+            ))
+        }
+    }
+}
+
+pub(super) fn reach<H: CellHost + ?Sized>(
+    host: &H,
+    decl: &ActionDecl,
+    snapshot: &Snapshot,
+    summary: &IfcSummary,
+) -> Result<BTreeSet<String>, Refused<H::Error>> {
+    let mut found = outcome_marking_ids(decl);
+    let mut rows: BTreeMap<(&FactKey, u64), BTreeSet<String>> = BTreeMap::new();
+    for (key, version) in snapshot.0.values() {
+        rows.entry((key, version.0)).or_default();
+    }
+    let deciding = lineage::deciding(&snapshot.0, summary);
+    for (read, properties) in &deciding {
+        rows.entry((&read.key, read.expected.0))
+            .or_default()
+            .extend(properties.iter().cloned());
+    }
+    for ((key, version), properties) in rows.into_iter().filter(|((_, version), _)| *version != 0) {
+        let properties: Vec<&str> = properties.iter().map(String::as_str).collect();
+        let markings = host
+            .fact_property_markings(
+                key,
+                crate::cell_host::FactVersion(version),
+                Some(&properties),
+            )
+            .map_err(super::super::host_failure)?;
+        found.extend(markings.unwrap_or_else(|| BTreeSet::from([UNKNOWN_LINEAGE.to_owned()])));
+    }
+    for key in snapshot.1.values().flatten() {
+        match host
+            .link_markings(key)
+            .map_err(super::super::host_failure)?
+        {
+            LinkMarkingsLookup::Known(markings) => found.extend(markings),
+            LinkMarkingsLookup::Unavailable => {
+                found.insert(UNKNOWN_LINEAGE.to_owned());
+            }
+        }
+    }
+    Ok(found)
 }
 
 pub(super) fn resolve_outcome_label<X>(
@@ -92,17 +176,14 @@ pub(super) fn check_beyond<X>(
 }
 
 pub(super) fn attach_outcome_markings<X>(
-    decl: &ActionDecl,
-    outcome_label: Option<&LabelSet>,
+    reach: Option<&BTreeSet<String>>,
     proof: Option<ActionReferenceReads>,
 ) -> Result<Option<ActionReferenceReads>, Refused<X>> {
-    if outcome_label.is_none() {
+    let Some(reach) = reach else {
         return Ok(proof);
-    }
+    };
     let proof = proof.ok_or_else(|| unwired("confidentialOutcome requires write lineage proof"))?;
-    Ok(Some(
-        proof.with_action_call_markings(outcome_marking_ids(decl)),
-    ))
+    Ok(Some(proof.with_action_call_markings(reach.clone())))
 }
 
 fn has_owned_rows_decl(raw: &JsonValue) -> bool {
@@ -134,6 +215,19 @@ pub(super) fn check_runtime_effects<X>(
     }
     if has_owned_rows_decl(raw) || !owned_rows.is_empty() {
         return deny("confidentialOutcome cannot mutate ownedRows");
+    }
+    let compared = |binding: &str| {
+        types
+            .get(binding)
+            .is_some_and(|ty| policy.no_overlap.contains_key(*ty))
+    };
+    if clauses.compares_records()
+        || decl.writes.iter().any(|write| compared(&write.binding))
+        || clauses
+            .transfer_sides()
+            .any(|(binding, _)| compared(binding))
+    {
+        return deny("confidentialOutcome cannot use unique or noOverlap rules");
     }
     for binding in &decl.contract.bindings {
         if binding.mode != BindingMode::Pin {
@@ -253,7 +347,7 @@ pub(super) fn project_replay<H: CellHost + ?Sized>(
     host: &H,
     record_key: &FactKey,
     outcome: ActionOutcome,
-    clearance: OutcomeClearance,
+    opening: Opening<'_>,
     current_outcome_markings: &BTreeSet<String>,
     known_version: Option<crate::cell_host::FactVersion>,
     refusals: &[RefusalDecl],
@@ -272,17 +366,21 @@ pub(super) fn project_replay<H: CellHost + ?Sized>(
         }
         ActionOutcome::Committed { .. } | ActionOutcome::Replayed { .. } => None,
     };
-    replay_for_caller(
+    let told = replay_for_caller(
         outcome,
-        clearance,
+        opening.of(markings.as_ref()),
         current_outcome_markings,
         markings.as_ref(),
         refusals,
-    )
+    );
+    if told.is_err() {
+        opening.authorizer.tells_refused_outcome();
+    }
+    told
 }
 
 fn same_outcome_markings(current: &BTreeSet<String>, recorded: Option<&BTreeSet<String>>) -> bool {
-    !current.is_empty() && recorded == Some(current)
+    !current.is_empty() && recorded.is_some_and(|recorded| recorded.is_superset(current))
 }
 
 pub(super) fn confidential_refusal_code<X>(error: &Refused<X>) -> Option<&str> {
@@ -315,6 +413,7 @@ pub(super) struct RefusalCommit<'a> {
     pub(super) snapshot: &'a Snapshot,
     pub(super) log: &'a LinkLog,
     pub(super) summary: &'a IfcSummary,
+    pub(super) reach: &'a BTreeSet<String>,
 }
 
 pub(super) fn handle_staged_refusal<H>(
@@ -325,7 +424,7 @@ pub(super) fn handle_staged_refusal<H>(
         &dyn ActionAuthorizer,
     ),
     ctx: &RefusalCommit<'_>,
-    (pre_admitted, clearance, refusals): (V2Admitted, OutcomeClearance, &[RefusalDecl]),
+    admitted: (V2Admitted, Opening<'_>, &[RefusalDecl]),
     capture: Option<&mut Option<PreparedIntent>>,
     error: Refused<H::Error>,
 ) -> Result<Option<ActionOutcome>, Refused<H::Error>>
@@ -338,6 +437,107 @@ where
     let Some(code) = confidential_refusal_code(&error).map(str::to_owned) else {
         return Err(error);
     };
+    settle_refusal(
+        (host, catalog, call, authorizer),
+        ctx,
+        admitted,
+        capture,
+        (&code, error),
+    )
+}
+
+fn refuses_for_good<H: CellHost + ?Sized>(host: &H, error: &CommitError<H::Error>) -> bool {
+    match error {
+        CommitError::Host(inner) => host.refuses_for_good(inner),
+        CommitError::AccountingPosting { reason, .. } => !matches!(
+            reason,
+            AccountingError::StaleOwnerVersion
+                | AccountingError::JournalVersionMismatch
+                | AccountingError::PeriodExceptionVersionMismatch
+                | AccountingError::SerializationFailed
+        ),
+        CommitError::NotPending { .. }
+        | CommitError::ReceiptNotAccepted { .. }
+        | CommitError::Conflict { .. }
+        | CommitError::LinkConflict { .. }
+        | CommitError::LinkReadConflict { .. }
+        | CommitError::PredicateReadConflict { .. }
+        | CommitError::ObservationAuthorization
+        | CommitError::Overflow => false,
+        CommitError::IdentityReuse
+        | CommitError::ClassifiedLinkMutation
+        | CommitError::IdentityCollision { .. }
+        | CommitError::ImmutableObject { .. }
+        | CommitError::AtomicBoundary { .. }
+        | CommitError::AtomicDeliveryBoundary { .. }
+        | CommitError::OwnedRowsProtected { .. }
+        | CommitError::DuplicateKey { .. }
+        | CommitError::DuplicateLink { .. }
+        | CommitError::IdentifierTooLong { .. }
+        | CommitError::UnsupportedLinkRead { .. }
+        | CommitError::DuplicateLinkRead { .. }
+        | CommitError::LinkReadTooLarge { .. }
+        | CommitError::InvalidLinkRead { .. }
+        | CommitError::UnsupportedPredicateRead { .. }
+        | CommitError::InvalidPredicateRead { .. }
+        | CommitError::DanglingLink { .. }
+        | CommitError::LinkTarget { .. }
+        | CommitError::LinkCardinality { .. }
+        | CommitError::LinkRequired { .. }
+        | CommitError::TypeMismatch { .. }
+        | CommitError::EffectiveValues { .. }
+        | CommitError::TraversalLimitExceeded { .. }
+        | CommitError::InvariantViolation { .. }
+        | CommitError::InvariantBudgetExceeded { .. }
+        | CommitError::InvariantModel { .. }
+        | CommitError::EventLimitExceeded { .. } => true,
+    }
+}
+
+pub(super) fn handle_store_refusal<H>(
+    at: (
+        &mut H,
+        &TypeCatalog<'_>,
+        &ActionCall<'_>,
+        &dyn ActionAuthorizer,
+    ),
+    ctx: &RefusalCommit<'_>,
+    admitted: (V2Admitted, Opening<'_>, &[RefusalDecl]),
+    error: CommitError<H::Error>,
+) -> Result<Option<ActionOutcome>, Refused<H::Error>>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+{
+    let for_good = refuses_for_good(&*at.0, &error);
+    let error = ActionRefusal::Decision(DecisionRefusal::from_commit(error));
+    if !for_good {
+        return Err(error);
+    }
+    settle_refusal(at, ctx, admitted, None, (STORE_REFUSED, error))
+}
+
+fn settle_refusal<H>(
+    (host, catalog, call, authorizer): (
+        &mut H,
+        &TypeCatalog<'_>,
+        &ActionCall<'_>,
+        &dyn ActionAuthorizer,
+    ),
+    ctx: &RefusalCommit<'_>,
+    (pre_admitted, opening, refusals): (V2Admitted, Opening<'_>, &[RefusalDecl]),
+    capture: Option<&mut Option<PreparedIntent>>,
+    (code, error): (&str, Refused<H::Error>),
+) -> Result<Option<ActionOutcome>, Refused<H::Error>>
+where
+    H: CellHost + ?Sized,
+    H::Event: From<FactEvent>,
+    H::Command: From<JsonObject>,
+    H::Input: From<JsonObject>,
+{
+    let clearance = opening.asked;
     if clearance == OutcomeClearance::Cleared && capture.is_some() {
         return Err(error);
     }
@@ -346,17 +546,20 @@ where
         ctx,
         pre_admitted,
         capture,
-        &code,
+        code,
     )?;
     match committed {
         None => Ok(None),
         Some(outcome) if clearance == OutcomeClearance::Uncleared => Ok(Some(outcome)),
-        Some(ActionOutcome::Committed { .. }) => Err(error),
+        Some(ActionOutcome::Committed { .. }) => {
+            opening.authorizer.tells_refused_outcome();
+            Err(error)
+        }
         Some(replayed @ ActionOutcome::Replayed { .. }) => project_replay(
             &*host,
             ctx.record_key,
             replayed,
-            OutcomeClearance::Cleared,
+            opening,
             &outcome_marking_ids(ctx.decl),
             None,
             refusals,
@@ -407,7 +610,7 @@ where
         &targets,
     )
     .ok_or_else(|| unwired("confidentialOutcome requires write lineage proof"))?
-    .with_action_call_markings(outcome_marking_ids(ctx.decl));
+    .with_action_call_markings(ctx.reach.clone());
     let target = commit_model.canonical_key(&ctx.trigger_row.key);
     match host.commit_v2(commit, &admitted, None, Some(proof), None) {
         Ok(receipt) => {

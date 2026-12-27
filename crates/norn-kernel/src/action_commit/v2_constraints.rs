@@ -16,6 +16,10 @@ use norn_core::persisted::parse_instant_nanos;
 type Changes<'a> = (&'a BTreeMap<FactKey, JsonObject>, &'a BTreeSet<FactKey>);
 
 impl Clauses {
+    pub(in super::super) const fn compares_records(&self) -> bool {
+        !self.unique.is_empty() || !self.no_overlap.is_empty()
+    }
+
     pub(in super::super) fn check_constraints<H: CellHost + ?Sized>(
         &self,
         host: &H,

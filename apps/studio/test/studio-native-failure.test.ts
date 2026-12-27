@@ -1,8 +1,10 @@
 import { test } from "bun:test"
 import assert from "node:assert/strict"
+import { environment } from "../../../tools/norn-ts/src/environment.ts"
 import { Arbitrary, Effect, between, checkProperty, literals } from "../../../tools/norn-ts/test/property.ts"
 import { nativeFailure } from "../scripts/studio-native-failure.ts"
 
+const raisedCases = Math.max(0, Number.parseInt(environment("NORN_TS_PROPERTY_CASES").NORN_TS_PROPERTY_CASES ?? "", 10) || 0)
 const bytes = (text: string) => new TextEncoder().encode(text)
 const detail = (failure: Error) => failure.cause instanceof Error ? failure.cause.message : ""
 const tagged = (tag: string) => Arbitrary.map(between(100_000_000, 999_999_999), n => tag + n + tag)
@@ -34,7 +36,7 @@ test("a failed native command says how it ended and what it printed, and hides s
       }
     }),
   law("secrets never appear, other values stay and long output keeps both ends", Arbitrary.all({ secret: tagged("s"), open: tagged("o"), first: tagged("f"), last: tagged("l"),
-    name: literals(["GH_TOKEN", "ADMIN_PASSWORD", "client_secret", "SERVICE_API_KEY", "NORN_CHECKPOINT_KEY", "GITHUB_PAT", "SIGNING_PASSPHRASE",
+    name: literals(["GH_TOKEN", "ADMIN_PASSWORD", "client_secret", "SERVICE_API_KEY", "SERVICE_API_KEYS", "API_KEY2", "PRIVATE_KEYS", "ACCESS_KEY3", "APIKEY", "NORN_CHECKPOINT_KEY", "GITHUB_PAT", "SIGNING_PASSPHRASE",
       "DATABASE_URL", "SESSION_COOKIE", "Bearer", "bearer"]),
     plain: literals(["HOME", "PATH", "KEYBOARD", "NORN_PATH"]), split: between(0, 11), code: literals(["", "\x1b[31m", "\x1b[0;1m", "\x1b[38:5:1m", "\x1b]8;;x\x07", "\x07"]),
     size: literals([0, 6000]), at: between(0, 6000) }),
@@ -52,4 +54,26 @@ test("a failed native command says how it ended and what it printed, and hides s
       for (const kept of [first, open, last]) assert.equal(shown.split(kept).length, 3)
       if (!size) assert.equal(shown.split("[hidden]").length, 3)
     }, 300),
-])), 30000)
+  law("overlapping and repeated secrets hide every part and keep the text around them", Arbitrary.all({ head: tagged("h"), shared: tagged("m"), tail: tagged("t"),
+    first: tagged("f"), last: tagged("l"), extra: between(0, 20), swapped: literals([true, false]), repeats: between(1, 3) }),
+    ({ head, shared, tail, first, last, extra, swapped, repeats }) => {
+      const left = "x".repeat(extra) + head + shared, right = shared + tail
+      const output = Array(repeats).fill(first + " " + left + tail + " " + last).join("\n")
+      const failure = nativeFailure("check", { exitCode: 1, stdout: bytes(output), stderr: bytes(output) }, 1,
+        swapped ? { FIRST_TOKEN: right, SECOND_TOKEN: left } : { FIRST_TOKEN: left, SECOND_TOKEN: right })
+      const kept = Array(repeats).fill(first + " [hidden] " + last).join("\n")
+      assert.equal(detail(failure), "norn check: exit 1, signal none\nstderr: " + kept + "\nstdout: " + kept)
+    }),
+  law("repeated bearer words hide every token and long gaps stay fast", Arbitrary.all({ secret: tagged("s"), first: tagged("f"), last: tagged("l"),
+    words: Arbitrary.array(literals(["Bearer", "bearer", "BEARER"]), { minLength: 1, maxLength: 4 }), gap: literals([1, 80_000]) }),
+    ({ secret, first, last, words, gap }) => {
+      const output = first + " ".repeat(gap) + words.join(" ") + " ".repeat(gap) + secret + " " + last
+      const began = performance.now()
+      const shown = detail(nativeFailure("check", { exitCode: 1, stdout: bytes(output), stderr: bytes("") }, 1, {}))
+      const elapsed = performance.now() - began
+      assert(elapsed < 200, "Hiding secrets took " + Math.round(elapsed) + " ms")
+      assert(!shown.includes(secret))
+      assert(shown.endsWith(" [hidden] " + last))
+      if (gap === 1) assert(shown.endsWith(first + " " + words[0] + " [hidden]".repeat(words.length) + " " + last))
+    }, 20),
+])), 30_000 + raisedCases * 1000)

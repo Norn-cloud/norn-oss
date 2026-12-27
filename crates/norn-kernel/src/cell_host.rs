@@ -622,6 +622,9 @@ pub trait CellHost {
     fn link_markings(&self, _key: &LinkKey) -> Result<LinkMarkingsLookup, Self::Error> {
         Ok(LinkMarkingsLookup::Unavailable)
     }
+    fn refuses_for_good(&self, _error: &Self::Error) -> bool {
+        false
+    }
     fn commit(
         &mut self,
         commit: CellCommit<Self::Event, Self::Command, Self::Input>,

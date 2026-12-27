@@ -506,6 +506,9 @@ mod confidential_outcome {
         fn reveals_marking(&self, actor: &str, marking_id: &str) -> bool {
             Authorizer::reveal(&TreasuryAuthz, actor, marking_id)
         }
+        fn opens_outcome(&self) -> bool {
+            true
+        }
         fn declassifies_marking(&self, actor: &str, marking_id: &str) -> bool {
             self.actor_release && actor == "cashier" && marking_id == "treasury.blind_count"
         }
@@ -724,6 +727,30 @@ mod confidential_outcome {
             },
             output: RuntimeValue::Null,
         })
+    }
+
+    #[test]
+    fn an_installed_rule_that_reads_other_records_is_refused_alike() {
+        use super::super::outcome_choice::{COMPARED, comparing};
+        for place in COMPARED {
+            let changed: Vec<ArtifactEnvelope> =
+                serde_json::from_value(comparing(place).unwrap().into()).unwrap();
+            let mut f = fixture_with(500, false);
+            f.policy = V2Policy::from_artifacts(&changed).unwrap();
+            f.action = changed[3].payload.to_json_value().decode().unwrap();
+            let before = f.cell.owner().read().head_commit_seq().unwrap();
+            for actor in ["operator", "auditor"] {
+                for amount in [3, 900] {
+                    let key = format!("{actor}-{amount}");
+                    let now = LogicalTime::from_millis(10_000);
+                    let told = commit_vault(&mut f, actor, &key, disburse_input(amount), now);
+                    let code = told.unwrap_err().refusal().code;
+                    assert_eq!(code, "ifc.v2.flow", "{place} {key}");
+                    let after = f.cell.owner().read().head_commit_seq().unwrap();
+                    assert_eq!(after, before, "{place} {key}");
+                }
+            }
+        }
     }
 
     fn jstr(v: &impl serde::Serialize) -> String {

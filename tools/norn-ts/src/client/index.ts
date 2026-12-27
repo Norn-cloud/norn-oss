@@ -12,6 +12,7 @@ import {
   type RefusalCategory,
   type RunProof,
   type Settlement,
+  type SubmitOptions,
   type SubmitResult,
   maskedValue,
   revealed,
@@ -491,7 +492,7 @@ export interface NornClient {
     action: ActionCaller<Id, In, Out>,
     call: In,
   ) => { readonly ok: true; readonly intent: PreparedIntent<Id> } | { readonly ok: false; readonly refusal: Refusal }
-  readonly submit: <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, intent: IntentId, input: In) => Promise<SubmitResult<Out>>
+  readonly submit: <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, intent: IntentId, input: In, options?: Pick<SubmitOptions, "openResult">) => Promise<SubmitResult<Out>>
   readonly useNornAction: <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call?: In) => ActionHookState<In, Out, Id>
   readonly check: <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In) => Promise<ActionHookState<In, Out, Id>>
   readonly retry: <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In) => Promise<ActionHookState<In, Out, Id>>
@@ -610,7 +611,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
   let nextIntent = 1
   const bound = new Map<string, string>()
   const routed = new Map<string, unknown>()
-  const frozenSubmitters = new WeakMap<object, (body: string, idempotencyKey: string) => Promise<SubmitResult<unknown>>>()
+  const frozenSubmitters = new WeakMap<object, (body: string, idempotencyKey: string, openResult?: string) => Promise<SubmitResult<unknown>>>()
   const bind = (idempotencyKey: string, actionId: string, body: string): Refusal | null => {
     const payload = `${actionId}\u0000${body}`
     const held = bound.get(idempotencyKey)
@@ -676,8 +677,9 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
   ): ActionHookState<In, Out, Id> => {
     const keys = new Map<string, string>()
     let recoveryKey: string | null = null
+    let recoveryOptions: SubmitOptions = {}
     const preview = mint<ActionHookState<In, Out, Id>["optimisticPreview"]>(local?.optimisticPreview ?? null)
-    const submitWire = (body: string, requestedKey?: string): Promise<SubmitResult<Out>> => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<SubmitResult<Out>> {
+    const submitWire = (body: string, requestedKey?: string, openResult?: string): Promise<SubmitResult<Out>> => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<SubmitResult<Out>> {
         if (body !== checkedBody) return { ok: false, status: "refused", refusal: stale() }
         const idempotencyKey =
           requestedKey ?? (checkedKey !== null && body === checkedBody ? checkedKey : (keys.get(body) ?? newKey()))
@@ -687,12 +689,16 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
         if (local !== null && checks.get(key) === ticket) settleAction(key, action.actionId, state, { status: "pending", idempotencyKey })
         const frozenValue: unknown = JSON.parse(body)
         const wireBody = local !== null ? { ...mint<object>(frozenValue), idempotencyKey } : frozenValue
+        const sendOptions = { idempotencyKey, ...(openResult === undefined ? {} : { openResult }) }
         const submitted = yield* Effect.option(Effect.tryPromise(() =>
-          selection === undefined ? transport.submit(action.actionId, wireBody, { idempotencyKey }) :
-            transport.applyCapacity!(action.actionId, wireBody, { idempotencyKey }, selection)))
+          selection === undefined ? transport.submit(action.actionId, wireBody, sendOptions) :
+            transport.applyCapacity!(action.actionId, wireBody, sendOptions, selection)))
         const result = Option.isSome(submitted) ? mint<SubmitResult<Out>>(submitted.value) : null
         if (result === null || (!result.ok && result.refusal.code === "norn.submit.unknown")) {
-          if (selection) recoveryKey = idempotencyKey
+          if (selection) {
+            recoveryKey = idempotencyKey
+            recoveryOptions = sendOptions
+          }
           const unknown = result?.refusal ?? clientRefusal("norn.submit.unknown", UNKNOWN, "internal")
           if (local !== null && checks.get(key) === ticket) settleAction(key, action.actionId, state, { status: "unknown", idempotencyKey, message: UNKNOWN })
           return { ok: false, status: "refused", refusal: unknown }
@@ -727,7 +733,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
         recoverReceipt: async (): Promise<SubmitResult<Out>> => {
           const idempotencyKey = recoveryKey
           if (!idempotencyKey || !checkedBody || !transport.applyCapacity) return { ok: false, status: "refused", refusal: stale() }
-          const recovered = await transport.applyCapacity(action.actionId, JSON.parse(checkedBody), { idempotencyKey },
+          const recovered = await transport.applyCapacity(action.actionId, JSON.parse(checkedBody), recoveryOptions,
             { ...selection, recoverOnly: true })
           if (recovered.ok) {
             recoveryKey = null
@@ -740,7 +746,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
         if (recoveryKey !== null || checks.get(key) !== ticket || proof !== state.proof) return Effect.succeed<SubmitResult<Out>>({ ok: false, status: "refused", refusal: stale() })
         const encoded = action.encode(input)
         if (!encoded.ok) return Effect.succeed<SubmitResult<Out>>({ ok: false, status: "refused", refusal: invalidInput(encoded) })
-        return Effect.promise(() => submitWire(canonical(encoded.value), submitOptions?.idempotencyKey))
+        return Effect.promise(() => submitWire(canonical(encoded.value), submitOptions?.idempotencyKey, submitOptions?.openResult))
       })),
       maskedFields: local?.maskedFields ?? [],
       revealPrompt: local?.revealPrompt ?? null,
@@ -788,7 +794,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     intents.set(intentId, { actionId: action.actionId, body, idempotencyKey })
     return { ok: true, intent: Object.freeze({ intentId, actionId: action.actionId, idempotencyKey, body }) }
   }
-  const submit: NornClient["submit"] = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, intentId: IntentId, input: In): Promise<SubmitResult<Out>> => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<SubmitResult<Out>> {
+  const submit: NornClient["submit"] = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, intentId: IntentId, input: In, options?: Pick<SubmitOptions, "openResult">): Promise<SubmitResult<Out>> => Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<SubmitResult<Out>> {
       const intent = intents.get(intentId)
       if (intent === undefined || intent.actionId !== action.actionId) {
         return { ok: false, status: "refused", refusal: clientRefusal("norn.intent.unknown", `${intentId} is not a prepared ${action.actionId} intent`, "invalid", false) }
@@ -804,8 +810,8 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       const submitFrozen = frozenSubmitters.get(state)
       const result =
         submitFrozen !== undefined
-          ? mint<SubmitResult<Out>>(yield* Effect.promise(() => submitFrozen(intent.body, intent.idempotencyKey)))
-          : yield* Effect.promise(() => state.submit(input, state.proof, { idempotencyKey: intent.idempotencyKey }))
+          ? mint<SubmitResult<Out>>(yield* Effect.promise(() => submitFrozen(intent.body, intent.idempotencyKey, options?.openResult)))
+          : yield* Effect.promise(() => state.submit(input, state.proof, { ...options, idempotencyKey: intent.idempotencyKey }))
       if (result.ok || (result.status === "refused" && result.refusal.code === "norn.submit.unknown")) routed.set(intentId, state)
       return result
   }))

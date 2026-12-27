@@ -396,8 +396,8 @@ export async function showProtected(send: Send, adapters: readonly WorkAdapter[]
       if (path.endsWith("/reveal")) answered = answer.status
       return answer
     }
-    const receipt = await revealField({ ...work, request },field)
-    return response("confirmed", "Access recorded. The value is available for this review.", receipt, "", "record")
+    const { receipt, empty } = await revealField({ ...work, request },field)
+    return response("confirmed", empty ? "Access recorded. This field is empty." : "Access recorded. The value is available for this review.", receipt, "", "record")
   } catch (error) {
     hideProtected()
     const message = error instanceof Error ? error.message : ""

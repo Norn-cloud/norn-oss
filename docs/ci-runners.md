@@ -66,6 +66,7 @@ task with the version it needs (`scripts/ci/task-env.ts`).
 | libduckdb | 2.0.1 | `scripts/ci/install-libduckdb.ts`, sha256-pinned |
 | Bun | 1.4.5 | `oven-sh/setup-bun` |
 | actionlint, shellcheck, zizmor | 1.7.12, 0.12.0, 1.33.1 | yaml-policy, sha256-pinned |
+| AEL | 0.3.0 | `scripts/ci/ael-check.ts`, sha256-pinned |
 | gitleaks | 8.30.1 | `scripts/ci/secret-scan.ts`, sha256-pinned |
 
 `taiki-e/install-action` does not ship cargo-public-api, and its

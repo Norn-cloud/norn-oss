@@ -380,6 +380,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(labels)
     }
 
+    pub fn saved_input_policy(
+        &self,
+        definitions_version: u64,
+    ) -> Result<Option<Arc<SavedInputPolicy>>, CellError> {
+        self.policy_at(definitions_version, &mut BTreeMap::new())
+    }
+
     fn policy_at(
         &self,
         version: u64,

@@ -1,9 +1,12 @@
-import { expect, test } from "bun:test"
+import { expect, mock, test } from "bun:test"
+import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { Arbitrary, Effect, checkProperty, constantFrom, literals } from "../../../tools/norn-ts/test/property.ts"
 import { connectors } from "../exact/connectors.ts"
 import { workspace } from "../exact/dashboard.ts"
 import { mountedWork, ordinary, sampleOrigin, studioIdentity, trySample } from "../exact/operations.ts"
+import { reportKeeper, shownReport } from "../exact/shown-reports.ts"
 import { createWorkspaceTab, organizationProfile, probeGuestAccess, sessionResult } from "../exact/workspace-context.ts"
 import type { Send } from "../exact/work-session.ts"
 
@@ -277,10 +280,6 @@ test("Exact runtime boundary shapes have exact key sets with zero extra or missi
   const optionKeys = contractShapeKeys("registry.contract", "OrganizationOption")
   const membershipKeys = contractShapeKeys("work.contract", "Membership")
 
-  const appSource = readFileSync(join(import.meta.dir, "..", "exact", "app.ts"), "utf8")
-  expect(appSource).toContain("export function selectOrganization(pin: string, key: string) {\n  return tab.select(pin, key)\n}")
-  expect(appSource).toContain("export function switchAccount(pin: string, destination: string) {\n  return tab.select(pin, destination, true).then(sessionResult)\n}")
-
   const { tab } = server()
   const signedIn = await studioIdentity(tab.capture(), "", origin)
   expect(Object.keys(signedIn).sort()).toEqual(profileKeys)
@@ -346,6 +345,48 @@ test("Exact runtime boundary shapes have exact key sets with zero extra or missi
   for (const item of legacyAccounts) expect(Object.keys(item).sort()).toEqual(membershipKeys)
   const legacySelect = await legacy.tab.select(pin("one"), "two")
   expect(Object.keys(legacySelect).sort()).toEqual(switchResultKeys)
+})
+
+type Switcher = Pick<typeof import("../exact/app.ts"), "organizationDirectory" | "selectOrganization" | "switchAccount">
+const switches = Arbitrary.all({ by: literals(["selectOrganization", "switchAccount"]), to: constantFrom([first, second]),
+  reply: literals(["answered", "refused", "unreachable"]), reports: Arbitrary.array(literals(["north", "south", "east"]), { minLength: 1, maxLength: 3 }) })
+
+test("switching company or account hides every opened report before anything is sent", async () => {
+  mock.module("../exact/overview.ts", () => ({ overview: {}, shell: { spaces: [] }, explorer: { palette: [], families: [] }, recordSupport: {},
+    shellSupport: {}, hostBindings: {}, limits: {}, sampleMaps: [], sampleOntology: { types: [] }, samplePages: [] }))
+  const app: Switcher = await import(["..", "exact", "app.ts"].join("/"))
+  const network = globalThis.fetch
+  const { send } = server(entries.map(entry => ({ ...entry, deployment: "https://studio.example.invalid" })))
+  const answered = (input: Parameters<typeof fetch>[0], init: RequestInit = {}) => {
+    const { pathname, search } = new URL(String(input))
+    return send(pathname + search, init)
+  }
+  const serve = (reply: typeof answered) => { globalThis.fetch = Object.assign(reply, { preconnect: network.preconnect }) }
+  try {
+    serve(answered)
+    const keys = new Map((await app.organizationDirectory(pin("one"))).items.map(item => [item.id, item.key]))
+    await Effect.runPromise(checkProperty("a switch hides opened reports", switches, ({ by, to, reply, reports }) => Effect.promise(async () => {
+      const opened = () => reports.filter(report => shownReport(report))
+      let sent = 0
+      serve(async (input, init) => {
+        sent++
+        assert.deepEqual(opened(), [], "A report was still open when the switch was sent")
+        if (reply === "unreachable") throw new TypeError("fetch failed")
+        if (reply === "refused") return Response.json({}, { status: 403 })
+        return answered(input, init)
+      })
+      const late = reportKeeper()
+      for (const report of reports) late(report, "opened")
+      assert.deepEqual(opened(), reports)
+      const switched = app[by](pin("one"), keys.get(to.id)!)
+      assert.deepEqual(opened(), [], "A report stayed open after the switch began")
+      const outcome = await Promise.resolve(switched).catch(() => undefined)
+      assert(sent > 0, "The switch sent nothing")
+      assert.equal(outcome !== undefined, reply === "answered", "The switch ended wrongly: " + JSON.stringify(outcome))
+      assert.throws(() => late("north", "late"), /Session changed/)
+      assert.deepEqual(opened(), [], "A report opened again after the switch")
+    }), { runs: 100, seed: 20261226 }))
+  } finally { globalThis.fetch = network }
 })
 
 test("window-persisted nonsecret selection marker restores B, fences on revoke or revision change, and clears on sign-out", async () => {

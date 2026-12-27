@@ -626,6 +626,8 @@ pub enum DecisionRefusal<X> {
         expected: FactVersion,
         current: FactVersion,
     },
+    #[error("{reason}")]
+    Conflict { code: &'static str, reason: String },
     #[error("delivery {consumed} is no longer pending")]
     NotPending { consumed: Consumed },
     #[error("{key}: {}", reason.code())]
@@ -674,6 +676,7 @@ impl<X> DecisionRefusal<X> {
             Self::ImmutableStateWrite { .. } => lifecycle_codes::IMMUTABLE_STATE_WRITE,
             Self::InvalidOutput { .. } => "decision.invalid_output",
             Self::Stale { .. } => "decision.stale_state",
+            Self::Conflict { code, .. } => code,
             Self::NotPending { .. } => "decision.not_pending",
             Self::AccountingPosting { reason, .. } => reason.code(),
             Self::InvariantViolation { .. } => "decision.invariant_violation",
@@ -708,9 +711,17 @@ impl<X> DecisionRefusal<X> {
             | Self::TurnEnvelopeExceeded { .. }
             | Self::UnknownType { .. }
             | Self::InvalidOutput { .. }
+            | Self::Conflict { .. }
             | Self::NotPending { .. }
             | Self::Overflow
             | Self::Host(_) => None,
+        }
+    }
+
+    fn changed(error: &CommitError<X>) -> Self {
+        Self::Conflict {
+            code: error.code(),
+            reason: error.to_string(),
         }
     }
 
@@ -755,14 +766,14 @@ impl<X> DecisionRefusal<X> {
                 expected,
                 current,
             },
-            read_set @ (CommitError::DuplicateLink { .. }
-            | CommitError::LinkConflict { .. }
+            changed @ (CommitError::LinkConflict { .. }
             | CommitError::LinkReadConflict { .. }
+            | CommitError::PredicateReadConflict { .. }) => Self::changed(&changed),
+            read_set @ (CommitError::DuplicateLink { .. }
             | CommitError::UnsupportedLinkRead { .. }
             | CommitError::DuplicateLinkRead { .. }
             | CommitError::LinkReadTooLarge { .. }
             | CommitError::InvalidLinkRead { .. }
-            | CommitError::PredicateReadConflict { .. }
             | CommitError::UnsupportedPredicateRead { .. }
             | CommitError::InvalidPredicateRead { .. }
             | CommitError::DanglingLink { .. }

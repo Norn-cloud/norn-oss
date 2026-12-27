@@ -31,6 +31,7 @@ mod compile;
 pub mod decimal;
 mod domain;
 pub mod lower_jdm;
+pub mod soundness;
 
 use std::fmt;
 

@@ -1,3 +1,5 @@
+#[path = "../../norn-match/tests/soundness.rs"]
+mod match_soundness;
 #[path = "../../norn-builtins/tests/suites.rs"]
 mod norn_builtins;
 #[path = "../../norn-core/tests/suites.rs"]

@@ -286,6 +286,26 @@ naming series. The compiler reserves the boolean system parameter
 `__norn_replay_authority_v1` for these actions. Older native hosts refuse them.
 WebAssembly can load the pack but refuses these actions locally.
 
+### Open a confidential result
+
+An action with `confidentialOutcome` tells its result only on request. Send
+`"outcome": {"open": "<reason>"}` with the save to see whether it was accepted
+or refused. The cell records the person and the reason before it answers, also
+for a repeated call. Send `"outcome": "closed"` to save without seeing the
+result. The answer then looks the same whether the action was accepted or
+refused.
+
+A caller who may reveal every marking of the outcome has to send one of the two.
+Without it the call is refused with `action.outcome_choice_required` and nothing
+is saved. A caller who may not reveal them gets the closed answer, and `open` is
+refused with `action.outcome_withheld`. A closed result can be opened later:
+send the same call with the same `idempotencyKey` and `open`. If the call was
+processed but its result can't be opened, the answer is a 503
+`action.outcome_unopened`; the same call with `closed` confirms it. `/preflight`
+never tells the result and refuses `outcome`. The record's history and `/v1/activity` list such
+a save without its properties, accepted or not, and `/snapshot` holds no records
+for it.
+
 ### Record a blind count
 
 Use the paired [survey actions](../norn-cli/tests/fixtures/v2/count_recording.ts)

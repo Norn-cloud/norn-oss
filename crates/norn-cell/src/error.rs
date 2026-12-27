@@ -119,6 +119,28 @@ impl CellError {
         self
     }
 
+    pub(crate) const fn refuses_for_good(&self) -> bool {
+        use norn_kernel::quantity::QuantityError as Quantity;
+        matches!(
+            self,
+            Self::UniqueConflict
+                | Self::EffectiveValues(_)
+                | Self::Value(_)
+                | Self::MissingValue { .. }
+                | Self::ValueType { .. }
+                | Self::TransitionNotAllowed { .. }
+                | Self::Quantity(
+                    Quantity::InvalidContract
+                        | Quantity::Overflow
+                        | Quantity::InsufficientAvailable { .. }
+                        | Quantity::Expired
+                        | Quantity::Terminal
+                        | Quantity::Duplicate
+                        | Quantity::InvalidReversal
+                )
+        )
+    }
+
     pub(crate) fn into_commit_error(self) -> norn_kernel::CommitError<Self> {
         #[allow(
             clippy::wildcard_enum_match_arm,

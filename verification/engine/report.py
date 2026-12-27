@@ -15,7 +15,7 @@ import impact
 import replay_keys
 
 from controls import (BRIDGES, CAS, COMPOSITIONS, CONTROLS, COUNTER, HISTORY, LOCAL_COMPOSITIONS, POLICY, REPLAY,
-                      RESOLUTION, ROOT, bridge_material, check_bridge_queries, mutate, sha)
+                      RESOLUTION, ROOT, bridge_material, check_bridge_queries, match_material, mutate, sha)
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
 import modules
@@ -829,6 +829,7 @@ def check_lean(lean, policy):
 
 
 def check_controls(controls, units):
+    require(controls.get("match_runtime") == match_material()[0], "missing or stale match runtime controls")
     require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
     require(set(BRIDGES) == {"grid", "fields", "search", "versions"} and controls["handoffs"] == {
         key: bridge_material(key)[0] for key in BRIDGES}, "missing or stale handoff proof")
@@ -1122,9 +1123,9 @@ def progress(engine, units, controls):
         "spock_models": local("protocol-model"),
         "spock_traces_and_scripts": local("trace-or-script"),
         "faults": {
-            "rejected": len(controls["controls"]) + sum(len(item["rejected_mutants"])
+            "rejected": len(controls["controls"]) + len(controls["match_runtime"]["rejected_mutants"]) + sum(len(item["rejected_mutants"])
                        for group in ("handoffs", "local_compositions") for item in controls[group].values()),
-            "required": len(CONTROLS) + sum(len(faults) for bridge in COMPOSITIONS.values()
+            "required": len(CONTROLS) + len(match_material()[0]["rejected_mutants"]) + sum(len(faults) for bridge in COMPOSITIONS.values()
                                            for _, faults in bridge.queries.values()),
             "evidence": "sampled",
         },
@@ -1345,6 +1346,7 @@ def combine(folder, revision, base, expected):
            "omitted Spock obligation statement")
     reject(lambda: partial_handoffs(controls, units, {**interfaces, "proof_inputs": {}}, network),
            "handoff proof without an interface binding")
+    reject(lambda: check_controls({**controls, "match_runtime": {}}, units), "missing match runtime controls")
     first_unit = CONTROLS[0][2]
     first_check = scopes[first_unit]["check"]
     first_pins = read(ROOT / impact.OBLIGATIONS)[first_unit]

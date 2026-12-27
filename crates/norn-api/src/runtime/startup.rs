@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::engine::SqlEngine;
 use norn_checker::policy_targets::codes::WITHOUT_EFFECT;
@@ -7,7 +7,7 @@ use serde_json::value::RawValue;
 
 use super::{CellRuntime, encode_apply_body};
 use crate::cell_definitions::{
-    admit_installed, already_installed, codes, types_with_unapplied_laws,
+    admit_installed, already_installed, base_findings, codes, types_with_unapplied_laws,
 };
 use crate::refusal::{Refusal, RefusalDiagnostic};
 
@@ -17,6 +17,10 @@ const STILL_STARTS: &str =
 const KEEPS_RUNNING: &str = ". The installed definitions keep running, and what this names is hidden or refused until an admin or owner installs corrected definitions";
 
 const UNREAD_KEEPS_RUNNING: &str = ". The installed definitions keep running until an admin or owner installs corrected definitions. A type or a field of a type whose marking can't be read stays hidden until then";
+
+const STAYS_IN_BASE: &str = ". The base this cell was created with holds this definition, and an install doesn't replace it. What this names stays hidden or refused";
+
+const UNREAD_STAYS_IN_BASE: &str = ". The base this cell was created with holds this definition, and an install doesn't replace it. A type or a field of a type whose marking can't be read stays hidden";
 
 fn may_keep_running(refusal: &Refusal) -> bool {
     let mut errors = refusal
@@ -55,7 +59,11 @@ impl<E: SqlEngine> CellRuntime<E> {
         Ok(self)
     }
 
-    fn marked_lines<'a>(&self, findings: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+    fn marked_lines<'a>(
+        &self,
+        findings: impl Iterator<Item = (&'a str, &'a str)>,
+        (marked, unread): (&str, &str),
+    ) -> Vec<String> {
         let findings: Vec<_> = findings.collect();
         let affected = if findings
             .iter()
@@ -70,9 +78,9 @@ impl<E: SqlEngine> CellRuntime<E> {
             .filter(|(code, _)| MARKED_PARTS.contains(code))
             .map(|(code, message)| {
                 let then = if code == DEFINITION_UNREADABLE {
-                    UNREAD_KEEPS_RUNNING
+                    unread
                 } else {
-                    KEEPS_RUNNING
+                    marked
                 };
                 let types = affected.get(message).filter(|types| !types.is_empty());
                 let types = types.map_or_else(String::new, |types| {
@@ -89,9 +97,10 @@ impl<E: SqlEngine> CellRuntime<E> {
             codes::MARKING_ON_LINKED_RECORDS,
             codes::MARKING_DROPPED,
         ];
-        let findings = diagnostics.iter();
-        let mut lines =
-            self.marked_lines(findings.map(|found| (found.code.as_str(), found.message.as_str())));
+        let findings = diagnostics
+            .iter()
+            .map(|found| (found.code.as_str(), found.message.as_str()));
+        let mut lines = self.marked_lines(findings, (KEEPS_RUNNING, UNREAD_KEEPS_RUNNING));
         lines.extend(
             diagnostics
                 .iter()
@@ -141,6 +150,36 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     #[must_use]
     pub fn marked_parts(&self) -> Vec<String> {
+        let mut parts = self.own_marked_parts();
+        match base_findings(&self.host) {
+            Ok(findings) => {
+                let goals: BTreeSet<_> = findings
+                    .iter()
+                    .filter(|found| {
+                        let span = found.span.as_ref();
+                        span.is_some_and(|span| span.pointer.contains("/goals/"))
+                    })
+                    .map(|found| format!("{}{KEEPS_RUNNING}", found.message))
+                    .collect();
+                parts.retain(|part| !goals.contains(part));
+                parts.extend(
+                    self.marked_lines(
+                        findings
+                            .iter()
+                            .map(|found| (found.code.as_str(), found.message.as_str())),
+                        (STAYS_IN_BASE, UNREAD_STAYS_IN_BASE),
+                    ),
+                );
+            }
+            Err(refusal) => parts.push(format!(
+                "the base of the installed definitions could not be checked: {}",
+                refusal.explanation
+            )),
+        }
+        parts
+    }
+
+    fn own_marked_parts(&self) -> Vec<String> {
         if let Some((version, known)) = &self.marked_parts
             && self
                 .active_definitions_version()
@@ -153,6 +192,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                 let findings = installed.iter().flat_map(|set| set.diagnostics());
                 self.marked_lines(
                     findings.map(|found| (found.code.as_str(), found.message.as_str())),
+                    (KEEPS_RUNNING, UNREAD_KEEPS_RUNNING),
                 )
             }
             Err(refusal) if refusal.diagnostics.is_empty() => vec![format!(
@@ -167,8 +207,8 @@ impl<E: SqlEngine> CellRuntime<E> {
 #[cfg(all(test, feature = "native"))]
 mod tests {
     use super::{
-        CellRuntime, DEFINITION_UNREADABLE, KEEPS_RUNNING, MARKED_PARTS, STILL_STARTS,
-        UNREAD_KEEPS_RUNNING, WITHOUT_EFFECT,
+        CellRuntime, DEFINITION_UNREADABLE, KEEPS_RUNNING, MARKED_PARTS, STAYS_IN_BASE,
+        STILL_STARTS, UNREAD_KEEPS_RUNNING, UNREAD_STAYS_IN_BASE, WITHOUT_EFFECT,
     };
     use crate::authz::Authorizer;
     use crate::object_query::ObjectQueryParams;
@@ -237,16 +277,23 @@ mod tests {
     }
 
     fn stored_as_admitted(artifacts: &[Value]) -> Test<InstalledDefinitionInput> {
-        let values = artifacts
+        stored_beside(artifacts, &[])
+    }
+
+    fn stored_beside(own: &[Value], base: &[Value]) -> Test<InstalledDefinitionInput> {
+        let values = own
             .iter()
+            .chain(base)
             .map(|artifact| RuntimeValue::from_json_text(artifact.to_string()))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
+        let (own, base) = values.split_at(own.len());
+        let sources = ReceiptSources::new(own, base).map_err(|error| error.to_string())?;
         let checked = check_artifact_set_with_receipt(
-            &ReceiptSources::new(&values, &[]).map_err(|error| error.to_string())?,
+            &sources,
             &EntityArtifactSetContext {
                 registry: &BTreeSet::new(),
-                base: &[],
+                base: sources.base(),
                 tenant: None,
             },
             &ResourceLimitProfile::norn_limits_v1(),
@@ -756,6 +803,7 @@ mod tests {
     ];
 
     const OPEN: [bool; 4] = [false; 4];
+    const GOAL: &str = "depot.balance.held: ";
     const OBJECT_FORM: &str = "/payload/extensions/norn.v2~11.0.0";
 
     fn found<'a>(pack: &'a mut [Value], id: &str, place: &str) -> Test<&'a mut Value> {
@@ -826,9 +874,89 @@ mod tests {
     }
 
     fn stored_as_installed(directory: &tempfile::TempDir, pack: &[Value]) -> Test {
+        stored_in(directory, stored_as_admitted(pack)?)
+    }
+
+    fn named_alike_in_the_base(pack: &[Value], told: &[String]) -> Test {
+        let directory = tempfile::tempdir()?;
+        stored_in(&directory, stored_beside(&[], pack)?)?;
+        let in_base = said(opened(&directory, &[])?)?.marked_parts();
+        let different = BTreeSet::from_iter(&in_base).len();
+        assert_eq!(in_base.len(), different, "{in_base:?}");
+        let parts = |lines: &[String], ends: [&str; 2]| {
+            let parts = lines.iter().map(|line| {
+                let part = ends.iter().find_map(|end| line.strip_suffix(*end));
+                part.map(str::to_owned).ok_or_else(|| line.clone())
+            });
+            parts.collect::<Result<BTreeSet<_>, _>>()
+        };
+        assert_eq!(
+            parts(&in_base, [STAYS_IN_BASE, UNREAD_STAYS_IN_BASE])?,
+            parts(told, [KEEPS_RUNNING, UNREAD_KEEPS_RUNNING])?
+        );
+        let directory = tempfile::tempdir()?;
+        stored_in(&directory, stored_beside(&[note()], &with_a_goal(pack)?)?)?;
+        let beside = said(opened(&directory, &[])?)?.marked_parts();
+        let (goal, others): (Vec<_>, Vec<_>) =
+            beside.into_iter().partition(|line| line.starts_with(GOAL));
+        let stays = goal.iter().filter(|line| line.ends_with(STAYS_IN_BASE));
+        assert_eq!((goal.len(), stays.count()), (1, 1), "{goal:?}");
+        assert_eq!(others, in_base);
+        Ok(())
+    }
+
+    fn note() -> Value {
+        json!({
+            "artifactId": "yard.Note.entity", "dependencies": [], "irVersion": "0.1",
+            "kind": "entity", "lifecycle": "draft", "name": "Note", "namespace": "yard",
+            "payload": {
+                "entityVersion": "2.0",
+                "extensions": {"norn.v2/1.0.0": {"object": {
+                    "name": "yard.Note",
+                    "properties": {"line": {"type": {"kind": "text", "maxBytes": 64}}},
+                    "scope": ["org", "environment"],
+                    "version": "1.0.0"
+                }}},
+                "objectType": {
+                    "name": "yard.Note",
+                    "properties": [{"id": "line", "type": {"kind": "text"}}]
+                }
+            },
+            "provenance": {"source": "authoring_sdk", "sourcePath": "notes.ts"},
+            "scope": {"environmentId": "dev", "orgId": "org_demo"},
+            "version": "1.0.0"
+        })
+    }
+
+    fn with_a_goal(pack: &[Value]) -> Test<Vec<Value>> {
+        let mut pack = pack.to_vec();
+        let views = found(
+            &mut pack,
+            "depot.Crate.entity",
+            &format!("{OBJECT_FORM}/views"),
+        )?;
+        views.as_array_mut().ok_or("no views")?.push(json!({
+            "access": "depot.desk", "defaultLimit": 1, "from": "depot.Crate", "maxLimit": 1,
+            "select": [{
+                "name": "crates",
+                "ty": {"hi": 1_000_000, "kind": "int", "lo": 0},
+                "value": {"fun": "count", "kind": "aggregate"}
+            }],
+            "viewId": "depot.tally"
+        }));
+        found(&mut pack, "depot.audit.policy", OBJECT_FORM)?["goals"] = json!([{
+            "access": "depot.audit", "constraints": [], "goalId": "depot.balance",
+            "objectives": [{
+                "column": "crates", "direction": "max", "id": "held", "maxWeight": 2,
+                "minWeight": 0, "per": "1", "unit": "crate", "view": "depot.tally", "weight": 1
+            }]
+        }]);
+        Ok(pack)
+    }
+
+    fn stored_in(directory: &tempfile::TempDir, mut input: InstalledDefinitionInput) -> Test {
         let runtime = said(opened(directory, &[])?)?;
         let version = said(runtime.active_definitions_version())?.ok_or("no version")?;
-        let mut input = stored_as_admitted(pack)?;
         input.installed_at = runtime.clock_ms().saturating_add(1_000);
         said(
             runtime
@@ -1018,6 +1146,9 @@ mod tests {
             let told = said(opened(&directory, startup)?)?.marked_parts();
             assert!(told.iter().all(|line| line.ends_with(KEEPS_RUNNING)));
             assert_eq!(told.len(), count, "{told:?}");
+            if startup.is_empty() {
+                named_alike_in_the_base(&stored, &told)?;
+            }
         }
         let runtime = said(opened(&directory, &with_another)?)?;
         for (role, (path, body)) in &accepted {
@@ -1354,6 +1485,9 @@ mod tests {
             let told = runtime.marked_parts();
             let parts = if unreadable { refused_parts.len() } else { 0 };
             assert_eq!(told.len(), parts, "{told:?}");
+            if startup.is_empty() {
+                named_alike_in_the_base(&stored, &told)?;
+            }
             let on_a_link = matches!(
                 stated,
                 Stated::Link(_)

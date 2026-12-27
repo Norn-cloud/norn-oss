@@ -103,7 +103,8 @@ async function measure({ port, headers }, { meter, cut }) {
   }
   for (let index = 0; index < records; index++) await act("receive", key(index), 1)
   const read = async () => parseExactJson(await (await fetch(base + page, { headers })).text())
-  const messages = { snapshot: 0, change: 0, current: 0 }
+  const messages = { snapshot: 0, change: 0, current: 0, access: 0, confirm: 0 }
+  const connection = { tried: 0, opened: 0, closed: 0, lastCode: null, readyState: null, heardAt: null }
   const waiting = new Map()
   const delays = []
   let shown
@@ -115,9 +116,17 @@ async function measure({ port, headers }, { meter, cut }) {
     delay: () => 500,
     connect: (url) => {
       const socket = new WebSocket(url, { headers, protocols: ["norn.live.v2"] })
+      connection.tried += 1
+      connection.readyState = () => socket.readyState
+      socket.addEventListener("open", () => (connection.opened += 1))
+      socket.addEventListener("close", ({ code }) => {
+        connection.closed += 1
+        connection.lastCode = code
+      })
       socket.addEventListener("message", ({ data }) => {
         const text = typeof data === "string" ? data : inflateRawSync(data).toString()
         messages[JSON.parse(text).type] += 1
+        connection.heardAt = performance.now()
       })
       return socket
     },
@@ -157,8 +166,18 @@ async function measure({ port, headers }, { meter, cut }) {
   }
   began = performance.now()
   const expected = await read()
+  const state = () => {
+    const now = performance.now()
+    const held = shown?.exact.records ?? []
+    const records = expected.records.flatMap((record, index) => (Bun.deepEquals(record, held[index]) ? [] : [index]))
+    const differs = { fields: Object.keys(expected).filter((name) => !Bun.deepEquals(expected[name], shown?.exact[name])), records }
+    return JSON.stringify({
+      ...{ state: client.state, ...connection, readyState: connection.readyState?.(), heardAt: undefined },
+      ...{ silentMs: round(now - connection.heardAt), shownMs: round(now - shownAt), messages, differs },
+    })
+  }
   while (!Bun.deepEquals(shown?.exact, expected)) {
-    assert.ok(performance.now() - began < 60000, "the slow screen never caught up")
+    if (performance.now() - began >= 60000) assert.fail("the slow screen never caught up " + state())
     await Bun.sleep(20)
   }
   const settledMs = shownAt - wroteAt

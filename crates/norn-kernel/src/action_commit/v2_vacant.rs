@@ -224,6 +224,10 @@ impl<H: CellHost + ?Sized> CellHost for Vacant<'_, '_, H> {
         self.host.link_markings(key)
     }
 
+    fn refuses_for_good(&self, error: &Self::Error) -> bool {
+        self.host.refuses_for_good(error)
+    }
+
     fn commit(
         &mut self,
         _commit: CellCommit<Self::Event, Self::Command, Self::Input>,

@@ -1323,6 +1323,9 @@ where
         crate::link_lineage::link_markings_for_key(&self.store.read(), key)
             .map(|m| m.map_or(LinkMarkingsLookup::Unavailable, LinkMarkingsLookup::Known))
     }
+    fn refuses_for_good(&self, error: &CellError) -> bool {
+        error.refuses_for_good()
+    }
 
     fn commit(
         &mut self,

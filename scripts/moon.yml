@@ -5,6 +5,12 @@ tasks:
     options:
       cache: false
       runFromWorkspaceRoot: true
+  ael:
+    command: "bun scripts/ci/ael-check.ts"
+    inputs: []
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   python:
     command: "bun scripts/ci/python-checks.ts"
     deps: ["lint-ts:install"]
@@ -47,6 +53,17 @@ tasks:
     deps:
       - "rust:native"
       - "authoring:install"
+    options:
+      runFromWorkspaceRoot: true
+  foundation:
+    command: "bun scripts/ci/foundation-check.ts"
+    inputs:
+      - "group://rust-shared"
+      - "group://crates-native"
+      - "/scripts/ci/foundation-check.ts"
+      - "$NORN_BIN"
+    deps:
+      - "rust:native"
     options:
       runFromWorkspaceRoot: true
   clients:
@@ -92,6 +109,7 @@ tasks:
   guards:
     command: "noop"
     deps:
+      - "~:ael"
       - "~:python"
       - "~:guard-suite"
     options:
@@ -175,6 +193,7 @@ tasks:
       - "wasm:compare-cell"
       - "~:clients"
       - "~:services"
+      - "~:foundation"
       - "rust:clippy"
       - "guard:clippy"
       - "wasm:target"

@@ -968,6 +968,7 @@ fn commit_timer_delivery<E: SqlEngine>(
         host.authorizer.as_ref(),
         host.scope(),
         Some(&retained.policy),
+        None,
     );
     cell.with_definitions_version(retained.version, |cell| {
         let head = head(cell)?;
@@ -1350,6 +1351,7 @@ mod tests {
             host.authorizer.as_ref(),
             host.scope(),
             Some(&retained.policy),
+            None,
         );
         cell.with_definitions_version(retained.version, |cell| {
             commit_action(cell, &catalog, &call, &authority).map_err(action_refusal_to_host)

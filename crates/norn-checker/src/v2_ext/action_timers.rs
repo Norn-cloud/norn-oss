@@ -292,16 +292,12 @@ fn check_next_local_day_start(
     );
 }
 
-fn check_target_arguments(
-    world: &World,
+fn check_target_start(
     site: &mut Site<'_>,
-    ctx: &TimerContext<'_>,
+    action_id: &str,
+    target_action: &Value,
     (spec, ptr): (&ActionTimerSpec, &str),
 ) {
-    let Some(target_action) = world.actions.get(spec.action.as_str()) else {
-        return;
-    };
-    let action_id = ctx.action_id;
     if target_action.get("review").is_some() {
         site.push(
             codes::CORE_ADMIT,
@@ -312,6 +308,29 @@ fn check_target_arguments(
             ),
         );
     }
+    if !array(at(target_action, "/confidentialOutcome")).is_empty() {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{ptr}/action"),
+            format!(
+                "{action_id}: timer {} cannot start {}, because its confidentialOutcome needs a caller who asks for the result",
+                spec.id, spec.action
+            ),
+        );
+    }
+}
+
+fn check_target_arguments(
+    world: &World,
+    site: &mut Site<'_>,
+    ctx: &TimerContext<'_>,
+    (spec, ptr): (&ActionTimerSpec, &str),
+) {
+    let Some(target_action) = world.actions.get(spec.action.as_str()) else {
+        return;
+    };
+    let action_id = ctx.action_id;
+    check_target_start(site, action_id, target_action, (spec, ptr));
     if let Some(fields) = at(target_action, "/inputSchema").as_object() {
         for (field, schema) in fields {
             if at(schema, "/kind").as_str() != Some("option") {
