@@ -425,6 +425,15 @@ mod tests {
     }
 
     #[derive(Default)]
+    struct NoBaseCoverage {
+        accepted: usize,
+        refused_tail_ver: usize,
+        refused_tail_fmt: usize,
+        refused_order: usize,
+        refused_crate_ver: [usize; 3],
+    }
+
+    #[derive(Default)]
     struct Coverage {
         accepted_unchanged: usize,
         accepted_upgrade: usize,
@@ -512,18 +521,22 @@ mod tests {
         })
     }
 
-    fn oracle_accepts(base: &StateSpec, head: &StateSpec) -> bool {
+    fn oracle_accepts_no_base(head: &StateSpec) -> bool {
         if !head.lock.crates.iter().all(|&(v, _)| v == head.ver) {
             return false;
         }
         if head.entries.last() != Some(&(head.ver, head.format)) {
             return false;
         }
-        for pair in head.entries.windows(2) {
-            let [o, n] = pair else { continue };
-            if n.0 <= o.0 || n.1 <= o.1 {
-                return false;
-            }
+        head.entries.windows(2).all(|pair| {
+            let [o, n] = pair else { return true };
+            n.0 > o.0 && n.1 > o.1
+        })
+    }
+
+    fn oracle_accepts(base: &StateSpec, head: &StateSpec) -> bool {
+        if !oracle_accepts_no_base(head) {
+            return false;
         }
         if head.lock == base.lock {
             head.ver == base.ver && head.format == base.format && head.entries == base.entries
@@ -532,6 +545,42 @@ mod tests {
                 && head.entries.len() == base.entries.len().saturating_add(1)
                 && head.ver > base.ver
                 && head.format > base.format
+        }
+    }
+
+    fn record_no_base_coverage(cov: &mut NoBaseCoverage, head: &StateSpec, accepted: bool) {
+        if accepted {
+            cov.accepted = cov.accepted.saturating_add(1);
+            return;
+        }
+        let crates_ok = head.lock.crates.iter().all(|&(v, _)| v == head.ver);
+        let tail_ver_ok = head.entries.last().is_some_and(|&(v, _)| v == head.ver);
+        let tail_fmt_ok = head.entries.last().is_some_and(|&(_, f)| f == head.format);
+        let order_ok = head.entries.windows(2).all(|pair| {
+            let [o, n] = pair else { return true };
+            n.0 > o.0 && n.1 > o.1
+        });
+        if crates_ok && !tail_ver_ok && tail_fmt_ok && order_ok {
+            cov.refused_tail_ver = cov.refused_tail_ver.saturating_add(1);
+        }
+        if crates_ok && tail_ver_ok && !tail_fmt_ok && order_ok {
+            cov.refused_tail_fmt = cov.refused_tail_fmt.saturating_add(1);
+        }
+        if crates_ok && tail_ver_ok && tail_fmt_ok && !order_ok {
+            cov.refused_order = cov.refused_order.saturating_add(1);
+        }
+        if !crates_ok && tail_ver_ok && tail_fmt_ok && order_ok {
+            for (idx, slot) in cov.refused_crate_ver.iter_mut().enumerate() {
+                let only_idx = (0..3).all(|j| {
+                    head.lock
+                        .crates
+                        .get(j)
+                        .is_some_and(|&(v, _)| (v != head.ver) == (j == idx))
+                });
+                if only_idx {
+                    *slot = slot.saturating_add(1);
+                }
+            }
         }
     }
 
@@ -708,6 +757,73 @@ mod tests {
         Ok(())
     }
 
+    type HeadLock = (usize, String, LockSpec, LockMap);
+
+    fn check_no_base_exhaustively(
+        bases: &[StateSpec],
+        head_channels: &[ChannelPair],
+        head_locks: &[HeadLock],
+        intern_lock: &mut impl FnMut(LockSpec) -> Result<LockMap, String>,
+    ) -> Result<(), String> {
+        let mut cov = NoBaseCoverage::default();
+        for (raw_entries, parsed_entries) in head_channels {
+            for (ver, ver_str, lock_spec, parsed_lock) in head_locks {
+                for format in 1..=3_u32 {
+                    let head = StateSpec {
+                        lock: *lock_spec,
+                        ver: *ver,
+                        format,
+                        entries: raw_entries.clone(),
+                    };
+                    let head_tree = TreeState {
+                        lock: parsed_lock.clone(),
+                        version: ver_str.clone(),
+                        format,
+                        entries: parsed_entries.clone(),
+                    };
+                    let expected = oracle_accepts_no_base(&head);
+                    let actual = compare(None, &head_tree).is_ok();
+                    assert_eq!(
+                        actual, expected,
+                        "base=None head=({ver},{format},{raw_entries:?})"
+                    );
+                    record_no_base_coverage(&mut cov, &head, actual);
+                }
+            }
+        }
+        for base in bases {
+            for crate_idx in 0..3 {
+                let mut version_mismatch = base.lock.crates;
+                if let Some(slot) = version_mismatch.get_mut(crate_idx) {
+                    slot.0 = (base.ver.saturating_add(1)) % VERSIONS.len();
+                }
+                let head = StateSpec {
+                    lock: LockSpec {
+                        crates: version_mismatch,
+                    },
+                    ver: base.ver,
+                    format: base.format,
+                    entries: base.entries.clone(),
+                };
+                let head_lock = intern_lock(head.lock)?;
+                let head_tree = to_tree_state(&head, &head_lock)?;
+                let expected = oracle_accepts_no_base(&head);
+                let actual = compare(None, &head_tree).is_ok();
+                assert_eq!(
+                    actual, expected,
+                    "base=None single-crate version mismatch idx={crate_idx}"
+                );
+                record_no_base_coverage(&mut cov, &head, actual);
+            }
+        }
+        assert!(cov.accepted > 0);
+        assert!(cov.refused_tail_ver > 0);
+        assert!(cov.refused_tail_fmt > 0);
+        assert!(cov.refused_order > 0);
+        assert!(cov.refused_crate_ver.iter().all(|&count| count > 0));
+        Ok(())
+    }
+
     #[test]
     fn compare_matches_channel_law_exhaustively() -> Result<(), String> {
         let bases = valid_bases();
@@ -738,6 +854,8 @@ mod tests {
                 head_locks.push((ver, ver_str.to_owned(), spec, intern_lock(spec)?));
             }
         }
+
+        check_no_base_exhaustively(&bases, &head_channels, &head_locks, &mut intern_lock)?;
 
         let mut cov = Coverage::default();
         for base in &bases {
