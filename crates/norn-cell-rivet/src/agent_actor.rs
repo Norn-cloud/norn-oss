@@ -1210,7 +1210,7 @@ WITH RECURSIVE path(n) AS (
     SELECT 9223372036854775807-?1
     UNION ALL SELECT n & (n-1) FROM path WHERE n>0
 )
-SELECT agents, proposals, ready,
+SELECT scope, agents, proposals, ready,
     (SELECT coalesce(sum(leases),0) FROM path LEFT JOIN _norn_agent_totals ON node=n),
     (SELECT min(at) FROM (
         SELECT (SELECT due_ms FROM _norn_agent_job WHERE status='Pending' ORDER BY due_ms LIMIT 1) at
@@ -1269,9 +1269,17 @@ fn opt_i64(value: &ColumnValue, label: &str) -> Result<Option<i64>> {
     }
 }
 
-fn parse_status(rows: &Rows) -> Result<Status> {
+fn parse_scope(rows: &Rows) -> Result<CellScope> {
+    let Some([ColumnValue::Text(scope_json), ..]) = rows.first().map(Vec::as_slice) else {
+        return Err(anyhow!("missing agent scope"));
+    };
+    Ok(serde_json::from_str(scope_json)?)
+}
+
+fn parse_status_fields(rows: &Rows) -> Result<Status> {
     let Some(
         [
+            ColumnValue::Text(_scope),
             ColumnValue::Integer(agents),
             ColumnValue::Integer(proposals),
             ColumnValue::Integer(ready),
@@ -1521,7 +1529,11 @@ impl<T: AgentSql> Store<'_, T> {
         let rows = self
             .run(STATUS, vec![BindParam::Integer(alarm_time(now))])
             .await?;
-        parse_status(&rows)
+        let scope = parse_scope(&rows)?;
+        if scope != self.actor.scope {
+            return Err(anyhow!("invalid agent scope"));
+        }
+        parse_status_fields(&rows)
     }
 
     async fn advance_pending(&self, now: u64) -> Result<()> {
@@ -1923,12 +1935,11 @@ pub struct AgentActor {
 }
 
 impl AgentActor {
-    async fn load(&self, db: &SqliteDb) -> Result<()> {
+    async fn load(&self, db: &SqliteDb, now: u64) -> Result<Status> {
         let result = db
-            .query("SELECT scope FROM _norn_agent_meta WHERE id=1", None)
+            .query(STATUS, Some(vec![BindParam::Integer(alarm_time(now))]))
             .await?;
-        let scope: CellScope =
-            decoded(&result.rows)?.ok_or_else(|| anyhow!("missing agent scope"))?;
+        let scope = parse_scope(&result.rows)?;
         if !crate::live_delivery::same_cell(
             &scope.org_id,
             &scope.environment_id,
@@ -1937,7 +1948,7 @@ impl AgentActor {
         ) {
             return Err(anyhow!("invalid agent scope"));
         }
-        Ok(())
+        parse_status_fields(&result.rows)
     }
 
     async fn save(
@@ -1976,14 +1987,7 @@ impl AgentActor {
             },
         )
         .await?;
-        self.load(db).await
-    }
-
-    async fn read_status(db: &SqliteDb, now: u64) -> Result<Status> {
-        let result = db
-            .query(STATUS, Some(vec![BindParam::Integer(alarm_time(now))]))
-            .await?;
-        parse_status(&result.rows)
+        self.load(db, 0).await.map(|_status| ())
     }
 
     async fn serve(
@@ -1996,7 +2000,8 @@ impl AgentActor {
         let _held = self.lock.lock().await;
         let bridge = CellAuthority::resolve(&self.scope, caller, req.headers(), &command).await?;
         if matches!(command, Command::Status) {
-            let status = Self::read_status(ctx.sql(), now_ms())
+            let status = self
+                .load(ctx.sql(), now_ms())
                 .await
                 .map_err(|_err| AgentError::Unavailable)?;
             return answer(200, &status);
@@ -3110,6 +3115,77 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some(missing_id.as_str())
         );
+        Ok(())
+    }
+
+    fn scoped_actor(org_id: &str, environment_id: &str) -> AgentActor {
+        let scope = CellScope {
+            org_id: org_id.into(),
+            environment_id: environment_id.into(),
+        };
+        AgentActor {
+            key: vec![rivetkit::ActorKeySegment::String(crate::actor::cell_key(
+                &scope,
+            ))],
+            scope,
+            alarm: Alarm::default(),
+            lock: Mutex::new(()),
+        }
+    }
+
+    #[tokio::test]
+    async fn foreign_scope_is_refused_at_open_and_status() -> Result<()> {
+        let owner = actor();
+        let mut service = AgentService::new(owner.scope.clone(), &Allow);
+        service.register_agent("agent", "room", AgentMode::Workspace)?;
+        let legacy = service.snapshot()?.0;
+
+        for (org, env) in [("org_other", "test"), ("org_agent", "prod")] {
+            let foreign = scoped_actor(org, env);
+
+            let legacy_db = database(Arc::default()).await?;
+            legacy_db
+                .batch(
+                    "CREATE TABLE agent_state(id INTEGER PRIMARY KEY CHECK(id=1), ledger TEXT NOT NULL)",
+                )
+                .await?;
+            legacy_db
+                .run(
+                    "INSERT INTO agent_state(id, ledger) VALUES(1, ?1)".to_owned(),
+                    Some(vec![text(&legacy)]),
+                )
+                .await?;
+            assert!(migrate(&legacy_db, &foreign).await.is_err());
+
+            let migrated_db = database(Arc::default()).await?;
+            migrate(&migrated_db, &owner).await?;
+            let owner_store = Store {
+                actor: &owner,
+                tx: &migrated_db,
+            };
+            assert_eq!(owner_store.status(0).await?.agents, 0);
+
+            let foreign_store = Store {
+                actor: &foreign,
+                tx: &migrated_db,
+            };
+            let open_err = foreign_store
+                .status(0)
+                .await
+                .err()
+                .ok_or_else(|| anyhow!("foreign open status must fail"))?;
+            assert!(open_err.to_string().contains("invalid agent scope"));
+
+            migrated_db
+                .batch("UPDATE _norn_agent_meta SET agents=-1 WHERE id=1")
+                .await?;
+            let status_err = foreign_store
+                .apply(&Allow, Command::Status, 10)
+                .await
+                .err()
+                .ok_or_else(|| anyhow!("foreign status must fail"))?;
+            assert!(status_err.to_string().contains("invalid agent scope"));
+        }
         Ok(())
     }
 }
