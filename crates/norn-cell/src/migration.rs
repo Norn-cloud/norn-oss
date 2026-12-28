@@ -540,18 +540,17 @@ fn check_reintroduced_roots<E: SqlEngine>(
         };
         check_snapshot_historical_roots(engine, &chains, &added_roots, &worlds, &mut used_roots)?;
     }
-    if !saw_commit_one
-        && let Some(record) = crate::export_journal::read_record(engine, 1)?
-        && let Some(initial) = record.initial_model.as_ref()
-        && seen_ddl_hashes.insert(record.ddl_hash)
-    {
-        check_snapshot_historical_roots(
-            engine,
-            &storage_chains(&initial.object_types, wanted),
-            &added_roots,
-            &worlds,
-            &mut used_roots,
-        )?;
+    if !saw_commit_one {
+        let (ddl_hash, initial) = crate::export_journal::initial_model(engine)?;
+        if seen_ddl_hashes.insert(ddl_hash) {
+            check_snapshot_historical_roots(
+                engine,
+                &storage_chains(&initial.object_types, wanted),
+                &added_roots,
+                &worlds,
+                &mut used_roots,
+            )?;
+        }
     }
     Ok(())
 }

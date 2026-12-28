@@ -626,11 +626,13 @@ fn read_earlier_definitions<E: SqlEngine>(
     let Ok(candidate) = served else {
         return Ok(());
     };
+    let mut goal = None;
     loop {
-        let more = host.cell()?.owner().read_saves_ahead(&candidate);
-        if !more.is_ok_and(|more| more) {
+        let more = host.cell()?.owner().read_saves_ahead(&candidate, goal);
+        let Ok(Some(more)) = more else {
             break;
-        }
+        };
+        goal = Some(more);
         host.let_waiting_requests_in();
     }
     let unread = host.cell()?.owner().unread_definitions(&candidate);

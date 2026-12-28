@@ -42,6 +42,12 @@ pub(crate) struct SavedTypes {
     through: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavesGoal {
+    commit_seq: u64,
+    file: Option<u64>,
+}
+
 #[derive(Debug)]
 struct HeldChain {
     chain: Option<Vec<String>>,
@@ -61,6 +67,7 @@ impl HeldChain {
 pub(crate) struct EarlierMarkings {
     pub(crate) most: usize,
     pub(crate) step: usize,
+    file: Option<u64>,
     held: usize,
     full: bool,
     versions: BTreeMap<u64, Arc<EarlierVersion>>,
@@ -75,6 +82,7 @@ impl Default for EarlierMarkings {
         Self {
             most: MOST_MARKINGS_KEPT,
             step: SAVED_ROWS_AT_ONCE,
+            file: None,
             held: 0,
             full: false,
             versions: BTreeMap::new(),
@@ -87,6 +95,23 @@ impl Default for EarlierMarkings {
 }
 
 impl EarlierMarkings {
+    fn forget(&mut self, file: Option<u64>) {
+        *self = Self {
+            most: self.most,
+            step: self.step,
+            file,
+            ..Self::default()
+        };
+    }
+
+    fn follow_file<E: SqlEngine>(&mut self, engine: &E) -> Result<(), CellError> {
+        let file = engine.external_data_version()?;
+        if self.file != file {
+            self.forget(file);
+        }
+        Ok(())
+    }
+
     fn keep(
         &mut self,
         version: u64,
@@ -254,14 +279,12 @@ pub(crate) fn last_version<E: SqlEngine>(
         return Ok(0);
     };
     let mut earlier = earlier.borrow_mut();
+    earlier.follow_file(engine)?;
     let kept = earlier.versions.get(&active);
     let newer = earlier.versions.keys().next_back() > Some(&active);
     if newer || kept.is_some_and(|kept| kept.receipt_sha256 != receipt) {
-        *earlier = EarlierMarkings {
-            most: earlier.most,
-            step: earlier.step,
-            ..EarlierMarkings::default()
-        };
+        let file = earlier.file;
+        earlier.forget(file);
     }
     Ok(active)
 }
@@ -338,6 +361,7 @@ fn holds_commit<E: SqlEngine>(
 }
 
 fn follow_head<E: SqlEngine>(engine: &E, earlier: &mut EarlierMarkings) -> Result<u64, CellError> {
+    earlier.follow_file(engine)?;
     let head = crate::export_journal::head_hash(engine)?;
     let newest = head.as_ref().map_or(0, |(commit_seq, _)| *commit_seq);
     if earlier.saved_at != head {
@@ -417,36 +441,38 @@ fn saved_root<'a>(model: &'a Model, name: &str) -> Result<&'a str, CellError> {
 fn read_saved<E: SqlEngine>(
     engine: &E,
     (model, name): (&Model, &str),
-    newest: u64,
+    (goal, newest): (u64, u64),
     saved: &mut SavedTypes,
     most: usize,
 ) -> Result<usize, CellError> {
-    if saved.through == Some(newest) {
+    if saved.through >= Some(goal) {
         return Ok(most);
     }
     let root = saved_root(model, name)?;
     let mut left = most;
     for world in saved_worlds(engine, model, name)? {
         let read = saved.worlds.entry(world.clone()).or_default();
-        while read.through != Some(newest) {
+        while read.through < Some(goal) {
             if left == 0 {
                 return Ok(0);
             }
             let asked = left.min(SAVED_ROWS_AT_ONCE);
             let rows = saved_after(engine, (&world, root), &read.last, newest, asked)?;
             let found = rows.len();
+            if found < asked {
+                read.through = Some(newest);
+            } else if let Some((_, reached, _)) = rows.last() {
+                read.through = reached.checked_sub(1);
+            }
             for (object_type, commit_seq, last) in rows {
                 let first = saved.first.entry(object_type).or_insert(commit_seq);
                 *first = commit_seq.min(*first);
                 read.last = last;
             }
-            if found < asked {
-                read.through = Some(newest);
-            }
             left = left.saturating_sub(found.max(1));
         }
     }
-    saved.through = Some(newest);
+    saved.through = Some(goal);
     Ok(left)
 }
 
@@ -465,7 +491,7 @@ fn first_saved<'a, E: SqlEngine>(
     for &name in names {
         let root = saved_root(model, name)?;
         let saved = earlier.saved.entry(root.to_owned()).or_default();
-        let _left = read_saved(engine, (model, name), newest, saved, usize::MAX)?;
+        let _left = read_saved(engine, (model, name), (newest, newest), saved, usize::MAX)?;
         if let Some(seq) = saved.first.get(name) {
             first.insert(name, *seq);
         }
@@ -561,11 +587,9 @@ fn lost_markings<E: SqlEngine>(
         lost.note(&before.marked, (candidate, &now), until);
         until = before.commit_seq;
     }
-    if until > 1
-        && let Some(record) = crate::export_journal::read_record(engine, 1)?
-        && let Some(initial) = record.initial_model.as_ref()
-    {
-        let before = marked_types(&MarkedObjects::of_initial_snapshot(initial)?);
+    if until > 1 {
+        let (_, initial) = crate::export_journal::initial_model(engine)?;
+        let before = marked_types(&MarkedObjects::of_initial_snapshot(&initial)?);
         lost.note(&before, (candidate, &now), until);
     }
     Ok(lost.with_records(&first))
@@ -825,24 +849,37 @@ fn dropped_markings(
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    pub fn read_saves_ahead(&self, candidate: &Model) -> Result<bool, CellError> {
+    pub fn read_saves_ahead(
+        &self,
+        candidate: &Model,
+        goal: Option<SavesGoal>,
+    ) -> Result<Option<SavesGoal>, CellError> {
         self.read().check_live()?;
         let added = added_types(&self.model, candidate);
         if added.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         let mut earlier = self.earlier_markings.borrow_mut();
         let newest = follow_head(&self.conn, &mut earlier)?;
+        let now = SavesGoal {
+            commit_seq: newest,
+            file: earlier.file,
+        };
+        let goal = goal.unwrap_or(now);
+        if goal.file != now.file || goal.commit_seq > newest {
+            return Ok(None);
+        }
+        let through = (goal.commit_seq, newest);
         let mut left = earlier.step;
         for name in added {
             let root = saved_root(candidate, name)?;
             let saved = earlier.saved.entry(root.to_owned()).or_default();
-            left = read_saved(&self.conn, (candidate, name), newest, saved, left)?;
-            if saved.through != Some(newest) {
-                return Ok(true);
+            left = read_saved(&self.conn, (candidate, name), through, saved, left)?;
+            if saved.through < Some(goal.commit_seq) {
+                return Ok(Some(goal));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     pub fn unread_definitions(&self, candidate: &Model) -> Result<Vec<u64>, CellError> {
@@ -864,6 +901,7 @@ impl<E: SqlEngine> HostStore<E> {
 
     pub fn read_definitions_ahead(&self, version: u64) -> Result<bool, CellError> {
         self.read().check_live()?;
+        self.earlier_markings.borrow_mut().follow_file(&self.conn)?;
         let _found = stated_in(&self.conn, version, &self.earlier_markings)?;
         Ok(!self.earlier_markings.borrow().full)
     }
