@@ -1,7 +1,9 @@
+import { checkHygiene } from "./check-hygiene.ts"
 import { checkUiCoverage } from "./coverage-admission.ts"
 import { checkUiLint } from "./check-ui-lint.ts"
 import { checkTemplateLimits } from "./check-template-limits.ts"
 
+checkHygiene()
 await import("./check-studio-schema.ts")
 await import("./check-flow-graph.ts")
 await import("./check-template-flow.ts")
