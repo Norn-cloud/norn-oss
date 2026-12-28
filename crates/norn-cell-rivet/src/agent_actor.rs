@@ -683,9 +683,13 @@ impl<'a> AgentService<'a> {
             })
             .take(limit)
             .collect();
-        due.into_iter()
-            .filter_map(|id| self.dispatch_one(&id))
-            .collect()
+        let mut dispatched = Vec::with_capacity(due.len());
+        for id in due {
+            if let Some(dispatch) = self.dispatch_one(&id) {
+                dispatched.push(dispatch);
+            }
+        }
+        dispatched
     }
 
     fn dispatch_one(&mut self, id: &str) -> Option<Dispatch> {
@@ -2720,7 +2724,7 @@ mod tests {
                 state
                     .pages
                     .iter()
-                    .map(|(&pgno, page)| (pgno, page.bytes.clone()))
+                    .map(|(&pgno, page)| (pgno, page.bytes.to_vec()))
                     .collect(),
             )
         }
@@ -2834,7 +2838,7 @@ mod tests {
 
         let before = memory.snapshot().await;
         assert!(before.0 > 0);
-        assert!(before.1.first().is_some());
+        assert_ne!(before.1, Vec::new());
 
         let old_engine_db = open(Arc::clone(&memory)).await?;
         old_engine_db
