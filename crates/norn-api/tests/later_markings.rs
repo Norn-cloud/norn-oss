@@ -1112,6 +1112,6 @@ fn a_failed_read_of_an_action_record_is_not_remembered(tc: hegel::TestCase) {
     assert_eq!(
         a_failed_read_closes_one_entry(&steps).map_err(|error| error.to_string()),
         Ok(()),
-        "{steps:?}"
+        "steps: {steps:?}"
     );
 }
