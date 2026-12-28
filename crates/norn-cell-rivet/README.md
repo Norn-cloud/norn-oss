@@ -61,7 +61,8 @@ the delegator after losing room access.
 | `POST leases/release` | Return the lease object to release the thread. |
 | `GET status` | Read tenant counts and the next alarm time. |
 
-Rivet alarms expire leases and mark deliveries ready. Workers claim ready
+Rivet alarms expire leases and mark future deliveries ready; a wake that is
+already due is ready at once. Workers claim ready
 work with their current credentials. No credentials are persisted. Proposals
 remain in the actor ledger until separately reviewed. Recording a proposal
 never publishes it to a room or merges a fork.
