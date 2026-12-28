@@ -24,10 +24,12 @@ restore_types! {
         #[error("restore consumed input mismatch at commit {0}")] InputMismatch(u64),
         #[error("restore recomputed receipt mismatch at commit {0}")] ReceiptMismatch(u64),
         #[error("restore recomputed export journal mismatch at commit {0}")] JournalMismatch(u64),
-        #[error("commit {0} changes a link and used marked data. A link can't carry a marking, so this history can't be restored; nothing was restored")] MarkedLink(u64),
+        #[error("commit {0} changes a link and used marked data. A link can't carry a marking, so a restore can't go past the commit before it; nothing was restored. To restore up to an earlier commit, name it with --through")] MarkedLink(u64),
         #[error("restore rebuilt head mismatch")] HeadMismatch,
-        #[error("restore would keep commits 1..={proven_through} of {head_commit}; pass the cut ({proven_through}) to accept it")]
+        #[error("restore would keep commits 1..={proven_through} of {head_commit}; pass --through {proven_through}, or an earlier commit, to accept that the later ones are left out")]
         PrefixNotAcknowledged { proven_through: u64, head_commit: u64 },
+        #[error("commit {cut} is inside a group of commits that belong together; the last commit before that group is {before}")]
+        CutInsideGroup { cut: u64, before: u64 },
         #[error("this export doesn't include the records of which version a person had open when they saved; give the companion file made with it (--companion FILE --companion-key KEYFILE), or restore without them (--without-version-records), which the restored store records")]
         CompanionMissing,
         #[error("the companion file {0} can't be written: {1}")] CompanionUnwritten(PathBuf, String),
@@ -39,7 +41,7 @@ restore_types! {
         #[error("restore file: {0}")] File(#[from] std::io::Error),
     }
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct RestoreReport { pub manifest: ExportManifest, pub ledger_head: LedgerHead, pub fenced_commands: usize, pub sight_gaps: Vec<SightGap> }
+    pub struct RestoreReport { pub manifest: ExportManifest, pub ledger_head: LedgerHead, pub fenced_commands: usize, pub sight_gaps: Vec<SightGap>, pub left_out: u64 }
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct HistoryDiagnosis { pub head_commit: u64, pub journal_commits: u64, pub proven_through: u64, pub first_unproven: Option<UnprovenEntry> }
     #[derive(Debug)]
@@ -48,17 +50,83 @@ restore_types! {
     pub struct UnprovenEntry { pub seq: u64, pub commit_seq: u64, pub op: Option<String>, pub reason: String }
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct PrefixRestore { pub diagnosis: HistoryDiagnosis, pub report: RestoreReport }
+    #[derive(Debug)]
+    pub struct PrefixBackup { pub diagnosis: HistoryDiagnosis, pub manifest: ExportManifest, pub trial: Option<Result<RestoreTrial, RestoreError>> }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct WithoutSights { pub restored_at: Option<u64> }
-    #[derive(Debug)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct RestoreStop { pub commit: Option<u64>, pub reason: String }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct RestoreTrial { pub through: u64, pub head_commit: u64, pub proven_in_full: bool, pub stopped: Option<RestoreStop>, pub restorable_through: Option<u64> }
+    #[derive(Debug, Clone)]
     pub enum RestoreSights<'a> { Companion { file: &'a [u8], key: &'a CompanionKey }, Carried(StoredSights), Without(WithoutSights) }
     struct Kept<'a> { receipt_key: Option<zeroize::Zeroizing<[u8; 32]>>, sights: RestoreSights<'a> }
+    #[derive(Clone, Copy)]
+    struct Expected<'a> { model: &'a Model, scope: &'a str, bindings: &'a BTreeMap<String, String> }
+    #[derive(Debug)]
+    struct History { exported: ExportManifest, manifest: ExportManifest, records: Vec<ExportRecord> }
 }
 
 impl HistoryDiagnosis {
     #[must_use]
     pub const fn is_proven(&self) -> bool {
         self.first_unproven.is_none() && self.proven_through >= self.head_commit
+    }
+}
+
+impl RestoreTrial {
+    #[must_use]
+    pub const fn works(&self) -> bool {
+        self.proven_in_full && self.stopped.is_none()
+    }
+}
+
+impl RestoreError {
+    #[must_use]
+    pub fn without_record_details(&self) -> String {
+        match self {
+            Self::Cell(CellError::Sqlite(rusqlite::Error::SqliteFailure(error, _))) => {
+                format!("sqlite: {error}")
+            }
+            Self::Export(ExportError::Storage(_)) => {
+                "the scratch directory can't be written or read".to_owned()
+            }
+            Self::Cell(
+                CellError::StoreFormat { .. }
+                | CellError::EngineDowngrade { .. }
+                | CellError::EngineUnknownVersion { .. }
+                | CellError::EngineUpgradeUnsupported { .. },
+            )
+            | Self::TargetExists(_)
+            | Self::EmptyExport
+            | Self::ModelMismatch
+            | Self::ModelDefinitionsMismatch
+            | Self::IdentityMismatch
+            | Self::InputMismatch(_)
+            | Self::ReceiptMismatch(_)
+            | Self::JournalMismatch(_)
+            | Self::MarkedLink(_)
+            | Self::HeadMismatch
+            | Self::PrefixNotAcknowledged { .. }
+            | Self::CutInsideGroup { .. }
+            | Self::CompanionMissing
+            | Self::CompanionUnwritten(..)
+            | Self::CompanionRefused
+            | Self::VersionRecordsUnproven
+            | Self::File(_) => self.to_string(),
+            Self::Cell(_) | Self::Export(_) => {
+                "the full error can name records, so it isn't shown here; the restore itself shows it".to_owned()
+            }
+        }
+    }
+
+    const fn says_nothing_about_the_history(&self) -> bool {
+        matches!(
+            self,
+            Self::File(_)
+                | Self::TargetExists(_)
+                | Self::Cell(CellError::Sqlite(_) | CellError::Engine(_))
+        )
     }
 }
 
@@ -70,12 +138,13 @@ impl RestoreSights<'_> {
         }
     }
 
-    fn resolve(self, manifest: &ExportManifest) -> Result<StoredSights, RestoreError> {
+    fn resolve(self, history: &History) -> Result<StoredSights, RestoreError> {
+        let manifest = &history.manifest;
         match self {
-            Self::Companion { file, key } => crate::companion::open(key, manifest, file)
-                .map(|content| content.action_sight)
+            Self::Companion { file, key } => crate::companion::open(key, &history.exported, file)
+                .map(|content| content.action_sight.through(manifest.head_commit_seq))
                 .ok_or(RestoreError::CompanionRefused),
-            Self::Carried(sights) => Ok(sights),
+            Self::Carried(sights) => Ok(sights.through(manifest.head_commit_seq)),
             Self::Without(WithoutSights { restored_at }) => Ok(StoredSights::missing(SightGap {
                 from_commit: 1,
                 through_commit: manifest.head_commit_seq,
@@ -86,16 +155,69 @@ impl RestoreSights<'_> {
     }
 }
 
-async fn export_prefix(
+impl History {
+    async fn read(exporter: &mut Exporter) -> Result<Self, RestoreError> {
+        let (manifest, records) = exporter.verify_records().await?;
+        Ok(Self {
+            exported: manifest.clone(),
+            manifest,
+            records,
+        })
+    }
+
+    fn up_to(mut self, cut: u64) -> Result<Self, RestoreError> {
+        let head_commit = self.manifest.head_commit_seq;
+        check_cut(&self.records, cut, head_commit, head_commit)?;
+        self.records
+            .truncate(usize::try_from(cut).unwrap_or(usize::MAX));
+        self.manifest = last_manifest(&self.records)?;
+        Ok(self)
+    }
+
+    const fn left_out(&self) -> u64 {
+        self.exported
+            .head_commit_seq
+            .saturating_sub(self.manifest.head_commit_seq)
+    }
+}
+
+fn last_manifest(records: &[ExportRecord]) -> Result<ExportManifest, ExportError> {
+    records
+        .iter()
+        .try_fold(ExportManifest::default(), |head, record| {
+            record.advance(&head)
+        })
+}
+
+fn check_cut(
     records: &[ExportRecord],
-    out_dir: &Path,
-) -> Result<(Exporter, ExportManifest), RestoreError> {
+    cut: u64,
+    proven_through: u64,
+    head_commit: u64,
+) -> Result<(), RestoreError> {
+    if cut == 0 {
+        return Err(RestoreError::EmptyExport);
+    }
+    if cut > proven_through {
+        return Err(RestoreError::PrefixNotAcknowledged {
+            proven_through,
+            head_commit,
+        });
+    }
+    let before = before_open_group(records, cut);
+    if before == cut {
+        Ok(())
+    } else {
+        Err(RestoreError::CutInsideGroup { cut, before })
+    }
+}
+
+async fn export_prefix(records: &[ExportRecord], out_dir: &Path) -> Result<History, RestoreError> {
     let mut exporter = Exporter::local(out_dir)?;
     for record in records {
         exporter.append(record).await?;
     }
-    let manifest = exporter.verify().await?;
-    Ok((exporter, manifest))
+    History::read(&mut exporter).await
 }
 
 impl HostStore<NativeEngine> {
@@ -112,61 +234,174 @@ impl HostStore<NativeEngine> {
             receipt_key: None,
             sights,
         };
-        Self::restore_with_key(exporter, path, model, scope, bindings, options, kept).await
+        let history = History::read(exporter).await?;
+        Self::restore_with_key(
+            &history,
+            path,
+            Expected {
+                model: &model,
+                scope,
+                bindings,
+            },
+            options,
+            kept,
+            &mut None,
+        )
     }
 
     pub async fn restore_export(
         source: &Path,
         target: &Path,
+        through: Option<u64>,
         options: StoreOptions,
         sights: Option<RestoreSights<'_>>,
     ) -> Result<RestoreReport, RestoreError> {
         std::fs::metadata(source.join(crate::export::MANIFEST_PATH))?;
-        let mut exporter = Exporter::local(source)?;
-        let (manifest, records) = exporter.verify_records().await?;
-        if records.is_empty() {
+        let mut history = History::read(&mut Exporter::local(source)?).await?;
+        if history.records.is_empty() {
             return Err(RestoreError::EmptyExport);
         }
-        let model = latest_model(&records)?;
-        drop(records);
-        let sights = sights.ok_or(RestoreError::CompanionMissing)?;
-        Self::restore_from(
-            &mut exporter,
+        if let Some(cut) = through {
+            history = history.up_to(cut)?;
+        }
+        let kept = Kept {
+            receipt_key: None,
+            sights: sights.ok_or(RestoreError::CompanionMissing)?,
+        };
+        Self::restore_as_recorded(&history, target, options, kept, &mut None)
+    }
+
+    fn restore_as_recorded(
+        history: &History,
+        target: &Path,
+        options: StoreOptions,
+        kept: Kept<'_>,
+        replaying: &mut Option<u64>,
+    ) -> Result<RestoreReport, RestoreError> {
+        Self::restore_with_key(
+            history,
             target,
-            model,
-            &manifest.scope,
-            &manifest.bindings,
+            Expected {
+                model: &latest_model(&history.records)?,
+                scope: &history.manifest.scope,
+                bindings: &history.manifest.bindings,
+            },
             options,
-            sights,
+            kept,
+            replaying,
         )
-        .await
+    }
+
+    fn try_restore(
+        mut history: History,
+        diagnosis: &HistoryDiagnosis,
+        scratch: &Path,
+        sights: &RestoreSights<'_>,
+    ) -> Result<RestoreTrial, RestoreError> {
+        let through = history.manifest.head_commit_seq;
+        let mut stopped = None;
+        let told = |stopped, restorable_through| RestoreTrial {
+            through,
+            head_commit: diagnosis.head_commit,
+            proven_in_full: diagnosis.is_proven(),
+            stopped,
+            restorable_through,
+        };
+        loop {
+            let folder = tempfile::tempdir_in(scratch)?;
+            let mut replaying = None;
+            let restored = Self::restore_as_recorded(
+                &history,
+                &folder.path().join("trial.sqlite"),
+                StoreOptions::default(),
+                Kept {
+                    receipt_key: None,
+                    sights: sights.clone(),
+                },
+                &mut replaying,
+            );
+            folder.close()?;
+            let refused = match restored {
+                Ok(_) => {
+                    return Ok(told(stopped, Some(history.manifest.head_commit_seq)));
+                }
+                Err(failed) if failed.says_nothing_about_the_history() => return Err(failed),
+                Err(refused) => refused,
+            };
+            stopped.get_or_insert_with(|| RestoreStop {
+                commit: replaying,
+                reason: refused.without_record_details(),
+            });
+            let before = replaying.map_or(0, |commit| {
+                before_open_group(&history.records, commit.saturating_sub(1))
+            });
+            if before == 0 {
+                return Ok(told(stopped, None));
+            }
+            history = history.up_to(before)?;
+        }
+    }
+
+    pub fn try_restore_sync(
+        source: &Path,
+        scratch: &Path,
+        without: Option<WithoutSights>,
+    ) -> Result<RestoreTrial, RestoreError> {
+        let engine = NativeEngine::open_read_only(source)?;
+        let ((diagnosis, records), sights) = engine.read_snapshot(|| {
+            let found = diagnose(&engine)?;
+            let sights = without.map_or_else(
+                || {
+                    crate::sight_restore::read_sights(&engine, found.0.proven_through)
+                        .map(RestoreSights::Carried)
+                },
+                |chosen| Ok(RestoreSights::Without(chosen)),
+            );
+            Ok::<_, CellError>((found, sights))
+        })?;
+        let sights = sights.map_err(|_unread| RestoreError::VersionRecordsUnproven)?;
+        let prefix = proven_slice(&diagnosis, &records)?;
+        admit_records(prefix)?;
+        let staging = tempfile::tempdir_in(scratch)?;
+        let exported = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(export_prefix(prefix, staging.path()));
+        staging.close()?;
+        drop(records);
+        Self::try_restore(exported?, &diagnosis, scratch, &sights)
     }
 
     #[allow(
         clippy::too_many_lines,
         reason = "verified replay and atomic no-clobber publication"
     )]
-    async fn restore_with_key(
-        exporter: &mut Exporter,
+    fn restore_with_key(
+        history: &History,
         path: &Path,
-        model: Model,
-        scope: &str,
-        bindings: &BTreeMap<String, String>,
+        Expected {
+            model,
+            scope,
+            bindings,
+        }: Expected<'_>,
         options: StoreOptions,
         kept: Kept<'_>,
+        replaying: &mut Option<u64>,
     ) -> Result<RestoreReport, RestoreError> {
+        let History {
+            manifest, records, ..
+        } = history;
         let expected_id = crate::cell_identity::from_bindings(bindings)
             .map_err(|_err| RestoreError::IdentityMismatch)?
             .ok_or(RestoreError::IdentityMismatch)?;
-        let (manifest, records) = exporter.verify_records().await?;
         refuse_existing(path)?;
         if manifest.head_commit_seq == 0 {
             return Err(RestoreError::EmptyExport);
         }
-        for r in &records {
+        for r in records {
             crate::fork_evidence::verify_main_export_record(r)?;
         }
-        admit_records(&records)?;
+        admit_records(records)?;
         if manifest.ddl_hash != model.ddl_hash() {
             return Err(RestoreError::ModelMismatch);
         }
@@ -180,7 +415,7 @@ impl HostStore<NativeEngine> {
             return Err(RestoreError::IdentityMismatch);
         }
         let refused = kept.sights.refusal();
-        let sights = kept.sights.resolve(&manifest)?;
+        let sights = kept.sights.resolve(history)?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -195,8 +430,9 @@ impl HostStore<NativeEngine> {
             &expected_id,
         )?;
         store.require_cell_id(&expected_id)?;
-        for record in &records {
+        for record in records {
             let seq = record.receipt.body.commit_seq;
+            *replaying = Some(seq);
             for (k, v) in &record.bindings {
                 store.bind(k, v)?;
             }
@@ -234,13 +470,13 @@ impl HostStore<NativeEngine> {
                 return Err(RestoreError::JournalMismatch(seq));
             }
         }
-        crate::sight_restore::restore_sights(&store.conn, &sights, &records).map_err(|error| {
+        *replaying = None;
+        crate::sight_restore::restore_sights(&store.conn, &sights, records).map_err(|error| {
             match error {
                 CellError::HistoricalValueUnproven(_) => refused,
                 other => RestoreError::Cell(other),
             }
         })?;
-        drop(records);
         store.admit_reconstructed_model()?;
         let ledger_head = store.read().verify_ledger()?;
         let rebuilt_hash = store
@@ -285,7 +521,8 @@ impl HostStore<NativeEngine> {
             }
         })?;
         Ok(RestoreReport {
-            manifest,
+            manifest: manifest.clone(),
+            left_out: history.left_out(),
             ledger_head,
             fenced_commands,
             sight_gaps: sights.into_gaps(),
@@ -339,39 +576,25 @@ impl HostStore<NativeEngine> {
             })?
         };
         let sights = sights.map_err(|_unread| RestoreError::VersionRecordsUnproven)?;
-        let ack = match through {
-            None => {
-                diagnosis.proven_through == diagnosis.head_commit
-                    && diagnosis.first_unproven.is_none()
-            }
-            Some(cut) => cut == diagnosis.proven_through,
-        };
-        if !ack {
+        let (proven_through, head_commit) = (diagnosis.proven_through, diagnosis.head_commit);
+        if through.is_none() && !diagnosis.is_proven() {
             return Err(RestoreError::PrefixNotAcknowledged {
-                proven_through: diagnosis.proven_through,
-                head_commit: diagnosis.head_commit,
+                proven_through,
+                head_commit,
             });
         }
-        let prefix = proven_slice(&diagnosis, &records)?;
+        let cut = through.unwrap_or(proven_through);
+        check_cut(&records, cut, proven_through, head_commit)?;
+        let prefix = first_records(&records, cut)?;
         admit_records(prefix)?;
-        let (mut exporter, manifest) = export_prefix(prefix, staging).await?;
-        let model = latest_model(prefix)?;
-        if model.model_hash() != manifest.model_hash {
-            return Err(RestoreError::ModelDefinitionsMismatch);
-        }
-        let report = Self::restore_with_key(
-            &mut exporter,
-            target,
-            model,
-            &manifest.scope,
-            &manifest.bindings,
-            options,
-            Kept {
-                receipt_key,
-                sights,
-            },
-        )
-        .await?;
+        let history = export_prefix(prefix, staging).await?;
+        drop(records);
+        let kept = Kept {
+            receipt_key,
+            sights,
+        };
+        let mut report = Self::restore_as_recorded(&history, target, options, kept, &mut None)?;
+        report.left_out = head_commit.saturating_sub(report.ledger_head.commits);
         Ok(PrefixRestore { diagnosis, report })
     }
 
@@ -380,7 +603,8 @@ impl HostStore<NativeEngine> {
         out_dir: &Path,
         companion: Option<(&Path, &CompanionKey)>,
         randomness: impl Fn(&mut [u8]) -> Result<(), CellError>,
-    ) -> Result<(HistoryDiagnosis, ExportManifest), RestoreError> {
+        scratch: Option<&Path>,
+    ) -> Result<PrefixBackup, RestoreError> {
         if let Some((path, _)) = companion {
             crate::export::free_beside(path)
                 .map_err(|reason| RestoreError::CompanionUnwritten(path.to_owned(), reason))?;
@@ -397,27 +621,40 @@ impl HostStore<NativeEngine> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (_, manifest) = runtime.block_on(export_prefix(prefix, out_dir))?;
+        let history = runtime.block_on(export_prefix(prefix, out_dir))?;
+        drop(records);
+        let manifest = history.manifest.clone();
+        let sealed;
+        let mut kept = RestoreSights::Without(WithoutSights { restored_at: None });
         if let Some(((path, key), action_sight)) = companion.zip(sights) {
             let content = CompanionContent { action_sight };
-            let sealed = crate::companion::seal(key, &manifest, &content, randomness)?;
+            sealed = crate::companion::seal(key, &manifest, &content, randomness)?;
             runtime
-                .block_on(crate::export::create_beside(path, sealed))
+                .block_on(crate::export::create_beside(path, sealed.clone()))
                 .map_err(|reason| RestoreError::CompanionUnwritten(path.to_owned(), reason))?;
+            kept = RestoreSights::Companion { file: &sealed, key };
         }
-        Ok((diagnosis, manifest))
+        let trial = scratch.map(|scratch| Self::try_restore(history, &diagnosis, scratch, &kept));
+        Ok(PrefixBackup {
+            diagnosis,
+            manifest,
+            trial,
+        })
     }
 
     pub fn restore_export_sync(
         source: &Path,
         target: &Path,
+        through: Option<u64>,
         options: StoreOptions,
         sights: Option<RestoreSights<'_>>,
     ) -> Result<RestoreReport, RestoreError> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(Self::restore_export(source, target, options, sights))
+            .block_on(Self::restore_export(
+                source, target, through, options, sights,
+            ))
     }
 
     pub fn restore_proven_prefix_sync(
@@ -447,6 +684,15 @@ fn admit_records(records: &[ExportRecord]) -> Result<(), CellError> {
     Ok(())
 }
 
+fn before_open_group(records: &[ExportRecord], cut: u64) -> u64 {
+    let before = usize::try_from(cut).unwrap_or(usize::MAX);
+    let open = records.iter().take(before).rev().take_while(|record| {
+        let end = record.receipt.body.atomic_through;
+        end.is_some_and(|end| end > cut)
+    });
+    cut.saturating_sub(u64::try_from(open.count()).unwrap_or(u64::MAX))
+}
+
 fn proven_slice<'a>(
     diagnosis: &HistoryDiagnosis,
     records: &'a [ExportRecord],
@@ -454,8 +700,12 @@ fn proven_slice<'a>(
     if diagnosis.proven_through == 0 {
         return Err(RestoreError::EmptyExport);
     }
+    first_records(records, diagnosis.proven_through)
+}
+
+fn first_records(records: &[ExportRecord], count: u64) -> Result<&[ExportRecord], RestoreError> {
     records
-        .get(..usize::try_from(diagnosis.proven_through).unwrap_or(usize::MAX))
+        .get(..usize::try_from(count).unwrap_or(usize::MAX))
         .ok_or(RestoreError::EmptyExport)
 }
 
@@ -506,22 +756,7 @@ fn diagnose(engine: &NativeEngine) -> Result<(HistoryDiagnosis, Vec<ExportRecord
                 }),
             ),
         };
-        let mut proven_through = raw_through;
-        while proven_through > 0 {
-            let Ok(idx) = usize::try_from(proven_through.saturating_sub(1)) else {
-                break;
-            };
-            if records.get(idx).is_some_and(|r| {
-                r.receipt
-                    .body
-                    .atomic_through
-                    .is_some_and(|end| end > proven_through)
-            }) {
-                proven_through = proven_through.saturating_sub(1);
-            } else {
-                break;
-            }
-        }
+        let proven_through = before_open_group(&records, raw_through);
         Ok((
             HistoryDiagnosis {
                 head_commit,

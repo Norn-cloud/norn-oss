@@ -43,6 +43,28 @@ impl StoredSights {
         }
     }
 
+    pub(crate) fn through(self, cut: u64) -> Self {
+        Self {
+            gaps: self
+                .gaps
+                .into_iter()
+                .filter_map(|gap| {
+                    crate::companion_core::within(gap.from_commit, gap.through_commit, cut).map(
+                        |end| SightGap {
+                            through_commit: end,
+                            ..gap
+                        },
+                    )
+                })
+                .collect(),
+            rows: self
+                .rows
+                .into_iter()
+                .filter(|row| row.commit_seq <= cut)
+                .collect(),
+        }
+    }
+
     pub(crate) fn into_gaps(self) -> Vec<SightGap> {
         self.gaps
     }

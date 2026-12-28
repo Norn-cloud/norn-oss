@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::thread::LocalKey;
 
 use crate::engine::{SqlEngine, SqlValue};
 use crate::error::CellError;
@@ -76,15 +77,33 @@ thread_local! {
     static EARLIER_LINK_MARKINGS: Cell<bool> = const { Cell::new(false) };
 }
 
+struct Switched {
+    switch: &'static LocalKey<Cell<bool>>,
+    before: bool,
+}
+
+impl Switched {
+    fn to(switch: &'static LocalKey<Cell<bool>>, value: bool) -> Self {
+        Self {
+            switch,
+            before: switch.replace(value),
+        }
+    }
+}
+
+impl Drop for Switched {
+    fn drop(&mut self) {
+        self.switch.set(self.before);
+    }
+}
+
 pub(crate) fn earlier_link_markings() -> bool {
     EARLIER_LINK_MARKINGS.with(Cell::get)
 }
 
 pub(crate) fn with_earlier_link_markings<T>(write: impl FnOnce() -> T) -> T {
-    let before = EARLIER_LINK_MARKINGS.replace(true);
-    let result = write();
-    EARLIER_LINK_MARKINGS.set(before);
-    result
+    let _switched = Switched::to(&EARLIER_LINK_MARKINGS, true);
+    write()
 }
 
 pub(crate) fn earlier_link_order() -> bool {
@@ -92,10 +111,8 @@ pub(crate) fn earlier_link_order() -> bool {
 }
 
 pub(crate) fn with_earlier_link_order<T>(write: impl FnOnce() -> T) -> T {
-    let before = EARLIER_LINK_ORDER.replace(true);
-    let result = write();
-    EARLIER_LINK_ORDER.set(before);
-    result
+    let _switched = Switched::to(&EARLIER_LINK_ORDER, true);
+    write()
 }
 
 pub(crate) fn earlier_deletion_types() -> bool {
@@ -103,10 +120,8 @@ pub(crate) fn earlier_deletion_types() -> bool {
 }
 
 pub(crate) fn with_earlier_deletion_types<T>(earlier: bool, write: impl FnOnce() -> T) -> T {
-    let before = EARLIER_DELETION_TYPES.replace(earlier);
-    let result = write();
-    EARLIER_DELETION_TYPES.set(before);
-    result
+    let _switched = Switched::to(&EARLIER_DELETION_TYPES, earlier);
+    write()
 }
 
 pub(crate) fn earlier_install_checks() -> bool {
@@ -114,10 +129,8 @@ pub(crate) fn earlier_install_checks() -> bool {
 }
 
 pub(crate) fn with_earlier_install_checks<T>(install: impl FnOnce() -> T) -> T {
-    let before = EARLIER_INSTALL_CHECKS.replace(true);
-    let result = install();
-    EARLIER_INSTALL_CHECKS.set(before);
-    result
+    let _switched = Switched::to(&EARLIER_INSTALL_CHECKS, true);
+    install()
 }
 
 pub(crate) fn batch_budgets() -> BatchBudgets {

@@ -136,6 +136,7 @@ impl Place {
             &self.at(out),
             Some((&file, key)),
             VARIED,
+            None,
         )?;
         Ok(std::fs::read(file)?)
     }
@@ -149,6 +150,7 @@ impl Place {
         HostStore::restore_export_sync(
             &self.at(export),
             &self.at(target),
+            None,
             StoreOptions::default(),
             sights,
         )
@@ -168,12 +170,14 @@ fn round_trip(steps: &[Step], later: &[Step], flip: usize, bit: u8) -> Checked {
     append(&place.at("source"), steps, 1)?;
     append(&place.at("stranger"), steps, 1)?;
     let companion = place.backup("source", "export", &right)?;
-    let (_, manifest) = HostStore::backup_proven_prefix_sync(
+    let manifest = HostStore::backup_proven_prefix_sync(
         &place.at("source"),
         &place.at("plain"),
         None,
         VARIED,
-    )?;
+        None,
+    )?
+    .manifest;
     ensure(
         exported(&place.at("export"))? == exported(&place.at("plain"))?,
         "the export is the same with and without a companion",
@@ -215,6 +219,7 @@ fn round_trip(steps: &[Step], later: &[Step], flip: usize, bit: u8) -> Checked {
             &place.at("export"),
             Some((&file, &right)),
             VARIED,
+            None,
         );
         ensure(
             matches!(answer, Err(RestoreError::CompanionUnwritten(..)))

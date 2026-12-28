@@ -18,6 +18,9 @@ pub(super) struct BackupArgs {
     #[doc = " Owner-only file with the 32-byte key that seals the companion file."]
     #[arg(long, requires = "companion")]
     pub(super) companion_key: Option<PathBuf>,
+    #[doc = " Also restore the written backup into a scratch file in this existing directory, report how far it gets, and delete the file. It fails if the restore stops or covers only part of the history. The directory holds full, readable copies meanwhile, so protect it like the cell file."]
+    #[arg(long, value_name = "DIR")]
+    pub(super) try_restore: Option<PathBuf>,
     #[doc = " Print the machine-readable JSON backup report."]
     #[arg(long)]
     pub(super) json: bool,
@@ -41,7 +44,7 @@ pub(super) struct RestoreArgs {
     #[doc = " Absent target SQLite path to rebuild into (required when `--mode restore`)."]
     #[arg(long)]
     pub(super) target: Option<PathBuf>,
-    #[doc = " Staging directory for the verified export journal (required when restoring a SQLite cell file)."]
+    #[doc = " Empty staging directory for the verified export journal (required when restoring a SQLite cell file)."]
     #[arg(long)]
     pub(super) staging: Option<PathBuf>,
     #[doc = " Companion file written with the backup directory."]
@@ -57,9 +60,12 @@ pub(super) struct RestoreArgs {
     #[doc = " Restore without the records of which version a person had open; the restored store records the gap."]
     #[arg(long)]
     pub(super) without_version_records: bool,
-    #[doc = " Acknowledge restoring through exactly this diagnosed commit sequence."]
+    #[doc = " Restore only through this commit and leave out the later ones, including any definition, marking or access changes made in them; the report says how many. It can't be past the proven history or inside a group of commits that belong together."]
     #[arg(long)]
     pub(super) through: Option<u64>,
+    #[doc = " With `--mode diagnose`: also restore the cell file into a scratch file in this existing directory, report how far it gets, and delete the file. It fails if the restore stops or covers only part of the history. The directory holds full, readable copies meanwhile, so protect it like the cell file."]
+    #[arg(long, value_name = "DIR")]
+    pub(super) try_restore: Option<PathBuf>,
     #[doc = " Operation mode: `restore` (default) or `diagnose`."]
     #[arg(long, value_enum, default_value_t = RestoreMode::Restore)]
     pub(super) mode: RestoreMode,
@@ -130,10 +136,11 @@ pub(super) fn execute_backup(args: &BackupArgs) -> Result<(String, bool), String
             read_key(key, &args.out_dir).map(|key| (file, key))
         })
         .transpose()?;
-    let report = norn_api::cell_restore::backup_cell(
+    let (report, accepted) = norn_api::cell_restore::backup_cell(
         &args.source,
         &args.out_dir,
         companion.as_ref().map(|(file, key)| (*file, key)),
+        args.try_restore.as_deref(),
     )?;
     let included = if companion.is_some() {
         "which version a person had open when they saved is in the companion file"
@@ -141,7 +148,7 @@ pub(super) fn execute_backup(args: &BackupArgs) -> Result<(String, bool), String
         "which version a person had open when they saved is not included; keep it with --companion and --companion-key"
     };
     if args.json {
-        return Ok((report.to_string(), true));
+        return Ok((report.to_string(), accepted));
     }
     let commits = report
         .pointer("/manifest/headCommitSeq")
@@ -153,18 +160,26 @@ pub(super) fn execute_backup(args: &BackupArgs) -> Result<(String, bool), String
         .unwrap_or_default();
     Ok((
         format!(
-            "backed up {commits} commits to {} (head {head})\n{included}",
-            args.out_dir.display()
+            "backed up {commits} commits to {} (head {head})\n{included}{}",
+            args.out_dir.display(),
+            trial_lines(&report)
         ),
-        true,
+        accepted,
     ))
 }
 
 pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), String> {
     if args.mode == RestoreMode::Diagnose {
-        let report = norn_api::cell_restore::diagnose_cell(&args.source)?;
+        let (report, accepted) = match args.try_restore.as_deref() {
+            Some(scratch) => norn_api::cell_restore::diagnose_and_try(
+                &args.source,
+                scratch,
+                args.without_version_records,
+            )?,
+            None => (norn_api::cell_restore::diagnose_cell(&args.source)?, true),
+        };
         if args.json {
-            return Ok((report.to_string(), true));
+            return Ok((report.to_string(), accepted));
         }
         let proven = report
             .pointer("/diagnosis/provenThrough")
@@ -176,14 +191,18 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
             .unwrap_or(0);
         return Ok((
             format!(
-                "cell history proven through commit {proven} of {head}{}{}{}{}",
+                "cell history proven through commit {proven} of {head}{}{}{}{}{}",
                 missing_lines(&report, "/versionRecordsMissing"),
                 marked_lines(&report),
                 earlier_marking_lines(&report),
-                law_lines(&report)
+                law_lines(&report),
+                trial_lines(&report)
             ),
-            true,
+            accepted,
         ));
+    }
+    if args.try_restore.is_some() {
+        return Err("--try-restore belongs to --mode diagnose or to a backup".to_owned());
     }
     let target = args
         .target
@@ -220,12 +239,71 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
         .unwrap_or(0);
     Ok((
         format!(
-            "restored {commits} commits into {} ({fenced} commands fenced){}",
+            "restored {commits} commits into {} ({fenced} commands fenced){}{}",
             target.display(),
+            left_out_line(&report),
             missing_lines(&report, "/restored/versionRecordsMissing"),
         ),
         true,
     ))
+}
+
+fn left_out_line(report: &serde_json::Value) -> String {
+    match report
+        .pointer("/restored/commitsLeftOut")
+        .and_then(serde_json::Value::as_u64)
+    {
+        None | Some(0) => String::new(),
+        Some(lost) => {
+            format!(
+                "\n{lost} later commits are left out and are not in the restored file, including any definition, marking or access changes made in them"
+            )
+        }
+    }
+}
+
+fn trial_lines(report: &serde_json::Value) -> String {
+    let Some(tried) = report.get("restoreTried").filter(|tried| !tried.is_null()) else {
+        return "\na restore hasn't been tried; --try-restore DIR tries one".to_owned();
+    };
+    if let Some(reason) = tried.get("unreadable").and_then(serde_json::Value::as_str) {
+        return format!("\na restore couldn't be tried: {reason}");
+    }
+    let number = |name: &str| tried.get(name).and_then(serde_json::Value::as_u64);
+    let through = number("through").unwrap_or_default();
+    let head = number("headCommit").unwrap_or_default();
+    let unproven = if tried
+        .get("provenInFull")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or_default()
+    {
+        String::new()
+    } else {
+        format!(
+            "\nonly commits 1 to {through} of {head} are proven. The later ones aren't included, so a restore without --through is refused"
+        )
+    };
+    let Some(stop) = tried.get("stopped").filter(|stop| !stop.is_null()) else {
+        return format!("\na restore was tried and works through commit {through}{unproven}");
+    };
+    let reason = stop
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let place = stop
+        .get("commit")
+        .and_then(serde_json::Value::as_u64)
+        .map_or_else(String::new, |commit| format!(" at commit {commit}"));
+    let rest = number("restorableThrough").map_or_else(
+        || "no earlier commit is known to restore".to_owned(),
+        |last| {
+            format!(
+                "a restore through commit {last} works (--through {last}) and leaves out {} commits, including any definition, marking or access changes made in them",
+                head.saturating_sub(last)
+            )
+        },
+    );
+    format!("\na restore was tried and stopped{place}: {reason}\n{rest}{unproven}")
 }
 
 fn marked_lines(report: &serde_json::Value) -> String {
@@ -397,12 +475,11 @@ fn missing_lines(report: &serde_json::Value, at: &str) -> String {
 }
 
 fn restore_directory(args: &RestoreArgs, target: &Path) -> Result<serde_json::Value, String> {
-    if args.through.is_some() || args.staging.is_some() {
-        return Err(
-            "--through and --staging belong to a cell file, not to a backup directory".to_owned(),
-        );
+    if args.staging.is_some() {
+        return Err("--staging belongs to a cell file, not to a backup directory".to_owned());
     }
-    let restore = |sights| norn_api::cell_restore::restore_export(&args.source, target, sights);
+    let restore =
+        |sights| norn_api::cell_restore::restore_export(&args.source, target, args.through, sights);
     if args.without_version_records {
         return restore(ExportSights::Without);
     }

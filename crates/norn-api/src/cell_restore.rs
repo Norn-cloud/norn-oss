@@ -8,8 +8,9 @@ use norn_cell::export::EXPORT_FORMAT;
 use norn_cell::restore::HistoryDiagnosis;
 use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
 use norn_cell::{
-    CellError, CommitDecides, DroppedMarking, HostStore, ListedRecords, RestoreReport,
-    RestoreSights, SavedRecordsUnderLaws, SightGap, StoreOptions, WithoutSights,
+    CellError, CommitDecides, DroppedMarking, HostStore, ListedRecords, PrefixBackup, RestoreError,
+    RestoreReport, RestoreSights, RestoreTrial, SavedRecordsUnderLaws, SightGap, StoreOptions,
+    WithoutSights,
 };
 use serde_json::{Value, json};
 
@@ -43,12 +44,48 @@ fn missing_json(gaps: &[SightGap]) -> Value {
 fn restored_json(report: &RestoreReport) -> Value {
     json!({
         "commits": report.ledger_head.commits,
+        "commitsLeftOut": report.left_out,
         "ledgerSeq": report.ledger_head.seq,
         "ledgerHash": report.ledger_head.hash,
         "exportHead": report.manifest.head_hash,
         "fencedCommands": report.fenced_commands,
         "versionRecordsMissing": missing_json(&report.sight_gaps),
     })
+}
+
+fn told_trial(tried: &Result<RestoreTrial, RestoreError>) -> (Value, bool) {
+    let told = match tried {
+        Ok(trial) => json!({
+            "works": trial.works(),
+            "headCommit": trial.head_commit,
+            "provenInFull": trial.proven_in_full,
+            "through": trial.through,
+            "restorableThrough": trial.restorable_through,
+            "stopped": trial.stopped.as_ref().map(|stop| json!({
+                "commit": stop.commit,
+                "reason": stop.reason,
+            })),
+        }),
+        Err(error) => json!({"unreadable": error.without_record_details()}),
+    };
+    (told, tried.as_ref().is_ok_and(RestoreTrial::works))
+}
+
+pub fn diagnose_and_try(
+    source: &Path,
+    scratch: &Path,
+    without_version_records: bool,
+) -> Result<(Value, bool), String> {
+    let mut report = diagnose_cell(source)?;
+    let (told, works) = told_trial(&HostStore::try_restore_sync(
+        source,
+        scratch,
+        without_version_records.then(without_sights),
+    ));
+    if let Some(fields) = report.as_object_mut() {
+        fields.insert("restoreTried".to_owned(), told);
+    }
+    Ok((report, works))
 }
 
 fn listed(records: &ListedRecords) -> Value {
@@ -144,6 +181,7 @@ pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
         "cellExportFormat": EXPORT_FORMAT,
         "diagnosis": diagnosis_json(&found.history),
         "versionRecordsMissing": missing,
+        "restoreTried": null,
     }))
 }
 
@@ -151,12 +189,18 @@ pub fn backup_cell(
     source: &Path,
     out_dir: &Path,
     companion: Option<(&Path, &CompanionKey)>,
-) -> Result<Value, String> {
-    let (diagnosis, manifest) = HostStore::backup_proven_prefix_sync(
+    scratch: Option<&Path>,
+) -> Result<(Value, bool), String> {
+    let PrefixBackup {
+        diagnosis,
+        manifest,
+        trial,
+    } = HostStore::backup_proven_prefix_sync(
         source,
         out_dir,
         companion,
         crate::actions::v2::entropy,
+        scratch,
     )
     .map_err(|error| error.to_string())?;
     let cell_id = match (
@@ -182,7 +226,8 @@ pub fn backup_cell(
         }
         (None, _) => None,
     };
-    Ok(json!({
+    let (tried, accepted) = trial.as_ref().map_or((Value::Null, true), told_trial);
+    let report = json!({
         "format": "norn.cell.backup/1",
         "cellExportFormat": EXPORT_FORMAT,
         "cellId": cell_id,
@@ -196,7 +241,9 @@ pub fn backup_cell(
             "modelHash": manifest.model_hash,
         },
         "versionRecordsIncluded": companion.is_some(),
-    }))
+        "restoreTried": tried,
+    });
+    Ok((report, accepted))
 }
 
 fn without_sights() -> WithoutSights {
@@ -242,6 +289,7 @@ pub enum ExportSights<'a> {
 pub fn restore_export(
     source: &Path,
     target: &Path,
+    through: Option<u64>,
     sights: ExportSights<'_>,
 ) -> Result<Value, String> {
     let sights = match sights {
@@ -249,8 +297,9 @@ pub fn restore_export(
         ExportSights::Companion { file, key } => Some(RestoreSights::Companion { file, key }),
         ExportSights::Without => Some(RestoreSights::Without(without_sights())),
     };
-    let report = HostStore::restore_export_sync(source, target, StoreOptions::default(), sights)
-        .map_err(|error| error.to_string())?;
+    let report =
+        HostStore::restore_export_sync(source, target, through, StoreOptions::default(), sights)
+            .map_err(|error| error.to_string())?;
     Ok(json!({
         "format": "norn.cell.restore/1",
         "cellExportFormat": EXPORT_FORMAT,

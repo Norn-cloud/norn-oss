@@ -130,8 +130,8 @@ pub use read::{
 };
 #[cfg(feature = "native")]
 pub use restore::{
-    HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, RestoreSights, StoreDiagnosis,
-    UnprovenEntry, WithoutSights,
+    HistoryDiagnosis, PrefixBackup, PrefixRestore, RestoreError, RestoreReport, RestoreSights,
+    RestoreStop, RestoreTrial, StoreDiagnosis, UnprovenEntry, WithoutSights,
 };
 pub use sealed_fields::{
     SEALED_FIELD_VERSION, SealedFieldEnvelope, SealedFieldError, ShredReceipt, SubjectKey,
