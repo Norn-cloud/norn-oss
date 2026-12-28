@@ -684,11 +684,25 @@ fn ask(
     Ok(())
 }
 
+fn content(question: &str, answer: &Value) -> Value {
+    let mut content = answer.clone();
+    if question.contains(" live ") {
+        for message in content.as_array_mut().into_iter().flatten() {
+            if let Some(fields) = message.as_object_mut() {
+                fields.remove("status");
+            }
+        }
+    }
+    content
+}
+
 fn told(answers: &Answers, role: &str, wanted: i64) -> Vec<String> {
     answers
         .iter()
         .filter(|((question, _), (_, answer))| {
-            question.starts_with(role) && !question.contains(FIXED) && holds(answer, wanted)
+            question.starts_with(role)
+                && !question.contains(FIXED)
+                && holds(&content(question, answer), wanted)
         })
         .map(|((question, step), _)| format!("{step} {question}"))
         .collect()
