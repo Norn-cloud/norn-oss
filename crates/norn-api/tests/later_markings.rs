@@ -510,7 +510,7 @@ fn marked_fields(
         kept(stored)?
             .read()
             .field_and_occurrence_markings(MAIN_WORLD, object_type, id, None)?;
-    let mut fields = found.map(|(fields, _whole)| fields).unwrap_or_default();
+    let mut fields = found.map_or_default(|(fields, _whole)| fields);
     fields.retain(|_field, labels| !labels.is_empty());
     Ok(fields)
 }
