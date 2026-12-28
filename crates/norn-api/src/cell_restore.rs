@@ -9,8 +9,8 @@ use norn_cell::restore::HistoryDiagnosis;
 use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
 use norn_cell::{
     CellError, CommitDecides, DroppedMarking, HostStore, ListedRecords, PrefixBackup, RestoreError,
-    RestoreReport, RestoreSights, RestoreTrial, SavedRecordsUnderLaws, SightGap, StoreOptions,
-    WithoutSights,
+    RestoreReport, RestoreSights, RestoreTrial, SavedRecordsUnderLaws, SightGap, StoreDiagnosis,
+    StoreOptions, WithoutSights,
 };
 use serde_json::{Value, json};
 
@@ -76,16 +76,15 @@ pub fn diagnose_and_try(
     scratch: &Path,
     without_version_records: bool,
 ) -> Result<(Value, bool), String> {
-    let mut report = diagnose_cell(source)?;
-    let (told, works) = told_trial(&HostStore::try_restore_sync(
+    let (found, tried) = HostStore::diagnose_and_try_sync(
         source,
+        crate::http_server::wall_clock_ms(),
         scratch,
         without_version_records.then(without_sights),
-    ));
-    if let Some(fields) = report.as_object_mut() {
-        fields.insert("restoreTried".to_owned(), told);
-    }
-    Ok((report, works))
+    )
+    .map_err(|error| error.to_string())?;
+    let (told, works) = told_trial(&tried);
+    Ok((store_json(&found, &told), works))
 }
 
 fn listed(records: &ListedRecords) -> Value {
@@ -149,8 +148,12 @@ fn markings_json(found: &BTreeSet<DroppedMarking>) -> Value {
 }
 
 pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
-    let found = HostStore::diagnose_store(source, crate::http_server::wall_clock_ms())
-        .map_err(|error| error.to_string())?;
+    HostStore::diagnose_store(source, crate::http_server::wall_clock_ms())
+        .map(|found| store_json(&found, &Value::Null))
+        .map_err(|error| error.to_string())
+}
+
+fn store_json(found: &StoreDiagnosis, tried: &Value) -> Value {
     let missing = found
         .sight_gaps
         .as_ref()
@@ -173,7 +176,7 @@ pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
         },
         |laws| laws.as_ref().map_or_else(unreadable, laws_json),
     );
-    Ok(json!({
+    json!({
         "format": "norn.cell.diagnosis/1",
         "savedRecordsUnderLaws": laws,
         "newlyMarkedWithLinks": links,
@@ -181,8 +184,8 @@ pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
         "cellExportFormat": EXPORT_FORMAT,
         "diagnosis": diagnosis_json(&found.history),
         "versionRecordsMissing": missing,
-        "restoreTried": null,
-    }))
+        "restoreTried": tried,
+    })
 }
 
 pub fn backup_cell(

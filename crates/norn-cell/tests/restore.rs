@@ -966,7 +966,7 @@ fn assert_tried(
         |_| Ok(()),
         Some(&scratch),
     )?;
-    let tried = HostStore::try_restore_sync(source, &scratch, None)?;
+    let tried = HostStore::diagnose_and_try_sync(source, None, &scratch, None)?.1?;
     assert_eq!(backup.trial.ok_or("no restore was tried")??, tried);
     assert_eq!(std::fs::read_dir(&scratch)?.count(), 0);
     let commits = backup.manifest.head_commit_seq;
@@ -1120,7 +1120,7 @@ fn check_partly_proven(commits: u64, lost: u64) -> Result<(), Box<dyn std::error
     )?;
     drop(raw);
     std::fs::create_dir(at("scratch"))?;
-    let tried = HostStore::try_restore_sync(&at("source"), &at("scratch"), None)?;
+    let tried = HostStore::diagnose_and_try_sync(&at("source"), None, &at("scratch"), None)?.1?;
     let backup = HostStore::backup_proven_prefix_sync(
         &at("source"),
         &at("backup"),
@@ -1168,8 +1168,8 @@ fn assert_cut(
         } else {
             matches!(
                 restored,
-                Err(RestoreError::PrefixNotAcknowledged { proven_through, head_commit })
-                    if (proven_through, head_commit) == (commits, commits)
+                Err(RestoreError::CutPastProven { cut: at, proven_through, head_commit })
+                    if (at, proven_through, head_commit) == (cut, commits, commits)
             )
         };
         assert!(refused, "{restored:?}");
@@ -1279,8 +1279,8 @@ fn check_cut_in_a_group(
     let records = grouped(records, end)?;
 
     let dir = tempfile::tempdir()?;
-    let backup = dir.path().join("backup");
-    let target = dir.path().join("target");
+    let at = |name: &str| dir.path().join(name);
+    let backup = at("backup");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -1291,28 +1291,46 @@ fn check_cut_in_a_group(
         }
         Ok::<_, ExportError>(())
     })?;
-    let without = norn_cell::WithoutSights { restored_at: None };
-    let restored = HostStore::restore_export_sync(
-        &backup,
-        &target,
+    let from_backup = |target: &str, through| {
+        HostStore::restore_export_sync(
+            &backup,
+            &at(target),
+            through,
+            StoreOptions::default(),
+            Some(norn_cell::RestoreSights::Without(
+                norn_cell::WithoutSights { restored_at: None },
+            )),
+        )
+    };
+    from_backup("cell", None)?;
+    let from_cell = HostStore::restore_proven_prefix_sync(
+        &at("cell"),
+        &at("from-cell"),
+        &at("staging"),
         Some(cut),
         StoreOptions::default(),
-        Some(norn_cell::RestoreSights::Without(without)),
-    );
-    if (3..end).contains(&cut) {
-        assert!(
-            matches!(
-                restored,
-                Err(RestoreError::CutInsideGroup { cut: at, before: 2 }) if at == cut
-            ),
-            "{restored:?}"
-        );
-        assert!(!target.exists());
-        return Ok(());
+        None,
+    )
+    .map(|restored| restored.report);
+    for (restored, target) in [
+        (from_backup("from-backup", Some(cut)), "from-backup"),
+        (from_cell, "from-cell"),
+    ] {
+        if (3..end).contains(&cut) {
+            assert!(
+                matches!(
+                    restored,
+                    Err(RestoreError::CutInsideGroup { cut: at, before: 2 }) if at == cut
+                ),
+                "{target} {restored:?}"
+            );
+            assert!(!at(target).exists());
+            continue;
+        }
+        let report = restored?;
+        assert_eq!(report.ledger_head.commits, cut);
+        assert_eq!(report.left_out, commits.saturating_sub(cut));
     }
-    let report = restored?;
-    assert_eq!(report.ledger_head.commits, cut);
-    assert_eq!(report.left_out, commits.saturating_sub(cut));
     Ok(())
 }
 

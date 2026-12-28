@@ -160,8 +160,12 @@ pub(super) fn execute_backup(args: &BackupArgs) -> Result<(String, bool), String
         .unwrap_or_default();
     Ok((
         format!(
-            "backed up {commits} commits to {} (head {head})\n{included}{}",
+            "backed up {commits} commits to {} (head {head})\n{included}{}{}",
             args.out_dir.display(),
+            later_commits_line(
+                &report,
+                "This backup holds only those, and a later restore from it won't mention the missing ones"
+            ),
             trial_lines(&report)
         ),
         accepted,
@@ -191,11 +195,15 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
             .unwrap_or(0);
         return Ok((
             format!(
-                "cell history proven through commit {proven} of {head}{}{}{}{}{}",
+                "cell history proven through commit {proven} of {head}{}{}{}{}{}{}",
                 missing_lines(&report, "/versionRecordsMissing"),
                 marked_lines(&report),
                 earlier_marking_lines(&report),
                 law_lines(&report),
+                later_commits_line(
+                    &report,
+                    "A restore of this file without --through is refused"
+                ),
                 trial_lines(&report)
             ),
             accepted,
@@ -262,6 +270,16 @@ fn left_out_line(report: &serde_json::Value) -> String {
     }
 }
 
+fn later_commits_line(report: &serde_json::Value, consequence: &str) -> String {
+    let number = |path: &str| report.pointer(path).and_then(serde_json::Value::as_u64);
+    number("/diagnosis/provenThrough")
+        .zip(number("/diagnosis/headCommit"))
+        .filter(|(proven, head)| proven < head)
+        .map_or_else(String::new, |(proven, head)| {
+            format!("\nonly commits 1 to {proven} of {head} are proven. {consequence}")
+        })
+}
+
 fn trial_lines(report: &serde_json::Value) -> String {
     let Some(tried) = report.get("restoreTried").filter(|tried| !tried.is_null()) else {
         return "\na restore hasn't been tried; --try-restore DIR tries one".to_owned();
@@ -272,19 +290,8 @@ fn trial_lines(report: &serde_json::Value) -> String {
     let number = |name: &str| tried.get(name).and_then(serde_json::Value::as_u64);
     let through = number("through").unwrap_or_default();
     let head = number("headCommit").unwrap_or_default();
-    let unproven = if tried
-        .get("provenInFull")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or_default()
-    {
-        String::new()
-    } else {
-        format!(
-            "\nonly commits 1 to {through} of {head} are proven. The later ones aren't included, so a restore without --through is refused"
-        )
-    };
     let Some(stop) = tried.get("stopped").filter(|stop| !stop.is_null()) else {
-        return format!("\na restore was tried and works through commit {through}{unproven}");
+        return format!("\na restore was tried and works through commit {through}");
     };
     let reason = stop
         .get("reason")
@@ -303,7 +310,7 @@ fn trial_lines(report: &serde_json::Value) -> String {
             )
         },
     );
-    format!("\na restore was tried and stopped{place}: {reason}\n{rest}{unproven}")
+    format!("\na restore was tried and stopped{place}: {reason}\n{rest}")
 }
 
 fn marked_lines(report: &serde_json::Value) -> String {

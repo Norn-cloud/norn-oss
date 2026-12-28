@@ -28,6 +28,8 @@ restore_types! {
         #[error("restore rebuilt head mismatch")] HeadMismatch,
         #[error("restore would keep commits 1..={proven_through} of {head_commit}; pass --through {proven_through}, or an earlier commit, to accept that the later ones are left out")]
         PrefixNotAcknowledged { proven_through: u64, head_commit: u64 },
+        #[error("commit {cut} is past commit {proven_through}, the last of {head_commit} that can be restored here; name that one or an earlier one with --through")]
+        CutPastProven { cut: u64, proven_through: u64, head_commit: u64 },
         #[error("commit {cut} is inside a group of commits that belong together; the last commit before that group is {before}")]
         CutInsideGroup { cut: u64, before: u64 },
         #[error("this export doesn't include the records of which version a person had open when they saved; give the companion file made with it (--companion FILE --companion-key KEYFILE), or restore without them (--without-version-records), which the restored store records")]
@@ -37,6 +39,8 @@ restore_types! {
         CompanionRefused,
         #[error("the source's records of which version a person had open can't be read or don't match its actions; restore without them (--without-version-records), which the restored store records")]
         VersionRecordsUnproven,
+        #[error("the source's receipt key can't be read; nothing was restored. A backup directory made with `norn cell backup` restores without the key, but the handles of its receipts then change")]
+        ReceiptKeyUnproven,
         #[error("restore cell: {0}")] Cell(#[from] CellError),
         #[error("restore file: {0}")] File(#[from] std::io::Error),
     }
@@ -60,7 +64,11 @@ restore_types! {
     pub struct RestoreTrial { pub through: u64, pub head_commit: u64, pub proven_in_full: bool, pub stopped: Option<RestoreStop>, pub restorable_through: Option<u64> }
     #[derive(Debug, Clone)]
     pub enum RestoreSights<'a> { Companion { file: &'a [u8], key: &'a CompanionKey }, Carried(StoredSights), Without(WithoutSights) }
+    #[derive(Clone)]
     struct Kept<'a> { receipt_key: Option<zeroize::Zeroizing<[u8; 32]>>, sights: RestoreSights<'a> }
+    struct CellSource { diagnosis: HistoryDiagnosis, records: Vec<ExportRecord>, kept: Kept<'static> }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Extent { Whole, Proven, Through(u64) }
     #[derive(Clone, Copy)]
     struct Expected<'a> { model: &'a Model, scope: &'a str, bindings: &'a BTreeMap<String, String> }
     #[derive(Debug)]
@@ -108,11 +116,13 @@ impl RestoreError {
             | Self::MarkedLink(_)
             | Self::HeadMismatch
             | Self::PrefixNotAcknowledged { .. }
+            | Self::CutPastProven { .. }
             | Self::CutInsideGroup { .. }
             | Self::CompanionMissing
             | Self::CompanionUnwritten(..)
             | Self::CompanionRefused
             | Self::VersionRecordsUnproven
+            | Self::ReceiptKeyUnproven
             | Self::File(_) => self.to_string(),
             Self::Cell(_) | Self::Export(_) => {
                 "the full error can name records, so it isn't shown here; the restore itself shows it".to_owned()
@@ -138,13 +148,24 @@ impl RestoreSights<'_> {
         }
     }
 
-    fn resolve(self, history: &History) -> Result<StoredSights, RestoreError> {
+    fn resolve(
+        self,
+        history: &History,
+        replaying: &mut Option<u64>,
+    ) -> Result<StoredSights, RestoreError> {
         let manifest = &history.manifest;
         match self {
             Self::Companion { file, key } => crate::companion::open(key, &history.exported, file)
                 .map(|content| content.action_sight.through(manifest.head_commit_seq))
                 .ok_or(RestoreError::CompanionRefused),
-            Self::Carried(sights) => Ok(sights.through(manifest.head_commit_seq)),
+            Self::Carried(sights) => {
+                let sights = sights.through(manifest.head_commit_seq);
+                *replaying = sights.unread_at();
+                if replaying.is_some() {
+                    return Err(RestoreError::VersionRecordsUnproven);
+                }
+                Ok(sights)
+            }
             Self::Without(WithoutSights { restored_at }) => Ok(StoredSights::missing(SightGap {
                 from_commit: 1,
                 through_commit: manifest.head_commit_seq,
@@ -199,7 +220,8 @@ fn check_cut(
         return Err(RestoreError::EmptyExport);
     }
     if cut > proven_through {
-        return Err(RestoreError::PrefixNotAcknowledged {
+        return Err(RestoreError::CutPastProven {
+            cut,
             proven_through,
             head_commit,
         });
@@ -296,7 +318,7 @@ impl HostStore<NativeEngine> {
         mut history: History,
         diagnosis: &HistoryDiagnosis,
         scratch: &Path,
-        sights: &RestoreSights<'_>,
+        kept: &Kept<'_>,
     ) -> Result<RestoreTrial, RestoreError> {
         let through = history.manifest.head_commit_seq;
         let mut stopped = None;
@@ -314,10 +336,7 @@ impl HostStore<NativeEngine> {
                 &history,
                 &folder.path().join("trial.sqlite"),
                 StoreOptions::default(),
-                Kept {
-                    receipt_key: None,
-                    sights: sights.clone(),
-                },
+                kept.clone(),
                 &mut replaying,
             );
             folder.close()?;
@@ -342,34 +361,81 @@ impl HostStore<NativeEngine> {
         }
     }
 
-    pub fn try_restore_sync(
+    fn read_cell(
+        engine: &NativeEngine,
+        (diagnosis, mut records): (HistoryDiagnosis, Vec<ExportRecord>),
+        extent: Extent,
+        without: Option<WithoutSights>,
+    ) -> Result<CellSource, RestoreError> {
+        let (proven_through, head_commit) = (diagnosis.proven_through, diagnosis.head_commit);
+        if extent == Extent::Whole && !diagnosis.is_proven() {
+            return Err(RestoreError::PrefixNotAcknowledged {
+                proven_through,
+                head_commit,
+            });
+        }
+        let cut = if let Extent::Through(cut) = extent {
+            cut
+        } else {
+            proven_through
+        };
+        check_cut(&records, cut, proven_through, head_commit)?;
+        records.truncate(first_records(&records, cut)?.len());
+        admit_records(&records)?;
+        let sights = if let Some(chosen) = without {
+            RestoreSights::Without(chosen)
+        } else {
+            crate::sight_restore::read_sights(engine, cut)
+                .map(RestoreSights::Carried)
+                .map_err(|_unread| RestoreError::VersionRecordsUnproven)?
+        };
+        let receipt_key =
+            Self::read_receipt_key(engine).map_err(|_unread| RestoreError::ReceiptKeyUnproven)?;
+        Ok(CellSource {
+            diagnosis,
+            records,
+            kept: Kept {
+                receipt_key,
+                sights,
+            },
+        })
+    }
+
+    pub fn diagnose_and_try_sync(
         source: &Path,
+        at: Option<u64>,
         scratch: &Path,
         without: Option<WithoutSights>,
-    ) -> Result<RestoreTrial, RestoreError> {
+    ) -> Result<(StoreDiagnosis, Result<RestoreTrial, RestoreError>), CellError> {
         let engine = NativeEngine::open_read_only(source)?;
-        let ((diagnosis, records), sights) = engine.read_snapshot(|| {
+        let (told, read) = engine.read_snapshot(|| {
             let found = diagnose(&engine)?;
-            let sights = without.map_or_else(
-                || {
-                    crate::sight_restore::read_sights(&engine, found.0.proven_through)
-                        .map(RestoreSights::Carried)
-                },
-                |chosen| Ok(RestoreSights::Without(chosen)),
-            );
-            Ok::<_, CellError>((found, sights))
+            let told = describe(&engine, found.0.clone(), at);
+            Ok((
+                told,
+                Self::read_cell(&engine, found, Extent::Proven, without),
+            ))
         })?;
-        let sights = sights.map_err(|_unread| RestoreError::VersionRecordsUnproven)?;
-        let prefix = proven_slice(&diagnosis, &records)?;
-        admit_records(prefix)?;
+        Ok((
+            told,
+            read.and_then(|source| Self::try_cell(source, scratch)),
+        ))
+    }
+
+    fn try_cell(source: CellSource, scratch: &Path) -> Result<RestoreTrial, RestoreError> {
+        let CellSource {
+            diagnosis,
+            records,
+            kept,
+        } = source;
         let staging = tempfile::tempdir_in(scratch)?;
         let exported = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(export_prefix(prefix, staging.path()));
+            .block_on(export_prefix(&records, staging.path()));
         staging.close()?;
         drop(records);
-        Self::try_restore(exported?, &diagnosis, scratch, &sights)
+        Self::try_restore(exported?, &diagnosis, scratch, &kept)
     }
 
     #[allow(
@@ -415,7 +481,7 @@ impl HostStore<NativeEngine> {
             return Err(RestoreError::IdentityMismatch);
         }
         let refused = kept.sights.refusal();
-        let sights = kept.sights.resolve(history)?;
+        let sights = kept.sights.resolve(history, replaying)?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -471,12 +537,12 @@ impl HostStore<NativeEngine> {
             }
         }
         *replaying = None;
-        crate::sight_restore::restore_sights(&store.conn, &sights, records).map_err(|error| {
-            match error {
+        crate::sight_restore::restore_sights(&store.conn, &sights, records, replaying).map_err(
+            |error| match error {
                 CellError::HistoricalValueUnproven(_) => refused,
                 other => RestoreError::Cell(other),
-            }
-        })?;
+            },
+        )?;
         store.admit_reconstructed_model()?;
         let ledger_head = store.read().verify_ledger()?;
         let rebuilt_hash = store
@@ -537,17 +603,7 @@ impl HostStore<NativeEngine> {
         let engine = NativeEngine::open_read_only(source)?;
         engine.read_snapshot(|| {
             let (history, _) = diagnose(&engine)?;
-            let proven = history.is_proven();
-            Ok(StoreDiagnosis {
-                sight_gaps: crate::sight_restore::read_gaps(&engine),
-                marked_links: proven.then(|| crate::store::links_marked_by_this_release(&engine)),
-                markings_to_state_again: proven
-                    .then(|| crate::store::markings_to_state_again(&engine)),
-                laws: at
-                    .filter(|_| proven)
-                    .map(|at| saved_records_under_laws(&engine, at)),
-                history,
-            })
+            Ok(describe(&engine, history, at))
         })
     }
 
@@ -563,38 +619,24 @@ impl HostStore<NativeEngine> {
         options: StoreOptions,
         without: Option<WithoutSights>,
     ) -> Result<PrefixRestore, RestoreError> {
-        let ((diagnosis, records), receipt_key, sights) = {
+        let extent = through.map_or(Extent::Whole, Extent::Through);
+        let CellSource {
+            diagnosis,
+            records,
+            kept,
+        } = {
             let engine = NativeEngine::open_read_only(source)?;
             engine.read_snapshot(|| {
                 let found = diagnose(&engine)?;
-                let sights = match without {
-                    Some(chosen) => Ok(RestoreSights::Without(chosen)),
-                    None => crate::sight_restore::read_sights(&engine, found.0.proven_through)
-                        .map(RestoreSights::Carried),
-                };
-                Ok((found, Self::read_receipt_key(&engine)?, sights))
-            })?
+                Ok(Self::read_cell(&engine, found, extent, without))
+            })??
         };
-        let sights = sights.map_err(|_unread| RestoreError::VersionRecordsUnproven)?;
-        let (proven_through, head_commit) = (diagnosis.proven_through, diagnosis.head_commit);
-        if through.is_none() && !diagnosis.is_proven() {
-            return Err(RestoreError::PrefixNotAcknowledged {
-                proven_through,
-                head_commit,
-            });
-        }
-        let cut = through.unwrap_or(proven_through);
-        check_cut(&records, cut, proven_through, head_commit)?;
-        let prefix = first_records(&records, cut)?;
-        admit_records(prefix)?;
-        let history = export_prefix(prefix, staging).await?;
+        let history = export_prefix(&records, staging).await?;
         drop(records);
-        let kept = Kept {
-            receipt_key,
-            sights,
-        };
         let mut report = Self::restore_as_recorded(&history, target, options, kept, &mut None)?;
-        report.left_out = head_commit.saturating_sub(report.ledger_head.commits);
+        report.left_out = diagnosis
+            .head_commit
+            .saturating_sub(report.ledger_head.commits);
         Ok(PrefixRestore { diagnosis, report })
     }
 
@@ -615,6 +657,11 @@ impl HostStore<NativeEngine> {
             let sights = companion
                 .map(|_given| crate::sight_restore::read_sights(&engine, found.0.proven_through))
                 .transpose()?;
+            if let Some(at) = sights.as_ref().and_then(StoredSights::unread_at) {
+                return Err(CellError::HistoricalValueUnproven(format!(
+                    "the record of which version a person had open at commit {at} can't be read"
+                )));
+            }
             Ok((found, sights))
         })?;
         let prefix = proven_slice(&diagnosis, &records)?;
@@ -625,15 +672,19 @@ impl HostStore<NativeEngine> {
         drop(records);
         let manifest = history.manifest.clone();
         let sealed;
-        let mut kept = RestoreSights::Without(WithoutSights { restored_at: None });
+        let mut carried = RestoreSights::Without(WithoutSights { restored_at: None });
         if let Some(((path, key), action_sight)) = companion.zip(sights) {
             let content = CompanionContent { action_sight };
             sealed = crate::companion::seal(key, &manifest, &content, randomness)?;
             runtime
                 .block_on(crate::export::create_beside(path, sealed.clone()))
                 .map_err(|reason| RestoreError::CompanionUnwritten(path.to_owned(), reason))?;
-            kept = RestoreSights::Companion { file: &sealed, key };
+            carried = RestoreSights::Companion { file: &sealed, key };
         }
+        let kept = Kept {
+            receipt_key: None,
+            sights: carried,
+        };
         let trial = scratch.map(|scratch| Self::try_restore(history, &diagnosis, scratch, &kept));
         Ok(PrefixBackup {
             diagnosis,
@@ -671,6 +722,19 @@ impl HostStore<NativeEngine> {
             .block_on(Self::restore_proven_prefix(
                 source, target, staging, through, options, without,
             ))
+    }
+}
+
+fn describe(engine: &NativeEngine, history: HistoryDiagnosis, at: Option<u64>) -> StoreDiagnosis {
+    let proven = history.is_proven();
+    StoreDiagnosis {
+        sight_gaps: crate::sight_restore::read_gaps(engine),
+        marked_links: proven.then(|| crate::store::links_marked_by_this_release(engine)),
+        markings_to_state_again: proven.then(|| crate::store::markings_to_state_again(engine)),
+        laws: at
+            .filter(|_| proven)
+            .map(|at| saved_records_under_laws(engine, at)),
+        history,
     }
 }
 
