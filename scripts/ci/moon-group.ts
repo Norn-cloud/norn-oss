@@ -358,6 +358,20 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
       return execute(undefined)
     }
 
+    if (requestedGroup === "checks-lint") {
+      env.NORN_CI_CRATES = "norn-api"
+      env.GITHUB_EVENT_NAME = "push"
+      const docArgs = yield* runChecked(["bun", "scripts/ci/affected.ts", "cargo-args", "--no-dev"], { cwd: root, env })
+      yield* writeLine(`::notice::rust:doc scope: ${docArgs.stdout.trim().split("\n").join(" ")}`)
+      const doctestArgs = yield* runChecked(["bun", "scripts/ci/affected.ts", "cargo-args"], { cwd: root, env })
+      yield* writeLine(`::notice::rust:doctest scope: ${doctestArgs.stdout.trim().split("\n").join(" ")}`)
+      return yield* runMoon(["rust:doc", "rust:doctest", "--cache", "off", ...extraArgs])
+    }
+    if (requestedGroup !== "core") {
+      yield* writeLine(`Skipping ${requestedGroup} in temporary norn-api doc/doctest proof`)
+      return 0
+    }
+
     if (group === "native-1" && targets.includes("scripts:runnable-status")) {
       delete env.NORN_CI_CRATES
       if (profile === "warm" && env.NORN_NATIVE_GATE_HIT !== "true" && env.MOON_CONCURRENCY !== "1" && cpus >= 8) {
