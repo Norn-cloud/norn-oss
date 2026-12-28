@@ -470,9 +470,8 @@ mod tests {
             .iter()
             .map(|(v, f)| format!("RivetkitRelease {{ rivetkit: \"{v}\", {field}: {f} }}"))
             .collect();
-        let fmt_line = format
-            .map(|f| format!("pub const RIVETKIT_FORMAT: u32 = {f};\n"))
-            .unwrap_or_default();
+        let fmt_line =
+            format.map_or_default(|f| format!("pub const RIVETKIT_FORMAT: u32 = {f};\n"));
         format!(
             "pub const RIVETKIT_VERSION: &str = \"{ver}\";\n\
              {fmt_line}\
@@ -705,6 +704,11 @@ mod tests {
         Ok(out)
     }
 
+    const fn other_ver(ver: usize) -> usize {
+        let next = ver.saturating_add(1);
+        if next < VERSIONS.len() { next } else { 0 }
+    }
+
     fn check_single_crate_mutations(
         base: &StateSpec,
         base_tree: &TreeState,
@@ -734,7 +738,7 @@ mod tests {
 
             let mut version_mismatch = base.lock.crates;
             if let Some(slot) = version_mismatch.get_mut(crate_idx) {
-                slot.0 = (base.ver.saturating_add(1)) % VERSIONS.len();
+                slot.0 = other_ver(base.ver);
             }
             let head_ver = StateSpec {
                 lock: LockSpec {
@@ -795,7 +799,7 @@ mod tests {
             for crate_idx in 0..3 {
                 let mut version_mismatch = base.lock.crates;
                 if let Some(slot) = version_mismatch.get_mut(crate_idx) {
-                    slot.0 = (base.ver.saturating_add(1)) % VERSIONS.len();
+                    slot.0 = other_ver(base.ver);
                 }
                 let head = StateSpec {
                     lock: LockSpec {
@@ -907,7 +911,7 @@ mod tests {
     }
 
     #[test]
-    fn notation_law_accepts_legacy_only_for_exact_main_base() -> Result<(), String> {
+    fn notation_law_accepts_legacy_only_for_exact_main_base() {
         let mut legacy_accepted = 0_usize;
         let mut new_accepted = 0_usize;
         let mut refused = 0_usize;
@@ -953,6 +957,5 @@ mod tests {
         assert_eq!(legacy_accepted, 1);
         assert!(new_accepted > 0);
         assert!(refused > 0);
-        Ok(())
     }
 }
