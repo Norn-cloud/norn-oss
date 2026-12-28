@@ -911,3 +911,6 @@ pub fn check(model: &McModel, config: &McConfig) -> Result<McReport, McError> {
     let initial = compiled.initial.clone();
     run_compiled(&compiled, initial, config, false)
 }
+
+#[cfg(test)]
+mod generated;

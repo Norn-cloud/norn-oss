@@ -9,13 +9,15 @@ autotests = false
 
 [lib]
 path = "src/lib.rs"
-test = false
 doctest = false
 
 [dependencies]
 norn-core = { path = "../norn-core" }
 norn-ir = { path = "../norn-ir" }
 serde = { version = "1.0.228", features = ["derive"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+norn-testkit = { path = "../norn-testkit" }
 
 [lints]
 workspace = true

@@ -3508,6 +3508,7 @@ version = "0.1.0"
 dependencies = [
  "norn-core",
  "norn-ir",
+ "norn-testkit",
  "serde",
 ]
 
