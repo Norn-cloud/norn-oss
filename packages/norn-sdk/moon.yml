@@ -10,6 +10,7 @@ tasks:
     command: "tools/lint/node_modules/.bin/oxlint --config tools/lint/oxlint.json packages/norn-sdk/src"
     inputs:
       - "src/**/*.ts"
+      - "/tools/norn-ts/src/**/*.ts"
       - "/tools/lint/oxlint.json"
       - "/tools/lint/plugins/**/*"
     deps:
@@ -21,11 +22,16 @@ tasks:
     inputs:
       - "group://typescript"
       - "/apps/studio/scripts/live-gateway.ts"
+      - "/sdks/openapi/norn-api.legacy.openapi.json"
+      - "/tools/norn-ts/test/property.ts"
+      - "/tools/norn-ts/test/type-rejections.ts"
+      - "/tools/norn-ts/fixtures/codegen/**/*"
       - "/scripts/ci/sdk-tests.ts"
       - "/scripts/ci/test-tiers.ts"
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"
       - "/scripts/ci/test-report.ts"
+      - "/scripts/ci/affected.ts"
     outputs:
       - "/target/tests/sdk-test.xml"
     deps:

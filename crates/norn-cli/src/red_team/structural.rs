@@ -225,6 +225,7 @@ mod tests {
     use super::super::{CheckPolicy, CheckRule, attach_scope_checks, check_with_red_team};
     use super::enforce;
     use crate::authoring::CommandOutput;
+    use crate::authoring::base_packs::{AnchoringPolicy, ManifestPolicy};
     use serde_json::json;
     fn assert_structural_unavailable(structural: &serde_json::Value, needle: &str) {
         let checked = enforce(CommandOutput::ok(
@@ -580,6 +581,13 @@ mod tests {
         Ok(())
     }
 
+    fn manifest(anchoring: AnchoringPolicy) -> ManifestPolicy {
+        ManifestPolicy {
+            anchoring,
+            renderer: false,
+        }
+    }
+
     #[test]
     fn structural_duplicates_keeps_dual_cli_and_manifest_policy_rules() {
         let dup_only_args = crate::CheckArgs {
@@ -601,11 +609,30 @@ mod tests {
         assert!(strict.0.contains(&CheckRule::StrictAnchoring));
         assert!(strict.0.contains(&CheckRule::StructuralDuplicates));
 
-        let manifest_strict = CheckPolicy::default().with_manifest(true);
-        assert!(manifest_strict.0.contains(&CheckRule::StrictAnchoring));
-        assert!(manifest_strict.0.contains(&CheckRule::StructuralDuplicates));
+        let by_default =
+            CheckPolicy::default().with_manifest(manifest(AnchoringPolicy::DefaultStrict));
+        assert!(by_default.0.contains(&CheckRule::StrictAnchoring));
+        assert!(by_default.0.contains(&CheckRule::StructuralDuplicates));
 
-        let default_policy = CheckPolicy::default().with_manifest(false);
-        assert!(default_policy.0.is_empty());
+        let by_manifest = CheckPolicy::default().with_manifest(manifest(AnchoringPolicy::Strict));
+        assert!(by_manifest.0.contains(&CheckRule::StrictAnchoring));
+        assert!(by_manifest.0.contains(&CheckRule::StructuralDuplicates));
+
+        let opted_out = CheckPolicy::default().with_manifest(manifest(AnchoringPolicy::OptedOut));
+        assert!(opted_out.0.contains(&CheckRule::AnchoringOptOut));
+        assert!(!opted_out.0.contains(&CheckRule::StrictAnchoring));
+
+        let flag_wins = strict.with_manifest(manifest(AnchoringPolicy::OptedOut));
+        assert!(flag_wins.0.contains(&CheckRule::StrictAnchoring));
+        assert!(!flag_wins.0.contains(&CheckRule::AnchoringOptOut));
+
+        let no_manifest = CheckPolicy::default().with_manifest(manifest(AnchoringPolicy::Unset));
+        assert!(no_manifest.0.is_empty());
+
+        let renderer = CheckPolicy::default().with_manifest(ManifestPolicy {
+            renderer: true,
+            ..ManifestPolicy::default()
+        });
+        assert!(renderer.0.contains(&CheckRule::SharedRenderer));
     }
 }

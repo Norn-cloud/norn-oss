@@ -68,6 +68,9 @@
     "anchoring.capability.mapping_requires_observation": {
       "message": "mapping {$mapping} map {$map} targets object type {$target} without core.Observation or core.Evidence ancestry"
     },
+    "anchoring.domain.anchor_collapse": {
+      "message": "domain {$domain} anchors {$collapsed} of {$total} object types directly to core.Process although their fields and lifecycles differ"
+    },
     "anchoring.domain.bare_process_escape": {
       "message": "domain object type {$object_type} anchors only to bare core.Process without L2 extension or REA, agent, interval, governance, or agreement semantics"
     },
@@ -77,6 +80,9 @@
     "anchoring.domain.materialized_projection_object": {
       "message": "domain object type {$object_type} materializes a read-only projection or snapshot without a write-backed REA, Commitment, or Evidence anchor"
     },
+    "anchoring.domain.thin_waiver": {
+      "message": "object type {$object_type} claims to be distinct from {$target} without naming a concrete difference"
+    },
     "anchoring.domain.unanchored_object": {
       "message": "domain object type {$object_type} does not transitively implement or extend any L1/L2 foundation interface or type"
     },
@@ -85,6 +91,9 @@
     },
     "anchoring.domain.workflow_wrapper_bloat": {
       "message": "domain object type {$object_type} duplicates an approval or review lifecycle without composing gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement"
+    },
+    "anchoring.policy.strict_opt_out": {
+      "message": "norn.json sets strictAnchoring to false, so unanchored objects do not refuse the project and structural duplicates do so only with --forbid-structural-duplicates"
     },
     "artifact_set.access.subtype_read_intersection": {
       "message": "Read access granted on `{$subtype}` also requires a grant on each governing type. Missing roles: {$conflicts}"
@@ -1873,6 +1882,9 @@
     },
     "policy.validation.invalid_payload": {
       "message": "PolicyIR payload is invalid at {$path}: {$detail}"
+    },
+    "project.policy.shared_renderer": {
+      "message": "norn.json sets renderer to true, so renderer source and host runtime modules do not refuse the project"
     },
     "property_type.validation.bound_exceeds_scale": {
       "message": "{$member} {$bound} has more fraction digits than the declared scale {$scale}"

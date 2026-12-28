@@ -9,8 +9,8 @@ mod fixtures;
 use self::fixtures::{Escrow, Order, Payout, config, escrow, orders, payout, switch_job, verdict};
 use norn_ir::Lifecycle;
 use norn_mc::{
-    ClaimFault, FairnessMode, LifecycleModel, McConfig, McModel, McOutcome, Property,
-    ViolationKind, check, replay,
+    ClaimFault, FairnessMode, FieldDomain, FieldValue, LawSpec, LifecycleModel, McConfig, McError,
+    McModel, McOutcome, PreparedModel, Property, Update, ViolationKind, check, replay,
 };
 use serde_json::json;
 
@@ -75,6 +75,142 @@ fn resting_states_still_admit_outgoing_transitions() -> Result<(), Box<dyn std::
         Some((ViolationKind::Deadlock, Property::DeadlockFreedom))
     );
     Ok(())
+}
+
+#[test]
+fn undeclared_transition_destination_is_invalid() {
+    let item = fixtures::obj("test.Job", "one");
+    let mut model = McModel::default();
+    let edges = fixtures::edges(&[("finish", &["open"], "unknown")]);
+    model.types.insert(
+        item.object_type.clone(),
+        fixtures::ty(
+            norn_ir::ConsumptionMode::Unrestricted,
+            Some(fixtures::lifecycle("open", &[], &edges)),
+            &[(
+                "status",
+                fixtures::states(&["open"]),
+                fixtures::enumv("open"),
+            )],
+        ),
+    );
+    model
+        .initial
+        .insert(item, std::collections::BTreeMap::new());
+    assert!(matches!(
+        PreparedModel::new(&model),
+        Err(McError::Invalid(detail)) if detail == "transition finish targets undeclared test.Job.status value unknown"
+    ));
+}
+
+fn swap() -> McModel {
+    let cell = fixtures::obj("test.Pair", "one");
+    let domain = FieldDomain::Int {
+        lo: i64::MIN,
+        hi: i64::MAX,
+    };
+    let mut model = McModel::default();
+    model.types.insert(
+        cell.object_type.clone(),
+        fixtures::ty(
+            norn_ir::ConsumptionMode::Unrestricted,
+            None,
+            &[
+                ("left", domain.clone(), FieldValue::Int(i64::MIN)),
+                ("right", domain, FieldValue::Int(i64::MAX)),
+            ],
+        ),
+    );
+    model
+        .initial
+        .insert(cell.clone(), std::collections::BTreeMap::new());
+    let mut step = fixtures::action("swap", &[("pair", &cell)]);
+    step.writes = vec![
+        fixtures::set("pair", "left", fixtures::copied("pair", "right")),
+        fixtures::set("pair", "right", fixtures::copied("pair", "left")),
+    ];
+    model.actions.push(step);
+    model.laws.push(LawSpec::Conservation {
+        name: "conserved".into(),
+        terms: vec![
+            (cell.clone(), fixtures::prop("left")),
+            (cell, fixtures::prop("right")),
+        ],
+        total: -1,
+    });
+    model
+}
+
+#[test]
+fn replay_checks_layout_and_preserves_domain_refusals() -> Result<(), Box<dyn std::error::Error>> {
+    let mut model = swap();
+    let write = model
+        .actions
+        .first_mut()
+        .and_then(|action| action.writes.first_mut())
+        .ok_or("missing swap write")?;
+    write.update = Update::Set(FieldValue::Bool(true));
+    let mut unseeded = model.clone();
+    unseeded.initial.clear();
+    let prepared = PreparedModel::new(&unseeded)?;
+    for por in [false, true] {
+        let McOutcome::Violation(mut trace) = prepared
+            .check_initial(&model.initial, &config(FairnessMode::None, por), false)?
+            .outcome
+        else {
+            return Err("expected domain refusal".into());
+        };
+        assert!(matches!(trace.violated_property, Property::Domain { .. }));
+        assert_eq!(trace.steps.len(), 1);
+        assert!(trace.steps.first().is_some_and(|step| step.after.is_none()));
+        replay(&model, &trace)?;
+        prepared.replay_trace(&trace)?;
+        let instance = trace
+            .initial
+            .objects
+            .values_mut()
+            .flat_map(|objects| objects.values_mut())
+            .next()
+            .ok_or("missing pair")?;
+        instance.clock = 1;
+        assert!(
+            matches!(prepared.replay_trace(&trace), Err(McError::Invalid(detail)) if detail.contains("outside its state layout"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn packed_swap_reads_the_old_state() {
+    let report = check(&swap(), &config(FairnessMode::None, false)).unwrap();
+    assert_eq!(
+        report.outcome,
+        McOutcome::VerifiedBounded {
+            states_explored: 2,
+            max_depth: 1,
+        },
+        "a write read an earlier write of the same step"
+    );
+}
+
+#[test]
+fn packed_budget_keeps_the_frontier() {
+    let outcome = |max_states| {
+        let limits = McConfig {
+            max_states,
+            ..config(FairnessMode::None, false)
+        };
+        check(&swap(), &limits).unwrap().outcome
+    };
+    assert_eq!(
+        outcome(1),
+        McOutcome::BudgetExceeded {
+            states_explored: 1,
+            max_states: 1,
+        },
+        "a frontier state was dropped"
+    );
+    assert_eq!(outcome(2), outcome(3));
 }
 
 #[test]

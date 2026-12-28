@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite"
-import { createHttpTransport, type NornTransport } from "../../../tools/norn-ts/src/client/http.ts"
-import { classify, type Inference, type Tasks } from "./decide.ts"
-import { resolver, scopedReader, sha, type Observation, type Scope, type Target } from "./resolve.ts"
-import { propose } from "./review.ts"
+import { createHttpTransport, type NornTransport } from "../../tools/norn-ts/src/client/http.ts"
+import { classify, type Inference, type Tasks } from "../lake-intent/adapter/decide.ts"
+import { resolver, scopedReader, sha, type Observation, type Scope, type Target } from "../lake-intent/adapter/resolve.ts"
+import { propose } from "../lake-intent/adapter/review.ts"
 
 export const schema = `CREATE TABLE IF NOT EXISTS observation_access (
   org TEXT NOT NULL, environment TEXT NOT NULL, tenant TEXT NOT NULL, actor TEXT NOT NULL,

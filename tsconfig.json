@@ -200,6 +200,8 @@
     "scripts/ci/local-fast-loop.ts",
     "scripts/ci/moon-crates.ts",
     "scripts/ci/moon-group.ts",
+    "scripts/ci/mutants.test.ts",
+    "scripts/ci/mutants.ts",
     "scripts/ci/name-gate.test.ts",
     "scripts/ci/name-gate.ts",
     "scripts/ci/oidc-secrets.ts",

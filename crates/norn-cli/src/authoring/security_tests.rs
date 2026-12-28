@@ -1,5 +1,6 @@
 use crate::test_support::{TempWorkspace, tools_norn_ts_root};
 use norn_testkit::hegel::generators as gs;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -18,6 +19,10 @@ fn manifest_json(name: &str, sources: &[&str], with_dev: bool) -> String {
         doc["cell"] = json!(".norn/cell.sqlite");
     }
     doc.to_string()
+}
+
+fn unanchored_manifest(name: &str, sources: &[&str]) -> String {
+    manifest_json(name, sources, false).replacen('{', r#"{"strictAnchoring":false,"#, 1)
 }
 
 fn assert_err_contains<T>(res: Result<T, String>, needle: &str) {
@@ -106,6 +111,125 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
         });
         assert_eq!(compiled.exit_code, 1, "{compiled:?}");
         assert!(compiled.stdout.contains("NORN-PROJECT-UI"));
+        Ok(())
+    });
+}
+
+#[test]
+fn build_tools_are_found_as_commands_not_as_text() {
+    for (script, expected) in [
+        ("cargo build", true),
+        ("cd engine && cargo", true),
+        ("RUST_LOG=info /usr/bin/cargo test", true),
+        ("docker compose up", true),
+        ("docker-compose up", true),
+        ("sudo podman run app", true),
+        ("sh -c 'make all'", true),
+        ("norn check; make", true),
+        ("norn check --source packs/air-cargo --json", false),
+        ("norn test scenarios/docker now", false),
+        ("echo \"make it\"", false),
+        ("cargo-free run", false),
+        ("", false),
+    ] {
+        let found = super::project::runs_build_tool(script);
+        assert_eq!(found, expected, "{script}");
+    }
+}
+
+#[test]
+fn project_layout_names_every_separate_stack_file() {
+    crate::test_support::assert_hegel(1, |_tc| {
+        let ws = TempWorkspace::new("separate-stack")?;
+        ws.write("norn.json", &manifest_json("demo", &["src"], false))?;
+        for (file, content) in [
+            ("docs/Dockerfile.md", "FROM scratch"),
+            ("config/compose.json", "{}"),
+            ("lib/express.ts", "export { route } from './pg'"),
+            ("app/package.json", r#"{"scripts":{"check":"norn check"}}"#),
+        ] {
+            ws.write(file, content)?;
+        }
+        let separate = [
+            ("infra/Dockerfile", "", "NORN-PROJECT-CI"),
+            ("infra/Dockerfile.release", "", "NORN-PROJECT-CI"),
+            ("infra/Containerfile", "", "NORN-PROJECT-CI"),
+            ("infra/docker-compose.yml", "", "NORN-PROJECT-CI"),
+            ("compose.yaml", "", "NORN-PROJECT-CI"),
+            ("engine/Cargo.toml", "", "NORN-PROJECT-CI"),
+            ("engine/src/main.rs", "", "NORN-PROJECT-CI"),
+            ("Makefile", "", "NORN-PROJECT-CI"),
+            ("justfile", "", "NORN-PROJECT-CI"),
+            ("Taskfile.yml", "", "NORN-PROJECT-CI"),
+            ("engine/go.mod", "", "NORN-PROJECT-CI"),
+            (
+                "engine/package.json",
+                r#"{"scripts":{"build":"cargo build"},"devDependencies":{"prisma":"6"}}"#,
+                "NORN-PROJECT-CI",
+            ),
+            ("engine/package.json", "", "NORN-PROJECT-STACK"),
+            ("jobs/load.py", "", "NORN-PROJECT-STACK"),
+            ("jobs/study.ipynb", "", "NORN-PROJECT-STACK"),
+            ("jobs/pyproject.toml", "", "NORN-PROJECT-STACK"),
+            ("jobs/requirements.txt", "", "NORN-PROJECT-STACK"),
+            (
+                "host/store.ts",
+                "import { Database } from 'bun:sqlite'",
+                "NORN-PROJECT-STACK",
+            ),
+            (
+                "server/store.ts",
+                "import Database from 'better-sqlite3'",
+                "NORN-PROJECT-STACK",
+            ),
+            (
+                "server/main.mjs",
+                "import express from 'express'",
+                "NORN-PROJECT-STACK",
+            ),
+            ("web/plain.tsx", "export const a = 1", "NORN-PROJECT-UI"),
+            ("web/about.html", "", "NORN-PROJECT-UI"),
+            ("view/app.forma", "", "NORN-PROJECT-UI"),
+            ("view/card.contract", "", "NORN-PROJECT-UI"),
+        ];
+        let mut written = BTreeSet::new();
+        for (file, content, _) in separate {
+            if written.insert(file) {
+                ws.write(file, content)?;
+            }
+        }
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(&manifest_json("demo", &["src"], false))?;
+        for (renderer, exempt) in [
+            (json!(null), false),
+            (json!(false), false),
+            (json!(true), true),
+        ] {
+            manifest["renderer"] = renderer;
+            ws.write("norn.json", &manifest.to_string())?;
+            let result = crate::run_check_args_confined(&crate::CheckArgs::default(), ws.path());
+            assert_eq!(result.exit_code, 1, "{result:?}");
+            let report: serde_json::Value = serde_json::from_str(&result.stdout)?;
+            let found: BTreeSet<_> = report["diagnostics"]
+                .as_array()
+                .ok_or("missing layout findings")?
+                .iter()
+                .filter_map(|row| Some((row["file"].as_str()?, row["code"].as_str()?)))
+                .collect();
+            let expected: BTreeSet<_> = separate
+                .iter()
+                .filter(|(file, ..)| {
+                    !(exempt && (file.starts_with("view/") || file.starts_with("host/")))
+                })
+                .map(|&(file, _, code)| (file, code))
+                .collect();
+            assert_eq!(found, expected);
+        }
+        manifest["renderer"] = json!("yes");
+        ws.write("norn.json", &manifest.to_string())?;
+        let invalid = crate::run_check_args_confined(&crate::CheckArgs::default(), ws.path());
+        assert_eq!(invalid.exit_code, 2, "{invalid:?}");
+        assert!(invalid.stderr.contains("`renderer` must be a boolean"));
         Ok(())
     });
 }
@@ -252,7 +376,7 @@ export const access = Norn.access(app, { id:"read", roles:["viewer"] })"#;
         let mut prior_compiled = None;
         let mut prior_receipt = None;
         for roots in [["alpha", "beta"], ["beta", "alpha"]] {
-            ws.write("norn.json", &manifest_json("demo", &roots, false))?;
+            ws.write("norn.json", &unanchored_manifest("demo", &roots))?;
             let compiled = execute_compile(&CompileArgs {
                 path: ws.path().to_path_buf(),
                 ..Default::default()
@@ -323,11 +447,12 @@ export const access = Norn.access(app, { id:"read", roles:["viewer"] })"#;
             let app_dir = ws.path().join(&app_rel);
             let ext_dir = ws.path().join(&ext_rel);
             for roots in [["alpha", "beta"], ["beta", "alpha"]] {
-                let base_manifest = manifest_json("base", &roots, false);
+                let base_manifest = unanchored_manifest("base", &roots);
                 ws.write(&format!("{app_rel}/base/norn.json"), &base_manifest)?;
                 ws.write(&format!("{ext_rel}/norn.json"), &base_manifest)?;
                 let with_base_packs = json!({
                     "format": "norn-project/1",
+                    "strictAnchoring": false,
                     "name": "app",
                     "sources": ["src"],
                     "basePacks": ["base"],
@@ -351,7 +476,7 @@ export const access = Norn.access(app, { id:"read", roles:["viewer"] })"#;
                 );
                 ws.write(
                     &format!("{app_rel}/norn.json"),
-                    &manifest_json("app", &["src"], false),
+                    &unanchored_manifest("app", &["src"]),
                 )?;
                 for source in [app_dir.clone(), child_file.clone()] {
                     let mut cli_base_args = crate::CheckArgs::default();

@@ -84,7 +84,7 @@ over GitHub OIDC (`scripts/ci/oidc-secrets.ts`):
 - **Writer (`main` and `staging` pushes):** enters `ci-cache-writer`
   (custom branch policy: `main`, `staging`), uses
   `NORN_CACHE_WRITER_{IDENTITY,PROJECT}_ID`, and runs `mbx` with
-  `MBX_REMOTE_MODE=read-write` on `s3://<bucket>/mbx-oss` (14-day expiry).
+  `MBX_REMOTE_MODE=read-write` on `s3://<bucket>/mbx-oss` (7-day expiry).
 - **Reader (same-repo PRs, merge groups, nightly):** authenticates
   with repository-level `NORN_CACHE_READER_{IDENTITY,PROJECT}_ID` and
   runs `mbx` with `MBX_REMOTE_MODE=read-only`.

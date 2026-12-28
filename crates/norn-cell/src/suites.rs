@@ -37,3 +37,6 @@ mod sql_engine;
 mod transparency;
 #[path = "../tests/value_commitments.rs"]
 mod value_commitments;
+#[cfg(feature = "native")]
+#[path = "../tests/write_laws.rs"]
+mod write_laws;

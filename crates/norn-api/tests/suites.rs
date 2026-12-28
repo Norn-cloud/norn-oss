@@ -53,6 +53,8 @@ mod carried_markings;
 #[cfg(not(target_arch = "wasm32"))]
 mod carried_places;
 mod catalog_counts;
+#[cfg(not(target_arch = "wasm32"))]
+mod earlier_reads;
 mod host_perimeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod issues;

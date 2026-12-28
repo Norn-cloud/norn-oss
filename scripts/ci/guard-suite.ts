@@ -570,7 +570,7 @@ export function runGuardSuite(argv: readonly string[]): Effect.Effect<number, Ap
                 const code = yield* runInherit([nornGuard, ...args], { cwd, env })
                 if (code !== 0) return code
               }
-              return 0
+              return yield* runInherit(["bun", "scripts/ci/affected.ts", "check-cargo-features"], { cwd, env })
             }),
 
           dependencyPolicy: () =>

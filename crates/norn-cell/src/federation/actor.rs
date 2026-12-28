@@ -1,4 +1,4 @@
-use norn_kernel::{CellCommit, Checked, CommitModel, Proposed};
+use norn_kernel::{CellCommit, CommitModel, Proposed};
 
 use super::decision::{self, Request};
 use super::storage::{self, Decision, Lease};
@@ -312,13 +312,16 @@ impl<E: SqlEngine> NornCell<E> {
                 }
                 let catalog = reader.model().type_catalog();
                 let model = CommitModel::new(&catalog);
-                let (seal, _) = Proposed::new(&commit)
+                let checked = Proposed::new(&commit)
                     .authorize::<CellError>(None, None)
                     .and_then(|proposal| proposal.check(&model, &GuardView(reader)))
-                    .map(Checked::seal)
                     .map_err(|error| CellError::Engine(error.to_string()))?;
                 storage::apply(reader.conn, decision)?;
-                Ok((seal, (), None))
+                Ok(crate::host::VerifiedSubmission::event(
+                    checked,
+                    &batch,
+                    decision.receipt.commit_seq.saturating_sub(1),
+                )?)
             },
             &mut |_| Ok(()),
         );

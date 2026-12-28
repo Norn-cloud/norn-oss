@@ -290,7 +290,7 @@ fn manifest_base_paths(
     };
     let root_dir = app_root.as_dir(start_dir);
     let mut budget = crate::authoring::InvocationBudget::new();
-    let (entries, _strict) =
+    let (entries, _policy) =
         crate::authoring::base_packs::read_manifest_check_options_from_dir(root_dir, &mut budget)?;
     let root_path = root_dir.display_path();
     Ok(entries

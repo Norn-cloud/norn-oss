@@ -93,7 +93,7 @@ impl<E: SqlEngine> HostStore<E> {
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<CommitOutcome, CellError> {
         let batch = write.batch(at);
-        match self.commit_guarded_inner(&batch, None, None, CommitOrigin::Current, guard, probe) {
+        match self.commit_internal(&batch, None, None, CommitOrigin::Current, guard, probe) {
             Ok(((), outcome)) => Ok(outcome),
             Err(GuardedError::Guard(e) | GuardedError::Store(e)) => Err(e),
         }

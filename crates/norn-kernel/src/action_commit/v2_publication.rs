@@ -94,13 +94,20 @@ impl Publication {
         let Some(submitted) = ActionCallRecord::from_values(values) else {
             return false;
         };
-        same_authorized_call(
-            &identity(&self.record, &self.slot),
-            &identity(&submitted, &write.key.key),
-            self.record.input == submitted.input
-                && self.record.effective_input == submitted.effective_input
-                && self.record.principal_inputs == submitted.principal_inputs,
-        )
+        let digest = |record: &ActionCallRecord| {
+            norn_ir::canonical::canonical_json_exact_of(&record.input)
+                .map(|bytes| norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes))
+        };
+        let (Ok(approved), Ok(incoming)) = (digest(&self.record), digest(&submitted)) else {
+            return false;
+        };
+        self.record.effective_input == submitted.effective_input
+            && self.record.principal_inputs == submitted.principal_inputs
+            && same_authorized_call(
+                &identity(&self.record, &self.slot),
+                &identity(&submitted, &write.key.key),
+                (&approved, &incoming),
+            )
     }
 
     pub(in crate::action_commit) fn check<E, C, T, X>(

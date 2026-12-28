@@ -20,6 +20,7 @@
     "crates/norn-cell/src/search/revision_core.rs",
     "crates/norn-cell/src/search/visibility_core.rs",
     "crates/norn-cell/src/sight_core.rs",
+    "crates/norn-cell/src/store/decision.rs",
     "crates/norn-cell/src/timer_hold_core.rs",
     "crates/norn-cert/src/cert_core.rs",
     "crates/norn-checker/src/decision/frontier_core.rs",
@@ -51,6 +52,7 @@
     "crates/norn-kernel/src/replay_decision.rs",
     "crates/norn-kernel/src/timer_schedule.rs",
     "crates/norn-kernel/src/version_check.rs",
-    "crates/norn-match/src/soundness.rs"
+    "crates/norn-match/src/soundness.rs",
+    "crates/norn-mc/src/compact_core.rs"
   ]
 }

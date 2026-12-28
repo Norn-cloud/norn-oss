@@ -1,14 +1,14 @@
 # Norn contributor rules
 
-The rules live in two AEL specs that CI checks against the code. Read the one for your work before you edit.
+The rules live in three AEL specs that CI checks against the code. Read the one for your work before you edit.
 
 | Work | Spec | Also read |
 | --- | --- | --- |
 | Engine, checker, proofs, hosts, CI | [.ael/engine.k](.ael/engine.k) | [CONTRIBUTING.md](CONTRIBUTING.md), [C4](docs/architecture/C4.md) |
 | App, pack, policy, connector | [.ael/domain.k](.ael/domain.k) | [norn-authoring skill](.agents/skills/norn-authoring/SKILL.md), [handbook](docs/authoring/agent-handbook.md) |
-| Screen, shell, map | [.ael/domain.k](.ael/domain.k) | [norn-ui-authoring skill](.agents/skills/norn-ui-authoring/SKILL.md), [DESIGN.md](DESIGN.md) |
+| Screen, shell, map | [.ael/ui.k](.ael/ui.k), [.ael/domain.k](.ael/domain.k) | [norn-ui-authoring skill](.agents/skills/norn-ui-authoring/SKILL.md), [DESIGN.md](DESIGN.md) |
 
-`bun scripts/ci/ael-check.ts` checks both specs. A new rule goes in a spec with its verifier or an honest gap, not in Markdown.
+`bun scripts/ci/ael-check.ts` checks all specs. A new rule goes in a spec with its verifier or an honest gap, not in Markdown.
 
 ## Every change
 

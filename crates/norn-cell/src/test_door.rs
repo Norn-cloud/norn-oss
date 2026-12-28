@@ -73,6 +73,18 @@ thread_local! {
     static EARLIER_DELETION_TYPES: Cell<bool> = const { Cell::new(false) };
     static EARLIER_INSTALL_CHECKS: Cell<bool> = const { Cell::new(false) };
     static EARLIER_LINK_ORDER: Cell<bool> = const { Cell::new(false) };
+    static EARLIER_LINK_MARKINGS: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn earlier_link_markings() -> bool {
+    EARLIER_LINK_MARKINGS.with(Cell::get)
+}
+
+pub(crate) fn with_earlier_link_markings<T>(write: impl FnOnce() -> T) -> T {
+    let before = EARLIER_LINK_MARKINGS.replace(true);
+    let result = write();
+    EARLIER_LINK_MARKINGS.set(before);
+    result
 }
 
 pub(crate) fn earlier_link_order() -> bool {

@@ -418,11 +418,11 @@ style.AntiPattern("wall_of_text") {
 
 style.AntiPattern("strictness_switched_off") {
     title = "Strictness switched off"
-    statement = "A project omits strictAnchoring or sets it to false and keeps it that way."
+    statement = "A project explicitly sets strictAnchoring to false and keeps it that way, or uses placeholder text in distinctFrom."
     law = ref.invariant("law_3_l0_no_duplicates")
-    signal = "A norn.json without strictAnchoring true, or a distinctFrom reason of one word."
-    instead = "Set strictAnchoring true from the first commit and name the governance or lifecycle that keeps two objects apart."
-    caught_by = "review"
+    signal = "strictAnchoring false in norn.json (anchoring.policy.strict_opt_out), or a thin distinctFrom reason (anchoring.domain.thin_waiver)."
+    instead = "Keep the strictAnchoring default and name the concrete governance or lifecycle difference that keeps two objects apart."
+    caught_by = "checker"
     scope = [ref.component("downstream_app"), ref.component("cli")]
 }
 
@@ -463,10 +463,11 @@ ael.Component("source_systems") {
 
 ael.Operation(ref.component("cli"), "check_project_layout") {
     title = "Check project layout"
-    statement = "Refuses a downstream project that carries its own pipeline or frontend before any source is compiled."
+    statement = "Refuses a downstream project that carries its own pipeline, build tooling, separate database/web stack, or parallel frontend inside the norn.json subtree before any source is compiled."
     errors = {
-        PipelineFound = "NORN-PROJECT-CI. Delete the pipeline and run the installed CLI."
+        PipelineFound = "NORN-PROJECT-CI. Delete pipelines, containers, build manifests, Rust sources, or build scripts and run the installed CLI."
         FrontendFound = "NORN-PROJECT-UI. Use an admitted view or a shared pack."
+        SeparateStackFound = "NORN-PROJECT-STACK. Remove Python files, separate database clients, web servers, or unexempted host modules."
     }
     preserves = [ref.invariant("law_1_zero_ci_apps"), ref.invariant("law_5_spatial_conversational")]
 }
@@ -569,7 +570,7 @@ ael.Decision("typed_data_not_callbacks") {
 ael.Tradeoff("strictness_vs_onboarding") {
     title = "Strict anchoring versus fast onboarding"
     statement = "Strict L0 anchoring catches duplicate concepts but slows the first import of a messy source system."
-    rationale = "New projects start strict. A project that omits the flag is not, so every real app must state strictAnchoring true before go-live."
+    rationale = "Any project with a norn.json is checked with strict anchoring by default; explicit strictAnchoring false opts out with a warning (anchoring.policy.strict_opt_out) during initial onboarding and should be removed before go-live."
     via = [ref.component("cli"), ref.component("checker").operation("admit_definitions")]
     sides = [
         ael.TradeoffSide {
@@ -645,11 +646,13 @@ impl.Bind(ref.invariant("law_1_zero_ci_apps")) {
 impl.Bind(ref.invariant("law_3_l0_no_duplicates")) {
     verified_by = [
         impl.symbol("forbid_structural_duplicates_checks_authored_base_original_and_waiver", file = "crates/norn-cli/src/structural_duplicates_tests.rs")
+        impl.symbol("a_manifest_is_strict_until_it_opts_out_with_a_warning", file = "crates/norn-cli/src/structural_duplicates_tests.rs")
         impl.symbol("strict_anchoring_requires_a_complete_analysis_and_accepts_empty_findings", file = "crates/norn-cli/src/red_team.rs")
+        impl.symbol("anchor_collapse_needs_three_distinct_shapes_on_three_quarters_of_bare_process", file = "crates/norn-checker/src/admission_analysis.rs")
     ]
     unverified = [
-        impl.Gap { reason = "norn add --init writes strictAnchoring true, but a hand-written norn.json that omits it is treated as false and passes without the check." }
-        impl.Gap { reason = "The checker accepts any L0 anchor. It cannot tell that a courier anchored to core.Process has the wrong meaning." }
+        impl.Gap { reason = "Explicit strictAnchoring false in norn.json still opts out with a warning rather than refusing; standalone --source inputs outside any norn.json tree and self-contained artifact bundles that carry their own base skip the default strict anchoring and structural-duplicate checks unless flagged or explicitly enabled." }
+        impl.Gap { reason = "The checker warns when most of a domain collapses onto bare core.Process, but it cannot judge whether a specific chosen L0 anchor matches business meaning." }
     ]
 }
 
@@ -659,14 +662,17 @@ impl.Bind(ref.invariant("connector_cannot_stop_product")) {
 
 impl.Bind(ref.component("cli").operation("check_project_layout")) {
     code = [impl.symbol("check_layout", file = "crates/norn-cli/src/authoring/project.rs")]
-    verified_by = [impl.symbol("project_layout_is_checked_before_source_and_artifact_admission", file = "crates/norn-cli/src/authoring/security_tests.rs")]
-    unverified = [impl.Gap { reason = "The check does not refuse a Dockerfile, Makefile, Cargo manifest, Python file, database driver or web server package in an app." }]
+    verified_by = [
+        impl.symbol("project_layout_is_checked_before_source_and_artifact_admission", file = "crates/norn-cli/src/authoring/security_tests.rs")
+        impl.symbol("project_layout_names_every_separate_stack_file", file = "crates/norn-cli/src/authoring/security_tests.rs")
+    ]
+    unverified = [impl.Gap { reason = "The check is scoped to the local norn.json project subtree; standalone --source inputs outside any norn.json tree and remote cells receiving only compiled artifacts are not scanned." }]
 }
 
 impl.Bind(ref.component("cli").operation("refuse_duplicate_shapes")) {
     code = [impl.symbol("enforce", file = "crates/norn-cli/src/red_team/structural.rs")]
     verified_by = [impl.symbol("whole_project_strict_modes_refuse_exact_and_renamed_reordered_clones", file = "crates/norn-cli/src/structural_duplicates_tests.rs")]
-    unverified = [impl.Gap { reason = "Any non-empty distinctFrom reason is accepted, however vague." }]
+    unverified = [impl.Gap { reason = "The thin-waiver heuristic checks length and specific-word count, not whether a longer distinctFrom reason is truthful." }]
 }
 
 impl.Bind(ref.component("cli").operation("draft_from_samples")) {

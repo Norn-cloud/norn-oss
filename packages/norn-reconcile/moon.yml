@@ -15,6 +15,7 @@ tasks:
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"
       - "/scripts/ci/test-report.ts"
+      - "/scripts/ci/affected.ts"
     outputs:
       - "/target/tests/reconcile-test.xml"
     deps:

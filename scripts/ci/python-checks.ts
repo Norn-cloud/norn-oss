@@ -36,7 +36,7 @@ export function runPythonChecks(): Effect.Effect<number, AppError> {
         if (commentCode !== 0) return commentCode
         const contentCode = yield* runInherit(["bun", "scripts/ci/business-content.ts"], { cwd, env: pyEnv })
         if (contentCode !== 0) return contentCode
-        const [nameGateCode, bunTestsCode, sdkTestCode] = yield* Effect.all(
+        const [nameGateCode, bunTestsCode, sdkTestCode, controlsTestCode] = yield* Effect.all(
           [
             runInherit(["bun", "scripts/ci/name-gate.ts", "tree"], { cwd, env: pyEnv }),
             runInherit(
@@ -51,6 +51,7 @@ export function runPythonChecks(): Effect.Effect<number, AppError> {
                 "scripts/ci/test-tiers.test.ts",
                 "scripts/ci/test-report.test.ts",
                 "scripts/ci/local-fast-loop.test.ts",
+                "scripts/ci/mutants.test.ts",
               ],
               {
                 cwd,
@@ -61,12 +62,17 @@ export function runPythonChecks(): Effect.Effect<number, AppError> {
               cwd,
               env: { ...pyEnv, PYTHONPATH: join(cwd, "sdks/python/regression") },
             }),
+            runInherit(["python3", "-B", "verification/engine/test_controls.py"], {
+              cwd,
+              env: pyEnv,
+            }),
           ],
           { concurrency: "unbounded" },
         )
         if (nameGateCode !== 0) return nameGateCode
         if (bunTestsCode !== 0) return bunTestsCode
-        return sdkTestCode
+        if (sdkTestCode !== 0) return sdkTestCode
+        return controlsTestCode
       }),
     )
   })

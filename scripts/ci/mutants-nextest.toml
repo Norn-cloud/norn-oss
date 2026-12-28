@@ -1,0 +1,15 @@
+[profile.mutants]
+fail-fast = { max-fail = 1, terminate = "immediate" }
+retries = 0
+slow-timeout = { period = "30s" }
+
+[[profile.mutants.overrides]]
+filter = '''
+  test(=suites::kept_counts::a_kept_total_is_the_full_count_for_every_reader_after_every_change) |
+  test(=definition_limit::a_field_named_like_a_removed_one_never_shows_the_removed_values) |
+  test(=cell_host::sqlite_and_durable_object_hosts_refine_the_cell_model) |
+  test(=cell_host::faulted_hosts_refine_the_cell_model) |
+  test(=suites::restore::link_changes_do_not_depend_on_their_order_and_restore_as_recorded) |
+  test(/^actions::timers::tests::laws::/)
+'''
+priority = -100

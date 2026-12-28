@@ -7,7 +7,7 @@ use vstd::prelude::*;
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) enum Access {
+pub enum Access {
     Denied,
     Limited,
     Full,
@@ -25,10 +25,10 @@ pub(crate) enum FieldDecision {
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) struct DocumentBinding {
-    pub(crate) segment_idx: usize,
-    pub(crate) doc_id: u32,
-    pub(crate) version: u64,
+pub struct DocumentBinding {
+    pub segment_idx: usize,
+    pub doc_id: u32,
+    pub version: u64,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -242,7 +242,7 @@ verus! {
         field_result_matches_visible_projection(right);
     }
 
-    pub(crate) closed spec fn permitted(access: Access, predicate_visible: bool, fieldwise: bool) -> bool {
+    pub open spec fn permitted(access: Access, predicate_visible: bool, fieldwise: bool) -> bool {
         predicate_visible && match access {
             Access::Denied => false,
             Access::Limited => fieldwise,
@@ -284,7 +284,7 @@ verus! {
             =~= (before + after).filter(row_contributes()));
     }
 
-    pub(crate) closed spec fn exact_binding(
+    pub open spec fn exact_binding(
         expected: DocumentBinding,
         actual: DocumentBinding,
     ) -> bool {
@@ -293,7 +293,7 @@ verus! {
             && expected.version == actual.version
     }
 
-    pub(crate) closed spec fn binding_matches(
+    pub open spec fn binding_matches(
         expected: Option<DocumentBinding>,
         actual: DocumentBinding,
     ) -> bool {
@@ -303,7 +303,44 @@ verus! {
         }
     }
 
-    pub(crate) closed spec fn permitted_binding(
+    pub open spec fn is_nan_bits(bits: u64) -> bool {
+        if bits < 0x8000_0000_0000_0000 {
+            bits > 0x7ff0_0000_0000_0000
+        } else {
+            bits > 0xfff0_0000_0000_0000
+        }
+    }
+
+    pub open spec fn score_key(bits: u64) -> int {
+        if bits == 0x8000_0000_0000_0000 {
+            0
+        } else if bits < 0x8000_0000_0000_0000 {
+            bits as int
+        } else {
+            0x8000_0000_0000_0000 - (bits as int)
+        }
+    }
+
+    pub open spec fn scan_settled(
+        top_k: nat, kept: nat, bound: int, lowest: Option<int>,
+    ) -> bool {
+        top_k == 0 || (kept >= top_k && match lowest {
+            Some(score) => bound < score,
+            None => false,
+        })
+    }
+
+    pub open spec fn scan_settled_bits(
+        top_k: nat, kept: nat, bound: u64, lowest: Option<u64>,
+    ) -> bool {
+        top_k == 0 || (kept >= top_k && match lowest {
+            Some(score) => !is_nan_bits(bound) && !is_nan_bits(score)
+                && score_key(bound) < score_key(score),
+            None => false,
+        })
+    }
+
+    pub open spec fn permitted_binding(
         access: Access,
         predicate_visible: bool,
         fieldwise: bool,
@@ -461,4 +498,92 @@ pub(crate) const fn include_bound_document(
 ) -> bool {
     include_document(access, predicate_visible, fieldwise)
         && matches_document_binding(expected, actual)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    !is_nan_bits(left) && !is_nan_bits(right)
+        && left < 0x8000_0000_0000_0000 && right < 0x8000_0000_0000_0000
+        ==> result == (left < right),
+    result == (!is_nan_bits(left) && !is_nan_bits(right) && score_key(left) < score_key(right)),
+))]
+const fn scores_below(left: u64, right: u64) -> bool {
+    let left_nan = if left < 0x8000_0000_0000_0000_u64 {
+        left > 0x7ff0_0000_0000_0000_u64
+    } else {
+        left > 0xfff0_0000_0000_0000_u64
+    };
+    let right_nan = if right < 0x8000_0000_0000_0000_u64 {
+        right > 0x7ff0_0000_0000_0000_u64
+    } else {
+        right > 0xfff0_0000_0000_0000_u64
+    };
+    if left_nan || right_nan {
+        return false;
+    }
+    let left_norm = if left == 0x8000_0000_0000_0000_u64 {
+        0_u64
+    } else {
+        left
+    };
+    let right_norm = if right == 0x8000_0000_0000_0000_u64 {
+        0_u64
+    } else {
+        right
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(score_key(left_norm) == score_key(left));
+        assert(score_key(right_norm) == score_key(right));
+        assert((score_key(left_norm) < score_key(right_norm)) == if left_norm < 0x8000_0000_0000_0000 {
+            right_norm < 0x8000_0000_0000_0000 && left_norm < right_norm
+        } else {
+            right_norm < 0x8000_0000_0000_0000 || left_norm > right_norm
+        });
+    }
+    let left_negative = left_norm >= 0x8000_0000_0000_0000_u64;
+    let right_negative = right_norm >= 0x8000_0000_0000_0000_u64;
+    if left_negative != right_negative {
+        return left_negative;
+    }
+    if left_negative {
+        left_norm > right_norm
+    } else {
+        left_norm < right_norm
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == scan_settled_bits(top_k as nat, kept as nat, bound, lowest),
+    !is_nan_bits(bound) && match lowest {
+        Some(score) => !is_nan_bits(score),
+        None => true,
+    } ==> result == scan_settled(top_k as nat, kept as nat, score_key(bound), match lowest {
+        Some(score) => Some(score_key(score)),
+        None => None,
+    }),
+))]
+pub(crate) const fn scan_complete(
+    top_k: usize,
+    kept: usize,
+    bound: u64,
+    lowest: Option<u64>,
+) -> bool {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if let Some(score) = lowest {
+            assert(scan_settled_bits(top_k as nat, kept as nat, bound, Some(score))
+                == (top_k == 0 || (kept >= top_k && !is_nan_bits(bound) && !is_nan_bits(score)
+                    && score_key(bound) < score_key(score))));
+        }
+    }
+    if top_k == 0 {
+        return true;
+    }
+    if kept < top_k {
+        return false;
+    }
+    match lowest {
+        Some(score) => scores_below(bound, score),
+        None => false,
+    }
 }

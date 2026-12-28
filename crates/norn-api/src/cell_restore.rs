@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use base64::Engine as _;
@@ -8,8 +8,8 @@ use norn_cell::export::EXPORT_FORMAT;
 use norn_cell::restore::HistoryDiagnosis;
 use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
 use norn_cell::{
-    CellError, CommitDecides, HostStore, ListedRecords, RestoreReport, RestoreSights,
-    SavedRecordsUnderLaws, SightGap, StoreOptions, WithoutSights,
+    CellError, CommitDecides, DroppedMarking, HostStore, ListedRecords, RestoreReport,
+    RestoreSights, SavedRecordsUnderLaws, SightGap, StoreOptions, WithoutSights,
 };
 use serde_json::{Value, json};
 
@@ -98,6 +98,19 @@ fn links_json(types: &BTreeMap<String, u64>) -> Value {
         .collect()
 }
 
+fn markings_json(found: &BTreeSet<DroppedMarking>) -> Value {
+    found
+        .iter()
+        .map(|lost| {
+            json!({
+                "objectType": lost.object_type,
+                "property": lost.property,
+                "marking": lost.marking,
+            })
+        })
+        .collect()
+}
+
 pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
     let found = HostStore::diagnose_store(source, crate::http_server::wall_clock_ms())
         .map_err(|error| error.to_string())?;
@@ -108,6 +121,10 @@ pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
     let links = found.marked_links.as_ref().map_or_else(
         || json!({"unreadable": "only a part of the cell's history can be proven, so no links are counted"}),
         |links| links.as_ref().map_or_else(unreadable, links_json),
+    );
+    let markings = found.markings_to_state_again.as_ref().map_or_else(
+        || json!({"unreadable": "only a part of the cell's history can be proven, so no earlier markings are compared"}),
+        |markings| markings.as_ref().map_or_else(unreadable, markings_json),
     );
     let laws = found.laws.as_ref().map_or_else(
         || {
@@ -123,6 +140,7 @@ pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
         "format": "norn.cell.diagnosis/1",
         "savedRecordsUnderLaws": laws,
         "newlyMarkedWithLinks": links,
+        "markingsToStateAgain": markings,
         "cellExportFormat": EXPORT_FORMAT,
         "diagnosis": diagnosis_json(&found.history),
         "versionRecordsMissing": missing,

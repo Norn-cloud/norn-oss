@@ -203,12 +203,6 @@ pub struct Checked<'c, E, C, T> {
     versions: CommitVersions,
 }
 
-#[derive(Debug)]
-#[must_use = "a seal is the proof the write door consumes"]
-pub struct CommitSeal {
-    _admitted: (),
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Committed {
     receipt: CommitReceipt,
@@ -249,7 +243,7 @@ impl<'c, E: 'static, C, T: Serialize> Authorized<'c, E, C, T> {
 
 impl<'c, E, C, T> Checked<'c, E, C, T> {
     #[must_use]
-    pub const fn commit(&self) -> &'c CellCommit<E, C, T> {
+    pub const fn proposal(&self) -> &'c CellCommit<E, C, T> {
         self.commit
     }
 
@@ -261,10 +255,6 @@ impl<'c, E, C, T> Checked<'c, E, C, T> {
     #[must_use]
     pub fn into_versions(self) -> CommitVersions {
         self.versions
-    }
-
-    pub fn seal(self) -> (CommitSeal, CommitVersions) {
-        (CommitSeal { _admitted: () }, self.versions)
     }
 
     #[must_use]

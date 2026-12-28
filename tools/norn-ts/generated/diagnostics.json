@@ -177,6 +177,14 @@
       "tier": "T3"
     },
     {
+      "code": "anchoring.domain.anchor_collapse",
+      "fix": "Keep core.Process only for records that are processes. Anchor every other object type to the interface that states what it is, such as core.Resource, core.Agent, core.EconomicEvent, core.Commitment or core.Observation.",
+      "message": "domain {domain} anchors {collapsed} of {total} object types directly to core.Process although their fields and lifecycles differ",
+      "no_fix": null,
+      "severity": "warning",
+      "tier": "T3"
+    },
+    {
       "code": "anchoring.domain.bare_process_escape",
       "fix": "Extend an L2 foundation type or implement a concrete REA/domain interface (such as core.EconomicEvent, core.Resource, core.Commitment, core.TimeInterval, core.Agent, core.Observation, gov.Approval, or agree.Agreement) instead of anchoring solely to bare core.Process.",
       "message": "domain object type {object_type} anchors only to bare core.Process without L2 extension or REA, agent, interval, governance, or agreement semantics",
@@ -201,6 +209,14 @@
       "tier": "T3"
     },
     {
+      "code": "anchoring.domain.thin_waiver",
+      "fix": "State the concrete difference in at least 20 characters with at least two specific words, such as another owner, retention rule or approval path. Otherwise reuse or extend the named object type.",
+      "message": "object type {object_type} claims to be distinct from {target} without naming a concrete difference",
+      "no_fix": null,
+      "severity": "warning",
+      "tier": "T3"
+    },
+    {
       "code": "anchoring.domain.unanchored_object",
       "fix": "Compose an L1/L2 foundation interface (such as core.Observation, core.EconomicEvent, core.Resource, core.Agent, core.Commitment, core.TimeInterval, gov.Approval, org.OrgUnit, location.Site, or core.TaxonomyTerm), or move static lookup tables to shared PropertyType enums or Setting artifacts.",
       "message": "domain object type {object_type} does not transitively implement or extend any L1/L2 foundation interface or type",
@@ -222,6 +238,14 @@
       "message": "domain object type {object_type} duplicates an approval or review lifecycle without composing gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement",
       "no_fix": null,
       "severity": "error",
+      "tier": "T3"
+    },
+    {
+      "code": "anchoring.policy.strict_opt_out",
+      "fix": "Remove strictAnchoring from norn.json, set foundation to true or name a base pack, and anchor every object.",
+      "message": "norn.json sets strictAnchoring to false, so unanchored objects do not refuse the project and structural duplicates do so only with --forbid-structural-duplicates",
+      "no_fix": null,
+      "severity": "warning",
       "tier": "T3"
     },
     {
@@ -4991,6 +5015,14 @@
       "no_fix": null,
       "severity": "error",
       "tier": "T2"
+    },
+    {
+      "code": "project.policy.shared_renderer",
+      "fix": "Remove renderer from norn.json unless this project is the shared renderer.",
+      "message": "norn.json sets renderer to true, so renderer source and host runtime modules do not refuse the project",
+      "no_fix": null,
+      "severity": "warning",
+      "tier": "T3"
     },
     {
       "code": "property_type.validation.bound_exceeds_scale",

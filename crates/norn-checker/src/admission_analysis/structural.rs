@@ -211,7 +211,9 @@ impl Index {
         let waivers = object
             .distinct_from
             .iter()
-            .filter(|item| item.target != object.name && !item.reason.trim().is_empty())
+            .filter(|item| {
+                item.target != object.name && super::ontology_lint::is_informative(&item.reason)
+            })
             .map(|item| {
                 (
                     item.target.as_str().to_owned(),

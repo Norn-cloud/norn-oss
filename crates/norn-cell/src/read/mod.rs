@@ -487,6 +487,12 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             joined_markings: None,
         }
     }
+    pub fn in_snapshot<T>(
+        &self,
+        read: impl FnOnce() -> Result<T, CellError>,
+    ) -> Result<T, CellError> {
+        self.conn.read_snapshot(read)
+    }
     pub(crate) const fn with_joined_markings(
         mut self,
         joined: Option<&'a std::cell::Cell<bool>>,

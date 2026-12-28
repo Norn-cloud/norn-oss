@@ -34,3 +34,12 @@ schema PlannedCapability[slug: str](ael.Requirement):
 
     check:
         len(missing) > 0, "A planned capability must say what is missing"
+
+schema ScreenExemption[slug: str](ael.Constraint):
+    id = slug
+    subtype = "screen_exemption"
+    category = "policy"
+    bindings: [str]
+
+    check:
+        len(bindings) > 0, "A screen exemption must name its bindings"

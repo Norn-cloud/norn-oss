@@ -102,20 +102,21 @@ pub(crate) fn hops_trace(
     hops: &[Hop],
     kind: ViolationKind,
     violated_property: Property,
-) -> CounterexampleTrace {
-    CounterexampleTrace {
+) -> Result<CounterexampleTrace, McError> {
+    let steps = hops
+        .iter()
+        .map(|hop| {
+            let after = compiled.layout.decode(graph.words(hop.to))?;
+            Ok(compiled.trace_step(hop.step, Some(after)))
+        })
+        .collect::<Result<Vec<_>, McError>>()?;
+    Ok(CounterexampleTrace {
         kind,
         violated_property,
         initial: initial.clone(),
-        steps: hops
-            .iter()
-            .map(|hop| {
-                let after = compiled.layout.decode(graph.words(hop.to));
-                compiled.trace_step(hop.step, Some(after))
-            })
-            .collect(),
+        steps,
         lasso_start: None,
-    }
+    })
 }
 
 pub(crate) fn replay_compiled(
@@ -127,12 +128,19 @@ pub(crate) fn replay_compiled(
     if require_model_initial && trace.initial != compiled.initial {
         return Err(diverged(0));
     }
+    compiled.layout.encode(&trace.initial)?;
     let mut before = vec![trace.initial.clone()];
     let mut state = trace.initial.clone();
     for (at, step) in trace.steps.iter().enumerate() {
         let id = compiled.step_id(&step.label).ok_or_else(|| diverged(at))?;
         let outcome = match compiled.enabled(&state, id) {
-            Ok(true) => compiled.fire(&state, id),
+            Ok(true) => {
+                let result = compiled.fire(&state, id);
+                if let Ok(next) = &result {
+                    compiled.layout.encode(next)?;
+                }
+                result
+            }
             Ok(false) => return Err(diverged(at)),
             Err(fault) => Err(fault),
         };

@@ -554,6 +554,7 @@ fn prepare_change<E: SqlEngine>(
     if let Some(at) = as_of {
         input.installed_at = at;
     }
+    read_earlier_definitions(host, accepted)?;
     let (model, unchanged, new_object_types, next_version, checked_objects, disclosure_catalog) = {
         let cell = host.cell()?;
         let store = cell.owner();
@@ -612,6 +613,36 @@ fn prepare_change<E: SqlEngine>(
         model,
         active,
     })
+}
+
+fn read_earlier_definitions<E: SqlEngine>(
+    host: &DevHost<E>,
+    accepted: &Accepted<'_>,
+) -> Result<(), Refusal> {
+    let served = {
+        let cell = host.cell()?;
+        accepted.served(serves_actions(cell.owner().model()))
+    };
+    let Ok(candidate) = served else {
+        return Ok(());
+    };
+    loop {
+        let more = host.cell()?.owner().read_saves_ahead(&candidate);
+        if !more.is_ok_and(|more| more) {
+            break;
+        }
+        host.let_waiting_requests_in();
+    }
+    let unread = host.cell()?.owner().unread_definitions(&candidate);
+    let unread = unread.unwrap_or_default();
+    for version in unread {
+        host.let_waiting_requests_in();
+        let read = host.cell()?.owner().read_definitions_ahead(version);
+        if !read.is_ok_and(|more| more) {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn active_set<E: SqlEngine>(host: &DevHost<E>) -> Result<InstalledDefinitionSet, Refusal> {

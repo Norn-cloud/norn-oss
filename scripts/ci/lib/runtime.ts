@@ -133,14 +133,12 @@ export function requireEnv(key: string, message?: string): Effect.Effect<string,
   })
 }
 
-export function mergeEnv(overrides?: EnvMap): Record<string, string> {
-  const merged = currentEnv()
-  if (!overrides) return merged
-  for (const [key, value] of Object.entries(overrides)) {
-    if (value === undefined) delete merged[key]
-    else merged[key] = value
+export function exactEnv(env: EnvMap): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined) out[key] = value
   }
-  return merged
+  return out
 }
 
 export function writeStdout(text: string): Effect.Effect<void> {
@@ -182,7 +180,7 @@ export interface CaptureBytesResult {
 }
 
 function buildSpawnEnv(env?: EnvMap): Record<string, string> {
-  return env ? mergeEnv(env) : currentEnv()
+  return env ? exactEnv(env) : currentEnv()
 }
 
 export function runCapture(
@@ -353,8 +351,11 @@ export function runAsyncCapture(
 }
 
 export function which(binary: string, env?: EnvMap): string | undefined {
-  const pathVar = env && "PATH" in env ? env.PATH : Bun.env.PATH
-  const found = Bun.which(binary, pathVar !== undefined ? { PATH: pathVar } : undefined)
+  const pathVar = env !== undefined ? env.PATH : Bun.env.PATH
+  if (pathVar === undefined) {
+    return binary.includes("/") ? (Bun.which(binary, { PATH: "" }) ?? undefined) : undefined
+  }
+  const found = Bun.which(binary, { PATH: pathVar })
   return found ?? undefined
 }
 
@@ -429,10 +430,16 @@ export function verifySha256(path: string, expected: string): Effect.Effect<void
 }
 
 export function defaultTempRoot(env?: EnvMap): string {
-  const runnerTemp = env && "RUNNER_TEMP" in env ? env.RUNNER_TEMP : Bun.env.RUNNER_TEMP
-  if (runnerTemp) return runnerTemp
-  const tmpEnv = env && "TMPDIR" in env ? env.TMPDIR : Bun.env.TMPDIR
-  if (tmpEnv) return tmpEnv
+  if (env !== undefined) {
+    if (env.RUNNER_TEMP) return env.RUNNER_TEMP
+    if (env.TMPDIR) return env.TMPDIR
+    if (osType() === "Windows_NT") {
+      return env.TEMP || env.TMP || tmpdir()
+    }
+    return "/tmp"
+  }
+  if (Bun.env.RUNNER_TEMP) return Bun.env.RUNNER_TEMP
+  if (Bun.env.TMPDIR) return Bun.env.TMPDIR
   return tmpdir()
 }
 

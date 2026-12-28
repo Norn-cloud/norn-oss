@@ -176,9 +176,10 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
             .unwrap_or(0);
         return Ok((
             format!(
-                "cell history proven through commit {proven} of {head}{}{}{}",
+                "cell history proven through commit {proven} of {head}{}{}{}{}",
                 missing_lines(&report, "/versionRecordsMissing"),
                 marked_lines(&report),
+                earlier_marking_lines(&report),
                 law_lines(&report)
             ),
             true,
@@ -253,6 +254,31 @@ fn marked_lines(report: &serde_json::Value) -> String {
                 name.unwrap_or_default(),
                 if at_least { "at least " } else { "" },
                 links.unwrap_or(0)
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+fn earlier_marking_lines(report: &serde_json::Value) -> String {
+    let markings = report.pointer("/markingsToStateAgain");
+    if let Some(reason) = markings
+        .and_then(|found| found.get("unreadable"))
+        .and_then(serde_json::Value::as_str)
+    {
+        return format!("\nwhich earlier markings have to be stated again can't be read: {reason}");
+    }
+    markings
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|found| {
+            let text = |name| found.get(name).and_then(serde_json::Value::as_str);
+            let name = text("objectType").unwrap_or_default();
+            let marking = text("marking").unwrap_or_default();
+            text("property").map_or_else(
+                || format!("\n{name} had the marking {marking} in an earlier version of these definitions and has records from that time or before. State the marking on the type again"),
+                |property| format!("\n{name}.{property} had the marking {marking} in an earlier version of these definitions, and {name} has records from that time or before. State the marking on the field again. If the field is gone, bring it back with the marking"),
             )
         })
         .collect::<Vec<_>>()

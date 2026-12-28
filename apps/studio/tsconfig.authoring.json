@@ -32,6 +32,7 @@
     "scripts/check-company-*.ts",
     "scripts/check-studio-*.ts",
     "scripts/check-counterexample.ts",
+    "scripts/check-screen-states.ts",
     "scripts/check-flow-graph.ts",
     "scripts/check-layout-preview.ts",
     "scripts/check-pipeline.ts",

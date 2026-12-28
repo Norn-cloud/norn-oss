@@ -9,7 +9,6 @@ import {
   currentProcess,
   getEnv,
   isExecutableFile,
-  mergeEnv,
   runCapture,
   runInherit,
   runInheritChecked,
@@ -344,7 +343,7 @@ export function main(argv: readonly string[]): Effect.Effect<number, AppError> {
       if (!lane || !prog) {
         return yield* Effect.fail(new ScriptError({ message: "usage: task-env.ts set-compiler-report <lane> <cmd...>", exitCode: 2 }))
       }
-      const env = compilerReportEnv(lane, mergeEnv())
+      const env = compilerReportEnv(lane, currentEnv())
       return yield* runInherit([prog, ...cmdArgs], { env })
     }
     return yield* Effect.fail(

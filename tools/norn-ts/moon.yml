@@ -17,8 +17,8 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
-      - "test-budget.ts"
       - "test-policy.ts"
+      - "/registry/core/artifacts/std.value_types.entity.json"
     deps:
       - "~:install"
   lint:
@@ -28,8 +28,8 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
-      - "test-budget.ts"
       - "test-policy.ts"
+      - "/registry/core/artifacts/std.value_types.entity.json"
       - "/tools/lint/oxlint.json"
     deps:
       - "~:install"
@@ -50,6 +50,7 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
+      - "/registry/core/artifacts/std.value_types.entity.json"
       - "/scripts/ci/test-tiers.ts"
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"

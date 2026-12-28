@@ -114,7 +114,7 @@ fn an_unconfirmed_save_asks_for_another_try_and_a_repeat_can_succeed() -> Result
     Ok(())
 }
 
-type Left = Rc<Cell<Option<u32>>>;
+pub(crate) type Left = Rc<Cell<Option<u32>>>;
 
 fn due(left: &Left) -> bool {
     let now = left.get();
@@ -127,7 +127,8 @@ fn fault() -> CellError {
 }
 
 #[derive(Default, Clone)]
-struct Faults {
+pub(crate) struct Faults {
+    pub(crate) action_markings: Left,
     call: Left,
     commit: Left,
     change: Left,
@@ -154,7 +155,7 @@ fn renamed(record: Record) -> CommitBatch {
     writes(demo_scope().key(), time, vec![row])
 }
 
-struct Faulty {
+pub(crate) struct Faulty {
     inner: NativeEngine,
     stored: PathBuf,
     faults: Faults,
@@ -186,6 +187,11 @@ impl SqlEngine for Faulty {
     }
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.step()?;
+        let marks = sql.contains("_norn_marking_snapshot")
+            && params.contains(&SqlValue::Text(norn_kernel::ACTION_CALL_TYPE.to_owned()));
+        if marks && due(&self.faults.action_markings) {
+            return Err(fault());
+        }
         self.inner.query(sql, params)
     }
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
@@ -199,7 +205,7 @@ impl SqlEngine for Faulty {
     }
 }
 
-fn faulty(stored: &Path) -> Result<(CellRuntime<Faulty>, Faults), Failure> {
+pub(crate) fn faulty(stored: &Path) -> Result<(CellRuntime<Faulty>, Faults), Failure> {
     let faults = Faults::default();
     let engine = Faulty {
         inner: NativeEngine::open(stored, StoreOptions::default())?,

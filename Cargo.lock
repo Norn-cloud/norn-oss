@@ -3487,6 +3487,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "norn-linkage"
+version = "0.1.0"
+dependencies = [
+ "norn-canonical",
+ "serde",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "norn-match"
 version = "0.1.0"
 dependencies = [
@@ -3561,6 +3570,7 @@ dependencies = [
  "norn-datalog",
  "norn-ir",
  "norn-kernel",
+ "norn-linkage",
  "norn-match",
  "norn-mc",
  "norn-projections",

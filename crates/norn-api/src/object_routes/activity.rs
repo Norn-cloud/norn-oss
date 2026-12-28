@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::{
-    HistoricalEvidence, HostReader, KnowledgeCutoff, LinkedRow, MAIN_WORLD, ObjectRecord,
+    HistoricalEvidence, HostReader, KnowledgeCutoff, LinkedRow, MAIN_WORLD, ObjectRecord, Receipt,
     ReceiptBody, engine::SqlEngine,
 };
 use norn_ir::{ResourceLimitProfile, RuntimeValue};
@@ -13,8 +13,8 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::lineage::{
-    ClosedOutcomes, DAY_MS, FieldChanges, History, Pin, Trail, WINDOW, calendar_day,
-    recorded_calls, revealed_markings, withheld_fields, written_calls,
+    ClosedOutcomes, DAY_MS, FieldChanges, History, Pin, Settled, Trail, WINDOW, calendar_day,
+    revealed_markings, withheld_fields, written_calls,
 };
 use super::{Cursor, ObjectAccess, Population, continued, locked, mapped, not_found};
 use crate::authz::{ReadRequest, read_denied};
@@ -29,6 +29,8 @@ const MAX_LIMIT: usize = 100;
 const MAX_WORK: u32 = 20_000;
 const MAX_VERSIONS: u64 = 100_000;
 const DEPTH: u64 = 4_096;
+const MAX_KEPT: usize = 50_000;
+const KEPT_GROWTH: usize = 64;
 const BATCH: u8 = 64;
 
 #[derive(Debug, Default, Clone, utoipa::IntoParams)]
@@ -135,6 +137,7 @@ pub(crate) struct Known {
     protected: BTreeSet<String>,
     trail: Trail,
     ahead: Option<FieldChanges>,
+    charged: u64,
 }
 
 impl Known {
@@ -303,12 +306,15 @@ fn link_open<E: SqlEngine>(
     Some(())
 }
 
+type NamedCalls = (String, String, Rc<[(ActionCallRecord, bool)]>);
+
 pub(crate) struct ChangeReader<'a, E: SqlEngine> {
     host: &'a DevHost<E>,
     access: &'a dyn ObjectAccess,
     actor: &'a str,
     audits: bool,
     revealed: Rc<BTreeSet<String>>,
+    settled: Rc<Settled<'a, E>>,
     start: Pin,
     types: BTreeMap<String, bool>,
     records: BTreeMap<(String, String), Option<Known>>,
@@ -321,6 +327,7 @@ pub(crate) struct ChangeReader<'a, E: SqlEngine> {
     versions: u64,
     truncated: bool,
     closed: ClosedOutcomes,
+    named: Option<NamedCalls>,
 }
 
 impl<'a, E: SqlEngine> ChangeReader<'a, E> {
@@ -343,6 +350,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             actor,
             audits: host.audits(actor),
             revealed: Rc::new(revealed),
+            settled: Rc::new(Settled::new(host, access, actor)),
             start,
             types: BTreeMap::new(),
             records: BTreeMap::new(),
@@ -355,6 +363,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             versions: MAX_VERSIONS,
             truncated: false,
             closed: ClosedOutcomes::default(),
+            named: None,
         })
     }
 
@@ -401,11 +410,11 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         admitted
     }
 
-    fn history<'h>(&'h self, current: &'h ObjectRecord) -> History<'h, E> {
+    fn history<'h>(&'h self, current: &'h ObjectRecord) -> History<'h, 'a, E> {
         History {
             host: self.host,
             access: self.access,
-            actor: self.actor,
+            settled: &self.settled,
             current,
             revealed: &self.revealed,
             audits: self.audits,
@@ -639,6 +648,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             protected,
             trail,
             ahead: None,
+            charged: newest.saturating_add(1),
         }))
     }
 
@@ -659,6 +669,51 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         Ok(known.ahead.take_if(|changes| wanted(changes)))
     }
 
+    fn receipts(&mut self, after: u64, before: u64) -> Result<Vec<Receipt>, Refusal> {
+        let mut page = self.read(|cell| {
+            cell.receipts_after(after, usize::from(BATCH))
+                .map_err(Refusal::host)
+        })?;
+        page.retain(|receipt| receipt.body.commit_seq < before);
+        Ok(page)
+    }
+
+    fn charge(&mut self, known: &mut Known, oldest: u64) -> Result<(), Refusal> {
+        self.look(known.charged.saturating_sub(oldest))?;
+        known.charged = known.charged.min(oldest);
+        Ok(())
+    }
+
+    fn surely_reduced(
+        &mut self,
+        filters: &Filters<'_>,
+        page: &[Receipt],
+    ) -> Result<BTreeSet<Key>, Refusal> {
+        let mut sure = BTreeSet::new();
+        if self.audits {
+            return Ok(sure);
+        }
+        let mut written = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for (object_type, id, _version) in page
+            .iter()
+            .flat_map(|receipt| filters.written(&receipt.body))
+        {
+            written.entry(object_type).or_default().insert(id);
+        }
+        written.retain(|object_type, _ids| self.admits(object_type));
+        let revealed = Rc::clone(&self.revealed);
+        self.read(|cell| {
+            for (object_type, ids) in &written {
+                let found = cell
+                    .surely_withheld(MAIN_WORLD, object_type, ids, &revealed)
+                    .map_err(Refusal::host)?;
+                sure.extend(found.into_iter().map(|id| ((*object_type).to_owned(), id)));
+            }
+            Ok(())
+        })?;
+        Ok(sure)
+    }
+
     fn itemised(&self, known: &Known) -> bool {
         self.audits || !known.partial()
     }
@@ -667,36 +722,48 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         self.spend(1)?;
         let (current, key) = (&known.current, &known.current.id);
         let object_type = current.object_type.as_str();
+        let settled = Rc::clone(&self.settled);
         let revealed = Rc::clone(&self.revealed);
-        let (written, calls, body, row) = self.read(|reader| {
+        let named = self.named.take();
+        let mut answered = true;
+        let (written, calls, receipt, row) = self.read(|reader| {
             let (row, receipt) = reader
                 .object_and_receipt_at_version(MAIN_WORLD, object_type, key, seen.version)
                 .map_err(|_error| not_found())?;
             let receipt = receipt.ok_or_else(not_found)?;
-            let calls = recorded_calls(reader, current, &receipt)?
+            let kept =
+                named.filter(|(at, scope, _calls)| *at == receipt.hash && *scope == current.scope);
+            if let Some((_at, _scope, calls)) = kept {
+                return Ok((written_calls(&receipt), calls, receipt, row));
+            }
+            let calls = settled
+                .calls(reader, current, &receipt)?
                 .iter()
                 .filter_map(|row| Some((row, ActionCallRecord::from_values(&row.values)?)))
                 .map(|(row, call)| {
                     let (ty, id, version) = (&row.object_type, &row.id, Some(row.version));
                     let marks = reader.fact_occurrence_markings(MAIN_WORLD, ty, id, version);
+                    answered &= marks.is_ok();
                     let marks = marks.ok().flatten();
                     (call, marks.is_some_and(|marks| marks.is_subset(&revealed)))
                 })
-                .collect::<Vec<_>>();
-            Ok((written_calls(&receipt), calls, receipt.body.clone(), row))
+                .collect::<Rc<[_]>>();
+            Ok((written_calls(&receipt), calls, receipt, row))
         })?;
+        let Receipt { body, hash } = &*receipt;
+        self.named = answered.then(|| (hash.clone(), current.scope.clone(), Rc::clone(&calls)));
         self.spend(written.saturating_sub(1))?;
         if written > 0 {
-            self.weigh(&body)?;
+            self.weigh(body)?;
         }
-        let commit = Commit::of(&body);
+        let commit = Commit::of(body);
         let mut actions = Vec::new();
-        for call in calls {
-            if self.names(&call, &commit)? {
+        for call in &*calls {
+            if self.names(call, &commit)? {
                 let (call, _open) = call;
                 actions.push(ChangeAction {
-                    action_id: call.action_id,
-                    actor: call.actor,
+                    action_id: call.action_id.clone(),
+                    actor: call.actor.clone(),
                 });
             }
         }
@@ -806,6 +873,16 @@ struct Position {
 }
 
 impl Position {
+    fn reduced(day: u64, object_type: &str, id: &str) -> Self {
+        Self {
+            day,
+            commit: None,
+            object_type: object_type.to_owned(),
+            id: id.to_owned(),
+            nth: 0,
+        }
+    }
+
     fn text(&self) -> String {
         let commit = self
             .commit
@@ -908,6 +985,20 @@ impl<'q> Filters<'q> {
         opens >= self.from && self.to.is_none_or(|to| opens.saturating_add(DAY_MS) <= to)
     }
 
+    fn written<'b>(&self, body: &'b ReceiptBody) -> impl Iterator<Item = (&'b str, &'b str, u64)> {
+        let main = body.world == MAIN_WORLD;
+        body.written
+            .iter()
+            .filter(move |row| {
+                main && row.fork_world.is_none()
+                    && !row.object_type.starts_with("norn.")
+                    && self
+                        .object_type
+                        .is_none_or(|wanted| wanted == row.object_type)
+            })
+            .map(|row| (row.object_type.as_str(), row.key.as_str(), row.version))
+    }
+
     fn reduced(&self) -> bool {
         self.actor.is_none() && self.action_id.is_none()
     }
@@ -919,6 +1010,75 @@ impl<'q> Filters<'q> {
                     && self.action_id.is_none_or(|id| taken.action_id == id)
             })
     }
+}
+
+type Key = (String, String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    oldest: u64,
+    newest: u64,
+}
+
+struct FirstKeys {
+    most: usize,
+    kept: BTreeMap<Key, Span>,
+    more: bool,
+}
+
+impl FirstKeys {
+    const fn new(most: usize) -> Self {
+        Self {
+            most,
+            kept: BTreeMap::new(),
+            more: false,
+        }
+    }
+
+    fn holds(&self, key: &Key) -> bool {
+        self.kept.contains_key(key)
+    }
+
+    fn add(&mut self, key: Key, version: u64) {
+        if let Some(span) = self.kept.get_mut(&key) {
+            span.oldest = version.min(span.oldest);
+            span.newest = version.max(span.newest);
+            return;
+        }
+        if self.kept.len() >= self.most {
+            self.more = true;
+            if self
+                .kept
+                .last_key_value()
+                .is_none_or(|(last, _)| *last < key)
+            {
+                return;
+            }
+            self.kept.pop_last();
+        }
+        let span = Span {
+            oldest: version,
+            newest: version,
+        };
+        self.kept.insert(key, span);
+    }
+
+    fn take(&mut self) -> (BTreeMap<Key, Span>, Option<Key>) {
+        let kept = std::mem::take(&mut self.kept);
+        let more = std::mem::take(&mut self.more);
+        if more {
+            self.most = self.most.saturating_mul(KEPT_GROWTH).min(MAX_KEPT);
+        }
+        let last = kept.last_key_value().map(|(key, _)| key.clone());
+        (kept, last.filter(|_last| more))
+    }
+}
+
+struct Day {
+    sure: BTreeSet<Key>,
+    keys: FirstKeys,
+    first: u64,
+    last: u64,
 }
 
 struct Feed<'q> {
@@ -977,19 +1137,13 @@ impl Feed<'_> {
         Ok(())
     }
 
+    fn lists(&self, position: &Position) -> bool {
+        self.filters.reduced() && self.filters.whole_day(position.day) && self.wants(position)
+    }
+
     fn reduce(&mut self, known: &Known, day: u64, names: BTreeSet<String>) -> Result<(), Refusal> {
-        let position = Position {
-            day,
-            commit: None,
-            object_type: known.current.object_type.clone(),
-            id: known.current.id.clone(),
-            nth: 0,
-        };
-        if !names.is_empty()
-            && self.filters.reduced()
-            && self.filters.whole_day(day)
-            && self.wants(&position)
-        {
+        let position = Position::reduced(day, &known.current.object_type, &known.current.id);
+        if !names.is_empty() && self.lists(&position) {
             let entry = ActivityEntry {
                 object_type: position.object_type.clone(),
                 id: position.id.clone(),
@@ -1051,14 +1205,54 @@ impl Feed<'_> {
         &mut self,
         reader: &mut ChangeReader<'_, E>,
         day: u64,
-        reduced: &mut BTreeMap<(String, String), u64>,
+        open: &mut Day,
     ) -> Result<(), Refusal> {
-        for ((object_type, id), oldest) in std::mem::take(reduced) {
-            if let Some(mut known) = reader.known(&object_type, &id, None, u64::MAX)? {
-                let closed = self.day(reader, &mut known, day, oldest).map(Some);
-                let kept = absent(closed)?.map(|()| known);
+        loop {
+            let (keys, more) = open.keys.take();
+            for ((object_type, id), span) in keys {
+                if !self.lists(&Position::reduced(day, &object_type, &id)) {
+                    continue;
+                }
+                let known = reader.known(&object_type, &id, Some(span.newest), u64::MAX)?;
+                let kept = match known {
+                    Some(mut known) if !reader.itemised(&known) => {
+                        reader.charge(&mut known, span.oldest)?;
+                        let closed = self.day(reader, &mut known, day, span.oldest);
+                        absent(closed.map(Some))?.map(|()| known)
+                    }
+                    known => known,
+                };
                 reader.keep(&object_type, &id, kept);
             }
+            let Some(last) = more.filter(|_last| !self.full()) else {
+                return Ok(());
+            };
+            self.gather(reader, day, open, &last)?;
+        }
+    }
+
+    fn gather<E: SqlEngine>(
+        &self,
+        reader: &mut ChangeReader<'_, E>,
+        day: u64,
+        open: &mut Day,
+        last: &Key,
+    ) -> Result<(), Refusal> {
+        let mut after = open.first.saturating_sub(1);
+        while after < open.last {
+            let page = reader.receipts(after, open.last.saturating_add(1))?;
+            for receipt in &page {
+                if receipt.body.logical_time.div_euclid(DAY_MS) != day {
+                    continue;
+                }
+                for (object_type, id, version) in self.filters.written(&receipt.body) {
+                    let key = (object_type.to_owned(), id.to_owned());
+                    if key > *last && reader.admits(object_type) {
+                        open.keys.add(key, version);
+                    }
+                }
+            }
+            after = after.saturating_add(u64::from(BATCH));
         }
         Ok(())
     }
@@ -1081,41 +1275,33 @@ impl Feed<'_> {
         &mut self,
         reader: &mut ChangeReader<'_, E>,
         body: &ReceiptBody,
-        reduced: &mut BTreeMap<(String, String), u64>,
+        open: &mut Day,
     ) -> Result<(), Refusal> {
-        if body.world != MAIN_WORLD {
-            return Ok(());
-        }
-        let written: BTreeSet<(&str, &str, Reverse<u64>)> = body
-            .written
-            .iter()
-            .filter(|row| {
-                row.fork_world.is_none()
-                    && !row.object_type.starts_with("norn.")
-                    && self
-                        .filters
-                        .object_type
-                        .is_none_or(|wanted| wanted == row.object_type)
-            })
-            .map(|row| {
-                (
-                    row.object_type.as_str(),
-                    row.key.as_str(),
-                    Reverse(row.version),
-                )
-            })
+        let day = body.logical_time.div_euclid(DAY_MS);
+        let written: BTreeSet<(&str, &str, Reverse<u64>)> = self
+            .filters
+            .written(body)
+            .map(|(object_type, id, version)| (object_type, id, Reverse(version)))
             .collect();
         for (object_type, id, Reverse(version)) in written {
+            let key = (object_type.to_owned(), id.to_owned());
+            let listed = self.lists(&Position::reduced(day, object_type, id));
+            if open.sure.contains(&key) || open.keys.holds(&key) {
+                if listed {
+                    open.keys.add(key, version);
+                }
+                continue;
+            }
             let mut known = reader.known(object_type, id, Some(version), u64::MAX)?;
             if let Some(found) = &mut known {
-                reader.look(1)?;
+                reader.charge(found, version)?;
                 if reader.itemised(found) {
                     let at = (version, body.commit_seq);
                     if absent(self.written(reader, found, at).map(Some))?.is_none() {
                         known = None;
                     }
-                } else {
-                    reduced.insert((object_type.to_owned(), id.to_owned()), version);
+                } else if listed {
+                    open.keys.add(key, version);
                 }
             }
             reader.keep(object_type, id, known);
@@ -1134,33 +1320,38 @@ impl Feed<'_> {
             Some(end) => reader.first_commit_from(end)?,
             None => reader.head()?.saturating_add(1),
         };
-        let mut reduced = BTreeMap::new();
         let mut open = None;
+        let mut gathered = Day {
+            sure: BTreeSet::new(),
+            keys: FirstKeys::new(self.limit.saturating_add(1)),
+            first: 0,
+            last: 0,
+        };
         while !self.full() && before > 1 {
             let start = before.saturating_sub(1).saturating_sub(u64::from(BATCH));
-            let mut page = reader.read(|cell| {
-                cell.receipts_after(start, usize::from(BATCH))
-                    .map_err(Refusal::host)
-            })?;
-            page.retain(|receipt| receipt.body.commit_seq < before);
+            let page = reader.receipts(start, before)?;
             before = start.saturating_add(1);
             reader.spend(page.len())?;
+            gathered.sure = reader.surely_reduced(self.filters, &page)?;
             for receipt in page.into_iter().rev() {
                 let body = receipt.body;
                 let day = body.logical_time.div_euclid(DAY_MS);
-                if let Some(previous) = open.replace(day)
-                    && previous != day
-                {
-                    self.close_day(reader, previous, &mut reduced)?;
+                let previous = open.replace(day);
+                if previous != Some(day) {
+                    if let Some(previous) = previous {
+                        self.close_day(reader, previous, &mut gathered)?;
+                    }
+                    gathered.last = body.commit_seq;
                 }
+                gathered.first = body.commit_seq;
                 if body.logical_time < from || self.full() {
                     return Ok(());
                 }
-                self.receipt(reader, &body, &mut reduced)?;
+                self.receipt(reader, &body, &mut gathered)?;
             }
         }
         if let Some(day) = open {
-            self.close_day(reader, day, &mut reduced)?;
+            self.close_day(reader, day, &mut gathered)?;
         }
         Ok(())
     }
@@ -1186,7 +1377,7 @@ fn number<T: std::str::FromStr>(name: &str, text: Option<&str>) -> Result<Option
 #[utoipa::path(get, path = "/v1/activity", operation_id = "get_activity",
     params(ScopeQuery, ActivityParams),
     responses(
-        (status = 200, description = "Recorded changes to objects the caller can read, with their sources, latest day first. An entry for a fully readable object carries `change`: who made it, the action, the time, and each current property before and after. A property that is marked now, or was at either of the two versions compared, is named with `masked` true and without values, even when the caller may reveal it; its value is read through the reveal endpoint, which records the disclosure. A value is compared with the last earlier value the caller may see. A version that the caller may not see, or that changed only withheld values, is left out without notice. An entry is named by its `objectType`, `id` and `commit`; when one commit changed an object more than once, its entries follow each other, latest first. `actions` names each action recorded with the change and who took it, in the order they were written. `attribution` is `recorded` when at least one is named, `none` when no action was recorded with the change, and `unclear` when none of those recorded can be named. On an entry with `change`, the caller's own action is always named. Another one is named only if the caller may see everything its own record is marked with, and can fully read the object it was about, every object written in the same commit and both ends of every link changed in it, each as it is now and as that commit left it; a deleted object counts as it was last, and where the workspace holds a marked link of the same kind, a link that was removed, also by that commit, or written again since counts as one the caller cannot read. With the audit permission, protected values do not stand in the way of a name, nor do the markings of the action's record unless the commit changed a link, but the objects themselves must still be open to the caller at both times. An action that is not named is left out without notice, also when it is the only one, and never matches `actor` or `actionId`. `kind` is `created` for the first version. When a current property is protected from the caller, the object is reduced: `partial` is true, `change` is absent, and there is one entry per UTC day on which a visible property changed. Reduced entries follow the others of their day, are left out when `actor` or `actionId` is given, and appear only for whole days inside `from` and `to`. A caller with the audit permission also gets `change` on reduced objects and on versions they could not otherwise see, without the protected values; `fields` may then be empty. Deleted objects are not listed. A value is compared only with the 256 versions before it, whatever they hold; when the caller may see no earlier value there, the change is listed without that property, or left out like one that changed only withheld values. With `id`, only the latest 4,096 versions are looked at, and `truncated` is true when the object has older ones. A list without `id` checks whole UTC days, so whether it is refused as too wide depends on the days asked for and not on the times within them; the count is of commits in the workspace, including those the caller may not see, so a refusal shows that these days were busy but nothing about an object; of the versions of the objects the caller can read: those written on these days and at most 256 more each; and of every object and link written in each commit looked at that has a recorded action, counted in full whatever the caller can read of them. A single commit that wrote more than about 50,000 objects, or fewer when it also changed links, can be refused whatever the filters and `limit`.", body = ActivityPage),
+        (status = 200, description = "Recorded changes to objects the caller can read, with their sources, latest day first. An entry for a fully readable object carries `change`: who made it, the action, the time, and each current property before and after. A property that is marked now, or was at either of the two versions compared, is named with `masked` true and without values, even when the caller may reveal it; its value is read through the reveal endpoint, which records the disclosure. A value is compared with the last earlier value the caller may see. A version that the caller may not see, or that changed only withheld values, is left out without notice. An entry is named by its `objectType`, `id` and `commit`; when one commit changed an object more than once, its entries follow each other, latest first. `actions` names each action recorded with the change and who took it, in the order they were written. `attribution` is `recorded` when at least one is named, `none` when no action was recorded with the change, and `unclear` when none of those recorded can be named. On an entry with `change`, the caller's own action is always named. Another one is named only if the caller may see everything its own record is marked with, and can fully read the object it was about, every object written in the same commit and both ends of every link changed in it, each as it is now and as that commit left it; a deleted object counts as it was last, and where the workspace holds a marked link of the same kind, a link that was removed, also by that commit, or written again since counts as one the caller cannot read. With the audit permission, protected values do not stand in the way of a name, nor do the markings of the action's record unless the commit changed a link, but the objects themselves must still be open to the caller at both times. An action that is not named is left out without notice, also when it is the only one, and never matches `actor` or `actionId`. `kind` is `created` for the first version. When a current property is protected from the caller, the object is reduced: `partial` is true, `change` is absent, and there is one entry per UTC day on which a visible property changed. Reduced entries follow the others of their day, are left out when `actor` or `actionId` is given, and appear only for whole days inside `from` and `to`. A caller with the audit permission also gets `change` on reduced objects and on versions they could not otherwise see, without the protected values; `fields` may then be empty. Deleted objects are not listed. A value is compared only with the 256 versions before it, whatever they hold; when the caller may see no earlier value there, the change is listed without that property, or left out like one that changed only withheld values. With `id`, only the latest 4,096 versions are looked at, and `truncated` is true when the object has older ones. A list without `id` checks whole UTC days, so whether it is refused as too wide depends on the days asked for and not on the times within them; the count is of commits in the workspace, including those the caller may not see, so a refusal shows that these days were busy but nothing about an object; of the versions of the objects opened for the page: those written on these days and at most 256 more each; and of every object and link written in each commit looked at that has a recorded action, counted in full whatever the caller can read of them. A single commit that wrote more than about 50,000 objects, or fewer when it also changed links, can be refused whatever the filters and `limit`.", body = ActivityPage),
         (status = 400, description = "Invalid filter or cursor", body = Refusal),
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "The requested object is unavailable", body = Refusal),
@@ -1200,6 +1391,17 @@ pub fn get_activity<E: SqlEngine>(
     actor: Option<&str>,
     params: &ActivityParams,
     access: &dyn ObjectAccess,
+) -> Result<ActivityPage, Refusal> {
+    activity_within(host, scope, actor, params, access, MAX_VERSIONS)
+}
+
+pub(crate) fn activity_within<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    params: &ActivityParams,
+    access: &dyn ObjectAccess,
+    versions: u64,
 ) -> Result<ActivityPage, Refusal> {
     let actor = actor
         .filter(|actor| !actor.trim().is_empty())
@@ -1223,6 +1425,7 @@ pub fn get_activity<E: SqlEngine>(
         .map(|cursor| Position::parse(&cursor.p).ok_or_else(cursor_invalid))
         .transpose()?;
     let mut reader = ChangeReader::open(host, actor, access)?;
+    reader.versions = versions;
     let mut feed = Feed {
         filters: &filters,
         after,
@@ -1281,7 +1484,47 @@ pub fn get_activity<E: SqlEngine>(
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_MS, Filters, Position};
+    use super::{DAY_MS, Filters, FirstKeys, Key, Position, Span};
+    use std::collections::BTreeMap;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[hegel::test(crate::hegel_cases(200))]
+    fn every_round_takes_the_next_keys_with_their_newest_and_oldest_version(tc: hegel::TestCase) {
+        let writes: Vec<(Key, u64)> = (0..tc.draw(crate::ints::<usize>(0, 40)))
+            .map(|_| {
+                let id = tc.draw(crate::ints::<u8>(0, 12)).to_string();
+                (("floor.Note".to_owned(), id), tc.draw(crate::ints(1, 9)))
+            })
+            .collect();
+        let mut spans = BTreeMap::new();
+        for (key, version) in &writes {
+            let span = spans.entry(key.clone()).or_insert(Span {
+                oldest: *version,
+                newest: *version,
+            });
+            span.oldest = span.oldest.min(*version);
+            span.newest = span.newest.max(*version);
+        }
+        let most = tc.draw(crate::ints::<usize>(1, 14));
+        let mut keys = FirstKeys::new(most);
+        let (mut taken, mut last) = (Vec::new(), None);
+        loop {
+            for (key, version) in &writes {
+                if last.as_ref().is_none_or(|last| key > last) {
+                    keys.add(key.clone(), *version);
+                }
+            }
+            let most = keys.most;
+            let (round, more) = keys.take();
+            assert!(round.len() <= most);
+            taken.extend(round);
+            if more.is_none() {
+                break;
+            }
+            last = more;
+        }
+        assert_eq!(taken, spans.into_iter().collect::<Vec<_>>());
+    }
 
     #[test]
     fn the_scan_covers_whole_days_whatever_the_times_within_them() {

@@ -15,6 +15,8 @@ const RENAMED_PROPS: &str = "enabled: T.bool(), total: T.decimal({ scale: 2, lo:
 const MAX_BYTES_PROPS: &str = "code: T.text({ maxBytes: 96 }), title: T.text({ maxBytes: 240 }), priority: T.int({ lo: 1, hi: 5 }), amount: T.decimal({ scale: 2, lo: \"0\", hi: \"100000\" }), active: T.bool()";
 const WAIVER_REASON: &str = "Separate operational queue boundary";
 const WAIVER: &str = " distinctFrom: [{ target: \"alpha.WorkItem\", reason: \"Separate operational queue boundary\" }],";
+const THIN_WAIVER: &str =
+    " distinctFrom: [{ target: \"alpha.WorkItem\", reason: \"a separate custom object\" }],";
 const BASE_WAIVER: &str = " distinctFrom: [{ target: \"beta.TaskCard\", reason: \"Base-side waiver cannot exempt candidate\" }],";
 const DUP_CODE: &str = "NORN-STRUCTURAL-DUPLICATE";
 const BASE_CLI: &str =
@@ -39,14 +41,14 @@ export const ops = Norn.access({ns}, {{ id: \"ops\", roles: [\"operator\"] }});\
     )
 }
 
-fn manifest(strict: bool) -> String {
+fn manifest(strict: Option<bool>) -> String {
     let mut doc = json!({
         "format": "norn-project/1", "name": "strict-structural-duplicates",
         "sources": ["src"], "foundation": true,
         "scope": { "orgId": "org_probe", "environmentId": "dev" }
     });
-    if strict && let Some(map) = doc.as_object_mut() {
-        map.insert("strictAnchoring".to_owned(), Value::Bool(true));
+    if let Some((strict, map)) = strict.zip(doc.as_object_mut()) {
+        map.insert("strictAnchoring".to_owned(), Value::Bool(strict));
     }
     doc.to_string()
 }
@@ -110,12 +112,12 @@ fn run_project_cases(tag: &str, cases: &[Variant]) -> TestResult {
     let pair = ("candidate_exact", "alpha.WorkItem", "beta.TaskCard");
     ws.write("src/alpha.ts", &module("alpha", "WorkItem", "", BASE_PROPS))?;
     ws.write("src/beta.ts", &module("beta", "TaskCard", "", BASE_PROPS))?;
-    ws.write("norn.json", &manifest(false))?;
+    ws.write("norn.json", &manifest(Some(false)))?;
     let (out, report) = exec_check(&ws, &["norn", "check", "--json"])?;
     assert_outcome("non-strict baseline", &out, &report, false);
     assert_pair("non-strict baseline", &report, pair, true, false);
     for &(mode, strict, argv) in STRICT_MODES {
-        ws.write("norn.json", &manifest(strict))?;
+        ws.write("norn.json", &manifest(Some(strict)))?;
         for &(case, extra, props, expect_refusal) in cases {
             ws.write("src/beta.ts", &module("beta", "TaskCard", extra, props))?;
             let (out, report) = exec_check(&ws, argv)?;
@@ -148,6 +150,73 @@ fn whole_project_strict_modes_allow_waiver_and_different_max_bytes() -> TestResu
             ("maxBytes", "", MAX_BYTES_PROPS, false),
         ],
     )
+}
+
+#[test]
+fn a_manifest_is_strict_until_it_opts_out_with_a_warning() -> TestResult {
+    let ws = TempWorkspace::new("strict-default")?;
+    ws.write("src/alpha.ts", &module("alpha", "WorkItem", "", BASE_PROPS))?;
+    for (strict, extra, refused) in [
+        (None, "", true),
+        (None, THIN_WAIVER, true),
+        (None, WAIVER, false),
+        (Some(true), "", true),
+        (Some(false), "", false),
+        (Some(false), THIN_WAIVER, false),
+    ] {
+        let label = format!("{strict:?} {extra}");
+        ws.write("norn.json", &manifest(strict))?;
+        ws.write(
+            "src/beta.ts",
+            &module("beta", "TaskCard", extra, BASE_PROPS),
+        )?;
+        let (out, report) = exec_check(&ws, &["norn", "check", "--json"])?;
+        assert_outcome(&label, &out, &report, refused);
+        let opted_out = out.stdout.contains("anchoring.policy.strict_opt_out");
+        assert_eq!(opted_out, strict == Some(false), "{label}: {report}");
+        let thin = out.stdout.contains("anchoring.domain.thin_waiver");
+        assert_eq!(thin, extra == THIN_WAIVER, "{label}: {report}");
+    }
+    std::fs::remove_file(ws.path().join("src/beta.ts"))?;
+    ws.write(
+        "src/alpha.ts",
+        &module("alpha", "WorkItem", "", BASE_PROPS).replace("core.Process", "alpha.Work"),
+    )?;
+    for (strict, refused) in [(None, true), (Some(false), false)] {
+        ws.write("norn.json", &manifest(strict))?;
+        let (out, report) = exec_check(&ws, &["norn", "check", "--json"])?;
+        assert_eq!(out.exit_code, u8::from(refused), "{report}");
+        assert_eq!(report["admitted"], !refused, "{report}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shared_renderer_is_admitted_only_with_a_warning() -> TestResult {
+    let ws = TempWorkspace::new("shared-renderer")?;
+    ws.write("src/alpha.ts", &module("alpha", "WorkItem", "", BASE_PROPS))?;
+    ws.write("view/card.contract", "view")?;
+    ws.write("host/store.ts", "import { Database } from 'bun:sqlite'")?;
+    let mut doc: Value = serde_json::from_str(&manifest(None))?;
+    for renderer in [false, true] {
+        doc["renderer"] = json!(renderer);
+        ws.write("norn.json", &doc.to_string())?;
+        let (out, report) = exec_check(&ws, &["norn", "check", "--json"])?;
+        assert_eq!(out.exit_code, u8::from(!renderer), "{report}");
+        let warning = report
+            .pointer("/diagnostics/diagnostics")
+            .and_then(Value::as_array)
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row["code"] == "project.policy.shared_renderer")
+            });
+        assert_eq!(warning.is_some(), renderer, "{report}");
+        assert!(
+            warning.is_none_or(|row| row["severity"] == "warning"),
+            "{report}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

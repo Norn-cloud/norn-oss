@@ -24,7 +24,7 @@ Statuses were reviewed at [`077b74e1a`](https://github.com/Norn-cloud/norn-oss/c
 | Backup and restore with tamper refusal | Live & Proven | Sampled | `crates/norn-cell/src/restore.rs` |
 | Full history check when a hosted cell opens | Live & Proven | Runtime enforced, sampled | `crates/norn-cell-rivet` (#796). The local engine keeps an optional checkpoint |
 | Duplicate-concept refusal | Live & Proven | Runtime enforced, sampled | `norn check --forbid-structural-duplicates`, and one owner per declared `conceptId` (#760) |
-| Correct L0 anchoring | Partial / Gap | Runtime enforced for presence only | The checker accepts any L0 anchor and cannot judge its meaning. A `norn.json` without `strictAnchoring` is not checked |
+| Correct L0 anchoring | Partial / Gap | Runtime enforced for presence and heuristics | Strict anchoring is on by default whenever `norn.json` is present (`strictAnchoring: false` opts out with a warning), with warnings for `core.Process` anchor collapse and thin `distinctFrom` waivers; semantic accuracy of an anchor or long waiver still cannot be judged |
 | Live updates to clients | Wired / Needs Polish | Sampled | `NORN_LIVE_UPDATES_ENABLED`, off by default on the hosted runner |
 
 ## Formal verification

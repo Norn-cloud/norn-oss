@@ -3,172 +3,116 @@ use std::collections::BTreeMap;
 use norn_ir::PropertyId;
 use norn_ir::v2::claims::ClaimRef;
 
-use crate::model::{FieldDomain, FieldValue, McModel};
+use crate::compact_core::{Domain, Frame, Image, Raw, Shape, pack, plan, read_bits, unpack};
+use crate::model::{FieldDomain, FieldValue, McError, McModel};
 use crate::state::{ClaimStatus, Instance, McState};
-
-#[derive(Debug, Clone)]
-enum PackedFieldDomain {
-    Bool,
-    Int { min: i64 },
-    Enum { values: Vec<String> },
-}
-
-#[derive(Debug, Clone)]
-struct PackedField {
-    property: PropertyId,
-    bit_offset: usize,
-    bit_width: u32,
-    domain: PackedFieldDomain,
-}
 
 #[derive(Debug, Clone)]
 struct PackedObject {
     claim: ClaimRef,
-    claim_bit_offset: usize,
-    clock_bit_offset: usize,
-    clock_bit_width: u32,
-    fields: Vec<PackedField>,
+    properties: Vec<PropertyId>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct CompactLayout {
     objects: Vec<PackedObject>,
+    frames: Vec<Frame>,
     object_index: BTreeMap<ClaimRef, usize>,
     words_per_state: usize,
 }
 
-const fn bits_for_span(span: u64) -> u32 {
-    if span == 0 {
-        0
-    } else if span == u64::MAX {
-        64
-    } else {
-        64_u32.saturating_sub(span.leading_zeros())
+const fn claim_tag(claim: ClaimStatus) -> u64 {
+    match claim {
+        ClaimStatus::Live => 1,
+        ClaimStatus::Pinned => 2,
+        ClaimStatus::Consumed => 3,
     }
 }
 
-fn read_bits(words: &[u64], bit_offset: usize, bit_width: u32) -> u64 {
-    if bit_width == 0 {
-        return 0;
-    }
-    let word_idx = bit_offset >> 6;
-    let bit_in_word = u32::try_from(bit_offset & 63).unwrap_or(0);
-    let mask = if bit_width >= 64 {
-        u64::MAX
-    } else {
-        (1_u64 << bit_width).wrapping_sub(1)
-    };
-    let low = words.get(word_idx).copied().unwrap_or(0) >> bit_in_word;
-    if bit_in_word.saturating_add(bit_width) <= 64 {
-        low & mask
-    } else {
-        let high_shift = 64_u32.saturating_sub(bit_in_word);
-        let high = words.get(word_idx.saturating_add(1)).copied().unwrap_or(0);
-        (low | (high << high_shift)) & mask
+const fn claim_status(tag: u64) -> Option<ClaimStatus> {
+    match tag {
+        1 => Some(ClaimStatus::Live),
+        2 => Some(ClaimStatus::Pinned),
+        3 => Some(ClaimStatus::Consumed),
+        _ => None,
     }
 }
 
-fn write_bits(words: &mut [u64], bit_offset: usize, bit_width: u32, value: u64) {
-    if bit_width == 0 {
-        return;
+fn raw(value: &FieldValue) -> Raw<'_> {
+    match value {
+        FieldValue::Bool(flag) => Raw::Bool(*flag),
+        FieldValue::Int(number) => Raw::Int(*number),
+        FieldValue::Enum(text) => Raw::Enum(text),
     }
-    let word_idx = bit_offset >> 6;
-    let bit_in_word = u32::try_from(bit_offset & 63).unwrap_or(0);
-    let mask = if bit_width >= 64 {
-        u64::MAX
-    } else {
-        (1_u64 << bit_width).wrapping_sub(1)
-    };
-    let v = value & mask;
-    if let Some(slot) = words.get_mut(word_idx) {
-        *slot &= !(mask << bit_in_word);
-        *slot |= v << bit_in_word;
+}
+
+fn owned(value: Raw<'_>) -> FieldValue {
+    match value {
+        Raw::Bool(flag) => FieldValue::Bool(flag),
+        Raw::Int(number) => FieldValue::Int(number),
+        Raw::Enum(text) => FieldValue::Enum(text.to_owned()),
     }
-    if bit_in_word.saturating_add(bit_width) > 64 {
-        let high_shift = 64_u32.saturating_sub(bit_in_word);
-        let high_mask = mask >> high_shift;
-        if let Some(slot) = words.get_mut(word_idx.saturating_add(1)) {
-            *slot &= !high_mask;
-            *slot |= v >> high_shift;
+}
+
+impl PackedObject {
+    fn image<'s>(&self, instance: &'s Instance) -> Option<Image<'s>> {
+        if instance.fields.len() != self.properties.len() {
+            return None;
         }
+        let values = self
+            .properties
+            .iter()
+            .map(|property| instance.fields.get(property).map(raw))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Image {
+            claim: claim_tag(instance.claim),
+            clock: instance.clock,
+            values,
+        })
     }
 }
 
 impl CompactLayout {
-    pub(crate) fn new(model: &McModel, universe: &[ClaimRef]) -> Self {
-        let mut cursor = 0_usize;
+    pub(crate) fn new(model: &McModel, universe: &[ClaimRef]) -> Result<Self, McError> {
         let mut objects = Vec::with_capacity(universe.len());
+        let mut shapes = Vec::with_capacity(universe.len());
         let mut object_index = BTreeMap::new();
 
         for (idx, claim) in universe.iter().enumerate() {
             object_index.insert(claim.clone(), idx);
-            let claim_bit_offset = cursor;
-            cursor = cursor.saturating_add(2);
-
-            let max_timer = model.lifecycle_of(claim).map_or(0_u32, |lc| {
+            let max_clock = model.lifecycle_of(claim).map_or(0_u32, |lc| {
                 lc.transitions
                     .iter()
                     .filter_map(|t| t.timer_ticks)
                     .max()
                     .unwrap_or(0)
             });
-            let clock_bit_width = bits_for_span(u64::from(max_timer));
-            let clock_bit_offset = cursor;
-            cursor = cursor.saturating_add(usize::try_from(clock_bit_width).unwrap_or(0));
-
-            let mut fields = Vec::new();
-            if let Ok(ty) = model.type_of(claim) {
-                for (property, spec) in &ty.fields {
-                    let (bit_width, domain) = match &spec.domain {
-                        FieldDomain::Bool => (1_u32, PackedFieldDomain::Bool),
-                        FieldDomain::Int { lo, hi } => {
-                            let span = hi.abs_diff(*lo);
-                            (bits_for_span(span), PackedFieldDomain::Int { min: *lo })
-                        }
-                        FieldDomain::Enum(values) => {
-                            let mut vals: Vec<String> = values.iter().cloned().collect();
-                            if let Some(lc) = &ty.lifecycle
-                                && lc.property == *property
-                            {
-                                for tr in &lc.transitions {
-                                    if !vals.contains(&tr.to) {
-                                        vals.push(tr.to.clone());
-                                    }
-                                }
-                            }
-                            let span = u64::try_from(vals.len().saturating_sub(1)).unwrap_or(0);
-                            (
-                                bits_for_span(span),
-                                PackedFieldDomain::Enum { values: vals },
-                            )
-                        }
-                    };
-                    let bit_offset = cursor;
-                    cursor = cursor.saturating_add(usize::try_from(bit_width).unwrap_or(0));
-                    fields.push(PackedField {
-                        property: property.clone(),
-                        bit_offset,
-                        bit_width,
-                        domain,
-                    });
-                }
+            let ty = model.type_of(claim)?;
+            let mut domains = Vec::with_capacity(ty.fields.len());
+            for spec in ty.fields.values() {
+                domains.push(match &spec.domain {
+                    FieldDomain::Bool => Domain::Bool,
+                    FieldDomain::Int { lo, hi } => Domain::Int { lo: *lo, hi: *hi },
+                    FieldDomain::Enum(values) => Domain::Enum {
+                        values: values.iter().cloned().collect(),
+                    },
+                });
             }
-
             objects.push(PackedObject {
                 claim: claim.clone(),
-                claim_bit_offset,
-                clock_bit_offset,
-                clock_bit_width,
-                fields,
+                properties: ty.fields.keys().cloned().collect(),
             });
+            shapes.push(Shape { max_clock, domains });
         }
 
-        let words_per_state = cursor.div_ceil(64).max(1);
-        Self {
+        let (frames, words_per_state) =
+            plan(shapes).ok_or_else(|| McError::Invalid("state layout".into()))?;
+        Ok(Self {
             objects,
+            frames,
             object_index,
             words_per_state,
-        }
+        })
     }
 
     pub(crate) const fn words_per_state(&self) -> usize {
@@ -185,89 +129,72 @@ impl CompactLayout {
             .all(|claim| self.object_index.contains_key(claim))
     }
 
-    pub(crate) fn encode(&self, state: &McState, out: &mut [u64]) {
-        out.fill(0);
-        for obj in &self.objects {
-            let Some(instance) = state.instance(&obj.claim) else {
-                continue;
-            };
-            let claim_tag = match instance.claim {
-                ClaimStatus::Live => 1_u64,
-                ClaimStatus::Pinned => 2_u64,
-                ClaimStatus::Consumed => 3_u64,
-            };
-            write_bits(out, obj.claim_bit_offset, 2, claim_tag);
-            write_bits(
-                out,
-                obj.clock_bit_offset,
-                obj.clock_bit_width,
-                u64::from(instance.clock),
-            );
-            for field in &obj.fields {
-                let Some(value) = instance.fields.get(&field.property) else {
-                    continue;
-                };
-                let encoded = match (&field.domain, value) {
-                    (PackedFieldDomain::Bool, FieldValue::Bool(flag)) => u64::from(*flag),
-                    (PackedFieldDomain::Int { min }, FieldValue::Int(number)) => {
-                        number.cast_unsigned().wrapping_sub(min.cast_unsigned())
-                    }
-                    (PackedFieldDomain::Enum { values }, FieldValue::Enum(text)) => values
-                        .iter()
-                        .position(|candidate| candidate == text)
-                        .and_then(|pos| u64::try_from(pos).ok())
-                        .unwrap_or(0),
-                    _ => 0,
-                };
-                write_bits(out, field.bit_offset, field.bit_width, encoded);
-            }
+    pub(crate) fn encode(&self, state: &McState) -> Result<Vec<u64>, McError> {
+        let outside = |claim: &ClaimRef| {
+            McError::Invalid(format!("{} is outside its state layout", claim.object_id))
+        };
+        let mut images = Vec::with_capacity(self.objects.len());
+        let mut present = 0_usize;
+        for object in &self.objects {
+            images.push(match state.instance(&object.claim) {
+                Some(instance) => {
+                    present = present.saturating_add(1);
+                    Some(
+                        object
+                            .image(instance)
+                            .ok_or_else(|| outside(&object.claim))?,
+                    )
+                }
+                None => None,
+            });
         }
+        if state.objects.values().map(BTreeMap::len).sum::<usize>() != present {
+            return Err(McError::Invalid("object outside the state layout".into()));
+        }
+        if images.len() != self.frames.len() {
+            return Err(McError::Invalid("state layout".into()));
+        }
+        pack(&self.frames, &images, vec![0_u64; self.words_per_state]).map_err(|at| {
+            self.objects.get(at).map_or_else(
+                || McError::Invalid("state layout".into()),
+                |object| outside(&object.claim),
+            )
+        })
     }
 
-    pub(crate) fn decode(&self, words: &[u64]) -> McState {
+    pub(crate) fn decode(&self, words: &[u64]) -> Result<McState, McError> {
+        let corrupt = || McError::Invalid("stored state is outside its layout".into());
+        if words.len() != self.words_per_state {
+            return Err(corrupt());
+        }
+        let images = unpack(&self.frames, words).ok_or_else(corrupt)?;
         let mut state = McState::default();
-        for obj in &self.objects {
-            let claim_tag = read_bits(words, obj.claim_bit_offset, 2);
-            let claim = match claim_tag {
-                1 => ClaimStatus::Live,
-                2 => ClaimStatus::Pinned,
-                3 => ClaimStatus::Consumed,
-                _ => continue,
+        for (object, image) in self.objects.iter().zip(images) {
+            let Some(image) = image else {
+                continue;
             };
-            let clock = u32::try_from(read_bits(words, obj.clock_bit_offset, obj.clock_bit_width))
-                .unwrap_or(0);
-            let mut fields = BTreeMap::new();
-            for field in &obj.fields {
-                let raw = read_bits(words, field.bit_offset, field.bit_width);
-                let value = match &field.domain {
-                    PackedFieldDomain::Bool => FieldValue::Bool(raw != 0),
-                    PackedFieldDomain::Int { min } => {
-                        FieldValue::Int(min.cast_unsigned().wrapping_add(raw).cast_signed())
-                    }
-                    PackedFieldDomain::Enum { values } => {
-                        let idx = usize::try_from(raw).unwrap_or(0);
-                        FieldValue::Enum(values.get(idx).cloned().unwrap_or_default())
-                    }
-                };
-                fields.insert(field.property.clone(), value);
-            }
             state.insert(
-                &obj.claim,
+                &object.claim,
                 Instance {
-                    claim,
-                    clock,
-                    fields,
+                    claim: claim_status(image.claim).ok_or_else(corrupt)?,
+                    clock: image.clock,
+                    fields: object
+                        .properties
+                        .iter()
+                        .cloned()
+                        .zip(image.values.into_iter().map(owned))
+                        .collect(),
                 },
             );
         }
-        state
+        Ok(state)
     }
 
     pub(crate) fn is_undischarged(&self, words: &[u64], obj_id: usize) -> bool {
-        let Some(obj) = self.objects.get(obj_id) else {
+        let Some(frame) = self.frames.get(obj_id) else {
             return false;
         };
-        let tag = read_bits(words, obj.claim_bit_offset, 2);
+        let tag = read_bits(words, frame.claim);
         tag == 1 || tag == 2
     }
 }

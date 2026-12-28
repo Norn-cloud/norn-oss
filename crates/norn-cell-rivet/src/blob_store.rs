@@ -850,21 +850,20 @@ pub(crate) fn json_rivet_response(status: u16, body: String) -> rivetkit::Respon
         .unwrap_or_else(|_err| rivetkit::Response::new(Vec::new()))
 }
 
+pub(crate) fn refusal_body(status: http::StatusCode, code: &str, message: &str) -> String {
+    let mut refusal = norn_api::refusal::Refusal::new(status, code, message, message);
+    refusal.retryable = status.is_server_error();
+    norn_api::HttpResponse::refusal(&refusal).body
+}
+
 pub(crate) fn json_refusal_rivet_response(
     status: u16,
     code: &str,
     message: &str,
 ) -> rivetkit::Response {
-    let retryable = status >= 500;
-    let body = serde_json::json!({
-        "format": "norn/refusal@2",
-        "code": code,
-        "message": message,
-        "explanation": message,
-        "retryable": retryable,
-    })
-    .to_string();
-    json_rivet_response(status, body)
+    let named =
+        http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
+    json_rivet_response(status, refusal_body(named, code, message))
 }
 
 pub(crate) async fn collect_body(

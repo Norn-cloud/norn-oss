@@ -1,5 +1,6 @@
 pub(crate) mod v2_laws;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -12,10 +13,11 @@ use norn_projections::sqlite_ddl::{
 };
 use norn_projections::{ObjectTable, PropertyColumn, ValueEncoding};
 
-use crate::engine::{SqlEngine, SqlValue, SqlValueRef, params, params_ref};
+use crate::engine::{SqlEngine, SqlRow, SqlValue, SqlValueRef, params, params_ref};
 use crate::error::CellError;
 use crate::model::Model;
-use crate::system::{META, VERSIONS};
+use crate::store::EarlierMarkings;
+use crate::system::{DEFINITION_VERSION, META, VERSIONS};
 
 const PROPERTY_COLUMNS_KEY: &str = "property_columns";
 pub(crate) const MAX_LAW_CHECKED_OBJECTS: u64 = 10_000;
@@ -356,30 +358,42 @@ fn check_surviving_lineage(previous: &Model, candidate: &Model) -> Result<(), Ce
     Ok(())
 }
 
+pub(crate) type StorageChains = BTreeMap<String, Option<Vec<String>>>;
+
+pub(crate) fn storage_chains(
+    object_types: &[ObjectTypeDef],
+    wanted: impl Fn(&str) -> bool,
+) -> StorageChains {
+    let mut found = StorageChains::new();
+    if !object_types.iter().any(|def| wanted(def.name.as_str())) {
+        return found;
+    }
+    let catalog = norn_kernel::TypeCatalog::new(object_types);
+    for def in object_types.iter().filter(|def| wanted(def.name.as_str())) {
+        found
+            .entry(def.name.as_str().to_owned())
+            .or_insert_with(|| catalog.storage_chain(&def.name));
+    }
+    found
+}
+
 fn check_snapshot_historical_roots<E: SqlEngine>(
     engine: &E,
-    object_types: &[ObjectTypeDef],
+    chains: &StorageChains,
     added_roots: &BTreeMap<&str, &str>,
     worlds: &[String],
     used_roots: &mut BTreeMap<String, bool>,
 ) -> Result<(), CellError> {
-    if !object_types
-        .iter()
-        .any(|def| added_roots.contains_key(def.name.as_str()))
-    {
-        return Ok(());
-    }
-    let catalog = norn_kernel::TypeCatalog::new(object_types);
     for (&name, &candidate_root) in added_roots {
-        let Some(def) = object_types.iter().find(|def| def.name.as_str() == name) else {
+        let Some(chain) = chains.get(name) else {
             continue;
         };
-        let chain = catalog.storage_chain(&def.name).ok_or_else(|| {
+        let chain = chain.as_ref().ok_or_else(|| {
             refused(format!(
                 "cannot verify historical storage root of object type `{name}`"
             ))
         })?;
-        let old_root = crate::history_selection::storage_root(name, &chain).ok_or_else(|| {
+        let old_root = crate::history_selection::storage_root(name, chain).ok_or_else(|| {
             refused(format!(
                 "cannot verify historical storage root of object type `{name}`"
             ))
@@ -437,10 +451,33 @@ fn load_installed_object_types<E: SqlEngine>(
     Ok(install.model.object_types)
 }
 
+fn installed_layouts<E: SqlEngine>(engine: &E) -> Result<Vec<(u64, u64, String)>, CellError> {
+    let newest = crate::export_journal::head_hash(engine)?.map_or(0, |(commit_seq, _)| commit_seq);
+    let newest = crate::read::to_i64(newest, "commit_seq")?;
+    engine
+        .query(
+            &format!(
+                r#"SELECT "version", "commit_seq", "ddl_hash" FROM "{DEFINITION_VERSION}" ORDER BY "version""#
+            ),
+            params![],
+        )?
+        .into_iter()
+        .map(SqlRow)
+        .map(|row| {
+            let commit_seq =
+                crate::history_selection::decode_high_water(Some(row.get(1)?), newest)
+                    .ok_or(CellError::OutOfRange("definitions commit_seq"))?;
+            let version = crate::read::to_u64(row.get(0)?, "definitions version")?;
+            Ok((version, commit_seq, row.get(2)?))
+        })
+        .collect()
+}
+
 fn check_reintroduced_roots<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
+    earlier: &RefCell<EarlierMarkings>,
 ) -> Result<(), CellError> {
     let mut added_roots = BTreeMap::new();
     for cand in candidate.object_types() {
@@ -484,23 +521,24 @@ fn check_reintroduced_roots<E: SqlEngine>(
     let mut seen_ddl_hashes = BTreeSet::new();
     seen_ddl_hashes.insert(previous.ddl_hash().to_owned());
     let mut saw_commit_one = false;
-    for installed in
-        crate::read::HostReader::new(engine, previous).installed_definition_versions()?
-    {
-        if installed.commit_seq == 1 {
+    let wanted = |name: &str| added_roots.contains_key(name);
+    let _active = crate::store::last_version(engine, previous, earlier)?;
+    for (version, commit_seq, ddl_hash) in installed_layouts(engine)? {
+        if commit_seq == 1 {
             saw_commit_one = true;
         }
-        if !seen_ddl_hashes.insert(installed.ddl_hash) {
+        if !seen_ddl_hashes.insert(ddl_hash) {
             continue;
         }
-        let object_types = load_installed_object_types(engine, installed.commit_seq)?;
-        check_snapshot_historical_roots(
-            engine,
-            &object_types,
-            &added_roots,
-            &worlds,
-            &mut used_roots,
-        )?;
+        let kept = earlier
+            .borrow()
+            .storage_chains((version, commit_seq), added_roots.keys().copied());
+        let chains = if let Some(kept) = kept {
+            kept
+        } else {
+            storage_chains(&load_installed_object_types(engine, commit_seq)?, wanted)
+        };
+        check_snapshot_historical_roots(engine, &chains, &added_roots, &worlds, &mut used_roots)?;
     }
     if !saw_commit_one
         && let Some(record) = crate::export_journal::read_record(engine, 1)?
@@ -509,7 +547,7 @@ fn check_reintroduced_roots<E: SqlEngine>(
     {
         check_snapshot_historical_roots(
             engine,
-            &initial.object_types,
+            &storage_chains(&initial.object_types, wanted),
             &added_roots,
             &worlds,
             &mut used_roots,
@@ -522,9 +560,10 @@ fn check_storage_lineage_migration<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
+    earlier: &RefCell<EarlierMarkings>,
 ) -> Result<(), CellError> {
     check_surviving_lineage(previous, candidate)?;
-    check_reintroduced_roots(engine, previous, candidate)
+    check_reintroduced_roots(engine, previous, candidate, earlier)
 }
 
 pub(crate) fn preflight_model_migration<E: SqlEngine>(
@@ -532,12 +571,15 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     previous: &Model,
     candidate: &Model,
     (previous_artifacts, candidate_artifacts): (Option<&[ArtifactEnvelope]>, &[ArtifactEnvelope]),
-    retained: Option<&crate::export::ExportRecord>,
+    (retained, earlier): (
+        Option<&crate::export::ExportRecord>,
+        &RefCell<EarlierMarkings>,
+    ),
     (cell_scope, known_identical_catalog): (&norn_ir::ScopeRef, Option<&Arc<EffectiveCatalog>>),
     law_check_at: Option<u64>,
 ) -> Result<MigrationPlan, CellError> {
     if retained.is_none() {
-        check_storage_lineage_migration(engine, previous, candidate)?;
+        check_storage_lineage_migration(engine, previous, candidate, earlier)?;
     }
     for t in &previous.schema().object_tables {
         match candidate.schema().object_table(t.object_type.as_str()) {

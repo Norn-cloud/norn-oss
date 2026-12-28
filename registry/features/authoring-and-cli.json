@@ -91,6 +91,7 @@
         "crates/norn-cli/src/explain_support.rs",
         "crates/norn-cli/src/authoring/relationship_reachability.rs",
         "crates/norn-checker/src/admission_analysis.rs",
+        "crates/norn-checker/src/admission_analysis/ontology_lint.rs",
         "crates/norn-cli/src/red_team.rs",
         "crates/norn-cli/src/authoring/mod.rs",
         "crates/norn-cli/src/authoring/project.rs",
@@ -103,7 +104,7 @@
         "checker:crates/norn-cli/src/authoring/project.rs"
       ],
       "probe": {
-        "drive": "From a downstream project with `norn.json`, run `norn check` at the project root and `norn check --source <entry.ts>`; also run `norn check --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local` as standalone input, then inspect an admitted definition with `norn explain concept <id> --defs <json> --format json`. Project admission scans the project layout before checking and should reject downstream CI pipelines and separate UI framework dependencies.",
+        "drive": "From a downstream project with `norn.json`, run `norn check` at the project root and `norn check --source <entry.ts>`; also run `norn check --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local` as standalone input, then inspect an admitted definition with `norn explain concept <id> --defs <json> --format json`. Project admission scans the project layout before checking and should reject downstream CI pipelines and build files, separate UI frameworks, and separate servers or database clients. Anchoring is strict unless `norn.json` sets `strictAnchoring` to false, which reports a warning.",
         "observableEndState": "`norn check` auto-discovers all sources from the enclosing `norn.json` when no input is supplied, and emits the canonical admission report with diagnostics and `receiptSha256` without installing definitions. Project layout violations refuse admission; `norn explain` reports the shared `norn/explain@2` explanation and honest proof status.",
         "gotchas": [
           "`--artifacts` and `--source` are mutually exclusive in Rust `norn check`; `--org` and `--env` must be passed together or both omitted for `norn.json` scope.",

@@ -23,12 +23,15 @@ decls! {
     "anchoring.capability.interval_requires_time_interval", T3, Error, "temporal interval capability in {source} targets object type {target} without core.TimeInterval ancestry", "0.2.0";
     "anchoring.capability.ledger_requires_rea", T3, Error, "ledger capability in {source} targets object type {target} without REA core ancestry", "0.2.0";
     "anchoring.capability.mapping_requires_observation", T3, Error, "mapping {mapping} map {map} targets object type {target} without core.Observation or core.Evidence ancestry", "0.2.0";
+    "anchoring.domain.anchor_collapse", T3, Warning, "domain {domain} anchors {collapsed} of {total} object types directly to core.Process although their fields and lifecycles differ", "0.2.0";
     "anchoring.domain.bare_process_escape", T3, Error, "domain object type {object_type} anchors only to bare core.Process without L2 extension or REA, agent, interval, governance, or agreement semantics", "0.2.0";
     "anchoring.domain.manual_conserved_ledger", T3, Warning, "actions maintain a mutable semi-additive field on {object_type} alongside conservation or posting declarations", "0.2.0";
     "anchoring.domain.materialized_projection_object", T3, Error, "domain object type {object_type} materializes a read-only projection or snapshot without a write-backed REA, Commitment, or Evidence anchor", "0.2.0";
+    "anchoring.domain.thin_waiver", T3, Warning, "object type {object_type} claims to be distinct from {target} without naming a concrete difference", "0.2.0";
     "anchoring.domain.unanchored_object", T3, Error, "domain object type {object_type} does not transitively implement or extend any L1/L2 foundation interface or type", "0.2.0";
     "anchoring.domain.unprovenanced_observation", T3, Error, "domain object type {object_type} anchors to core.Observation without a MappingIR ingest, source provenance fields, or L2 observation or evidence ancestry", "0.2.0";
     "anchoring.domain.workflow_wrapper_bloat", T3, Error, "domain object type {object_type} duplicates an approval or review lifecycle without composing gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement", "0.2.0";
+    "anchoring.policy.strict_opt_out", T3, Warning, "norn.json sets strictAnchoring to false, so unanchored objects do not refuse the project and structural duplicates do so only with --forbid-structural-duplicates", "0.2.0";
     "artifact_set.access.subtype_read_intersection", T3, Warning, "Read access granted on `{subtype}` also requires a grant on each governing type. Missing roles: {conflicts}", "0.2.0";
     "artifact_set.action.compensation_cycle", T3, Error, "action compensation forms a cycle: {cycle}", "0.1.0";
     "artifact_set.action.create_link", T3, Error, "the action's create-only link effect or its authorized target slice is invalid", "0.1.0";

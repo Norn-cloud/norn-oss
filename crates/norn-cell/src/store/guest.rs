@@ -278,7 +278,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         };
         let recheck = |_at_ms| live();
         let fence = snapshot.fence(&recheck);
-        let result = self.store.commit_guarded_inner(
+        let result = self.store.commit_internal(
             &batch,
             None,
             None,

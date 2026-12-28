@@ -28,6 +28,7 @@ projects:
   norn-expr: "crates/norn-expr"
   norn-ir: "crates/norn-ir"
   norn-kernel: "crates/norn-kernel"
+  norn-linkage: "crates/norn-linkage"
   norn-match: "crates/norn-match"
   norn-mc: "crates/norn-mc"
   norn-olap-datafusion: "crates/norn-olap-datafusion"

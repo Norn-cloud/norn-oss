@@ -12,7 +12,7 @@ use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 use norn_cell::engine_release;
 use norn_cell::test_door::{
     TestCommit as _, with_earlier_deletion_types, with_earlier_install_checks,
-    with_earlier_link_order,
+    with_earlier_link_markings, with_earlier_link_order,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -880,6 +880,118 @@ fn only_a_store_with_an_opened_report_needs_the_engine_that_knows_it(tc: TestCas
         .collect();
     let checked = check_opened_reports(&openings).map_err(|error| error.to_string());
     assert_eq!(checked, Ok(()), "{openings:?}");
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Linking {
+    adds: bool,
+    marked_end: bool,
+    marked_read: bool,
+}
+
+impl Linking {
+    const fn uses_marked_data(self) -> bool {
+        self.marked_end || self.marked_read
+    }
+
+    fn written(self) -> LinkChange {
+        let (link, target) = if self.marked_end {
+            ("closed", "shut")
+        } else {
+            ("open", "other")
+        };
+        if self.adds {
+            return add_link("restore.Open", link, "one", target);
+        }
+        LinkChange::Remove {
+            object_type: "restore.Open".to_owned(),
+            link: link.to_owned(),
+            source: "one".to_owned(),
+            target: target.to_owned(),
+            target_type: None,
+        }
+    }
+}
+
+fn check_marked_history(history: &[Linking]) -> Result<(), Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let name = json!([{"id": "name", "type": {"kind": "text"}}]);
+    let link = |id: &str, target: &str| json!({"id": id, "target": target, "cardinality": {"to": "many", "from": "many"}});
+    let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
+        {"name": "restore.Shut", "properties": name, "markings": ["restore.private"]},
+        {"name": "restore.Open", "properties": name,
+            "links": [link("open", "restore.Open"), link("closed", "restore.Shut")]},
+    ]))?;
+    let model = Model::from_definitions(&types, &[])?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
+    store.bind("scope", scope)?;
+    let named = || BTreeMap::from([("name".to_owned(), Value::from("n"))]);
+    store.commit(&writes_batch(
+        scope,
+        1,
+        [
+            ("restore.Open", "one"),
+            ("restore.Open", "other"),
+            ("restore.Shut", "shut"),
+        ]
+        .map(|(of, id)| put_row(of, id, named()))
+        .into(),
+    ))?;
+    let mut first = None;
+    for (time, step) in (2_u64..).zip(history) {
+        let mut batch = links_batch(scope, time, vec![step.written()]);
+        if step.marked_read {
+            batch.marking_reads = vec![norn_kernel::FactExpectation {
+                key: norn_kernel::FactKey::new("restore.Shut", "shut"),
+                expected: norn_kernel::FactVersion(store.read().version(
+                    "main",
+                    "restore.Shut",
+                    "shut",
+                )?),
+            }];
+        }
+        if step.uses_marked_data() {
+            let refused = store.commit(&batch);
+            assert!(matches!(refused, Err(CellError::ClassifiedLinkMutation)));
+        }
+        let saved = with_earlier_link_markings(|| store.commit(&batch))?;
+        if step.uses_marked_data() && first.is_none() {
+            first = Some(saved.receipt().body.commit_seq);
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("restored.sqlite");
+        let mut exporter = Exporter::local(&dir.path().join("export"))?;
+        export_all(&store, &mut exporter).await;
+        let restored =
+            super::common::restore_with_source_identity(&mut exporter, &path, model, scope).await;
+        let stopped_at = match restored {
+            Ok(_) => None,
+            Err(RestoreError::MarkedLink(commit)) => Some(commit),
+            Err(other) => return Err(other.into()),
+        };
+        assert_eq!(stopped_at, first);
+        assert_eq!(path.exists(), first.is_none());
+        Ok(())
+    })
+}
+
+#[hegel::test(cases(48))]
+fn a_restore_stops_at_the_first_link_change_that_used_marked_data(tc: TestCase) {
+    let rare = || draw(&tc, 0_u8..4) == 0;
+    let history: Vec<_> = (0..draw(&tc, 1_usize..6))
+        .map(|_| Linking {
+            adds: draw(&tc, 0_u8..2) == 0,
+            marked_end: rare(),
+            marked_read: rare(),
+        })
+        .collect();
+    let checked = check_marked_history(&history).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{history:?}");
 }
 
 const WITHOUT_LINK_ORDER: engine_release::EngineVersion = engine_release::EngineVersion {

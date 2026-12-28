@@ -25,12 +25,14 @@ pub(crate) struct InvocationBudget {
     bytes_read: u64,
     max_output_bytes: usize,
     retained_output_bytes: usize,
+    pub(super) inputs: Option<std::collections::BTreeMap<PathBuf, Vec<String>>>,
 }
 
 impl InvocationBudget {
     pub(crate) const fn new() -> Self {
         Self {
             questions: None,
+            inputs: None,
             max_scanned_entries: MAX_SCANNED_ENTRIES,
             scanned_entries: 0,
             max_accepted_files: MAX_TREE_FILES,
@@ -53,6 +55,7 @@ impl InvocationBudget {
     ) -> Self {
         Self {
             questions: None,
+            inputs: None,
             max_scanned_entries,
             scanned_entries: 0,
             max_accepted_files,
@@ -223,10 +226,6 @@ impl BoundedJsonArray {
             out: Vec::new(),
             count: 0,
         }
-    }
-
-    pub(crate) const fn len(&self) -> usize {
-        self.count
     }
 
     pub(crate) const fn is_empty(&self) -> bool {
@@ -427,6 +426,12 @@ pub(crate) fn read_opened_file_budgeted(
         if let Some(slice) = chunk.get(..count) {
             bytes.extend_from_slice(slice);
         }
+    }
+    if let Some(inputs) = &mut budget.inputs {
+        inputs
+            .entry(display_path.to_owned())
+            .or_default()
+            .push(crate::cache::sha256_hex(&bytes));
     }
     String::from_utf8(bytes)
         .map_err(|err| format!("{}: invalid UTF-8: {err}", display_path.display()))
@@ -1436,12 +1441,19 @@ fn refuse_unsafe_existing_target(
     }
 }
 
+#[derive(Clone, Copy)]
+enum Durability {
+    Durable,
+    Disposable,
+}
+
 #[cfg(unix)]
 fn write_bytes_atomic_in_dir(
     parent_fd: std::os::fd::BorrowedFd<'_>,
     final_name: &str,
     display_path: &Path,
     content: &[u8],
+    durability: Durability,
 ) -> Result<(), String> {
     use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
 
@@ -1465,7 +1477,10 @@ fn write_bytes_atomic_in_dir(
     let write_res = handle
         .write_all(content)
         .and_then(|()| handle.flush())
-        .and_then(|()| handle.sync_data());
+        .and_then(|()| match durability {
+            Durability::Durable => handle.sync_data(),
+            Durability::Disposable => Ok(()),
+        });
     drop(handle);
     if let Err(err) = write_res {
         if let Err(_cleanup) = unlinkat(parent_fd, tmp_name.as_str(), AtFlags::empty()) {}
@@ -1490,7 +1505,13 @@ pub(crate) fn write_file_atomic_in_trusted_dir(
 ) -> Result<(), String> {
     #[cfg(unix)]
     {
-        write_bytes_atomic_in_dir(parent.as_fd(), final_name, display_path, content.as_bytes())
+        write_bytes_atomic_in_dir(
+            parent.as_fd(),
+            final_name,
+            display_path,
+            content.as_bytes(),
+            Durability::Durable,
+        )
     }
     #[cfg(not(unix))]
     {
@@ -1501,6 +1522,51 @@ pub(crate) fn write_file_atomic_in_trusted_dir(
 
 pub(crate) fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
     write_bytes_atomic(path, content.as_bytes())
+}
+
+pub(crate) fn write_bytes_atomic_nosync(path: &Path, content: &[u8]) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd as _;
+        if content.len() > MAX_OUTPUT_BYTES {
+            return Err(format!(
+                "{}: output exceeds {MAX_OUTPUT_BYTES} byte limit",
+                path.display()
+            ));
+        }
+        let parent = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let final_name = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or_else(|| {
+                format!(
+                    "{}: target path must end in a valid UTF-8 file name",
+                    path.display()
+                )
+            })?;
+        if final_name.contains('/')
+            || final_name.contains('\0')
+            || final_name == "."
+            || final_name == ".."
+        {
+            return Err(format!("{}: invalid target file name", path.display()));
+        }
+        let parent_fd = open_dir_components_no_follow(parent)?;
+        write_bytes_atomic_in_dir(
+            parent_fd.as_fd(),
+            final_name,
+            path,
+            content,
+            Durability::Disposable,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        write_bytes_atomic(path, content)
+    }
 }
 
 pub(crate) fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
@@ -1536,7 +1602,13 @@ pub(crate) fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), Stri
     {
         use std::os::fd::AsFd as _;
         let parent_fd = open_dir_components_no_follow(parent)?;
-        write_bytes_atomic_in_dir(parent_fd.as_fd(), final_name, path, content)
+        write_bytes_atomic_in_dir(
+            parent_fd.as_fd(),
+            final_name,
+            path,
+            content,
+            Durability::Durable,
+        )
     }
     #[cfg(not(unix))]
     {

@@ -16,7 +16,7 @@
     "proof": "bash scripts/exact-studio.sh proof",
     "verify:work": "bun scripts/verify-operations.ts",
     "check:types": "tsrs -p tsconfig.authoring.json --noEmit",
-    "check:authoring": "tsrs -p tsconfig.authoring.json --noEmit && bun test --preload ./scripts/check-authoring.ts test/goals.test.ts test/studio-native-failure.test.ts test/work-import.test.ts",
+    "check:authoring": "tsrs -p tsconfig.authoring.json --noEmit && bun scripts/check-screen-states.ts --model . && bun test --preload ./scripts/check-authoring.ts test/goals.test.ts test/studio-native-failure.test.ts test/work-import.test.ts",
     "verify:authoring": "bun scripts/verify-authoring.ts",
     "test": "bash scripts/test-studio.sh",
     "pack:work": "bash scripts/exact-studio.sh operations",

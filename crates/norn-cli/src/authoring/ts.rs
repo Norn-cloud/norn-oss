@@ -127,14 +127,14 @@ pub(crate) enum TsCompileTarget<'a> {
     },
 }
 
-struct MountedTsContext {
+pub(super) struct MountedTsContext {
     profile: Profile,
     vfs: BoundedVfs,
     parsed_program: Option<AuthoringProgram>,
     mounted_files: BTreeMap<String, String>,
     root_vpaths: Vec<String>,
-    source_paths: BTreeMap<String, String>,
-    closure_hash: Option<String>,
+    pub(super) source_paths: BTreeMap<String, String>,
+    pub(super) closure_hash: Option<String>,
 }
 
 struct TsCompileCache {
@@ -591,13 +591,11 @@ fn run_ts_program_compilation_into(
     Ok(())
 }
 
-pub(crate) fn compile_ts_targets_into(
+pub(super) fn mount(
     target: TsCompileTarget<'_>,
     opts: &TsCompileOptions<'_>,
-    seen_ids: &mut BTreeSet<String>,
-    out: &mut BoundedJsonArray,
     budget: &mut InvocationBudget,
-) -> Result<(), AuthoringFailure> {
+) -> Result<MountedTsContext, AuthoringFailure> {
     let mut mounted = match target {
         TsCompileTarget::SingleFile {
             parent_dir,
@@ -636,11 +634,21 @@ pub(crate) fn compile_ts_targets_into(
             prepare_ts_closure(root_dir, inputs, opts.boundary_root, budget)?
         }
     };
-    let _stage = cache::stage("ts_compile");
     for source_path in mounted.source_paths.values_mut() {
         *source_path =
             super::compile_scope::provenance_source_path(source_path, opts.provenance_root)?;
     }
+    Ok(mounted)
+}
+
+pub(super) fn compile_mounted(
+    mounted: MountedTsContext,
+    opts: &TsCompileOptions<'_>,
+    seen_ids: &mut BTreeSet<String>,
+    out: &mut BoundedJsonArray,
+    budget: &mut InvocationBudget,
+) -> Result<(), AuthoringFailure> {
+    let _stage = cache::stage("ts_compile");
     let cached = mounted.compile_cache(
         "ts_compile",
         opts.boundary_root,
@@ -673,16 +681,4 @@ pub(crate) fn compile_ts_targets_into(
         entry.write(&emissions);
     }
     Ok(())
-}
-
-pub(crate) fn compile_ts_targets(
-    target: TsCompileTarget<'_>,
-    opts: &TsCompileOptions<'_>,
-    budget: &mut InvocationBudget,
-) -> Result<String, AuthoringFailure> {
-    let mut seen_ids = BTreeSet::new();
-    let mut out = BoundedJsonArray::new();
-    compile_ts_targets_into(target, opts, &mut seen_ids, &mut out, budget)?;
-    out.finish("typescript compile output", budget)
-        .map_err(AuthoringFailure::Io)
 }

@@ -5,6 +5,7 @@ mod agents;
 mod disaggregated_actors;
 mod labels_etag;
 mod readiness;
+mod request_paths;
 mod signed;
 mod storage_services;
 

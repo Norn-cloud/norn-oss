@@ -141,10 +141,10 @@ fn valid_sqlite_host(file: &syn::File) -> Option<()> {
     let v2 = body(file, "commit_v2")?;
     let own = body(file, "commit_v2_owned_rows")?;
     let b = body(file, "commit_admitted")?;
-    let v2_ok = sets_admission(v2, "Some(admitted)").is_some()
+    let v2_ok = sets_admission(v2, "Publication::V2(admitted)").is_some()
         || matches!(v2.stmts.as_slice(),
         [syn::Stmt::Expr(syn::Expr::MethodCall(c), None)] if is_ident(&c.receiver, "self") && c.method == "commit_action_with_proofs"
-            && c.args.len() == 5 && c.args.first().is_some_and(|a| is_ident(a, "commit")) && c.args.iter().nth(4).is_some_and(|a| eq(a, "Some(admitted)"))
+            && c.args.len() == 5 && c.args.first().is_some_and(|a| is_ident(a, "commit")) && c.args.iter().nth(4).is_some_and(|a| eq(a, "Publication::V2(admitted)"))
             && body(file, "commit_action_with_proofs").and_then(|h| sets_admission(h, "admission")).is_some());
     let opt_adm = pos(&b.stmts, |s| {
         matches!(s, syn::Stmt::Local(l) if l.init.as_ref().is_some_and(|x| x.diverge.is_none() && is_ident(&x.expr, "options"))
@@ -163,7 +163,7 @@ fn valid_sqlite_host(file: &syn::File) -> Option<()> {
     let admit_at = pos(&gb.stmts, |s| {
         matches!(s, syn::Stmt::Expr(syn::Expr::If(br), _) if br.else_branch.is_none()
         && matches!(br.cond.as_ref(), syn::Expr::Let(l) if is_ident(&l.expr, "admission")
-            && matches!(l.pat.as_ref(), syn::Pat::TupleStruct(p) if p.qself.is_none() && single_segment_ident(&p.path, "Some") && p.elems.len() == 1
+            && matches!(l.pat.as_ref(), syn::Pat::TupleStruct(p) if p.qself.is_none() && syn::parse_str::<syn::Path>("Publication::V2").is_ok_and(|path| path == p.path) && p.elems.len() == 1
                 && p.elems.first().and_then(ident_of).is_some_and(|adm_id| pos(&br.then_branch.stmts, |stmt|
                     matches!(stmt, syn::Stmt::Expr(syn::Expr::Try(t), Some(_)) if matches!(t.expr.as_ref(), syn::Expr::MethodCall(c)
                         if matches!(c.receiver.as_ref(), syn::Expr::Path(recv) if recv.qself.is_none() && recv.path.is_ident(adm_id))
@@ -177,7 +177,10 @@ fn valid_sqlite_host(file: &syn::File) -> Option<()> {
     let check_at = pos(&gb.stmts, |s| probe([s]).1 == 1)?;
     let p = probe(&b.stmts);
     let rdr = matches!(g.inputs.first(), Some(x) if ge.label.is_none() && g.inputs.len() == 1 && ident_of(x).is_some_and(|id| id == "reader"));
-    let ok = v2_ok && sets_admission(own, "Some(admitted)").is_some() && opt_adm.is_some() && rdr;
+    let ok = v2_ok
+        && sets_admission(own, "Publication::V2(admitted)").is_some()
+        && opt_adm.is_some()
+        && rdr;
     let fences = n_calls("commit_guarded_submitted_with_fence", |c| c.visit_block(b));
     let pubs = n_calls("check_publication", |c| c.visit_block(b));
     let cnt = (fences, pubs, adm_ifs, p.0, p.1, p.2) == (1, 1, 1, 1, 1, 1);
@@ -247,9 +250,15 @@ fn guards_v2_publication_capture_and_sqlite_handoff() {
     let ver = "version_of(reader, key).map_err(CommitError::Host)";
     let ec = "admitted.check_publication(&CellCommit::empty(),";
     for (old, new) in [
-        ("quantity, Some(admitted))", "quantity, None)"),
-        ("opts.admission = admission;", "opts.admission = None;"),
-        ("opts.admission = Some(admitted);", "opts.admission = None;"),
+        ("Publication::V2(admitted),", "Publication::Standard,"),
+        (
+            "opts.admission = admission;",
+            "opts.admission = Publication::Standard;",
+        ),
+        (
+            "opts.admission = Publication::V2(admitted);",
+            "opts.admission = Publication::Standard;",
+        ),
         (ver, "Ok(FactVersion::ABSENT)"),
         ("admitted.check_publication(&commit,", ec),
         (pc, nt.as_str()),
@@ -257,9 +266,9 @@ fn guards_v2_publication_capture_and_sqlite_handoff() {
     ] {
         bad(host, old, new, valid_sqlite_host);
     }
-    let head = "if let Some(admitted) = admission {\n                v2_commit::hold_claim_fences(reader, &commit, admitted.fences())?;";
+    let head = "if let Publication::V2(admitted) = admission {\n                v2_commit::hold_claim_fences(reader, &commit, admitted.fences())?;";
     let adm = format!("{head}\n                {pc}\n            }}");
-    let s = ".map(Checked::seal)?;";
+    let s = ".check(&CommitModel::new(&catalog), &GuardView(reader))?;";
     let mv = host.replacen(&adm, "", 1);
     let mv = mv.replacen(s, &format!("{s}\n{adm}"), 1);
     assert!(mv != host && valid_sqlite_host(&parsed(&mv)).is_none());

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
 import { Database } from "bun:sqlite"
-import { generated } from "./gateway-demo.ts"
-import { cell } from "./cell.ts"
-import { message, scope, tasks, transfers } from "./inbox.ts"
-import { inferenceDigest, schema, scopedInbox } from "./adapter/scoped.ts"
-import { resolver, scopedReader } from "./adapter/resolve.ts"
-import { retain } from "./adapter/review.ts"
-import { configuredGateway } from "./adapter/gateway.ts"
+import { generated } from "../lake-intent/gateway-demo.ts"
+import { cell } from "../lake-intent/cell.ts"
+import { message, scope, tasks, transfers } from "../lake-intent/inbox.ts"
+import { inferenceDigest, schema, scopedInbox } from "./scoped.ts"
+import { resolver, scopedReader } from "../lake-intent/adapter/resolve.ts"
+import { retain } from "../lake-intent/adapter/review.ts"
+import { configuredGateway } from "../lake-intent/adapter/gateway.ts"
 
 await cell(async (request, transport, { baseUrl, bearer }) => {
   using db = new Database(":memory:")

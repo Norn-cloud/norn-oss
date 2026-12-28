@@ -145,9 +145,12 @@ fn waivers_are_peer_symmetric_but_an_installed_type_cannot_waive_a_copy() -> Tes
     let a = fields("alpha.First", "value", 4);
     let mut b = fields("beta.Second", "other", 4);
     b["objectType"]["distinctFrom"] =
-        json!([{"target":"alpha.First","reason":"  Records have different owners.  "}]);
+        json!([{"target":"alpha.First","reason":"  Owners and retention rules differ.  "}]);
     let peers = report(&a, &b, false)?;
-    assert_eq!(peers[0]["waiverReason"], "Records have different owners.");
+    assert_eq!(
+        peers[0]["waiverReason"],
+        "Owners and retention rules differ."
+    );
     assert_eq!(peers[0]["waived"], true);
     let base = report(&a, &b, true)?;
     assert_eq!(base[0]["kind"], "base_duplicate");
@@ -155,6 +158,7 @@ fn waivers_are_peer_symmetric_but_an_installed_type_cannot_waive_a_copy() -> Tes
     assert_eq!(report(&b, &a, true)?[0]["waived"], true);
     for (target, reason) in [
         ("alpha.First", "  "),
+        ("alpha.First", "a separate, different custom object"),
         ("beta.Second", "self"),
         ("elsewhere.Third", "other pair"),
     ] {

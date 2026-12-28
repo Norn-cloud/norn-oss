@@ -23,13 +23,13 @@ The signed demonstration starts a temporary loopback identity issuer and cell wi
 
 ## Retrieve authorized candidates and classify through AI Gateway
 
-Run `bun scoped-demo.ts` offline to exercise the signed cell and a disposable SQLite access index. With [Gateway credentials](GATEWAY.md), add `--live` for one synthetic text request or `--live --media` for three generated PNG, WAV and MP4 requests. Each live response must carry a gateway request ID. A null decision means the classifier abstained. For PDFs, classify the authorized extracted text and keep the original page anchors for review.
+Run `bun ../lake-intent-host/scoped-demo.ts` offline to exercise the signed cell and a disposable SQLite access index. With [Gateway credentials](GATEWAY.md), add `--live` for one synthetic text request or `--live --media` for three generated PNG, WAV and MP4 requests. Each live response must carry a gateway request ID. A null decision means the classifier abstained. For PDFs, classify the authorized extracted text and keep the original page anchors for review.
 
-Use [scopedInbox](adapter/scoped.ts) on the server. Derive the principal, bearer and isolated cell URL from the authenticated session and trusted tenant routing. Clients supply only the observation reference and, for review, the selected ID and revision. Keep cell credentials, the access database and model credentials private. The sample cell authorizes a reviewer role across the cell. Direct access to its API bypasses the adapter’s narrower per-observation grants.
+Use [scopedInbox](../lake-intent-host/scoped.ts) on the server. Derive the principal, bearer and isolated cell URL from the authenticated session and trusted tenant routing. Clients supply only the observation reference and, for review, the selected ID and revision. Keep cell credentials, the access database and model credentials private. The sample cell authorizes a reviewer role across the cell. Direct access to its API bypasses the adapter’s narrower per-observation grants.
 
 Enable SQLite foreign keys and initialize the exported schema. A trusted indexer writes the observation and its allowed candidate rows in one transaction. Key each grant by organization, environment, tenant, actor and reference. Store only authorized extracted segments and aliases, with a pinned target revision and expiry in Unix seconds. Protect this index like the source material. Delete the observation grant to revoke its candidates. Mark incomplete windows with `complete=0`. More than 32 candidates require a narrower window.
 
-The adapter checks signed reads and audited reveals for the source digest, locator and candidate titles. Set `inference_digest` to null unless external processing is authorized. Use `inferenceDigest` over the approved text and tasks, or the fixed attachment instruction, tasks and data URI shown in [the demo](scoped-demo.ts). Raw attachment bytes must match the retained source digest. Candidate labels and aliases stay local. Changes detected after dispatch suppress the response. Revocation cannot recall a request already sent. Review stages evidence without accepting a business action.
+The adapter checks signed reads and audited reveals for the source digest, locator and candidate titles. Set `inference_digest` to null unless external processing is authorized. Use `inferenceDigest` over the approved text and tasks, or the fixed attachment instruction, tasks and data URI shown in [the demo](../lake-intent-host/scoped-demo.ts). Raw attachment bytes must match the retained source digest. Candidate labels and aliases stay local. Changes detected after dispatch suppress the response. Revocation cannot recall a request already sent. Review stages evidence without accepting a business action.
 
 ## Upgrade an existing review cell
 
@@ -50,10 +50,10 @@ For an existing cell, migrate the records and producer together before switching
 Use Python 3.11 in a virtual environment, English OCR data and FFmpeg with flite and a video encoder. After setup the demo works offline.
 
 ```sh
-python -m pip install -r adapter/requirements.txt
+python -m pip install -r ../../scripts/tools/media-extract/requirements.txt
 export TESSDATA=/path/to/directory/containing/eng.traineddata
 ./demo-media.sh
-python adapter/media.py pdf sample.pdf --tessdata "$TESSDATA" > /path/to/private/extraction.json
+python ../../scripts/tools/media-extract/media.py pdf sample.pdf --tessdata "$TESSDATA" > /path/to/private/extraction.json
 bun inbox.ts --media /path/to/private/extraction.json
 ```
 

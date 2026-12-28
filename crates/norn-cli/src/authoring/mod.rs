@@ -13,12 +13,14 @@ mod tests;
 pub(crate) mod ts;
 
 pub(crate) mod atomic_io {
-    pub(crate) use super::fs_io::write_bytes_atomic;
+    pub(crate) use super::fs_io::write_bytes_atomic_nosync;
 }
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::check_render::{CheckFormat, CheckRun};
+use crate::red_team::CheckPolicy;
 use clap::Args;
 use serde_json::{Value, json};
 
@@ -213,6 +215,7 @@ pub(crate) struct DashboardArgs {
     pub(crate) tool_root: Option<PathBuf>,
 }
 
+#[derive(serde::Serialize)]
 pub(crate) struct CheckSourceRequest<'a> {
     pub(crate) source: Option<&'a Path>,
     pub(crate) context: Option<&'a Path>,
@@ -223,7 +226,7 @@ pub(crate) struct CheckSourceRequest<'a> {
     pub(crate) boundary_root: Option<&'a Path>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub(crate) struct ExplicitScope<'a> {
     pub(crate) org: Option<&'a str>,
     pub(crate) env: Option<&'a str>,
@@ -302,8 +305,7 @@ pub(crate) fn read_norn_manifest_from_dir(
             }
         }
     }
-    let _validated_strict_anchoring =
-        base_packs::parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
+    let _validated_policy = base_packs::parse_manifest_policy(&parsed, &manifest_display)?;
     let _validated_foundation = base_packs::parse_manifest_foundation(&parsed, &manifest_display)?;
     let org_id = parsed
         .pointer("/scope/orgId")
@@ -412,19 +414,47 @@ fn classify_json_source(
     )))
 }
 
-struct DirCompileState<'a> {
-    seen_ids: &'a mut BTreeSet<String>,
-    seen_retained_ids: &'a mut BTreeSet<String>,
-    out: &'a mut BoundedJsonArray,
-    budget: &'a mut InvocationBudget,
+struct PreparedSource {
+    mounted: Option<ts::MountedTsContext>,
+    json_files: Vec<LoadedFile>,
+    kind: SourceKind,
 }
 
-fn compile_source_dir_entries(
+enum SourceKind {
+    File,
+    Directory(PathBuf),
+    Project(PathBuf),
+}
+
+impl CompileDirOptions<'_> {
+    fn ts_options(&self) -> TsCompileOptions<'_> {
+        TsCompileOptions {
+            org: self.org,
+            env: self.env,
+            boundary_root: self.boundary_root,
+            provenance_root: self.sources.provenance_root,
+            timezone: self.sources.timezone,
+        }
+    }
+}
+
+fn prepare_directory(
     source_dir: &TrustedDir,
-    top_scan: fs_io::TopLevelScan,
+    manifest: Option<&NornAppManifest>,
     opts: &CompileDirOptions<'_>,
-    state: &mut DirCompileState<'_>,
-) -> Result<(), AuthoringFailure> {
+    budget: &mut InvocationBudget,
+) -> Result<PreparedSource, AuthoringFailure> {
+    let top_scan = match manifest {
+        Some(app) if app.sources.is_empty() => {
+            return Err(AuthoringFailure::Io(format!(
+                "{}: norn.json declares no authoring source directories",
+                source_dir.display_path().display()
+            )));
+        }
+        Some(app) => project::scan_sources(source_dir, &app.sources, budget),
+        None => source_dir.scan_top_level(budget),
+    }
+    .map_err(AuthoringFailure::Io)?;
     let mut typescript_files = Vec::new();
     let mut json_files = Vec::new();
     for file in top_scan.files {
@@ -450,94 +480,84 @@ fn compile_source_dir_entries(
         }
     }
 
-    let before_count = state.out.len();
-    let mut retained_count = 0_usize;
-    if !typescript_files.is_empty() {
-        let ts_opts = TsCompileOptions {
-            org: opts.org,
-            env: opts.env,
-            boundary_root: opts.boundary_root,
-            provenance_root: opts.sources.provenance_root,
-            timezone: opts.sources.timezone,
-        };
-        ts::compile_ts_targets_into(
+    let mounted = if typescript_files.is_empty() {
+        None
+    } else {
+        Some(ts::mount(
             TsCompileTarget::Directory {
                 root_dir: source_dir,
                 root_files: typescript_files,
                 support_files: &json_files,
                 pinned_subdirs: &top_scan.subdirs,
             },
-            &ts_opts,
-            state.seen_ids,
-            state.out,
-            state.budget,
-        )?;
+            &opts.ts_options(),
+            budget,
+        )?)
+    };
+    Ok(PreparedSource {
+        mounted,
+        json_files,
+        kind: if manifest.is_some() {
+            SourceKind::Project(source_dir.display_path().to_owned())
+        } else {
+            SourceKind::Directory(source_dir.display_path().to_owned())
+        },
+    })
+}
+
+fn compile_prepared(
+    prepared: PreparedSource,
+    opts: &CompileDirOptions<'_>,
+    budget: &mut InvocationBudget,
+) -> Result<String, AuthoringFailure> {
+    let PreparedSource {
+        mounted,
+        json_files,
+        kind,
+    } = prepared;
+    let mut seen_ids = BTreeSet::new();
+    let mut out = BoundedJsonArray::new();
+    if let Some(mounted) = mounted {
+        ts::compile_mounted(mounted, &opts.ts_options(), &mut seen_ids, &mut out, budget)?;
     }
+    let mut retained_count = 0_usize;
+    let mut seen_retained_ids = BTreeSet::new();
     for json_file in &json_files {
-        match classify_json_source(json_file, state.seen_retained_ids)? {
+        match classify_json_source(json_file, &mut seen_retained_ids)? {
             JsonSourceEntry::Artifact(val) => {
                 let label = display_posix_path(&json_file.display_path);
-                stream_unique_json_artifact(&val, &label, state.seen_ids, state.out, state.budget)?;
+                stream_unique_json_artifact(&val, &label, &mut seen_ids, &mut out, budget)?;
             }
             JsonSourceEntry::RetainedDefinition(doc) => {
-                if let (Some(doc), Some(questions)) = (doc, state.budget.questions.as_mut()) {
+                if let (Some(doc), Some(questions)) = (doc, budget.questions.as_mut()) {
                     questions.push(doc);
                 }
                 retained_count = retained_count.saturating_add(1);
             }
         }
     }
-    if state.out.len() == before_count && retained_count == 0 && !opts.sources.allow_empty {
-        return Err(AuthoringFailure::Io(format!(
-            "{}: no .ts or .json authoring artifacts found",
-            source_dir.display_path().display()
-        )));
-    }
-    Ok(())
-}
-
-fn compile_manifest_project(
-    app_root: &TrustedDir,
-    manifest: &NornAppManifest,
-    opts: &CompileDirOptions<'_>,
-    budget: &mut InvocationBudget,
-) -> Result<String, AuthoringFailure> {
-    if manifest.sources.is_empty() {
-        return Err(AuthoringFailure::Io(format!(
-            "{}: norn.json declares no authoring source directories",
-            app_root.display_path().display()
-        )));
-    }
-    let dir_opts = CompileDirOptions {
-        org: opts.org,
-        env: opts.env,
-        boundary_root: opts.boundary_root,
-        sources: CompileSourceOptions {
-            allow_empty: true,
-            provenance_root: opts.sources.provenance_root,
-            timezone: opts.sources.timezone,
-        },
+    let label = match kind {
+        SourceKind::Project(dir) => {
+            if out.is_empty() {
+                return Err(AuthoringFailure::Io(format!(
+                    "{}: norn.json sources contain no authoring artifacts",
+                    dir.display()
+                )));
+            }
+            "merged project artifacts"
+        }
+        SourceKind::Directory(dir) => {
+            if out.is_empty() && retained_count == 0 && !opts.sources.allow_empty {
+                return Err(AuthoringFailure::Io(format!(
+                    "{}: no .ts or .json authoring artifacts found",
+                    dir.display()
+                )));
+            }
+            "compiled directory artifacts"
+        }
+        SourceKind::File => "typescript compile output",
     };
-    let mut out = BoundedJsonArray::new();
-    let mut seen_ids = BTreeSet::new();
-    let mut seen_retained_ids = BTreeSet::new();
-    let mut state = DirCompileState {
-        seen_ids: &mut seen_ids,
-        seen_retained_ids: &mut seen_retained_ids,
-        out: &mut out,
-        budget,
-    };
-    let scan = project::scan_sources(app_root, &manifest.sources, state.budget)
-        .map_err(AuthoringFailure::Io)?;
-    compile_source_dir_entries(app_root, scan, &dir_opts, &mut state)?;
-    if out.is_empty() {
-        return Err(AuthoringFailure::Io(format!(
-            "{}: norn.json sources contain no authoring artifacts",
-            app_root.display_path().display()
-        )));
-    }
-    out.finish("merged project artifacts", budget)
-        .map_err(AuthoringFailure::Io)
+    out.finish(label, budget).map_err(AuthoringFailure::Io)
 }
 
 pub(super) fn compile_single_file_pinned(
@@ -548,6 +568,18 @@ pub(super) fn compile_single_file_pinned(
     opts: &CompileDirOptions<'_>,
     budget: &mut InvocationBudget,
 ) -> Result<String, AuthoringFailure> {
+    let prepared = prepare_file(parent_dir, file_name, display_path, opened, opts, budget)?;
+    compile_prepared(prepared, opts, budget)
+}
+
+fn prepare_file(
+    parent_dir: &TrustedDir,
+    file_name: &str,
+    display_path: &Path,
+    opened: std::fs::File,
+    opts: &CompileDirOptions<'_>,
+    budget: &mut InvocationBudget,
+) -> Result<PreparedSource, AuthoringFailure> {
     if classify_source_file(display_path) != Some(SourceLang::TypeScript) {
         return Err(AuthoringFailure::Io(format!(
             "{}: expected a .ts or .tsx authoring source file",
@@ -559,23 +591,21 @@ pub(super) fn compile_single_file_pinned(
         .map_err(AuthoringFailure::Io)?;
     let content =
         read_opened_file_budgeted(opened, display_path, budget).map_err(AuthoringFailure::Io)?;
-    let ts_opts = TsCompileOptions {
-        org: opts.org,
-        env: opts.env,
-        boundary_root: opts.boundary_root,
-        provenance_root: opts.sources.provenance_root,
-        timezone: opts.sources.timezone,
-    };
-    ts::compile_ts_targets(
+    let mounted = ts::mount(
         TsCompileTarget::SingleFile {
             parent_dir,
             file_name,
             display_path,
             content,
         },
-        &ts_opts,
+        &opts.ts_options(),
         budget,
-    )
+    )?;
+    Ok(PreparedSource {
+        mounted: Some(mounted),
+        json_files: Vec::new(),
+        kind: SourceKind::File,
+    })
 }
 
 pub(super) fn compile_directory_pinned(
@@ -584,24 +614,8 @@ pub(super) fn compile_directory_pinned(
     opts: &CompileDirOptions<'_>,
     budget: &mut InvocationBudget,
 ) -> Result<String, AuthoringFailure> {
-    if let Some(app_manifest) = manifest {
-        return compile_manifest_project(root_dir, app_manifest, opts, budget);
-    }
-    let mut out = BoundedJsonArray::new();
-    let mut seen_ids = BTreeSet::new();
-    let mut seen_retained_ids = BTreeSet::new();
-    let mut state = DirCompileState {
-        seen_ids: &mut seen_ids,
-        seen_retained_ids: &mut seen_retained_ids,
-        out: &mut out,
-        budget,
-    };
-    let scan = root_dir
-        .scan_top_level(state.budget)
-        .map_err(AuthoringFailure::Io)?;
-    compile_source_dir_entries(root_dir, scan, opts, &mut state)?;
-    out.finish("compiled directory artifacts", budget)
-        .map_err(AuthoringFailure::Io)
+    let prepared = prepare_directory(root_dir, manifest, opts, budget)?;
+    compile_prepared(prepared, opts, budget)
 }
 
 pub(crate) fn compile_local_pack(
@@ -802,24 +816,22 @@ fn resolve_check_source_scope(
     Ok((resolved_org, resolved_env, manifest))
 }
 
-fn compile_check_target(
+fn prepare_check_target(
     target: PinnedSourceTarget,
     manifest: Option<&NornAppManifest>,
     opts: &CompileDirOptions<'_>,
     budget: &mut InvocationBudget,
-) -> Result<String, AuthoringFailure> {
+) -> Result<PreparedSource, AuthoringFailure> {
     match target {
         PinnedSourceTarget::Directory(root_dir) => {
-            compile_directory_pinned(&root_dir, manifest, opts, budget)
+            prepare_directory(&root_dir, manifest, opts, budget)
         }
         PinnedSourceTarget::File {
             parent_dir,
             file_name,
             display_path,
             opened,
-        } => {
-            compile_single_file_pinned(&parent_dir, &file_name, &display_path, opened, opts, budget)
-        }
+        } => prepare_file(&parent_dir, &file_name, &display_path, opened, opts, budget),
     }
 }
 
@@ -830,39 +842,50 @@ pub(crate) fn execute_check_source(req: &CheckSourceRequest<'_>) -> CommandOutpu
 
 pub(crate) fn execute_check_source_run(
     req: &CheckSourceRequest<'_>,
-    policy: crate::red_team::CheckPolicy,
-) -> crate::check_render::CheckRun {
+    policy: CheckPolicy,
+) -> CheckRun {
+    check_source(req, policy, None).unwrap_or_else(|failure| failure.into_output().into())
+}
+
+pub(crate) fn execute_check_source_formatted(
+    req: &CheckSourceRequest<'_>,
+    policy: CheckPolicy,
+    format: Option<CheckFormat>,
+) -> CheckRun {
+    match format {
+        None => execute_check_source_run(req, policy),
+        Some(_) => check_source(req, policy, format).unwrap_or_else(|failure| {
+            check_artifacts::format_run(failure.into_output().into(), format)
+        }),
+    }
+}
+
+fn check_source(
+    req: &CheckSourceRequest<'_>,
+    policy: CheckPolicy,
+    format: Option<CheckFormat>,
+) -> Result<CheckRun, AuthoringFailure> {
     let mut budget = InvocationBudget::new();
-    let (target, app_root) = match project::check_target(req.source, req.boundary_root, &mut budget)
-    {
-        Ok(pinned) => pinned,
-        Err(failure) => return failure.into_output().into(),
-    };
+    let input_stage = crate::cache::stage("check_source");
+    if req.boundary_root.is_none() && crate::cache::active() {
+        budget.inputs = Some(std::collections::BTreeMap::new());
+    }
+    let (target, app_root) = project::check_target(req.source, req.boundary_root, &mut budget)?;
     let start_dir = project::start_dir(&target);
-    let (manifest_base_packs, manifest_strict_anchoring, reachability) = match app_root.as_ref() {
-        Some(matched) => {
-            match base_packs::read_check_manifest(matched.as_dir(start_dir), &mut budget) {
-                Ok(options) => options,
-                Err(err) => return CommandOutput::usage_or_io_error(&err).into(),
-            }
-        }
-        None => (Vec::new(), false, None),
+    let (manifest_base_packs, manifest_policy, reachability) = match app_root.as_ref() {
+        Some(matched) => base_packs::read_check_manifest(matched.as_dir(start_dir), &mut budget)
+            .map_err(AuthoringFailure::Io)?,
+        None => (Vec::new(), base_packs::ManifestPolicy::default(), None),
     };
     let (resolved_org, resolved_env, manifest) =
-        match resolve_check_source_scope(&target, app_root.as_ref(), req, &mut budget) {
-            Ok(resolved) => resolved,
-            Err(failure) => return failure.into_output().into(),
-        };
-
+        resolve_check_source_scope(&target, app_root.as_ref(), req, &mut budget)?;
     let raw_context = match req.context {
-        Some(ctx_path) => match crate::cell::read_regular_file_bounded(
-            ctx_path,
+        Some(path) => crate::cell::read_regular_file_bounded(
+            path,
             MAX_CHECK_CONTEXT_BYTES,
             "16 MiB check input limit",
-        ) {
-            Ok(text) => text,
-            Err(err) => return CommandOutput::usage_or_io_error(&err).into(),
-        },
+        )
+        .map_err(AuthoringFailure::Io)?,
         None => "{}".to_owned(),
     };
 
@@ -875,27 +898,22 @@ pub(crate) fn execute_check_source_run(
         tool_root: req.tool_root,
         boundary_root: req.boundary_root,
     };
-    let context_json = match base_packs::merge_base_packs_into_context(
-        &raw_context,
+    let bases = base_packs::prepare_base_packs(
         app_root.as_ref().map(|matched| matched.as_dir(start_dir)),
         &manifest_base_packs,
         req.base,
         &base_scope,
         &mut budget,
-    ) {
-        Ok(merged) => merged,
-        Err(failure) => return failure.into_output().into(),
-    };
-
+    )?;
     let provenance_root =
         compile_scope::provenance_root(start_dir, app_root.as_ref(), req.boundary_root);
     let timezone = match project::timezone(start_dir, app_root.as_ref(), &mut budget) {
         Ok(timezone) => timezone,
-        Err(failure) => return failure.into_output().into(),
+        Err(failure) => return Err(bases.first_failure(&raw_context, failure)),
     };
     let installed = match calendar_day::installed_packs(start_dir, app_root.as_ref(), &mut budget) {
         Ok(installed) => installed,
-        Err(error) => return CommandOutput::usage_or_io_error(&error).into(),
+        Err(error) => return Err(bases.first_failure(&raw_context, AuthoringFailure::Io(error))),
     };
     let opts = CompileDirOptions {
         org: &resolved_org,
@@ -908,33 +926,140 @@ pub(crate) fn execute_check_source_run(
         },
     };
     let single_file = matches!(&target, PinnedSourceTarget::File { .. });
-    let artifacts_json = match ts::v2::with_base_context_json(&context_json, || {
-        compile_check_target(target, manifest.as_ref(), &opts, &mut budget)
-    }) {
-        Ok(json) => json,
-        Err(failure) => return failure.into_output().into(),
+    let prepared = match prepare_check_target(target, manifest.as_ref(), &opts, &mut budget) {
+        Ok(prepared) => prepared,
+        Err(failure) => return Err(bases.first_failure(&raw_context, failure)),
     };
-
-    if let Some(policy) = reachability
-        && let Err(error) = policy.check(&artifacts_json, &context_json)
-    {
-        let message = if single_file {
-            "relationshipReachability requires the whole project to resolve all declared relationships; check the project directory"
-        } else {
-            &error
+    let entry = budget.inputs.take().and_then(|inputs| {
+        prepared.cache_entry((
+            req,
+            &policy,
+            format,
+            (
+                inputs,
+                single_file,
+                &provenance_root,
+                timezone.as_deref(),
+                &installed,
+            ),
+            (&resolved_org, &resolved_env),
+            (
+                crate::cache::json_key(&raw_context)?,
+                &manifest_base_packs,
+                bases.key(),
+            ),
+            manifest_policy,
+        ))
+    });
+    cached_source_run(entry, format, || {
+        drop(input_stage);
+        let context_json = bases.merge(&raw_context)?;
+        let compiled = ts::v2::with_base_context_json(&context_json, || {
+            compile_prepared(prepared, &opts, &mut budget)
+        });
+        let run = match compiled {
+            Ok(artifacts) => SourceChecks {
+                single_file,
+                reachability,
+                installed,
+                timezone: timezone.as_deref(),
+                policy: policy.with_manifest(manifest_policy),
+                scope: base_scope.scope,
+            }
+            .run(&artifacts, context_json),
+            Err(failure) => failure.into_output().into(),
         };
-        return relationship_reachability::refusal(message).into();
+        Ok(run)
+    })
+}
+
+impl PreparedSource {
+    fn cache_entry(&self, inputs: impl serde::Serialize) -> Option<crate::cache::Entry> {
+        let closure = match &self.mounted {
+            Some(mounted) => Some((mounted.closure_hash.as_deref()?, &mounted.source_paths)),
+            None => None,
+        };
+        crate::cache::Entry::new(
+            "check_source",
+            (
+                norn_checker_wasm::version_json(),
+                norn_ir::NORN_LIMITS_V1_SHA256,
+                closure,
+                inputs,
+            ),
+        )
     }
-    if let Some(installed) = installed
-        && let Err(error) = calendar_day::check(&installed, timezone.as_deref(), &artifacts_json)
+}
+
+fn cached_source_run(
+    entry: Option<crate::cache::Entry>,
+    format: Option<CheckFormat>,
+    compute: impl FnOnce() -> Result<CheckRun, AuthoringFailure>,
+) -> Result<CheckRun, AuthoringFailure> {
+    if let Some(hit) = entry
+        .as_ref()
+        .and_then(|entry| read_source_run(entry, format))
     {
-        return relationship_reachability::refusal(&error).into();
+        return Ok(hit);
     }
-    let effective_policy = policy.with_manifest(manifest_strict_anchoring);
-    base_packs::run_checked_with_context(
-        &effective_policy,
-        &artifacts_json,
+    let run = compute()?;
+    let run = check_artifacts::format_run(run, format);
+    if let Some(entry) = entry
+        && run.output.exit_code <= 1
+    {
+        if format.is_some() {
+            entry.write_command_output(&run.output);
+        } else {
+            entry.write(&(
+                &run.output,
+                &run.artifacts_json,
+                &run.context_json,
+                run.prove,
+            ));
+        }
+    }
+    Ok(run)
+}
+
+struct SourceChecks<'a> {
+    single_file: bool,
+    reachability: Option<relationship_reachability::Policy>,
+    installed: Option<Vec<PathBuf>>,
+    timezone: Option<&'a str>,
+    policy: CheckPolicy,
+    scope: ExplicitScope<'a>,
+}
+
+impl SourceChecks<'_> {
+    fn run(self, artifacts: &str, context: String) -> CheckRun {
+        if let Some(policy) = self.reachability
+            && let Err(error) = policy.check(artifacts, &context)
+        {
+            let message = if self.single_file {
+                "relationshipReachability requires the whole project to resolve all declared relationships; check the project directory"
+            } else {
+                &error
+            };
+            return relationship_reachability::refusal(message).into();
+        }
+        if let Some(installed) = self.installed
+            && let Err(error) = calendar_day::check(&installed, self.timezone, artifacts)
+        {
+            return relationship_reachability::refusal(&error).into();
+        }
+        base_packs::run_checked_with_context(&self.policy, artifacts, context, &self.scope)
+    }
+}
+
+fn read_source_run(entry: &crate::cache::Entry, format: Option<CheckFormat>) -> Option<CheckRun> {
+    if format.is_some() {
+        return entry.read_command_output().map(Into::into);
+    }
+    let (output, artifacts_json, context_json, prove) = entry.read()?;
+    Some(CheckRun {
+        output,
+        artifacts_json,
         context_json,
-        &base_scope.scope,
-    )
+        prove,
+    })
 }

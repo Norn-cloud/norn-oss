@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::companion::{CompanionContent, CompanionKey};
@@ -8,7 +8,7 @@ use crate::history::restore_input;
 use crate::migration::v2_laws::{SavedRecordsUnderLaws, saved_records_under_laws};
 use crate::sight_restore::{SightGap, StoredSights};
 use crate::system::META;
-use crate::{CellError, CommitOutcome, HostStore, LedgerHead, Model, StoreOptions};
+use crate::{CellError, CommitOutcome, DroppedMarking, HostStore, LedgerHead, Model, StoreOptions};
 
 macro_rules! restore_types { ($($item:item)*) => {$($item)*}; }
 
@@ -24,6 +24,7 @@ restore_types! {
         #[error("restore consumed input mismatch at commit {0}")] InputMismatch(u64),
         #[error("restore recomputed receipt mismatch at commit {0}")] ReceiptMismatch(u64),
         #[error("restore recomputed export journal mismatch at commit {0}")] JournalMismatch(u64),
+        #[error("commit {0} changes a link and used marked data. A link can't carry a marking, so this history can't be restored; nothing was restored")] MarkedLink(u64),
         #[error("restore rebuilt head mismatch")] HeadMismatch,
         #[error("restore would keep commits 1..={proven_through} of {head_commit}; pass the cut ({proven_through}) to accept it")]
         PrefixNotAcknowledged { proven_through: u64, head_commit: u64 },
@@ -42,7 +43,7 @@ restore_types! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct HistoryDiagnosis { pub head_commit: u64, pub journal_commits: u64, pub proven_through: u64, pub first_unproven: Option<UnprovenEntry> }
     #[derive(Debug)]
-    pub struct StoreDiagnosis { pub history: HistoryDiagnosis, pub sight_gaps: Result<Vec<SightGap>, CellError>, pub marked_links: Option<Result<BTreeMap<String, u64>, CellError>>, pub laws: Option<Result<SavedRecordsUnderLaws, CellError>> }
+    pub struct StoreDiagnosis { pub history: HistoryDiagnosis, pub sight_gaps: Result<Vec<SightGap>, CellError>, pub marked_links: Option<Result<BTreeMap<String, u64>, CellError>>, pub markings_to_state_again: Option<Result<BTreeSet<DroppedMarking>, CellError>>, pub laws: Option<Result<SavedRecordsUnderLaws, CellError>> }
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct UnprovenEntry { pub seq: u64, pub commit_seq: u64, pub op: Option<String>, pub reason: String }
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,7 +218,12 @@ impl HostStore<NativeEngine> {
                         RestoreError::Cell(e)
                     }
                 })?;
-                let outcome = store.commit_retained_batch(record)?;
+                let outcome = store
+                    .commit_retained_batch(record)
+                    .map_err(|error| match error {
+                        CellError::ClassifiedLinkMutation => RestoreError::MarkedLink(seq),
+                        other => RestoreError::Cell(other),
+                    })?;
                 if !matches!(outcome, CommitOutcome::Committed(_))
                     || outcome.receipt() != &record.receipt
                 {
@@ -298,6 +304,8 @@ impl HostStore<NativeEngine> {
             Ok(StoreDiagnosis {
                 sight_gaps: crate::sight_restore::read_gaps(&engine),
                 marked_links: proven.then(|| crate::store::links_marked_by_this_release(&engine)),
+                markings_to_state_again: proven
+                    .then(|| crate::store::markings_to_state_again(&engine)),
                 laws: at
                     .filter(|_| proven)
                     .map(|at| saved_records_under_laws(&engine, at)),
