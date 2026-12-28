@@ -444,6 +444,8 @@ enum Step {
     Mark(Place),
 }
 
+type Name = (&'static str, &'static str);
+
 const LINKED: ((&str, &str), (&str, &str)) = ((NOTE, "b1"), (CARD, "c1"));
 const RECORDS: [(&str, &str); 7] = [
     (CARD, "c1"),
@@ -500,25 +502,49 @@ fn step(tc: &hegel::TestCase) -> Step {
     }
 }
 
-fn release(stored: &Path, at: usize) -> Result<bool, Failure> {
+fn marked_fields(
+    stored: &Path,
+    (object_type, id): (&str, &str),
+) -> Result<BTreeMap<String, Vec<String>>, Failure> {
+    let found =
+        kept(stored)?
+            .read()
+            .field_and_occurrence_markings(MAIN_WORLD, object_type, id, None)?;
+    let mut fields = found.map(|(fields, _whole)| fields).unwrap_or_default();
+    fields.retain(|_field, labels| !labels.is_empty());
+    Ok(fields)
+}
+
+fn unmarked(stored: &Path, records: impl Iterator<Item = Name>) -> Result<Records, Failure> {
+    let store = kept(stored)?;
+    let mut free = Records::new();
+    for (object_type, id) in records {
+        let (fields, whole) = store
+            .read()
+            .field_and_occurrence_markings(MAIN_WORLD, object_type, id, None)?
+            .ok_or("no saved record")?;
+        if whole.is_empty() && fields.values().all(Vec::is_empty) {
+            free.insert((object_type, id));
+        }
+    }
+    Ok(free)
+}
+
+fn release(stored: &Path, at: usize, later: bool) -> Result<bool, Failure> {
     let (object_type, id) = RECORDS[at];
-    let property = if matches!(object_type, NOTE | SCAN) {
+    let usual = if matches!(object_type, NOTE | SCAN) {
         "graph"
     } else {
         "cost"
     };
-    let (held, version) = {
-        let store = kept(stored)?;
-        let reader = store.read();
-        let held = reader
-            .effective_markings(MAIN_WORLD, object_type, id, None)?
-            .and_then(|mut markings| markings.remove(property))
-            .unwrap_or_default();
-        (held, reader.version(MAIN_WORLD, object_type, id)?)
-    };
-    if held.is_empty() {
+    let fields = marked_fields(stored, RECORDS[at])?;
+    let Some((property, held)) = fields
+        .get_key_value(usual)
+        .or_else(|| fields.first_key_value())
+    else {
         return Ok(false);
-    }
+    };
+    let version = kept(stored)?.read().version(MAIN_WORLD, object_type, id)?;
     let held = json!(held).to_string();
     let version = i64::try_from(version)?;
     let engine = NativeEngine::open(stored, StoreOptions::default())?;
@@ -530,11 +556,16 @@ fn release(stored: &Path, at: usize) -> Result<bool, Failure> {
                 id.into(),
                 version.into(),
                 held.as_str().into(),
-                property.into(),
+                property.as_str().into(),
             ],
         )?;
     }
-    Ok(true)
+    let left = marked_fields(stored, RECORDS[at])?;
+    assert!(
+        later || !left.contains_key(property),
+        "{object_type} {id} {left:?}"
+    );
+    Ok(property == usual)
 }
 
 fn call(actor: &str, at: usize, turn: u64) -> Result<FactWriteRow, Failure> {
@@ -747,10 +778,10 @@ fn mark_the_action(stored: &Path, batch: &CommitBatch, label: &str) -> Result<()
     Ok(())
 }
 
-type Records = BTreeSet<(&'static str, &'static str)>;
+type Records = BTreeSet<Name>;
 
 struct Lived {
-    open: Records,
+    released: Records,
     removed: Records,
     saved: Records,
     plain: Records,
@@ -761,7 +792,7 @@ struct Lived {
 fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, Failure> {
     drop(opened(stored, &with_gold(documents(None)?)?)?);
     let mut time = DEFAULT_LOCAL_CLOCK_MS;
-    let (mut open, mut removed, mut marked) = (BTreeSet::new(), BTreeSet::new(), None);
+    let (mut released, mut removed, mut marked) = (BTreeSet::new(), BTreeSet::new(), None);
     let (mut saved, mut plain) = (BTreeSet::new(), BTreeSet::new());
     let (mut joined, mut told) = (false, BTreeMap::new());
     for (days, step) in steps {
@@ -803,8 +834,8 @@ fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, 
                 }]]
             }
             Step::Release(at) => {
-                if release(stored, *at)? {
-                    open.insert(RECORDS[*at]);
+                if release(stored, *at, marked.is_some())? {
+                    released.insert(RECORDS[*at]);
                 }
                 continue;
             }
@@ -818,7 +849,7 @@ fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, 
         };
         let mut store = kept(stored)?;
         for rows in commits.into_iter().filter(|rows| !rows.is_empty()) {
-            open.retain(|record| rows.iter().all(|row| row.target() != *record));
+            released.retain(|record| rows.iter().all(|row| row.target() != *record));
             beside.link &= [LINKED.0, LINKED.1]
                 .iter()
                 .all(|end| saved.contains(end) && !removed.contains(end));
@@ -848,7 +879,7 @@ fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, 
         }
     }
     Ok(Lived {
-        open,
+        released,
         removed,
         saved,
         plain,
@@ -861,13 +892,21 @@ fn feeds_agree(steps: &[(u64, Step)], asked: &Asked) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("feed.sqlite");
     let Lived {
-        open,
+        released,
         removed,
         saved,
         plain,
         marked,
         ..
     } = lived(&stored, steps, true)?;
+    let open = unmarked(&stored, saved.difference(&removed).copied())?;
+    let mut costly = open
+        .iter()
+        .filter(|record| [CARD, GOLD].contains(&record.0));
+    assert!(
+        marked.is_some() || costly.all(|record| released.contains(record)),
+        "{open:?} {released:?}"
+    );
     let runtime = opened(&stored, &[])?;
     let within: String = ["from", "to"]
         .iter()
@@ -913,11 +952,11 @@ fn feeds_agree(steps: &[(u64, Step)], asked: &Asked) -> Result<(), Failure> {
                 }
             }
             if reader.0 == "clerk" && marked.is_none() && only.is_none() {
-                for (object_type, id) in &open {
-                    let mut own = single
-                        .iter()
-                        .filter(|entry| entry["objectType"] == *object_type && entry["id"] == *id);
-                    assert!(own.all(|entry| entry["change"].is_object()));
+                for entry in &single {
+                    let free = open.iter().any(|(object_type, id)| {
+                        entry["objectType"] == *object_type && entry["id"] == *id
+                    });
+                    assert_eq!(entry["change"].is_object(), free, "{entry}");
                 }
             }
             let only = only.map_or_else(String::new, |only| format!("&objectType={only}"));
@@ -1059,6 +1098,9 @@ fn a_failed_read_closes_one_entry(steps: &[(u64, Step)]) -> Result<(), Failure> 
     drop(lived(&stored, steps, true)?);
     let reader = READERS[2];
     let (whole, _) = listed(&opened(&stored, &[])?, reader, "&limit=100")?;
+    let named = whole
+        .iter()
+        .any(|entry| entry["change"]["attribution"] == "recorded");
     let mut closed = BTreeSet::new();
     for step in 0..1_000 {
         let (runtime, faults) = faulty(&stored)?;
@@ -1066,7 +1108,7 @@ fn a_failed_read_closes_one_entry(steps: &[(u64, Step)]) -> Result<(), Failure> 
         let found = listed(&runtime, reader, "&limit=100");
         if faults.action_markings.take().is_some() {
             assert_eq!(found?.0, whole);
-            assert!(!closed.is_empty(), "no answer was closed");
+            assert_eq!(!closed.is_empty(), named, "{closed:?}");
             return Ok(());
         }
         let Ok((found, _)) = found else { continue };
