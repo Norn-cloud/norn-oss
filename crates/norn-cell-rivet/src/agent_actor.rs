@@ -605,6 +605,17 @@ impl<'a> AgentService<'a> {
         fork_id: Option<String>,
         due_ms: u64,
     ) -> Result<WakeJob, AgentError> {
+        self.enqueue_wake_at(task, delivery_key, fork_id, due_ms, None)
+    }
+
+    fn enqueue_wake_at(
+        &mut self,
+        task: Task,
+        delivery_key: &str,
+        fork_id: Option<String>,
+        due_ms: u64,
+        now_ms: Option<u64>,
+    ) -> Result<WakeJob, AgentError> {
         self.authorize(&task)?;
         if delivery_key.trim().is_empty()
             || delivery_key.len() > 512
@@ -621,15 +632,25 @@ impl<'a> AgentService<'a> {
                 Err(AgentError::Conflict)
             };
         }
+        let ready_now = now_ms.is_some_and(|now| due_ms <= now);
+        let phase = if ready_now {
+            Phase::Ready
+        } else {
+            Phase::Pending
+        };
         let job = WakeJob {
             delivery_id: delivery_id.clone(),
             task,
             fork_id,
             due_ms,
             attempt: 0,
-            phase: Phase::Pending,
+            phase,
         };
-        self.pending.insert((due_ms, delivery_id.clone()));
+        if ready_now {
+            self.ready.insert((due_ms, delivery_id.clone()));
+        } else {
+            self.pending.insert((due_ms, delivery_id.clone()));
+        }
         self.ledger.jobs.insert(delivery_id, job.clone());
         Ok(job)
     }
@@ -986,11 +1007,12 @@ impl Command {
             }
             Self::Wake(body) => answer(
                 202,
-                &service.enqueue_wake(
+                &service.enqueue_wake_at(
                     body.task,
                     &body.delivery_key,
                     body.fork_id,
                     body.due_ms.unwrap_or(now),
+                    Some(now),
                 )?,
             ),
             Self::Propose(proposal) => answer(200, &service.record_proposal(proposal, now)?),
@@ -1806,11 +1828,12 @@ impl<T: AgentSql> Store<'_, T> {
         if let Some(job) = existing {
             service.ledger.jobs.insert(id, job);
         }
-        let job = service.enqueue_wake(
+        let job = service.enqueue_wake_at(
             body.task,
             &body.delivery_key,
             body.fork_id,
             body.due_ms.unwrap_or(now),
+            Some(now),
         )?;
         if fresh {
             self.put_job(&service.ledger, &job).await?;
@@ -3188,6 +3211,230 @@ mod tests {
                 .ok_or_else(|| anyhow!("foreign status must fail"))?;
             assert!(status_err.to_string().contains("invalid agent scope"));
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn immediate_wake_boundary_replay_and_alarm_preservation_law() -> Result<()> {
+        let actor = actor();
+        let db = database(Arc::default()).await?;
+        migrate(&db, &actor).await?;
+        let store = Store {
+            actor: &actor,
+            tx: &db,
+        };
+        let mut service = AgentService::new(actor.scope.clone(), &Allow);
+        let register = json!({"agent_id":"agent","room_id":"room","mode":{"kind":"workspace"}});
+        compare(&store, &mut service, 1, "register", &register).await?;
+
+        let anchor_at = 20_000_u64;
+        let anchor = json!({"task":task(),"delivery_key":"anchor-future","due_ms":anchor_at});
+        let anchor_res = compare(&store, &mut service, 1, "wakes", &anchor).await?;
+        assert_eq!(anchor_res.get("phase"), Some(&json!("Pending")));
+        assert_eq!(store.status(1).await?.next_alarm_ms, Some(anchor_at));
+
+        let mut expected_ready = 0_usize;
+        let mut expected_jobs = 1_i64;
+        for now in [10_u64, 500_u64, 10_000_u64] {
+            for (tag, due_ms, is_ready) in [
+                ("before", Some(now.saturating_sub(1)), true),
+                ("at", Some(now), true),
+                ("omitted", None, true),
+                ("after", Some(now.saturating_add(1)), false),
+            ] {
+                let key = format!("k-{now}-{tag}");
+                let body = match due_ms {
+                    Some(ms) => json!({"task":task(),"delivery_key":key,"due_ms":ms}),
+                    None => json!({"task":task(),"delivery_key":key}),
+                };
+                let first = compare(&store, &mut service, now, "wakes", &body).await?;
+                let expected_phase = if is_ready { "Ready" } else { "Pending" };
+                assert_eq!(first.get("phase"), Some(&json!(expected_phase)));
+                expected_jobs = expected_jobs.saturating_add(1);
+                if is_ready {
+                    expected_ready = expected_ready.saturating_add(1);
+                }
+                let status = store.status(now).await?;
+                assert_eq!(status.ready, expected_ready);
+                if is_ready {
+                    assert_eq!(
+                        status.next_alarm_ms,
+                        service.next_alarm_ms(),
+                        "immediate wake must preserve existing alarm"
+                    );
+                } else {
+                    assert_eq!(status.next_alarm_ms, Some(now.saturating_add(1)));
+                }
+                let replay_same = compare(&store, &mut service, now, "wakes", &body).await?;
+                assert_eq!(replay_same, first);
+                assert_eq!(
+                    scalar(&db, "SELECT count(*) FROM _norn_agent_job").await?,
+                    ColumnValue::Integer(expected_jobs)
+                );
+                if !is_ready {
+                    let at_due = now.saturating_add(1);
+                    let replay_before_adv =
+                        compare(&store, &mut service, at_due, "wakes", &body).await?;
+                    assert_eq!(replay_before_adv, first);
+                    service.advance(at_due);
+                    store.advance(at_due).await?;
+                    store.schedule().await?;
+                    expected_ready = expected_ready.saturating_add(1);
+                    let replay_after_adv =
+                        compare(&store, &mut service, at_due, "wakes", &body).await?;
+                    assert_eq!(replay_after_adv.get("phase"), Some(&json!("Ready")));
+                    assert_eq!(
+                        replay_after_adv.get("delivery_id"),
+                        first.get("delivery_id")
+                    );
+                    assert_eq!(store.status(at_due).await?.ready, expected_ready);
+                    assert_eq!(store.status(at_due).await?.next_alarm_ms, Some(anchor_at));
+                    assert_eq!(
+                        scalar(&db, "SELECT count(*) FROM _norn_agent_job").await?,
+                        ColumnValue::Integer(expected_jobs)
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn post_store(
+        store: &TestStore<'_>,
+        path: &str,
+        body: &serde_json::Value,
+        now: u64,
+    ) -> Result<serde_json::Value> {
+        let req = Request::from_parts(
+            "POST",
+            &format!("/v2/agents/{path}"),
+            std::collections::HashMap::new(),
+            body.to_string().into_bytes(),
+        )?;
+        let res = store.apply(&Allow, Command::parse(&req)?, now).await?;
+        Ok(serde_json::from_slice(res.body())?)
+    }
+
+    async fn setup_backlog_and_verify_order() -> Result<()> {
+        let actor = actor();
+        let db = database(Arc::default()).await?;
+        migrate(&db, &actor).await?;
+        let store = Store {
+            actor: &actor,
+            tx: &db,
+        };
+        let register = json!({"agent_id":"agent","room_id":"room","mode":{"kind":"workspace"}});
+        post_store(&store, "register", &register, 1).await?;
+
+        let other_task = Task {
+            agent_id: "agent".into(),
+            room_id: "room".into(),
+            thread_id: "thread-other".into(),
+            revision: 1,
+        };
+        let mut expected_order: Vec<(u64, String)> = Vec::new();
+        for idx in 0_u64..40 {
+            let due_ms = 10_u64.saturating_add(idx);
+            let key = format!("old-{idx:02}");
+            let target = if idx < 32 { other_task.clone() } else { task() };
+            let wake = json!({"task":target,"delivery_key":key,"due_ms":due_ms});
+            let job = post_store(&store, "wakes", &wake, 1).await?;
+            assert_eq!(job.get("phase"), Some(&json!("Pending")));
+            if idx >= 32 {
+                expected_order.push((due_ms, sha256_hex(key.as_bytes())));
+            }
+        }
+        store.schedule().await?;
+
+        let newer_key = "immediate-at-100";
+        let newer_wake = json!({"task":task(),"delivery_key":newer_key,"due_ms":100});
+        let newer_job = post_store(&store, "wakes", &newer_wake, 100).await?;
+        assert_eq!(newer_job.get("phase"), Some(&json!("Ready")));
+        assert_eq!(store.schedule().await?, Some(10));
+        assert_eq!(store.status(100).await?.ready, 1);
+        assert_eq!(
+            scalar(
+                &db,
+                "SELECT count(*) FROM _norn_agent_job WHERE status='Pending'"
+            )
+            .await?,
+            ColumnValue::Integer(40)
+        );
+        expected_order.push((100, sha256_hex(newer_key.as_bytes())));
+        expected_order.sort();
+
+        let mut dispatched: Vec<String> = Vec::new();
+        let claim = json!({"task":task(),"ttl_ms":1_000});
+        for step in 0_usize..9 {
+            let claimed = post_store(&store, "leases/claim", &claim, 100).await?;
+            let id = claimed
+                .pointer("/dispatch/delivery_id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| anyhow!("missing dispatched delivery_id"))?
+                .to_owned();
+            if step == 0 {
+                assert_eq!(
+                    scalar(
+                        &db,
+                        "SELECT count(*) FROM _norn_agent_job WHERE status='Pending'"
+                    )
+                    .await?,
+                    ColumnValue::Integer(7)
+                );
+            }
+            dispatched.push(id);
+        }
+        let expected_ids: Vec<String> = expected_order.into_iter().map(|(_, id)| id).collect();
+        assert_eq!(dispatched, expected_ids);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn immediate_wake_order_with_pending_backlog_and_crash_reopen_without_alarm() -> Result<()>
+    {
+        setup_backlog_and_verify_order().await?;
+
+        let memory = Arc::new(Memory::default());
+        let db = database(Arc::clone(&memory)).await?;
+        let first_actor = actor();
+        migrate(&db, &first_actor).await?;
+        let store = Store {
+            actor: &first_actor,
+            tx: &db,
+        };
+        let register = json!({"agent_id":"agent","room_id":"room","mode":{"kind":"workspace"}});
+        post_store(&store, "register", &register, 50).await?;
+        let wake = json!({"task":task(),"delivery_key":"crash-ready","due_ms":50});
+        let wake_job = post_store(&store, "wakes", &wake, 50).await?;
+        assert_eq!(wake_job.get("phase"), Some(&json!("Ready")));
+        assert_eq!(store.schedule().await?, None);
+        assert_eq!(
+            scalar(&db, "SELECT count(*) FROM _norn_host_alarm").await?,
+            ColumnValue::Integer(0)
+        );
+        db.close_and_wait().await?;
+
+        let reopened_db = open(memory).await?;
+        let restarted = actor();
+        migrate(&reopened_db, &restarted).await?;
+        let reopened_store = Store {
+            actor: &restarted,
+            tx: &reopened_db,
+        };
+        assert_eq!(
+            scalar(&reopened_db, "SELECT count(*) FROM _norn_host_alarm").await?,
+            ColumnValue::Integer(0)
+        );
+        let status = reopened_store.status(55).await?;
+        assert_eq!((status.ready, status.next_alarm_ms), (1, None));
+        let claim = json!({"task":task(),"ttl_ms":1_000});
+        let claimed = post_store(&reopened_store, "leases/claim", &claim, 55).await?;
+        assert_eq!(
+            claimed
+                .pointer("/dispatch/delivery_id")
+                .and_then(serde_json::Value::as_str),
+            Some(sha256_hex(b"crash-ready").as_str())
+        );
         Ok(())
     }
 }
