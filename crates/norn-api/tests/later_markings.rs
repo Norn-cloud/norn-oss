@@ -1107,7 +1107,7 @@ fn a_failed_read_closes_one_entry(steps: &[(u64, Step)]) -> Result<(), Failure> 
     }
     let reader = READERS[2];
     let (whole, _) = listed(&opened(&stored, &[])?, reader, "&limit=100")?;
-    assert!(!whole.is_empty());
+    assert_ne!(whole, Vec::<Value>::new());
     for entry in &whole {
         let at = entry.pointer("/change/at").and_then(Value::as_u64);
         let by = *at.and_then(|at| taken.get(&at)).ok_or("never saved")?;
