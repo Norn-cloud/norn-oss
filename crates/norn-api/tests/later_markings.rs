@@ -1095,9 +1095,26 @@ fn a_marked_action_record_hides_only_its_name_from_those_it_is_closed_to(tc: heg
 fn a_failed_read_closes_one_entry(steps: &[(u64, Step)]) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("feed.sqlite");
-    drop(lived(&stored, steps, true)?);
+    let saves = lived(&stored, steps, true)?.beside;
+    assert_eq!(saves.len(), steps.len());
+    let mut taken = BTreeMap::new();
+    for (at, (_days, step)) in saves.into_keys().zip(steps) {
+        let Step::Save(rows, by, _beside) = step else {
+            return Err("only saves".into());
+        };
+        let open = rows.iter().all(|(at, ..)| RECORDS[*at].0 != SCAN);
+        taken.insert(at, by.filter(|_by| open));
+    }
     let reader = READERS[2];
     let (whole, _) = listed(&opened(&stored, &[])?, reader, "&limit=100")?;
+    assert!(!whole.is_empty());
+    for entry in &whole {
+        let at = entry.pointer("/change/at").and_then(Value::as_u64);
+        let by = *at.and_then(|at| taken.get(&at)).ok_or("never saved")?;
+        let named = by.map(|by| json!({"actionId": format!("sample.{by}"), "actor": by}));
+        let named: Vec<Value> = named.into_iter().collect();
+        assert_eq!(entry["change"]["actions"], json!(named), "{entry}");
+    }
     let named = whole
         .iter()
         .any(|entry| entry["change"]["attribution"] == "recorded");
