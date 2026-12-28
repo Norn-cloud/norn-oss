@@ -1211,8 +1211,20 @@ WITH RECURSIVE path(n) AS (
     UNION ALL SELECT n & (n-1) FROM path WHERE n>0
 )
 SELECT agents, proposals, ready,
-    (SELECT coalesce(sum(leases),0) FROM path LEFT JOIN _norn_agent_totals ON node=n)
+    (SELECT coalesce(sum(leases),0) FROM path LEFT JOIN _norn_agent_totals ON node=n),
+    (SELECT min(at) FROM (
+        SELECT (SELECT due_ms FROM _norn_agent_job WHERE status='Pending' ORDER BY due_ms LIMIT 1) at
+        UNION ALL SELECT (SELECT expires_ms FROM _norn_agent_lease ORDER BY expires_ms LIMIT 1)
+    ))
 FROM _norn_agent_meta WHERE id=1";
+
+const TASK_CONTEXT: &str = "
+SELECT
+    (SELECT sequence FROM _norn_agent_meta WHERE id=1),
+    (SELECT agent FROM _norn_agent_identity WHERE agent_id=?1),
+    (SELECT lease FROM _norn_agent_lease WHERE task_key=?2 AND expires_ms>?3),
+    (SELECT due_ms FROM _norn_agent_job WHERE status='Pending' ORDER BY due_ms LIMIT 1),
+    (SELECT expires_ms FROM _norn_agent_lease ORDER BY expires_ms LIMIT 1)";
 
 const DUE: &str = "
 SELECT job FROM (
@@ -1230,6 +1242,57 @@ FROM _norn_agent_job j LEFT JOIN _norn_agent_lease l ON l.lease_id=j.lease_id
 WHERE j.delivery_id=?1";
 
 type Rows = Vec<Vec<ColumnValue>>;
+
+#[derive(Clone, Copy)]
+struct DueWindow {
+    pending: Option<i64>,
+    expiry: Option<i64>,
+}
+
+fn opt_text<'a>(value: &'a ColumnValue, label: &str) -> Result<Option<&'a str>> {
+    match value {
+        ColumnValue::Text(raw) => Ok(Some(raw.as_str())),
+        ColumnValue::Null => Ok(None),
+        ColumnValue::Integer(_) | ColumnValue::Float(_) | ColumnValue::Blob(_) => {
+            Err(anyhow!("invalid {label}"))
+        }
+    }
+}
+
+fn opt_i64(value: &ColumnValue, label: &str) -> Result<Option<i64>> {
+    match value {
+        ColumnValue::Integer(num) => Ok(Some(*num)),
+        ColumnValue::Null => Ok(None),
+        ColumnValue::Float(_) | ColumnValue::Text(_) | ColumnValue::Blob(_) => {
+            Err(anyhow!("invalid {label}"))
+        }
+    }
+}
+
+fn parse_status(rows: &Rows) -> Result<Status> {
+    let Some(
+        [
+            ColumnValue::Integer(agents),
+            ColumnValue::Integer(proposals),
+            ColumnValue::Integer(ready),
+            ColumnValue::Integer(leases),
+            next_alarm,
+        ],
+    ) = rows.first().map(Vec::as_slice)
+    else {
+        return Err(anyhow!("invalid agent totals"));
+    };
+    let next_alarm_ms = opt_i64(next_alarm, "agent alarm")?
+        .map(u64::try_from)
+        .transpose()?;
+    Ok(Status {
+        agents: usize::try_from(*agents)?,
+        proposals: usize::try_from(*proposals)?,
+        ready: usize::try_from(*ready)?,
+        leases: usize::try_from(*leases)?,
+        next_alarm_ms,
+    })
+}
 
 fn text(value: &str) -> BindParam {
     BindParam::Text(value.to_owned())
@@ -1458,27 +1521,10 @@ impl<T: AgentSql> Store<'_, T> {
         let rows = self
             .run(STATUS, vec![BindParam::Integer(alarm_time(now))])
             .await?;
-        let Some(
-            [
-                ColumnValue::Integer(agents),
-                ColumnValue::Integer(proposals),
-                ColumnValue::Integer(ready),
-                ColumnValue::Integer(leases),
-            ],
-        ) = rows.first().map(Vec::as_slice)
-        else {
-            return Err(anyhow!("invalid agent totals"));
-        };
-        Ok(Status {
-            agents: usize::try_from(*agents)?,
-            proposals: usize::try_from(*proposals)?,
-            ready: usize::try_from(*ready)?,
-            leases: usize::try_from(*leases)?,
-            next_alarm_ms: self.next_alarm().await?.map(u64::try_from).transpose()?,
-        })
+        parse_status(&rows)
     }
 
-    async fn advance(&self, now: u64) -> Result<()> {
+    async fn advance_pending(&self, now: u64) -> Result<()> {
         self.run(
             "UPDATE _norn_agent_job SET status='Ready' WHERE delivery_id IN (
                 SELECT delivery_id FROM _norn_agent_job
@@ -1487,6 +1533,10 @@ impl<T: AgentSql> Store<'_, T> {
             vec![BindParam::Integer(alarm_time(now))],
         )
         .await?;
+        Ok(())
+    }
+
+    async fn advance_leases(&self, now: u64) -> Result<()> {
         self.run(
             "DELETE FROM _norn_agent_lease WHERE task_key IN (
                 SELECT task_key FROM _norn_agent_lease
@@ -1496,6 +1546,52 @@ impl<T: AgentSql> Store<'_, T> {
         )
         .await?;
         Ok(())
+    }
+
+    async fn advance(&self, now: u64) -> Result<()> {
+        self.advance_pending(now).await?;
+        self.advance_leases(now).await
+    }
+
+    async fn load_task_context(
+        &self,
+        ledger: &mut Ledger,
+        task: &Task,
+        now: u64,
+        need_sequence: bool,
+    ) -> Result<DueWindow> {
+        let key = task.key();
+        let rows = self
+            .run(
+                TASK_CONTEXT,
+                vec![
+                    text(&task.agent_id),
+                    text(&key),
+                    BindParam::Integer(alarm_time(now)),
+                ],
+            )
+            .await?;
+        let Some([sequence, agent, lease, pending, expiry]) = rows.first().map(Vec::as_slice)
+        else {
+            return Err(anyhow!("invalid agent context"));
+        };
+        if need_sequence {
+            let raw = opt_text(sequence, "agent sequence")?
+                .ok_or_else(|| anyhow!("missing agent sequence"))?;
+            ledger.sequence = serde_json::from_str(raw)?;
+        }
+        if let Some(raw) = opt_text(agent, "agent identity")? {
+            ledger
+                .agents
+                .insert(task.agent_id.clone(), serde_json::from_str(raw)?);
+        }
+        if let Some(raw) = opt_text(lease, "agent lease")? {
+            ledger.leases.insert(key, serde_json::from_str(raw)?);
+        }
+        Ok(DueWindow {
+            pending: opt_i64(pending, "pending alarm")?,
+            expiry: opt_i64(expiry, "lease alarm")?,
+        })
     }
 
     async fn job(&self, id: &str) -> Result<Option<WakeJob>> {
@@ -1594,12 +1690,19 @@ impl<T: AgentSql> Store<'_, T> {
         service: &mut AgentService<'_>,
         body: Claim,
         now: u64,
+        due: DueWindow,
     ) -> Result<Response> {
         let previous = service.ledger.leases.get(&body.task.key()).cloned();
         let lease = service.claim(body.task, now, body.ttl_ms, body.exclusive)?;
         self.change_lease(&service.ledger, previous.as_ref(), Some(&lease))
             .await?;
-        self.advance(now).await?;
+        let cutoff = alarm_time(now);
+        if due.pending.is_some_and(|at| at <= cutoff) {
+            self.advance_pending(now).await?;
+        }
+        if due.expiry.is_some_and(|at| at <= cutoff) || lease.expires_ms <= now {
+            self.advance_leases(now).await?;
+        }
         let candidate = if let Some(id) = body.delivery_id {
             self.job(&id).await?.filter(|job| {
                 job.task == lease.task
@@ -1757,27 +1860,19 @@ impl<T: AgentSql> Store<'_, T> {
         now: u64,
     ) -> Result<Response> {
         let mut service = AgentService::new(self.actor.scope.clone(), bridge);
-        let ledger = &mut service.ledger;
-        if matches!(command, Command::Claim(_) | Command::Handoff(_)) {
-            let meta = self
-                .run("SELECT sequence FROM _norn_agent_meta WHERE id=1", vec![])
+        let need_sequence = matches!(command, Command::Claim(_) | Command::Handoff(_));
+        let due = if let Some(task) = command.task() {
+            let due = self
+                .load_task_context(&mut service.ledger, task, now, need_sequence)
                 .await?;
-            ledger.sequence = decoded(&meta)?.ok_or_else(|| anyhow!("missing agent sequence"))?;
-        }
-        if let Some(task) = command.task() {
-            self.agent(ledger, &task.agent_id).await?;
             service.authorize(task)?;
-            let key = task.key();
-            let rows = self
-                .run(
-                    "SELECT lease FROM _norn_agent_lease WHERE task_key=?1 AND expires_ms>?2",
-                    vec![text(&key), BindParam::Integer(alarm_time(now))],
-                )
-                .await?;
-            if let Some(lease) = decoded(&rows)? {
-                service.ledger.leases.insert(key, lease);
+            due
+        } else {
+            DueWindow {
+                pending: None,
+                expiry: None,
             }
-        }
+        };
         match command {
             Command::Status => Ok(answer(200, &self.status(now).await?)?),
             Command::Register(body) => {
@@ -1787,7 +1882,7 @@ impl<T: AgentSql> Store<'_, T> {
                 Ok(answer(200, &agent)?)
             }
             Command::Revoke(body) => self.revoke(&mut service, body).await,
-            Command::Claim(body) => self.claim(&mut service, body, now).await,
+            Command::Claim(body) => self.claim(&mut service, body, now, due).await,
             Command::Wake(body) => self.wake(&mut service, body, now).await,
             Command::Propose(proposal) => self.propose(&mut service, proposal, now).await,
             Command::Fail(body) => self.fail(&mut service, body, now).await,
@@ -1884,6 +1979,13 @@ impl AgentActor {
         self.load(db).await
     }
 
+    async fn read_status(db: &SqliteDb, now: u64) -> Result<Status> {
+        let result = db
+            .query(STATUS, Some(vec![BindParam::Integer(alarm_time(now))]))
+            .await?;
+        parse_status(&result.rows)
+    }
+
     async fn serve(
         &self,
         ctx: &Ctx<Self>,
@@ -1893,7 +1995,12 @@ impl AgentActor {
         let command = Command::parse(req)?;
         let _held = self.lock.lock().await;
         let bridge = CellAuthority::resolve(&self.scope, caller, req.headers(), &command).await?;
-        let read = matches!(command, Command::Status);
+        if matches!(command, Command::Status) {
+            let status = Self::read_status(ctx.sql(), now_ms())
+                .await
+                .map_err(|_err| AgentError::Unavailable)?;
+            return answer(200, &status);
+        }
         let (response, at) = ctx
             .sql()
             .transaction(
@@ -1903,7 +2010,7 @@ impl AgentActor {
                         tx: &tx,
                     };
                     let response = store.apply(&bridge, command, now_ms()).await?;
-                    let at = if read { None } else { store.schedule().await? };
+                    let at = store.schedule().await?;
                     Ok((response, at))
                 },
                 SqliteTransactionOptions::default(),
@@ -1913,14 +2020,12 @@ impl AgentActor {
                 err.downcast::<AgentError>()
                     .unwrap_or(AgentError::Unavailable)
             })?;
-        if !read {
-            if at.is_some() {
-                self.alarm.resync(ctx).await
-            } else {
-                self.alarm.delete(ctx).await
-            }
-            .map_err(|_err| AgentError::Unavailable)?;
+        if at.is_some() {
+            self.alarm.resync(ctx).await
+        } else {
+            self.alarm.delete(ctx).await
         }
+        .map_err(|_err| AgentError::Unavailable)?;
         Ok(response)
     }
 }
@@ -2368,7 +2473,23 @@ mod tests {
             (
                 STATUS,
                 vec![BindParam::Integer(11)],
-                ["SEARCH _norn_agent_totals"].as_slice(),
+                [
+                    "SEARCH _norn_agent_totals",
+                    "_norn_agent_due",
+                    "_norn_agent_expiry",
+                ]
+                .as_slice(),
+            ),
+            (
+                TASK_CONTEXT,
+                vec![text("agent"), text("task"), BindParam::Integer(11)],
+                [
+                    "SEARCH _norn_agent_identity USING PRIMARY KEY",
+                    "SEARCH _norn_agent_lease USING PRIMARY KEY",
+                    "_norn_agent_due",
+                    "_norn_agent_expiry",
+                ]
+                .as_slice(),
             ),
             (
                 NEXT_ALARM,
@@ -2404,10 +2525,7 @@ mod tests {
                 "{plan}"
             );
             if sql == STATUS {
-                assert!(
-                    !plan.contains("_norn_agent_job") && !plan.contains("_norn_agent_proposal"),
-                    "{plan}"
-                );
+                assert!(!plan.contains("_norn_agent_proposal"), "{plan}");
             }
         }
         Ok(())
