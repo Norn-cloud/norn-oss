@@ -217,7 +217,23 @@ pub(crate) fn escaped(text: &str) -> String {
 
 pub(crate) type Question = (&'static str, String, String, Value);
 
+pub(crate) fn filter(property: &str, op: &str, value: Option<&str>) -> String {
+    let mut clause = json!({"property": property, "op": op});
+    if let Some(value) = value {
+        clause["value"] = json!(value);
+    }
+    let filter = json!({"all": [clause]}).to_string();
+    format!("&filter={}", escaped(&filter))
+}
+
+pub(crate) fn drop_the_asked_filter(page: &mut Value) {
+    if let Some(query) = page.pointer_mut("/query").and_then(Value::as_object_mut) {
+        query.remove("filter");
+    }
+}
+
 fn questions(secret: i64) -> Vec<Question> {
+    let secret = secret.to_string();
     let list = "/v1/objects/treasury.Vault";
     let mut asked = vec![
         ("GET", list.to_owned(), String::new(), Value::Null),
@@ -258,21 +274,16 @@ fn questions(secret: i64) -> Vec<Question> {
         ));
     }
     for (property, op, value) in [
-        ("label", "contains", json!("a")),
-        ("balance", "eq", json!(secret)),
-        ("balance", "gte", json!(secret)),
-        ("balance", "present", Value::Null),
-        ("balance", "empty", Value::Null),
+        ("label", "contains", Some("a")),
+        ("balance", "eq", Some(secret.as_str())),
+        ("balance", "gte", Some(secret.as_str())),
+        ("balance", "present", None),
+        ("balance", "empty", None),
     ] {
-        let mut clause = json!({"property": property, "op": op});
-        if !value.is_null() {
-            clause["value"] = value;
-        }
-        let filter = json!({"all": [clause]}).to_string();
         asked.push((
             "GET",
             list.to_owned(),
-            format!("&filter={}", escaped(&filter)),
+            filter(property, op, value),
             Value::Null,
         ));
     }
@@ -691,8 +702,12 @@ fn content(question: &str, answer: &Value) -> Value {
             if let Some(fields) = message.as_object_mut() {
                 fields.remove("status");
             }
+            if let Some(body) = message.get_mut("body") {
+                drop_the_asked_filter(body);
+            }
         }
     }
+    drop_the_asked_filter(&mut content);
     content
 }
 
@@ -777,6 +792,19 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
         ("operator terminal", paid),
     ] {
         assert_ne!(told(&open, way, value), Vec::<String>::new(), "{way}");
+    }
+    for op in ["eq", "gte"] {
+        let asked = filter("balance", op, Some(&paid.to_string()));
+        for place in ["here", "restored"] {
+            let way = format!("operator GET /v1/objects/{VAULT}{asked} {place}");
+            assert_ne!(told(&open, &way, paid), Vec::<String>::new(), "{way}");
+        }
+    }
+    for (question, (status, told)) in carried.iter().chain(&own).chain(&open) {
+        let refused = question.0.contains(" GET ")
+            && question.0.contains("&filter=")
+            && told["code"] == json!("query invalid");
+        assert!(!refused, "{question:?} {status} {told}");
     }
     Ok(())
 }
