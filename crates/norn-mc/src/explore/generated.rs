@@ -38,6 +38,8 @@ const REQUIRED_COVERAGE: &[&str] = &[
     "law_while_present_broken",
     "law_conservation_kept",
     "law_conservation_broken",
+    "law_broken_by_claim_only",
+    "starvation_with_visible_discharge",
 ];
 
 #[derive(Clone)]
@@ -1026,7 +1028,117 @@ fn draw_por_independent_model(tc: &hegel::TestCase) -> Result<McModel, McError> 
     Ok(model)
 }
 
+fn draw_claim_law_model(tc: &hegel::TestCase) -> Result<McModel, McError> {
+    let mut model = McModel::default();
+    let o0 = claim_ref(0);
+    let o1 = claim_ref(1);
+    let law_kind = draw_u8(tc, 0, 2);
+    let should_break = tc.draw(gs::booleans());
+    let domain = FieldDomain::Int { lo: 0, hi: 2 };
+    let init_val = i64::from(law_kind != 2 || should_break);
+    insert_simple_object(
+        &mut model,
+        &o0,
+        ConsumptionMode::Unrestricted,
+        BTreeMap::from([(
+            PropertyId("f0".into()),
+            FieldSpec {
+                domain: FieldDomain::Bool,
+                initial: FieldValue::Bool(false),
+            },
+        )]),
+        None,
+        true,
+    );
+    insert_simple_object(
+        &mut model,
+        &o1,
+        ConsumptionMode::Affine,
+        BTreeMap::from([(
+            PropertyId("f0".into()),
+            FieldSpec {
+                domain: domain.clone(),
+                initial: FieldValue::Int(init_val),
+            },
+        )]),
+        None,
+        false,
+    );
+    add_bool_toggle(&mut model, &o0, "arm", false)?;
+    let mut spawn = ActionModel {
+        name: "spawn".into(),
+        bindings: BTreeMap::from([("a0".to_owned(), o0), ("a1".to_owned(), o1.clone())]),
+        guard: Some(bool_read("a0", "f0", false)?),
+        store_gated: true,
+        ..ActionModel::default()
+    };
+    spawn.claims.produce.insert("a1".into());
+    model.actions.push(spawn);
+    let law = match law_kind {
+        0 => {
+            let path = read_path("r", "f0");
+            let program = if should_break {
+                admit_lets(
+                    vec![
+                        (CoreType::Bool, Op::Exists { path }),
+                        (
+                            CoreType::Bool,
+                            Op::Un {
+                                fun: UnOp::Not,
+                                arg: ValueId::from_raw(0),
+                            },
+                        ),
+                    ],
+                    &["r"],
+                )?
+            } else {
+                admit_lets(
+                    vec![
+                        (CoreType::Bool, Op::Exists { path }),
+                        (
+                            CoreType::Bool,
+                            Op::Bin {
+                                fun: BinOp::Eq,
+                                lhs: ValueId::from_raw(0),
+                                rhs: ValueId::from_raw(0),
+                            },
+                        ),
+                    ],
+                    &["r"],
+                )?
+            };
+            LawSpec::Invariant {
+                name: "inv0".into(),
+                aliases: BTreeMap::from([("r".to_owned(), o1)]),
+                program: Box::new(program),
+            }
+        }
+        1 => {
+            let program = if should_break {
+                int_cmp("r", "f0", &domain, BinOp::Eq, 0, &["r"])?
+            } else {
+                int_cmp("r", "f0", &domain, BinOp::Ge, 0, &["r"])?
+            };
+            LawSpec::WhilePresent {
+                name: "wp0".into(),
+                aliases: BTreeMap::from([("r".to_owned(), o1)]),
+                program: Box::new(program),
+            }
+        }
+        _ => LawSpec::Conservation {
+            name: "cons0".into(),
+            terms: vec![(o1, PropertyId("f0".into()))],
+            total: 0,
+        },
+    };
+    model.laws.push(law);
+    Ok(model)
+}
+
 fn draw_law_model(tc: &hegel::TestCase) -> Result<McModel, McError> {
+    if tc.draw(gs::booleans()) {
+        return draw_claim_law_model(tc);
+    }
     let mut model = McModel::default();
     let o0 = claim_ref(0);
     let o1 = claim_ref(1);
@@ -1261,6 +1373,8 @@ fn draw_starvation_model(tc: &hegel::TestCase) -> Result<McModel, McError> {
     let mut model = McModel::default();
     let o0 = claim_ref(0);
     let o1 = claim_ref(1);
+    let with_discharge = tc.draw(gs::booleans());
+    let discharge_first = tc.draw(gs::booleans());
     insert_simple_object(
         &mut model,
         &o0,
@@ -1289,9 +1403,23 @@ fn draw_starvation_model(tc: &hegel::TestCase) -> Result<McModel, McError> {
         None,
         true,
     );
-    add_bool_toggle(&mut model, &o0, "spin", true)?;
-    if tc.draw(gs::booleans()) {
-        add_bool_toggle(&mut model, &o1, "work", false)?;
+    let mut discharge = ActionModel {
+        name: "discharge".into(),
+        bindings: BTreeMap::from([("a0".to_owned(), o1.clone())]),
+        store_gated: true,
+        ..ActionModel::default()
+    };
+    discharge.claims.consume.insert("a0".into());
+    if with_discharge && discharge_first {
+        model.actions.push(discharge);
+        add_bool_toggle(&mut model, &o0, "spin", true)?;
+    } else {
+        add_bool_toggle(&mut model, &o0, "spin", true)?;
+        if with_discharge {
+            model.actions.push(discharge);
+        } else if tc.draw(gs::booleans()) {
+            add_bool_toggle(&mut model, &o1, "work", false)?;
+        }
     }
     Ok(model)
 }
@@ -1804,47 +1932,138 @@ fn record_law_coverage(
     }
 }
 
-fn record_coverage(
-    tc: &hegel::TestCase,
-    cov: &mut CoverageCounts,
-    model: &McModel,
-    steps_fired: &StepCounts,
-    search_full: &McReport,
-    search_por: &McReport,
-) {
-    if steps_fired.ticks_fired > 0 {
+fn step_component(compiled: &Compiled<'_>, step: usize) -> Option<usize> {
+    compiled
+        .steps_by_component
+        .iter()
+        .position(|members| members.contains(&step))
+}
+
+fn is_claim_only_law_violation(compiled: &Compiled<'_>, trace: &CounterexampleTrace) -> bool {
+    if !matches!(trace.violated_property, Property::Law { .. }) {
+        return false;
+    }
+    let Some(last) = trace.steps.last() else {
+        return false;
+    };
+    let Some(step_id) = compiled.step_id(&last.label) else {
+        return false;
+    };
+    let Some(Step::Action(action)) = compiled.steps.get(step_id) else {
+        return false;
+    };
+    action.action.writes.is_empty()
+        && action.action.transition.is_none()
+        && action.action.claims.slots().next().is_some()
+}
+
+fn has_visible_discharge_off_cycle(compiled: &Compiled<'_>, trace: &CounterexampleTrace) -> bool {
+    let Property::Discharge { claim } = &trace.violated_property else {
+        return false;
+    };
+    let Some(lasso_start) = trace.lasso_start else {
+        return false;
+    };
+    let entry_state = if lasso_start == 0 {
+        &trace.initial
+    } else if let Some(prev) = trace
+        .steps
+        .get(lasso_start.saturating_sub(1))
+        .and_then(|step| step.after.as_ref())
+    {
+        prev
+    } else {
+        return false;
+    };
+    let Some(cycle_steps) = trace.steps.get(lasso_start..) else {
+        return false;
+    };
+    let mut cycle_comps = BTreeSet::new();
+    for step in cycle_steps {
+        if let Some(comp) = compiled
+            .step_id(&step.label)
+            .and_then(|id| step_component(compiled, id))
+        {
+            cycle_comps.insert(comp);
+        }
+    }
+    for (step_id, step) in compiled.steps.iter().enumerate() {
+        let Step::Action(action) = step else {
+            continue;
+        };
+        if !compiled.visible.has(step_id) {
+            continue;
+        }
+        let consumes_claim = action
+            .action
+            .claims
+            .consume
+            .iter()
+            .any(|slot| action.action.bindings.get(slot) == Some(claim));
+        if !consumes_claim {
+            continue;
+        }
+        let Some(comp) = step_component(compiled, step_id) else {
+            continue;
+        };
+        if !cycle_comps.contains(&comp) && compiled.enabled(entry_state, step_id) == Ok(true) {
+            return true;
+        }
+    }
+    false
+}
+
+struct CoverageInput<'a> {
+    compiled: &'a Compiled<'a>,
+    model: &'a McModel,
+    steps_fired: &'a StepCounts,
+    search_full: &'a McReport,
+    search_por: &'a McReport,
+}
+
+fn record_coverage(tc: &hegel::TestCase, cov: &mut CoverageCounts, input: &CoverageInput<'_>) {
+    if input.steps_fired.ticks_fired > 0 {
         cov.hit(tc, "tick_taken");
     }
-    if steps_fired.timers_fired > 0 {
+    if input.steps_fired.timers_fired > 0 {
         cov.hit(tc, "timer_taken");
     }
-    match &search_full.outcome {
+    match &input.search_full.outcome {
         McOutcome::VerifiedBounded {
             states_explored, ..
         } if *states_explored >= 4 => cov.hit(tc, "verified_4plus"),
-        McOutcome::Violation(trace) if trace.steps.len() >= 2 => match &trace.violated_property {
-            Property::Law { .. } => cov.hit(tc, "violation_law_2plus"),
-            Property::Claim { .. } | Property::Domain { .. } => {
-                cov.hit(tc, "violation_claim_or_domain_2plus");
+        McOutcome::Violation(trace) => {
+            if trace.steps.len() >= 2 {
+                match &trace.violated_property {
+                    Property::Law { .. } => cov.hit(tc, "violation_law_2plus"),
+                    Property::Claim { .. } | Property::Domain { .. } => {
+                        cov.hit(tc, "violation_claim_or_domain_2plus");
+                    }
+                    Property::DeadlockFreedom => cov.hit(tc, "violation_deadlock_2plus"),
+                    Property::Discharge { .. } if trace.lasso_start.is_some() => {
+                        cov.hit(tc, "violation_starvation_2plus");
+                    }
+                    Property::Discharge { .. } | Property::Eval { .. } => {}
+                }
             }
-            Property::DeadlockFreedom => cov.hit(tc, "violation_deadlock_2plus"),
-            Property::Discharge { .. } if trace.lasso_start.is_some() => {
-                cov.hit(tc, "violation_starvation_2plus");
+            if is_claim_only_law_violation(input.compiled, trace) {
+                cov.hit(tc, "law_broken_by_claim_only");
             }
-            Property::Discharge { .. } | Property::Eval { .. } => {}
-        },
+            if has_visible_discharge_off_cycle(input.compiled, trace) {
+                cov.hit(tc, "starvation_with_visible_discharge");
+            }
+        }
         McOutcome::VerifiedBounded { .. }
         | McOutcome::BoundedExhausted { .. }
-        | McOutcome::BudgetExceeded { .. }
-        | McOutcome::Violation(_) => {}
+        | McOutcome::BudgetExceeded { .. } => {}
     }
-    if !hit_limit(&search_full.outcome)
-        && !hit_limit(&search_por.outcome)
-        && search_por.stats.states_explored < search_full.stats.states_explored
+    if !hit_limit(&input.search_full.outcome)
+        && !hit_limit(&input.search_por.outcome)
+        && input.search_por.stats.states_explored < input.search_full.stats.states_explored
     {
         cov.hit(tc, "por_reduced");
     }
-    record_law_coverage(tc, cov, model, search_full);
+    record_law_coverage(tc, cov, input.model, input.search_full);
 }
 
 fn check_generated_model(tc: &hegel::TestCase, cov: &mut CoverageCounts) -> Result<(), McError> {
@@ -1876,7 +2095,17 @@ fn check_generated_model(tc: &hegel::TestCase, cov: &mut CoverageCounts) -> Resu
             matches!(search_full.outcome, McOutcome::Violation(_))
         );
     }
-    record_coverage(tc, cov, &model, &steps_fired, &search_full, &search_por);
+    record_coverage(
+        tc,
+        cov,
+        &CoverageInput {
+            compiled: &compiled,
+            model: &model,
+            steps_fired: &steps_fired,
+            search_full: &search_full,
+            search_por: &search_por,
+        },
+    );
     Ok(())
 }
 
