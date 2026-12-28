@@ -150,7 +150,7 @@ Object and view reads remain under `/v1`.
 
 ## RivetKit upgrades
 
-RivetKit is pinned at `=3.1.1` (`RIVETKIT_VERSION` in `src/config.rs`). A RivetKit upgrade ships only with a Norn storage version bump; the host admits cells from `ADMISSION_FLOOR` in append-only `RIVETKIT_CHANNEL` (checked by `norn-gate rivetkit-channel --require-lock`) and refuses older or newer stamps. Rollback across RivetKit versions requires backup/PITR restore.
+RivetKit is pinned at `=3.1.1` (`RIVETKIT_VERSION` and `RIVETKIT_FORMAT` in `src/config.rs`). Every change to `rivetkit`, `rivetkit-core` or `sqlite-embedded` in `Cargo.lock` raises both numbers and appends one matching entry to `RIVETKIT_CHANNEL`; earlier entries never change (checked by `norn-gate rivetkit-channel --require-lock`). `RIVETKIT_FORMAT` is checked only in the source. It isn't written to a store, and Norn's `STORAGE_VERSION` stays separate. Rollback across RivetKit versions requires backup/PITR restore.
 
 ## Not covered yet
 
