@@ -2,7 +2,7 @@ import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { Arbitrary, between, checkProperty, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
-import { LIVE_CHANGES_PROTOCOL, LiveClient, type LiveRefusal, type LiveSnapshot } from "@norn/sdk/legacy/live"
+import { LIVE_CHANGES_PROTOCOL, LiveClient, type LiveRefusal, type LiveSnapshot } from "@norn/sdk"
 import { parseExactJson } from "../src/exact-json.ts"
 import { FakeSocket, harness } from "./live-fixtures.ts"
 

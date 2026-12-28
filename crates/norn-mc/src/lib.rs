@@ -3,6 +3,7 @@
 
 mod bitset;
 mod compact;
+mod compact_core;
 mod explore;
 mod liveness;
 mod model;

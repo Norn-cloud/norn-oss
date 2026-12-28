@@ -13,7 +13,7 @@ const Version = Schema.Number.check(Schema.isInt(),Schema.isGreaterThan(0))
 const Kind = Schema.Literals(["text","int","bool","enum","date","instant","decimal","currency"])
 const Scope = Schema.Literals(["record","setup","import"])
 const Destination = Schema.Literals(["record","queue"])
-export const WorkBindingSchema = Schema.Struct({
+const WorkBindingSchema = Schema.Struct({
   action:Text,scope:Scope,after:Destination,
   ids:Schema.Array(Name).check(Schema.isMinLength(1),Schema.isMaxLength(32)),roles:Names.check(Schema.isMinLength(1)),
   inputs:Schema.Array(Schema.Struct({name:Name,kind:Kind})),

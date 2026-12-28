@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from controls import resolve_norn_cell_library
+from controls import parse_mode, resolve_norn_cell_library
 
 
 def artifact(name, *filenames):
@@ -69,6 +69,15 @@ class ResolveNornCellLibraryTests(unittest.TestCase):
                 search,
                 ["-L", f"dependency={root}", "-L", f"dependency={deps}"],
             )
+
+
+class ParseModeTests(unittest.TestCase):
+    def test_accepts_known_modes_and_rejects_unknown_flags(self):
+        self.assertEqual(parse_mode(["--formal"]), "formal")
+        self.assertEqual(parse_mode(["--runtime"]), "runtime")
+        for invalid in ([], ["--all"], ["--unknown"], ["--formal", "--runtime"], ["formal"]):
+            with self.assertRaises(ValueError):
+                parse_mode(invalid)
 
 
 if __name__ == "__main__":

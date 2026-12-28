@@ -29,6 +29,7 @@ import {
   REPO,
   SHARD_1_CRATES,
   affectedQueryEnv,
+  assertCargoTreeFeatureParity,
   canUseDocsChecks,
   cargoArgs,
   compilerSessions,
@@ -37,9 +38,11 @@ import {
   loadPlan,
   mbxBypassWarnings,
   mbxRemoteCacheWarning,
+  parseCargoTreeFeatures,
   plannedSelection,
   privateSuiteOwner,
   readCompilerSessions,
+  runAffected,
   shardPackages,
   splitCell,
   taskArchives,
@@ -446,7 +449,11 @@ describe("SelectionCorrectness", () => {
                 const ws = subsetFromMask(universe, wsMask).sort()
                 writeFile(root, "Cargo.toml", `[workspace]\nmembers = [${ws.map(n => JSON.stringify(`crates/${n}`)).join(", ")}]\n`)
                 const chosen = subsetFromMask(ws, selMask)
-                const res = yield* Effect.result(cargoArgs((injectUnknown ? [...chosen, "no-such-crate"] : chosen).join(" "), root, shard))
+                const res = yield* Effect.result(
+                  cargoArgs((injectUnknown ? [...chosen, "no-such-crate"] : chosen).join(" "), root, shard, {
+                    resolveFeatures: () => Effect.succeed(new Map(ws.map(p => [p, []]))),
+                  }),
+                )
                 if (Result.isFailure(res)) return { refused: true as const }
                 const activeSet = new Set(chosen.length > 0 ? chosen : ws)
                 const s1 = yield* shardPackages(activeSet, "shard-1")
@@ -459,6 +466,199 @@ describe("SelectionCorrectness", () => {
           { runs: 100 },
         )
       }),
+    ))
+
+  test("parseCargoTreeFeatures and cargoArgs emit active-only features, skip cargo tree on full runs, and fail closed", () =>
+    Effect.runPromise(
+      withTempDir("aff-cargo-tree-", root =>
+        Effect.gen(function* () {
+          const parsed = yield* parseCargoTreeFeatures(
+            [
+              "norn-api v0.1.0 (/repo/crates/norn-api)|datafusion,default,http-server,native,scenario-harness",
+              "",
+              "norn-cell v0.1.0 (/repo/crates/norn-cell)|counters,default,fault-injection,native (*)",
+              "norn-cli v0.1.0 (/repo/crates/norn-cli)|default",
+              "norn-ir v0.1.0 (/repo/crates/norn-ir)|counters",
+              "norn-checker v0.1.0 (/repo/crates/norn-checker)|",
+              "norn-cell v0.1.0 (/repo/crates/norn-cell)|native,extra",
+              "norn-pipe v0.1.0 (/tmp/pipe|path/a|b/crates/norn-pipe)|alpha,beta",
+              "norn-pipe-empty v0.1.0 (/tmp/pipe|path/crates/norn-pipe-empty)|",
+              "",
+            ].join("\n"),
+          )
+          assert.deepEqual(parsed.get("norn-api"), ["datafusion", "default", "http-server", "native", "scenario-harness"])
+          assert.deepEqual(parsed.get("norn-cell"), ["counters", "default", "extra", "fault-injection", "native"])
+          assert.deepEqual(parsed.get("norn-cli"), ["default"])
+          assert.deepEqual(parsed.get("norn-ir"), ["counters"])
+          assert.deepEqual(parsed.get("norn-checker"), [])
+          assert.deepEqual(parsed.get("norn-pipe"), ["alpha", "beta"])
+          assert.deepEqual(parsed.get("norn-pipe-empty"), [])
+
+          for (const bad of ["norn-api v0.1.0 without-pipe", "|only-features", "   |missing-pkg"]) {
+            const badRes = yield* Effect.result(parseCargoTreeFeatures(bad))
+            assert(Result.isFailure(badRes), `expected parseCargoTreeFeatures(${JSON.stringify(bad)}) to fail`)
+          }
+
+          const universe = ["norn-api", "norn-cell", "norn-cli", "norn-ir"] as const
+          writeFile(
+            root,
+            "Cargo.toml",
+            `[workspace]\nmembers = [${universe.map(n => JSON.stringify(`crates/${n}`)).join(", ")}]\n`,
+          )
+          for (const name of universe) {
+            writeFile(root, `crates/${name}/Cargo.toml`, `[package]\nname = "${name}"\n`)
+          }
+
+          const devMap = new Map<string, readonly string[]>([
+            ["norn-api", ["datafusion", "default", "http-server", "native", "scenario-harness"]],
+            ["norn-cell", ["counters", "default", "fault-injection", "native"]],
+            ["norn-cli", ["default"]],
+            ["norn-ir", ["counters"]],
+          ])
+          const noDevMap = new Map<string, readonly string[]>([
+            ["norn-api", ["datafusion", "default", "http-server", "native", "scenario-harness"]],
+            ["norn-cell", ["default", "native"]],
+            ["norn-cli", ["default"]],
+            ["norn-ir", []],
+          ])
+
+          let calls = 0
+          const resolver = (_r: string, includeDev: boolean) => {
+            calls += 1
+            return Effect.succeed(includeDev ? devMap : noDevMap)
+          }
+
+          const fullArgs = yield* cargoArgs("", root, "all", { resolveFeatures: resolver })
+          assert.deepEqual(fullArgs, ["--workspace"])
+          assert.equal(calls, 0)
+
+          const apiDev = yield* cargoArgs("norn-api", root, "all", { includeDev: true, resolveFeatures: resolver })
+          assert.equal(calls, 1)
+          assert.deepEqual(apiDev, [
+            "--workspace",
+            "--exclude", "norn-cell",
+            "--exclude", "norn-cli",
+            "--exclude", "norn-ir",
+            "--features", "norn-api/datafusion,norn-api/http-server,norn-api/native,norn-api/scenario-harness",
+          ])
+
+          const irDev = yield* cargoArgs("norn-ir", root, "all", { includeDev: true, resolveFeatures: resolver })
+          assert.deepEqual(irDev.slice(-2), ["--features", "norn-ir/counters"])
+
+          const irNoDev = yield* cargoArgs("norn-ir", root, "all", { includeDev: false, resolveFeatures: resolver })
+          assert(!irNoDev.includes("--features"))
+
+          const cliOnly = yield* cargoArgs("norn-cli", root, "all", { includeDev: true, resolveFeatures: resolver })
+          assert(!cliOnly.includes("--features"))
+
+          const missingCrate = yield* Effect.result(
+            cargoArgs("norn-api", root, "all", {
+              resolveFeatures: () => Effect.succeed(new Map([["norn-cli", ["default"]]])),
+            }),
+          )
+          assert(Result.isFailure(missingCrate))
+
+          const resolverFails = yield* Effect.result(
+            cargoArgs("norn-api", root, "all", {
+              resolveFeatures: () => Effect.fail(new ScriptError({ message: "boom", exitCode: 1 })),
+            }),
+          )
+          assert(Result.isFailure(resolverFails))
+
+          const badFlag = yield* Effect.result(runAffected(["cargo-args", "--unknown-flag"], { root, env: {} }))
+          assert(Result.isFailure(badFlag))
+          assert(badFlag.failure instanceof ScriptError)
+          assert.equal(badFlag.failure.exitCode, 2)
+
+          const seenIncludeDev: boolean[] = []
+          const captureStdout = <A, E>(eff: Effect.Effect<A, E>) =>
+            Effect.gen(function* () {
+              let out = ""
+              const origWrite = process.stdout.write.bind(process.stdout)
+              process.stdout.write = ((chunk: string | Uint8Array) => {
+                out += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8")
+                return true
+              }) as typeof process.stdout.write
+              const value = yield* Effect.ensuring(
+                eff,
+                Effect.sync(() => {
+                  process.stdout.write = origWrite
+                }),
+              )
+              return { value, stdout: out }
+            })
+          const cliDev = yield* captureStdout(
+            runAffected(["cargo-args"], {
+              root,
+              env: { NORN_CI_CRATES: "norn-ir" },
+              resolveFeatures: (_r, includeDev) => {
+                seenIncludeDev.push(includeDev)
+                return Effect.succeed(includeDev ? devMap : noDevMap)
+              },
+            }),
+          )
+          assert.equal(cliDev.value, 0)
+          assert.deepEqual(cliDev.stdout.trim().split("\n"), [
+            "--workspace",
+            "--exclude",
+            "norn-api",
+            "--exclude",
+            "norn-cell",
+            "--exclude",
+            "norn-cli",
+            "--features",
+            "norn-ir/counters",
+          ])
+          const cliNoDev = yield* captureStdout(
+            runAffected(["cargo-args", "--no-dev"], {
+              root,
+              env: { NORN_CI_CRATES: "norn-ir" },
+              resolveFeatures: (_r, includeDev) => {
+                seenIncludeDev.push(includeDev)
+                return Effect.succeed(includeDev ? devMap : noDevMap)
+              },
+            }),
+          )
+          assert.equal(cliNoDev.value, 0)
+          assert.deepEqual(cliNoDev.stdout.trim().split("\n"), [
+            "--workspace",
+            "--exclude",
+            "norn-api",
+            "--exclude",
+            "norn-cell",
+            "--exclude",
+            "norn-cli",
+          ])
+          assert.deepEqual(seenIncludeDev, [true, false])
+
+          const expectedParityMap = new Map<string, readonly string[]>([
+            ["norn-api", ["native"]],
+            ["norn-ir", []],
+            ["norn-cli", []],
+          ])
+          yield* assertCargoTreeFeatureParity(
+            expectedParityMap,
+            new Set(["norn-api", "norn-ir"]),
+            new Map<string, readonly string[]>([
+              ["norn-api", ["native"]],
+              ["norn-ir", []],
+            ]),
+            "exact match",
+          )
+          const wrongMembership = yield* Effect.result(
+            assertCargoTreeFeatureParity(
+              expectedParityMap,
+              new Set(["norn-api", "norn-ir"]),
+              new Map<string, readonly string[]>([
+                ["norn-api", ["native"]],
+                ["norn-cli", []],
+              ]),
+              "equal cardinality wrong membership",
+            ),
+          )
+          assert(Result.isFailure(wrongMembership))
+        }),
+      ),
     ))
 
   test("affectedQueryEnv strips task inputEnv keys, isDocsOnly enforces markdown exclusions, and loadPlan short-circuits shared", () =>
@@ -1102,6 +1302,74 @@ describe("GraphDrift", () => {
           ),
           null,
         )
+        assert.equal(
+          mbxRemoteCacheWarning(
+            [
+              {
+                hits: 0,
+                misses: 0,
+                unconsulted: 1187,
+                downloadedBytes: 0,
+                uploadedBytes: 4_033_000_000,
+                remoteFailures: 1,
+                remoteSkipped: 0,
+              },
+            ],
+            { remoteEnabled: true, remoteMode: "read-write", namespace: "norn-oss-native-2" },
+          ),
+          null,
+        )
+        assert.equal(
+          mbxRemoteCacheWarning(
+            [
+              {
+                hits: 0,
+                misses: 0,
+                unconsulted: 1187,
+                downloadedBytes: 0,
+                uploadedBytes: 1_000_000,
+                remoteFailures: 600,
+                remoteSkipped: 0,
+              },
+            ],
+            { remoteEnabled: true, remoteMode: "read-write", namespace: "norn-oss-native-2" },
+          ) !== null,
+          true,
+        )
+        assert.equal(
+          mbxRemoteCacheWarning(
+            [
+              {
+                hits: 0,
+                misses: 0,
+                unconsulted: 1187,
+                downloadedBytes: 0,
+                uploadedBytes: 0,
+                remoteFailures: 1,
+                remoteSkipped: 0,
+              },
+            ],
+            { remoteEnabled: true, remoteMode: "read-write", namespace: "norn-oss-native-2" },
+          ) !== null,
+          true,
+        )
+        assert.equal(
+          mbxRemoteCacheWarning(
+            [
+              {
+                hits: 0,
+                misses: 10,
+                unconsulted: 500,
+                downloadedBytes: 0,
+                uploadedBytes: 0,
+                remoteFailures: 8,
+                remoteSkipped: 0,
+              },
+            ],
+            { remoteEnabled: true, remoteMode: "read-only", namespace: "norn-oss-native-2" },
+          ) !== null,
+          true,
+        )
 
         yield* checkProperty(
           "mbxRemoteCacheWarning is silent when disabled or failure-free and never emits control characters",
@@ -1325,6 +1593,7 @@ describe("GraphDrift", () => {
           mbxBypassWarnings([
             { session: "nan", hits: 0, misses: 0, unconsulted: 0, bypasses: Number.NaN, topBypassReason: null },
             { session: "frac", hits: 0, misses: 0, unconsulted: 0, bypasses: 12.5, topBypassReason: null },
+            { session: "unavail", hits: 0, misses: 0, unconsulted: 0, bypasses: null, topBypassReason: null },
           ]),
           [],
         )
@@ -1338,14 +1607,14 @@ describe("GraphDrift", () => {
                 version: 6,
                 session_duration_ns: 1_000_000_000,
                 hits: 0,
-                misses: 0,
+                misses: 15,
                 unconsulted: 0,
                 prefetched_actions: 0,
                 downloaded_bytes: 0,
                 uploaded_bytes: 0,
                 predictions_loaded: 0,
-                remote_manifest_lookups: 0,
-                remote_failures: 0,
+                remote_manifest_lookups: 15,
+                remote_failures: 12,
                 remote_skipped: 0,
                 bypasses: { "unknown-codegen-option": -1 },
               }),
@@ -1397,14 +1666,27 @@ describe("GraphDrift", () => {
               }),
             )
             const sessions = readCompilerSessions(root)
-            assert.equal(sessions.length, 2)
+            assert.equal(sessions.length, 3)
             assert.equal(sessions[0]!.session, "cell")
             assert.equal(sessions[0]!.bypasses, 0)
             assert.equal(sessions[0]!.topBypassReason, null)
-            assert.equal(sessions[1]!.session, "shard-1")
-            assert.equal(sessions[1]!.bypasses, 342)
-            assert.equal(sessions[1]!.topBypassReason, "unknown-codegen-option")
+            assert.equal(sessions[1]!.session, "checker")
+            assert.equal(sessions[1]!.bypasses, null)
+            assert.equal(sessions[1]!.topBypassReason, null)
+            assert.equal(sessions[1]!.remoteFailures, 12)
+            assert(
+              mbxRemoteCacheWarning([sessions[1]!], {
+                remoteEnabled: true,
+                remoteMode: "read-only",
+                namespace: "norn-oss-checks",
+              })?.includes("12 failures"),
+            )
+            assert.deepEqual(mbxBypassWarnings([sessions[1]!]), [])
+            assert.equal(sessions[2]!.session, "shard-1")
+            assert.equal(sessions[2]!.bypasses, 342)
+            assert.equal(sessions[2]!.topBypassReason, "unknown-codegen-option")
             const summary = compilerSessions(root, { remoteEnabled: true, remoteMode: "read-write", namespace: "norn-oss-native-1" })
+            assert(summary.some(line => line.includes("| checker | 1.0 | 0 | 15 | 0 | n/a |")))
             const markerIdx = summary.indexOf("> [!WARNING]")
             assert(markerIdx >= 0)
             assert(summary[markerIdx + 1]!.startsWith("> mbx remote cache degraded (norn-oss-native-1, mode=read-write):"))
@@ -1594,17 +1876,54 @@ describe("GraphDrift", () => {
             }
             break
           }
+          const allowAngles =
+            /^(?:(?:pub(?:\s*\([^)]*\))?|default|const|async|unsafe|extern)\s+)*(?:(?:fn|impl|trait|mod|struct|enum)\b|union\s+(?!if\b)[A-Za-z_][A-Za-z0-9_]*\s*(?:<|\{|where\b))/.test(
+              codeOnly.slice(i),
+            )
           let parenDepth = 0
           let bracketDepth = 0
+          let angleDepth = 0
+          let innerBraceDepth = 0
           while (i < codeOnly.length) {
             const ch = codeOnly[i]!
+            const prev = i > 0 ? codeOnly[i - 1]! : ""
             if (ch === "(") parenDepth += 1
             else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1)
             else if (ch === "[") bracketDepth += 1
             else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1)
-            else if (parenDepth === 0 && bracketDepth === 0) {
-              if (ch === "{") break
-              if (ch === ";" || ch === "," || ch === "}") return null
+            else if (ch === "{") {
+              if (parenDepth === 0 && bracketDepth === 0 && angleDepth === 0 && innerBraceDepth === 0) break
+              innerBraceDepth += 1
+            } else if (ch === "}") {
+              if (innerBraceDepth > 0) innerBraceDepth -= 1
+              else if (parenDepth === 0 && bracketDepth === 0 && angleDepth === 0) return null
+            } else if (
+              allowAngles &&
+              parenDepth === 0 &&
+              bracketDepth === 0 &&
+              innerBraceDepth === 0 &&
+              ch === "<"
+            ) {
+              angleDepth += 1
+            } else if (
+              allowAngles &&
+              parenDepth === 0 &&
+              bracketDepth === 0 &&
+              innerBraceDepth === 0 &&
+              ch === ">" &&
+              prev !== "-" &&
+              prev !== "=" &&
+              angleDepth > 0
+            ) {
+              angleDepth -= 1
+            } else if (
+              parenDepth === 0 &&
+              bracketDepth === 0 &&
+              angleDepth === 0 &&
+              innerBraceDepth === 0 &&
+              (ch === ";" || ch === ",")
+            ) {
+              return null
             }
             i += 1
           }
@@ -1820,8 +2139,16 @@ describe("GraphDrift", () => {
           "crates/norn-api/src/sample.rs",
           [
             "#[cfg(test)] mod t { const A: &str = include_str!(\"../../../README.md\"); }",
+            "#[test] fn t_res() -> Result<(), ()> { let _ = include_str!(\"../../../README.md\"); Ok(()) }",
             "#[cfg(not(test))] const B: &str = include_str![\"../../../README.md\",];",
             "fn m(x: u8) -> &'static str { match x { #[cfg(test)] 0 => \"a\", _ => { include_str!{\"../../../README.md\"} } } }",
+            "fn m_cmp(x: u8) -> bool { match x { #[cfg(test)] 0 => x < 1, _ if x > 2 => { let _ = include_str!(\"../../../README.md\"); true } } }",
+            "fn m_guard(n: u8) -> u8 { match n { #[cfg(test)] n if n < 3 => 1, n if n > 7 => { let _ = include_str!(\"../../../README.md\"); 2 }, _ => 0 } }",
+            "fn m_union(union: u8) -> u8 { match union { #[cfg(test)] union if union < 3 => 1, n if n > 7 => { let _ = include_str!(\"../../../README.md\"); 2 }, _ => 0 } }",
+            "#[cfg(test)] fn helper(_: &[u8; 1 << 10]) -> &'static str { include_str!(\"../../../README.md\") } fn shift_prod(x: u8) -> &'static str { if (x >> 1) != 0 { include_str!(\"../../../README.md\") } else { \"\" } }",
+            "#[cfg(test)] fn const_gen() -> Flag<{ 1 < 2 }> { Flag } fn after_const_gen(x: i32) -> &'static str { if x > 0 { include_str!(\"../../../README.md\") } else { \"\" } }",
+            "#[test] fn assoc<T: Trait>() -> Result<<T as Trait>::Item, ()> { let _ = include_str!(\"../../../README.md\"); Ok(todo!()) }",
+            "#[cfg(test)] const CMP: bool = 1 < 2; fn after_cmp() -> &'static str { include_str!(\"../../../README.md\") }",
             "const FAKE: &str = r#\"include_str!(\"../../../nonexistent.txt\")\"#;",
           ].join("\n"),
         )
@@ -1830,7 +2157,16 @@ describe("GraphDrift", () => {
           syntheticRust.resolved.map(r => [r.target, r.inTest]),
           [
             ["README.md", true],
+            ["README.md", true],
             ["README.md", false],
+            ["README.md", false],
+            ["README.md", false],
+            ["README.md", false],
+            ["README.md", false],
+            ["README.md", true],
+            ["README.md", false],
+            ["README.md", false],
+            ["README.md", true],
             ["README.md", false],
           ],
         )
@@ -1897,17 +2233,23 @@ describe("GraphDrift", () => {
         }
 
         const matchesMoonInputs = (filePath: string, expandedPatterns: readonly string[]): boolean => {
-          let matched = false
+          let matchedPositive = false
           for (const raw of expandedPatterns) {
             const negated = raw.startsWith("!")
             const pattern = negated ? raw.slice(1) : raw
             if (new Bun.Glob(pattern).match(filePath)) {
-              matched = !negated
+              if (negated) return false
+              matchedPositive = true
             }
           }
-          return matched
+          return matchedPositive
         }
 
+        assert.equal(matchesMoonInputs("a/b.ts", ["!a/b.ts", "a/**/*.ts"]), false)
+        assert.equal(matchesMoonInputs("a/c.ts", ["!a/b.ts", "a/**/*.ts"]), true)
+        assert.equal(matchesMoonInputs("a/b.ts", ["a/**/*.ts", "!a/b.ts"]), false)
+
+        const rawTaskInputs = new Map<string, { readonly projectRel: string; readonly inputs: readonly string[] }>()
         const taskInputs = new Map<string, readonly string[]>()
         for (const [projectId, projectRel] of Object.entries(workspaceYml.projects)) {
           const ymlPath = projectRel === "." ? "moon.yml" : `${projectRel}/moon.yml`
@@ -1918,7 +2260,9 @@ describe("GraphDrift", () => {
           }
           for (const [taskName, def] of Object.entries(doc.tasks ?? {})) {
             if (Array.isArray(def.inputs)) {
-              taskInputs.set(`${projectId}:${taskName}`, expandInputs(def.inputs, projectRel, true))
+              const taskId = `${projectId}:${taskName}`
+              rawTaskInputs.set(taskId, { projectRel, inputs: def.inputs })
+              taskInputs.set(taskId, expandInputs(def.inputs, projectRel, true))
             }
           }
         }
@@ -1983,35 +2327,86 @@ describe("GraphDrift", () => {
           }
         }
 
-        const tsTaskSpecs: readonly { readonly projectDir: string; readonly taskId: string }[] = [
-          { projectDir: "tools/norn-ts", taskId: "authoring:typecheck" },
-          { projectDir: "tools/norn-ts", taskId: "authoring:lint" },
-          { projectDir: "tools/norn-ts", taskId: "authoring:suite" },
-          { projectDir: "packages/norn-sdk", taskId: "sdk:lint" },
-          { projectDir: "packages/norn-sdk", taskId: "sdk:test" },
-          { projectDir: "packages/norn-reconcile", taskId: "reconcile:test" },
-          { projectDir: "apps/studio", taskId: "studio:ui-gates" },
+        const tsTaskSpecs: readonly {
+          readonly projectDir: string
+          readonly taskId: string
+          readonly rootGlobs: readonly string[]
+        }[] = [
+          {
+            projectDir: "tools/norn-ts",
+            taskId: "authoring:typecheck",
+            rootGlobs: ["src/**/*.ts", "test/**/*.ts", "templates/agent-v2/**/*.ts", "test-policy.ts"],
+          },
+          {
+            projectDir: "tools/norn-ts",
+            taskId: "authoring:lint",
+            rootGlobs: ["src/**/*.ts", "test/**/*.ts", "templates/agent-v2/**/*.ts", "test-policy.ts"],
+          },
+          {
+            projectDir: "tools/norn-ts",
+            taskId: "authoring:suite",
+            rootGlobs: ["src/**/*.ts", "test/**/*.ts", "templates/agent-v2/**/*.ts"],
+          },
+          {
+            projectDir: "packages/norn-sdk",
+            taskId: "sdk:lint",
+            rootGlobs: ["src/**/*.ts"],
+          },
+          {
+            projectDir: "packages/norn-sdk",
+            taskId: "sdk:test",
+            rootGlobs: ["/scripts/ci/sdk-tests.ts", "src/**/*.ts", "test/**/*.ts"],
+          },
+          {
+            projectDir: "packages/norn-reconcile",
+            taskId: "reconcile:test",
+            rootGlobs: ["/scripts/ci/reconcile-tests.ts", "src/**/*.ts", "test/**/*.ts"],
+          },
+          {
+            projectDir: "apps/studio",
+            taskId: "studio:ui-gates",
+            rootGlobs: ["scripts/check-studio-ui.ts", "scripts/check-studio-surfaces.ts", "test/studio-ui-gates.test.ts"],
+          },
         ]
         const tsFileRe = /\.(?:ts|tsx|mts|js|mjs)$/
 
-        for (const spec of tsTaskSpecs) {
-          const pats = taskInputs.get(spec.taskId)
-          assert(pats !== undefined, `missing Moon task inputs for ${spec.taskId}`)
+        const findTsTaskInputGaps = (
+          spec: (typeof tsTaskSpecs)[number],
+          pats: readonly string[],
+        ): readonly string[] => {
+          const taskGaps = new Set<string>()
+          const rootPatterns = spec.rootGlobs.map(glob =>
+            glob.startsWith("/") ? glob.slice(1) : `${spec.projectDir}/${glob}`,
+          )
+          const matchedPerPattern = rootPatterns.map(() => 0)
           const visited = new Set<string>()
           const queue: string[] = []
           for (const filePath of trackedFiles) {
-            if (!filePath.startsWith(`${spec.projectDir}/`) || !tsFileRe.test(filePath)) continue
-            if (!matchesMoonInputs(filePath, pats)) continue
+            if (!tsFileRe.test(filePath)) continue
+            let matchedRoot = false
+            for (let idx = 0; idx < rootPatterns.length; idx += 1) {
+              if (new Bun.Glob(rootPatterns[idx]!).match(filePath)) {
+                matchedPerPattern[idx] = (matchedPerPattern[idx] ?? 0) + 1
+                matchedRoot = true
+              }
+            }
+            if (!matchedRoot) continue
+            if (!matchesMoonInputs(filePath, pats)) {
+              taskGaps.add(`${spec.taskId} missing root ${filePath}`)
+            }
             visited.add(filePath)
             queue.push(filePath)
+          }
+          for (let idx = 0; idx < rootPatterns.length; idx += 1) {
+            assert((matchedPerPattern[idx] ?? 0) > 0, `${spec.taskId} root glob ${spec.rootGlobs[idx]} matched 0 files`)
           }
           while (queue.length > 0) {
             const current = queue.shift()!
             if (!tsFileRe.test(current)) continue
             const raw = readFileSync(join(REPO, current), "utf8")
             for (const target of extractTsRelativeImports(current, raw)) {
-              if (!target.startsWith(`${spec.projectDir}/`) && !matchesMoonInputs(target, pats)) {
-                recordGap(`${spec.taskId} missing ${target} (imported by ${current})`)
+              if (!matchesMoonInputs(target, pats)) {
+                taskGaps.add(`${spec.taskId} missing ${target} (imported by ${current})`)
               }
               if (!visited.has(target)) {
                 visited.add(target)
@@ -2019,7 +2414,29 @@ describe("GraphDrift", () => {
               }
             }
           }
+          return [...taskGaps].sort()
         }
+
+        for (const spec of tsTaskSpecs) {
+          const pats = taskInputs.get(spec.taskId)
+          assert(pats !== undefined, `missing Moon task inputs for ${spec.taskId}`)
+          for (const gap of findTsTaskInputGaps(spec, pats)) {
+            recordGap(gap)
+          }
+        }
+
+        const sdkTestSpec = tsTaskSpecs.find(s => s.taskId === "sdk:test")!
+        const sdkTestRaw = rawTaskInputs.get("sdk:test")!
+        const sdkTestWithoutTsGroup = expandInputs(
+          sdkTestRaw.inputs.filter(entry => entry !== "group://typescript"),
+          sdkTestRaw.projectRel,
+          true,
+        )
+        const droppedRootGaps = findTsTaskInputGaps(sdkTestSpec, sdkTestWithoutTsGroup)
+        assert(
+          droppedRootGaps.includes("sdk:test missing tools/norn-ts/src/client/index.ts (imported by packages/norn-sdk/test/live.test.ts)"),
+          `expected removing group://typescript from sdk:test to flag tools/norn-ts/src/client/index.ts, got: ${droppedRootGaps.join(", ")}`,
+        )
 
         assert.deepEqual([...gaps].sort(), [])
       }),

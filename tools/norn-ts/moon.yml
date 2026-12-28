@@ -17,7 +17,6 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
-      - "test-budget.ts"
       - "test-policy.ts"
       - "/registry/core/artifacts/std.value_types.entity.json"
     deps:
@@ -29,7 +28,6 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
-      - "test-budget.ts"
       - "test-policy.ts"
       - "/registry/core/artifacts/std.value_types.entity.json"
       - "/tools/lint/oxlint.json"

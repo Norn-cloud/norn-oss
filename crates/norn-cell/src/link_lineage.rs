@@ -8,30 +8,6 @@ use crate::store::{FactWriteRow, LinkChange};
 use crate::system::LINK_MARKINGS;
 use crate::write::Writer;
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct HostLinkContext<'a> {
-    pub(crate) cleared_markings: Option<&'a BTreeSet<String>>,
-    pub(crate) link_reads: &'a [norn_kernel::LinkReadExpectation],
-}
-
-impl<'a> HostLinkContext<'a> {
-    pub(crate) const fn new(
-        cleared_markings: Option<&'a BTreeSet<String>>,
-        link_reads: &'a [norn_kernel::LinkReadExpectation],
-    ) -> Self {
-        Self {
-            cleared_markings,
-            link_reads,
-        }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct WriterLinkContext<'a> {
-    pub(crate) cleared_markings: Option<&'a BTreeSet<String>>,
-    pub(crate) extra_read_markings: BTreeSet<String>,
-}
-
 fn endpoint_lineage<E: SqlEngine>(
     writer: &Writer<'_, E>,
     object_type: &str,

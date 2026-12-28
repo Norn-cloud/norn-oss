@@ -240,8 +240,7 @@ export function checkBudget(counts: UiCounts, allowed: UiTally, base: UiTally | 
   return errors
 }
 
-if (import.meta.main) {
-  const args = process.argv.slice(2)
+export function checkUiLint(args: string[] = []) {
   const flag = (name: string) => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1] }
   const policyPath = resolve(flag("--policy") ?? join(import.meta.dir, "../ui-policy.json"))
   const root = dirname(policyPath)
@@ -263,3 +262,5 @@ if (import.meta.main) {
   const sum = total(counts)
   console.log(`ui lint: ${Object.keys(counts).length} contracts, ${sum.px}/${allowed.px} literal px sizes, ${sum.styles}/${allowed.styles} private style blocks`)
 }
+
+if (import.meta.main) checkUiLint(process.argv.slice(2))

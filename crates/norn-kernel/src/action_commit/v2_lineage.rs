@@ -169,7 +169,6 @@ pub(super) fn proof<E, C, I>(
         event_count: commit.events.len(),
         effect_count: commit.effects.len(),
         laws_digest,
-        cleared_link_markings: BTreeSet::new(),
         action_call_markings: BTreeSet::new(),
         result_sources: None,
     })

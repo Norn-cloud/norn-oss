@@ -277,6 +277,145 @@ fn a_later_marking_covers_reviews_and_repeated_reveals(tc: hegel::TestCase) {
     );
 }
 
+fn card_replaced(documents: &[Value]) -> Result<Vec<Value>, Failure> {
+    let given = json!(documents).to_string();
+    let replaced = given.replace(r#""sample.Card""#, r#""sample.Note""#);
+    assert_ne!(given, replaced);
+    Ok(serde_json::from_str(&replaced)?)
+}
+
+fn card_unmarked(marked: &[Value]) -> Result<Vec<Value>, Failure> {
+    let mut returned = marked.to_vec();
+    for plain in documents(None)? {
+        let id = plain["artifactId"].as_str().unwrap_or_default();
+        if ["sample.Card.entity", "sample.Carded.entity"].contains(&id) {
+            let held = returned
+                .iter_mut()
+                .find(|document| document["artifactId"] == plain["artifactId"])
+                .ok_or("no card")?;
+            *held = plain;
+        }
+    }
+    assert_ne!(returned, marked);
+    Ok(returned)
+}
+
+fn holds_second(stored: &Path, object: &str) -> Result<bool, Failure> {
+    let markings = kept(stored)?.model().definition_markings(object)?;
+    Ok(markings.values().flatten().any(|label| label == SECOND))
+}
+
+fn answered_for_the_card(place: Place, refused: &str, named: &str) {
+    let rule = "install brings back object types with saved versions";
+    let own = refused.contains(rule) && refused.contains(named);
+    let other = ["removes effective marking", "sample.Scan"];
+    let other = other.iter().any(|text| refused.contains(text));
+    assert!(own && !other, "{place:?}: {rule} {named}: {refused}");
+}
+
+fn without_cost(documents: &[Value]) -> Result<Vec<Value>, Failure> {
+    let mut left = documents.to_vec();
+    let card = left
+        .iter_mut()
+        .find(|document| document["artifactId"] == "sample.Card.entity")
+        .ok_or("no card")?;
+    card.pointer_mut("/payload/objectType/properties")
+        .and_then(Value::as_array_mut)
+        .ok_or("no fields")?
+        .retain(|field| field["id"] != "cost");
+    let _cost = card
+        .pointer_mut("/payload/extensions/norn.v2~11.0.0/object/properties")
+        .and_then(Value::as_object_mut)
+        .ok_or("no form")?
+        .remove("cost");
+    Ok(left)
+}
+
+fn returned(place: Place, cost: i64, used: bool) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("sample.sqlite");
+    let marked = documents(Some(place))?;
+    drop(opened(&stored, &documents(None)?)?);
+    if used {
+        filled(&stored, &[], &card(cost, 10))?;
+    }
+    drop(opened(&stored, &marked)?);
+    if used {
+        let removed = FactWriteRow::Delete {
+            object_type: "sample.Card".to_owned(),
+            key: "c1".to_owned(),
+        };
+        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(20);
+        filled(
+            &stored,
+            &[],
+            &writes(demo_scope().key(), time, vec![removed]),
+        )?;
+    }
+    drop(opened(&stored, &card_replaced(&marked)?)?);
+    let plain = opened(&stored, &card_unmarked(&marked)?).map(drop);
+    if !used {
+        plain?;
+        let scan = holds_second(&stored, "sample.Scan")?;
+        let card = holds_second(&stored, "sample.Card")?;
+        assert_eq!((scan, card), (true, false), "{place:?}");
+        return Ok(());
+    }
+    let refused = plain
+        .err()
+        .ok_or("came back without its marking")?
+        .to_string();
+    let whole = matches!(place, Place::Type | Place::Interface);
+    let at = if whole {
+        "sample.Card"
+    } else {
+        "sample.Card.cost"
+    };
+    answered_for_the_card(place, &refused, &format!("`{SECOND}` on `{at}`"));
+    if place != Place::InterfaceField {
+        let refused = opened(&stored, &without_cost(&marked)?)
+            .err()
+            .ok_or("came back without its marked field")?
+            .to_string();
+        let named = format!("`sample.Card.cost` with `{FIRST}`");
+        answered_for_the_card(place, &refused, &named);
+    }
+    drop(opened(&stored, &marked)?);
+    assert!(holds_second(&stored, "sample.Card")?, "{place:?}");
+    let held = kept(&stored)?
+        .read()
+        .field_and_occurrence_markings(MAIN_WORLD, "sample.Card", "c1", Some(1))?
+        .ok_or("no saved version")?;
+    let (fields, whole) = held;
+    assert!(
+        whole.contains(SECOND) || fields["cost"].iter().any(|label| label == SECOND),
+        "{fields:?} {whole:?}"
+    );
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(16))]
+fn a_type_comes_back_with_its_markings(tc: hegel::TestCase) {
+    let place = tc.draw(gs::sampled_from(PLACES.to_vec()));
+    let cost = tc.draw(crate::ints(20_000_i64, 40_000));
+    let used = tc.draw(gs::booleans());
+    assert_eq!(
+        returned(place, cost, used).map_err(|error| error.to_string()),
+        Ok(()),
+        "{place:?} {cost} {used}"
+    );
+}
+
+#[cfg(feature = "native")]
+fn forget(stored: &Path, lost: i64) -> Result<(), Failure> {
+    NativeEngine::open(stored, StoreOptions::default())?.execute(
+        r#"DELETE FROM "_norn_export_journal" WHERE "commit_seq" IN (SELECT "commit_seq"
+            FROM "_norn_export_journal" ORDER BY "commit_seq" DESC LIMIT ?1)"#,
+        &[lost.into()],
+    )?;
+    Ok(())
+}
+
 #[cfg(feature = "native")]
 fn counted(saves: i64, lost: i64) -> Result<Value, Failure> {
     let directory = tempfile::tempdir()?;
@@ -287,11 +426,7 @@ fn counted(saves: i64, lost: i64) -> Result<Value, Failure> {
         filled(&stored, &given, &card(save, tick))?;
         given.clear();
     }
-    NativeEngine::open(&stored, StoreOptions::default())?.execute(
-        r#"DELETE FROM "_norn_export_journal" WHERE "commit_seq" IN (SELECT "commit_seq"
-            FROM "_norn_export_journal" ORDER BY "commit_seq" DESC LIMIT ?1)"#,
-        &[lost.into()],
-    )?;
+    forget(&stored, lost)?;
     let told = norn_api::cell_restore::diagnose_cell(&stored)?;
     let links = told.pointer("/newlyMarkedWithLinks");
     links.cloned().ok_or_else(|| "no links".into())
@@ -313,6 +448,152 @@ fn links_are_counted_only_in_a_history_that_is_proven_in_full(tc: hegel::TestCas
         Ok(expected),
         "{saves} {lost}"
     );
+}
+
+#[cfg(feature = "native")]
+fn only_in_form(documents: &[Value], undeclared: &BTreeSet<&str>) -> Result<Vec<Value>, Failure> {
+    let mut left = documents.to_vec();
+    let card = left
+        .iter_mut()
+        .find(|document| document["artifactId"] == "sample.Card.entity")
+        .ok_or("no card")?;
+    for (own, form) in [
+        (
+            "/payload/objectType",
+            "/payload/extensions/norn.v2~11.0.0/object",
+        ),
+        (
+            "/payload/objectType/properties/0",
+            "/payload/extensions/norn.v2~11.0.0/object/properties/cost",
+        ),
+    ] {
+        let mut held: BTreeSet<String> = BTreeSet::new();
+        for path in [own, form] {
+            let part = card.pointer_mut(path).and_then(Value::as_object_mut);
+            if let Some(markings) = part.ok_or("no part")?.remove("markings") {
+                held.extend(serde_json::from_value::<Vec<String>>(markings)?);
+            }
+        }
+        if !held.is_empty() {
+            card.pointer_mut(form).ok_or("no form")?["markings"] = json!(held);
+        }
+    }
+    left.iter_mut()
+        .find(|document| document["artifactId"] == "sample.markings.entity")
+        .and_then(|document| document.pointer_mut("/payload/markings"))
+        .and_then(Value::as_array_mut)
+        .ok_or("no markings")?
+        .retain(|marking| {
+            marking["id"]
+                .as_str()
+                .is_none_or(|id| !undeclared.contains(id))
+        });
+    left.retain(|document| document.pointer("/payload/markings") != Some(&json!([])));
+    Ok(left)
+}
+
+#[cfg(feature = "native")]
+fn installed_as_given(stored: &Path, documents: &[Value], tick: u64) -> Result<(), Failure> {
+    let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_value(json!(documents))?;
+    let model = norn_api::kernel_set::serving_model(&artifacts)?;
+    let canonical = norn_ir::RuntimeValue::from_json(json!(documents))?.canonical_json()?;
+    let input = crate::cell_fixture::retained(
+        String::from_utf8(canonical)?,
+        "as-given",
+        DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick),
+    );
+    let mut store = kept(stored)?;
+    let version = store.read().active_definitions_version()?;
+    let _installed = store.install_definitions(model, input, version, &demo_scope().key())?;
+    Ok(())
+}
+
+#[cfg(feature = "native")]
+fn listed_again(
+    place: Option<Place>,
+    undeclared: &BTreeSet<&str>,
+    [saved, lost]: [bool; 2],
+) -> Result<usize, Failure> {
+    use norn_cell::{DroppedMarking, HostStore};
+
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("sample.sqlite");
+    let first = documents(place)?;
+    if saved {
+        filled(&stored, &first, &card(1, 10))?;
+    } else {
+        drop(opened(&stored, &first)?);
+    }
+    installed_as_given(&stored, &only_in_form(&first, undeclared)?, 20)?;
+    if lost {
+        forget(&stored, 1)?;
+    }
+    let told = norn_api::cell_restore::diagnose_cell(&stored)?;
+    let told = told.pointer("/markingsToStateAgain").ok_or("not told")?;
+    let found = HostStore::diagnose_store(&stored, None)?.markings_to_state_again;
+    if lost {
+        assert!(found.is_none(), "{found:?}");
+        let reason =
+            "only a part of the cell's history can be proven, so no earlier markings are compared";
+        assert_eq!(told, &json!({"unreadable": reason}));
+        return Ok(0);
+    }
+    let found = found.ok_or("the history isn't proven")??;
+    let stated = [
+        (FIRST, Some("cost")),
+        (SECOND, (place != Some(Place::Type)).then_some("cost")),
+    ];
+    let expected: BTreeSet<DroppedMarking> = stated
+        .into_iter()
+        .filter(|(marking, _)| saved && undeclared.contains(marking))
+        .filter(|(marking, _)| *marking == FIRST || place.is_some())
+        .map(|(marking, property)| DroppedMarking {
+            object_type: "sample.Card".to_owned(),
+            property: property.map(str::to_owned),
+            marking: marking.to_owned(),
+        })
+        .collect();
+    assert_eq!(found, expected, "{place:?} {undeclared:?} {saved}");
+    let listed: Value = found
+        .iter()
+        .map(|entry| {
+            json!({
+                "objectType": entry.object_type,
+                "property": entry.property,
+                "marking": entry.marking,
+            })
+        })
+        .collect();
+    assert_eq!(told, &listed, "{place:?} {undeclared:?} {saved}");
+    Ok(found.len())
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn a_diagnosis_lists_the_markings_to_state_again() -> Result<(), Failure> {
+    let places = [
+        None,
+        Some(Place::Field),
+        Some(Place::Form),
+        Some(Place::Type),
+    ];
+    let mut cases = Vec::new();
+    for place in places {
+        for undeclared in [&[][..], &[FIRST], &[SECOND], &[FIRST, SECOND]] {
+            cases.extend([true, false].map(|saved| (place, undeclared, [saved, false])));
+        }
+    }
+    let both = &[FIRST, SECOND][..];
+    cases.extend([true, false].map(|saved| (Some(Place::Field), both, [saved, true])));
+    let mut with_entries = 0_usize;
+    for (place, undeclared, [saved, lost]) in cases {
+        let undeclared: BTreeSet<&str> = undeclared.iter().copied().collect();
+        let listed = listed_again(place, &undeclared, [saved, lost])
+            .map_err(|error| format!("{place:?} {undeclared:?} {saved} {lost}: {error}"))?;
+        with_entries = with_entries.saturating_add(usize::from(listed > 0));
+    }
+    assert_eq!(with_entries, 11);
+    Ok(())
 }
 
 const DAY_MS: u64 = 86_400_000;
@@ -444,6 +725,8 @@ enum Step {
     Mark(Place),
 }
 
+type Name = (&'static str, &'static str);
+
 const LINKED: ((&str, &str), (&str, &str)) = ((NOTE, "b1"), (CARD, "c1"));
 const RECORDS: [(&str, &str); 7] = [
     (CARD, "c1"),
@@ -500,25 +783,49 @@ fn step(tc: &hegel::TestCase) -> Step {
     }
 }
 
-fn release(stored: &Path, at: usize) -> Result<bool, Failure> {
+fn marked_fields(
+    stored: &Path,
+    (object_type, id): (&str, &str),
+) -> Result<BTreeMap<String, Vec<String>>, Failure> {
+    let found =
+        kept(stored)?
+            .read()
+            .field_and_occurrence_markings(MAIN_WORLD, object_type, id, None)?;
+    let mut fields = found.map_or_default(|(fields, _whole)| fields);
+    fields.retain(|_field, labels| !labels.is_empty());
+    Ok(fields)
+}
+
+fn unmarked(stored: &Path, records: impl Iterator<Item = Name>) -> Result<Records, Failure> {
+    let store = kept(stored)?;
+    let mut free = Records::new();
+    for (object_type, id) in records {
+        let (fields, whole) = store
+            .read()
+            .field_and_occurrence_markings(MAIN_WORLD, object_type, id, None)?
+            .ok_or("no saved record")?;
+        if whole.is_empty() && fields.values().all(Vec::is_empty) {
+            free.insert((object_type, id));
+        }
+    }
+    Ok(free)
+}
+
+fn release(stored: &Path, at: usize, later: bool) -> Result<bool, Failure> {
     let (object_type, id) = RECORDS[at];
-    let property = if matches!(object_type, NOTE | SCAN) {
+    let usual = if matches!(object_type, NOTE | SCAN) {
         "graph"
     } else {
         "cost"
     };
-    let (held, version) = {
-        let store = kept(stored)?;
-        let reader = store.read();
-        let held = reader
-            .effective_markings(MAIN_WORLD, object_type, id, None)?
-            .and_then(|mut markings| markings.remove(property))
-            .unwrap_or_default();
-        (held, reader.version(MAIN_WORLD, object_type, id)?)
-    };
-    if held.is_empty() {
+    let fields = marked_fields(stored, RECORDS[at])?;
+    let Some((property, held)) = fields
+        .get_key_value(usual)
+        .or_else(|| fields.first_key_value())
+    else {
         return Ok(false);
-    }
+    };
+    let version = kept(stored)?.read().version(MAIN_WORLD, object_type, id)?;
     let held = json!(held).to_string();
     let version = i64::try_from(version)?;
     let engine = NativeEngine::open(stored, StoreOptions::default())?;
@@ -530,11 +837,16 @@ fn release(stored: &Path, at: usize) -> Result<bool, Failure> {
                 id.into(),
                 version.into(),
                 held.as_str().into(),
-                property.into(),
+                property.as_str().into(),
             ],
         )?;
     }
-    Ok(true)
+    let left = marked_fields(stored, RECORDS[at])?;
+    assert!(
+        later || !left.contains_key(property),
+        "{object_type} {id} {left:?}"
+    );
+    Ok(property == usual)
 }
 
 fn call(actor: &str, at: usize, turn: u64) -> Result<FactWriteRow, Failure> {
@@ -747,10 +1059,10 @@ fn mark_the_action(stored: &Path, batch: &CommitBatch, label: &str) -> Result<()
     Ok(())
 }
 
-type Records = BTreeSet<(&'static str, &'static str)>;
+type Records = BTreeSet<Name>;
 
 struct Lived {
-    open: Records,
+    released: Records,
     removed: Records,
     saved: Records,
     plain: Records,
@@ -761,7 +1073,7 @@ struct Lived {
 fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, Failure> {
     drop(opened(stored, &with_gold(documents(None)?)?)?);
     let mut time = DEFAULT_LOCAL_CLOCK_MS;
-    let (mut open, mut removed, mut marked) = (BTreeSet::new(), BTreeSet::new(), None);
+    let (mut released, mut removed, mut marked) = (BTreeSet::new(), BTreeSet::new(), None);
     let (mut saved, mut plain) = (BTreeSet::new(), BTreeSet::new());
     let (mut joined, mut told) = (false, BTreeMap::new());
     for (days, step) in steps {
@@ -803,8 +1115,8 @@ fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, 
                 }]]
             }
             Step::Release(at) => {
-                if release(stored, *at)? {
-                    open.insert(RECORDS[*at]);
+                if release(stored, *at, marked.is_some())? {
+                    released.insert(RECORDS[*at]);
                 }
                 continue;
             }
@@ -818,7 +1130,7 @@ fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, 
         };
         let mut store = kept(stored)?;
         for rows in commits.into_iter().filter(|rows| !rows.is_empty()) {
-            open.retain(|record| rows.iter().all(|row| row.target() != *record));
+            released.retain(|record| rows.iter().all(|row| row.target() != *record));
             beside.link &= [LINKED.0, LINKED.1]
                 .iter()
                 .all(|end| saved.contains(end) && !removed.contains(end));
@@ -848,7 +1160,7 @@ fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, 
         }
     }
     Ok(Lived {
-        open,
+        released,
         removed,
         saved,
         plain,
@@ -861,13 +1173,21 @@ fn feeds_agree(steps: &[(u64, Step)], asked: &Asked) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("feed.sqlite");
     let Lived {
-        open,
+        released,
         removed,
         saved,
         plain,
         marked,
         ..
     } = lived(&stored, steps, true)?;
+    let open = unmarked(&stored, saved.difference(&removed).copied())?;
+    let mut costly = open
+        .iter()
+        .filter(|record| [CARD, GOLD].contains(&record.0));
+    assert!(
+        marked.is_some() || costly.all(|record| released.contains(record)),
+        "{open:?} {released:?}"
+    );
     let runtime = opened(&stored, &[])?;
     let within: String = ["from", "to"]
         .iter()
@@ -913,11 +1233,11 @@ fn feeds_agree(steps: &[(u64, Step)], asked: &Asked) -> Result<(), Failure> {
                 }
             }
             if reader.0 == "clerk" && marked.is_none() && only.is_none() {
-                for (object_type, id) in &open {
-                    let mut own = single
-                        .iter()
-                        .filter(|entry| entry["objectType"] == *object_type && entry["id"] == *id);
-                    assert!(own.all(|entry| entry["change"].is_object()));
+                for entry in &single {
+                    let free = open.iter().any(|(object_type, id)| {
+                        entry["objectType"] == *object_type && entry["id"] == *id
+                    });
+                    assert_eq!(entry["change"].is_object(), free, "{entry}");
                 }
             }
             let only = only.map_or_else(String::new, |only| format!("&objectType={only}"));
@@ -1056,9 +1376,29 @@ fn a_marked_action_record_hides_only_its_name_from_those_it_is_closed_to(tc: heg
 fn a_failed_read_closes_one_entry(steps: &[(u64, Step)]) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("feed.sqlite");
-    drop(lived(&stored, steps, true)?);
+    let saves = lived(&stored, steps, true)?.beside;
+    assert_eq!(saves.len(), steps.len());
+    let mut taken = BTreeMap::new();
+    for (at, (_days, step)) in saves.into_keys().zip(steps) {
+        let Step::Save(rows, by, _beside) = step else {
+            return Err("only saves".into());
+        };
+        let open = rows.iter().all(|(at, ..)| RECORDS[*at].0 != SCAN);
+        taken.insert(at, by.filter(|_by| open));
+    }
     let reader = READERS[2];
     let (whole, _) = listed(&opened(&stored, &[])?, reader, "&limit=100")?;
+    assert_ne!(whole, Vec::<Value>::new());
+    for entry in &whole {
+        let at = entry.pointer("/change/at").and_then(Value::as_u64);
+        let by = *at.and_then(|at| taken.get(&at)).ok_or("never saved")?;
+        let named = by.map(|by| json!({"actionId": format!("sample.{by}"), "actor": by}));
+        let named: Vec<Value> = named.into_iter().collect();
+        assert_eq!(entry["change"]["actions"], json!(named), "{entry}");
+    }
+    let named = whole
+        .iter()
+        .any(|entry| entry["change"]["attribution"] == "recorded");
     let mut closed = BTreeSet::new();
     for step in 0..1_000 {
         let (runtime, faults) = faulty(&stored)?;
@@ -1066,7 +1406,7 @@ fn a_failed_read_closes_one_entry(steps: &[(u64, Step)]) -> Result<(), Failure> 
         let found = listed(&runtime, reader, "&limit=100");
         if faults.action_markings.take().is_some() {
             assert_eq!(found?.0, whole);
-            assert!(!closed.is_empty(), "no answer was closed");
+            assert_eq!(!closed.is_empty(), named, "{closed:?}");
             return Ok(());
         }
         let Ok((found, _)) = found else { continue };

@@ -18,7 +18,7 @@ pub(crate) fn probe_batch_admission(
             CommitOrigin::Host {
                 settlement: None,
                 auto_fence: false,
-                link_context: crate::link_lineage::HostLinkContext::default(),
+                link_reads: &[],
             },
             checked::Evidence::Submitted(proof),
         ),
@@ -35,9 +35,12 @@ mod system_write;
 
 pub use install::DefinitionSnapshot;
 pub(crate) use install::preflight_definition_install;
-use marking_changes::marked_after_saving;
-pub use marking_changes::{DroppedMarking, MOST_LINKS_COUNTED, MarkingChanges};
-pub(crate) use marking_changes::{active_model, links_marked_by_this_release};
+pub use marking_changes::{DroppedMarking, MOST_LINKS_COUNTED, MarkingChanges, SavesGoal};
+pub(crate) use marking_changes::{EarlierMarkings, last_version};
+pub(crate) use marking_changes::{
+    active_model, links_marked_by_this_release, markings_to_state_again,
+};
+use marking_changes::{check_returning_types, marked_after_saving};
 pub(crate) use optional_fields::is_zero;
 pub use optional_fields::{
     AtomicBackfillSpan, QuantityIntentPin, ReceiptQuantityRequests, ReceiptQuantityResults,
@@ -820,6 +823,7 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
     pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
     pub(crate) kept_counts: RefCell<crate::kept_count::KeptCounts>,
+    pub(crate) earlier_markings: RefCell<EarlierMarkings>,
     pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
     boundary_validated: Cell<Option<BoundaryValidationStamp>>,
     pub(crate) fork: Option<crate::fork::ForkPin>,
@@ -868,7 +872,7 @@ enum CommitOrigin<'a> {
     Host {
         settlement: Option<&'a ParkedSettlement>,
         auto_fence: bool,
-        link_context: crate::link_lineage::HostLinkContext<'a>,
+        link_reads: &'a [norn_kernel::LinkReadExpectation],
     },
     Current,
     Guest,
@@ -1190,6 +1194,7 @@ impl<E: SqlEngine> HostStore<E> {
             verified_receipts: RefCell::default(),
             record_proofs: RefCell::default(),
             kept_counts: RefCell::default(),
+            earlier_markings: RefCell::default(),
             quantity_boundary: Cell::new(None),
             boundary_validated: Cell::new(None),
             fork: None,
@@ -1585,7 +1590,7 @@ impl<E: SqlEngine> HostStore<E> {
             submitted,
             settlement,
             false,
-            crate::link_lineage::HostLinkContext::default(),
+            &[],
             guard,
             probe,
         )
@@ -1593,7 +1598,7 @@ impl<E: SqlEngine> HostStore<E> {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "internal commit seam with fence and link context"
+        reason = "internal commit seam with fence and link reads"
     )]
     pub(crate) fn commit_guarded_submitted_with_fence<X>(
         &mut self,
@@ -1601,14 +1606,14 @@ impl<E: SqlEngine> HostStore<E> {
         submitted: Option<&Value>,
         settlement: Option<&ParkedSettlement>,
         auto_fence: bool,
-        link_context: crate::link_lineage::HostLinkContext<'_>,
+        link_reads: &[norn_kernel::LinkReadExpectation],
         guard: impl FnOnce(&HostReader<'_, E>) -> Result<crate::host::VerifiedSubmission, X>,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(norn_kernel::CommitVersions, CommitOutcome), GuardedError<X>> {
         let origin = CommitOrigin::Host {
             settlement,
             auto_fence,
-            link_context,
+            link_reads,
         };
         self.commit_guarded_inner(
             batch,
@@ -1803,7 +1808,7 @@ impl<E: SqlEngine> HostStore<E> {
             &install,
             active_definition_version(&self.conn)?,
             None,
-            scope,
+            (scope, &self.earlier_markings),
         )?;
         self.law_checked.set(preflight.migration.law_checked);
         Ok(preflight.installed)
@@ -1955,7 +1960,8 @@ impl<E: SqlEngine> HostStore<E> {
             }
             let (version, install_record, synthetic_batch) = if let Some(install) = &installation {
                 let preflight = preflight_definition_install(
-                    &self.conn, &self.model, install, actual_version, retained, Some(batch.scope.as_str()),
+                    &self.conn, &self.model, install, actual_version, retained,
+                    (Some(batch.scope.as_str()), &self.earlier_markings),
                 )?;
                 crate::definition_scope::check_install_policy(&self.conn, install.input, matches!(origin, CommitOrigin::Provisioning(..)))?;
                 crate::definition_scope::bind_cell_scope(&self.conn, batch.scope.as_str())?;
@@ -2115,8 +2121,8 @@ impl<E: SqlEngine> HostStore<E> {
             }
             let (admitted, evidence) = guard(&reader).map_err(GuardedError::Guard)?;
             let traversed_link_markings = match origin {
-                CommitOrigin::Host { link_context, .. } => {
-                    crate::link_lineage::traversed_link_markings(&reader, &effective_batch.world, link_context.link_reads)?
+                CommitOrigin::Host { link_reads, .. } => {
+                    crate::link_lineage::traversed_link_markings(&reader, &effective_batch.world, link_reads)?
                 }
                 CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) | CommitOrigin::Retained(_) => BTreeSet::new(),
             };
@@ -2179,12 +2185,7 @@ impl<E: SqlEngine> HostStore<E> {
                 }
                 let quantity_result = writer.apply_quantity()?;
                 probe(CommitPoint::FactsApplied)?;
-                let guard_origin = match origin {
-                    CommitOrigin::Retained(_) => crate::link_guard::CommitGuardOrigin::Retained,
-                    CommitOrigin::Host { .. } => crate::link_guard::CommitGuardOrigin::Host,
-                    CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => crate::link_guard::CommitGuardOrigin::DirectStore,
-                };
-                let linked = writer.apply_links(crate::link_guard::LinkGuardMode::from_origin(guard_origin))?;
+                let linked = writer.apply_links(matches!(origin, CommitOrigin::Host { .. }))?;
                 probe(CommitPoint::LinksApplied)?;
                 crate::identity::validate_commit(
                     &writer.reader(),

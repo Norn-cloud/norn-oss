@@ -161,7 +161,7 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 
 [layers.durable.callers]
 "crates/norn-cell/src/companion_core.rs#padding" = ["crates/norn-cell/src/companion.rs::seal"]
-"crates/norn-cell/src/companion_core.rs#within" = ["crates/norn-cell/src/sight_restore.rs::read_sights"]
+"crates/norn-cell/src/companion_core.rs#within" = ["crates/norn-cell/src/sight_restore.rs::StoredSights::through", "crates/norn-cell/src/sight_restore.rs::read_sights"]
 "crates/norn-cell/src/history_selection.rs#decode_high_water" = ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"]
 "crates/norn-cell/src/history_selection.rs#receipt_last_sequence" = ["crates/norn-cell/src/read/ledger.rs::HostReader::verify_ledger_streaming", "crates/norn-cell/src/store.rs::HostStore::commit_guarded_inner"]
 "crates/norn-cell/src/history_selection.rs#select_known_version" = ["crates/norn-cell/src/history.rs::HostReader::fact_evidence_known_at_with_budget"]
@@ -219,6 +219,7 @@ gap = "Index, incremental maintenance, top-k, aggregate and mirror observations 
 [layers.derived.callers]
 "crates/norn-cell/src/search/revision_core.rs#selects_live_revision" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized"]
 "crates/norn-cell/src/search/visibility_core.rs#include_bound_document" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized"]
+"crates/norn-cell/src/search/visibility_core.rs#scan_complete" = ["crates/norn-cell/src/search/scoring.rs::Bm25WandPlanner::can_prune"]
 "crates/norn-cell/src/search/visibility_core.rs#projected_fields_valid" = ["crates/norn-cell/src/search/types.rs::VisibilitySet::bind_projection"]
 
 [layers.delivery]
@@ -249,12 +250,18 @@ gap = "Role-specific interaction, rendering, local storage and offline reconcili
 [layers.simulation]
 requires = ["execution"]
 laws = ["branch-isolation", "pinned-replay", "proposal-revalidation", "objective-recomputation", "optimality-certificate"]
-sources = ["crates/norn-checker/src/decision.rs", "crates/norn-api/src/actions/v2/native/capacity.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-ir/src/v2/decision.rs", "crates/norn-mc/src/model.rs", "crates/norn-mc/src/liveness.rs", "crates/norn-cell/src/compute.rs", "crates/norn-cell/src/fork_evidence.rs", "crates/norn-cell/src/function_receipt.rs", "crates/norn-kernel/src/connector_function.rs"]
-units = ["crates/norn-checker/src/decision/frontier_core.rs"]
-gap = "Feasibility and score construction, forecast fidelity, arbitrary solver claims, application and merge safety"
+sources = ["crates/norn-checker/src/decision.rs", "crates/norn-api/src/actions/v2/native/capacity.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-ir/src/v2/decision.rs", "crates/norn-mc/src/model.rs", "crates/norn-mc/src/compact.rs", "crates/norn-mc/src/explore.rs", "crates/norn-mc/src/trace.rs", "crates/norn-mc/src/state.rs", "crates/norn-mc/src/liveness.rs", "crates/norn-cell/src/compute.rs", "crates/norn-cell/src/fork_evidence.rs", "crates/norn-cell/src/function_receipt.rs", "crates/norn-kernel/src/connector_function.rs"]
+units = ["crates/norn-checker/src/decision/frontier_core.rs", "crates/norn-mc/src/compact_core.rs"]
+gap = "Production step evaluation, hash indexing, depth truncation, partial-order reduction and early exits, feasibility and score construction, forecast fidelity, arbitrary solver claims, application and merge safety"
 
 [layers.simulation.callers]
 "crates/norn-checker/src/decision/frontier_core.rs#is_nondominated" = ["crates/norn-checker/src/decision.rs::DecisionCache::evaluate"]
+"crates/norn-mc/src/compact_core.rs#pack" = ["crates/norn-mc/src/compact.rs::CompactLayout::encode"]
+"crates/norn-mc/src/compact_core.rs#plan" = ["crates/norn-mc/src/compact.rs::CompactLayout::new"]
+"crates/norn-mc/src/compact_core.rs#read_bits" = ["crates/norn-mc/src/compact.rs::CompactLayout::is_undischarged"]
+"crates/norn-mc/src/compact_core.rs#reserve_state" = ["crates/norn-mc/src/explore.rs::Search::expand", "crates/norn-mc/src/explore.rs::Search::run"]
+"crates/norn-mc/src/compact_core.rs#same_state" = ["crates/norn-mc/src/explore.rs::StateIndex::get"]
+"crates/norn-mc/src/compact_core.rs#unpack" = ["crates/norn-mc/src/compact.rs::CompactLayout::decode"]
 
 [layers.evolution]
 requires = []
@@ -423,6 +430,12 @@ unit = "crates/norn-cell/src/history_selection.rs"
 law = "migration"
 guard = "crate::history_selection::storage_root"
 
+[mediation."crates/norn-cell/src/migration.rs::installed_layouts -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "migration"
+guard = "crate::history_selection::decode_high_water"
+
 [mediation."crates/norn-cell/src/migration.rs::installed_column_default -> query_optional"]
 layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
@@ -488,6 +501,30 @@ layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
 law = "migration"
 guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/store/marking_changes.rs::holds_commit -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "migration"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/store/marking_changes.rs::saved_after -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "migration"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/store/marking_changes.rs::saved_worlds -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "migration"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/store/marking_changes.rs::installing_commit -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "migration"
+guard = "crate::history_selection::decode_high_water"
 
 [mediation."crates/norn-cell/src/store/marking_changes.rs::saved_links -> query_row"]
 layer = "durable"

@@ -1,8 +1,10 @@
 import { test } from "bun:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { Arbitrary, Effect, Schema, between, checkProperty, literals } from "../../tools/norn-ts/test/property.ts"
-import { comparisonBase } from "./comparison-base.ts"
-import { Result, runChecked, withTempDir } from "./lib/runtime.ts"
+import { comparisonBase, resolveComparisonBase } from "./comparison-base.ts"
+import { Result, runCapture, runChecked, withTempDir } from "./lib/runtime.ts"
 
 const BOOL = Arbitrary.schema(Schema.Boolean)
 
@@ -104,5 +106,258 @@ test("staging compares with main and must contain it", () =>
           }),
         ),
       { runs: 16 },
+    ),
+  ))
+
+test("pull requests use HEAD^1, fail ready runs on outdated base, and warn on drafts", () =>
+  Effect.runPromise(
+    withTempDir("pr-freshness-", root =>
+      Effect.gen(function* () {
+        yield* runChecked(["git", "init", "-q", "-b", "pr-merge"], { cwd: root })
+        const commands = [
+          "commit refs/heads/main",
+          "mark :1",
+          "committer CI <ci@example.invalid> 1 +0000",
+          "data 6",
+          "main 1",
+          "",
+          "get-mark :1",
+          "commit refs/heads/main",
+          "mark :2",
+          "committer CI <ci@example.invalid> 2 +0000",
+          "data 6",
+          "main 2",
+          "from :1",
+          "",
+          "get-mark :2",
+          "commit refs/heads/pr-branch",
+          "mark :3",
+          "committer CI <ci@example.invalid> 3 +0000",
+          "data 4",
+          "pr 1",
+          "from :1",
+          "",
+          "get-mark :3",
+          "commit refs/heads/pr-merge",
+          "mark :4",
+          "committer CI <ci@example.invalid> 4 +0000",
+          "data 11",
+          "merge fresh",
+          "from :2",
+          "merge :3",
+          "",
+          "get-mark :4",
+          "commit refs/heads/main",
+          "mark :5",
+          "committer CI <ci@example.invalid> 5 +0000",
+          "data 6",
+          "main 3",
+          "from :2",
+          "",
+          "get-mark :5",
+          "commit refs/heads/rebased-pr",
+          "mark :6",
+          "committer CI <ci@example.invalid> 6 +0000",
+          "data 10",
+          "pr rebased",
+          "from :5",
+          "",
+          "get-mark :6",
+          "reset refs/remotes/origin/main",
+          "from :2",
+          "",
+          "done",
+          "",
+        ]
+        const imported = yield* runChecked(["git", "fast-import", "--quiet"], { cwd: root, stdin: commands.join("\n") })
+        const [main1, main2, pr1, , main3, rebasedPr] = imported.stdout.trim().split("\n")
+
+        const fresh = yield* Effect.result(
+          resolveComparisonBase(
+            {
+              event: "pull_request",
+              ref: "refs/pull/1/merge",
+              given: main1!,
+              parentOnMain: false,
+              baseRef: "main",
+              draft: false,
+            },
+            root,
+          ),
+        )
+        assert.equal(Result.isSuccess(fresh), true, JSON.stringify(fresh))
+        if (Result.isSuccess(fresh)) {
+          assert.equal(fresh.success.base, main2)
+          assert.equal(fresh.success.warning, null)
+          const diffCommits = (yield* runChecked(["git", "rev-list", `${fresh.success.base}..HEAD`], { cwd: root }))
+            .stdout.trim()
+            .split("\n")
+          assert(diffCommits.includes(pr1!))
+          assert(!diffCommits.includes(main2!))
+        }
+
+        yield* runChecked(["git", "update-ref", "refs/remotes/origin/main", main3!], { cwd: root })
+        const staleReady = yield* Effect.result(
+          resolveComparisonBase(
+            {
+              event: "pull_request",
+              ref: "refs/pull/1/merge",
+              given: main1!,
+              parentOnMain: false,
+              baseRef: "main",
+              draft: false,
+            },
+            root,
+          ),
+        )
+        assert.equal(Result.isSuccess(staleReady), false)
+        if (!Result.isSuccess(staleReady)) {
+          assert.match(staleReady.failure.message, /This run tests an older main/)
+          assert.match(staleReady.failure.message, /Re-running it won't help/)
+          assert.match(staleReady.failure.message, /Close and reopen the pull request, or merge main into the branch/)
+        }
+
+        const staleDraft = yield* Effect.result(
+          resolveComparisonBase(
+            {
+              event: "pull_request",
+              ref: "refs/pull/1/merge",
+              given: main1!,
+              parentOnMain: false,
+              baseRef: "main",
+              draft: true,
+            },
+            root,
+          ),
+        )
+        assert.equal(Result.isSuccess(staleDraft), true, JSON.stringify(staleDraft))
+        if (Result.isSuccess(staleDraft)) {
+          assert.equal(staleDraft.success.base, main2)
+          assert.notEqual(staleDraft.success.warning, null)
+          assert.match(staleDraft.success.warning!, /This run tests an older main/)
+          assert.match(staleDraft.success.warning!, /Close and reopen the pull request, or merge main into the branch/)
+        }
+
+        const summaryPath = join(root, "summary.md")
+        const scriptPath = join(import.meta.dir, "comparison-base.ts")
+        const cliDraft = yield* runCapture(["bun", scriptPath], {
+          cwd: root,
+          env: {
+            ...process.env,
+            EVENT_NAME: "pull_request",
+            REF_NAME: "refs/pull/1/merge",
+            BASE_REF: "main",
+            PR_DRAFT: "true",
+            GIVEN_BASE: main1!,
+            GITHUB_STEP_SUMMARY: summaryPath,
+          },
+        })
+        assert.equal(cliDraft.exitCode, 0, cliDraft.stderr)
+        assert.equal(cliDraft.stdout.trim(), main2)
+        assert.match(cliDraft.stderr, /::warning title=Outdated base branch::/)
+        assert.match(readFileSync(summaryPath, "utf8"), /This run tests an older main/)
+
+        const cliReady = yield* runCapture(["bun", scriptPath], {
+          cwd: root,
+          env: {
+            ...process.env,
+            EVENT_NAME: "pull_request",
+            REF_NAME: "refs/pull/1/merge",
+            BASE_REF: "main",
+            PR_DRAFT: "false",
+            GIVEN_BASE: main1!,
+          },
+        })
+        assert.equal(cliReady.exitCode, 1)
+        assert.match(cliReady.stderr, /Close and reopen the pull request, or merge main into the branch/)
+
+        const invalidRef = yield* Effect.result(
+          resolveComparisonBase(
+            {
+              event: "pull_request",
+              ref: "refs/pull/1/merge",
+              given: main2!,
+              parentOnMain: false,
+              baseRef: "../main",
+              draft: false,
+            },
+            root,
+          ),
+        )
+        assert.equal(Result.isSuccess(invalidRef), false)
+
+        const missingBaseBranch = yield* Effect.result(
+          resolveComparisonBase(
+            {
+              event: "pull_request",
+              ref: "refs/pull/1/merge",
+              given: main2!,
+              parentOnMain: false,
+              baseRef: "deleted-stack",
+              draft: false,
+            },
+            root,
+          ),
+        )
+        assert.equal(Result.isSuccess(missingBaseBranch), false)
+        if (!Result.isSuccess(missingBaseBranch)) {
+          assert.match(missingBaseBranch.failure.message, /update the pull request base branch or trigger a new pull request event/)
+        }
+
+        yield* runChecked(["git", "update-ref", "HEAD", rebasedPr!], { cwd: root })
+        const nonMergeFresh = yield* Effect.result(
+          resolveComparisonBase(
+            {
+              event: "pull_request",
+              ref: "refs/pull/1/merge",
+              given: main1!,
+              parentOnMain: false,
+              baseRef: "main",
+              draft: false,
+            },
+            root,
+          ),
+        )
+        assert.equal(Result.isSuccess(nonMergeFresh), true)
+        if (Result.isSuccess(nonMergeFresh)) {
+          assert.equal(nonMergeFresh.success.base, main3)
+          assert.equal(nonMergeFresh.success.warning, null)
+        }
+
+        yield* runChecked(["git", "update-ref", "HEAD", main3!], { cwd: root })
+        const sameAsBase = yield* Effect.result(
+          resolveComparisonBase(
+            {
+              event: "pull_request",
+              ref: "refs/pull/1/merge",
+              given: main2!,
+              parentOnMain: false,
+              baseRef: "main",
+              draft: false,
+            },
+            root,
+          ),
+        )
+        assert.equal(Result.isSuccess(sameAsBase), false)
+
+        yield* runChecked(["git", "update-ref", "HEAD", main2!], { cwd: root })
+        const nonMergeBehind = yield* Effect.result(
+          resolveComparisonBase(
+            {
+              event: "pull_request",
+              ref: "refs/pull/1/merge",
+              given: main1!,
+              parentOnMain: false,
+              baseRef: "main",
+              draft: false,
+            },
+            root,
+          ),
+        )
+        assert.equal(Result.isSuccess(nonMergeBehind), false)
+        if (!Result.isSuccess(nonMergeBehind)) {
+          assert.match(nonMergeBehind.failure.message, /This run tests an older main/)
+        }
+      }),
     ),
   ))

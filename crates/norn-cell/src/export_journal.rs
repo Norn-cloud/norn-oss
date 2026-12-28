@@ -383,6 +383,20 @@ pub(crate) fn read_record(
     decode_stored_record(engine, commit_seq, &stored_hash, &raw_value, None).map(Some)
 }
 
+pub(crate) fn initial_model(
+    engine: &impl SqlEngine,
+) -> Result<(String, crate::model::ModelDefinitionSnapshot), CellError> {
+    if let Some(record) = read_record(engine, 1)?
+        && let ExportInitialModel::Snapshot(initial) = record.initial_model
+    {
+        return Ok((record.ddl_hash, initial));
+    }
+    Err(CellError::LedgerCorrupt {
+        seq: 1,
+        reason: "first export record has no typed initial model".to_owned(),
+    })
+}
+
 pub(crate) fn head_hash(engine: &impl SqlEngine) -> Result<Option<(u64, String)>, CellError> {
     engine.query_optional(
         r#"SELECT "commit_seq", "hash" FROM "_norn_export_journal" ORDER BY "commit_seq" DESC LIMIT 1"#,

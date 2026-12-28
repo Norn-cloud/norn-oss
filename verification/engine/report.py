@@ -15,7 +15,8 @@ import impact
 import replay_keys
 
 from controls import (BRIDGES, CAS, COMPOSITIONS, CONTROLS, COUNTER, HISTORY, LOCAL_COMPOSITIONS, POLICY, REPLAY,
-                      RESOLUTION, ROOT, batch_material, bridge_material, check_bridge_queries, match_material, mutate, sha)
+                      RESOLUTION, ROOT, batch_material, bridge_material, check_bridge_queries, match_material, mutate,
+                      runtime_material, sha)
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
 import modules
@@ -580,6 +581,7 @@ def check_locality(contracts, interfaces, features):
     rust_cases = {
         "verification/engine/booking_handoff.rs": {"commit"},
         "verification/engine/checked_batch.rs": {"durable"},
+        "verification/engine/search_noninterference.rs": {"derived"},
         "verification/engine/marking_to_grid.rs": {"durable", "authority", "derived"},
     }
     for path, domains in rust_cases.items():
@@ -833,13 +835,19 @@ def check_controls(controls, units):
     require(controls.get("match_runtime") == match_material()[0], "missing or stale match runtime controls")
     require(controls.get("batch_runtime") == batch_material()[0], "missing or stale batch runtime controls")
     require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
+    require(controls.get("runtime") == runtime_material()[0], "missing or stale runtime mutations")
     require(set(BRIDGES) == {"grid", "fields", "search", "versions"} and controls["handoffs"] == {
         key: bridge_material(key)[0] for key in BRIDGES}, "missing or stale handoff proof")
-    require(set(LOCAL_COMPOSITIONS) == {"catalogue", "overflow", "booking", "checked_batch"} and controls.get("local_compositions") == {
+    require(set(LOCAL_COMPOSITIONS) == {"catalogue", "overflow", "booking", "checked_batch", "noninterference"} and controls.get("local_compositions") == {
         key: bridge_material(key)[0] for key in LOCAL_COMPOSITIONS}, "missing or stale domain composition")
     require(controls["modules"].keys() == {item[2] for item in CONTROLS}, "unbound mutation input")
     require(len(CONTROLS) == len(controls["controls"])
             and set(controls["controls"]) == {item[0] for item in CONTROLS}, "missing or duplicated negative control")
+    require("reject-valid-packed-state" in controls["controls"], "missing packing completeness control")
+    search_faults = controls["local_compositions"]["noninterference"]["rejected_mutants"]
+    require(all(search_faults.get(name, {}).get("function") == "row_equivalent"
+                for name in ("search-model-filter-hidden-field", "search-model-skip-filter")),
+            "missing search model visibility controls")
     markings = units["crates/norn-cell/src/marking_evidence.rs"]
     require("slot_count_after" in markings["executable_contracts"]
             and {"slot_edit_preserves_complete_read", "complete_read_iff_exact_revision_and_count"}
@@ -1125,9 +1133,13 @@ def progress(engine, units, controls):
         "spock_models": local("protocol-model"),
         "spock_traces_and_scripts": local("trace-or-script"),
         "faults": {
-            "rejected": len(controls["controls"]) + len(controls["match_runtime"]["rejected_mutants"]) + len(controls["batch_runtime"]["rejected_mutants"]) + sum(len(item["rejected_mutants"])
+            "rejected": len(controls["controls"]) + len(controls["match_runtime"]["rejected_mutants"])
+                        + len(controls["batch_runtime"]["rejected_mutants"])
+                        + len(controls["runtime"]["rejected_mutants"]) + sum(len(item["rejected_mutants"])
                        for group in ("handoffs", "local_compositions") for item in controls[group].values()),
-            "required": len(CONTROLS) + len(match_material()[0]["rejected_mutants"]) + len(batch_material()[0]["rejected_mutants"]) + sum(len(faults) for bridge in COMPOSITIONS.values()
+            "required": len(CONTROLS) + len(match_material()[0]["rejected_mutants"])
+                        + len(batch_material()[0]["rejected_mutants"])
+                        + len(runtime_material()[0]["rejected_mutants"]) + sum(len(faults) for bridge in COMPOSITIONS.values()
                                            for _, faults in bridge.queries.values()),
             "evidence": "sampled",
         },
@@ -1158,13 +1170,29 @@ def rekeyed_admission(replay, scopes, backend, unit_id, admission):
     return {**replay, "units": updated_units, "key": aggregate}, updated_scopes
 
 
+RUNTIME_CONTROL_KEYS = ("match_runtime", "batch_runtime", "runtime")
+
+
+def merge_runtime_controls(controls, runtime_controls):
+    require(runtime_controls.get("policy_sha256") == controls.get("policy_sha256"),
+            "mismatched runtime control policy")
+    require(not any(key in controls for key in RUNTIME_CONTROL_KEYS),
+            "duplicate runtime control entries")
+    require(all(key in runtime_controls for key in RUNTIME_CONTROL_KEYS),
+            "incomplete runtime control entries")
+    return {**controls, **{key: runtime_controls[key] for key in RUNTIME_CONTROL_KEYS}}
+
+
 def combine(folder, revision, base, expected):
     names = ("engine", "lean", "verus", "spock", "controls")
+    require("runtime_controls" in expected, "missing runtime controls digest")
     files = {name: folder / (name + ".json") for name in names}
+    files["runtime_controls"] = folder / "runtime-controls.json"
     digests = {name: digest(file) for name, file in files.items()}
     for name, pinned in expected.items():
         require(digests[name] == pinned, f"wrong job output for {name}")
     engine, lean, verus, spock, controls = [read(files[name]) for name in names]
+    controls = merge_runtime_controls(controls, read(files["runtime_controls"]))
     check_binding(engine, revision)
     policy = read(POLICY)
     require(policy == engine["review"]["policy"], "policy differs across tools")
@@ -1349,6 +1377,7 @@ def combine(folder, revision, base, expected):
     reject(lambda: partial_handoffs(controls, units, {**interfaces, "proof_inputs": {}}, network),
            "handoff proof without an interface binding")
     reject(lambda: check_controls({**controls, "match_runtime": {}}, units), "missing match runtime controls")
+    reject(lambda: check_controls({**controls, "runtime": {}}, units), "missing runtime mutations")
     reject(lambda: check_controls({**controls, "batch_runtime": {}}, units), "missing batch controls")
     first_unit = CONTROLS[0][2]
     first_check = scopes[first_unit]["check"]
@@ -1441,6 +1470,7 @@ def combine(folder, revision, base, expected):
         "upstream": lean["upstream"],
         "negative_model_theorems": {name: row["counterexample"] for name, row in lean["required_laws"].items()},
         "partial_handoff_checks": handoffs, "local_compositions": local_compositions, "progress": totals,
+        "runtime_mutations": controls["runtime"], "match_runtime": controls["match_runtime"],
         "batch_runtime": controls["batch_runtime"],
         "open_providers": open_providers,
         "source_versions": source_versions,
@@ -1553,6 +1583,13 @@ class ReportTest(unittest.TestCase):
         check_lean(synthetic_lean, policy)
         reject(lambda: check_lean({**synthetic_lean, "checked_declarations": ["unrelated"]}, policy), "irrelevant")
         reject(lambda: check_lean({**synthetic_lean, "modules": {}}, policy), "missing modules")
+        formal = {"policy_sha256": "abc", "controls": {}}
+        runtime = {"policy_sha256": "abc", "match_runtime": {"a": 1}, "batch_runtime": {"b": 2}, "runtime": {"c": 3}}
+        merged = merge_runtime_controls(formal, runtime)
+        self.assertEqual(merged["runtime"], {"c": 3})
+        reject(lambda: merge_runtime_controls(formal, {**runtime, "policy_sha256": "def"}), "policy mismatch")
+        reject(lambda: merge_runtime_controls({**formal, "runtime": {}}, runtime), "duplicate runtime")
+        reject(lambda: merge_runtime_controls(formal, {"policy_sha256": "abc", "match_runtime": {}}), "missing runtime")
 
 
 class TestSpockPins(unittest.TestCase):
@@ -1626,6 +1663,15 @@ class TestSpockPins(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    folder, revision, base, verus, spock, controls = sys.argv[1:]
-    report = combine(Path(folder), revision, base, {"verus": verus, "spock": spock, "controls": controls})
+    args = sys.argv[1:]
+    if len(args) != 7:
+        raise SystemExit("usage: report.py FOLDER REVISION BASE VERUS SPOCK CONTROLS RUNTIME_CONTROLS")
+    folder, revision, base, verus, spock, controls, runtime_controls = args
+    expected = {
+        "verus": verus,
+        "spock": spock,
+        "controls": controls,
+        "runtime_controls": runtime_controls,
+    }
+    report = combine(Path(folder), revision, base, expected)
     print(json.dumps(report, indent=2, sort_keys=True))

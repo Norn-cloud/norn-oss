@@ -128,10 +128,12 @@ async function exercise(definitions:string) {
   }
 }
 
-if(import.meta.main) {
+export async function checkStudioViewPages() {
   const dir=await mkdtemp(join(tmpdir(),"studio-view-page-"))
   try {
     await exercise(await installed(dir))
     console.log("Published widgets retain role and marking restrictions after reassignment and restart.")
   } finally { await rm(dir,{recursive:true,force:true}) }
 }
+
+if (import.meta.main) await checkStudioViewPages()

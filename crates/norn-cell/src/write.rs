@@ -91,7 +91,7 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     scopes_verified: bool,
     catalog: std::cell::OnceCell<TypeCatalog<'a>>,
     pub(crate) link_read_markings: BTreeSet<String>,
-    link_context: crate::link_lineage::WriterLinkContext<'a>,
+    traversed_link_markings: BTreeSet<String>,
     joined_markings: Option<&'a std::cell::Cell<bool>>,
     pub(crate) recorded: Option<&'a [WrittenRow]>,
     pub(crate) link_order_needed: bool,
@@ -103,7 +103,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         model: &'a Model,
         permit: crate::store::WritePermit<'a>,
     ) -> Self {
-        let (batch, commit_seq, link_context) = permit.into_parts();
+        let (batch, commit_seq, traversed_link_markings) = permit.into_parts();
         Self {
             conn,
             model,
@@ -115,7 +115,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             scopes_verified: false,
             catalog: std::cell::OnceCell::new(),
             link_read_markings: BTreeSet::new(),
-            link_context,
+            traversed_link_markings,
             joined_markings: None,
             recorded: None,
             link_order_needed: false,
@@ -213,7 +213,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             self.world,
             &self.batch.marking_predicate_reads,
         )?);
-        inherited.extend(self.link_context.extra_read_markings.iter().cloned());
+        inherited.extend(self.traversed_link_markings.iter().cloned());
         let counter = inherited.clone();
         let mut split_values = WriteValueMarkings::new();
         for (target, prop, reads) in &self.batch.marking_write_reads {
@@ -1748,15 +1748,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     )]
     pub(crate) fn apply_links(
         &mut self,
-        mode: crate::link_guard::LinkGuardMode,
+        check_slot_targets: bool,
     ) -> Result<Vec<LinkedRow>, CellError> {
-        if mode.check_read_markings() {
-            crate::link_guard::check_link_read_markings(
-                &self.batch.links,
-                &self.link_read_markings,
-                self.link_context.cleared_markings,
-            )?;
-        }
+        crate::link_guard::check_link_read_markings(&self.batch.links, &self.link_read_markings)?;
         let mut linked = Vec::with_capacity(self.batch.links.len());
         let (w_col, s_col, t_col) = (
             quote_identifier(WORLD_COLUMN),
@@ -1822,7 +1816,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     Some(to_i64(ver, "link version")?),
                 ))
             };
-            if mode.check_slot_target() {
+            if check_slot_targets {
                 crate::link_guard::check_slot_target_match(
                     &self.reader(),
                     self.world,

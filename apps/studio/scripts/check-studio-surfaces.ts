@@ -9,7 +9,7 @@ import { resolve } from "node:path"
 import { admitSurfaces, checkNativeSources, readStudioSources } from "./studio-native-gate.ts"
 import { takeWaivers } from "./studio-ui-gates.ts"
 
-const { waivers, rest } = takeWaivers(process.argv.slice(2))
+const { waivers, rest } = takeWaivers(import.meta.main ? process.argv.slice(2) : [])
 assert.deepEqual(rest,[])
 admitSurfaces(checkNativeSources(await readStudioSources(resolve(import.meta.dir,".."))),waivers.allowOmittedStudioSurfaces)
 

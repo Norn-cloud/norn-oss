@@ -17,6 +17,7 @@ import {
   readFileText,
   readdirSync,
   repoRootFromScript,
+  runAsyncCapture,
   runCapture,
   runCaptureBytes,
   runChecked,
@@ -599,10 +600,138 @@ export function workspacePackages(root: string = REPO): Effect.Effect<readonly s
   })
 }
 
+export function parseCargoTreeFeatures(
+  stdout: string,
+): Effect.Effect<ReadonlyMap<string, readonly string[]>, ScriptError> {
+  const byPkg = new Map<string, Set<string>>()
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const stripped = rawLine.trim().replace(/\s+\(\*\)$/, "")
+    if (stripped.length === 0) continue
+    const sep = stripped.lastIndexOf("|")
+    if (sep <= 0) {
+      return Effect.fail(new ScriptError({ message: `unexpected cargo tree line: ${stripped}`, exitCode: 1 }))
+    }
+    const pkg = stripped.slice(0, sep).trim().split(/\s+/)[0] ?? ""
+    if (pkg.length === 0) {
+      return Effect.fail(new ScriptError({ message: `missing package name in cargo tree line: ${stripped}`, exitCode: 1 }))
+    }
+    let set = byPkg.get(pkg)
+    if (!set) {
+      set = new Set<string>()
+      byPkg.set(pkg, set)
+    }
+    const rawFeats = stripped.slice(sep + 1).trim()
+    if (rawFeats.length > 0) {
+      for (const part of rawFeats.split(",")) {
+        const feat = part.trim()
+        if (feat.length > 0) set.add(feat)
+      }
+    }
+  }
+  const result = new Map<string, readonly string[]>()
+  for (const [pkg, feats] of byPkg) {
+    result.set(pkg, [...feats].sort())
+  }
+  return Effect.succeed(result)
+}
+
+function buildCargoTreeCommand(opts?: {
+  readonly includeDev?: boolean
+  readonly scopeArgs?: readonly string[]
+}): [string, ...string[]] {
+  const cmd: [string, ...string[]] = [
+    "cargo",
+    "tree",
+    "--locked",
+    "--no-dedupe",
+    "--depth",
+    "0",
+    "--prefix",
+    "none",
+    "-f",
+    "{p}|{f}",
+  ]
+  if (opts?.includeDev === false) cmd.push("-e", "no-dev")
+  if (opts?.scopeArgs) {
+    cmd.push(...opts.scopeArgs)
+  } else {
+    cmd.push("--workspace")
+  }
+  return cmd
+}
+
+export function cargoTreeFeatures(
+  root: string = REPO,
+  opts?: { readonly includeDev?: boolean; readonly scopeArgs?: readonly string[]; readonly async?: boolean },
+): Effect.Effect<ReadonlyMap<string, readonly string[]>, AppError> {
+  return Effect.gen(function* () {
+    const cmd = buildCargoTreeCommand(opts)
+    const res = opts?.async ? yield* runAsyncCapture(cmd, { cwd: root }) : yield* runCapture(cmd, { cwd: root })
+    if (res.exitCode !== 0) {
+      const detail = (res.stderr.trim() || res.stdout.trim()).split(/\r?\n/).slice(0, 8).join(" | ")
+      return yield* Effect.fail(
+        new ScriptError({ message: `cargo tree failed (exit ${res.exitCode}): ${detail}`, exitCode: 1 }),
+      )
+    }
+    return yield* parseCargoTreeFeatures(res.stdout)
+  })
+}
+
+export function assertCargoTreeFeatureParity(
+  expectedFull: ReadonlyMap<string, readonly string[]>,
+  expectedActive: ReadonlySet<string>,
+  actual: ReadonlyMap<string, readonly string[]>,
+  context: string,
+): Effect.Effect<void, ScriptError> {
+  if (actual.size !== expectedActive.size) {
+    return Effect.fail(
+      new ScriptError({
+        message: `cargo tree active set size mismatch (${context}): got ${actual.size}, expected ${expectedActive.size}`,
+        exitCode: 1,
+      }),
+    )
+  }
+  for (const pkg of [...expectedActive].sort()) {
+    const want = expectedFull.get(pkg)
+    if (want === undefined) {
+      return Effect.fail(
+        new ScriptError({
+          message: `full-workspace cargo tree output missing expected crate ${pkg} (${context})`,
+          exitCode: 1,
+        }),
+      )
+    }
+    const got = actual.get(pkg)
+    if (got === undefined) {
+      return Effect.fail(
+        new ScriptError({
+          message: `cargo tree output missing active workspace crate ${pkg} (${context})`,
+          exitCode: 1,
+        }),
+      )
+    }
+    if (got.length !== want.length || got.some((f, idx) => want[idx] !== f)) {
+      return Effect.fail(
+        new ScriptError({
+          message: `cargo tree feature mismatch for ${pkg} (${context}): got [${got.join(",")}], expected [${want.join(",")}]`,
+          exitCode: 1,
+        }),
+      )
+    }
+  }
+  return Effect.void
+}
+
+export type CargoFeatureResolver = (
+  root: string,
+  includeDev: boolean,
+) => Effect.Effect<ReadonlyMap<string, readonly string[]>, AppError>
+
 export function cargoArgs(
   selected: string,
   root: string = REPO,
   shard: string = "all",
+  opts?: { readonly includeDev?: boolean; readonly resolveFeatures?: CargoFeatureResolver },
 ): Effect.Effect<readonly string[], AppError> {
   return Effect.gen(function* () {
     const chosen = selected.trim() ? selected.trim().split(/\s+/) : []
@@ -623,7 +752,135 @@ export function cargoArgs(
     for (const pkg of packages) {
       if (!active.has(pkg)) args.push("--exclude", pkg)
     }
+    if (active.size === packages.length) return args
+    const includeDev = opts?.includeDev ?? true
+    const resolver = opts?.resolveFeatures ?? ((r, dev) => cargoTreeFeatures(r, { includeDev: dev }))
+    const featureMap = yield* resolver(root, includeDev)
+    const featureSpecs: string[] = []
+    for (const pkg of [...active].sort()) {
+      const feats = featureMap.get(pkg)
+      if (feats === undefined) {
+        return yield* Effect.fail(
+          new ScriptError({ message: `cargo tree output missing active workspace crate: ${pkg}`, exitCode: 1 }),
+        )
+      }
+      for (const feat of [...new Set(feats)].sort()) {
+        if (feat === "default") continue
+        featureSpecs.push(`${pkg}/${feat}`)
+      }
+    }
+    if (featureSpecs.length > 0) args.push("--features", featureSpecs.join(","))
     return args
+  })
+}
+
+export function verifyCargoFeatureParity(root: string = REPO): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const packages = yield* workspacePackages(root)
+    const t0 = Date.now()
+    const fullDev = yield* cargoTreeFeatures(root, { includeDev: true })
+    const t1 = Date.now()
+    const fullNoDev = yield* cargoTreeFeatures(root, { includeDev: false })
+    const t2 = Date.now()
+    yield* writeLine(`cargo tree full workspace: dev=${t1 - t0}ms no-dev=${t2 - t1}ms crates=${packages.length}`)
+    const formatFeatureSummary = (map: ReadonlyMap<string, readonly string[]>) =>
+      [...map.entries()]
+        .filter(([, feats]) => feats.length > 0)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([pkg, feats]) => `${pkg}=[${feats.join(",")}]`)
+        .join(" ")
+    yield* writeLine(`cargo tree features (dev): ${formatFeatureSummary(fullDev)}`)
+    yield* writeLine(`cargo tree features (no-dev): ${formatFeatureSummary(fullNoDev)}`)
+
+    for (const includeDev of [true, false] as const) {
+      const tStart = Date.now()
+      const apiArgs = yield* cargoArgs("norn-api", root, "all", { includeDev })
+      const elapsed = Date.now() - tStart
+      const featIdx = apiArgs.indexOf("--features")
+      const apiFeats = featIdx >= 0 ? apiArgs[featIdx + 1]! : ""
+      yield* writeLine(`cargo-args norn-api (${includeDev ? "dev" : "no-dev"}, ${elapsed}ms): ${apiFeats}`)
+      const expectedApiFeats = [...((includeDev ? fullDev : fullNoDev).get("norn-api") ?? [])]
+        .filter(f => f !== "default")
+        .sort()
+        .map(f => `norn-api/${f}`)
+        .join(",")
+      if (apiFeats !== expectedApiFeats || !apiFeats.split(",").includes("norn-api/native")) {
+        return yield* Effect.fail(
+          new ScriptError({
+            message: `norn-api features mismatch (${includeDev ? "dev" : "no-dev"}): got ${JSON.stringify(apiFeats)}, expected ${JSON.stringify(expectedApiFeats)}`,
+            exitCode: 1,
+          }),
+        )
+      }
+    }
+
+    const cases: { readonly chosen: readonly string[]; readonly shard: "all" | "shard-1" | "shard-2"; readonly includeDev: boolean }[] = []
+    for (const includeDev of [true, false] as const) {
+      for (const pkg of packages) {
+        cases.push({ chosen: [pkg], shard: "all", includeDev })
+      }
+      cases.push({ chosen: [], shard: "shard-1", includeDev })
+      cases.push({ chosen: [], shard: "shard-2", includeDev })
+      let seed = includeDev ? 0x51a7f00d : 0x2c9e13b7
+      const nextRand = () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        return seed
+      }
+      for (let i = 0; i < 36; i += 1) {
+        const size = 2 + (nextRand() % Math.max(1, packages.length - 2))
+        const pool = [...packages]
+        const picked: string[] = []
+        for (let k = 0; k < size && pool.length > 0; k += 1) {
+          const idx = nextRand() % pool.length
+          picked.push(pool.splice(idx, 1)[0]!)
+        }
+        cases.push({ chosen: picked.sort(), shard: "all", includeDev })
+      }
+    }
+
+    const verifyStart = Date.now()
+    yield* Effect.forEach(
+      cases,
+      ({ chosen, shard, includeDev }) =>
+        Effect.gen(function* () {
+          const expectedFull = includeDev ? fullDev : fullNoDev
+          const expectedActive = yield* shardPackages(new Set(chosen.length > 0 ? chosen : packages), shard)
+          const args = yield* cargoArgs(chosen.join(" "), root, shard, {
+            includeDev,
+            resolveFeatures: () => Effect.succeed(expectedFull),
+          })
+          const excluded = new Set<string>()
+          const featureSpecs: string[] = []
+          for (let i = 0; i < args.length; i += 1) {
+            if (args[i] === "--exclude" && i + 1 < args.length) {
+              excluded.add(args[++i]!)
+            } else if (args[i] === "--features" && i + 1 < args.length) {
+              for (const spec of args[++i]!.split(",")) featureSpecs.push(spec)
+            }
+          }
+          for (const spec of featureSpecs) {
+            const slash = spec.indexOf("/")
+            const pkg = slash > 0 ? spec.slice(0, slash) : ""
+            if (!expectedActive.has(pkg) || excluded.has(pkg)) {
+              return yield* Effect.fail(
+                new ScriptError({
+                  message: `cargoArgs named excluded/unselected crate in --features: ${spec} (selection=[${chosen.join(",")}], shard=${shard})`,
+                  exitCode: 1,
+                }),
+              )
+            }
+          }
+          const actual = yield* cargoTreeFeatures(root, { includeDev, scopeArgs: args, async: true })
+          yield* assertCargoTreeFeatureParity(
+            expectedFull,
+            expectedActive,
+            actual,
+            `${includeDev ? "dev" : "no-dev"}, selection=[${chosen.join(",")}], shard=${shard}`,
+          )
+        }),
+      { concurrency: 4 },
+    )
+    yield* writeLine(`cargo feature parity passed across ${cases.length} selections in ${Date.now() - verifyStart}ms`)
   })
 }
 
@@ -793,7 +1050,7 @@ export interface CompilerSessionStats {
   readonly hits: number
   readonly misses: number
   readonly unconsulted: number
-  readonly bypasses: number
+  readonly bypasses: number | null
   readonly topBypassReason: string | null
   readonly prefetchedActions: number
   readonly downloadedBytes: number
@@ -866,30 +1123,38 @@ export function readCompilerSessions(directory: string): CompilerSessionStats[] 
       remoteFailures,
       remoteSkipped,
     ] = nums as [number, number, number, number, number, number, number, number, number, number, number]
-    let bypassesBig = 0n
+    let bypasses: number | null = 0
     let topBypassReason: string | null = null
     if (stats.bypasses !== undefined) {
-      if (!isRecord(stats.bypasses)) continue
-      let topCount = 0
-      let bypassValid = true
-      for (const [kind, count] of Object.entries(stats.bypasses)) {
-        if (!isU64Int(count)) {
-          bypassValid = false
-          break
+      if (!isRecord(stats.bypasses)) {
+        bypasses = null
+      } else {
+        let bypassesBig = 0n
+        let topCount = 0
+        let bypassValid = true
+        for (const [kind, count] of Object.entries(stats.bypasses)) {
+          if (!isU64Int(count)) {
+            bypassValid = false
+            break
+          }
+          if (ROUTINE_BYPASS_PROBES.has(kind)) continue
+          bypassesBig += BigInt(count)
+          if (
+            count > topCount ||
+            (count === topCount && count > 0 && (topBypassReason === null || kind < topBypassReason))
+          ) {
+            topCount = count
+            topBypassReason = kind
+          }
         }
-        if (ROUTINE_BYPASS_PROBES.has(kind)) continue
-        bypassesBig += BigInt(count)
-        if (
-          count > topCount ||
-          (count === topCount && count > 0 && (topBypassReason === null || kind < topBypassReason))
-        ) {
-          topCount = count
-          topBypassReason = kind
+        if (!bypassValid) {
+          bypasses = null
+          topBypassReason = null
+        } else {
+          bypasses = Number(bypassesBig)
         }
       }
-      if (!bypassValid) continue
     }
-    const bypasses = Number(bypassesBig)
     const stateVals = SHARED_STATE_KEYS.map(k => stats[`shared_state_${k}`])
     const sharedState = stateVals.every(isU64Int)
       ? (stateVals as [number, number, number, number, number, number, number])
@@ -920,15 +1185,16 @@ function sanitizeAnnotationValue(v: string | undefined, fallback: string): strin
 }
 
 export function mbxRemoteCacheWarning(
-  sessions: readonly Pick<
+  sessions: readonly (Pick<
     CompilerSessionStats,
     "hits" | "misses" | "downloadedBytes" | "uploadedBytes" | "remoteFailures" | "remoteSkipped"
-  >[],
+  > & { readonly unconsulted?: number })[],
   opts?: { readonly remoteEnabled?: boolean; readonly remoteMode?: string; readonly namespace?: string },
 ): string | null {
   if (!opts?.remoteEnabled || sessions.length === 0) return null
   let hits = 0
   let misses = 0
+  let unconsulted = 0
   let downloadedBytes = 0
   let uploadedBytes = 0
   let remoteFailures = 0
@@ -936,6 +1202,7 @@ export function mbxRemoteCacheWarning(
   for (const s of sessions) {
     hits += s.hits
     misses += s.misses
+    unconsulted += s.unconsulted ?? 0
     downloadedBytes += s.downloadedBytes
     uploadedBytes += s.uploadedBytes
     remoteFailures += s.remoteFailures
@@ -943,10 +1210,10 @@ export function mbxRemoteCacheWarning(
   }
   if (remoteFailures === 0) return null
   const degraded = BigInt(remoteFailures) + BigInt(remoteSkipped)
-  const missesBig = BigInt(misses)
-  const attempts = BigInt(hits) + (missesBig > degraded ? missesBig : degraded)
+  const uploadCandidates = opts.remoteMode === "read-write" ? BigInt(misses) + BigInt(unconsulted) : BigInt(misses)
+  const attempts = BigInt(hits) + (uploadCandidates > degraded ? uploadCandidates : degraded)
   const majorityDegraded = attempts > 0n && degraded * 2n > attempts
-  const writerUploadsZero = opts.remoteMode === "read-write" && misses >= 10 && uploadedBytes === 0
+  const writerUploadsZero = opts.remoteMode === "read-write" && uploadCandidates >= 10n && uploadedBytes === 0
   if (!majorityDegraded && !writerUploadsZero) return null
   const ns = sanitizeAnnotationValue(opts.namespace, "unknown")
   const mode = sanitizeAnnotationValue(opts.remoteMode, "read-only")
@@ -1001,7 +1268,7 @@ export function compilerSessions(
   let incremental: string[] = []
   for (const s of sessions) {
     rows.push(
-      `| ${s.session} | ${(s.durationNs / 1e9).toFixed(1)} | ${s.hits} | ${s.misses} | ${s.unconsulted} | ${s.bypasses} | ${s.prefetchedActions} | ${(s.downloadedBytes / 2 ** 20).toFixed(1)} | ` +
+      `| ${s.session} | ${(s.durationNs / 1e9).toFixed(1)} | ${s.hits} | ${s.misses} | ${s.unconsulted} | ${s.bypasses ?? "n/a"} | ${s.prefetchedActions} | ${(s.downloadedBytes / 2 ** 20).toFixed(1)} | ` +
         `${(s.uploadedBytes / 2 ** 20).toFixed(1)} | ${s.predictionsLoaded} | ${s.remoteManifestLookups} | ${s.remoteFailures} | ${s.remoteSkipped} |`,
     )
     if (s.sharedState) {
@@ -1346,18 +1613,19 @@ export function taskTimes(
 
 export function runAffected(
   argv: readonly string[],
-  opts?: { readonly root?: string; readonly env?: EnvMap },
+  opts?: { readonly root?: string; readonly env?: EnvMap; readonly resolveFeatures?: CargoFeatureResolver },
 ): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
     const root = opts?.root ?? REPO
     const env = opts?.env ?? currentEnv()
     const [cmd, ...rest] = argv
     if (!cmd) {
-      return yield* Effect.fail(new ScriptError({ message: "usage: affected.ts <groups|docs-only|targets|selection|crates|cargo-args|report|task-archives|task-times>", exitCode: 2 }))
+      return yield* Effect.fail(new ScriptError({ message: "usage: affected.ts <groups|docs-only|targets|selection|crates|cargo-args|check-cargo-features|report|task-archives|task-times>", exitCode: 2 }))
     }
 
     if (cmd === "cargo-args") {
       let shard = "all"
+      let includeDev = true
       for (let i = 0; i < rest.length; i += 1) {
         if (rest[i] === "--shard") {
           const val = rest[i + 1]
@@ -1366,10 +1634,20 @@ export function runAffected(
           }
           shard = val
           i += 1
+        } else if (rest[i] === "--no-dev") {
+          includeDev = false
+        } else {
+          return yield* Effect.fail(new ScriptError({ message: `unexpected cargo-args flag: ${rest[i]}`, exitCode: 2 }))
         }
       }
-      const out = yield* cargoArgs(env.NORN_CI_CRATES ?? "", root, shard)
+      const cargoOpts = opts?.resolveFeatures ? { includeDev, resolveFeatures: opts.resolveFeatures } : { includeDev }
+      const out = yield* cargoArgs(env.NORN_CI_CRATES ?? "", root, shard, cargoOpts)
       if (out.length > 0) yield* writeLine(out.join("\n"))
+      return 0
+    }
+
+    if (cmd === "check-cargo-features") {
+      yield* verifyCargoFeatureParity(root)
       return 0
     }
 

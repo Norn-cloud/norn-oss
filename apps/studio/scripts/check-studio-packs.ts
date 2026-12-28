@@ -200,7 +200,7 @@ async function routeChecks() {
   assert.match(contract,/installedApp "\/apps\/:page"/)
   assert.match(contract,/workDetail "\/apps\/:page\/records\/:id"/)
   assert.match(contract,/derive directWorkRoute = top\(nav\)\.name == "installedApp" or top\(nav\)\.name == "workDetail"/)
-  assert.match(contract,/derive installedPageAllowed = identity\.workApps\.filter\(app => app\.id == installedPage\)\.length > 0/)
+  assert.match(contract,/derive installedPageAllowed = identity\.workspaces\.filter\(group => group\.id == "inbox" and group\.pages\.map\(p => p\.id\)\.includes\(installedPage\)\)\.length > 0/)
   assert.match(contract,/else if directWorkRoute and !installedPageAllowed[\s\S]*testId="return-my-work"/)
   assert.match(contract,/testId="return-studio"/)
 }
@@ -253,6 +253,9 @@ export async function checkStudioPacks(project:string,gateway?:StudioGateway) {
     const identity=await worker.profile()
     assert(!identity.operations && !identity.designer && identity.appPin && identity.workPin)
     assert.deepEqual(identity.workApps.map(a=>a.id).sort(),["cash-count","leave-decisions","receivables","time-off"])
+    const pages = identity.workspaces.find(group => group.id === "inbox")!.pages
+    assert.deepEqual(pages.filter(page => page.owner.startsWith("work-")).map(page => page.id).sort(),
+      identity.workApps.map(app => app.id).sort())
     assert.equal(identity.workPin,(await sam.profile()).workPin)
     const page=await loadQueue(worker.work,adapters,"time-off",identity.workPin,"","",0,"all")
     assert.equal(page.all,0)
@@ -291,7 +294,9 @@ export async function checkStudioPacks(project:string,gateway?:StudioGateway) {
   }
 }
 
-if (import.meta.main) {
-  await checkStudioPacks(process.argv[2] ?? join(import.meta.dir,".."))
+export async function verifyStudioPacks(project = join(import.meta.dir,"..")) {
+  await checkStudioPacks(project)
   console.log("Account access, installed project selection, pack setup, publication and durable shared records passed")
 }
+
+if (import.meta.main) await verifyStudioPacks(process.argv[2])

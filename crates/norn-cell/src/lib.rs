@@ -130,8 +130,8 @@ pub use read::{
 };
 #[cfg(feature = "native")]
 pub use restore::{
-    HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, RestoreSights, StoreDiagnosis,
-    UnprovenEntry, WithoutSights,
+    HistoryDiagnosis, PrefixBackup, PrefixRestore, RestoreError, RestoreReport, RestoreSights,
+    RestoreStop, RestoreTrial, StoreDiagnosis, UnprovenEntry, WithoutSights,
 };
 pub use sealed_fields::{
     SEALED_FIELD_VERSION, SealedFieldEnvelope, SealedFieldError, ShredReceipt, SubjectKey,
@@ -144,8 +144,8 @@ pub use store::{
     GuardedError, HostStore, InstalledDefinitionInput, InstalledDefinitionSet, JournalMode,
     LinkChange, LinkedRow, MAIN_WORLD, MOST_LINKS_COUNTED, MarkingChanges, MarkingDeclassification,
     MarkingReveal, OpenedReport, OpenedReports, OutboxCommand, QuantityIntentPin, Receipt,
-    ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults, RefusedAcceptance, StoreOptions,
-    TimerEntry, WrittenRow,
+    ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults, RefusedAcceptance, SavesGoal,
+    StoreOptions, TimerEntry, WrittenRow,
 };
 
 #[cfg(feature = "native")]

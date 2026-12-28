@@ -1615,6 +1615,93 @@ export const totals=Norn.view(rows,{{id:"totals",from:{from},{clause}select:{{{s
         })
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn untrusted_cache_falls_back_to_no_cache_with_identical_check_output() -> TestResult {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        use clap::Parser as _;
+
+        use crate::check_render::CheckFormat;
+
+        let scratch = TempWorkspace::new("source-cache-trust")?;
+        let file = scratch.write("model.ts", OBS_TS)?;
+        let base = vec![PathBuf::from("foundation")];
+        let expected_ok = cached_check(&file, &base, true, Some(CheckFormat::Json)).output;
+        assert_eq!(expected_ok.exit_code, 0, "{expected_ok:?}");
+        let expected_fail = cached_check(&file, &[], true, Some(CheckFormat::Text)).output;
+        assert_eq!(expected_fail.exit_code, 1, "{expected_fail:?}");
+
+        let writable = scratch.path().join("group-writable-cache");
+        std::fs::create_dir(&writable)?;
+        std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o775))?;
+        let link_target = scratch.path().join("link-target");
+        std::fs::create_dir(&link_target)?;
+        std::fs::set_permissions(&link_target, std::fs::Permissions::from_mode(0o700))?;
+        let symlink_cache = scratch.path().join("symlink-cache");
+        symlink(&link_target, &symlink_cache)?;
+
+        for untrusted in [&writable, &symlink_cache] {
+            let cli = crate::Cli::try_parse_from([
+                "norn",
+                "check",
+                "--cache-dir",
+                untrusted.to_str().ok_or("utf8 path")?,
+                "--source",
+                "model.ts",
+            ])?;
+            crate::cache::Context::current().run(|| {
+                crate::cache::begin(cli.cache, false);
+                assert_eq!(
+                    cached_check(&file, &base, true, Some(CheckFormat::Json)).output,
+                    expected_ok
+                );
+                assert_eq!(
+                    cached_check(&file, &[], true, Some(CheckFormat::Text)).output,
+                    expected_fail
+                );
+                assert_eq!(crate::cache::warnings().len(), 1);
+            });
+            crate::cache::with_test_env_cache_dir(untrusted, || {
+                assert_eq!(
+                    cached_check(&file, &base, true, Some(CheckFormat::Json)).output,
+                    expected_ok
+                );
+                assert_eq!(crate::cache::warnings().len(), 1);
+            });
+        }
+        assert_eq!(std::fs::read_dir(&writable)?.count(), 0);
+        assert_eq!(std::fs::read_dir(&link_target)?.count(), 0);
+
+        let private_dir = scratch.path().join("private-cache");
+        crate::cache::with_test_cache(&private_dir, || {
+            assert_eq!(
+                cached_check(&file, &base, true, Some(CheckFormat::Json)).output,
+                expected_ok
+            );
+            assert_eq!(
+                cached_check(&file, &base, true, Some(CheckFormat::Json)).output,
+                expected_ok
+            );
+            assert_eq!(crate::cache::counts("check_source"), (1, 1));
+            assert_eq!(crate::cache::warnings(), Vec::<String>::new());
+        });
+
+        let entry_path = std::fs::read_dir(private_dir.join("check_source"))?
+            .next()
+            .ok_or("missing cache entry")??
+            .path();
+        std::fs::set_permissions(&entry_path, std::fs::Permissions::from_mode(0o620))?;
+        crate::cache::with_test_cache(&private_dir, || {
+            assert_eq!(
+                cached_check(&file, &base, true, Some(CheckFormat::Json)).output,
+                expected_ok
+            );
+            assert_eq!(crate::cache::warnings().len(), 1);
+        });
+        Ok(())
+    }
+
     #[test]
     fn foundation_shorthand_and_manifest_flag_load_standard_packs() {
         use crate::test_support::rx;

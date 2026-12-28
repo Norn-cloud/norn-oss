@@ -16,9 +16,10 @@ implementation for actions, reads and reviews.
   corresponding previous entry points and generated wire types.
 - `@norn/sdk/telemetry` and `/performer` keep their independent helpers.
 
-The old `@norn/sdk/live` import moved to `@norn/sdk/legacy/live`. For a current
-host, attach its supported live source to the transport. Selecting a legacy
-client cannot add retired endpoints to a running cell.
+Use `LiveClient` from `@norn/sdk` or the focused `@norn/sdk/live` entry point as
+the transport’s live source. To require `norn.live.v2`, supply a `connect` function
+that offers only `LIVE_CHANGES_PROTOCOL`. The legacy entry point also exports
+the async iterable adapter.
 
 ## Current client
 

@@ -423,8 +423,7 @@ export function declaredCovers(result: ReturnType<typeof checkCoverage>) {
   return result.facts.covers.map(([s, c, m]) => `${m} ${c} <- ${s} (declared${result.facts.live.has(s) ? "" : ", dead surface"})`)
 }
 
-if (import.meta.main) {
-  const args = process.argv.slice(2)
+export async function checkUiCoverage(args: string[] = []) {
   const flag = (name: string) => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1] }
   const config = resolve(flag("--config") ?? join(import.meta.dir, "../ui-coverage.json"))
   const result = await admitCoverage(config, { write: args.includes("--write"), create: true, base: flag("--base") })
@@ -441,3 +440,5 @@ if (import.meta.main) {
   }
   console.log("UI coverage checks passed.")
 }
+
+if (import.meta.main) await checkUiCoverage(process.argv.slice(2))

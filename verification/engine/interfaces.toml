@@ -8,6 +8,9 @@ authority = [
 commit = [
   "verification/engine/booking_handoff.rs",
 ]
+derived = [
+  "verification/engine/search_noninterference.rs",
+]
 durable = [
   "verification/engine/checked_batch.rs",
 ]

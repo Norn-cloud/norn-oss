@@ -1086,7 +1086,6 @@ where
             references,
             property_reads,
             write_lineage,
-            cleared_link_markings,
             action_call_markings,
             result_sources,
             admission,
@@ -1196,7 +1195,7 @@ where
             submitted.as_ref(),
             settling.as_ref(),
             quantity_auto_fence,
-            crate::link_lineage::HostLinkContext::new(cleared_link_markings, &commit.link_reads),
+            &commit.link_reads,
             guard,
             &mut |_| Ok(()),
         ) {

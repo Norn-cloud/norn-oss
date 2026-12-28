@@ -4,6 +4,7 @@ use std::env;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -32,6 +33,8 @@ struct Invocation {
     args: CacheArgs,
     cache: OnceLock<Option<Cache>>,
     stages: Option<Mutex<BTreeMap<&'static str, StageStats>>>,
+    #[cfg(all(test, unix))]
+    warnings: Mutex<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -74,6 +77,8 @@ pub(crate) fn begin(args: CacheArgs, timings: bool) {
         args,
         cache: OnceLock::new(),
         stages: (timings || enabled("NORN_TIMINGS")).then(Mutex::default),
+        #[cfg(all(test, unix))]
+        warnings: Mutex::default(),
     }))));
 }
 
@@ -180,30 +185,234 @@ pub(crate) fn stage(name: &'static str) -> Stage {
     Stage { name, start }
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrustFailure {
+    Symlink,
+    NotDirectory,
+    NotRegularFile,
+    WrongOwner,
+    WritableByOthers,
+    Unreadable,
+}
+
+#[cfg(unix)]
+impl TrustFailure {
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Symlink => "symlink is not allowed",
+            Self::NotDirectory => "path is not a directory",
+            Self::NotRegularFile => "entry is not a regular file",
+            Self::WrongOwner => "not owned by current user",
+            Self::WritableByOthers => "writable by group or others",
+            Self::Unreadable => "could not verify ownership and permissions",
+        }
+    }
+}
+
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExpectedKind {
+    Directory,
+    RegularFile,
+}
+
+#[cfg(unix)]
+fn check_unix_metadata(
+    expected: ExpectedKind,
+    is_symlink: bool,
+    matches_kind: bool,
+    owner_uid: u32,
+    mode: u32,
+    expected_uid: u32,
+) -> Result<(), TrustFailure> {
+    if is_symlink {
+        return Err(TrustFailure::Symlink);
+    }
+    if !matches_kind {
+        return Err(match expected {
+            ExpectedKind::Directory => TrustFailure::NotDirectory,
+            ExpectedKind::RegularFile => TrustFailure::NotRegularFile,
+        });
+    }
+    if owner_uid != expected_uid {
+        return Err(TrustFailure::WrongOwner);
+    }
+    if (mode & 0o022) != 0 {
+        return Err(TrustFailure::WritableByOthers);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_existing_dir(path: &Path, expected_uid: u32) -> Result<bool, TrustFailure> {
+    use std::os::unix::fs::MetadataExt as _;
+    match fs::symlink_metadata(path) {
+        Ok(meta) => check_unix_metadata(
+            ExpectedKind::Directory,
+            meta.file_type().is_symlink(),
+            meta.is_dir(),
+            meta.uid(),
+            meta.mode(),
+            expected_uid,
+        )
+        .map(|()| true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(TrustFailure::Unreadable),
+    }
+}
+
+#[cfg(unix)]
+fn check_present_dir(path: &Path, expected_uid: u32) -> Result<(), TrustFailure> {
+    if check_existing_dir(path, expected_uid)? {
+        Ok(())
+    } else {
+        Err(TrustFailure::Unreadable)
+    }
+}
+
+#[cfg(unix)]
+fn check_existing_entry(path: &Path, expected_uid: u32) -> Result<bool, TrustFailure> {
+    use std::os::unix::fs::MetadataExt as _;
+    match fs::symlink_metadata(path) {
+        Ok(meta) => check_unix_metadata(
+            ExpectedKind::RegularFile,
+            meta.file_type().is_symlink(),
+            meta.is_file(),
+            meta.uid(),
+            meta.mode(),
+            expected_uid,
+        )
+        .map(|()| true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(TrustFailure::Unreadable),
+    }
+}
+
+#[cfg(unix)]
+fn format_trust_warning(path: &Path, failure: TrustFailure) -> String {
+    format!(
+        "norn: ignoring cache {} ({}); running without cache",
+        path.display(),
+        failure.reason()
+    )
+}
+
+#[cfg(all(unix, test))]
+fn record_trust_warning(invocation: &Invocation, line: &str) {
+    invocation
+        .warnings
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(line.to_owned());
+}
+
+#[cfg(all(unix, not(test)))]
+fn record_trust_warning(_invocation: &Invocation, _line: &str) {}
+
+#[cfg(unix)]
+fn emit_trust_warning(invocation: &Invocation, path: &Path, failure: TrustFailure) {
+    let line = format_trust_warning(path, failure);
+    record_trust_warning(invocation, &line);
+    let mut stderr = io::stderr().lock();
+    let _written = writeln!(stderr, "{line}");
+}
+
 struct Cache {
     dir: PathBuf,
     fingerprint: String,
+    #[cfg(unix)]
+    owner_uid: u32,
+    disabled: AtomicBool,
 }
 
 impl Cache {
-    fn new(args: &CacheArgs) -> Option<Self> {
-        if args.no_cache || enabled("NORN_NO_CACHE") {
-            return None;
-        }
-        let dir = args
-            .cache_dir
+    fn resolve_dir(
+        args: &CacheArgs,
+        env_lookup: impl Fn(&str) -> Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        args.cache_dir
             .clone()
-            .or_else(|| env_path("NORN_CACHE_DIR"))
+            .or_else(|| env_lookup("NORN_CACHE_DIR"))
             .or_else(|| git_common_dir().map(|dir| dir.join("norn-cli-cache").join(SCHEMA)))
             .or_else(|| {
-                env_path("XDG_CACHE_HOME")
-                    .or_else(|| env_path("HOME").map(|dir| dir.join(".cache")))
+                env_lookup("XDG_CACHE_HOME")
+                    .or_else(|| env_lookup("HOME").map(|dir| dir.join(".cache")))
                     .map(|dir| dir.join("norn").join("cli-cache").join(SCHEMA))
-            })?;
+            })
+    }
+
+    fn new(invocation: &Invocation) -> Option<Self> {
+        Self::new_with_env(invocation, env_path)
+    }
+
+    fn new_with_env(
+        invocation: &Invocation,
+        env_lookup: impl Fn(&str) -> Option<PathBuf>,
+    ) -> Option<Self> {
+        if invocation.args.no_cache || enabled("NORN_NO_CACHE") {
+            return None;
+        }
+        let dir = Self::resolve_dir(&invocation.args, env_lookup)?;
+        let fingerprint = binary_fingerprint()?;
+        Self::open_for_platform(invocation, dir, fingerprint)
+    }
+
+    #[cfg(unix)]
+    fn open_for_platform(
+        invocation: &Invocation,
+        dir: PathBuf,
+        fingerprint: String,
+    ) -> Option<Self> {
+        Self::checked(invocation, dir, fingerprint, current_uid())
+    }
+
+    #[cfg(not(unix))]
+    fn open_for_platform(
+        _invocation: &Invocation,
+        dir: PathBuf,
+        fingerprint: String,
+    ) -> Option<Self> {
         Some(Self {
             dir,
-            fingerprint: binary_fingerprint()?,
+            fingerprint,
+            disabled: AtomicBool::new(false),
         })
+    }
+
+    #[cfg(unix)]
+    fn checked(
+        invocation: &Invocation,
+        dir: PathBuf,
+        fingerprint: String,
+        owner_uid: u32,
+    ) -> Option<Self> {
+        if let Err(failure) = check_existing_dir(&dir, owner_uid) {
+            emit_trust_warning(invocation, &dir, failure);
+            return None;
+        }
+        Some(Self {
+            dir,
+            fingerprint,
+            owner_uid,
+            disabled: AtomicBool::new(false),
+        })
+    }
+
+    fn is_disabled(&self) -> bool {
+        self.disabled.load(Ordering::Relaxed)
+    }
+
+    #[cfg(unix)]
+    fn disable(&self, invocation: &Invocation, path: &Path, failure: TrustFailure) {
+        if !self.disabled.swap(true, Ordering::Relaxed) {
+            emit_trust_warning(invocation, path, failure);
+        }
     }
 }
 
@@ -332,17 +541,17 @@ impl KeyBuilder {
 }
 
 pub(crate) fn active() -> bool {
-    with_cache(|_| ()).is_some()
+    with_cache(|_, _| ()).is_some()
 }
 
-fn with_cache<T>(f: impl FnOnce(&Cache) -> T) -> Option<T> {
+fn with_cache<T>(f: impl FnOnce(&Invocation, &Cache) -> T) -> Option<T> {
     INVOCATION.with_borrow(|current| {
         let current = current.0.as_ref()?;
-        current
-            .cache
-            .get_or_init(|| Cache::new(&current.args))
-            .as_ref()
-            .map(f)
+        let cache = current.cache.get_or_init(|| Cache::new(current)).as_ref()?;
+        if cache.is_disabled() {
+            return None;
+        }
+        Some(f(current, cache))
     })
 }
 
@@ -354,7 +563,7 @@ pub(crate) struct Entry {
 
 impl Entry {
     pub(crate) fn new(stage: &'static str, inputs: impl Serialize) -> Option<Self> {
-        with_cache(|cache| {
+        with_cache(|_, cache| {
             let key = serde_json::to_string(&(&cache.fingerprint, inputs)).ok()?;
             let digest = sha256_hex(key.as_bytes());
             Some(Self {
@@ -397,14 +606,139 @@ impl Entry {
         }
     }
 
+    #[cfg(unix)]
+    fn read_verified_bytes(&self) -> Option<Vec<u8>> {
+        with_cache(|invocation, cache| {
+            use std::os::unix::fs::MetadataExt as _;
+            match check_existing_dir(&cache.dir, cache.owner_uid) {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(failure) => {
+                    cache.disable(invocation, &cache.dir, failure);
+                    return None;
+                }
+            }
+            let parent = self.path.parent()?;
+            match check_existing_dir(parent, cache.owner_uid) {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(failure) => {
+                    cache.disable(invocation, parent, failure);
+                    return None;
+                }
+            }
+            match fs::symlink_metadata(&self.path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    cache.disable(invocation, &self.path, TrustFailure::Symlink);
+                    return None;
+                }
+                Ok(meta) if !meta.is_file() => {
+                    cache.disable(invocation, &self.path, TrustFailure::NotRegularFile);
+                    return None;
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return None,
+                Err(_) => {
+                    cache.disable(invocation, &self.path, TrustFailure::Unreadable);
+                    return None;
+                }
+            }
+            let Ok(opened) = crate::cell::open_regular_file_no_follow(&self.path) else {
+                if fs::symlink_metadata(&self.path)
+                    .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+                {
+                    return None;
+                }
+                cache.disable(invocation, &self.path, TrustFailure::Unreadable);
+                return None;
+            };
+            let Ok(meta) = opened.metadata() else {
+                cache.disable(invocation, &self.path, TrustFailure::Unreadable);
+                return None;
+            };
+            if let Err(failure) = check_unix_metadata(
+                ExpectedKind::RegularFile,
+                false,
+                meta.is_file(),
+                meta.uid(),
+                meta.mode(),
+                cache.owner_uid,
+            ) {
+                cache.disable(invocation, &self.path, failure);
+                return None;
+            }
+            crate::cell::read_file_bytes_bounded(
+                &self.path,
+                opened,
+                MAX_ENTRY_BYTES,
+                "cache entry size limit",
+            )
+            .ok()
+        })
+        .flatten()
+    }
+
+    #[cfg(not(unix))]
+    fn read_verified_bytes(&self) -> Option<Vec<u8>> {
+        with_cache(|_, _| {
+            crate::cell::read_regular_file_bytes_bounded(
+                &self.path,
+                MAX_ENTRY_BYTES,
+                "cache entry size limit",
+            )
+            .ok()
+        })
+        .flatten()
+    }
+
+    #[cfg(unix)]
+    fn prepare_write_dir(&self) -> bool {
+        with_cache(|invocation, cache| {
+            let Some(parent) = self.path.parent() else {
+                return false;
+            };
+            if let Err(failure) = check_existing_dir(&cache.dir, cache.owner_uid) {
+                cache.disable(invocation, &cache.dir, failure);
+                return false;
+            }
+            if let Err(failure) = check_existing_dir(parent, cache.owner_uid) {
+                cache.disable(invocation, parent, failure);
+                return false;
+            }
+            if let Err(failure) = check_existing_entry(&self.path, cache.owner_uid) {
+                cache.disable(invocation, &self.path, failure);
+                return false;
+            }
+            if create_private_dir(parent).is_err() {
+                return false;
+            }
+            if let Err(failure) = check_present_dir(&cache.dir, cache.owner_uid) {
+                cache.disable(invocation, &cache.dir, failure);
+                return false;
+            }
+            if let Err(failure) = check_present_dir(parent, cache.owner_uid) {
+                cache.disable(invocation, parent, failure);
+                return false;
+            }
+            true
+        })
+        .unwrap_or(false)
+    }
+
+    #[cfg(not(unix))]
+    fn prepare_write_dir(&self) -> bool {
+        with_cache(|_, _| {
+            let Some(parent) = self.path.parent() else {
+                return false;
+            };
+            create_private_dir(parent).is_ok()
+        })
+        .unwrap_or(false)
+    }
+
     fn read_raw_checked(&self) -> Option<Vec<u8>> {
         let key = self.key_bytes()?;
-        let mut buf = crate::cell::read_regular_file_bytes_bounded(
-            &self.path,
-            MAX_ENTRY_BYTES,
-            "cache entry size limit",
-        )
-        .ok()?;
+        let mut buf = self.read_verified_bytes()?;
         let header = buf.get_mut(..HASH_HEX_LEN)?;
         let mut stored = [0_u8; HASH_HEX_LEN];
         stored.copy_from_slice(header);
@@ -426,10 +760,7 @@ impl Entry {
         {
             return;
         }
-        let Some(parent) = self.path.parent() else {
-            return;
-        };
-        if create_private_dir(parent).is_err() {
+        if !self.prepare_write_dir() {
             return;
         }
         let mut buf = Vec::with_capacity(total);
@@ -454,12 +785,7 @@ impl Entry {
 
     fn read_command_output_checked(&self) -> Option<crate::authoring::CommandOutput> {
         let key = self.key_bytes()?;
-        let mut buf = crate::cell::read_regular_file_bytes_bounded(
-            &self.path,
-            MAX_ENTRY_BYTES,
-            "cache entry size limit",
-        )
-        .ok()?;
+        let mut buf = self.read_verified_bytes()?;
         let header = buf.get_mut(..CMD_RECORD_HEADER_LEN)?;
         let exit_code = *header.first()?;
         let len_bytes: [u8; 4] = header.get(1..5)?.try_into().ok()?;
@@ -506,10 +832,7 @@ impl Entry {
         {
             return;
         }
-        let Some(parent) = self.path.parent() else {
-            return;
-        };
-        if create_private_dir(parent).is_err() {
+        if !self.prepare_write_dir() {
             return;
         }
         let len_bytes = stderr_len.to_le_bytes();
@@ -542,19 +865,79 @@ impl Entry {
 
 #[cfg(test)]
 pub(crate) fn with_test_cache<T>(dir: &Path, work: impl FnOnce() -> T) -> T {
-    let cache = Cache {
+    #[cfg(unix)]
+    let expected_uid = current_uid();
+    with_test_cache_inner(
+        dir,
+        #[cfg(unix)]
+        expected_uid,
+        work,
+    )
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn with_test_cache_uid<T>(dir: &Path, expected_uid: u32, work: impl FnOnce() -> T) -> T {
+    with_test_cache_inner(dir, expected_uid, work)
+}
+
+#[cfg(test)]
+fn with_test_cache_inner<T>(
+    dir: &Path,
+    #[cfg(unix)] expected_uid: u32,
+    work: impl FnOnce() -> T,
+) -> T {
+    let invocation = Arc::new(Invocation {
+        args: CacheArgs {
+            no_cache: false,
+            cache_dir: Some(dir.to_owned()),
+        },
+        cache: OnceLock::new(),
+        stages: Some(Mutex::default()),
+        #[cfg(unix)]
+        warnings: Mutex::default(),
+    });
+    #[cfg(unix)]
+    let checked = Cache::checked(&invocation, dir.to_owned(), "test".into(), expected_uid);
+    #[cfg(not(unix))]
+    let checked = Some(Cache {
         dir: dir.to_owned(),
         fingerprint: "test".into(),
-    };
-    Context(Some(Arc::new(Invocation {
+        disabled: AtomicBool::new(false),
+    });
+    let _initialized = invocation.cache.set(checked);
+    Context(Some(invocation)).run(work)
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn with_test_env_cache_dir<T>(dir: &Path, work: impl FnOnce() -> T) -> T {
+    let invocation = Arc::new(Invocation {
         args: CacheArgs {
             no_cache: false,
             cache_dir: None,
         },
-        cache: OnceLock::from(Some(cache)),
+        cache: OnceLock::new(),
         stages: Some(Mutex::default()),
-    })))
-    .run(work)
+        warnings: Mutex::default(),
+    });
+    let env_dir = dir.to_owned();
+    let checked = Cache::new_with_env(&invocation, |name| {
+        (name == "NORN_CACHE_DIR").then(|| env_dir.clone())
+    });
+    let _initialized = invocation.cache.set(checked);
+    Context(Some(invocation)).run(work)
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn warnings() -> Vec<String> {
+    INVOCATION.with_borrow(|current| {
+        current.0.as_ref().map_or_else(Vec::new, |invocation| {
+            invocation
+                .warnings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        })
+    })
 }
 
 #[cfg(test)]
@@ -600,4 +983,266 @@ where
         entry.write(&report);
     }
     Ok(report)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::path::PathBuf;
+
+    use clap::Parser as _;
+
+    use super::{
+        Cache, CacheArgs, Entry, ExpectedKind, TrustFailure, active, check_existing_entry,
+        check_unix_metadata, counts, current_uid, warnings, with_test_cache, with_test_cache_uid,
+        with_test_env_cache_dir,
+    };
+    use crate::test_support::TempWorkspace;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn unix_metadata_check_enforces_symlink_kind_owner_and_write_bits() {
+        assert_eq!(
+            check_unix_metadata(ExpectedKind::Directory, false, true, 1000, 0o40700, 1000),
+            Ok(())
+        );
+        assert_eq!(
+            check_unix_metadata(
+                ExpectedKind::RegularFile,
+                false,
+                true,
+                1000,
+                0o100_644,
+                1000
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            check_unix_metadata(ExpectedKind::Directory, true, false, 1000, 0o120_777, 1000),
+            Err(TrustFailure::Symlink)
+        );
+        assert_eq!(
+            check_unix_metadata(ExpectedKind::Directory, false, false, 1000, 0o100_600, 1000),
+            Err(TrustFailure::NotDirectory)
+        );
+        assert_eq!(
+            check_unix_metadata(ExpectedKind::RegularFile, false, false, 1000, 0o40700, 1000),
+            Err(TrustFailure::NotRegularFile)
+        );
+        assert_eq!(
+            check_unix_metadata(ExpectedKind::Directory, false, true, 0, 0o40700, 1000),
+            Err(TrustFailure::WrongOwner)
+        );
+        assert_eq!(
+            check_unix_metadata(ExpectedKind::RegularFile, false, true, 0, 0o100_600, 1000),
+            Err(TrustFailure::WrongOwner)
+        );
+        for mode in [0o40720, 0o40770, 0o40775, 0o40702, 0o40777] {
+            assert_eq!(
+                check_unix_metadata(ExpectedKind::Directory, false, true, 1000, mode, 1000),
+                Err(TrustFailure::WritableByOthers)
+            );
+        }
+        for mode in [0o100_620, 0o100_660, 0o100_602, 0o100_666] {
+            assert_eq!(
+                check_unix_metadata(ExpectedKind::RegularFile, false, true, 1000, mode, 1000),
+                Err(TrustFailure::WritableByOthers)
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_dir_prefers_cli_flag_then_env_override() {
+        let env_dir = PathBuf::from("/tmp/norn-env-cache");
+        let flag_dir = PathBuf::from("/tmp/norn-flag-cache");
+        let env_only = CacheArgs {
+            no_cache: false,
+            cache_dir: None,
+        };
+        assert_eq!(
+            Cache::resolve_dir(&env_only, |name| (name == "NORN_CACHE_DIR")
+                .then(|| env_dir.clone())),
+            Some(env_dir.clone())
+        );
+        let with_flag = CacheArgs {
+            no_cache: false,
+            cache_dir: Some(flag_dir.clone()),
+        };
+        assert_eq!(
+            Cache::resolve_dir(&with_flag, |name| (name == "NORN_CACHE_DIR")
+                .then(|| env_dir.clone())),
+            Some(flag_dir)
+        );
+    }
+
+    #[test]
+    fn untrusted_cache_dirs_from_flag_or_env_disable_cache_with_one_warning() -> TestResult {
+        let scratch = TempWorkspace::new("cache-dir-trust")?;
+        let real_target = scratch.path().join("real");
+        fs::create_dir(&real_target)?;
+        fs::set_permissions(&real_target, Permissions::from_mode(0o700))?;
+
+        let symlink_dir = scratch.path().join("link-cache");
+        symlink(&real_target, &symlink_dir)?;
+
+        let file_path = scratch.path().join("file-cache");
+        fs::write(&file_path, b"not a directory")?;
+        fs::set_permissions(&file_path, Permissions::from_mode(0o600))?;
+
+        let group_writable = scratch.path().join("group-writable");
+        fs::create_dir(&group_writable)?;
+        fs::set_permissions(&group_writable, Permissions::from_mode(0o720))?;
+
+        let world_writable = scratch.path().join("world-writable");
+        fs::create_dir(&world_writable)?;
+        fs::set_permissions(&world_writable, Permissions::from_mode(0o702))?;
+
+        let cases = [
+            (&symlink_dir, "symlink is not allowed"),
+            (&file_path, "path is not a directory"),
+            (&group_writable, "writable by group or others"),
+            (&world_writable, "writable by group or others"),
+        ];
+
+        for (dir, expected_reason) in cases {
+            let cli = crate::Cli::try_parse_from([
+                "norn",
+                "check",
+                "--cache-dir",
+                dir.to_str().ok_or("utf8 path")?,
+                "--source",
+                "model.ts",
+            ])?;
+            super::Context::current().run(|| {
+                super::begin(cli.cache, false);
+                assert!(!active());
+                assert!(Entry::new("check_source", "k").is_none());
+                assert!(Entry::new("check_source", "k2").is_none());
+                let emitted = warnings();
+                assert_eq!(emitted.len(), 1, "{emitted:?}");
+                assert!(
+                    emitted
+                        .first()
+                        .is_some_and(|line| line.contains(expected_reason)),
+                    "{emitted:?}"
+                );
+            });
+
+            with_test_env_cache_dir(dir, || {
+                assert!(!active());
+                assert!(Entry::new("check_source", "k").is_none());
+                let emitted = warnings();
+                assert_eq!(emitted.len(), 1, "{emitted:?}");
+                assert!(
+                    emitted
+                        .first()
+                        .is_some_and(|line| line.contains(expected_reason)),
+                    "{emitted:?}"
+                );
+            });
+        }
+
+        let wrong_owner = current_uid().wrapping_add(1);
+        with_test_cache_uid(&real_target, wrong_owner, || {
+            assert!(!active());
+            assert!(Entry::new("check_source", "k").is_none());
+            let emitted = warnings();
+            assert_eq!(emitted.len(), 1, "{emitted:?}");
+            assert!(
+                emitted
+                    .first()
+                    .is_some_and(|line| line.contains("not owned by current user")),
+                "{emitted:?}"
+            );
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn untrusted_stage_dirs_and_entry_files_fall_back_without_overwriting() -> TestResult {
+        let scratch = TempWorkspace::new("cache-entry-trust")?;
+        let dir = scratch.path().join("private");
+        fs::create_dir(&dir)?;
+        fs::set_permissions(&dir, Permissions::from_mode(0o700))?;
+
+        with_test_cache(&dir, || -> TestResult {
+            let entry = Entry::new("check_source", "alpha").ok_or("active entry")?;
+            entry.write(&"ok");
+            assert_eq!(entry.read::<String>().as_deref(), Some("ok"));
+            assert_eq!(warnings(), Vec::<String>::new());
+            Ok(())
+        })?;
+
+        let entry_path = fs::read_dir(dir.join("check_source"))?
+            .next()
+            .ok_or("missing cache entry")??
+            .path();
+        let original = fs::read(&entry_path)?;
+        assert_eq!(
+            check_existing_entry(&entry_path, current_uid().wrapping_add(1)),
+            Err(TrustFailure::WrongOwner)
+        );
+
+        for mode in [0o620, 0o602] {
+            fs::set_permissions(&entry_path, Permissions::from_mode(mode))?;
+            with_test_cache(&dir, || -> TestResult {
+                let entry = Entry::new("check_source", "alpha").ok_or("active entry")?;
+                assert_eq!(entry.read::<String>(), None);
+                assert!(!active());
+                entry.write(&"tampered-overwrite");
+                let emitted = warnings();
+                assert_eq!(emitted.len(), 1, "{emitted:?}");
+                assert!(
+                    emitted
+                        .first()
+                        .is_some_and(|line| line.contains("writable by group or others")),
+                    "{emitted:?}"
+                );
+                Ok(())
+            })?;
+            assert_eq!(fs::read(&entry_path)?, original);
+        }
+
+        let target = scratch.path().join("symlink-target");
+        fs::write(&target, &original)?;
+        fs::set_permissions(&target, Permissions::from_mode(0o600))?;
+        fs::remove_file(&entry_path)?;
+        symlink(&target, &entry_path)?;
+
+        with_test_cache(&dir, || -> TestResult {
+            let entry = Entry::new("check_source", "alpha").ok_or("active entry")?;
+            assert_eq!(entry.read::<String>(), None);
+            assert!(!active());
+            entry.write(&"should-not-overwrite");
+            let emitted = warnings();
+            assert_eq!(emitted.len(), 1, "{emitted:?}");
+            assert!(
+                emitted
+                    .first()
+                    .is_some_and(|line| line.contains("symlink is not allowed")),
+                "{emitted:?}"
+            );
+            Ok(())
+        })?;
+        assert!(fs::symlink_metadata(&entry_path)?.file_type().is_symlink());
+        assert_eq!(fs::read(&target)?, original);
+
+        let stage_dir = dir.join("check_source");
+        fs::remove_file(&entry_path)?;
+        fs::set_permissions(&stage_dir, Permissions::from_mode(0o720))?;
+        with_test_cache(&dir, || -> TestResult {
+            let entry = Entry::new("check_source", "beta").ok_or("active entry")?;
+            assert_eq!(entry.read::<String>(), None);
+            assert!(!active());
+            entry.write(&"blocked");
+            let emitted = warnings();
+            assert_eq!(emitted.len(), 1, "{emitted:?}");
+            assert_eq!(counts("check_source"), (0, 1));
+            Ok(())
+        })?;
+        assert_eq!(fs::read_dir(&stage_dir)?.count(), 0);
+        Ok(())
+    }
 }

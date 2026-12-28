@@ -14,7 +14,9 @@ use norn_cell::LinkChange;
 use norn_cell::engine::NativeEngine;
 use serde_json::{Value, json};
 
-use crate::carried_markings::{Failure, escaped, filled, holds, opened, settled};
+use crate::carried_markings::{
+    Failure, drop_the_asked_filter, escaped, filled, filter, holds, opened, settled,
+};
 use crate::cell_fixture::{demo_scope, put_row, writes};
 
 const MARKING: &str = "yard.private";
@@ -205,14 +207,14 @@ fn questions(asked: Values) -> Vec<(String, String)> {
             for order in ["asc", "desc"] {
                 questions.push((list.clone(), format!("&limit=1&sort={field}:{order}")));
             }
-            for clause in [
-                json!({"property": field, "op": "eq", "value": value}),
-                json!({"property": field, "op": "gte", "value": value}),
-                json!({"property": field, "op": "present"}),
-                json!({"property": field, "op": "empty"}),
+            let value = value.to_string();
+            for (op, value) in [
+                ("eq", Some(value.as_str())),
+                ("gte", Some(value.as_str())),
+                ("present", None),
+                ("empty", None),
             ] {
-                let filter = escaped(&json!({"all": [clause]}).to_string());
-                questions.push((list.clone(), format!("&filter={filter}")));
+                questions.push((list.clone(), filter(field, op, value)));
             }
         }
     }
@@ -290,9 +292,10 @@ fn answers(marked: Marked, values: Values, asked: Values) -> Result<Answers, Fai
     let runtime = opened(&stored, &marked_later)?;
     let mut answers = Answers::new();
     let mut keep = |question: String, told: Vec<(u16, Value)>| {
-        let told = told
-            .into_iter()
-            .map(|(status, told)| json!([status, settled(told)]));
+        let told = told.into_iter().map(|(status, mut told)| {
+            drop_the_asked_filter(&mut told);
+            json!([status, settled(told)])
+        });
         answers.insert(question, told.collect());
     };
     let questions = questions(asked);
@@ -347,6 +350,12 @@ fn check(marked: Marked, values: Values, others: Values) -> Result<(), Failure> 
             .filter(|(question, answer)| question.starts_with("clerk ") && holds(answer, value))
             .map(|(question, _)| question)
             .collect();
+        for op in ["eq", "gte"] {
+            let asked = filter(place.field, op, Some(&value.to_string()));
+            let found = &given[&format!("clerk /v1/objects/{}{asked} first", place.of)];
+            assert_ne!(found[0][1]["code"], json!("query invalid"), "{asked}");
+            assert!(marked || holds(&found[0][1], value), "{asked} {found}");
+        }
         if marked {
             wrong.extend(telling.iter().map(|told| format!("{told} tells {value}")));
             let revealed = &given[&format!("auditor reveal {} first", place.field)];

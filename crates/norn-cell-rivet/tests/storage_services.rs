@@ -1,7 +1,6 @@
 #![doc = module_path!()]
 
-mod signed;
-
+use crate::signed;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -215,6 +214,9 @@ async fn registered(registry: rivetkit::Registry) -> Result<BTreeSet<String>> {
 #[tokio::test]
 async fn analytics_only_authorizes_administrators_and_leaves_other_services_unavailable()
 -> Result<()> {
+    if signed::ran_in_child()? {
+        return Ok(());
+    }
     let services = StorageServices {
         analytics: true,
         ..StorageServices::default()

@@ -12,7 +12,7 @@ use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 use norn_cell::engine_release;
 use norn_cell::test_door::{
     TestCommit as _, with_earlier_deletion_types, with_earlier_install_checks,
-    with_earlier_link_order,
+    with_earlier_link_markings, with_earlier_link_order,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,9 +23,11 @@ use norn_cell::{
     CellError, CommitBatch, CommitDecides, Consumption, EffectRow, HostStore,
     InstalledDefinitionInput, LinkChange, ListedRecords, MOST_RECORDS_NAMED, Model, OpenedReport,
     OpenedReports, OutboxCommand, RestoreError, SavedRecordsUnderLaw, SavedRecordsUnderLaws,
-    StoreOptions, TimerEntry,
+    SqliteCell, StoreOptions, TimerEntry,
 };
 use norn_ir::RuntimeValue as Value;
+use norn_kernel::CellHost as _;
+use norn_kernel::cell_host::JsonObject;
 use serde_json::json;
 
 fn rv(v: serde_json::Value) -> Value {
@@ -880,6 +882,480 @@ fn only_a_store_with_an_opened_report_needs_the_engine_that_knows_it(tc: TestCas
         .collect();
     let checked = check_opened_reports(&openings).map_err(|error| error.to_string());
     assert_eq!(checked, Ok(()), "{openings:?}");
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Linking {
+    adds: bool,
+    marked_end: bool,
+    marked_read: bool,
+}
+
+impl Linking {
+    const fn uses_marked_data(self) -> bool {
+        self.marked_end || self.marked_read
+    }
+
+    fn written(self) -> LinkChange {
+        let (link, target) = if self.marked_end {
+            ("closed", "shut")
+        } else {
+            ("open", "other")
+        };
+        if self.adds {
+            return add_link("restore.Open", link, "one", target);
+        }
+        LinkChange::Remove {
+            object_type: "restore.Open".to_owned(),
+            link: link.to_owned(),
+            source: "one".to_owned(),
+            target: target.to_owned(),
+            target_type: None,
+        }
+    }
+}
+
+fn store_with_a_marked_type(
+    path: &std::path::Path,
+) -> Result<(Model, HostStore), Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let name = json!([{"id": "name", "type": {"kind": "text"}}]);
+    let link = |id: &str, target: &str| json!({"id": id, "target": target, "cardinality": {"to": "many", "from": "many"}});
+    let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
+        {"name": "restore.Shut", "properties": name, "markings": ["restore.private"]},
+        {"name": "restore.Open", "properties": name,
+            "links": [link("open", "restore.Open"), link("closed", "restore.Shut")]},
+    ]))?;
+    let model = Model::from_definitions(&types, &[])?;
+    let mut store = HostStore::open(path, model.clone(), StoreOptions::default())?;
+    store.bind("scope", scope)?;
+    let named = || BTreeMap::from([("name".to_owned(), Value::from("n"))]);
+    store.commit(&writes_batch(
+        scope,
+        1,
+        [
+            ("restore.Open", "one"),
+            ("restore.Open", "other"),
+            ("restore.Shut", "shut"),
+        ]
+        .map(|(of, id)| put_row(of, id, named()))
+        .into(),
+    ))?;
+    Ok((model, store))
+}
+
+fn marked_read(store: &HostStore) -> Result<norn_kernel::FactExpectation, CellError> {
+    let version = store.read().version("main", "restore.Shut", "shut")?;
+    Ok(norn_kernel::FactExpectation {
+        key: norn_kernel::FactKey::new("restore.Shut", "shut"),
+        expected: norn_kernel::FactVersion(version),
+    })
+}
+
+fn assert_tried(
+    source: &std::path::Path,
+    stops_at: Option<u64>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch)?;
+    let backup = HostStore::backup_proven_prefix_sync(
+        source,
+        &dir.path().join("backup"),
+        None,
+        |_| Ok(()),
+        Some(&scratch),
+    )?;
+    let tried = HostStore::diagnose_and_try_sync(source, None, &scratch, None)?.1?;
+    assert_eq!(backup.trial.ok_or("no restore was tried")??, tried);
+    assert_eq!(std::fs::read_dir(&scratch)?.count(), 0);
+    let commits = backup.manifest.head_commit_seq;
+    let restorable = stops_at.map_or(commits, |commit| commit.saturating_sub(1));
+    assert_eq!(tried.works(), stops_at.is_none());
+    assert_eq!((tried.through, tried.head_commit), (commits, commits));
+    assert_eq!(tried.stopped.map(|stop| stop.commit), stops_at.map(Some));
+    assert_eq!(tried.restorable_through, Some(restorable));
+    let kept = HostStore::restore_proven_prefix_sync(
+        source,
+        &dir.path().join("kept.sqlite"),
+        &dir.path().join("staging"),
+        Some(restorable),
+        StoreOptions::default(),
+        None,
+    )?;
+    assert_eq!(kept.report.ledger_head.commits, restorable);
+    assert_eq!(kept.report.left_out, commits.saturating_sub(restorable));
+    Ok(())
+}
+
+fn check_marked_history(history: &[Linking]) -> Result<(), Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let home = tempfile::tempdir()?;
+    let source = home.path().join("source.sqlite");
+    let (model, mut store) = store_with_a_marked_type(&source)?;
+    let mut first = None;
+    for (time, step) in (2_u64..).zip(history) {
+        let mut batch = links_batch(scope, time, vec![step.written()]);
+        if step.marked_read {
+            batch.marking_reads = vec![marked_read(&store)?];
+        }
+        if step.uses_marked_data() {
+            let refused = store.commit(&batch);
+            assert!(matches!(refused, Err(CellError::ClassifiedLinkMutation)));
+        }
+        let saved = with_earlier_link_markings(|| store.commit(&batch))?;
+        if step.uses_marked_data() && first.is_none() {
+            first = Some(saved.receipt().body.commit_seq);
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("restored.sqlite");
+        let mut exporter = Exporter::local(&dir.path().join("export"))?;
+        export_all(&store, &mut exporter).await;
+        let restored =
+            super::common::restore_with_source_identity(&mut exporter, &path, model, scope).await;
+        let stopped_at = match restored {
+            Ok(_) => None,
+            Err(RestoreError::MarkedLink(commit)) => Some(commit),
+            Err(other) => return Err(other.into()),
+        };
+        assert_eq!(stopped_at, first);
+        assert_eq!(path.exists(), first.is_none());
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })?;
+    drop(store);
+    assert_tried(&source, first)
+}
+
+fn check_followed_link(marked: bool, followed: bool) -> Result<(), Box<dyn std::error::Error>> {
+    type Host =
+        SqliteCell<norn_kernel::FactEvent, JsonObject, JsonObject, norn_cell::engine::NativeEngine>;
+    let scope = "org_demo/dev";
+    let home = tempfile::tempdir()?;
+    let source = home.path().join("source.sqlite");
+    let (_, mut store) = store_with_a_marked_type(&source)?;
+    let link = add_link("restore.Open", "open", "one", "other");
+    let mut batch = links_batch(scope, 2, vec![link]);
+    if marked {
+        batch.marking_reads = vec![marked_read(&store)?];
+    }
+    with_earlier_link_markings(|| store.commit(&batch))?;
+    let carried = store
+        .read()
+        .link_markings("main", "restore.Open", "open", "one", "other")?;
+    assert_eq!(carried.is_empty(), !marked);
+
+    let mut host: Host = SqliteCell::new(
+        store,
+        scope,
+        |command: &norn_kernel::Command<JsonObject>| command.payload.clone(),
+    )?;
+    let (one, other) = (
+        norn_kernel::FactKey::new("restore.Open", "one"),
+        norn_kernel::FactKey::new("restore.Open", "other"),
+    );
+    let targets = host
+        .read_link_targets(&one, "open", 8, 1024)?
+        .ok_or("the links can't be read")?;
+    assert_eq!(targets.len(), 1);
+    let mut change = norn_kernel::CellCommit::empty();
+    change.links = vec![norn_kernel::LinkWrite {
+        key: norn_kernel::LinkKey::new(other, "open", one.clone()),
+        expected: norn_kernel::FactVersion::ABSENT,
+        mutation: norn_kernel::LinkMutation::Add {
+            values: serde_json::from_value(json!({}))?,
+        },
+    }];
+    if followed {
+        change.link_reads = vec![norn_kernel::LinkReadExpectation {
+            source: one,
+            link: "open".into(),
+            targets,
+        }];
+    }
+    let before = host.owner().read().dump()?;
+    let saved = host.commit(change.clone());
+    if marked && followed {
+        assert!(
+            matches!(saved, Err(norn_kernel::CommitError::ClassifiedLinkMutation)),
+            "{saved:?}"
+        );
+        assert_eq!(host.owner().read().dump()?, before);
+        with_earlier_link_markings(|| host.commit(change)).map_err(|error| format!("{error:?}"))?;
+    } else {
+        saved.map_err(|error| format!("{error:?}"))?;
+    }
+    drop(host);
+    assert_tried(&source, marked.then_some(2))
+}
+
+#[test]
+fn a_save_that_followed_a_marked_link_changes_no_link() {
+    for marked in [false, true] {
+        for followed in [false, true] {
+            let checked = check_followed_link(marked, followed).map_err(|error| error.to_string());
+            assert_eq!(checked, Ok(()), "{marked} {followed}");
+        }
+    }
+}
+
+fn check_partly_proven(commits: u64, lost: u64) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let at = |name: &str| dir.path().join(name);
+    let mut store = HostStore::open(&at("source"), model(), StoreOptions::default())?;
+    store.bind("scope", "org_demo/dev")?;
+    for n in 1..=commits {
+        store.commit(&batch(n))?;
+    }
+    drop(store);
+    let proven = commits.saturating_sub(lost);
+    let raw = rusqlite::Connection::open(at("source"))?;
+    raw.execute(
+        "DELETE FROM _norn_export_journal WHERE commit_seq > ?1",
+        [i64::try_from(proven)?],
+    )?;
+    drop(raw);
+    std::fs::create_dir(at("scratch"))?;
+    let tried = HostStore::diagnose_and_try_sync(&at("source"), None, &at("scratch"), None)?.1?;
+    let backup = HostStore::backup_proven_prefix_sync(
+        &at("source"),
+        &at("backup"),
+        None,
+        |_| Ok(()),
+        Some(&at("scratch")),
+    )?;
+    assert_eq!(backup.trial.ok_or("no restore was tried")??, tried);
+    assert_eq!((tried.through, tried.head_commit), (proven, commits));
+    assert_eq!(
+        (&tried.stopped, tried.restorable_through),
+        (&None, Some(proven))
+    );
+    let restored = HostStore::restore_proven_prefix_sync(
+        &at("source"),
+        &at("target"),
+        &at("staging"),
+        None,
+        StoreOptions::default(),
+        None,
+    );
+    assert_eq!(tried.works(), lost == 0);
+    assert_eq!(restored.is_ok(), lost == 0, "{restored:?}");
+    Ok(())
+}
+
+#[hegel::test(cases(12))]
+fn a_tried_restore_works_only_if_the_whole_history_restores(tc: TestCase) {
+    let commits = draw(&tc, 1_u64..6);
+    let lost = draw(&tc, 0_u64..commits);
+    let checked = check_partly_proven(commits, lost).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{commits} {lost}");
+}
+
+fn assert_cut(
+    restored: Result<norn_cell::RestoreReport, RestoreError>,
+    target: &std::path::Path,
+    records: &[ExportRecord],
+    cut: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let commits = u64::try_from(records.len())?;
+    if cut == 0 || cut > commits {
+        let refused = if cut == 0 {
+            matches!(restored, Err(RestoreError::EmptyExport))
+        } else {
+            matches!(
+                restored,
+                Err(RestoreError::CutPastProven { cut: at, proven_through, head_commit })
+                    if (at, proven_through, head_commit) == (cut, commits, commits)
+            )
+        };
+        assert!(refused, "{restored:?}");
+        assert!(!target.exists());
+        return Ok(());
+    }
+    assert_eq!(restored?.left_out, commits.saturating_sub(cut));
+    let kept = HostStore::open(target, model(), StoreOptions::default())?;
+    assert_eq!(kept.export_commit_count()?, cut);
+    for (seq, record) in (1..=cut).zip(records) {
+        assert_eq!(kept.export_record(seq)?.as_ref(), Some(record));
+    }
+    Ok(())
+}
+
+fn check_cut(commits: u64, cut: u64) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let at = |name: &str| dir.path().join(name);
+    let mut store = HostStore::open(&at("source"), model(), StoreOptions::default())?;
+    store.bind("scope", "org_demo/dev")?;
+    for n in 1..=commits {
+        store.commit(&batch(n))?;
+    }
+    let records = (1..=commits)
+        .filter_map(|seq| store.export_record(seq).transpose())
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(store);
+    let without = norn_cell::WithoutSights { restored_at: None };
+    HostStore::backup_proven_prefix_sync(&at("source"), &at("backup"), None, |_| Ok(()), None)?;
+    let from_store = HostStore::restore_proven_prefix_sync(
+        &at("source"),
+        &at("from-store"),
+        &at("staging"),
+        Some(cut),
+        StoreOptions::default(),
+        None,
+    );
+    let from_backup = HostStore::restore_export_sync(
+        &at("backup"),
+        &at("from-backup"),
+        Some(cut),
+        StoreOptions::default(),
+        Some(norn_cell::RestoreSights::Without(without)),
+    );
+    let from_store = from_store.map(|restored| restored.report);
+    assert_cut(from_store, &at("from-store"), &records, cut)?;
+    assert_cut(from_backup, &at("from-backup"), &records, cut)
+}
+
+#[hegel::test(cases(16))]
+fn a_restore_keeps_exactly_the_commits_up_to_a_stated_cut(tc: TestCase) {
+    let commits = draw(&tc, 1_u64..6);
+    let cut = draw(&tc, 0_u64..8);
+    let checked = check_cut(commits, cut).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{commits} {cut}");
+}
+
+fn grouped(
+    records: Vec<ExportRecord>,
+    end: u64,
+) -> Result<Vec<ExportRecord>, Box<dyn std::error::Error>> {
+    let mut previous = None;
+    let mut together = Vec::new();
+    for mut record in records {
+        let body = &mut record.receipt.body;
+        if (3..=end).contains(&body.commit_seq) {
+            body.atomic_through = norn_cell::AtomicBackfillSpan::from_option(Some(end));
+        }
+        record.receipt.hash = crate::codec::hash_json(&record.receipt.body)?;
+        if let Some(hash) = previous {
+            record.previous = hash;
+        }
+        previous = Some(record.hash()?);
+        together.push(record);
+    }
+    Ok(together)
+}
+
+fn check_cut_in_a_group(
+    after: u64,
+    grouped_after: u64,
+    cut: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let none = json!([]);
+    let (first, first_input) = shelf_definitions((&none, &none, &none), 1)?;
+    let law = json!([reserve_law(("restore.Stocked", "keeps_a_reserve"), &five())]);
+    let (second, second_input) = shelf_definitions((&law, &none, &none), 3)?;
+    let filled = |time: u64| {
+        let on_hand = BTreeMap::from([("on_hand".to_owned(), Value::from(9_i64))]);
+        let row = put_row("restore.Shelf", format!("s-{time}"), on_hand);
+        writes_batch(scope, time, vec![row])
+    };
+    let mut store = HostStore::open_in_memory(first.clone())?;
+    store.bind("scope", scope)?;
+    store.install_definitions(first, first_input, Some(0), scope)?;
+    store.commit(&filled(2))?;
+    store.install_definitions(second, second_input, Some(1), scope)?;
+    let commits = after.saturating_add(3);
+    for time in 4..=commits {
+        store.commit(&filled(time))?;
+    }
+    let records = (1..=commits)
+        .filter_map(|seq| store.export_record(seq).transpose())
+        .collect::<Result<Vec<_>, _>>()?;
+    let end = grouped_after.saturating_add(3);
+    let records = grouped(records, end)?;
+
+    let dir = tempfile::tempdir()?;
+    let at = |name: &str| dir.path().join(name);
+    let backup = at("backup");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut exporter = Exporter::local(&backup)?;
+        for record in &records {
+            exporter.append(record).await?;
+        }
+        Ok::<_, ExportError>(())
+    })?;
+    let from_backup = |target: &str, through| {
+        HostStore::restore_export_sync(
+            &backup,
+            &at(target),
+            through,
+            StoreOptions::default(),
+            Some(norn_cell::RestoreSights::Without(
+                norn_cell::WithoutSights { restored_at: None },
+            )),
+        )
+    };
+    from_backup("cell", None)?;
+    let from_cell = HostStore::restore_proven_prefix_sync(
+        &at("cell"),
+        &at("from-cell"),
+        &at("staging"),
+        Some(cut),
+        StoreOptions::default(),
+        None,
+    )
+    .map(|restored| restored.report);
+    for (restored, target) in [
+        (from_backup("from-backup", Some(cut)), "from-backup"),
+        (from_cell, "from-cell"),
+    ] {
+        if (3..end).contains(&cut) {
+            assert!(
+                matches!(
+                    restored,
+                    Err(RestoreError::CutInsideGroup { cut: at, before: 2 }) if at == cut
+                ),
+                "{target} {restored:?}"
+            );
+            assert!(!at(target).exists());
+            continue;
+        }
+        let report = restored?;
+        assert_eq!(report.ledger_head.commits, cut);
+        assert_eq!(report.left_out, commits.saturating_sub(cut));
+    }
+    Ok(())
+}
+
+#[hegel::test(cases(16))]
+fn a_cut_never_splits_a_group_of_commits(tc: TestCase) {
+    let after = draw(&tc, 1_u64..5);
+    let grouped_after = draw(&tc, 1_u64..after.saturating_add(1));
+    let cut = draw(&tc, 1_u64..after.saturating_add(4));
+    let checked =
+        check_cut_in_a_group(after, grouped_after, cut).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{after} {grouped_after} {cut}");
+}
+
+#[hegel::test(cases(48))]
+fn a_restore_stops_at_the_first_link_change_that_used_marked_data(tc: TestCase) {
+    let rare = || draw(&tc, 0_u8..4) == 0;
+    let history: Vec<_> = (0..draw(&tc, 1_usize..6))
+        .map(|_| Linking {
+            adds: draw(&tc, 0_u8..2) == 0,
+            marked_end: rare(),
+            marked_read: rare(),
+        })
+        .collect();
+    let checked = check_marked_history(&history).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{history:?}");
 }
 
 const WITHOUT_LINK_ORDER: engine_release::EngineVersion = engine_release::EngineVersion {

@@ -2,13 +2,12 @@ use super::{
     CellError, CommitBatch, CommitOrigin, HostStore, Model, Receipt, SqlEngine, hash_json,
 };
 use crate::host::VerifiedSubmission;
-use crate::link_lineage::WriterLinkContext;
 use std::collections::BTreeSet;
 
-pub(crate) struct WritePermit<'a>(&'a CommitBatch, u64, WriterLinkContext<'a>);
+pub(crate) struct WritePermit<'a>(&'a CommitBatch, u64, BTreeSet<String>);
 
 impl<'a> WritePermit<'a> {
-    pub(crate) fn into_parts(self) -> (&'a CommitBatch, u64, WriterLinkContext<'a>) {
+    pub(crate) fn into_parts(self) -> (&'a CommitBatch, u64, BTreeSet<String>) {
         (self.0, self.1, self.2)
     }
 }
@@ -29,7 +28,6 @@ fn forge(raw: Vec<FactWriteRow>) -> CheckedBatch {
         base: 0,
         digest: String::new(),
         evidence: missing(),
-        cleared: None,
         traversed: Default::default(),
     }
 }
@@ -46,7 +44,6 @@ pub struct CheckedBatch {
     base: u64,
     digest: String,
     evidence: Evidence,
-    cleared: Option<BTreeSet<String>>,
     traversed: BTreeSet<String>,
 }
 
@@ -82,19 +79,11 @@ impl CheckedBatch {
             return Err(CellError::DefinitionSnapshotConflict);
         }
         let digest = hash_json(&ops)?;
-        let cleared = match origin {
-            CommitOrigin::Host { link_context, .. } => link_context.cleared_markings.cloned(),
-            CommitOrigin::Current
-            | CommitOrigin::Guest
-            | CommitOrigin::Provisioning(..)
-            | CommitOrigin::Retained(_) => None,
-        };
         Ok(Self {
             ops,
             base,
             digest,
             evidence,
-            cleared,
             traversed,
         })
     }
@@ -117,11 +106,7 @@ impl CheckedBatch {
             .base
             .checked_add(1)
             .ok_or(CellError::OutOfRange("commit sequence"))?;
-        let labels = WriterLinkContext {
-            cleared_markings: self.cleared.as_ref(),
-            extra_read_markings: self.traversed,
-        };
-        let receipt = write(WritePermit(&self.ops, seq, labels))?;
+        let receipt = write(WritePermit(&self.ops, seq, self.traversed))?;
         let body = &receipt.body;
         if seq != body.commit_seq
             || body.request_hash != self.digest

@@ -59,6 +59,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
           GIVEN_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || inputs.base }}
           NORN_CI_FEATURES_MODE: pr
           NORN_PR_TESTS_REQUIRED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
@@ -843,7 +845,7 @@ jobs:
 
   assurance:
     name: engine assurance
-    needs: [plan, gate, verus, spock]
+    needs: [plan, gate, verus, runtime_controls, spock]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.gate.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -932,8 +934,8 @@ jobs:
         run: |
           set -euo pipefail
           PATH="$RUNNER_TEMP/lean/bin:$PATH" verification/assurance/check.sh "$RUNNER_TEMP/assurance-libs" | tee "$RUNNER_TEMP/lean.json"
-      - name: Require both proof reports before assembling evidence
-        if: ${{ !cancelled() && (needs.verus.result != 'success' || needs.spock.result != 'success') }}
+      - name: Require all proof reports before assembling evidence
+        if: ${{ !cancelled() && (needs.verus.result != 'success' || needs.runtime_controls.result != 'success' || needs.spock.result != 'success') }}
         run: |
           echo "A proof job failed. The combined assessment is unavailable." >> "$GITHUB_STEP_SUMMARY"
           exit 1
@@ -943,12 +945,17 @@ jobs:
           path: ${{ runner.temp }}/replay
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
+          name: engine-runtime-controls-${{ github.sha }}-${{ needs.runtime_controls.outputs.attempt }}
+          path: ${{ runner.temp }}/replay
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
           name: engine-spock-${{ github.sha }}-${{ needs.spock.outputs.attempt }}
           path: ${{ runner.temp }}/replay
       - name: Bind all evidence to the tested tree and expose open contracts
         env:
           VERUS_SHA: ${{ needs.verus.outputs.report }}
           CONTROLS_SHA: ${{ needs.verus.outputs.controls }}
+          RUNTIME_CONTROLS_SHA: ${{ needs.runtime_controls.outputs.controls }}
           SPOCK_SHA: ${{ needs.spock.outputs.report }}
         run: |
           set -euo pipefail
@@ -958,7 +965,12 @@ jobs:
           ln -s "$(command -v git)" "$reader/git"
           env -i PATH="$reader" HOME="$reader" LC_ALL=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 \
             python3 -BS verification/engine/report.py "$RUNNER_TEMP/replay" "$GITHUB_SHA" "$NORN_CI_BASE" \
-              "$VERUS_SHA" "$SPOCK_SHA" "$CONTROLS_SHA" > "$RUNNER_TEMP/assessment.json"
+              "$VERUS_SHA" "$SPOCK_SHA" "$CONTROLS_SHA" "$RUNTIME_CONTROLS_SHA" > "$RUNNER_TEMP/assessment.json"
+          jq -e '(.local_compositions.noninterference.queries | length) == 7 and
+                 (.local_compositions.noninterference.rejected_mutants | length) == 2 and
+                 (.runtime_mutations.rejected_mutants | length) == 8 and
+                 (.match_runtime.rejected_mutants | length) == 6 and
+                 (.batch_runtime.rejected_mutants | length) == 11' "$RUNNER_TEMP/assessment.json"
           jq -r '
             .progress as $p |
             "### End-to-end evidence",
@@ -1058,7 +1070,13 @@ jobs:
         run: norn-gate prove --verus --bind --json > "$RUNNER_TEMP/verus.json"
       - name: Reject incorrect implementations at their contracts
         if: ${{ !cancelled() }}
-        run: python3 verification/engine/controls.py > "$RUNNER_TEMP/controls.json"
+        run: |
+          set -euo pipefail
+          python3 -B verification/engine/controls.py --formal > "$RUNNER_TEMP/controls.json"
+          jq -e '(.local_compositions.noninterference.queries | length) == 7 and
+                 (.local_compositions.noninterference.rejected_mutants | length) == 2 and
+                 (.controls | length) == 250 and
+                 (.modules | length) == 23' "$RUNNER_TEMP/controls.json"
       - id: digests
         run: |
           set -euo pipefail
@@ -1079,6 +1097,48 @@ jobs:
         with:
           path: .git/norn-guard-cache/v4/proof
           key: ${{ steps.verdicts.outputs.cache-primary-key }}
+
+  runtime_controls:
+    name: runtime controls
+    needs: [plan]
+    outputs:
+      attempt: ${{ steps.digests.outputs.attempt }}
+      controls: ${{ steps.digests.outputs.controls }}
+    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read # Check out this commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
+      CARGO_INCREMENTAL: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Reject incorrect runtime implementations
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          python3 -B verification/engine/controls.py --runtime > "$RUNNER_TEMP/runtime-controls.json"
+          jq -e '(.runtime.rejected_mutants | length) == 8 and
+                 (.match_runtime.rejected_mutants | length) == 6 and
+                 (.batch_runtime.rejected_mutants | length) == 11' "$RUNNER_TEMP/runtime-controls.json"
+      - id: digests
+        run: |
+          set -euo pipefail
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "controls=$(sha256sum "$RUNNER_TEMP/runtime-controls.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-runtime-controls-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-controls.json
+          retention-days: 7
+          if-no-files-found: error
 
   spock:
     name: spock
@@ -1155,11 +1215,11 @@ jobs:
 
   cache:
     name: cache (${{ matrix.task }})
-    needs: [plan, core, test, verus, spock, assurance]
+    needs: [plan, core, test, verus, runtime_controls, spock, assurance]
     if: >-
       ${{
         !cancelled() && (
-          (needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.verus.result == 'success' && needs.spock.result == 'success' && needs.assurance.result == 'success' && needs.plan.outputs.is_writer == 'true') ||
+          (needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.verus.result == 'success' && needs.runtime_controls.result == 'success' && needs.spock.result == 'success' && needs.assurance.result == 'success' && needs.plan.outputs.is_writer == 'true') ||
           (needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.promoted_run_id != '')
         )
       }}
@@ -1331,7 +1391,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [plan, names, core, test, tests, studio, verus, spock, assurance]
+    needs: [plan, names, core, test, tests, studio, verus, runtime_controls, spock, assurance]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1352,6 +1412,7 @@ jobs:
           STUDIO: ${{ needs.studio.result }}
           STUDIO_CHANGED: ${{ needs.plan.outputs.studio }}
           VERUS: ${{ needs.verus.result }}
+          RUNTIME_CONTROLS: ${{ needs.runtime_controls.result }}
           SPOCK: ${{ needs.spock.result }}
           ASSURANCE: ${{ needs.assurance.result }}
         run: |
@@ -1363,6 +1424,7 @@ jobs:
             [ "$CORE" = skipped ] || [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
             [ "$TEST" = skipped ] || [ "$TEST" = success ] || { echo "::error::test ended $TEST"; exit 1; }
             [ "$VERUS" = skipped ] || [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
+            [ "$RUNTIME_CONTROLS" = skipped ] || [ "$RUNTIME_CONTROLS" = success ] || { echo "::error::runtime_controls ended $RUNTIME_CONTROLS"; exit 1; }
             [ "$SPOCK" = skipped ] || [ "$SPOCK" = success ] || { echo "::error::spock ended $SPOCK"; exit 1; }
             [ "$ASSURANCE" = skipped ] || [ "$ASSURANCE" = success ] || { echo "::error::assurance ended $ASSURANCE"; exit 1; }
             echo "Promoted exact commit from passing staging CI run #$PROMOTED_RUN_ID"
@@ -1373,6 +1435,7 @@ jobs:
           [ "$TESTS" = success ] || { echo "::error::tests run and left out ended $TESTS"; exit 1; }
           [ "$STUDIO" = success ] || { [ "$STUDIO_CHANGED" = false ] && [ "$STUDIO" = skipped ]; } || { echo "::error::studio ended $STUDIO"; exit 1; }
           [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
+          [ "$RUNTIME_CONTROLS" = success ] || { echo "::error::runtime_controls ended $RUNTIME_CONTROLS"; exit 1; }
           [ "$SPOCK" = success ] || { echo "::error::spock ended $SPOCK"; exit 1; }
           [ "$ASSURANCE" = success ] || { echo "::error::assurance ended $ASSURANCE"; exit 1; }
           echo "Every task group passed"

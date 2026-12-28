@@ -7,8 +7,7 @@
     reason = "integration test helpers and assertions"
 )]
 
-mod signed;
-
+use crate::signed;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1304,6 +1303,10 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
 #[tokio::test]
 async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     use norn_cell_rivet::access;
+
+    if signed::ran_in_child()? {
+        return Ok(());
+    }
     let services = StorageServices {
         analytics: false,
         search: true,

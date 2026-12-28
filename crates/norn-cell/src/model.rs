@@ -18,6 +18,7 @@ use norn_projections::sqlite_ddl::{
 };
 use norn_projections::{SqliteSchema, project_logical_sqlite_ddl, project_sqlite_ddl};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::IntoDeserializer};
+use serde_json::value::RawValue;
 
 use crate::codec::hash_json;
 use crate::error::CellError;
@@ -362,6 +363,11 @@ pub struct StatedMarkings {
     as_saved: bool,
 }
 
+#[derive(Deserialize)]
+struct StatedKind {
+    kind: ArtifactKind,
+}
+
 impl StatedMarkings {
     pub fn of_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, CellError> {
         let contracts = MarkingContracts::of_artifacts(artifacts)
@@ -390,6 +396,17 @@ impl StatedMarkings {
         Self::of_artifacts(&serde_json::from_str::<Vec<ArtifactEnvelope>>(
             &set.canonical_set,
         )?)
+    }
+
+    pub(crate) fn of_entities(canonical_set: &str) -> Result<Self, CellError> {
+        let mut entities = Vec::new();
+        for artifact in serde_json::from_str::<Vec<&RawValue>>(canonical_set)? {
+            let stated: StatedKind = serde_json::from_str(artifact.get())?;
+            if stated.kind == ArtifactKind::Entity {
+                entities.push(serde_json::from_str::<ArtifactEnvelope>(artifact.get())?);
+            }
+        }
+        Self::of_artifacts(&entities)
     }
 
     fn apply(
@@ -446,6 +463,13 @@ fn add_markings<'a>(
 }
 
 impl AppliedMarkings {
+    fn is_loose(&self, object_type: &str, place: &str, marking: &str) -> bool {
+        self.loose
+            .get(object_type)
+            .and_then(|places| places.get(place))
+            .is_some_and(|labels| labels.contains(marking))
+    }
+
     fn note(
         &mut self,
         object_type: &str,
@@ -465,6 +489,122 @@ impl AppliedMarkings {
                 .or_default()
                 .insert(place.to_owned(), unproven);
         }
+    }
+}
+
+fn property_markings(object: &EffectiveObjectType) -> BTreeMap<String, Vec<String>> {
+    object
+        .properties
+        .iter()
+        .map(|p| {
+            (
+                p.id.as_str().to_owned(),
+                p.markings.iter().map(|m| m.as_str().to_owned()).collect(),
+            )
+        })
+        .collect()
+}
+
+fn whole_markings(object: &EffectiveObjectType) -> BTreeSet<String> {
+    object
+        .markings
+        .iter()
+        .map(|id| id.as_str().to_owned())
+        .collect()
+}
+
+fn markings_by_place(object: &EffectiveObjectType) -> BTreeMap<String, Vec<String>> {
+    let mut markings = property_markings(object);
+    markings.insert(
+        crate::system::MARKING_OCCURRENCE.to_owned(),
+        whole_markings(object).into_iter().collect(),
+    );
+    markings
+}
+
+#[derive(Debug)]
+pub(crate) struct MarkedObjects {
+    objects: BTreeMap<String, EffectiveObjectType>,
+    links: BTreeMap<String, Vec<EffectiveLink>>,
+    applied: AppliedMarkings,
+}
+
+impl MarkedObjects {
+    fn stated(
+        input: &SqliteDdlInput<'_>,
+        interfaces: &[InterfaceDef],
+        stated_markings: &StatedMarkings,
+    ) -> Result<Self, CellError> {
+        let registry = BTreeSet::new();
+        let entity_model = EntityModel {
+            interfaces,
+            object_types: input.object_types,
+            extensions: &[],
+        };
+        let entity_context = EntityContext {
+            catalog: input.property_types,
+            registry: &registry,
+            base: EntityModel::EMPTY,
+            tenant: None,
+        };
+        let (mut objects, mut links) = (BTreeMap::new(), BTreeMap::new());
+        let mut applied = AppliedMarkings::default();
+        let saved = effective_object_types_as_saved(&entity_model, &entity_context)?;
+        let served = if stated_markings.as_saved {
+            saved.clone()
+        } else {
+            effective_object_types(&entity_model, &entity_context)?
+        };
+        for ((mut obj, own_links), (before, _)) in served.into_values().zip(saved.values()) {
+            stated_markings.apply(&mut obj, before, &mut applied);
+            let name = obj.name.as_str().to_owned();
+            objects.insert(name.clone(), obj);
+            links.insert(name, own_links);
+        }
+        Ok(Self {
+            objects,
+            links,
+            applied,
+        })
+    }
+
+    fn of_snapshot(
+        snapshot: &ModelDefinitionSnapshot,
+        stated_markings: &StatedMarkings,
+    ) -> Result<Self, CellError> {
+        Self::stated(
+            &SqliteDdlInput {
+                object_types: &snapshot.object_types,
+                property_types: &snapshot.property_types,
+            },
+            &snapshot.interfaces,
+            stated_markings,
+        )
+    }
+
+    pub(crate) fn of_initial_snapshot(
+        snapshot: &ModelDefinitionSnapshot,
+    ) -> Result<Self, CellError> {
+        Self::of_snapshot(snapshot, &StatedMarkings::default())
+    }
+
+    pub(crate) fn of_retained_install(
+        install: &crate::store::DefinitionInstallRecord,
+    ) -> Result<Self, CellError> {
+        let stated = StatedMarkings::of_entities(&install.installed.canonical_set)?;
+        Self::of_snapshot(&install.model, &stated)
+    }
+
+    pub(crate) fn definition_markings(
+        &self,
+    ) -> impl Iterator<Item = (&str, BTreeMap<String, Vec<String>>)> {
+        self.objects
+            .iter()
+            .map(|(name, object)| (name.as_str(), markings_by_place(object)))
+    }
+
+    pub(crate) fn is_loose_marking(&self, object_type: &str, place: &str, marking: &str) -> bool {
+        self.applied.is_loose(object_type, place, marking)
     }
 }
 
@@ -557,32 +697,11 @@ impl Model {
             law_artifacts: law_artifacts.clone(),
             setting_artifacts: setting_artifacts.clone(),
         })?;
-        let registry = BTreeSet::new();
-        let entity_model = EntityModel {
-            interfaces,
-            object_types: input.object_types,
-            extensions: &[],
-        };
-        let entity_context = EntityContext {
-            catalog: input.property_types,
-            registry: &registry,
-            base: EntityModel::EMPTY,
-            tenant: None,
-        };
-        let (mut effective_objects, mut effective_links) = (BTreeMap::new(), BTreeMap::new());
-        let mut applied_markings = AppliedMarkings::default();
-        let saved = effective_object_types_as_saved(&entity_model, &entity_context)?;
-        let served = if stated_markings.as_saved {
-            saved.clone()
-        } else {
-            effective_object_types(&entity_model, &entity_context)?
-        };
-        for ((mut obj, links), (before, _)) in served.into_values().zip(saved.values()) {
-            stated_markings.apply(&mut obj, before, &mut applied_markings);
-            let name = obj.name.as_str().to_owned();
-            effective_objects.insert(name.clone(), obj);
-            effective_links.insert(name, links);
-        }
+        let MarkedObjects {
+            objects: effective_objects,
+            links: effective_links,
+            applied: applied_markings,
+        } = MarkedObjects::stated(input, interfaces, stated_markings)?;
         if validate_identity {
             crate::identity::validate_model(&effective_objects, input.object_types)?;
         }
@@ -851,12 +970,7 @@ impl Model {
     }
 
     pub(crate) fn object_markings(&self, object_type: &str) -> Result<BTreeSet<String>, CellError> {
-        Ok(self
-            .query_contract(object_type)?
-            .markings
-            .iter()
-            .map(|id| id.as_str().to_owned())
-            .collect())
+        Ok(whole_markings(self.query_contract(object_type)?))
     }
 
     pub(crate) fn declares_markings(&self) -> bool {
@@ -885,10 +999,7 @@ impl Model {
     pub(crate) fn is_loose_marking(&self, object_type: &str, place: &str, marking: &str) -> bool {
         self.inner
             .applied_markings
-            .loose
-            .get(object_type)
-            .and_then(|places| places.get(place))
-            .is_some_and(|labels| labels.contains(marking))
+            .is_loose(object_type, place, marking)
     }
 
     pub(crate) fn as_saved(&self) -> Result<&Self, CellError> {
@@ -907,29 +1018,14 @@ impl Model {
         &self,
         object_type: &str,
     ) -> Result<BTreeMap<String, Vec<String>>, CellError> {
-        let mut markings = self.effective_property_markings(object_type)?;
-        markings.insert(
-            crate::system::MARKING_OCCURRENCE.to_owned(),
-            self.object_markings(object_type)?.into_iter().collect(),
-        );
-        Ok(markings)
+        Ok(markings_by_place(self.query_contract(object_type)?))
     }
 
     pub fn effective_property_markings(
         &self,
         object_type: &str,
     ) -> Result<BTreeMap<String, Vec<String>>, CellError> {
-        Ok(self
-            .query_contract(object_type)?
-            .properties
-            .iter()
-            .map(|p| {
-                (
-                    p.id.as_str().to_owned(),
-                    p.markings.iter().map(|m| m.as_str().to_owned()).collect(),
-                )
-            })
-            .collect())
+        Ok(property_markings(self.query_contract(object_type)?))
     }
 
     pub(crate) fn computed_property_inputs(

@@ -238,7 +238,7 @@ tasks:
           exit 0
         fi
       fi
-      scope_args=$(bun scripts/ci/affected.ts cargo-args)
+      scope_args=$(bun scripts/ci/affected.ts cargo-args --no-dev)
       mapfile -t scope <<< "$scope_args"
       RUSTDOCFLAGS="-D warnings" cargo doc --locked "${scope[@]}" --no-deps
     env:

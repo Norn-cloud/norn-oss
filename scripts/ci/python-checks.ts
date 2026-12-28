@@ -51,6 +51,7 @@ export function runPythonChecks(): Effect.Effect<number, AppError> {
                 "scripts/ci/test-tiers.test.ts",
                 "scripts/ci/test-report.test.ts",
                 "scripts/ci/local-fast-loop.test.ts",
+                "scripts/ci/mutants.test.ts",
               ],
               {
                 cwd,

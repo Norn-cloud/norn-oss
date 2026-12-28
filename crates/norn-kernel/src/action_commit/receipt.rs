@@ -142,7 +142,6 @@ pub struct ActionReferenceReads {
     pub(super) event_count: usize,
     pub(super) effect_count: usize,
     pub(super) laws_digest: String,
-    pub(super) cleared_link_markings: BTreeSet<String>,
     pub(super) action_call_markings: BTreeSet<String>,
     pub(super) result_sources: Option<super::v2_exec::ResultSources>,
 }
@@ -174,11 +173,6 @@ impl ActionReferenceReads {
     #[must_use]
     pub const fn write_lineage(&self) -> Option<&ActionWriteLineage> {
         self.lineage.as_ref()
-    }
-
-    #[must_use]
-    pub fn cleared_link_markings(&self) -> &BTreeSet<String> {
-        &self.cleared_link_markings
     }
 
     #[must_use]

@@ -358,6 +358,28 @@ impl McModel {
             {
                 return Err(McError::Invalid(format!("initial field of {}", name.0)));
             }
+            if let Some(lifecycle) = &ty.lifecycle
+                && !lifecycle.transitions.is_empty()
+            {
+                let Some(FieldDomain::Enum(values)) = ty
+                    .fields
+                    .get(&lifecycle.property)
+                    .map(|field| &field.domain)
+                else {
+                    return Err(McError::Invalid(format!(
+                        "{}.{} is not an enum",
+                        name.0, lifecycle.property.0
+                    )));
+                };
+                for transition in &lifecycle.transitions {
+                    if !values.contains(&transition.to) {
+                        return Err(McError::Invalid(format!(
+                            "transition {} targets undeclared {}.{} value {}",
+                            transition.id.0, name.0, lifecycle.property.0, transition.to
+                        )));
+                    }
+                }
+            }
         }
         let mut names = BTreeSet::new();
         for action in &self.actions {

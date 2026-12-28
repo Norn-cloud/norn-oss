@@ -52,6 +52,7 @@
     "crates/norn-kernel/src/replay_decision.rs",
     "crates/norn-kernel/src/timer_schedule.rs",
     "crates/norn-kernel/src/version_check.rs",
-    "crates/norn-match/src/soundness.rs"
+    "crates/norn-match/src/soundness.rs",
+    "crates/norn-mc/src/compact_core.rs"
   ]
 }

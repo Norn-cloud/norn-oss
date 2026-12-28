@@ -7,6 +7,10 @@ pub mod store;
 #[cfg(all(test, feature = "native"))]
 mod tests;
 pub mod types;
+#[allow(
+    unreachable_pub,
+    reason = "Verus needs public types for the open specification; the module stays crate-private"
+)]
 mod visibility_core;
 
 pub use manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
