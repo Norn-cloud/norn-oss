@@ -522,7 +522,7 @@ mod tests {
         };
         let Some(stored) = row else {
             assert!(outcome.is_ok());
-            assert!(sched.calls().is_empty());
+            assert_eq!(sched.calls(), Vec::<i64>::new());
             assert!(!alarm.is_set().await);
             counts.armed_none_row = counts.armed_none_row.saturating_add(1);
             return Ok(());
@@ -533,20 +533,20 @@ mod tests {
         };
         if should_skip {
             assert!(outcome.is_ok());
-            assert!(sched.calls().is_empty());
+            assert_eq!(sched.calls(), Vec::<i64>::new());
             assert!(alarm.is_set().await);
             let after = FakeSchedule::default();
             {
                 let mut armed = alarm.lock.lock().await;
                 Alarm::maybe_skip_earliest(&mut armed, stored, &after).await?;
             }
-            assert!(after.calls().is_empty());
+            assert_eq!(after.calls(), Vec::<i64>::new());
             counts.skipped_same_future = counts.skipped_same_future.saturating_add(1);
             return Ok(());
         }
         if fail_arm {
             assert!(outcome.is_err());
-            assert!(sched.calls().is_empty());
+            assert_eq!(sched.calls(), Vec::<i64>::new());
             assert!(!alarm.is_set().await);
             let retry_sched = FakeSchedule::default();
             {
