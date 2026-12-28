@@ -206,7 +206,7 @@
       "crates/norn-cell/src/due_retry.rs": "df645ad4351fe3bbf4e8124770e4cd5a377362d7a50c07c51726a524dd9f4eb7",
       "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "e5265393c3bc37bad97afea5d7a4cc2d9a3e27c1a5da4159de389ae571e452cd",
-      "crates/norn-cell-rivet/src/alarm.rs": "12d0bd277b859441b6da00e370085cf5963cae56dd4f31ec5f5a8222999bd39d",
+      "crates/norn-cell-rivet/src/alarm.rs": "41c126b65014cc6918af8971e75715862e34569f47ed219b53185c9f073f3d8d",
       "crates/norn-api/src/actions/timers.rs": "24333b29090c01ae20209b10ef3922fb57fcf3d585f0e9678b672198a25fcf65",
       "crates/norn-cell/src/host/helpers.rs": "31fc25ae21f1faef6ca9fb696aa722fb267be6602b2f2bdfb7997fe42f5724a5",
       "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0"
@@ -288,7 +288,7 @@
   "agentActorCorrespondence": {
     "scope": "Finite protocol model for one delivery, two lease generations and two payloads. Crash resets volatile actor state while the receipt ledger and bounded mailbox persist. This assumes atomic commit and authorization and makes no storage refinement claim.",
     "sha256": {
-      "crates/norn-cell-rivet/src/agent_actor.rs": "947feba495f15bf83005a944c00df96398072d006d9fff9ecf393bc5eb2e6ce3",
+      "crates/norn-cell-rivet/src/agent_actor.rs": "2db709d32b4e35cf80889742c5c09fada90f874e3cad518e815009e3b8be0fc0",
       "formal/spock/agent_actor.spock": "c957c58f130bc96cd518af2ca89538b117162b4a8b5c44834a27d8d580d55af7"
     }
   }

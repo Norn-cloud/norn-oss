@@ -2026,7 +2026,9 @@ impl AgentActor {
                     .unwrap_or(AgentError::Unavailable)
             })?;
         if at.is_some() {
-            self.alarm.resync(ctx).await
+            self.alarm
+                .resync_after_write(ctx, alarm_time(now_ms()))
+                .await
         } else {
             self.alarm.delete(ctx).await
         }
