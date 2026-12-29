@@ -29,9 +29,15 @@ impl std::fmt::Display for UnreadRule {
 pub struct AddedRules {
     pub rules: Vec<RulePayloadV3>,
     pub unread: Vec<UnreadRule>,
+    pub repeated: Vec<UnreadRule>,
 }
 
 impl AddedRules {
+    #[must_use]
+    pub const fn is_complete(&self) -> bool {
+        self.unread.is_empty() && self.repeated.is_empty()
+    }
+
     fn hold(&mut self, owner: &str, invariant: &Invariant, target: &ObjectTypeName) {
         match invariant.integrity_on(owner, target) {
             Ok(rule) => self.rules.extend(rule),
@@ -387,7 +393,7 @@ impl RuleContracts {
     pub fn added_to(&self, name: &ObjectTypeName) -> AddedRules {
         let mut added = AddedRules {
             rules: self.forms_above(name),
-            unread: Vec::new(),
+            ..AddedRules::default()
         };
         for found in [self.invariants_above(name), self.interface_rules(name)] {
             added.rules.extend(found.rules);
@@ -425,10 +431,10 @@ impl RuleContracts {
             .chain(interfaces)
             .collect();
         for owner in owners {
-            for held in [&self.repeated, &self.unread] {
-                let unread = held.get(owner).into_iter().flatten();
-                added.unread.extend(unread.cloned());
-            }
+            let unread = self.unread.get(owner).into_iter().flatten();
+            added.unread.extend(unread.cloned());
+            let repeated = self.repeated.get(owner).into_iter().flatten();
+            added.repeated.extend(repeated.cloned());
         }
         added
     }

@@ -47,7 +47,7 @@ use crate::entity_scopes::ScopedViews;
 use crate::ifc::v2::admission::{ActionFlows, AdmissionRefusal, ProgramFacts};
 use crate::ifc::v2::lattice::LabelCatalog;
 use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
-use crate::inherited_rules::{RuleContracts, UnreadRule};
+use crate::inherited_rules::{AddedRules, RuleContracts};
 use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, RemediationHint, Span};
 
 pub const EXTENSION_KEY: &str = "norn.v2/1.0.0";
@@ -189,7 +189,7 @@ pub(crate) fn check_scoped(
                 artifact: &artifact.artifact_id,
                 out: &mut out,
             };
-            world.unread_rules(&mut site, object_type);
+            world.unread_rules(&mut site, object_type, base);
         }
         if !is_v2_candidate(artifact, payload) {
             continue;
@@ -348,7 +348,7 @@ struct World {
     undeclared: BTreeMap<String, Vec<(String, MarkingId)>>,
     actions: BTreeMap<String, Value>,
     governed: BTreeMap<String, Vec<GovernedLaw>>,
-    unread_rules: BTreeMap<String, Vec<UnreadRule>>,
+    added: BTreeMap<String, AddedRules>,
     compared: BTreeSet<String>,
     policies: BTreeMap<String, Grants>,
     declassifies: BTreeMap<String, Grants>,
@@ -400,18 +400,16 @@ fn add_inherited<'a>(
     rules: &RuleContracts,
     objects: impl Iterator<Item = &'a String>,
     governed: &mut BTreeMap<String, Vec<GovernedLaw>>,
-) -> BTreeMap<String, Vec<UnreadRule>> {
-    let mut unread = BTreeMap::new();
+) -> BTreeMap<String, AddedRules> {
+    let mut each = BTreeMap::new();
     for name in objects {
-        let added = rules.added_to(&ObjectTypeName(name.clone()));
+        let mut added = rules.added_to(&ObjectTypeName(name.clone()));
         let held = governed.entry(name.clone()).or_default();
-        let laws = added.rules.into_iter();
+        let laws = std::mem::take(&mut added.rules).into_iter();
         held.extend(laws.map(|rule| GovernedLaw::added_to(name, rule)));
-        if !added.unread.is_empty() {
-            unread.insert(name.clone(), added.unread);
-        }
+        each.insert(name.clone(), added);
     }
-    unread
+    each
 }
 
 fn compared_types<'a>(
@@ -490,7 +488,7 @@ impl World {
             }
         }
         let rules = RuleContracts::readable(declared.iter().map(|(artifact, _)| *artifact));
-        let unread_rules = add_inherited(&rules, objects.keys(), &mut governed);
+        let added = add_inherited(&rules, objects.keys(), &mut governed);
         let catalog = LabelCatalog::new(markings.values());
         let every = catalog.label(markings.keys()).unwrap_or_default();
         let mut entities = Vec::new();
@@ -533,7 +531,7 @@ impl World {
             undeclared,
             actions,
             governed,
-            unread_rules,
+            added,
             compared,
             policies,
             declassifies,
@@ -1058,8 +1056,19 @@ impl World {
         }
     }
 
-    fn unread_rules(&self, site: &mut Site<'_>, object_type: &str) {
-        let unread = self.unread_rules.get(object_type).into_iter().flatten();
+    fn has_complete_rules(&self, object_type: &str) -> bool {
+        self.added
+            .get(object_type)
+            .is_none_or(AddedRules::is_complete)
+    }
+
+    fn unread_rules(&self, site: &mut Site<'_>, object_type: &str, base: &[ArtifactEnvelope]) {
+        let Some(added) = self.added.get(object_type) else {
+            return;
+        };
+        let in_base = |owner: &str| base.iter().any(|held| held.artifact_id == owner);
+        let repeated = added.repeated.iter().filter(|held| in_base(&held.owner));
+        let unread = added.unread.iter().chain(repeated);
         for unread in unread.filter(|unread| unread.owner != site.artifact) {
             site.push(
                 codes::CORE_ADMIT,

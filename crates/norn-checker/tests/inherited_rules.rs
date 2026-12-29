@@ -13,7 +13,7 @@ use norn_ir::{ArtifactEnvelope, Invariant, ObjectTypeName};
 use norn_testkit::hegel::{TestCase, generators as gs};
 use serde_json::{Value, json};
 
-use crate::checker_fixture::{envelope, hegel, ints};
+use crate::checker_fixture::{envelope, hegel, ints, set_codes};
 
 const TYPES: [&str; 4] = [
     "sample.Item",
@@ -212,7 +212,7 @@ fn law_of(owner: &str, declared: Option<Declared>) -> Option<String> {
     Some(Invariant::law_id(owner, declared.id))
 }
 
-fn expected(tree: &Tree, of: usize) -> (Vec<Told>, bool) {
+fn expected(tree: &Tree, of: usize) -> (Vec<Told>, bool, bool) {
     let marks = marks();
     let above = above(tree, of);
     let own = &tree.types[of];
@@ -234,9 +234,10 @@ fn expected(tree: &Tree, of: usize) -> (Vec<Told>, bool) {
         .iter()
         .map(|at| (TYPES[*at], tree.types[*at].invariant));
     let reached = reached(tree, of);
-    let unsure = reached
-        .iter()
-        .any(|at| tree.missing.contains(at) || tree.repeated.contains(at));
+    let missing = !reached.is_disjoint(&tree.missing);
+    let repeated = reached
+        .difference(&tree.missing)
+        .any(|at| tree.repeated.contains(at));
     let interfaces = reached
         .difference(&tree.missing)
         .map(|at| (INTERFACES[*at], tree.interfaces[*at].invariant));
@@ -250,7 +251,7 @@ fn expected(tree: &Tree, of: usize) -> (Vec<Told>, bool) {
         .iter()
         .filter_map(|at| tree.types[*at].invariant)
         .any(|held| !held.readable);
-    (told, unread || unsure)
+    (told, unread || missing, repeated)
 }
 
 fn told(rule: &RulePayloadV3) -> Told {
@@ -270,12 +271,75 @@ fn each_type_gets_the_rules_above_it(tc: &TestCase) {
         let added = contracts.added_to(&ObjectTypeName(name.to_owned()));
         let mut found: Vec<Told> = added.rules.iter().map(told).collect();
         found.sort();
-        let found = (found, !added.unread.is_empty());
+        let found = (found, !added.unread.is_empty(), !added.repeated.is_empty());
         assert_eq!(found, expected(&tree, of), "{name} in {tree:?}");
     }
+    let repeated = !tree.repeated.is_subset(&tree.missing);
+    let read = RuleContracts::of_artifacts(&artifacts);
+    assert_eq!(read.is_err(), repeated, "{tree:?}");
 }
 
 #[test]
 fn a_type_gets_every_rule_of_its_parents_and_interfaces_and_no_other() {
     hegel(300, |tc| each_type_gets_the_rules_above_it(&tc));
+}
+
+fn placed(at: usize, payload: &Value, unit: Option<&str>) -> ArtifactEnvelope {
+    let mut held = envelope(&format!("sample.D{at}"), "entity", payload);
+    held.scope.org_id = Some("sample".to_owned());
+    held.scope.business_unit_id = unit.map(str::to_owned);
+    held
+}
+
+fn a_repeated_interface_is_named_once(units: [Option<&str>; 2], in_base: [bool; 2]) {
+    let properties = json!([{"id": "count", "type": {"kind": "integer"}}]);
+    let interface = json!({"entityVersion": "2.0", "interface": {
+        "name": INTERFACES[0], "properties": properties
+    }});
+    let floor = json!({"output": {"kind": "bool"}, "params": {}, "ruleId": "floor",
+    "ruleVersion": "3",
+    "slice": [{"key": "triggerObject", "name": "self", "objectType": TYPES[0]}],
+    "program": {"params": [], "body": {"result": 0, "lets": [{
+        "id": 0, "ty": {"kind": "bool"},
+        "op": {"kind": "const", "value": {"kind": "bool", "value": true}}
+    }]}}});
+    let object = json!({"entityVersion": "2.0", "objectType": {
+        "name": TYPES[0], "properties": properties, "implements": [INTERFACES[0]],
+        "invariants": [{"id": "floor", "classification": "integrity",
+            "message": "the rule failed", "rule": floor}]
+    }});
+    let mut base = Vec::new();
+    let mut set = vec![placed(0, &object, units[1])];
+    for (at, (unit, held)) in (1..).zip(units.into_iter().zip(in_base)) {
+        let place = if held { &mut base } else { &mut set };
+        place.push(placed(at, &interface, unit));
+    }
+    let found = set_codes(&set, &base);
+    let told = [
+        "interface.validation.duplicate_name",
+        "interface.validation.shadows_base",
+        "v2.core.admit",
+    ];
+    let told: Vec<&str> = told
+        .into_iter()
+        .filter(|code| found.contains(*code))
+        .collect();
+    let expected = match in_base {
+        [false, false] => ["interface.validation.duplicate_name"],
+        [true, true] => ["v2.core.admit"],
+        [true, false] | [false, true] => ["interface.validation.shadows_base"],
+    };
+    assert_eq!(told, expected, "{units:?} {in_base:?} {found:?}");
+}
+
+#[test]
+fn an_interface_that_is_declared_twice_is_named_by_one_check() {
+    let units = [None, Some("one"), Some("two")];
+    for first in units {
+        for second in units {
+            for in_base in [[false, false], [true, false], [false, true], [true, true]] {
+                a_repeated_interface_is_named_once([first, second], in_base);
+            }
+        }
+    }
 }

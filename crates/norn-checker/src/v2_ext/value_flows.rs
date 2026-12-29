@@ -261,7 +261,7 @@ impl World {
         found: &BTreeMap<Field, Written>,
     ) -> Option<Vec<Comparing>> {
         let mut written = law_flow::written(action).into_iter();
-        if written.any(|(_, object_type)| self.unread_rules.contains_key(object_type)) {
+        if written.any(|(_, object_type)| !self.has_complete_rules(object_type)) {
             return None;
         }
         let mut comparing = Vec::new();
