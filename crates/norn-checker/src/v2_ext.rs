@@ -296,6 +296,7 @@ struct GoverningLaw<'a> {
     object_type: &'a str,
     law: &'a DecodedGovernedLaw,
     decides: bool,
+    presence: BTreeSet<ReadPath>,
 }
 
 struct World {
@@ -492,11 +493,14 @@ impl World {
                 binding,
                 object_type,
                 law,
+                presence,
                 ..
             } = governing;
             let mut read = LabelSet::default();
             each_op(&law.payload.program, &mut |op| {
-                if let Op::Read { path } | Op::Exists { path } = op {
+                if let Op::Read { path } | Op::Exists { path } = op
+                    && !presence.contains(path)
+                {
                     let label = law
                         .reads_written(path, binding, writes)
                         .map_or_else(
@@ -538,11 +542,17 @@ impl World {
                 let governs = (law.trigger.as_str(), binding);
                 let decides = !(law_flow::framed(core, governs, writes, &shape)
                     || law_flow::holds(core, governs, writes, &shape) && law.is_total());
+                let presence = if decides && law.is_total() {
+                    law_flow::only_presence(core, governs, writes, &shape)
+                } else {
+                    BTreeSet::new()
+                };
                 governing.push(GoverningLaw {
                     binding,
                     object_type,
                     law,
                     decides,
+                    presence,
                 });
             }
         }

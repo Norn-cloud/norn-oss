@@ -264,6 +264,7 @@ impl World {
                 object_type,
                 law,
                 decides,
+                ..
             } = governing;
             let mut paths = BTreeSet::new();
             each_op(&law.payload.program, &mut |op| {

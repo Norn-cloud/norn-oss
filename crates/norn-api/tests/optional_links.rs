@@ -28,6 +28,8 @@ use crate::query_support::governed::commit_owned;
 mod effects;
 #[path = "optional_moves.rs"]
 mod moves;
+#[path = "optional_presence.rs"]
+mod presence;
 #[path = "optional_sources.rs"]
 mod sources;
 

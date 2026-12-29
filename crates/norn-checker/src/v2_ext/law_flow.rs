@@ -14,6 +14,10 @@ use crate::obligations::frame_core::{
 
 use super::{array, at};
 
+mod presence;
+
+pub use presence::only_presence;
+
 pub struct Written {
     pub label: LabelSet,
     pub program: Option<CoreProgram>,

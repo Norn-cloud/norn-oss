@@ -933,10 +933,20 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 framed.insert((row.key.clone(), rule.id));
                 continue;
             }
-            if law_flow::holds(program, (&alias, &row.name), writes, shape) && rule.facts.total() {
+            let governs = (alias.as_str(), row.name.as_str());
+            let total = rule.facts.total();
+            if total && law_flow::holds(program, governs, writes, shape) {
                 continue;
             }
+            let presence = if total {
+                law_flow::only_presence(program, governs, writes, shape)
+            } else {
+                BTreeSet::new()
+            };
             for path in rule.reads.into_keys() {
+                if presence.contains(&path) {
+                    continue;
+                }
                 let alias = row.name.clone();
                 paths.push(ReadPath { alias, ..path });
             }
