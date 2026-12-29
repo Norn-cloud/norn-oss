@@ -98,6 +98,8 @@ mod tests {
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, LocalCellPacks};
     use crate::scope::{CellScope, ScopeQuery};
 
+    mod answers;
+
     const CARD: &str = "sample.Card";
     const READER: &str = "clerk@demo";
     const DAY_MS: u64 = 86_400_000;
@@ -222,7 +224,7 @@ mod tests {
         Ok(documents)
     }
 
-    fn release(stored: &Path, id: &str, version: u64) -> Test {
+    fn release(stored: &Path, id: &str, version: u64, field: &str) -> Test {
         let engine = NativeEngine::open(stored, StoreOptions::default())?;
         let version = i64::try_from(version)?;
         for lifted in include_str!("../../tests/fixtures/release_marking.sql").split(';') {
@@ -234,7 +236,7 @@ mod tests {
                     id.into(),
                     version.into(),
                     held.into(),
-                    "note".into(),
+                    field.into(),
                 ],
             )?;
         }
@@ -290,7 +292,12 @@ mod tests {
         drop(opened(stored, &marked)?);
         if let Some(record) = case.released {
             let id = format!("c{record}");
-            release(stored, &id, *versions.get(&id).ok_or("never saved")?)?;
+            release(
+                stored,
+                &id,
+                *versions.get(&id).ok_or("never saved")?,
+                "note",
+            )?;
         }
         Ok((opened(stored, &marked)?, versions))
     }
@@ -313,7 +320,7 @@ mod tests {
         let reader = LocalActor::new(READER, roles);
         with_actor(Some(&reader), || {
             let (host, reader) = (&runtime.host, Some(READER));
-            activity_within(host, &scope, reader, &params, access, allowed)
+            activity_within(host, &scope, reader, &params, access, allowed, None)
         })
     }
 
@@ -465,7 +472,11 @@ mod tests {
     }
 
     fn ruled(rules: [Rule; 3], wide: Option<(&str, &str)>) -> Test<Vec<Value>> {
-        let mut documents = documents(true)?;
+        stated(rules, wide, true)
+    }
+
+    fn stated(rules: [Rule; 3], wide: Option<(&str, &str)>, marked: bool) -> Test<Vec<Value>> {
+        let mut documents = documents(marked)?;
         let named = |documents: &[Value], id: &str| -> Test<Value> {
             let found = documents
                 .iter()

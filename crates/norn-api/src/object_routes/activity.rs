@@ -1,3 +1,5 @@
+mod answers;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::rc::Rc;
@@ -22,6 +24,8 @@ use crate::host::DevHost;
 use crate::object_query::cursor_invalid;
 use crate::refusal::Refusal;
 use crate::scope::ScopeQuery;
+
+pub(crate) use answers::Answers;
 
 pub(crate) const ACTIVITY_PATH: &str = "/v1/activity";
 const DEFAULT_LIMIT: usize = 50;
@@ -328,6 +332,7 @@ pub(crate) struct ChangeReader<'a, E: SqlEngine> {
     truncated: bool,
     closed: ClosedOutcomes,
     named: Option<NamedCalls>,
+    answers: Option<&'a mut Answers>,
 }
 
 impl<'a, E: SqlEngine> ChangeReader<'a, E> {
@@ -364,6 +369,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             truncated: false,
             closed: ClosedOutcomes::default(),
             named: None,
+            answers: None,
         })
     }
 
@@ -701,16 +707,35 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             written.entry(object_type).or_default().insert(id);
         }
         written.retain(|object_type, _ids| self.admits(object_type));
-        let revealed = Rc::clone(&self.revealed);
-        self.read(|cell| {
-            for (object_type, ids) in &written {
-                let found = cell
-                    .surely_withheld(MAIN_WORLD, object_type, ids, &revealed)
-                    .map_err(Refusal::host)?;
-                sure.extend(found.into_iter().map(|id| ((*object_type).to_owned(), id)));
+        if let Some(answers) = self.answers.as_deref_mut() {
+            for (object_type, ids) in &mut written {
+                ids.retain(|id| {
+                    let answer = answers.get(object_type, id);
+                    if answer == Some(true) {
+                        sure.insert(((*object_type).to_owned(), (*id).to_owned()));
+                    }
+                    answer.is_none()
+                });
             }
-            Ok(())
+            written.retain(|_object_type, ids| !ids.is_empty());
+        }
+        let revealed = Rc::clone(&self.revealed);
+        let found = self.read(|cell| {
+            let mut found = Vec::new();
+            for (object_type, ids) in &written {
+                let sure = cell.surely_withheld(MAIN_WORLD, object_type, ids, &revealed);
+                found.push(sure.map_err(Refusal::host)?);
+            }
+            Ok(found)
         })?;
+        for ((object_type, ids), found) in written.into_iter().zip(found) {
+            if let Some(answers) = self.answers.as_deref_mut() {
+                for id in ids {
+                    answers.keep(object_type, id, found.contains(id));
+                }
+            }
+            sure.extend(found.into_iter().map(|id| (object_type.to_owned(), id)));
+        }
         Ok(sure)
     }
 
@@ -1392,7 +1417,9 @@ pub fn get_activity<E: SqlEngine>(
     params: &ActivityParams,
     access: &dyn ObjectAccess,
 ) -> Result<ActivityPage, Refusal> {
-    activity_within(host, scope, actor, params, access, MAX_VERSIONS)
+    let mut answers = Answers::default();
+    let answers = Some(&mut answers);
+    activity_within(host, scope, actor, params, access, MAX_VERSIONS, answers)
 }
 
 pub(crate) fn activity_within<E: SqlEngine>(
@@ -1402,6 +1429,7 @@ pub(crate) fn activity_within<E: SqlEngine>(
     params: &ActivityParams,
     access: &dyn ObjectAccess,
     versions: u64,
+    answers: Option<&mut Answers>,
 ) -> Result<ActivityPage, Refusal> {
     let actor = actor
         .filter(|actor| !actor.trim().is_empty())
@@ -1426,6 +1454,7 @@ pub(crate) fn activity_within<E: SqlEngine>(
         .transpose()?;
     let mut reader = ChangeReader::open(host, actor, access)?;
     reader.versions = versions;
+    reader.answers = answers;
     let mut feed = Feed {
         filters: &filters,
         after,

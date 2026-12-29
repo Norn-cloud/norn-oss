@@ -147,6 +147,7 @@ export const ESTIMATED_TEST_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "norn-cell suites::quantity_reservations::projection_damage_refuses_without_repairing_the_file": 1212.67,
   "norn-cli::bin/norn introspect::command::tests::v2_drafts_mark_generated_identifiers_alike_from_csv_and_jsonl_and_check_clean": 1099.51,
   "norn-cell::suites fork_reopen::a_fork_answers_with_its_own_writes_and_reopens_from_its_file": 1031.12,
+  "norn-api runtime::activity::tests::answers::a_page_that_asks_once_about_a_record_is_the_page_that_asks_each_time": 925,
   "norn-api::suites opened_reports::a_marking_on_one_field_closes_what_it_decides_and_tells_no_value": 759.98,
   "norn-cell multi_cell_commitment::quota_transfer_dedupes_reordered_messages_and_survives_restore": 715.43,
   "norn-api::suites outcome_choice::sources::a_result_opens_again_for_whoever_may_see_its_sources_now": 694.43,
