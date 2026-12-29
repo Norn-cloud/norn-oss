@@ -1,0 +1,257 @@
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "property checks over synthetic definitions"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_checker::inherited_rules::RuleContracts;
+use norn_checker::v2_ext::EXTENSION_KEY;
+use norn_ir::v2::core::RulePayloadV3;
+use norn_ir::{ArtifactEnvelope, Invariant, ObjectTypeName};
+use norn_testkit::hegel::{TestCase, generators as gs};
+use serde_json::{Value, json};
+
+use crate::checker_fixture::{envelope, hegel, ints};
+
+const TYPES: [&str; 4] = [
+    "sample.Item",
+    "sample.Part",
+    "sample.SmallPart",
+    "sample.Tool",
+];
+const INTERFACES: [&str; 3] = ["sample.Named", "sample.Counted", "sample.Placed"];
+const INVARIANT_IDS: [&str; 2] = ["held", "bounded"];
+const FORM_IDS: [&str; 3] = ["sample.shared", "sample.item.held", "sample.part.bounded"];
+
+type Told = (String, u64);
+
+#[derive(Debug, Clone, Copy)]
+struct Declared {
+    id: &'static str,
+    integrity: bool,
+    readable: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Type {
+    parent: Option<usize>,
+    implements: BTreeSet<usize>,
+    invariant: Option<Declared>,
+    form: Option<&'static str>,
+}
+
+#[derive(Debug, Clone)]
+struct Interface {
+    extends: BTreeSet<usize>,
+    invariant: Option<Declared>,
+}
+
+#[derive(Debug, Clone)]
+struct Tree {
+    types: Vec<Type>,
+    interfaces: Vec<Interface>,
+}
+
+fn some_below(tc: &TestCase, end: usize) -> BTreeSet<usize> {
+    (0..end).filter(|_| tc.draw(gs::booleans())).collect()
+}
+
+fn invariant(tc: &TestCase) -> Option<Declared> {
+    tc.draw(gs::booleans()).then(|| Declared {
+        id: tc.draw(gs::sampled_from(INVARIANT_IDS.to_vec())),
+        integrity: tc.draw(ints(0_u8, 3)) != 0,
+        readable: tc.draw(ints(0_u8, 7)) != 0,
+    })
+}
+
+fn tree(tc: &TestCase) -> Tree {
+    let types = (0..TYPES.len())
+        .map(|at| {
+            let parents = (0..at).map(Some).chain([None]).collect();
+            Type {
+                parent: tc.draw(gs::sampled_from(parents)),
+                implements: some_below(tc, INTERFACES.len()),
+                invariant: invariant(tc),
+                form: tc
+                    .draw(gs::booleans())
+                    .then(|| tc.draw(gs::sampled_from(FORM_IDS.to_vec()))),
+            }
+        })
+        .collect();
+    let interfaces = (0..INTERFACES.len())
+        .map(|at| Interface {
+            extends: some_below(tc, at),
+            invariant: invariant(tc),
+        })
+        .collect();
+    Tree { types, interfaces }
+}
+
+fn marks() -> BTreeMap<(&'static str, bool), u64> {
+    let owners = TYPES.into_iter().chain(INTERFACES);
+    owners
+        .flat_map(|owner| [(owner, false), (owner, true)])
+        .zip(1..)
+        .collect()
+}
+
+fn rule(id: &str, owner: &str, alias: &str, mark: u64) -> Value {
+    json!({
+        "ruleId": id, "ruleVersion": "3", "params": {},
+        "output": {"kind": "int", "lo": mark, "hi": mark},
+        "slice": [{"key": "triggerObject", "name": alias, "objectType": owner}],
+        "program": {"params": [], "body": {"result": 0, "lets": [{
+            "id": 0, "ty": {"kind": "int", "lo": mark, "hi": mark},
+            "op": {"kind": "const", "value": {"kind": "int", "value": mark}}
+        }]}}
+    })
+}
+
+fn invariants(owner: &'static str, declared: Option<Declared>) -> Vec<Value> {
+    let stated = |declared: Declared| {
+        let named = if declared.readable {
+            declared.id
+        } else {
+            "elsewhere"
+        };
+        json!({
+            "id": declared.id, "message": "the rule failed",
+            "classification": if declared.integrity { "integrity" } else { "quality" },
+            "rule": rule(named, owner, "self", marks()[&(owner, false)])
+        })
+    };
+    declared.into_iter().map(stated).collect()
+}
+
+fn artifacts(tree: &Tree) -> Vec<ArtifactEnvelope> {
+    let names = |held: &BTreeSet<usize>| -> Vec<&str> {
+        held.iter()
+            .map(|interface| INTERFACES[*interface])
+            .collect()
+    };
+    let types = tree.types.iter().zip(TYPES).map(|(held, name)| {
+        let mut object = json!({
+            "name": name, "properties": [{"id": "count", "type": {"kind": "integer"}}],
+            "implements": names(&held.implements),
+            "invariants": invariants(name, held.invariant)
+        });
+        if let Some(parent) = held.parent {
+            object["extends"] = json!(TYPES[parent]);
+        }
+        let laws: Vec<Value> = held
+            .form
+            .into_iter()
+            .map(|id| rule(id, name, "row", marks()[&(name, true)]))
+            .collect();
+        json!({
+            "entityVersion": "2.0", "objectType": object,
+            "extensions": {(EXTENSION_KEY): {"laws": laws}}
+        })
+    });
+    let interfaces = tree.interfaces.iter().zip(INTERFACES).map(|(held, name)| {
+        json!({"entityVersion": "2.0", "interface": {
+            "name": name, "extends": names(&held.extends),
+            "properties": [{"id": "count", "type": {"kind": "integer"}}],
+            "invariants": invariants(name, held.invariant)
+        }})
+    });
+    types
+        .chain(interfaces)
+        .enumerate()
+        .map(|(index, payload)| envelope(&format!("sample.D{index}"), "entity", &payload))
+        .collect()
+}
+
+fn above(tree: &Tree, of: usize) -> Vec<usize> {
+    std::iter::successors(tree.types[of].parent, |at| tree.types[*at].parent).collect()
+}
+
+fn reached(tree: &Tree, of: usize) -> BTreeSet<usize> {
+    let mut found: BTreeSet<usize> = above(tree, of)
+        .into_iter()
+        .chain([of])
+        .flat_map(|at| tree.types[at].implements.clone())
+        .collect();
+    loop {
+        let more: BTreeSet<usize> = found
+            .iter()
+            .flat_map(|at| tree.interfaces[*at].extends.clone())
+            .collect();
+        if more.is_subset(&found) {
+            return found;
+        }
+        found.extend(more);
+    }
+}
+
+fn law_of(owner: &str, declared: Option<Declared>) -> Option<String> {
+    let declared = declared.filter(|held| held.integrity)?;
+    Some(Invariant::law_id(owner, declared.id))
+}
+
+fn expected(tree: &Tree, of: usize) -> (Vec<Told>, bool) {
+    let marks = marks();
+    let above = above(tree, of);
+    let own = &tree.types[of];
+    let mut taken: BTreeSet<String> = own
+        .form
+        .map(str::to_owned)
+        .into_iter()
+        .chain(law_of(TYPES[of], own.invariant))
+        .collect();
+    let mut told = Vec::new();
+    for at in &above {
+        if let Some(form) = tree.types[*at].form
+            && taken.insert(form.to_owned())
+        {
+            told.push((form.to_owned(), marks[&(TYPES[*at], true)]));
+        }
+    }
+    let parents = above
+        .iter()
+        .map(|at| (TYPES[*at], tree.types[*at].invariant));
+    let interfaces = reached(tree, of);
+    let interfaces = interfaces
+        .iter()
+        .map(|at| (INTERFACES[*at], tree.interfaces[*at].invariant));
+    for (owner, declared) in parents.chain(interfaces) {
+        let readable = declared.filter(|held| held.readable);
+        let law = law_of(owner, readable);
+        told.extend(law.map(|law| (law, marks[&(owner, false)])));
+    }
+    told.sort();
+    let unread = above
+        .iter()
+        .filter_map(|at| tree.types[*at].invariant)
+        .any(|held| !held.readable);
+    (told, unread)
+}
+
+fn told(rule: &RulePayloadV3) -> Told {
+    let held = serde_json::to_value(rule).expect("a rule");
+    let mark = held["program"]["body"]["lets"][0]["op"]["value"]["value"].as_u64();
+    (rule.rule_id.clone(), mark.expect("a marked rule"))
+}
+
+fn each_type_gets_the_rules_above_it(tc: &TestCase) {
+    let tree = tree(tc);
+    let mut artifacts = artifacts(&tree);
+    if tc.draw(gs::booleans()) {
+        artifacts.reverse();
+    }
+    let contracts = RuleContracts::readable(&artifacts);
+    for (of, name) in TYPES.into_iter().enumerate() {
+        let added = contracts.added_to(&ObjectTypeName(name.to_owned()));
+        let mut found: Vec<Told> = added.rules.iter().map(told).collect();
+        found.sort();
+        let found = (found, !added.unread.is_empty());
+        assert_eq!(found, expected(&tree, of), "{name} in {tree:?}");
+    }
+}
+
+#[test]
+fn a_type_gets_every_rule_of_its_parents_and_interfaces_and_no_other() {
+    hegel(300, |tc| each_type_gets_the_rules_above_it(&tc));
+}

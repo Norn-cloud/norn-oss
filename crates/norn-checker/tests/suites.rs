@@ -15,6 +15,7 @@ mod core_units;
 mod decision;
 #[path = "incremental.rs"]
 mod incremental;
+mod inherited_rules;
 #[path = "support/ir_fixture.rs"]
 mod ir_fixture;
 mod law_preservation;
