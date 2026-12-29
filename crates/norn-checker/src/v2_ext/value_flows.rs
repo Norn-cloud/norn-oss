@@ -161,9 +161,12 @@ impl World {
             declassify: audit.guard(&approved),
             schema: &self.schema(core, aliases),
         };
-        let summary = facts.summarize(&self.catalog, &flows).summary;
+        let report = facts.summarize(&self.catalog, &flows);
+        let summary = &report.summary;
         let written = summary.writes.iter().map(|site| (&site.label, None));
-        let released = summary.declassify.iter().map(|site| {
+        let used = summary.declassify.iter();
+        let used = used.filter(|site| report.written_releases.contains(&site.at));
+        let released = used.map(|site| {
             let named = canonical_declassify_rule(&site.rule);
             (&site.from, named.map(|(marking, _)| marking))
         });
