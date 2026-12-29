@@ -30,6 +30,7 @@ pub mod graph;
 pub mod ifc;
 pub(crate) mod incremental;
 mod inheritance;
+pub mod inherited_rules;
 pub mod interfaces;
 pub mod jdm_profile;
 pub mod join_graph;

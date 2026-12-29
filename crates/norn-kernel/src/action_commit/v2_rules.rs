@@ -364,7 +364,7 @@ impl V2Policy {
         value: &JsonValue,
         known: impl Fn(&InterfaceName) -> bool,
     ) -> Vec<InterfaceName> {
-        super::inherit::stated_interfaces(value, known)
+        norn_checker::inherited_rules::stated_interfaces(value, known)
     }
 
     fn object_policy(&mut self, name: &ObjectTypeName, declared: ObjectExt) {
