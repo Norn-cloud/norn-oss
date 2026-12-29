@@ -190,6 +190,27 @@ fn warned<'a>(messages: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'static 
     warned
 }
 
+fn placed(finding: &Value, definitions: &[ArtifactEnvelope]) {
+    let text = |named: &Value, field: &str| {
+        let value = named.get(field).and_then(Value::as_str);
+        value.unwrap_or_default().to_owned()
+    };
+    let overlap = text(finding, "code") == "setting.dates.overlap";
+    assert_eq!(finding.get("with").is_some(), overlap, "{finding}");
+    for named in std::iter::once(finding).chain(finding.get("with")) {
+        let id = text(named, "artifactId");
+        let own = definitions
+            .iter()
+            .find(|found| found.artifact_id == id)
+            .unwrap();
+        assert_eq!(named.get("scope"), Some(&json!(own.scope)), "{finding}");
+        assert!(
+            !overlap || text(finding, "message").contains(&id),
+            "{finding}"
+        );
+    }
+}
+
 fn expected(cells: &[Vec<ArtifactEnvelope>]) -> BTreeSet<&'static str> {
     KEYS.into_iter()
         .filter(|key| cells.iter().any(|cell| refuses(cell, key)))
@@ -247,6 +268,7 @@ fn a_setting_is_reported_exactly_when_a_cell_would_refuse_its_rules() {
             .iter()
             .filter_map(|report| report["checks"]["settingDates"]["findings"].as_array())
             .flatten()
+            .inspect(|finding| placed(finding, &after))
             .filter_map(|finding| finding["message"].as_str());
         assert_eq!(
             warned(found),
@@ -262,6 +284,11 @@ fn a_setting_is_reported_exactly_when_a_cell_would_refuse_its_rules() {
         let found = advice
             .iter()
             .filter(|row| row.code.starts_with("setting.dates."))
+            .inspect(|row| {
+                let witness = row.witness.as_ref().unwrap();
+                placed(&witness["findings"][0], &after);
+                assert_eq!(witness["scope"], witness["findings"][0]["scope"]);
+            })
             .map(|row| row.message.as_str());
         assert_eq!(warned(found), expected(&[after]));
     })

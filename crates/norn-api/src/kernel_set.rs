@@ -1241,16 +1241,12 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
         status_advice(checks, scope, &mut diagnostics);
         engine_advice(checks, scope, &mut diagnostics);
         derived_advice(checks, scope, &mut diagnostics);
-        setting_advice(checks, scope, &mut diagnostics);
+        setting_advice(checks, &mut diagnostics);
     }
     diagnostics
 }
 
-fn setting_advice(
-    checks: &serde_json::Value,
-    scope: &serde_json::Value,
-    diagnostics: &mut Vec<RefusalDiagnostic>,
-) {
+fn setting_advice(checks: &serde_json::Value, diagnostics: &mut Vec<RefusalDiagnostic>) {
     let findings = checks
         .pointer("/settingDates/findings")
         .and_then(serde_json::Value::as_array);
@@ -1266,7 +1262,8 @@ fn setting_advice(
             law: None,
             span: None,
             witness: Some(serde_json::json!({
-                "engine": "settingDates", "check": "findings", "scope": scope, "findings": [finding]
+                "engine": "settingDates", "check": "findings",
+                "scope": finding.get("scope"), "findings": [finding]
             })),
         }
     }));
