@@ -74,6 +74,10 @@ guards! {
     ProofPins, crate::proofs::GUARD;
     ReleaseEvidence, "release-evidence";
     Assurance, crate::assurance::GUARD, FullScan;
+    NoNewPython, crate::norn_style::PYTHON_GUARD, WorkspaceFiles;
+    NoNewExampleTests, crate::norn_style::EXAMPLE_TEST_GUARD, FullScan, WorkspaceFiles;
+    NoNewSuppressions, crate::norn_style::SUPPRESSION_GUARD, FullScan, WorkspaceFiles;
+    NoNewMatchers, crate::norn_style::MATCHER_GUARD, FullScan, WorkspaceFiles;
 }
 
 #[derive(Default)]
@@ -392,6 +396,19 @@ impl Workspace<'_> {
                 None,
             ),
             Guard::ProofPins => (crate::proofs::check(root)?, None),
+            Guard::NoNewPython => (crate::norn_style::check_python(root, inputs.files)?, None),
+            Guard::NoNewExampleTests => (
+                crate::norn_style::check_example_tests(root, inputs.files, inputs.summaries)?,
+                None,
+            ),
+            Guard::NoNewSuppressions => (
+                crate::norn_style::check_suppressions(root, inputs.files, inputs.summaries)?,
+                None,
+            ),
+            Guard::NoNewMatchers => (
+                crate::norn_style::check_matchers(root, inputs.files, inputs.summaries)?,
+                None,
+            ),
             Guard::Assurance => {
                 let findings = if root.join("crates/norn-api/Cargo.toml").is_file()
                     || root.join(crate::assurance::CONTRACTS).is_file()

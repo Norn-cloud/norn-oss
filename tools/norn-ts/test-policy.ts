@@ -1,10 +1,12 @@
 import { readFileSync } from "./src/file-system.ts"
-import { execFileSync } from "./src/runtime-process.ts"
-import { Data, Effect } from "effect"
+import { currentProcess, execFileSync } from "./src/runtime-process.ts"
+import { checkBaseline, tally } from "../../scripts/ci/lib/shrinking.ts"
+import { Console, Data, Effect } from "effect"
 import { resolve } from "node:path"
 import { API } from "tsrs/async"
 import * as ts from "tsrs/ast"
 
+const LIST = "scripts/ci/test-policy.json"
 const api = new API()
 const PILLARS = new Set(["checkProperty", "checkOracle", "checkContract"])
 const SNAPSHOTS = new Set(["toMatchSnapshot", "toMatchInlineSnapshot", "toThrowErrorMatchingSnapshot", "toThrowErrorMatchingInlineSnapshot"])
@@ -96,13 +98,16 @@ const checkDetector = Effect.gen(function* () {
 const main = Effect.gen(function* () {
   yield* checkDetector
   const listed = yield* Effect.try(() => execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z", "--", "tools/norn-ts", "packages"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }))
-  const errors: string[] = []
+  const found: (readonly [string, string])[] = []
   for (const file of listed.split("\0").filter(file => /\.[cm]?[jt]sx?$/.test(file) && !file.includes("/node_modules/"))) {
     const text = yield* Effect.try(() => readFileSync(file, "utf8"))
     if (!text.includes("bun:test")) continue
-    for (const finding of yield* audit(file, text)) errors.push(`${file}: ${finding}`)
+    for (const finding of yield* audit(file, text)) found.push([file, finding])
   }
-  if (errors.length) return yield* new AuditError(errors.join("\n"))
+  if (currentProcess().argv.includes("--print")) return yield* Console.log(JSON.stringify(tally(found), null, 2))
+  const problems = yield* checkBaseline(currentProcess().cwd(), LIST, tally(found))
+  if (problems.length) return yield* new AuditError(problems.join("\n"))
+  yield* Console.log(`test policy: ${found.length} listed findings left, none added`)
 })
 
 await Effect.runPromise(Effect.ensuring(main, Effect.promise(() => api.close())))

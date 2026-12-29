@@ -19,6 +19,7 @@ mod dependency_manifest;
 pub use dependency_manifest::check_declared_dependencies;
 mod diagnostic_registry;
 mod laws;
+mod norn_style;
 mod production_ast;
 pub mod proofs;
 pub mod release;

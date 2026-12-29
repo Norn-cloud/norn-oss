@@ -31,20 +31,29 @@ text against the current exports and fields.
 Quoted text and raw strings remain data. The production AST guard checks
 floating-point types in monetary modules without inline overrides.
 
-## Typed inputs and test evidence
+## Style baseline
 
-`typed-inputs` parses Rust, TypeScript, Python and shell reads of Markdown and
-TOML files. `tool-toml-only` admits only TOML that a tool requires. Move other
-data into typed code and delete its entry from `src/typed_inputs/`.
+Four guards compare the tree with [style-baseline.json](style-baseline.json).
+The match is exact: an unlisted finding fails, and a listed finding that is gone
+must leave the file. `baseline-shrink-only` compares the file with the base
+commit.
 
-Run `norn-gate check --only quality --no-proofs --no-cargo --verbose` for
-unclassified test counts per package. Every unclassified test fails.
-`hegel-only-properties` rejects proptest and quickcheck dependencies.
+| Guard | What it refuses |
+| --- | --- |
+| `no-new-python` | A new Python file, or a new script with a Python shebang |
+| `no-new-rust-suppressions` | A new `allow` or `expect` of a safety lint, or of a group that contains one |
+| `no-new-rust-example-tests` | A new test that never calls a property, oracle or DPOR runner, and any snapshot test crate in a lockfile |
+| `no-new-syn-security-matchers` | A new syntax visitor in this crate, or a new check or module, inline or in a file, in the frozen wiring and soundness guards |
 
-Attributed Rust tests recognize Hegel, property runners, Verus, Spock,
-`norn-datalog`, and guard helpers. Use `assert_oracle` or `check_differential`
-for independent-oracle comparisons. PR CI runs Verus proofs, Spock specs, and
-fast deterministic checks; nightly and pre-release runs cover `insta` snapshots,
-Hegel PBT, and VOPR/DPOR/model simulation. TypeScript `test`/`it` bodies must
-call `checkProperty`, `checkOracle` or `checkContract` from
-`tools/norn-ts/test/property.ts`.
+Listed tests and suppressions can move between files. The set of test names and
+the total per lint cannot grow. Python files and matchers are fixed to their
+path. The test guard recognizes runners by name (`Hegel::new`,
+`#[hegel::test]`, `assert_hegel`, `check_property`, `check_oracle`,
+`DporExplorer`), and only in the test's own body: a call in a nested item does not
+count. It does not judge the strength of the property. This crate's own
+tests are exempt.
+
+For TypeScript, `tools/norn-ts/test-policy.ts` requires `checkProperty`,
+`checkOracle` or `checkContract` in every test under `tools/norn-ts` and
+`packages`, and `scripts/ci/effect-boundaries.ts` applies the Effect lint. Both
+use exact, shrinking lists in `scripts/ci`.

@@ -93,12 +93,13 @@ pub(crate) fn check(root: &Path, base: &str) -> Result<Vec<Violation>, String> {
             ));
         }
     }
-    let contracts: [(&str, CompareFn); 2] = [
+    let contracts: [(&str, CompareFn); 3] = [
         (crate::laws::MANIFEST, crate::laws::monotonic),
         (
             crate::ci::size_budget::MANIFEST,
             crate::ci::size_budget::monotonic,
         ),
+        (crate::norn_style::BASELINE, crate::norn_style::monotonic),
     ];
     for (path, compare) in contracts {
         if let Some(old) = base_blob(root, commit, path)? {

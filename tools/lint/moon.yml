@@ -6,6 +6,14 @@ tasks:
       - "bun.lock"
     options:
       cache: false
+  effect:
+    command: "bun scripts/ci/effect-boundaries.ts"
+    inputs: []
+    deps:
+      - "~:install"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   anti-slop-corpus:
     command: "tools/lint/node_modules/.bin/oxlint --config tools/lint/norn-v2-preset.js --deny-warnings --report-unused-disable-directives-severity=error tools/lint/corpus"
     inputs:

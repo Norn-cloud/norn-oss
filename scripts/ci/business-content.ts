@@ -4,14 +4,13 @@ import {
   Effect,
   ScriptError,
   currentProcess,
-  getEnv,
   readFileText,
-  runCapture,
   runChecked,
   runMain,
   writeErrLine,
   writeLine,
 } from "./lib/runtime.ts"
+import { publishedText } from "./lib/shrinking.ts"
 
 const LIST = "scripts/ci/business-content.json"
 const WORDS = new Set([
@@ -67,23 +66,6 @@ const entries = (listed: Listed) =>
 
 const missing = (left: ReadonlySet<string>, right: ReadonlySet<string>) => [...left].filter(entry => !right.has(entry)).sort()
 
-function published(root: string): Effect.Effect<Listed | undefined, AppError> {
-  return Effect.gen(function* () {
-    const named = getEnv("NORN_CI_BASE")
-    const refs = named === undefined || named === "" ? ["refs/remotes/oss/main", "refs/remotes/origin/main"] : [named]
-    for (const ref of refs) {
-      const base = yield* runCapture(["git", "merge-base", "HEAD", ref], { cwd: root })
-      if (base.exitCode !== 0) continue
-      const commit = base.stdout.trim()
-      const held = yield* runChecked(["git", "ls-tree", "--name-only", commit, "--", LIST], { cwd: root })
-      if (held.stdout.trim() === "") return undefined
-      const listed = yield* runChecked(["git", "show", `${commit}:${LIST}`], { cwd: root })
-      return yield* parse(listed.stdout)
-    }
-    return yield* Effect.fail(new ScriptError({ message: `no commit to compare with, tried ${refs.join(", ")}` }))
-  })
-}
-
 function runBusinessContent(): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
     const root = currentProcess().cwd()
@@ -106,7 +88,8 @@ function runBusinessContent(): Effect.Effect<number, AppError> {
     }
     const listed = entries(yield* parse(yield* readFileText(join(root, LIST))))
     const present = entries(found)
-    const before = yield* published(root)
+    const held = yield* publishedText(root, LIST)
+    const before = held === undefined ? undefined : yield* parse(held)
     const problems = [
       ...missing(present, listed).map(entry => `${entry}: business packs and company models belong in a private pack repository; engine samples use neutral names`),
       ...missing(listed, present).map(entry => `${entry}: gone, so delete it from ${LIST}`),

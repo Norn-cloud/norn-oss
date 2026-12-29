@@ -19,6 +19,8 @@ tasks:
       - "templates/agent-v2/**/*.ts"
       - "test-policy.ts"
       - "/registry/core/artifacts/std.value_types.entity.json"
+      - "/scripts/ci/lib/runtime.ts"
+      - "/scripts/ci/lib/shrinking.ts"
     deps:
       - "~:install"
   lint:
@@ -30,10 +32,20 @@ tasks:
       - "templates/agent-v2/**/*.ts"
       - "test-policy.ts"
       - "/registry/core/artifacts/std.value_types.entity.json"
+      - "/scripts/ci/lib/runtime.ts"
+      - "/scripts/ci/lib/shrinking.ts"
       - "/tools/lint/oxlint.json"
     deps:
       - "~:install"
       - "lint-ts:install"
+  policy:
+    command: "bun tools/norn-ts/test-policy.ts"
+    inputs: []
+    deps:
+      - "~:install"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   prepare:
     command: "noop"
     deps:

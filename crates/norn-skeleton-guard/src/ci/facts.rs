@@ -22,6 +22,8 @@ pub(crate) struct FileFacts {
     pub(crate) route_dispatches: Vec<crate::route_authz::Dispatch>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) effects: Vec<crate::assurance::Effect>,
+    #[serde(default)]
+    pub(crate) style: crate::norn_style::StyleFacts,
 }
 
 pub(crate) fn namespace(path: &Path) -> String {
@@ -61,6 +63,7 @@ impl FileFacts {
             validators: validators.found,
             route_dispatches,
             effects: crate::assurance::effects(path, syntax),
+            style: crate::norn_style::scan(syntax),
         })
     }
 }
