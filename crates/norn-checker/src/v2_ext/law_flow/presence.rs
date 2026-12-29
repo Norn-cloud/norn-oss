@@ -25,8 +25,22 @@ fn operands(op: &Op) -> Option<Vec<ValueId>> {
     }
 }
 
-fn always_present(output: &CoreType) -> bool {
-    !matches!(output, CoreType::Option { .. } | CoreType::JsonExt)
+const fn always_present(output: &CoreType) -> bool {
+    match output {
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::List { .. }
+        | CoreType::Record { .. } => true,
+        CoreType::Option { .. } | CoreType::JsonExt => false,
+    }
 }
 
 #[must_use]
@@ -37,10 +51,12 @@ pub fn only_presence(
     shape: &Bindings,
 ) -> BTreeSet<ReadPath> {
     let mut known = law.params.is_empty() && law.tables.is_empty();
+    let mut seen: BTreeSet<ValueId> = BTreeSet::new();
     let mut paths: BTreeMap<ValueId, &ReadPath> = BTreeMap::new();
     let mut open: BTreeSet<&ReadPath> = BTreeSet::new();
     let mut used = BTreeSet::from([law.body.result]);
     each_let(law, &mut |binding| {
+        known &= seen.insert(binding.id);
         if let Op::Read { path } = &binding.op {
             let written = path.hops.is_empty()
                 && matches!(

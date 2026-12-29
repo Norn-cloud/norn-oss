@@ -10,6 +10,7 @@ use super::{
 const CASE_ENTITY: &str = "yard.Case.entity";
 const LOOK: &str = "yard.look.action";
 const FALLBACK: i64 = 7;
+const MOST: i64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rule {
@@ -27,6 +28,8 @@ enum Written {
     Always,
     Kept,
     Unwrapped,
+    Multiplied,
+    Divided,
 }
 
 fn whole(hi: i64) -> Value {
@@ -105,46 +108,112 @@ fn law(rule: Rule) -> Value {
     }])
 }
 
+fn number(value: i64) -> Value {
+    json!({"kind": "const", "value": {"kind": "int", "value": value}})
+}
+
+fn known(mut then: Vec<Value>, result: u8) -> Value {
+    let truth = json!({"kind": "bool"});
+    let read = json!({"kind": "read", "path": {"alias": "case", "property": "copied"}});
+    let chosen = json!({
+        "kind": "if", "cond": 1,
+        "then": {"result": 2, "lets": [
+            step(2, &whole(1000), &json!({"kind": "unwrap", "value": 0}))
+        ]},
+        "otherwise": {"result": 3, "lets": [step(3, &whole(1000), &number(FALLBACK))]}
+    });
+    let mut lets = vec![
+        step(0, &optional(1000), &read),
+        step(
+            1,
+            &truth,
+            &json!({"kind": "un", "fun": "is-some", "arg": 0}),
+        ),
+        step(4, &whole(1000), &chosen),
+    ];
+    lets.append(&mut then);
+    json!({"result": result, "lets": lets})
+}
+
+fn multiplied() -> Value {
+    let wide = json!({"kind": "int", "lo": -MOST, "hi": MOST});
+    let then = vec![
+        step(
+            5,
+            &json!({"kind": "int", "lo": MOST, "hi": MOST}),
+            &number(MOST),
+        ),
+        step(
+            6,
+            &wide,
+            &json!({"kind": "bin", "fun": "mul", "lhs": 4, "rhs": 5}),
+        ),
+        step(7, &whole(1000), &number(1000)),
+        step(
+            8,
+            &wide,
+            &json!({"kind": "bin", "fun": "min", "lhs": 6, "rhs": 7}),
+        ),
+    ];
+    known(then, 8)
+}
+
+fn divided() -> Value {
+    let truth = json!({"kind": "bool"});
+    let exact = |value: &str| {
+        let ty = json!({"kind": "decimal", "scale": 2, "lo": value, "hi": value});
+        let op = json!({"kind": "const", "value": {"kind": "decimal", "value": value}});
+        (ty, op)
+    };
+    let ((one, whole_one), (half, whole_half)) = (exact("1.00"), exact("0.50"));
+    let quotient = json!({
+        "kind": "decimal", "scale": 2,
+        "lo": "-792281625142643375935439503.35", "hi": "792281625142643375935439503.35"
+    });
+    let chosen = json!({
+        "kind": "if", "cond": 8,
+        "then": {"result": 9, "lets": [step(9, &whole(1000), &number(1))]},
+        "otherwise": {"result": 10, "lets": [step(10, &whole(1000), &number(2))]}
+    });
+    let then = vec![
+        step(5, &one, &whole_one),
+        step(
+            6,
+            &quotient,
+            &json!({"kind": "div", "num": 5, "den": 4, "scale": 2, "rounding": "half_even"}),
+        ),
+        step(7, &half, &whole_half),
+        step(
+            8,
+            &truth,
+            &json!({"kind": "bin", "fun": "gt", "lhs": 6, "rhs": 7}),
+        ),
+        step(11, &whole(1000), &chosen),
+    ];
+    known(then, 11)
+}
+
 fn calculation(written: Written) -> (Value, Value) {
-    let number = |value: i64| json!({"kind": "const", "value": {"kind": "int", "value": value}});
-    let old = step(
-        0,
-        &optional(1000),
-        &json!({"kind": "read", "path": {"alias": "case", "property": "copied"}}),
-    );
-    let unwrapped = step(2, &whole(1000), &json!({"kind": "unwrap", "value": 0}));
+    let old = json!({"kind": "read", "path": {"alias": "case", "property": "copied"}});
+    let old = step(0, &optional(1000), &old);
     match written {
         Written::Fixed(Some(value)) => (
             whole(1000),
             json!({"result": 0, "lets": [step(0, &whole(1000), &number(value))]}),
         ),
-        Written::Fixed(None) => (
-            optional(1000),
-            json!({"result": 0, "lets": [
-                step(0, &optional(1000), &json!({"kind": "const", "value": {"kind": "none"}}))
-            ]}),
-        ),
-        Written::Always => {
-            let truth = json!({"kind": "bool"});
-            let otherwise = step(3, &whole(1000), &number(FALLBACK));
-            let chosen = json!({
-                "kind": "if", "cond": 1,
-                "then": {"result": 2, "lets": [unwrapped]},
-                "otherwise": {"result": 3, "lets": [otherwise]}
-            });
-            let lets = [
-                old,
-                step(
-                    1,
-                    &truth,
-                    &json!({"kind": "un", "fun": "is-some", "arg": 0}),
-                ),
-                step(4, &whole(1000), &chosen),
-            ];
-            (whole(1000), json!({"result": 4, "lets": lets}))
+        Written::Fixed(None) => {
+            let none = json!({"kind": "const", "value": {"kind": "none"}});
+            let lets = [step(0, &optional(1000), &none)];
+            (optional(1000), json!({"result": 0, "lets": lets}))
         }
+        Written::Always => (whole(1000), known(Vec::new(), 4)),
         Written::Kept => (optional(1000), json!({"result": 0, "lets": [old]})),
-        Written::Unwrapped => (whole(1000), json!({"result": 2, "lets": [old, unwrapped]})),
+        Written::Unwrapped => {
+            let value = step(2, &whole(1000), &json!({"kind": "unwrap", "value": 0}));
+            (whole(1000), json!({"result": 2, "lets": [old, value]}))
+        }
+        Written::Multiplied => (whole(1000), multiplied()),
+        Written::Divided => (whole(1000), divided()),
     }
 }
 
@@ -217,7 +286,13 @@ fn check(olds: &[Option<i64>]) -> Result<(), Failure> {
                 Rule::Narrower,
                 Rule::Linked,
             ] {
-                for written in [Written::Always, Written::Kept, Written::Unwrapped] {
+                for written in [
+                    Written::Always,
+                    Written::Kept,
+                    Written::Unwrapped,
+                    Written::Multiplied,
+                    Written::Divided,
+                ] {
                     let label = format!("{rule:?} {written:?} {seen}");
                     let told_only_presence =
                         matches!(rule, Rule::Presence | Rule::Nested) && written == Written::Always;
@@ -257,10 +332,10 @@ fn check(olds: &[Option<i64>]) -> Result<(), Failure> {
 
 #[hegel::test(crate::hegel_cases(4))]
 fn a_rule_that_asks_only_for_presence_answers_every_value_the_same(tc: hegel::TestCase) {
-    let first = tc.draw(crate::ints(0_i64, 499));
+    let first = tc.draw(crate::ints(1_i64, 499));
     let second = tc.draw(crate::ints(500_i64, 999));
     let kept = tc.draw(gs::booleans());
-    let mut olds = vec![None, Some(first), Some(second)];
+    let mut olds = vec![None, Some(0), Some(first), Some(second)];
     if kept {
         olds.push(Some(FALLBACK));
     }
