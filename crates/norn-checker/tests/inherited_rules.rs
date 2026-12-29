@@ -52,6 +52,8 @@ struct Interface {
 struct Tree {
     types: Vec<Type>,
     interfaces: Vec<Interface>,
+    missing: BTreeSet<usize>,
+    repeated: BTreeSet<usize>,
 }
 
 fn some_below(tc: &TestCase, end: usize) -> BTreeSet<usize> {
@@ -86,7 +88,16 @@ fn tree(tc: &TestCase) -> Tree {
             invariant: invariant(tc),
         })
         .collect();
-    Tree { types, interfaces }
+    let few = || -> BTreeSet<usize> {
+        let drawn = (0..INTERFACES.len()).filter(|_| tc.draw(ints(0_u8, 7)) == 0);
+        drawn.collect()
+    };
+    Tree {
+        types,
+        interfaces,
+        missing: few(),
+        repeated: few(),
+    }
 }
 
 fn marks() -> BTreeMap<(&'static str, bool), u64> {
@@ -150,12 +161,22 @@ fn artifacts(tree: &Tree) -> Vec<ArtifactEnvelope> {
             "extensions": {(EXTENSION_KEY): {"laws": laws}}
         })
     });
-    let interfaces = tree.interfaces.iter().zip(INTERFACES).map(|(held, name)| {
-        json!({"entityVersion": "2.0", "interface": {
+    let times = |at: usize| {
+        let more = usize::from(tree.repeated.contains(&at));
+        if tree.missing.contains(&at) {
+            0
+        } else {
+            more.saturating_add(1)
+        }
+    };
+    let each = tree.interfaces.iter().zip(INTERFACES).enumerate();
+    let interfaces = each.flat_map(|(at, (held, name))| {
+        let stated = json!({"entityVersion": "2.0", "interface": {
             "name": name, "extends": names(&held.extends),
             "properties": [{"id": "count", "type": {"kind": "integer"}}],
             "invariants": invariants(name, held.invariant)
-        }})
+        }});
+        std::iter::repeat_n(stated, times(at))
     });
     types
         .chain(interfaces)
@@ -176,7 +197,7 @@ fn reached(tree: &Tree, of: usize) -> BTreeSet<usize> {
         .collect();
     loop {
         let more: BTreeSet<usize> = found
-            .iter()
+            .difference(&tree.missing)
             .flat_map(|at| tree.interfaces[*at].extends.clone())
             .collect();
         if more.is_subset(&found) {
@@ -212,9 +233,12 @@ fn expected(tree: &Tree, of: usize) -> (Vec<Told>, bool) {
     let parents = above
         .iter()
         .map(|at| (TYPES[*at], tree.types[*at].invariant));
-    let interfaces = reached(tree, of);
-    let interfaces = interfaces
+    let reached = reached(tree, of);
+    let unsure = reached
         .iter()
+        .any(|at| tree.missing.contains(at) || tree.repeated.contains(at));
+    let interfaces = reached
+        .difference(&tree.missing)
         .map(|at| (INTERFACES[*at], tree.interfaces[*at].invariant));
     for (owner, declared) in parents.chain(interfaces) {
         let readable = declared.filter(|held| held.readable);
@@ -226,7 +250,7 @@ fn expected(tree: &Tree, of: usize) -> (Vec<Told>, bool) {
         .iter()
         .filter_map(|at| tree.types[*at].invariant)
         .any(|held| !held.readable);
-    (told, unread)
+    (told, unread || unsure)
 }
 
 fn told(rule: &RulePayloadV3) -> Told {

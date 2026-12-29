@@ -58,7 +58,7 @@ pub struct RuleContracts {
     invariants: BTreeMap<ObjectTypeName, Vec<Invariant>>,
     implements: BTreeMap<ObjectTypeName, Vec<InterfaceName>>,
     interfaces: BTreeMap<InterfaceName, InterfaceDef>,
-    repeated: Vec<UnreadRule>,
+    repeated: BTreeMap<String, Vec<UnreadRule>>,
     unread: BTreeMap<String, Vec<UnreadRule>>,
 }
 
@@ -161,8 +161,8 @@ fn complete<'a>(
 impl RuleContracts {
     pub fn of_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
         let contracts = Self::readable(artifacts);
-        let unread = contracts.unread.values().flatten();
-        match contracts.repeated.iter().chain(unread).next() {
+        let unread = contracts.repeated.values().chain(contracts.unread.values());
+        match unread.flatten().next() {
             Some(unread) => Err(unread.to_string()),
             None => Ok(contracts),
         }
@@ -283,10 +283,12 @@ impl RuleContracts {
             .insert(interface.name.clone(), interface)
             .is_some()
         {
-            self.repeated.push(UnreadRule {
+            let reason = format!("interface {owner} is declared more than once");
+            let repeated = self.repeated.entry(owner.clone()).or_default();
+            repeated.push(UnreadRule {
                 owner: artifact.to_owned(),
-                place: owner.clone(),
-                reason: format!("interface {owner} is declared more than once"),
+                place: owner,
+                reason,
             });
         }
     }
@@ -393,12 +395,27 @@ impl RuleContracts {
         }
         let lookup = |interface: &InterfaceName| self.interfaces.get(interface);
         let stated = self.stated_by_lineage(name);
-        let interfaces = stated
+        let extended: BTreeSet<&InterfaceName> = stated
             .iter()
             .filter_map(|interface| lookup(interface))
             .flat_map(|interface| interface.contract_owners(lookup))
-            .flat_map(|interface| interface.extends.iter().chain([&interface.name]))
-            .chain(stated.iter().copied())
+            .flat_map(|interface| &interface.extends)
+            .collect();
+        for interface in &extended {
+            let known = self.interfaces.contains_key(*interface)
+                || self.unread.contains_key(interface.as_str())
+                || stated.contains(interface);
+            if !known {
+                added.unread.push(UnreadRule {
+                    owner: name.as_str().to_owned(),
+                    place: format!("extends/{}", interface.as_str()),
+                    reason: format!("interface {} is missing", interface.as_str()),
+                });
+            }
+        }
+        let interfaces = extended
+            .into_iter()
+            .chain(stated)
             .map(InterfaceName::as_str);
         let owners: BTreeSet<&str> = self
             .ancestors(name)
@@ -408,8 +425,10 @@ impl RuleContracts {
             .chain(interfaces)
             .collect();
         for owner in owners {
-            let unread = self.unread.get(owner).into_iter().flatten();
-            added.unread.extend(unread.cloned());
+            for held in [&self.repeated, &self.unread] {
+                let unread = held.get(owner).into_iter().flatten();
+                added.unread.extend(unread.cloned());
+            }
         }
         added
     }
