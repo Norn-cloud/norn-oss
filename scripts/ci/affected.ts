@@ -576,6 +576,49 @@ export function docsOnly(root: string = REPO, env: EnvMap = currentEnv()): Effec
   })
 }
 
+export function directlyChangedCrates(
+  base: string,
+  root: string = REPO,
+): Effect.Effect<readonly string[], AppError> {
+  return Effect.gen(function* () {
+    const mergeBase = (yield* runChecked(["git", "merge-base", base, "HEAD"], { cwd: root })).stdout.trim()
+    const diff = (yield* runChecked(["git", "diff", "--name-only", "--no-renames", mergeBase, "HEAD"], { cwd: root })).stdout
+    const rootText = yield* readFileText(join(root, "Cargo.toml"))
+    const rootToml = yield* Effect.try({
+      try: () => Bun.TOML.parse(rootText),
+      catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),
+    })
+    const members =
+      isRecord(rootToml) && isRecord(rootToml.workspace) && Array.isArray(rootToml.workspace.members)
+        ? rootToml.workspace.members.map(String)
+        : []
+    const dirToPkg = new Map<string, string>()
+    for (const member of members) {
+      const mText = yield* readFileText(join(root, member, "Cargo.toml"))
+      const mToml = yield* Effect.try({
+        try: () => Bun.TOML.parse(mText),
+        catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),
+      })
+      const pkg = isRecord(mToml) && isRecord(mToml.package) ? mToml.package : undefined
+      if (typeof pkg?.name === "string") {
+        const normalized = member.replaceAll("\\", "/").replace(/\/+$/, "")
+        dirToPkg.set(normalized, pkg.name)
+      }
+    }
+    const changed = new Set<string>()
+    for (const rawPath of diff.split(/\r?\n/)) {
+      const path = rawPath.trim().replaceAll("\\", "/")
+      if (!path) continue
+      for (const [dir, pkgName] of dirToPkg.entries()) {
+        if (path === dir || path.startsWith(`${dir}/`)) {
+          changed.add(pkgName)
+        }
+      }
+    }
+    return [...changed].sort()
+  })
+}
+
 export function workspacePackages(root: string = REPO): Effect.Effect<readonly string[], AppError> {
   return Effect.gen(function* () {
     const rootText = yield* readFileText(join(root, "Cargo.toml"))
@@ -1725,7 +1768,12 @@ export function runAffected(
       yield* writeLine(JSON.stringify(selectedGroups))
       if (outputPath && !plan.full) {
         const docs = canUseDocsChecks(yield* plan.targets("core")) && (yield* docsOnly(root, env))
-        const line = `selection=${yield* workerPlan(plan, selectedGroups, env)}\ndocs_only=${docs}\n`
+        const base = env.NORN_CI_BASE
+        if (!base) {
+          return yield* Effect.fail(new ScriptError({ message: "NORN_CI_BASE must name the pull request's base commit", exitCode: 1 }))
+        }
+        const changed = yield* directlyChangedCrates(base, root)
+        const line = `selection=${yield* workerPlan(plan, selectedGroups, env)}\ndocs_only=${docs}\nchanged_crates=${changed.join(" ")}\n`
         yield* Effect.try({
           try: () => appendFileSync(outputPath!, line, "utf8"),
           catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),

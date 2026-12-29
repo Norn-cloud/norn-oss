@@ -19,7 +19,7 @@ import {
 } from "./lib/runtime.ts"
 import { compilerReportEnv, defaultCargoTargetDir, ensureNextest, prepareInterop } from "./task-env.ts"
 import { recordPath } from "./test-report.ts"
-import { buildRustNextestFilter, resolveEffectiveTestTier, scanWorkspaceTests } from "./test-tiers.ts"
+import { buildRustNextestFilter, parseChangedCrates, resolveEffectiveTestTier, scanWorkspaceTests } from "./test-tiers.ts"
 
 export function activePackagesFromScope(
   allPackages: readonly string[],
@@ -69,8 +69,10 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
         const inventory = tier === "all" ? null : yield* scanWorkspaceTests(cwd)
         const activePackages =
           inventory === null ? undefined : activePackagesFromScope(inventory.rustPackages, scope)
+        const fullPackages =
+          tier === "fast" ? yield* parseChangedCrates(baseEnv.NORN_CI_CHANGED_CRATES, tier) : undefined
         const tierFilter =
-          inventory === null ? null : buildRustNextestFilter(inventory, tier, activePackages)
+          inventory === null ? null : buildRustNextestFilter(inventory, tier, activePackages, fullPackages)
 
         const selection = [...scope, "--locked", "--ignore-default-filter"]
         const testArgs = ["--no-tests=fail"]
@@ -78,8 +80,9 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
           yield* writeLine(`::notice::nextest crates (${shard}): ${baseEnv.NORN_CI_CRATES}`)
         }
         if (tierFilter !== null) {
+          const fullLabel = fullPackages && fullPackages.length > 0 ? fullPackages.join(",") : "none"
           yield* writeLine(
-            `::notice::nextest ${shard} tier=${tier} profile=${profile} packages=${activePackages?.length ?? 0}`,
+            `::notice::nextest ${shard} tier=${tier} profile=${profile} packages=${activePackages?.length ?? 0} full_crates=${fullLabel}`,
           )
           testArgs.push("-E", tierFilter)
         }

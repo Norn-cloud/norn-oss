@@ -14,10 +14,22 @@ import {
   writeLine,
 } from "./lib/runtime.ts"
 import { SHARD_1_CRATES } from "./affected.ts"
-import { REPO, type RustTestCase, type TsPackage, type WorkspaceTestInventory, scanWorkspaceTests } from "./test-tiers.ts"
+import {
+  REPO,
+  type RustTestCase,
+  type TestTier,
+  type TsPackage,
+  type WorkspaceTestInventory,
+  parseChangedCrates,
+  parseTestTier,
+  scanWorkspaceTests,
+} from "./test-tiers.ts"
 
 export const SUITES = ["rust:tests-1", "rust:tests-2", "authoring:suite", "sdk:test", "reconcile:test"] as const
 export type Suite = (typeof SUITES)[number]
+
+export const DEFERRED_HEAVY_REASON =
+  "heavy-tier test deferred to the complete all-tiers pre-merge run (crate not directly changed)"
 
 const TS_SUITES: Readonly<Record<TsPackage, Suite>> = {
   authoring: "authoring:suite",
@@ -95,14 +107,28 @@ export function rustId(test: Pick<RustTestCase, "package" | "targetKind" | "targ
   return `${binary} ${test.fullName}`
 }
 
-export function casesOf(inventory: WorkspaceTestInventory): readonly Case[] {
+export interface CasesOfOptions {
+  readonly tier?: TestTier
+  readonly changedCrates?: ReadonlySet<string>
+}
+
+export function casesOf(inventory: WorkspaceTestInventory, opts?: CasesOfOptions): readonly Case[] {
+  const tier = opts?.tier ?? "all"
+  const changedCrates = opts?.changedCrates
   return [
-    ...inventory.rustTests.map(test => ({
-      id: rustId(test),
-      group: test.package,
-      suite: SHARD_1_CRATES.has(test.package) ? "rust:tests-1" as const : "rust:tests-2" as const,
-      kept: test.ignored ? test.ignoreReason : test.gates.map(gate => GATED[gate]).find(reason => reason !== undefined) ?? null,
-    })),
+    ...inventory.rustTests.map(test => {
+      const gated = test.gates.map(gate => GATED[gate]).find(reason => reason !== undefined) ?? null
+      const deferred =
+        tier === "fast" && test.bucket === "heavy" && !(changedCrates?.has(test.package) ?? false)
+          ? DEFERRED_HEAVY_REASON
+          : null
+      return {
+        id: rustId(test),
+        group: test.package,
+        suite: SHARD_1_CRATES.has(test.package) ? ("rust:tests-1" as const) : ("rust:tests-2" as const),
+        kept: test.ignored ? test.ignoreReason : gated ?? deferred,
+      }
+    }),
     ...inventory.tsTests.map(test => ({ id: test.packageRelPath, group: test.package, suite: TS_SUITES[test.package], kept: null })),
   ]
 }
@@ -179,8 +205,14 @@ export function runTestReport(argv: readonly string[]): Effect.Effect<number, Ap
       return yield* Effect.fail(new ScriptError({ message: "usage: test-report.ts <folder with the test records>", exitCode: 2 }))
     }
     const env = currentEnv()
+    const tier = yield* parseTestTier(env.NORN_TEST_TIER)
+    const changedCrates = new Set(yield* parseChangedCrates(env.NORN_CI_CHANGED_CRATES, tier))
     const records = yield* readRecords(dir)
-    const result = account(casesOf(yield* scanWorkspaceTests(REPO)), records, yield* parseSelection(env.NORN_CI_SELECTION))
+    const result = account(
+      casesOf(yield* scanWorkspaceTests(REPO), { tier, changedCrates }),
+      records,
+      yield* parseSelection(env.NORN_CI_SELECTION),
+    )
     const report = render(result)
     const summary = env.GITHUB_STEP_SUMMARY
     if (summary) yield* Effect.sync(() => appendFileSync(summary, `${report}\n`, "utf8"))

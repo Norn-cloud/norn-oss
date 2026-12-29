@@ -21,7 +21,7 @@ import {
   type RustTestCase,
   buildRustNextestFilter,
   classifyRustSource,
-
+  parseChangedCrates,
   resolveEffectiveTestTier,
   scanWorkspaceTests,
   verifyInventoryAndParity,
@@ -236,10 +236,53 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
         }
       })
 
+    const fullSubsetArb = Arbitrary.all({
+      pkgs: subsetArb,
+      fullPkgs: subsetArb,
+    })
+
     return Effect.runPromise(
       Effect.gen(function* () {
         yield* checkProperty("CI shards preserve filter parity", shard, verifySubset, { runs: 8 })
         yield* checkProperty("arbitrary package subsets preserve filter parity", subsetArb, verifySubset, { runs: 24 })
+        yield* checkProperty(
+          "fast tier with directly changed fullPackages runs all laws for changed crates and fast+release-evidence for others",
+          fullSubsetArb,
+          ({ pkgs, fullPkgs }) =>
+            Effect.sync(() => {
+              const pkgSet = new Set(pkgs)
+              const fullSet = new Set(fullPkgs)
+              const scoped = inventory.rustTests.filter(t => !t.ignored && pkgSet.has(t.package))
+              const fastMatch = compileNextestFilter(buildRustNextestFilter(inventory, "fast", pkgs, fullPkgs)!)
+              for (const tc of scoped) {
+                const want =
+                  tc.bucket === "fast" ||
+                  tc.bucket === "release-evidence-heavy" ||
+                  fullSet.has(tc.package)
+                assert.equal(fastMatch(tc), want)
+              }
+            }),
+          { runs: 24 },
+        )
+        yield* checkProperty(
+          "parseChangedCrates refuses unset NORN_CI_CHANGED_CRATES in fast tier and accepts empty or populated strings",
+          Arbitrary.all({
+            tier: literals(["all", "fast", "heavy"] as const),
+            rawKind: literals(["unset", "empty", "list"] as const),
+          }),
+          ({ tier, rawKind }) =>
+            Effect.gen(function* () {
+              const raw = rawKind === "unset" ? undefined : rawKind === "empty" ? "" : "norn-ir  norn-cell "
+              const res = yield* Effect.result(parseChangedCrates(raw, tier))
+              if (tier === "fast" && rawKind === "unset") {
+                assert(Result.isFailure(res))
+              } else {
+                assert(Result.isSuccess(res))
+                assert.deepEqual(res.success, rawKind === "list" ? ["norn-ir", "norn-cell"] : [])
+              }
+            }),
+          { seed: 0x50220008, runs: 36 },
+        )
       }),
     )
   })

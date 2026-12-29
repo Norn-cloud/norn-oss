@@ -91,6 +91,26 @@ export function parseTestProfile(raw: string | undefined): Effect.Effect<TestPro
   )
 }
 
+export function parseChangedCrates(
+  raw: string | undefined,
+  tier: TestTier,
+): Effect.Effect<readonly string[], ScriptError> {
+  if (tier === "fast" && raw === undefined) {
+    return Effect.fail(
+      new ScriptError({
+        message: "NORN_CI_CHANGED_CRATES must be set (may be empty) when NORN_TEST_TIER=fast",
+        exitCode: 2,
+      }),
+    )
+  }
+  return Effect.succeed(
+    (raw ?? "")
+      .split(/\s+/)
+      .map(name => name.trim())
+      .filter(name => name.length > 0),
+  )
+}
+
 export function resolveEffectiveTestTier(
   rawTier: string | undefined,
   rawProfile: string | undefined,
@@ -1050,10 +1070,12 @@ export function buildRustNextestFilter(
   inventory: WorkspaceTestInventory,
   tier: TestTier,
   packages?: readonly string[],
+  fullPackages?: readonly string[],
 ): string | null {
   if (tier === "all") return null
 
   const pkgFilter = packages ? new Set(packages) : null
+  const fullSet = fullPackages && fullPackages.length > 0 ? new Set(fullPackages) : null
   const inScope = inventory.rustTests.filter(
     t => !t.ignored && (pkgFilter === null || pkgFilter.has(t.package)),
   )
@@ -1066,8 +1088,15 @@ export function buildRustNextestFilter(
 
   const selected =
     tier === "fast"
-      ? inScope.filter(t => t.bucket === "fast" || t.bucket === "release-evidence-heavy")
-      : inScope.filter(t => t.bucket === "fast")
+      ? inScope.filter(
+          t =>
+            t.bucket === "fast" ||
+            t.bucket === "release-evidence-heavy" ||
+            (fullSet !== null && fullSet.has(t.package)),
+        )
+      : inScope.filter(
+          t => t.bucket === "fast" && (fullSet === null || !fullSet.has(t.package)),
+        )
 
   const grouped = new Map<string, { readonly pkg: string; readonly kind: RustTargetKind; readonly target: string; readonly names: Set<string> }>()
   for (const t of selected) {
@@ -1143,9 +1172,16 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
         errors.push(`ci.yml missing required merge-gate job ${jobId}`)
       }
     }
+    const expectedPrTier = "NORN_TEST_TIER: ${{ github.event_name == 'pull_request' && 'fast' || 'all' }}"
     const tiers = ciYml.split("\n").filter(line => line.includes("NORN_TEST_TIER:")).map(line => line.trim())
-    if (tiers.length === 0 || tiers.some(tier => tier !== "NORN_TEST_TIER: all")) {
-      errors.push("ci.yml must run every test tier on every event")
+    if (tiers.length < 3 || tiers.some(tier => tier !== expectedPrTier)) {
+      errors.push("ci.yml must set NORN_TEST_TIER to fast on pull_request and all on non-PR events")
+    }
+    if (!ciYml.includes("NORN_CI_CHANGED_CRATES: ${{ needs.plan.outputs.changed_crates }}")) {
+      errors.push("ci.yml must forward needs.plan.outputs.changed_crates to NORN_CI_CHANGED_CRATES")
+    }
+    if (!isRegularFile(join(root, "scripts/ci/pre-merge-gate.ts"))) {
+      errors.push("scripts/ci/pre-merge-gate.ts must exist to enforce complete all-tiers runs before merge")
     }
     if (!ciYml.includes("    needs: [plan, names, core, test, tests, ")) {
       errors.push("ci.yml must require the list of tests that ran and tests left out")
@@ -1233,6 +1269,9 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
       if (!text.includes("/scripts/ci/test-tiers.ts")) {
         errors.push(`${label} must declare /scripts/ci/test-tiers.ts as a task input`)
       }
+    }
+    if (!moonYml.includes("$NORN_CI_CHANGED_CRATES")) {
+      errors.push("moon.yml must declare $NORN_CI_CHANGED_CRATES as a task input")
     }
 
     return errors

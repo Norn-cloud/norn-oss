@@ -2,7 +2,7 @@ import { describe, test } from "bun:test"
 import assert from "node:assert/strict"
 import { join } from "node:path"
 import { Arbitrary, Effect, checkProperty, constantFrom, literals, matching } from "../../tools/norn-ts/test/property.ts"
-import { type Case, SUITES, type Suite, account, casesOf, casesRun, readRecords, recordPath, render, rustId } from "./test-report.ts"
+import { type Case, DEFERRED_HEAVY_REASON, SUITES, type Suite, account, casesOf, casesRun, readRecords, recordPath, render, rustId } from "./test-report.ts"
 import { withTempDir, writeFileText } from "./lib/runtime.ts"
 import { REPO, scanWorkspaceTests } from "./test-tiers.ts"
 
@@ -80,5 +80,33 @@ describe("tests run and left out", () => {
     const cases = new Map(casesOf(inventory).map(each => [each.id, each]))
     const back = inventory.rustTests.filter(each => each.ignored || each.gates.includes("kernel_trace"))
     return run(checkProperty("a test kept back has a reason", constantFrom(back), each => Effect.sync(() => assert(cases.get(rustId(each))?.kept))))
+  })
+
+  test("fast tier accounts for deferred heavy tests only outside directly changed crates while all tier defers none", () => {
+    const inventory = Effect.runSync(scanWorkspaceTests(REPO))
+    return run(
+      checkProperty(
+        "fast tier keeps fast, release-evidence, and changed-crate heavy tests required",
+        Arbitrary.all({
+          tier: literals(["all", "fast"] as const),
+          changed: Arbitrary.array(constantFrom(inventory.rustPackages), { maxLength: 4 }),
+        }),
+        ({ tier, changed }) =>
+          Effect.sync(() => {
+            const changedSet = new Set(changed)
+            const byId = new Map(casesOf(inventory, { tier, changedCrates: changedSet }).map(each => [each.id, each]))
+            for (const each of inventory.rustTests) {
+              const entry = byId.get(rustId(each))!
+              if (each.ignored || each.gates.includes("kernel_trace")) {
+                assert(entry.kept !== null)
+                continue
+              }
+              const expectDeferred = tier === "fast" && each.bucket === "heavy" && !changedSet.has(each.package)
+              assert.equal(entry.kept, expectDeferred ? DEFERRED_HEAVY_REASON : null)
+            }
+          }),
+        { seed: 0x50220003, runs: 32 },
+      ),
+    )
   })
 })

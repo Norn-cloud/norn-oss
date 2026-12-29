@@ -27,6 +27,7 @@ jobs:
     outputs:
       groups: ${{ steps.plan.outputs.groups }}
       selection: ${{ steps.plan.outputs.selection }}
+      changed_crates: ${{ steps.plan.outputs.changed_crates }}
       started: ${{ steps.clock.outputs.started }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
       studio: ${{ steps.plan.outputs.studio }}
@@ -102,6 +103,7 @@ jobs:
               echo "is_writer=false"
               echo "groups=[]"
               echo "docs_only=false"
+              echo "changed_crates="
             } >> "$GITHUB_OUTPUT"
             echo "Promoted exact commit \`$head_sha\` from passing staging CI run #$promoted_run_id; skipping duplicate validation." >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -189,7 +191,7 @@ jobs:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
       NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
-      NORN_TEST_TIER: all
+      NORN_TEST_TIER: ${{ github.event_name == 'pull_request' && 'fast' || 'all' }}
       NORN_TEST_PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' && 'staging' || 'default' }}
       MOON_CACHE: ${{ needs.plan.outputs.is_writer == 'true' && 'read-write' || 'read' }}
     steps:
@@ -440,8 +442,9 @@ jobs:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
       NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
+      NORN_CI_CHANGED_CRATES: ${{ needs.plan.outputs.changed_crates }}
       NORN_CI_FEATURES_MODE: pr
-      NORN_TEST_TIER: all
+      NORN_TEST_TIER: ${{ github.event_name == 'pull_request' && 'fast' || 'all' }}
       NORN_TEST_PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' && 'staging' || 'default' }}
       NORN_CI_TASK: ${{ matrix.task }}
       # Keep the lint key outside the checks- prefix used for runtime restores.
@@ -779,6 +782,8 @@ jobs:
       - name: List the tests that ran and the tests left out
         env:
           NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
+          NORN_CI_CHANGED_CRATES: ${{ needs.plan.outputs.changed_crates }}
+          NORN_TEST_TIER: ${{ github.event_name == 'pull_request' && 'fast' || 'all' }}
         run: bun scripts/ci/test-report.ts "$RUNNER_TEMP/tests"
 
   studio:

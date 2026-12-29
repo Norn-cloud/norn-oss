@@ -112,6 +112,7 @@ tasks:
       - "/scripts/ci/test-report.ts"
       - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
+      - "$NORN_CI_CHANGED_CRATES"
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"
     deps:
@@ -128,6 +129,7 @@ tasks:
       - "/scripts/ci/test-report.ts"
       - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
+      - "$NORN_CI_CHANGED_CRATES"
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"
     outputs:
