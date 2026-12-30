@@ -485,10 +485,16 @@ jobs:
           set -euo pipefail
           cleanup=()
           if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
-            for path in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL; do
-              sudo rm -rf -- "$path" &
-              cleanup+=("$!")
-            done
+            avail_gb=$(df -BG --output=avail / | awk 'NR==2 { gsub(/G/, "", $1); print $1 }')
+            if [[ $avail_gb =~ ^[0-9]+$ ]] && (( 10#$avail_gb >= 50 )); then
+              echo "Skipping hosted runner disk cleanup (${avail_gb}G free >= 50G threshold)"
+            else
+              echo "Reclaiming hosted runner disk space (${avail_gb:-unknown}G free < 50G threshold)"
+              for path in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL; do
+                sudo rm -rf -- "$path" &
+                cleanup+=("$!")
+              done
+            fi
           fi
           status=0
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update || status=$?
@@ -805,6 +811,9 @@ jobs:
             elapsed=$(( $(date +%s) - 10#$STARTED ))
             echo "Worker steps: ${elapsed}s on $RUNNER_ENVIRONMENT ($(nproc) CPUs), excluding runner startup and cleanup." >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Report post-job disk usage
+        if: ${{ always() }}
+        run: df -h /
 
   tests:
     name: tests run and left out

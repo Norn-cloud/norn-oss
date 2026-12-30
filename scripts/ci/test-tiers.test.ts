@@ -15,7 +15,12 @@ import {
 } from "../../tools/norn-ts/test/property.ts"
 import { SHARD_1_CRATES, workspacePackages } from "./affected.ts"
 import { Result } from "./lib/runtime.ts"
-import { activePackagesFromScope } from "./rust-nextest.ts"
+import {
+  activePackagesFromScope,
+  buildNextestRunArgs,
+  buildPackageNextestFilter,
+  resolveNextestPlan,
+} from "./rust-nextest.ts"
 import {
   REPO,
   type RustTestCase,
@@ -240,6 +245,139 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
       Effect.gen(function* () {
         yield* checkProperty("CI shards preserve filter parity", shard, verifySubset, { runs: 8 })
         yield* checkProperty("arbitrary package subsets preserve filter parity", subsetArb, verifySubset, { runs: 24 })
+      }),
+    )
+  })
+
+  test("affected nextest package filters intersect cleanly with tier filters across all shards and fail closed on empty or invalid packages", () => {
+    const emptyResolver = () => Effect.succeed(new Map(inventory.rustPackages.map(pkg => [pkg, [] as readonly string[]])))
+    const activeTests = inventory.rustTests.filter(t => !t.ignored)
+
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        assert(Result.isFailure(yield* Effect.result(buildPackageNextestFilter([]))))
+        for (const bad of ["", "norn-api)", "norn-api | all()", "bad name", "-leading"]) {
+          assert(Result.isFailure(yield* Effect.result(buildPackageNextestFilter([bad]))))
+        }
+        assert(
+          Result.isFailure(
+            yield* Effect.result(resolveNextestPlan("shard-2", "no-such-crate", REPO, { resolveFeatures: emptyResolver })),
+          ),
+        )
+        assert(
+          Result.isFailure(
+            yield* Effect.result(resolveNextestPlan("shard-2", "norn-ir", REPO, { resolveFeatures: emptyResolver })),
+          ),
+        )
+        assert(
+          Result.isFailure(
+            yield* Effect.result(resolveNextestPlan("shard-1", "norn-api", REPO, { resolveFeatures: emptyResolver })),
+          ),
+        )
+
+        yield* checkOracle(
+          "resolveNextestPlan + combineNextestFilters selects the exact active tests of chosen shard packages for every tier",
+          Arbitrary.all({
+            shard: literals(["all", "shard-1", "shard-2"] as const),
+            tier: literals(["all", "fast", "heavy"] as const),
+            full: Arbitrary.schema(Schema.Boolean),
+            flags: Arbitrary.array(Arbitrary.schema(Schema.Boolean), {
+              minLength: inventory.rustPackages.length,
+              maxLength: inventory.rustPackages.length,
+            }),
+          }),
+          {
+            oracle: ({ shard, tier, full, flags }) =>
+              Effect.sync(() => {
+                const picked = full ? inventory.rustPackages : inventory.rustPackages.filter((_, idx) => flags[idx] === true)
+                const inShard = picked.filter(pkg =>
+                  shard === "all" ? true : shard === "shard-1" ? SHARD_1_CRATES.has(pkg) : !SHARD_1_CRATES.has(pkg),
+                )
+                if (!full && picked.length === 0) {
+                  const fullShard = inventory.rustPackages.filter(pkg =>
+                    shard === "all" ? true : shard === "shard-1" ? SHARD_1_CRATES.has(pkg) : !SHARD_1_CRATES.has(pkg),
+                  )
+                  const pkgSet = new Set(fullShard)
+                  return {
+                    empty: false as const,
+                    matched: activeTests
+                      .filter(
+                        tc =>
+                          pkgSet.has(tc.package) &&
+                          (tier === "all" ||
+                            (tier === "fast"
+                              ? tc.bucket === "fast" || tc.bucket === "release-evidence-heavy"
+                              : tc.bucket === "heavy" || tc.bucket === "release-evidence-heavy")),
+                      )
+                      .map(tc => `${tc.package}::${tc.targetKind}::${tc.targetName}::${tc.fullName}`)
+                      .sort(),
+                  }
+                }
+                if (inShard.length === 0) return { empty: true as const }
+                const pkgSet = new Set(inShard)
+                return {
+                  empty: false as const,
+                  matched: activeTests
+                    .filter(
+                      tc =>
+                        pkgSet.has(tc.package) &&
+                        (tier === "all" ||
+                          (tier === "fast"
+                            ? tc.bucket === "fast" || tc.bucket === "release-evidence-heavy"
+                            : tc.bucket === "heavy" || tc.bucket === "release-evidence-heavy")),
+                    )
+                    .map(tc => `${tc.package}::${tc.targetKind}::${tc.targetName}::${tc.fullName}`)
+                    .sort(),
+                }
+              }),
+            subject: ({ shard, tier, full, flags }) =>
+              Effect.gen(function* () {
+                const selected = full
+                  ? ""
+                  : inventory.rustPackages.filter((_, idx) => flags[idx] === true).join(" ")
+                const planRes = yield* Effect.result(
+                  resolveNextestPlan(shard, selected, REPO, { resolveFeatures: emptyResolver }),
+                )
+                if (Result.isFailure(planRes)) return { empty: true as const }
+                const plan = planRes.success
+                const tierFilter = buildRustNextestFilter(inventory, tier, plan.activePackages)
+                const cmd = buildNextestRunArgs(shard, plan, tierFilter)
+                const expectedProfile = shard === "shard-2" ? "ci" : "ci-rest-1"
+                assert.deepEqual(cmd.slice(0, 6), [
+                  "cargo",
+                  "nextest",
+                  "--profile",
+                  expectedProfile,
+                  "run",
+                  "--no-fail-fast",
+                ])
+                assert.ok(cmd.includes("--no-tests=fail"), `missing --no-tests=fail in ${cmd.join(" ")}`)
+                assert.ok(!cmd.includes("--no-tests=pass"), `unexpected --no-tests=pass in ${cmd.join(" ")}`)
+                assert.deepEqual(cmd.slice(-2), ["--locked", "--ignore-default-filter"])
+                const filterIndices: number[] = []
+                for (let i = 0; i < cmd.length; i += 1) {
+                  if (cmd[i] === "-E") filterIndices.push(i)
+                }
+                assert.ok(filterIndices.length <= 1, `expected at most one -E filter in ${cmd.join(" ")}`)
+                const filterExpr = filterIndices.length === 1 ? cmd[filterIndices[0]! + 1] ?? null : null
+                if (selected.length > 0 || tier !== "all") {
+                  assert.ok(filterExpr !== null, `expected -E filter for selected=${JSON.stringify(selected)} tier=${tier}`)
+                } else {
+                  assert.equal(filterExpr, null)
+                }
+                const shardScopePkgs = new Set(activePackagesFromScope(inventory.rustPackages, cmd))
+                const matcher = filterExpr === null ? () => true : compileNextestFilter(filterExpr)
+                return {
+                  empty: false as const,
+                  matched: activeTests
+                    .filter(tc => shardScopePkgs.has(tc.package) && matcher(tc))
+                    .map(tc => `${tc.package}::${tc.targetKind}::${tc.targetName}::${tc.fullName}`)
+                    .sort(),
+                }
+              }),
+          },
+          { runs: 48 },
+        )
       }),
     )
   })

@@ -30,6 +30,8 @@ import {
   SHARD_1_CRATES,
   affectedQueryEnv,
   assertCargoTreeFeatureParity,
+  assertTransitiveWorkspaceFeatureParity,
+  isExpectedNarrowedParityFailure,
   canUseDocsChecks,
   cargoArgs,
   compilerSessions,
@@ -47,7 +49,9 @@ import {
   splitCell,
   taskArchives,
   workerPlan,
+  workspacePackages,
 } from "./affected.ts"
+import { resolveNextestPlan } from "./rust-nextest.ts"
 import {
   CRATE_FILE_GROUPS,
   END as MOON_CRATES_END,
@@ -657,8 +661,161 @@ describe("SelectionCorrectness", () => {
             ),
           )
           assert(Result.isFailure(wrongMembership))
+
+          const withHeaders = yield* parseCargoTreeFeatures(
+            [
+              "norn-tests-runtime v0.1.0 (/repo/crates/norn-tests-runtime)|default,native",
+              "[dev-dependencies]",
+              "norn-cell v0.1.0 (/repo/crates/norn-cell)|counters,default,fault-injection,native",
+              "[build-dependencies]",
+              "cc v1.0.0|",
+            ].join("\n"),
+            { allowSectionHeaders: true },
+          )
+          assert.deepEqual(withHeaders.get("norn-cell"), ["counters", "default", "fault-injection", "native"])
+          assert(Result.isFailure(yield* Effect.result(parseCargoTreeFeatures("[dev-dependencies]\nnorn-cell v0.1.0|"))))
         }),
       ),
+    ))
+
+  test("assertTransitiveWorkspaceFeatureParity and resolveNextestPlan preserve main shard scopes across shard-1 and shard-2", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const packages = yield* workspacePackages(REPO)
+        const wsSet = new Set(["norn-api", "norn-authz", "norn-canonical", "norn-cell", "norn-ir"])
+        const baseline = new Map<string, readonly string[]>([
+          ["norn-api", ["datafusion", "default", "http-server", "native", "scenario-harness"]],
+          ["norn-authz", ["cedar", "default"]],
+          ["norn-canonical", ["counters"]],
+          ["norn-cell", ["counters", "default", "fault-injection", "native"]],
+          ["norn-ir", ["counters"]],
+        ])
+
+        yield* assertTransitiveWorkspaceFeatureParity(
+          baseline,
+          new Map<string, readonly string[]>([
+            ["norn-canonical", ["counters"]],
+            ["norn-cell", ["counters", "default", "fault-injection", "native"]],
+            ["norn-ir", ["counters"]],
+            ["serde", ["derive", "std"]],
+          ]),
+          wsSet,
+          "matching transitive subset with external crates",
+        )
+
+        yield* assertTransitiveWorkspaceFeatureParity(
+          baseline,
+          new Map<string, readonly string[]>([
+            ["norn-authz", ["cedar"]],
+            ["norn-canonical", ["counters"]],
+            ["norn-ir", ["counters"]],
+          ]),
+          wsSet,
+          "ignoreDefaultFeature tolerates default-only difference",
+          { ignoreDefaultFeature: true },
+        )
+
+        const mismatched = yield* Effect.result(
+          assertTransitiveWorkspaceFeatureParity(
+            baseline,
+            new Map<string, readonly string[]>([
+              ["norn-canonical", []],
+              ["norn-cell", ["fault-injection", "native"]],
+              ["norn-ir", []],
+            ]),
+            wsSet,
+            "narrowed shard-2 drift",
+          ),
+        )
+        assert(Result.isFailure(mismatched))
+        assert(mismatched.failure.message.includes("norn-canonical: got [], expected [counters]"))
+        assert(mismatched.failure.message.includes("norn-cell: got [fault-injection,native], expected [counters,default,fault-injection,native]"))
+        assert(mismatched.failure.message.includes("norn-ir: got [], expected [counters]"))
+        assert.equal(isExpectedNarrowedParityFailure(mismatched.failure.message), true)
+
+        const unrelatedMismatch = yield* Effect.result(
+          assertTransitiveWorkspaceFeatureParity(
+            baseline,
+            new Map<string, readonly string[]>([["norn-authz", []]]),
+            wsSet,
+            "unrelated crate drift",
+          ),
+        )
+        assert(Result.isFailure(unrelatedMismatch))
+        assert.equal(isExpectedNarrowedParityFailure(unrelatedMismatch.failure.message), false)
+
+        const missingFromBaseline = yield* Effect.result(
+          assertTransitiveWorkspaceFeatureParity(
+            new Map<string, readonly string[]>([["norn-ir", ["counters"]]]),
+            new Map<string, readonly string[]>([["norn-canonical", ["counters"]]]),
+            wsSet,
+            "missing baseline crate",
+          ),
+        )
+        assert(Result.isFailure(missingFromBaseline))
+        assert.equal(isExpectedNarrowedParityFailure(missingFromBaseline.failure.message), false)
+
+        const emptyWorkspace = yield* Effect.result(
+          assertTransitiveWorkspaceFeatureParity(
+            baseline,
+            new Map<string, readonly string[]>([["serde", ["std"]]]),
+            wsSet,
+            "no workspace crates in actual",
+          ),
+        )
+        assert(Result.isFailure(emptyWorkspace))
+        assert.equal(isExpectedNarrowedParityFailure(emptyWorkspace.failure.message), false)
+
+        const syntheticFeatures = new Map<string, readonly string[]>(
+          packages.map(pkg => [
+            pkg,
+            pkg === "norn-cell"
+              ? ["counters", "default", "fault-injection", "native"]
+              : pkg === "norn-ir" || pkg === "norn-canonical"
+                ? ["counters"]
+                : pkg === "norn-api"
+                  ? ["datafusion", "default", "http-server", "native", "scenario-harness"]
+                  : [],
+          ]),
+        )
+        const resolver = () => Effect.succeed(syntheticFeatures)
+        const shard1Scope = yield* cargoArgs("", REPO, "shard-1", { includeDev: true, resolveFeatures: resolver })
+        const shard2Scope = yield* cargoArgs("", REPO, "shard-2", { includeDev: true, resolveFeatures: resolver })
+        const shard1Crates = packages.filter(p => SHARD_1_CRATES.has(p))
+        const shard2Crates = packages.filter(p => !SHARD_1_CRATES.has(p))
+
+        const subsetArb = (pool: readonly string[]) =>
+          Arbitrary.array(BOOL, { minLength: pool.length, maxLength: pool.length }).pipe(
+            Arbitrary.map(flags => {
+              const picked = pool.filter((_, idx) => flags[idx] === true)
+              return picked.length > 0 ? picked : [pool[0]!]
+            }),
+          )
+
+        yield* checkProperty(
+          "resolveNextestPlan keeps main shard-1 cargoArgs scope for every affected shard-1 subset",
+          subsetArb(shard1Crates),
+          picked =>
+            Effect.gen(function* () {
+              const plan = yield* resolveNextestPlan("shard-1", picked.join(" "), REPO, { resolveFeatures: resolver })
+              assert.deepEqual(plan.scope, shard1Scope)
+              assert.deepEqual(plan.activePackages, [...picked].sort())
+            }),
+          { runs: 16 },
+        )
+
+        yield* checkProperty(
+          "resolveNextestPlan keeps main shard-2 cargoArgs scope for every affected shard-2 subset",
+          subsetArb(shard2Crates),
+          picked =>
+            Effect.gen(function* () {
+              const plan = yield* resolveNextestPlan("shard-2", picked.join(" "), REPO, { resolveFeatures: resolver })
+              assert.deepEqual(plan.scope, shard2Scope)
+              assert.deepEqual(plan.activePackages, [...picked].sort())
+            }),
+          { runs: 24 },
+        )
+      }),
     ))
 
   test("affectedQueryEnv strips task inputEnv keys, isDocsOnly enforces markdown exclusions, and loadPlan short-circuits shared", () =>
