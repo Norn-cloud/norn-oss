@@ -38,7 +38,7 @@ concurrency:
 jobs:
   run:
     name: one test
-    if: ${{ inputs.target != 'kernel_trace' && inputs.target != 'generated' }}
+    if: ${{ inputs.target != 'kernel_trace' && inputs.target != 'generated' && inputs.target != 'doc' }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.cases != '' && 90 || 45 }}
     permissions:
@@ -104,6 +104,32 @@ jobs:
             cargo fmt --check
             cargo clippy --locked --all-targets -- -D warnings
           fi
+  doc:
+    name: documentation
+    if: ${{ inputs.target == 'doc' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      SHA: ${{ inputs.sha }}
+      RUSTUP_TOOLCHAIN: 1.100.0
+      RUSTDOCFLAGS: -D warnings
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check the request
+        run: '[[ $SHA =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Document the workspace
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo doc --locked --workspace --no-deps
   trace:
     name: kernel trace
     if: ${{ inputs.target == 'kernel_trace' }}
