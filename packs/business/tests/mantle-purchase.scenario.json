@@ -1281,7 +1281,10 @@
        "unit_price": "8",
        "currency": "USD",
        "amount": "3200.00",
-       "delivered": "0"
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
       },
       {
        "item_code": "demo_3_1",
@@ -1290,7 +1293,10 @@
        "unit_price": "4.5",
        "currency": "USD",
        "amount": "450.00",
-       "delivered": "0"
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
       },
       {
        "item_code": "equip_1",
@@ -1299,7 +1305,10 @@
        "unit_price": "10000",
        "currency": "USD",
        "amount": "20000.00",
-       "delivered": "0"
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
       }
      ]
     }
@@ -1820,6 +1829,7 @@
      "buyer_reference": "po",
      "order_code": "",
      "corrects_code": "",
+     "returns_code": "",
      "currency": "USD",
      "net_total": "23795.00",
      "tax_total": "0.00",
@@ -2238,6 +2248,7 @@
      "buyer_reference": "po",
      "order_code": "",
      "corrects_code": "",
+     "returns_code": "",
      "currency": "USD",
      "net_total": "50.00",
      "tax_total": "0.00",
@@ -2360,6 +2371,7 @@
      "buyer_reference": "po",
      "order_code": "",
      "corrects_code": "bill",
+     "returns_code": "",
      "currency": "USD",
      "net_total": "15.00",
      "tax_total": "0.00",

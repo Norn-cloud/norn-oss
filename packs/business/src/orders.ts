@@ -1,7 +1,7 @@
 import { E, Norn, T } from "@norn/authoring/v2"
 import { Actor, business, Code, Inactive, Key, MissingValue, Moment, Moved, Quantity, Unit } from "./base.ts"
 import { Party } from "./parties.ts"
-import { CostTooHigh, maxCost, maxQuantity, Movement, NotEnoughStock, PlainCost, smallest, Stock, StockBlocked, StockFull, whole, zero } from "./stock.ts"
+import { CostTooHigh, Item, maxCost, maxQuantity, Movement, NotEnoughStock, PlainCost, smallest, Stock, StockBlocked, StockFull, whole, zero } from "./stock.ts"
 
 const OrderMoney = T.decimal({
   scale: 2, lo: "0.00", hi: "10000000000.00",
@@ -31,11 +31,15 @@ export const OrderLine = Norn.object(business, {
     currency: T.currency(),
     amount: OrderMoney,
     delivered: LineProgress,
+    refused: LineProgress,
+    cancelled: LineProgress,
+    returned: LineProgress,
   },
   links: { document: T.link("business.Order", "one") },
   invariants: {
     amount_is_price_times_quantity: line => line.amount === E.round(line.unit_price * line.quantity, 2, "half_even"),
-    not_over_delivered: line => line.delivered <= line.quantity,
+    not_over_delivered: line => line.delivered + line.cancelled <= line.quantity,
+    not_over_returned: line => line.returned <= line.delivered,
   },
 })
 
@@ -53,6 +57,7 @@ export const Order = Norn.object(business, {
     currency_code: T.currency(),
     total: OrderTotal,
     billed: OrderTotal,
+    cancelled_amount: OrderTotal,
     open_lines: T.int({ lo: 0, hi: 100 }),
     requested_by: Actor,
     promised_by: T.option(Actor),
@@ -62,7 +67,7 @@ export const Order = Norn.object(business, {
   unique: [["code"]],
   invariants: {
     one_currency: order => order.currency === order.currency_code,
-    not_overbilled: order => order.billed <= order.total,
+    not_overbilled: order => order.billed + order.cancelled_amount <= order.total,
   },
   lifecycle: {
     states: ["requested", "promised", "fulfilled", "cancelled", "breached"], initial: "requested",
@@ -86,12 +91,12 @@ export const requestOrder = Norn.action(business, {
       Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.code)), 0), MissingValue),
       Norn.refuseIf(!ctx.provider.active || !ctx.receiver.active || ctx.provider.code === ctx.receiver.code, Inactive),
       Norn.refuseIf(E.len(ctx.input.lines) === 0 ||
-        E.fold(ctx.input.lines, false, (bad, line) => bad || line.currency !== ctx.input.currency || line.delivered !== E.dec("0.000000")), LinesWrong),
+        E.fold(ctx.input.lines, false, (bad, line) => bad || line.currency !== ctx.input.currency || line.delivered + line.refused + line.cancelled + line.returned !== E.dec("0.000000")), LinesWrong),
       Norn.refuseIf(ctx.input.total !== E.fold(ctx.input.lines, E.dec("0.00"), (sum, line) => sum + line.amount), LinesWrong),
     ],
     write: { order: {
       provider: ctx.provider, receiver: ctx.receiver, code: ctx.input.code, kind: ctx.input.kind, due_at: ctx.input.due_at,
-      quantity: E.round(ctx.input.total, 6, "half_even"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, total: ctx.input.total, billed: E.dec("0.00"), open_lines: E.len(ctx.input.lines),
+      quantity: E.round(ctx.input.total, 6, "half_even"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, total: ctx.input.total, billed: E.dec("0.00"), cancelled_amount: E.dec("0.00"), open_lines: E.len(ctx.input.lines),
       requested_by: ctx.actor.id, promised_by: null, closing_reason: "", status: "requested",
     } },
   }),
@@ -111,6 +116,7 @@ export const promiseOrder = Norn.action(business, {
 })
 
 export const LineMismatch = Norn.refusal(business, { code: "line_mismatch", status: "precondition", message: "This line, stock and order do not belong together." })
+export const AlreadyBilled = Norn.refusal(business, { code: "already_billed", status: "precondition", message: "This part was already billed. Issue a credit note first." })
 export const MoreThanOrdered = Norn.refusal(business, { code: "more_than_ordered", status: "precondition", message: "This is more than is still open on the line." })
 
 export const deliverSale = Norn.action(business, {
@@ -127,18 +133,18 @@ export const deliverSale = Norn.action(business, {
         Norn.refuseIf(ctx.order.status !== "promised" || ctx.order.kind !== "sale", OrderNotOpen),
         Norn.refuseIf(ctx.line.document.code !== ctx.order.code || ctx.line.item_code !== ctx.stock.item.code || ctx.line.unit !== ctx.stock.item.unit ||
           ctx.provider.code !== ctx.order.provider.code || ctx.receiver.code !== ctx.order.receiver.code || ctx.stock.owner.code !== ctx.provider.code, LineMismatch),
-        Norn.refuseIf(ctx.line.delivered + ctx.input.quantity > ctx.line.quantity, MoreThanOrdered),
+        Norn.refuseIf(ctx.line.delivered + ctx.line.cancelled + ctx.input.quantity > ctx.line.quantity, MoreThanOrdered),
         Norn.refuseIf(ctx.stock.blocked, StockBlocked),
         Norn.refuseIf(ctx.stock.quantity - ctx.stock.held < ctx.input.quantity, NotEnoughStock),
       ],
       write: {
         line: { delivered: ctx.line.delivered + ctx.input.quantity },
-        order: { open_lines: ctx.line.delivered + ctx.input.quantity === ctx.line.quantity ? E.max(ctx.order.open_lines - 1, 0) : ctx.order.open_lines },
+        order: { open_lines: ctx.line.delivered + ctx.line.cancelled + ctx.input.quantity === ctx.line.quantity ? E.max(ctx.order.open_lines - 1, 0) : ctx.order.open_lines },
         stock: { quantity: E.max(ctx.stock.quantity - ctx.input.quantity, zero), stock_cost: E.max(ctx.stock.stock_cost - taken, zero) },
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, fulfils: ctx.order, code: ctx.input.code, action: "transfer_ownership", reason: "sale",
           incoming: false, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null, moved_cost: taken,
-          cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, order_code: ctx.order.code, recorded_by: ctx.actor.id,
+          cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, order_code: ctx.order.code, shipment_code: "", recorded_by: ctx.actor.id,
         },
       },
     }
@@ -159,19 +165,80 @@ export const receivePurchase = Norn.action(business, {
         Norn.refuseIf(ctx.line.document.code !== ctx.order.code || ctx.line.item_code !== ctx.stock.item.code || ctx.line.unit !== ctx.stock.item.unit ||
           ctx.line.currency !== ctx.stock.cost_currency || ctx.provider.code !== ctx.order.provider.code || ctx.receiver.code !== ctx.order.receiver.code ||
           ctx.stock.owner.code !== ctx.receiver.code, LineMismatch),
-        Norn.refuseIf(ctx.line.delivered + ctx.input.quantity > ctx.line.quantity, MoreThanOrdered),
+        Norn.refuseIf(ctx.line.delivered + ctx.line.cancelled + ctx.input.quantity > ctx.line.quantity, MoreThanOrdered),
         Norn.refuseIf(ctx.stock.blocked, StockBlocked),
         Norn.refuseIf(ctx.stock.quantity + ctx.input.quantity > maxQuantity, StockFull),
         Norn.refuseIf(Norn.declassify(ctx.stock.stock_cost + added > maxCost, "business.cost", "stock_cost_limit"), CostTooHigh),
       ],
       write: {
         line: { delivered: ctx.line.delivered + ctx.input.quantity },
-        order: { open_lines: ctx.line.delivered + ctx.input.quantity === ctx.line.quantity ? E.max(ctx.order.open_lines - 1, 0) : ctx.order.open_lines },
+        order: { open_lines: ctx.line.delivered + ctx.line.cancelled + ctx.input.quantity === ctx.line.quantity ? E.max(ctx.order.open_lines - 1, 0) : ctx.order.open_lines },
         stock: { quantity: E.min(ctx.stock.quantity + ctx.input.quantity, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + added, maxCost) },
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, fulfils: ctx.order, code: ctx.input.code, action: "transfer_ownership", reason: "purchase",
           incoming: true, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null, moved_cost: added,
-          cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, order_code: ctx.order.code, recorded_by: ctx.actor.id,
+          cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, order_code: ctx.order.code, shipment_code: "", recorded_by: ctx.actor.id,
+        },
+      },
+    }
+  },
+})
+
+export const confirmService = Norn.action(business, {
+  id: "confirm_service",
+  pins: { line: OrderLine, order: Order, item: Item },
+  input: { quantity: Moved },
+  refusal: [OrderNotOpen, LineMismatch, MoreThanOrdered],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(ctx.order.status !== "promised", OrderNotOpen),
+      Norn.refuseIf(ctx.line.document.code !== ctx.order.code || ctx.line.item_code !== ctx.item.code || ctx.item.kind !== "service", LineMismatch),
+      Norn.refuseIf(ctx.line.delivered + ctx.line.cancelled + ctx.input.quantity > ctx.line.quantity, MoreThanOrdered),
+    ],
+    write: {
+      line: { delivered: ctx.line.delivered + ctx.input.quantity },
+      order: { open_lines: ctx.line.delivered + ctx.line.cancelled + ctx.input.quantity === ctx.line.quantity ? E.max(ctx.order.open_lines - 1, 0) : ctx.order.open_lines },
+    },
+  }),
+})
+
+export const refuseDelivery = Norn.action(business, {
+  id: "refuse_delivery",
+  pins: { line: OrderLine, order: Order },
+  input: { quantity: Moved, reason: T.text({ maxBytes: 240 }) },
+  refusal: [MissingValue, OrderNotOpen, LineMismatch, MoreThanOrdered],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.reason)), 0), MissingValue),
+      Norn.refuseIf(ctx.order.status !== "promised", OrderNotOpen),
+      Norn.refuseIf(ctx.line.document.code !== ctx.order.code, LineMismatch),
+      Norn.refuseIf(ctx.line.refused + ctx.input.quantity > maxQuantity || ctx.line.delivered + ctx.line.cancelled + ctx.input.quantity > ctx.line.quantity, MoreThanOrdered),
+    ],
+    write: { line: { refused: ctx.line.refused + ctx.input.quantity } },
+  }),
+})
+
+export const cancelLine = Norn.action(business, {
+  id: "cancel_line",
+  pins: { line: OrderLine, order: Order },
+  input: { quantity: Moved, reason: T.text({ maxBytes: 240 }) },
+  refusal: [MissingValue, OrderNotOpen, OwnOrder, LineMismatch, MoreThanOrdered, AlreadyBilled],
+  decide: ctx => {
+    const value = E.min(E.round(ctx.line.unit_price * ctx.input.quantity, 2, "half_even"), ctx.line.amount)
+    return {
+      refuse: [
+        Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.reason)), 0), MissingValue),
+        Norn.refuseIf(ctx.order.status !== "promised", OrderNotOpen),
+        Norn.refuseIf(ctx.order.requested_by === ctx.actor.id, OwnOrder),
+        Norn.refuseIf(ctx.line.document.code !== ctx.order.code, LineMismatch),
+        Norn.refuseIf(ctx.line.delivered + ctx.line.cancelled + ctx.input.quantity > ctx.line.quantity, MoreThanOrdered),
+        Norn.refuseIf(ctx.order.billed + ctx.order.cancelled_amount + value > ctx.order.total, AlreadyBilled),
+      ],
+      write: {
+        line: { cancelled: ctx.line.cancelled + ctx.input.quantity },
+        order: {
+          cancelled_amount: ctx.order.cancelled_amount + value,
+          open_lines: ctx.line.delivered + ctx.line.cancelled + ctx.input.quantity === ctx.line.quantity ? E.max(ctx.order.open_lines - 1, 0) : ctx.order.open_lines,
         },
       },
     }

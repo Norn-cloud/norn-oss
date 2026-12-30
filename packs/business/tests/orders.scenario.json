@@ -207,7 +207,10 @@
        "unit_price": "5",
        "currency": "USD",
        "amount": "50.00",
-       "delivered": "0"
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
       }
      ]
     }
@@ -275,7 +278,10 @@
        "unit_price": "5",
        "currency": "USD",
        "amount": "50.00",
-       "delivered": "1"
+       "delivered": "1",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
       }
      ]
     }
@@ -314,7 +320,10 @@
        "unit_price": "5",
        "currency": "USD",
        "amount": "50.00",
-       "delivered": "0"
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
       },
       {
        "item_code": "cup",
@@ -323,7 +332,10 @@
        "unit_price": "7",
        "currency": "USD",
        "amount": "70.00",
-       "delivered": "0"
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
       }
      ]
     }
@@ -848,7 +860,10 @@
        "unit_price": "12.5",
        "currency": "USD",
        "amount": "100.00",
-       "delivered": "0"
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
       }
      ]
     }
@@ -1135,7 +1150,10 @@
        "unit_price": "12.5",
        "currency": "USD",
        "amount": "12.50",
-       "delivered": "0"
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
       }
      ]
     }
@@ -1257,7 +1275,10 @@
        "unit_price": "12.5",
        "currency": "USD",
        "amount": "12.50",
-       "delivered": "0"
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
       }
      ]
     }

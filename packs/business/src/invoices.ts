@@ -80,6 +80,7 @@ export const Invoice = Norn.object(business, {
     buyer_reference: T.text({ maxBytes: 128 }),
     order_code: Key,
     corrects_code: Key,
+    returns_code: Key,
     currency: T.named("core.code", T.currency()),
     currency_code: T.currency(),
     net_total: InvoiceMoney,
@@ -123,7 +124,7 @@ export const draftInvoice = Norn.action(business, {
   ownedRows: { invoice: { lines: "lines", taxes: "taxes" } },
   input: {
     code: Key, kind: Invoice.properties.kind, invoice_date: T.date(), due_date: T.date(), buyer_reference: T.text({ maxBytes: 128 }),
-    order_code: Key, corrects_code: Key, currency: T.currency(),
+    order_code: Key, corrects_code: Key, returns_code: Key, currency: T.currency(),
     net_total: T.decimal({ scale: 2, lo: "0.01", hi: "10000000000.00" }), tax_total: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00" }),
   },
   refusal: [MissingValue, Inactive, DatesWrong, RowsWrong],
@@ -147,7 +148,7 @@ export const draftInvoice = Norn.action(business, {
         creditor: ctx.creditor, debtor: ctx.debtor, code: ctx.input.code, kind: ctx.input.kind,
         issuer_code: ctx.input.kind === "credit_note" ? ctx.debtor.code : ctx.creditor.code,
         invoice_date: ctx.input.invoice_date, due_date: ctx.input.due_date, buyer_reference: ctx.input.buyer_reference,
-        order_code: ctx.input.order_code, corrects_code: ctx.input.corrects_code, currency: ctx.input.currency, currency_code: ctx.input.currency,
+        order_code: ctx.input.order_code, corrects_code: ctx.input.corrects_code, returns_code: ctx.input.returns_code, currency: ctx.input.currency, currency_code: ctx.input.currency,
         net_total: ctx.input.net_total, tax_total: ctx.input.tax_total,
         amount: E.round(ctx.input.net_total + ctx.input.tax_total, 6, "half_even"),
         settled_amount: nothing, credited_amount: nothing, prepared_by: ctx.actor.id, issued_by: null, status: "draft",
@@ -181,7 +182,7 @@ export const issueOrderInvoice = Norn.action(business, {
       Norn.refuseIf(ctx.invoice.kind !== "invoice" || ctx.invoice.order_code !== ctx.order.code || ctx.invoice.currency_code !== ctx.order.currency_code ||
         ctx.invoice.creditor.code !== ctx.order.provider.code || ctx.invoice.debtor.code !== ctx.order.receiver.code, WrongDocument),
       Norn.refuseIf(ctx.order.status === "requested" || ctx.order.status === "cancelled" || ctx.order.status === "breached", NotUsable),
-      Norn.refuseIf(ctx.order.billed + ctx.invoice.net_total > ctx.order.total, MoreThanAgreed),
+      Norn.refuseIf(ctx.order.billed + ctx.invoice.net_total > ctx.order.total - ctx.order.cancelled_amount, MoreThanAgreed),
     ],
     write: {
       invoice: { status: "issued", issued_by: ctx.actor.id, arises_from: ctx.order },
