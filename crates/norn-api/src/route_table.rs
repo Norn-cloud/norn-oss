@@ -2,7 +2,7 @@ pub const DEFAULT_MAX_BODY_BYTES: usize = 65_536;
 
 pub const PROVISION_MAX_BODY_BYTES: usize = 1_048_576;
 
-pub const DEFINITION_CHANGE_MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+pub const DEFINITION_CHANGE_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 pub const LARGE_COMPUTE_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 

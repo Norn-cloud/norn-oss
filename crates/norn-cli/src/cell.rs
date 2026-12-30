@@ -734,7 +734,7 @@ fn body(artifacts: &[Artifact], expected_version: Option<u64>) -> Result<String,
         None => format!(r#"{{"artifacts":{artifacts}}}"#),
     };
     if body.len() > norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES {
-        return Err("the pack exceeds the cell's 8 MiB definitions-change bound".into());
+        return Err("the pack exceeds the cell's 16 MiB definitions-change bound".into());
     }
     Ok(body)
 }

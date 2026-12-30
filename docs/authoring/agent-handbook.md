@@ -24,7 +24,7 @@ It cannot establish that a deployed tenant has the right session or permissions.
 
 ## Install into an existing cell
 
-Use an authorized plan and apply against the same revision. A definition change can carry up to 8 MiB including the request envelope on a host and CLI with this support. Older versions can refuse at 1 MiB. Initial provisioning stays at 1 MiB. Action limits are independent. If the change is larger, select a smaller dependency-complete app or prepare separately admissible revisions. Do not truncate definitions.
+Use an authorized plan and apply against the same revision. A definition change can carry up to 16 MiB including the request envelope on a host and CLI with this support. Older versions can refuse at 1 MiB or 8 MiB. Initial provisioning stays at 1 MiB. Action limits are independent. If the change is larger, select a smaller dependency-complete app or prepare separately admissible revisions. Do not truncate definitions.
 
 A durable cell retains its original foundation on restart. Passing a different `--base` does not replace it. Confirm the foundation is present before installing a dependent app. If a legacy cell lacks it, preserve the ledger and stop for an authorized migration. Never put trusted definitions in a tenant change or remove diagnostics to force an installation.
 

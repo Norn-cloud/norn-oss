@@ -235,7 +235,7 @@ fn check_body_size(body: &str) -> Result<(), Refusal> {
             StatusCode::PAYLOAD_TOO_LARGE,
             "request.too_large",
             "the request body exceeds the host bound",
-            "a definitions change is at most 8 MiB",
+            "a definitions change is at most 16 MiB",
         ));
     }
     Ok(())
