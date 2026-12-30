@@ -20,14 +20,35 @@ Verus, Spock, and cargo; pass `--no-proofs` or `--no-cargo` to opt out). Use
 
 ## Source comments
 
-`source-comments` runs in `norn-gate check`, `local` and `lint`. It lexes Rust
-sources across the checkout, including tests, examples and the guard itself.
-Rust doc attributes are reserved for executable doctests and inputs to CLI,
-schema and binding generators. Put behavioral constraints in executable checks.
-The scripts guard checks JavaScript, TypeScript, Python, Dockerfiles, Lean,
-Spock and Quint. Run `bun tools/lint/api.mjs --write` after changing public
-TypeScript declarations. The guard checks the generated references and hover
-text against the current exports and fields.
+`source-comments` runs in `norn-gate check`, `local` and `lint`. It checks Rust
+sources across the checkout (including tests, examples and the guard itself),
+Dockerfiles, Lean, Spock and Quint model files, and derived API doc attributes
+under `crates/norn-cell-rivet`. Rust doc attributes are reserved for executable
+doctests and inputs to CLI, schema and binding generators. Put behavioral
+constraints in executable checks.
+
+To fix a `rivet-doc` finding:
+
+- Start `lib.rs`, `build.rs` and every file in `tests/` or `bin/` with
+  `#![doc = module_path!()]`.
+- Put the signature in a doc attribute above each public item, enum variant or
+  field, and trait method. If it returns `Result<` or `std::io::Result<`, add
+  an errors section.
+
+```rust
+#[doc = "`pub fn ping() -> Result<(), ()>`\n\n# Errors\n\n`Result<(), ()>`"]
+pub fn ping() -> Result<(), ()> {
+    Ok(())
+}
+```
+
+On a mismatch the guard prints the attribute it expects.
+
+The scripts guard checks JavaScript, TypeScript, and the remaining Python files
+(`scripts/ci/source_comments.py` checks only `*.py` until those scripts are
+removed). Run `bun tools/lint/api.mjs --write` after changing public TypeScript
+declarations. The guard checks the generated references and hover text against
+the current exports and fields.
 Quoted text and raw strings remain data. The production AST guard checks
 floating-point types in monetary modules without inline overrides.
 
