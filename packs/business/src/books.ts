@@ -638,6 +638,7 @@ export const postAllocation = Norn.action(business, {
           E.if(ctx.allocation.purpose === "repayment", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "loan_returned_to_us", "loan_returned_by_us"), E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "refund_out_used", "refund_in_used")))), RuleNotUsable),
       Norn.refuseIf(ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||
         (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) || (ctx.payment.paired_code === "" && ctx.payment.method !== "stored_value" && ctx.payment.resource.owner.code !== ctx.rule.owner_code) ||
+        (ctx.allocation.purpose === "refund" ? ctx.allocation.refund.paired_code === "" && ctx.allocation.refund.resource.owner.code !== ctx.rule.owner_code : false) ||
         !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.allocation.currency || ctx.credit.currency_code !== ctx.allocation.currency, AccountsMismatch),
       Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.rule.owner_code || ctx.input.booked_at < ctx.period.starts_at || ctx.input.booked_at >= ctx.period.ends_at || ctx.input.booked_at < ctx.allocation.happened_at, PeriodClosed),
       Norn.refuseIf(E.len(ctx.input.lines) !== 2 ||

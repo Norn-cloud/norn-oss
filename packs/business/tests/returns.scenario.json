@@ -3670,7 +3670,7 @@
      "original": "inv"
     },
     "input": {
-     "quantity": "0"
+     "quantity": "1"
     }
    },
    "expect": {
