@@ -6,6 +6,8 @@ pub mod analytics;
 pub mod cell_identity;
 pub mod classification;
 mod codec;
+pub mod compact_layout;
+mod compact_layout_core;
 pub mod compose;
 mod compression;
 pub mod compute;
