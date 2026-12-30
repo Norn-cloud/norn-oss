@@ -11,41 +11,63 @@ env:
   EXACT_REV: bd0cca81a0fb9957181546a38ab355d8576f523d
   CARGO_TERM_COLOR: never
   TOOLS_RUN: "52803955037"
+  SAMPLE_RUN: "52857841459"
 
 jobs:
-  tools:
+  host:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [release, host-dev]
     steps:
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
       - name: Fetch pinned public Exact source
         run: |
           set -euo pipefail
           git init -q exact && cd exact
           git fetch -q --no-tags --depth=1 https://github.com/expo/exact.git "$EXACT_REV"
           git checkout -q --detach FETCH_HEAD
-      - name: Build the TypeScript native compiler
+      - name: Build the host library
         working-directory: exact
         run: |
           set -euo pipefail
           rustup toolchain install --no-self-update || rustup show active-toolchain
-          mkdir -p "$RUNNER_TEMP/out/bin"
-          cargo install --locked --path js/ts-build --root "$RUNNER_TEMP/out"
-          strip "$RUNNER_TEMP/out/bin/"*
-          ls -lR "$RUNNER_TEMP/out"
+          rustup target add aarch64-linux-android
+          cat > "$RUNNER_TEMP/host.py" <<'PY'
+          import glob, json, os, subprocess, sys
+          from pathlib import Path
+          profile = sys.argv[1]
+          recipe = json.loads(Path('../recipe/recipes', profile + '.json').read_text())
+          out = Path('../out').resolve(); out.mkdir()
+          jni = Path(os.environ['RUNNER_TEMP'], 'jni.map'); jni.write_text(recipe['jni'])
+          ndk = sorted(glob.glob('/usr/local/lib/android/sdk/ndk/27.*'))[-1] + '/toolchains/llvm/prebuilt/linux-x86_64/bin/'
+          flags = recipe['flags'] + ['-C', 'link-arg=-Xlinker', '-C', f'link-arg=--version-script={jni}']
+          env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS='\x1f'.join(flags),
+                     CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=ndk + recipe['linker'],
+                     CC_aarch64_linux_android=ndk + recipe['linker'], AR_aarch64_linux_android=ndk + 'llvm-ar')
+          cmd = ['cargo', 'build', '--locked', '--profile', profile, '--config', f'profile.{profile}.strip=false',
+                 '-p', 'exact-android', '--target', 'aarch64-linux-android']
+          for feature in recipe['features']: cmd += ['--features', feature]
+          subprocess.run(cmd, env=env, check=True)
+          subprocess.run([ndk + 'llvm-strip', '--strip-unneeded', '-o', str(out / 'libexact_android.so'),
+                          f'target/aarch64-linux-android/{profile}/libexact_android.so'], check=True)
+          PY
+          python3 "$RUNNER_TEMP/host.py" ${{ matrix.profile }}
+          ls -l ../out; sha256sum ../out/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: exact-ts-build-linux-x86_64
-          path: ${{ runner.temp }}/out/bin
+          name: android-host-${{ matrix.profile }}
+          path: out
           retention-days: 90
           if-no-files-found: error
 
-  sample:
+  tier2:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        app: [counter, process-identity]
+    timeout-minutes: 90
     steps:
       - name: Fetch pinned public Exact source
         run: |
@@ -70,58 +92,58 @@ jobs:
           echo "ANDROID_HOME=$PWD/sdk" >> "$GITHUB_ENV"; echo "ANDROID_SDK_ROOT=" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"; echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
           echo "$PWD/tools/bin" >> "$GITHUB_PATH"; echo "EXACT_ROOT=$PWD/exact" >> "$GITHUB_ENV"
-      - name: Install the pinned toolchains
-        working-directory: exact
+      - name: Build the full text sample
         run: |
           set -euo pipefail
+          cd exact
           rustup toolchain install --no-self-update || rustup show active-toolchain
           rustup target add aarch64-linux-android
           cargo fetch --locked
-          if [ -f apps/${{ matrix.app }}/app.ts ]; then
-            curl -fsSL https://bun.sh/install | bash -s bun-v1.3.4 >/dev/null
-            tools="$HOME/.cache/exact/ts-tools"; root="$tools/esbuild-0.28.2-tsc-7.0.2"; mkdir -p "$root"; echo '{}' > "$root/package.json"
-            ~/.bun/bin/bun add --cwd "$root" --exact @esbuild/linux-x64@0.28.2 @typescript/typescript-linux-x64@7.0.2
-            cp -R "$root/node_modules/@esbuild/linux-x64/bin" "$root/bin"; cp -R "$root/node_modules/@typescript/typescript-linux-x64/lib" "$root/lib"
-            cargo install --locked --path js/ts-build --root "$tools"
-          fi
-      - name: Build the sample
-        run: |
-          set -euo pipefail
-          if [ "${{ matrix.app }}" = counter ]; then mkdir app; cp exact/apps/hello/app.json app/; cp exact/toolchain/android/counter.contract app/app.contract
-          else cp -R exact/apps/${{ matrix.app }} app; fi
-          mkdir out
-          cd exact
-          EXACT_ANDROID_TOOLS=$(command -v exact) sh android/hybrid/build.sh ../app --out ../out/app.apk --profile host-dev --core --steps --all-features
-          ls -l ../out; ls target/android; find target/android -name core-links.rs | head
-      - name: Collect
-        run: |
-          set -euo pipefail
-          so=$(find exact/target/aarch64-linux-android/host-dev -maxdepth 1 -name 'libexact_android.so'); ls -l "$so"
-          ndk=$(ls -d sdk/ndk/27.*); "$ndk"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-debug -o out/libexact_android.so "$so"
-          cp exact/target/android/*.map exact/target/android/features out/ || true
-          for d in exact/target/android/core-link-*; do n=$(basename $d); mkdir -p out/$n; cp $d/host-dev/exact-core-link out/$n/; strip out/$n/exact-core-link; done
-          ls -lR out
+          mkdir ../app ../out; cp apps/hello/app.json ../app/; cp apps/tier2-text/app.contract ../app/
+          EXACT_ANDROID_TOOLS=$(command -v exact) sh android/hybrid/build.sh ../app --out ../out/app.apk --profile release --steps --all-features
+          ls -l ../out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: sample-${{ matrix.app }}
+          name: sample-tier2-text
           path: out
           retention-days: 90
+
+  emulate:
+    needs: tier2
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [counter, process-identity, tier2-text]
+    steps:
+      - name: Fetch the built sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=$SAMPLE_RUN; [ "${{ matrix.app }}" != tier2-text ] || run=${{ github.run_id }}
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "sample-${{ matrix.app }}" --dir out
+          mkdir -p sdk/build-tools; ln -s /usr/local/lib/android/sdk/build-tools/37.0.0 sdk/build-tools/
       - name: Start it in an emulator
         timeout-minutes: 25
         run: |
           set -euo pipefail
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          export ANDROID_AVD_HOME=$RUNNER_TEMP/avd; mkdir -p "$ANDROID_AVD_HOME" shots
+          trap 'cp emulator.log shots/ 2>/dev/null; tail -30 emulator.log' EXIT
           export ANDROID_HOME=/usr/local/lib/android/sdk ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
           export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$(ls -d $ANDROID_HOME/cmdline-tools/*/bin | tail -1):$PATH
           yes | sdkmanager emulator 'system-images;android-34;google_apis;x86_64' >/dev/null || true
-          echo no | avdmanager create avd -n t -k 'system-images;android-34;google_apis;x86_64' -d pixel_6
+          sleep 1; echo no | avdmanager create avd -n t -k 'system-images;android-34;google_apis;x86_64' -d pixel_6; emulator -list-avds
           emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
           timeout 400 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done'
           adb shell getprop ro.product.cpu.abilist
           adb install -r out/app.apk
           pkg=$(sdk/build-tools/37.0.0/aapt2 dump badging out/app.apk | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
-          mkdir shots; adb logcat -c
+          adb logcat -c
           adb shell am start -W -n $pkg/exact.android.ExactActivity
           sleep 6; adb exec-out screencap -p > shots/1-start.png
           adb shell dumpsys activity $pkg | grep '^ *element ' | tee shots/elements.txt
