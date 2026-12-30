@@ -63,7 +63,6 @@ task with the version it needs (`scripts/ci/task-env.ts`).
 | Moon | 2.6.8 | `scripts/ci/install-moon.ts`, sha256-pinned |
 | mbx | 2.0.0 | `scripts/ci/install-mbx.ts`, sha256-pinned |
 | ruff, ty | 0.17.6, 1.0.0 | `scripts/ci/install-python-tools.ts`, sha256-pinned |
-| libduckdb | 2.0.1 | `scripts/ci/install-libduckdb.ts`, sha256-pinned |
 | Bun | 1.4.5 | `oven-sh/setup-bun` |
 | actionlint, shellcheck, zizmor | 1.7.12, 0.12.0, 1.33.1 | yaml-policy, sha256-pinned |
 | AEL | 0.3.0 | `scripts/ci/ael-check.ts`, sha256-pinned |

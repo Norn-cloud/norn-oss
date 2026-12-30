@@ -192,7 +192,6 @@
     "scripts/ci/foundation-check.ts",
     "scripts/ci/guard-suite.ts",
     "scripts/ci/install-githooks.ts",
-    "scripts/ci/install-libduckdb.ts",
     "scripts/ci/install-mbx.ts",
     "scripts/ci/install-moon.ts",
     "scripts/ci/install-public-api.ts",
