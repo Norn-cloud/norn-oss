@@ -1,0 +1,1267 @@
+{
+ "name": "equipment, wear, upkeep and disposal",
+ "org": "org_demo",
+ "env": "dev",
+ "steps": [
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "1-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "firm"
+    },
+    "input": {
+     "code": "firm",
+     "display_name": "firm",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "2-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "other"
+    },
+    "input": {
+     "code": "other",
+     "display_name": "other",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_place",
+   "idempotencyKey": "3-add_place",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "place": "shop",
+     "operator": "firm"
+    },
+    "input": {
+     "code": "shop",
+     "label": "Shop",
+     "kind": "shop"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_place",
+   "idempotencyKey": "4-add_place",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "place": "lab",
+     "operator": "firm"
+    },
+    "input": {
+     "code": "lab",
+     "label": "Lab",
+     "kind": "workshop"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.register_equipment",
+   "idempotencyKey": "5-register_equipment",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "owner": "firm",
+     "custodian": "firm",
+     "place": "shop",
+     "equipment": "x"
+    },
+    "input": {
+     "code": "x",
+     "display_name": "Bot",
+     "serial_code": "sn-x",
+     "currency": "USD",
+     "price": "100",
+     "end_worth": "101",
+     "life_months": 3,
+     "acquired_on": "2025-01-01",
+     "meter": "10",
+     "meter_unit": "h"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.values_wrong"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.register_equipment",
+   "idempotencyKey": "6-register_equipment",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "owner": "firm",
+     "custodian": "firm",
+     "place": "shop",
+     "equipment": "x"
+    },
+    "input": {
+     "code": "x",
+     "display_name": "Bot",
+     "serial_code": "sn-x",
+     "currency": "USD",
+     "price": "100",
+     "end_worth": "0",
+     "life_months": 3,
+     "acquired_on": "2025-01-01",
+     "meter": "10",
+     "meter_unit": "h"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.register_equipment",
+   "idempotencyKey": "7-register_equipment",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "owner": "firm",
+     "custodian": "firm",
+     "place": "shop",
+     "equipment": "y"
+    },
+    "input": {
+     "code": "y",
+     "display_name": "Bot",
+     "serial_code": "sn-y",
+     "currency": "USD",
+     "price": "10",
+     "end_worth": "10",
+     "life_months": 12,
+     "acquired_on": "2025-01-01",
+     "meter": "10",
+     "meter_unit": "h"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_first_period",
+   "idempotencyKey": "8-open_first_period",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "period": "m1",
+     "owner": "firm"
+    },
+    "input": {
+     "code": "m1",
+     "starts_at": "2025-01-01T00:00:00Z",
+     "ends_at": "2025-02-01T00:00:00Z",
+     "first_day": "2025-01-01",
+     "last_day": "2025-01-31",
+     "timezone": "Africa/Cairo"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_next_period",
+   "idempotencyKey": "9-open_next_period",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "period": "m2",
+     "previous": "m1",
+     "owner": "firm"
+    },
+    "input": {
+     "code": "m2",
+     "ends_at": "2025-03-01T00:00:00Z",
+     "first_day": "2025-02-01",
+     "last_day": "2025-02-28"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_next_period",
+   "idempotencyKey": "10-open_next_period",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "period": "m3",
+     "previous": "m2",
+     "owner": "firm"
+    },
+    "input": {
+     "code": "m3",
+     "ends_at": "2025-04-01T00:00:00Z",
+     "first_day": "2025-03-01",
+     "last_day": "2025-03-31"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_next_period",
+   "idempotencyKey": "11-open_next_period",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "period": "m4",
+     "previous": "m3",
+     "owner": "firm"
+    },
+    "input": {
+     "code": "m4",
+     "ends_at": "2025-05-01T00:00:00Z",
+     "first_day": "2025-04-01",
+     "last_day": "2025-04-30"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.write_down_month",
+   "idempotencyKey": "12-write_down_month",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x",
+     "period": "m1",
+     "value": "w1"
+    },
+    "input": {
+     "code": "w1"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.BookValue",
+   "id": "w1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "amount": 33.33,
+     "event": "equipment_worn"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.write_down_month",
+   "idempotencyKey": "13-write_down_month",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x",
+     "period": "m1",
+     "value": "w1b"
+    },
+    "input": {
+     "code": "w1b"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.fully_worn"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.write_down_month",
+   "idempotencyKey": "14-write_down_month",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x",
+     "period": "m2",
+     "value": "w2"
+    },
+    "input": {
+     "code": "w2"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Equipment",
+   "id": "x",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "worn": 66.66,
+     "quantity": 33.34
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_account",
+   "idempotencyKey": "15-open_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "wear",
+     "owner": "firm"
+    },
+    "input": {
+     "code": "wear",
+     "display_name": "Wear",
+     "class": "expense",
+     "currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_account",
+   "idempotencyKey": "16-open_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "worn",
+     "owner": "firm"
+    },
+    "input": {
+     "code": "worn",
+     "display_name": "Worn",
+     "class": "contra_asset",
+     "currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_account",
+   "idempotencyKey": "17-open_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "tools",
+     "owner": "firm"
+    },
+    "input": {
+     "code": "tools",
+     "display_name": "Tools",
+     "class": "asset",
+     "currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.propose_rule",
+   "idempotencyKey": "18-propose_rule",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rule": "r1",
+     "owner": "firm",
+     "debit": "wear",
+     "credit": "worn"
+    },
+    "input": {
+     "code": "r1",
+     "label": "r1",
+     "event": "equipment_worn",
+     "applies_to": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_rule",
+   "idempotencyKey": "19-approve_rule",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rule": "r1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.propose_rule",
+   "idempotencyKey": "20-propose_rule",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rule": "r2",
+     "owner": "firm",
+     "debit": "worn",
+     "credit": "tools"
+    },
+    "input": {
+     "code": "r2",
+     "label": "r2",
+     "event": "equipment_written_down",
+     "applies_to": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_rule",
+   "idempotencyKey": "21-approve_rule",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rule": "r2"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.propose_rule",
+   "idempotencyKey": "22-propose_rule",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rule": "r3",
+     "owner": "firm",
+     "debit": "wear",
+     "credit": "tools"
+    },
+    "input": {
+     "code": "r3",
+     "label": "r3",
+     "event": "equipment_disposed",
+     "applies_to": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_rule",
+   "idempotencyKey": "23-approve_rule",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rule": "r3"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_first_period",
+   "idempotencyKey": "24-open_first_period",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "period": "o1",
+     "owner": "other"
+    },
+    "input": {
+     "code": "o1",
+     "starts_at": "2025-01-01T00:00:00Z",
+     "ends_at": "2025-02-01T00:00:00Z",
+     "first_day": "2025-01-01",
+     "last_day": "2025-01-31",
+     "timezone": "Africa/Cairo"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.write_down_month",
+   "idempotencyKey": "25-write_down_month",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x",
+     "period": "o1",
+     "value": "w3"
+    },
+    "input": {
+     "code": "w3"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.fully_worn"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.write_down_month",
+   "idempotencyKey": "26-write_down_month",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x",
+     "period": "m3",
+     "value": "w3"
+    },
+    "input": {
+     "code": "w3"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Equipment",
+   "id": "x",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "worn": 100,
+     "quantity": 0
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.write_down_month",
+   "idempotencyKey": "27-write_down_month",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x",
+     "period": "m4",
+     "value": "w4"
+    },
+    "input": {
+     "code": "w4"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.fully_worn"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.write_down_month",
+   "idempotencyKey": "28-write_down_month",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "y",
+     "period": "m1",
+     "value": "w5"
+    },
+    "input": {
+     "code": "w5"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.fully_worn"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.post_movement",
+   "idempotencyKey": "29-post_movement",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rule": "r1",
+     "debit": "wear",
+     "credit": "worn",
+     "value": "w1",
+     "provider": "firm",
+     "receiver": "firm",
+     "period": "m4",
+     "entry": "e1"
+    },
+    "input": {
+     "code": "e1",
+     "booked_at": "2025-04-05T00:00:00Z",
+     "lines": [
+      {
+       "account_code": "wear",
+       "amount": "33.33",
+       "currency": "USD"
+      },
+      {
+       "account_code": "worn",
+       "amount": "-33.33",
+       "currency": "USD"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.assign_equipment",
+   "idempotencyKey": "30-assign_equipment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x",
+     "new_custodian": "other",
+     "new_place": "lab"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.read_meter",
+   "idempotencyKey": "31-read_meter",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x"
+    },
+    "input": {
+     "meter": "9"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.meter_went_back"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.read_meter",
+   "idempotencyKey": "32-read_meter",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x"
+    },
+    "input": {
+     "meter": "20"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_upkeep",
+   "idempotencyKey": "33-plan_upkeep",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x",
+     "upkeep": "u1"
+    },
+    "input": {
+     "code": "u1",
+     "task": "Oil",
+     "due_on": "2025-03-01",
+     "due_meter": "25"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_upkeep",
+   "idempotencyKey": "34-plan_upkeep",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x",
+     "upkeep": "u2"
+    },
+    "input": {
+     "code": "u2",
+     "task": "Oil",
+     "due_on": "2025-03-01",
+     "due_meter": "25"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_upkeep",
+   "idempotencyKey": "35-plan_upkeep",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x",
+     "upkeep": "u3"
+    },
+    "input": {
+     "code": "u3",
+     "task": "Oil",
+     "due_on": "2025-03-01",
+     "due_meter": "25"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.finish_upkeep",
+   "idempotencyKey": "36-finish_upkeep",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "upkeep": "u1",
+     "equipment": "x"
+    },
+    "input": {
+     "meter": "19",
+     "note": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.meter_went_back"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.finish_upkeep",
+   "idempotencyKey": "37-finish_upkeep",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "upkeep": "u1",
+     "equipment": "x"
+    },
+    "input": {
+     "meter": "26",
+     "note": "ok"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.finish_upkeep",
+   "idempotencyKey": "38-finish_upkeep",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "upkeep": "u1",
+     "equipment": "x"
+    },
+    "input": {
+     "meter": "27",
+     "note": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.upkeep_closed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.skip_upkeep",
+   "idempotencyKey": "39-skip_upkeep",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "upkeep": "u2"
+    },
+    "input": {
+     "note": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.missing_value"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.skip_upkeep",
+   "idempotencyKey": "40-skip_upkeep",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "upkeep": "u2"
+    },
+    "input": {
+     "note": "not needed"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Equipment",
+   "id": "x",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "meter": 26
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.dispose_equipment",
+   "idempotencyKey": "41-dispose_equipment",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "y",
+     "worn_part": "g1a",
+     "left_part": "g1b"
+    },
+    "input": {
+     "code": "g1",
+     "reason": "sold"
+    }
+   },
+   "expect": {
+    "refusalCode": "action.permission_denied"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.dispose_equipment",
+   "idempotencyKey": "42-dispose_equipment",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "y",
+     "worn_part": "g1a",
+     "left_part": "g1b"
+    },
+    "input": {
+     "code": "g1",
+     "reason": "sold"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.dispose_equipment",
+   "idempotencyKey": "43-dispose_equipment",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x",
+     "worn_part": "g2a",
+     "left_part": "g2b"
+    },
+    "input": {
+     "code": "g2",
+     "reason": "sold"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.dispose_equipment",
+   "idempotencyKey": "44-dispose_equipment",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x",
+     "worn_part": "g3a",
+     "left_part": "g3b"
+    },
+    "input": {
+     "code": "g3",
+     "reason": "sold"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.equipment_gone"
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.BookValue",
+   "id": "g1b",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "amount": 10,
+     "event": "equipment_disposed"
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.BookValue",
+   "id": "g2a",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "amount": 100,
+     "event": "equipment_written_down"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.finish_upkeep",
+   "idempotencyKey": "45-finish_upkeep",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "upkeep": "u3",
+     "equipment": "x"
+    },
+    "input": {
+     "meter": "30",
+     "note": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.equipment_gone"
+   }
+  }
+ ]
+}

@@ -59,6 +59,7 @@ export const Order = Norn.object(business, {
     billed: OrderTotal,
     cancelled_amount: OrderTotal,
     open_lines: T.int({ lo: 0, hi: 100 }),
+    promotion_code: Key,
     requested_by: Actor,
     promised_by: T.option(Actor),
     closing_reason: T.text({ maxBytes: 240 }),
@@ -96,7 +97,7 @@ export const requestOrder = Norn.action(business, {
     ],
     write: { order: {
       provider: ctx.provider, receiver: ctx.receiver, code: ctx.input.code, kind: ctx.input.kind, due_at: ctx.input.due_at,
-      quantity: E.round(ctx.input.total, 6, "half_even"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, total: ctx.input.total, billed: E.dec("0.00"), cancelled_amount: E.dec("0.00"), open_lines: E.len(ctx.input.lines),
+      quantity: E.round(ctx.input.total, 6, "half_even"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, total: ctx.input.total, billed: E.dec("0.00"), cancelled_amount: E.dec("0.00"), open_lines: E.len(ctx.input.lines), promotion_code: "",
       requested_by: ctx.actor.id, promised_by: null, closing_reason: "", status: "requested",
     } },
   }),

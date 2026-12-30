@@ -9,6 +9,8 @@ export const business = Norn.domain({
 
 export const cost = "business.cost"
 export const blindCount = "business.blind_count"
+export const contact = "business.contact"
+export const pay = "business.pay"
 
 export const Key = T.text({ maxBytes: 64 })
 export const Name = T.text({ maxBytes: 160 })

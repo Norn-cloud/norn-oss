@@ -1,22 +1,32 @@
 import { Norn } from "@norn/authoring/v2"
-import { blindCount, business, cost } from "./base.ts"
+import { blindCount, business, contact, cost, pay } from "./base.ts"
 import { Adjustment, approveRule, postAdjustment, PostingRule, rejectAdjustment, retireRule } from "./books.ts"
 import { acceptShift, TillShift } from "./cash.ts"
+import { Debt, forgiveDebt } from "./debts.ts"
+import { disposeEquipment, Equipment } from "./equipment.ts"
 import { discardInvoice, Invoice, issueCreditNote, issueInvoice, issueOrderInvoice } from "./invoices.ts"
+import { cancelProduction, finishProduction, Production } from "./making.ts"
 import { breachOrder, cancelLine, cancelOrder, completeOrder, Order, promiseOrder } from "./orders.ts"
+import { approveLeave, approvePay, approveRun, cancelRun, endPay, Leave, PayRate, PayRun, payRun, rejectLeave, rejectPay, withdrawLeave } from "./people.ts"
+import { approveBudget, Budget, endBudget, rejectBudget } from "./planning.ts"
 import { approveReturn, cancelReturn, expireReturn, receiveReturn, Return, sendReturn } from "./returns.ts"
 import { cancelShipment, confirmDelivery, failDelivery, Shipment, shipOut } from "./shipments.ts"
 import { acceptCount, confirmCount, rejectCount, StockCount } from "./stock.ts"
+import { approvePrice, Agreement, breachAgreement, cancelAgreement, completeAgreement, endPrice, Price, rejectPrice, signAgreement } from "./terms.ts"
 
 const agreed = ["code", "kind", "due_at", "quantity", "unit", "currency", "currency_code", "total", "requested_by"]
 
 const returned = ["code", "kind", "order_code", "line_code", "item_code", "due_at", "quantity", "unit", "currency", "currency_code", "amount", "requested_by"]
 
+const signed = ["code", "title", "kind", "starts_on", "ends_on", "due_at", "quantity", "unit", "currency", "currency_code", "payment_days", "credit_limit", "discount_bps", "commission_bps", "notice_days", "bill_every", "bill_amount", "requested_by"]
+
+const paid = ["code", "employer_code", "period_code", "kind", "slips", "currency_code", "prepared_by"]
+
 export const operations = Norn.access(business, {
   id: "operations",
   roles: ["owner"],
-  reveal: { owner: [cost, blindCount] },
-  declassify: { owner: [cost, blindCount] },
+  reveal: { owner: [cost, blindCount, contact, pay] },
+  declassify: { owner: [cost, blindCount, contact, pay] },
   separationOfDuties: [
     { kind: "independentActor", action: acceptCount, resource: StockCount, binding: "count", actorFields: ["counted_by"] },
     { kind: "independentActor", action: confirmCount, resource: StockCount, binding: "count", actorFields: ["counted_by"] },
@@ -24,6 +34,29 @@ export const operations = Norn.access(business, {
     { kind: "independentActor", action: acceptShift, resource: TillShift, binding: "shift", actorFields: ["cashier"] },
     { kind: "independentActor", action: promiseOrder, resource: Order, binding: "order", actorFields: ["requested_by"] },
     { kind: "independentActor", action: cancelOrder, resource: Order, binding: "order", actorFields: ["requested_by"] },
+    { kind: "independentActor", action: signAgreement, resource: Agreement, binding: "agreement", actorFields: ["requested_by"] },
+    { kind: "independentActor", action: cancelAgreement, resource: Agreement, binding: "agreement", actorFields: ["requested_by"] },
+    { kind: "priorApproval", action: completeAgreement, resource: Agreement, binding: "agreement", approvalActions: [signAgreement, cancelAgreement], immutableTerms: signed },
+    { kind: "priorApproval", action: breachAgreement, resource: Agreement, binding: "agreement", approvalActions: [signAgreement, cancelAgreement], immutableTerms: signed },
+    { kind: "independentActor", action: forgiveDebt, resource: Debt, binding: "debt", actorFields: ["recorded_by"] },
+    { kind: "independentActor", action: approvePay, resource: PayRate, binding: "rate", actorFields: ["proposed_by"] },
+    { kind: "independentActor", action: rejectPay, resource: PayRate, binding: "rate", actorFields: ["proposed_by"] },
+    { kind: "independentActor", action: endPay, resource: PayRate, binding: "rate", actorFields: ["proposed_by"] },
+    { kind: "independentActor", action: approveLeave, resource: Leave, binding: "leave", actorFields: ["requested_by"] },
+    { kind: "independentActor", action: rejectLeave, resource: Leave, binding: "leave", actorFields: ["requested_by"] },
+    { kind: "independentActor", action: approveRun, resource: PayRun, binding: "run", actorFields: ["prepared_by"] },
+    { kind: "independentActor", action: disposeEquipment, resource: Equipment, binding: "equipment", actorFields: ["registered_by"] },
+    { kind: "priorApproval", action: payRun, resource: PayRun, binding: "run", approvalActions: [approveRun], immutableTerms: paid },
+    { kind: "emergencyStop", action: withdrawLeave, resource: Leave, binding: "leave" },
+    { kind: "emergencyStop", action: cancelRun, resource: PayRun, binding: "run" },
+    { kind: "independentActor", action: approveBudget, resource: Budget, binding: "budget", actorFields: ["proposed_by"] },
+    { kind: "independentActor", action: endBudget, resource: Budget, binding: "budget", actorFields: ["proposed_by"] },
+    { kind: "independentActor", action: rejectBudget, resource: Budget, binding: "budget", actorFields: ["proposed_by"] },
+    { kind: "independentActor", action: finishProduction, resource: Production, binding: "production", actorFields: ["opened_by"] },
+    { kind: "emergencyStop", action: cancelProduction, resource: Production, binding: "production" },
+    { kind: "independentActor", action: approvePrice, resource: Price, binding: "price", actorFields: ["proposed_by"] },
+    { kind: "independentActor", action: rejectPrice, resource: Price, binding: "price", actorFields: ["proposed_by"] },
+    { kind: "independentActor", action: endPrice, resource: Price, binding: "price", actorFields: ["proposed_by"] },
     { kind: "independentActor", action: shipOut, resource: Shipment, binding: "shipment", actorFields: ["packed_by"] },
     { kind: "independentActor", action: confirmDelivery, resource: Shipment, binding: "shipment", actorFields: ["packed_by"] },
     { kind: "independentActor", action: failDelivery, resource: Shipment, binding: "shipment", actorFields: ["packed_by"] },

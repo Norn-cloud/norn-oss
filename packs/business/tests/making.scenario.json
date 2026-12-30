@@ -1,0 +1,1064 @@
+{
+ "name": "several materials become one product",
+ "org": "org_demo",
+ "env": "dev",
+ "steps": [
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "1-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "shop"
+    },
+    "input": {
+     "code": "shop",
+     "display_name": "shop",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "2-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "maker"
+    },
+    "input": {
+     "code": "maker",
+     "display_name": "maker",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "3-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "other"
+    },
+    "input": {
+     "code": "other",
+     "display_name": "other",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_place",
+   "idempotencyKey": "4-add_place",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "place": "lab",
+     "operator": "shop"
+    },
+    "input": {
+     "code": "lab",
+     "label": "Lab",
+     "kind": "workshop"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_item",
+   "idempotencyKey": "5-add_item",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "item": "metal"
+    },
+    "input": {
+     "code": "metal",
+     "label": "metal",
+     "kind": "material",
+     "unit": "g"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_item",
+   "idempotencyKey": "6-add_item",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "item": "stone"
+    },
+    "input": {
+     "code": "stone",
+     "label": "stone",
+     "kind": "material",
+     "unit": "{piece}"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_item",
+   "idempotencyKey": "7-add_item",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "item": "ring"
+    },
+    "input": {
+     "code": "ring",
+     "label": "ring",
+     "kind": "good",
+     "unit": "{piece}"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_item",
+   "idempotencyKey": "8-add_item",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "item": "polish"
+    },
+    "input": {
+     "code": "polish",
+     "label": "polish",
+     "kind": "service",
+     "unit": "h"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_recipe_part",
+   "idempotencyKey": "9-add_recipe_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "product": "ring",
+     "material": "ring",
+     "part": "a"
+    },
+    "input": {
+     "code": "a",
+     "quantity": "4.2",
+     "waste_bps": 200
+    }
+   },
+   "expect": {
+    "refusalCode": "business.recipe_loops"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_recipe_part",
+   "idempotencyKey": "10-add_recipe_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "product": "ring",
+     "material": "polish",
+     "part": "a"
+    },
+    "input": {
+     "code": "a",
+     "quantity": "4.2",
+     "waste_bps": 200
+    }
+   },
+   "expect": {
+    "refusalCode": "business.recipe_loops"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_recipe_part",
+   "idempotencyKey": "11-add_recipe_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "product": "ring",
+     "material": "metal",
+     "part": "a"
+    },
+    "input": {
+     "code": "a",
+     "quantity": "4.2",
+     "waste_bps": 200
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_recipe_part",
+   "idempotencyKey": "12-add_recipe_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "product": "ring",
+     "material": "metal",
+     "part": "b"
+    },
+    "input": {
+     "code": "b",
+     "quantity": "4.2",
+     "waste_bps": 200
+    }
+   },
+   "expect": {
+    "refusalCode": "action.write.unique_conflict"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.retire_recipe_part",
+   "idempotencyKey": "13-retire_recipe_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "part": "a"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.retire_recipe_part",
+   "idempotencyKey": "14-retire_recipe_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "part": "a"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.inactive"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_stock",
+   "idempotencyKey": "15-open_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "metal",
+     "item": "metal",
+     "place": "lab",
+     "owner": "shop",
+     "custodian": "shop"
+    },
+    "input": {
+     "code": "metal",
+     "lot": "",
+     "cost_currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_stock",
+   "idempotencyKey": "16-open_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "stone",
+     "item": "stone",
+     "place": "lab",
+     "owner": "shop",
+     "custodian": "shop"
+    },
+    "input": {
+     "code": "stone",
+     "lot": "",
+     "cost_currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_stock",
+   "idempotencyKey": "17-open_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "ring",
+     "item": "ring",
+     "place": "lab",
+     "owner": "shop",
+     "custodian": "shop"
+    },
+    "input": {
+     "code": "ring",
+     "lot": "",
+     "cost_currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_stock",
+   "idempotencyKey": "18-open_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "theirs",
+     "item": "ring",
+     "place": "lab",
+     "owner": "other",
+     "custodian": "other"
+    },
+    "input": {
+     "code": "theirs",
+     "lot": "",
+     "cost_currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_stock",
+   "idempotencyKey": "19-receive_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "metal",
+     "provider": "maker",
+     "movement": "m1",
+     "owner": "shop"
+    },
+    "input": {
+     "code": "m1",
+     "quantity": "10",
+     "total_cost": "600",
+     "reason": "purchase"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_stock",
+   "idempotencyKey": "20-receive_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "stone",
+     "provider": "maker",
+     "movement": "m2",
+     "owner": "shop"
+    },
+    "input": {
+     "code": "m2",
+     "quantity": "3",
+     "total_cost": "90",
+     "reason": "purchase"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_production",
+   "idempotencyKey": "21-open_production",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "product": "ring",
+     "maker": "shop",
+     "production": "x1"
+    },
+    "input": {
+     "code": "x1",
+     "planned": "2",
+     "cost_currency": "USD",
+     "weight_unit": "g"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_production",
+   "idempotencyKey": "22-open_production",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "product": "ring",
+     "maker": "shop",
+     "production": "x2"
+    },
+    "input": {
+     "code": "x2",
+     "planned": "2",
+     "cost_currency": "USD",
+     "weight_unit": "g"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.cancel_production",
+   "idempotencyKey": "23-cancel_production",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x2"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.use_material",
+   "idempotencyKey": "24-use_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x2",
+     "stock": "metal",
+     "maker": "shop",
+     "movement": "u0"
+    },
+    "input": {
+     "code": "u0",
+     "quantity": "1",
+     "weight": "1"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.production_closed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.finish_production",
+   "idempotencyKey": "25-finish_production",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x1",
+     "stock": "ring",
+     "maker": "shop",
+     "movement": "f0"
+    },
+    "input": {
+     "code": "f0",
+     "made": "2",
+     "weight_out": "0",
+     "loss_reason": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.production_closed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.use_material",
+   "idempotencyKey": "26-use_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x1",
+     "stock": "ring",
+     "maker": "shop",
+     "movement": "u0"
+    },
+    "input": {
+     "code": "u0",
+     "quantity": "1",
+     "weight": "1"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_this_product"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.use_material",
+   "idempotencyKey": "27-use_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x1",
+     "stock": "metal",
+     "maker": "shop",
+     "movement": "u0"
+    },
+    "input": {
+     "code": "u0",
+     "quantity": "11",
+     "weight": "11"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_enough_stock"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.use_material",
+   "idempotencyKey": "28-use_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x1",
+     "stock": "metal",
+     "maker": "shop",
+     "movement": "u1"
+    },
+    "input": {
+     "code": "u1",
+     "quantity": "8",
+     "weight": "8"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.use_material",
+   "idempotencyKey": "29-use_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x1",
+     "stock": "stone",
+     "maker": "shop",
+     "movement": "u2"
+    },
+    "input": {
+     "code": "u2",
+     "quantity": "2",
+     "weight": "0.4"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Production",
+   "id": "x1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "weight_in": 8.4,
+     "materials": 2
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.cancel_production",
+   "idempotencyKey": "30-cancel_production",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.production_closed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.finish_production",
+   "idempotencyKey": "31-finish_production",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x1",
+     "stock": "theirs",
+     "maker": "shop",
+     "movement": "f1"
+    },
+    "input": {
+     "code": "f1",
+     "made": "2",
+     "weight_out": "8.4",
+     "loss_reason": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_this_product"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.finish_production",
+   "idempotencyKey": "32-finish_production",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x1",
+     "stock": "ring",
+     "maker": "shop",
+     "movement": "f1"
+    },
+    "input": {
+     "code": "f1",
+     "made": "2",
+     "weight_out": "8.5",
+     "loss_reason": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.weight_gained"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.finish_production",
+   "idempotencyKey": "33-finish_production",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x1",
+     "stock": "ring",
+     "maker": "shop",
+     "movement": "f1"
+    },
+    "input": {
+     "code": "f1",
+     "made": "2",
+     "weight_out": "8.3",
+     "loss_reason": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.weight_gained"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.finish_production",
+   "idempotencyKey": "34-finish_production",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x1",
+     "stock": "ring",
+     "maker": "shop",
+     "movement": "f1"
+    },
+    "input": {
+     "code": "f1",
+     "made": "2",
+     "weight_out": "8.3",
+     "loss_reason": "filings"
+    }
+   },
+   "expect": {
+    "refusalCode": "action.permission_denied"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.finish_production",
+   "idempotencyKey": "35-finish_production",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x1",
+     "stock": "ring",
+     "maker": "shop",
+     "movement": "f1"
+    },
+    "input": {
+     "code": "f1",
+     "made": "2",
+     "weight_out": "8.3",
+     "loss_reason": "filings"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "ring",
+   "property": "stock_cost",
+   "purpose": "check",
+   "idempotencyKey": "r36",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 540
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "ring",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 2
+    }
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "metal",
+   "property": "stock_cost",
+   "purpose": "check",
+   "idempotencyKey": "r37",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 120
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "metal",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 2
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Production",
+   "id": "x1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "status": "finished",
+     "weight_lost": 0.1,
+     "made": 2
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.state_book_value",
+   "idempotencyKey": "38-state_book_value",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "movement": "f1",
+     "value": "v"
+    },
+    "input": {
+     "amount": "540",
+     "evidence": "e"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_posted"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.reverse_movement",
+   "idempotencyKey": "39-reverse_movement",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "original": "f1",
+     "stock": "ring",
+     "provider": "shop",
+     "receiver": "shop",
+     "reversal": "z"
+    },
+    "input": {
+     "code": "z"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.already_reversed"
+   }
+  }
+ ]
+}

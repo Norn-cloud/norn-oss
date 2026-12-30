@@ -1,0 +1,300 @@
+import { E, Norn, T } from "@norn/authoring/v2"
+import { Actor, business, Code, Key, MissingValue, Name } from "./base.ts"
+import { CashAccount, Payment } from "./cash.ts"
+import { Allocation, Applied, Invoice, InvoiceLine, MoreThanOpen, NotUsable, PartiesDiffer } from "./invoices.ts"
+import { Party } from "./parties.ts"
+
+const noDebt = E.dec("0.00")
+const DebtMoney = T.decimal({
+  scale: 2, lo: "0.00", hi: "10000000000.00",
+  currencySource: { property: "currency_code" }, additivity: { kind: "additive" },
+})
+
+export const Debt = Norn.object(business, {
+  name: "Debt",
+  implements: ["core.Claim"],
+  distinctFrom: [{ target: "business.Invoice", reason: "Money that was handed over and has to come back, not something sold." }],
+  properties: {
+    code: Code,
+    kind: T.enum(["loan", "salary_advance", "between_companies", "deposit"]),
+    amount: T.named("core.money_amount", T.decimal({ scale: 6, lo: "0.000001", hi: "10000000000.000000", additivity: { kind: "additive" } })),
+    settled_amount: DebtMoney,
+    instalment: DebtMoney,
+    currency: T.named("core.code", T.currency()),
+    currency_code: T.currency(),
+    due_date: T.named("iso8601.date", T.date()),
+    creditor_code: Key,
+    debtor_code: Key,
+    forgiven: T.bool(),
+    recorded_by: Actor,
+    forgiven_by: T.option(Actor),
+    note: T.text({ maxBytes: 240 }),
+  },
+  links: { creditor: T.link(Party, "one"), debtor: T.link(Party, "one") },
+  unique: [["code"]],
+  invariants: { same_currency: row => row.currency === row.currency_code, not_oversettled: row => row.settled_amount <= row.amount },
+})
+
+export const recordDebt = Norn.action(business, {
+  id: "record_debt",
+  pins: { payment: Payment, creditor: Party, debtor: Party },
+  produces: { debt: Debt, allocation: Allocation },
+  input: { code: Key, kind: Debt.properties.kind, amount: Applied, instalment: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00" }), due_date: T.date(), note: Debt.properties.note },
+  refusal: [MissingValue, NotUsable, PartiesDiffer, MoreThanOpen],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
+      Norn.refuseIf(ctx.payment.reversed || ctx.payment.is_reversal || ctx.payment.is_refund, NotUsable),
+      Norn.refuseIf(ctx.payment.provider.code !== ctx.creditor.code || ctx.payment.receiver.code !== ctx.debtor.code, PartiesDiffer),
+      Norn.refuseIf(ctx.payment.allocated + ctx.input.amount > ctx.payment.quantity || ctx.input.instalment > ctx.input.amount, MoreThanOpen),
+    ],
+    write: {
+      payment: { allocated: ctx.payment.allocated + ctx.input.amount },
+      debt: {
+        creditor: ctx.creditor, debtor: ctx.debtor, code: ctx.input.code, kind: ctx.input.kind, amount: E.round(ctx.input.amount, 6, "half_even"), settled_amount: noDebt, instalment: ctx.input.instalment,
+        currency: ctx.payment.currency_code, currency_code: ctx.payment.currency_code, due_date: ctx.input.due_date, creditor_code: ctx.creditor.code, debtor_code: ctx.debtor.code,
+        forgiven: false, recorded_by: ctx.actor.id, forgiven_by: null, note: ctx.input.note,
+      },
+      allocation: { kind: "payment", purpose: "debt", payment: ctx.payment, currency: ctx.payment.currency_code, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), released: false, recorded_by: ctx.actor.id, released_by: null },
+    },
+  }),
+})
+
+export const repayDebt = Norn.action(business, {
+  id: "repay_debt",
+  pins: { debt: Debt, payment: Payment },
+  produces: { allocation: Allocation },
+  input: { code: Key, amount: Applied },
+  refusal: [NotUsable, PartiesDiffer, MoreThanOpen],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(ctx.debt.forgiven || ctx.payment.reversed || ctx.payment.is_reversal || ctx.payment.is_refund, NotUsable),
+      Norn.refuseIf(ctx.payment.provider.code !== ctx.debt.debtor_code || ctx.payment.receiver.code !== ctx.debt.creditor_code || ctx.payment.currency_code !== ctx.debt.currency_code, PartiesDiffer),
+      Norn.refuseIf(ctx.payment.allocated + ctx.input.amount > ctx.payment.quantity || ctx.debt.settled_amount + ctx.input.amount > ctx.debt.amount, MoreThanOpen),
+    ],
+    write: {
+      payment: { allocated: ctx.payment.allocated + ctx.input.amount },
+      debt: { settled_amount: ctx.debt.settled_amount + ctx.input.amount },
+      allocation: { kind: "payment", purpose: "repayment", payment: ctx.payment, debt: ctx.debt, currency: ctx.debt.currency_code, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), released: false, recorded_by: ctx.actor.id, released_by: null },
+    },
+  }),
+})
+
+export const releaseRepayment = Norn.action(business, {
+  id: "release_repayment",
+  pins: { allocation: Allocation, payment: Payment, debt: Debt },
+  refusal: [NotUsable],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "repayment", NotUsable)],
+    write: {
+      allocation: { released: true, released_by: ctx.actor.id },
+      payment: { allocated: E.max(E.round(ctx.payment.allocated - ctx.allocation.amount, 2, "half_even"), noDebt) },
+      debt: { settled_amount: E.max(E.round(ctx.debt.settled_amount - ctx.allocation.amount, 2, "half_even"), noDebt) },
+    },
+  }),
+})
+
+export const OwnDebt = Norn.refusal(business, { code: "own_debt", status: "permission", message: "Someone else has to forgive the debt you recorded." })
+export const forgiveDebt = Norn.action(business, {
+  id: "forgive_debt",
+  pins: { debt: Debt },
+  input: { reason: T.text({ maxBytes: 240 }) },
+  refusal: [MissingValue, NotUsable, OwnDebt],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.reason)) === 0, MissingValue),
+      Norn.refuseIf(ctx.debt.forgiven || ctx.debt.settled_amount === ctx.debt.amount, NotUsable),
+      Norn.refuseIf(ctx.debt.recorded_by === ctx.actor.id, OwnDebt),
+    ],
+    write: { debt: { forgiven: true, forgiven_by: ctx.actor.id, note: ctx.input.reason } },
+  }),
+})
+
+export const StoredValue = Norn.object(business, {
+  name: "StoredValue",
+  implements: ["core.Resource"],
+  distinctFrom: [{ target: "business.CashAccount", reason: "Money a customer can still spend with the issuer, not money the issuer has." }],
+  properties: {
+    resource_code: Code,
+    display_name: Name,
+    kind: T.enum(["gift_card", "store_credit"]),
+    quantity: T.named("core.quantity", T.decimal({ scale: 6, lo: "0.000000", hi: "1000000000.000000" })),
+    unit: T.option(T.named("ucum.unit_code", T.text({ maxBytes: 32 }))),
+    currency: T.option(T.named("core.code", T.currency())),
+    currency_code: T.currency(),
+    valuation_method: T.option(T.enum(["fifo", "moving_average"])),
+    source_code: Key,
+    usable_until: T.instant(),
+    stopped: T.bool(),
+  },
+  links: { owner: T.link(Party, "one"), issuer: T.link(Party, "one") },
+  unique: [["resource_code"], ["source_code"]],
+})
+
+export const CardNotUsable = Norn.refusal(business, { code: "card_not_usable", status: "precondition", message: "This card is stopped, has run out of time, or has less left than this." })
+export const NotSold = Norn.refusal(business, { code: "not_sold", status: "precondition", message: "This invoice line does not sell this card." })
+
+export const issueCard = Norn.action(business, {
+  id: "issue_card",
+  pins: { line: InvoiceLine, invoice: Invoice, owner: Party, issuer: Party },
+  produces: { card: StoredValue },
+  input: { code: Key, display_name: Name, usable_until: T.instant() },
+  refusal: [MissingValue, NotSold],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || ctx.input.usable_until <= ctx.now || !ctx.owner.active, MissingValue),
+      Norn.refuseIf(ctx.invoice.status !== "issued", NotSold),
+      Norn.refuseIf(ctx.invoice.kind !== "invoice" || ctx.line.document.code !== ctx.invoice.code || ctx.line.document.issuer_code !== ctx.invoice.issuer_code ||
+        ctx.line.books_as !== "stored_value" || ctx.line.kind === "allowance" || ctx.invoice.creditor.code !== ctx.issuer.code || ctx.invoice.settled_amount !== ctx.invoice.amount, NotSold),
+    ],
+    write: { card: {
+      owner: ctx.owner, issuer: ctx.issuer, resource_code: ctx.input.code, display_name: ctx.input.display_name, kind: "gift_card", quantity: E.min(E.round(ctx.line.amount, 6, "half_even"), E.dec("1000000000.000000")),
+      unit: null, currency: ctx.invoice.currency_code, currency_code: ctx.invoice.currency_code, valuation_method: null, source_code: ctx.line.row_id, usable_until: ctx.input.usable_until, stopped: false,
+    } },
+  }),
+})
+
+export const giveStoreCredit = Norn.action(business, {
+  id: "give_store_credit",
+  pins: { credit: Invoice, account: CashAccount, owner: Party, issuer: Party },
+  produces: { card: StoredValue, payment: Payment },
+  input: { code: Key, display_name: Name, amount: Applied, usable_until: T.instant() },
+  refusal: [MissingValue, NotUsable, PartiesDiffer, MoreThanOpen],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || ctx.input.usable_until <= ctx.now, MissingValue),
+      Norn.refuseIf(ctx.credit.status !== "issued", NotUsable),
+      Norn.refuseIf(ctx.credit.kind !== "credit_note" || ctx.account.kind !== "stored_value" || !ctx.account.active, NotUsable),
+      Norn.refuseIf(ctx.credit.creditor.code !== ctx.owner.code || ctx.credit.debtor.code !== ctx.issuer.code || ctx.account.owner.code !== ctx.issuer.code || ctx.account.currency_code !== ctx.credit.currency_code, PartiesDiffer),
+      Norn.refuseIf(ctx.credit.settled_amount + ctx.input.amount > ctx.credit.amount || ctx.input.amount > E.dec("1000000000.00"), MoreThanOpen),
+    ],
+    write: {
+      card: {
+        owner: ctx.owner, issuer: ctx.issuer, resource_code: ctx.input.code, display_name: ctx.input.display_name, kind: "store_credit", quantity: E.min(E.round(ctx.input.amount, 6, "half_even"), E.dec("1000000000.000000")),
+        unit: null, currency: ctx.credit.currency_code, currency_code: ctx.credit.currency_code, valuation_method: null, source_code: ctx.input.code, usable_until: ctx.input.usable_until, stopped: false,
+      },
+      payment: {
+        provider: ctx.issuer, receiver: ctx.owner, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: "stored_value", occurred_at: ctx.now,
+        quantity: E.min(E.round(ctx.input.amount, 6, "half_even"), E.dec("1000000000.000000")), unit: null, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: true, allocated: noDebt, source_ref: ctx.credit.code,
+        shift_code: "", confirmed_by: "", is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
+      },
+    },
+  }),
+})
+
+export const spendCard = Norn.action(business, {
+  id: "spend_card",
+  pins: { card: StoredValue, account: CashAccount, provider: Party, receiver: Party },
+  produces: { payment: Payment },
+  input: { code: Key, amount: Applied },
+  refusal: [CardNotUsable, PartiesDiffer],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(ctx.card.stopped || ctx.now >= ctx.card.usable_until || ctx.card.quantity < ctx.input.amount, CardNotUsable),
+      Norn.refuseIf(ctx.account.kind !== "stored_value" || !ctx.account.active || ctx.account.owner.code !== ctx.card.issuer.code || ctx.receiver.code !== ctx.card.issuer.code ||
+        ctx.provider.code === ctx.receiver.code || !ctx.provider.active || ctx.account.currency_code !== ctx.card.currency_code, PartiesDiffer),
+    ],
+    write: {
+      card: { quantity: E.max(ctx.card.quantity - ctx.input.amount, E.dec("0.000000")) },
+      payment: {
+        provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: true, method: "stored_value", occurred_at: ctx.now,
+        quantity: E.min(E.round(ctx.input.amount, 6, "half_even"), E.dec("1000000000.000000")), unit: null, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: false, allocated: noDebt, source_ref: ctx.card.resource_code,
+        shift_code: "", confirmed_by: "", is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
+      },
+    },
+  }),
+})
+
+export const stopCard = Norn.action(business, {
+  id: "stop_card",
+  pins: { card: StoredValue },
+  input: { reason: T.text({ maxBytes: 240 }) },
+  refusal: [MissingValue, CardNotUsable],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.reason)) === 0, MissingValue), Norn.refuseIf(ctx.card.stopped, CardNotUsable)],
+    write: { card: { stopped: true } },
+  }),
+})
+
+export const OutsideRecord = Norn.object(business, {
+  name: "OutsideRecord",
+  implements: ["data.Observation"],
+  distinctFrom: [{ target: "business.BookValue", reason: "What a bank or payment provider reports about its own account." }],
+  properties: {
+    observation_id: Key,
+    source_system: Key,
+    source_record: Key,
+    occurred_at: T.named("core.time.instant", T.instant()),
+    observed_at: T.named("core.time.instant", T.instant()),
+    observable_property: Key,
+    payload_digest: Key,
+    account_code: Key,
+    incoming: T.bool(),
+    amount: DebtMoney,
+    fee: DebtMoney,
+    currency_code: T.currency(),
+    description: T.text({ maxBytes: 480 }),
+    matched_code: Key,
+    set_aside: T.text({ maxBytes: 240 }),
+    recorded_by: Actor,
+  },
+  links: { account: T.link(CashAccount, "one") },
+  unique: [["account_code", "source_record"]],
+})
+
+export const NotAMatch = Norn.refusal(business, { code: "not_a_match", status: "precondition", message: "The account, direction, currency or amount differ." })
+export const AlreadyMatched = Norn.refusal(business, { code: "already_matched", status: "conflict", message: "One of these is already matched or set aside." })
+
+export const recordOutside = Norn.action(business, {
+  id: "record_outside",
+  pins: { account: CashAccount },
+  produces: { record: OutsideRecord },
+  input: { source_system: Key, source_record: Key, digest: Key, occurred_at: T.instant(), incoming: T.bool(), amount: Applied, fee: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00" }), currency: T.currency(), description: OutsideRecord.properties.description },
+  refusal: [MissingValue, NotAMatch],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.source_system)) === 0 || E.len(E.trim(ctx.input.source_record)) === 0 || E.len(E.trim(ctx.input.digest)) === 0 || ctx.input.occurred_at > ctx.now, MissingValue),
+      Norn.refuseIf(ctx.account.currency_code !== ctx.input.currency || ctx.account.kind === "till" || ctx.account.kind === "safe", NotAMatch),
+    ],
+    write: { record: {
+      account: ctx.account, observation_id: ctx.input.source_record, source_system: ctx.input.source_system, source_record: ctx.input.source_record, occurred_at: ctx.input.occurred_at, observed_at: ctx.now,
+      observable_property: "account_line", payload_digest: ctx.input.digest, account_code: ctx.account.resource_code, incoming: ctx.input.incoming, amount: ctx.input.amount, fee: ctx.input.fee,
+      currency_code: ctx.input.currency, description: ctx.input.description, matched_code: "", set_aside: "", recorded_by: ctx.actor.id,
+    } },
+  }),
+})
+
+export const matchRecord = Norn.action(business, {
+  id: "match_record",
+  pins: { record: OutsideRecord, payment: Payment },
+  refusal: [AlreadyMatched, NotAMatch],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(ctx.record.matched_code !== "" || ctx.record.set_aside !== "" || ctx.payment.confirmed_by !== "" || ctx.payment.reversed || ctx.payment.is_reversal, AlreadyMatched),
+      Norn.refuseIf(ctx.payment.resource.resource_code !== ctx.record.account_code || ctx.payment.incoming !== ctx.record.incoming || ctx.payment.currency_code !== ctx.record.currency_code ||
+        ctx.payment.quantity !== ctx.record.amount, NotAMatch),
+    ],
+    write: { record: { matched_code: ctx.payment.code }, payment: { confirmed_by: ctx.record.source_record } },
+  }),
+})
+
+export const unmatchRecord = Norn.action(business, {
+  id: "unmatch_record",
+  pins: { record: OutsideRecord, payment: Payment },
+  refusal: [NotAMatch],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.record.matched_code !== ctx.payment.code || ctx.payment.confirmed_by !== ctx.record.source_record, NotAMatch)],
+    write: { record: { matched_code: "" }, payment: { confirmed_by: "" } },
+  }),
+})
+
+export const setAsideRecord = Norn.action(business, {
+  id: "set_aside_record",
+  pins: { record: OutsideRecord },
+  input: { reason: T.text({ maxBytes: 240 }) },
+  refusal: [MissingValue, AlreadyMatched],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.reason)) === 0, MissingValue), Norn.refuseIf(ctx.record.matched_code !== "" || ctx.record.set_aside !== "", AlreadyMatched)],
+    write: { record: { set_aside: ctx.input.reason } },
+  }),
+})

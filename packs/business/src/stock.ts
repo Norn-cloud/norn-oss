@@ -53,7 +53,7 @@ export const Movement = Norn.object(business, {
   properties: {
     code: Code,
     action: T.enum(["transfer_ownership", "transfer_custody", "consume", "produce"]),
-    reason: T.enum(["purchase", "sale", "customer_return", "supplier_return", "transfer", "conversion", "count", "loss"]),
+    reason: T.enum(["purchase", "sale", "customer_return", "supplier_return", "transfer", "conversion", "making", "count", "loss"]),
     incoming: T.bool(),
     occurred_at: Moment,
     quantity: Quantity,
@@ -382,7 +382,7 @@ export const reverseMovement = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.or(E.eq(E.len(ctx.provider.code), 0), E.eq(E.len(ctx.receiver.code), 0)), MissingValue),
-      Norn.refuseIf(ctx.original.reversed || ctx.original.is_reversal || ctx.original.reason === "conversion" || ctx.original.reason === "transfer", AlreadyReversed),
+      Norn.refuseIf(ctx.original.reversed || ctx.original.is_reversal || ctx.original.reason === "conversion" || ctx.original.reason === "making" || ctx.original.reason === "transfer", AlreadyReversed),
       Norn.refuseIf(ctx.original.order_code !== "", BelongsToOrder),
       Norn.refuseIf(ctx.original.incoming && ctx.stock.quantity - ctx.stock.held < ctx.original.quantity, NotEnoughStock),
       Norn.refuseIf(!ctx.original.incoming && ctx.stock.quantity + ctx.original.quantity > maxQuantity, StockFull),

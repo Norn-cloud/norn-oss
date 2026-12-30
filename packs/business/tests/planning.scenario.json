@@ -1,0 +1,1353 @@
+{
+ "name": "requests, work, budgets and readings",
+ "org": "org_demo",
+ "env": "dev",
+ "steps": [
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "1-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "firm"
+    },
+    "input": {
+     "code": "firm",
+     "display_name": "firm",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "2-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "client"
+    },
+    "input": {
+     "code": "client",
+     "display_name": "client",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "3-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "other"
+    },
+    "input": {
+     "code": "other",
+     "display_name": "other",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_request",
+   "idempotencyKey": "4-open_request",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "client",
+     "request": "q1"
+    },
+    "input": {
+     "code": "q1",
+     "kind": "question",
+     "title": " ",
+     "details": "",
+     "item_code": "",
+     "quantity": "0",
+     "needed_by": null,
+     "expected_amount": "0",
+     "currency": "USD",
+     "chance_bps": 0,
+     "assigned_to": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.missing_value"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_request",
+   "idempotencyKey": "5-open_request",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "client",
+     "request": "q1"
+    },
+    "input": {
+     "code": "q1",
+     "kind": "question",
+     "title": "Where is it?",
+     "details": "",
+     "item_code": "",
+     "quantity": "0",
+     "needed_by": null,
+     "expected_amount": "0",
+     "currency": "USD",
+     "chance_bps": 0,
+     "assigned_to": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_request",
+   "idempotencyKey": "6-open_request",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "client",
+     "request": "q2"
+    },
+    "input": {
+     "code": "q2",
+     "kind": "need",
+     "title": "Where is it?",
+     "details": "",
+     "item_code": "",
+     "quantity": "0",
+     "needed_by": null,
+     "expected_amount": "0",
+     "currency": "USD",
+     "chance_bps": 0,
+     "assigned_to": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_request",
+   "idempotencyKey": "7-open_request",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "client",
+     "request": "q3"
+    },
+    "input": {
+     "code": "q3",
+     "kind": "sale_chance",
+     "title": "Where is it?",
+     "details": "",
+     "item_code": "",
+     "quantity": "0",
+     "needed_by": null,
+     "expected_amount": "0",
+     "currency": "USD",
+     "chance_bps": 0,
+     "assigned_to": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.answer_request",
+   "idempotencyKey": "8-answer_request",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "request": "q1"
+    },
+    "input": {
+     "outcome": "Tomorrow",
+     "chance_bps": 0,
+     "assigned_to": "kim"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.resolve_request",
+   "idempotencyKey": "9-resolve_request",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "request": "q1"
+    },
+    "input": {
+     "resolved_by": "",
+     "outcome": "Arrived"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.answer_request",
+   "idempotencyKey": "10-answer_request",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "request": "q1"
+    },
+    "input": {
+     "outcome": "x",
+     "chance_bps": 0,
+     "assigned_to": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.request_closed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.resolve_request",
+   "idempotencyKey": "11-resolve_request",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "request": "q2"
+    },
+    "input": {
+     "resolved_by": "",
+     "outcome": "ordered"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.missing_value"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.resolve_request",
+   "idempotencyKey": "12-resolve_request",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "request": "q2"
+    },
+    "input": {
+     "resolved_by": "po1",
+     "outcome": "ordered"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.answer_request",
+   "idempotencyKey": "13-answer_request",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "request": "q3"
+    },
+    "input": {
+     "outcome": "warm",
+     "chance_bps": 6000,
+     "assigned_to": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.drop_request",
+   "idempotencyKey": "14-drop_request",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "request": "q3"
+    },
+    "input": {
+     "outcome": "too dear"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Request",
+   "id": "q3",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "phase": "dropped",
+     "chance_bps": 6000
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_work",
+   "idempotencyKey": "15-plan_work",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "owner": "firm",
+     "work": "w1"
+    },
+    "input": {
+     "code": "w1",
+     "title": "Refit",
+     "assigned_to": "",
+     "order_code": "so1",
+     "starts_on": "2026-07-01",
+     "due_on": "2026-06-30",
+     "planned_minutes": 60
+    }
+   },
+   "expect": {
+    "refusalCode": "business.missing_value"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_work",
+   "idempotencyKey": "16-plan_work",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "owner": "firm",
+     "work": "w1"
+    },
+    "input": {
+     "code": "w1",
+     "title": "Refit",
+     "assigned_to": "",
+     "order_code": "so1",
+     "starts_on": "2026-01-01",
+     "due_on": "2026-06-30",
+     "planned_minutes": 60
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_part",
+   "idempotencyKey": "17-plan_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "parent": "w1",
+     "owner": "firm",
+     "work": "w2"
+    },
+    "input": {
+     "code": "w2",
+     "title": "Paint",
+     "assigned_to": "",
+     "starts_on": "2025-12-31",
+     "due_on": "2026-02-01",
+     "planned_minutes": 30
+    }
+   },
+   "expect": {
+    "refusalCode": "business.outside_parent"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_part",
+   "idempotencyKey": "18-plan_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "parent": "w1",
+     "owner": "firm",
+     "work": "w2"
+    },
+    "input": {
+     "code": "w2",
+     "title": "Paint",
+     "assigned_to": "",
+     "starts_on": "2026-01-10",
+     "due_on": "2026-02-01",
+     "planned_minutes": 30
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_part",
+   "idempotencyKey": "19-plan_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "parent": "w2",
+     "owner": "firm",
+     "work": "w3"
+    },
+    "input": {
+     "code": "w3",
+     "title": "Paint",
+     "assigned_to": "",
+     "starts_on": "2026-01-11",
+     "due_on": "2026-01-12",
+     "planned_minutes": 30
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Work",
+   "id": "w1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "open_parts": 1
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Work",
+   "id": "w3",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "order_code": "so1",
+     "parent_code": "w2"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_work",
+   "idempotencyKey": "20-close_work",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "w1"
+    },
+    "input": {
+     "done": true,
+     "outcome": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.parts_open"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_work",
+   "idempotencyKey": "21-close_work",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "w2"
+    },
+    "input": {
+     "done": true,
+     "outcome": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.has_parent"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_part",
+   "idempotencyKey": "22-close_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "w2",
+     "parent": "w1"
+    },
+    "input": {
+     "done": true,
+     "outcome": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.parts_open"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.move_work",
+   "idempotencyKey": "23-move_work",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "w1"
+    },
+    "input": {
+     "starts_on": "2026-02-01",
+     "due_on": "2026-06-30",
+     "assigned_to": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.parts_open"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.move_work",
+   "idempotencyKey": "24-move_work",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "w1"
+    },
+    "input": {
+     "starts_on": "2025-12-01",
+     "due_on": "2026-07-30",
+     "assigned_to": "kim"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.start_work",
+   "idempotencyKey": "25-start_work",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "w3"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.start_work",
+   "idempotencyKey": "26-start_work",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "w3"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.work_closed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_part",
+   "idempotencyKey": "27-close_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "w3",
+     "parent": "w2"
+    },
+    "input": {
+     "done": false,
+     "outcome": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.missing_value"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_part",
+   "idempotencyKey": "28-close_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "w3",
+     "parent": "w2"
+    },
+    "input": {
+     "done": false,
+     "outcome": "not needed"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_part",
+   "idempotencyKey": "29-close_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "w2",
+     "parent": "w1"
+    },
+    "input": {
+     "done": true,
+     "outcome": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_part",
+   "idempotencyKey": "30-close_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "w2",
+     "parent": "w1"
+    },
+    "input": {
+     "done": true,
+     "outcome": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.work_closed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_work",
+   "idempotencyKey": "31-close_work",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "w1"
+    },
+    "input": {
+     "done": true,
+     "outcome": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Work",
+   "id": "w1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "phase": "done",
+     "open_parts": 0
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_part",
+   "idempotencyKey": "32-plan_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "parent": "w1",
+     "owner": "firm",
+     "work": "w4"
+    },
+    "input": {
+     "code": "w4",
+     "title": "Paint",
+     "assigned_to": "",
+     "starts_on": "2026-01-10",
+     "due_on": "2026-02-01",
+     "planned_minutes": 30
+    }
+   },
+   "expect": {
+    "refusalCode": "business.work_closed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_account",
+   "idempotencyKey": "33-open_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "rent",
+     "owner": "firm"
+    },
+    "input": {
+     "code": "rent",
+     "display_name": "Rent",
+     "class": "expense",
+     "currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_account",
+   "idempotencyKey": "34-open_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "far",
+     "owner": "other"
+    },
+    "input": {
+     "code": "far",
+     "display_name": "Rent",
+     "class": "expense",
+     "currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_first_period",
+   "idempotencyKey": "35-open_first_period",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "period": "p1",
+     "owner": "firm"
+    },
+    "input": {
+     "code": "p1",
+     "starts_at": "2020-01-01T00:00:00Z",
+     "ends_at": "2100-01-01T00:00:00Z",
+     "first_day": "2020-01-01",
+     "last_day": "2099-12-31",
+     "timezone": "Africa/Cairo"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.propose_budget",
+   "idempotencyKey": "36-propose_budget",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "far",
+     "period": "p1",
+     "budget": "b1"
+    },
+    "input": {
+     "code": "b1",
+     "label": "Rent",
+     "kind": "plan",
+     "amount": "100",
+     "replaces": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.budget_mismatch"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.propose_budget",
+   "idempotencyKey": "37-propose_budget",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "rent",
+     "period": "p1",
+     "budget": "b1"
+    },
+    "input": {
+     "code": "b1",
+     "label": "Rent",
+     "kind": "plan",
+     "amount": "100",
+     "replaces": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_budget",
+   "idempotencyKey": "38-approve_budget",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "budget": "b1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "action.permission_denied"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_budget",
+   "idempotencyKey": "39-approve_budget",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "budget": "b1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.propose_budget",
+   "idempotencyKey": "40-propose_budget",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "rent",
+     "period": "p1",
+     "budget": "b2"
+    },
+    "input": {
+     "code": "b2",
+     "label": "Rent",
+     "kind": "plan",
+     "amount": "120",
+     "replaces": "b1"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_budget",
+   "idempotencyKey": "41-approve_budget",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "budget": "b2"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "action.write.unique_conflict"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.end_budget",
+   "idempotencyKey": "42-end_budget",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "budget": "b1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_budget",
+   "idempotencyKey": "43-approve_budget",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "budget": "b2"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.propose_budget",
+   "idempotencyKey": "44-propose_budget",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "rent",
+     "period": "p1",
+     "budget": "b3"
+    },
+    "input": {
+     "code": "b3",
+     "label": "Rent",
+     "kind": "plan",
+     "amount": "1",
+     "replaces": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.reject_budget",
+   "idempotencyKey": "45-reject_budget",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "budget": "b3"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.reject_budget",
+   "idempotencyKey": "46-reject_budget",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "budget": "b3"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.budget_decided"
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Budget",
+   "id": "b1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "status": "replaced"
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Budget",
+   "id": "b2",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "status": "in_use",
+     "replaces": "b1"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.record_reading",
+   "idempotencyKey": "47-record_reading",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "reading": "r1"
+    },
+    "input": {
+     "source_system": "scale",
+     "source_record": "s-9",
+     "digest": "sha",
+     "occurred_at": "2089-01-01T00:00:00Z",
+     "measure": "weight",
+     "subject_kind": "item",
+     "subject_code": "ring",
+     "value": "-1.5",
+     "unit_code": "g"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.missing_value"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.record_reading",
+   "idempotencyKey": "48-record_reading",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "reading": "r1"
+    },
+    "input": {
+     "source_system": "scale",
+     "source_record": "s-9",
+     "digest": "sha",
+     "occurred_at": "2025-12-01T00:00:00Z",
+     "measure": "weight",
+     "subject_kind": "item",
+     "subject_code": "ring",
+     "value": "-1.5",
+     "unit_code": "g"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.record_reading",
+   "idempotencyKey": "49-record_reading",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "reading": "r2"
+    },
+    "input": {
+     "source_system": "scale",
+     "source_record": "s-9",
+     "digest": "sha",
+     "occurred_at": "2025-12-01T00:00:00Z",
+     "measure": "weight",
+     "subject_kind": "item",
+     "subject_code": "ring",
+     "value": "-1.5",
+     "unit_code": "g"
+    }
+   },
+   "expect": {
+    "refusalCode": "action.write.unique_conflict"
+   }
+  }
+ ]
+}

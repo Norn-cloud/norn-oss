@@ -15,7 +15,7 @@ export const CashAccount = Norn.object(business, {
   properties: {
     resource_code: Code,
     display_name: Label,
-    kind: T.enum(["till", "safe", "bank", "wallet", "provider"]),
+    kind: T.enum(["till", "safe", "bank", "wallet", "provider", "stored_value"]),
     quantity: Quantity,
     unit: T.option(Unit),
     currency: T.option(CurrencyCode),
@@ -53,7 +53,7 @@ export const Payment = Norn.object(business, {
     code: Code,
     action: T.enum(["transfer_ownership", "transfer_custody", "consume", "produce"]),
     incoming: T.bool(),
-    method: T.enum(["cash", "card", "transfer", "wallet", "cheque"]),
+    method: T.enum(["cash", "card", "transfer", "wallet", "cheque", "stored_value"]),
     occurred_at: Moment,
     quantity: Quantity,
     unit: T.option(Unit),
@@ -63,6 +63,7 @@ export const Payment = Norn.object(business, {
     allocated: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00" }),
     source_ref: T.text({ maxBytes: 160 }),
     shift_code: Key,
+    confirmed_by: Key,
     is_reversal: T.bool(),
     reversed: T.bool(),
     recorded_by: Actor,
@@ -148,7 +149,7 @@ export const payAtTill = Norn.action(business, {
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: ctx.input.incoming,
         method: "cash", occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, is_refund: ctx.input.is_refund, allocated: noMoney,
-        source_ref: "", shift_code: ctx.shift.code, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
+        source_ref: "", shift_code: ctx.shift.code, confirmed_by: "", is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -174,7 +175,7 @@ export const recordPayment = Norn.action(business, {
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: ctx.input.incoming,
         method: ctx.input.method, occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, is_refund: ctx.input.is_refund, allocated: noMoney,
-        source_ref: ctx.input.source_ref, shift_code: "", is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
+        source_ref: ctx.input.source_ref, shift_code: "", confirmed_by: "", is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -259,7 +260,7 @@ export const reversePayment = Norn.action(business, {
       reversal: {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.account, reverses: ctx.original, code: ctx.input.code, action: "transfer_ownership",
         incoming: !ctx.original.incoming, method: ctx.original.method, occurred_at: ctx.now, quantity: ctx.original.quantity, unit: null, currency: ctx.original.currency, currency_code: ctx.original.currency_code,
-        is_refund: ctx.original.is_refund, allocated: noMoney, source_ref: ctx.input.source_ref, shift_code: "", is_reversal: true, reversed: false, recorded_by: ctx.actor.id,
+        is_refund: ctx.original.is_refund, allocated: noMoney, source_ref: ctx.input.source_ref, shift_code: "", confirmed_by: "", is_reversal: true, reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),

@@ -1,7 +1,7 @@
 import { E, Norn, T } from "@norn/authoring/v2"
 import { Actor, business, Code, Inactive, Key, Label, MissingValue, Moment, Name, Quantity, Unit, Valuation } from "./base.ts"
-import { Allocation, Invoice, InvoiceLine, InvoiceTax } from "./invoices.ts"
-import { Payment } from "./cash.ts"
+import { Allocation, Invoice, InvoiceLine, InvoiceTax, TaxRate } from "./invoices.ts"
+import { CashAccount, Payment, TillShift } from "./cash.ts"
 import { Party } from "./parties.ts"
 import { Movement } from "./stock.ts"
 
@@ -12,7 +12,8 @@ const Balance = T.decimal({
   currencySource: { property: "currency_code" }, additivity: { kind: "semi_additive" },
 })
 const Size = T.named("core.quantity", T.decimal({ scale: 6, lo: "0.000000", hi: "1000000000000.000000" }))
-const Posted = T.decimal({ scale: 6, lo: "0.000001", hi: "100000000000.000000" })
+export const Posted = T.decimal({ scale: 6, lo: "0.000001", hi: "100000000000.000000" })
+const Stated = T.decimal({ scale: 6, lo: "0.000000", hi: "100000000000.000000" })
 const BookCurrency = T.named("core.code", T.currency())
 const highest = E.dec("1000000000000.000000")
 const lowest = E.dec("-1000000000000.000000")
@@ -36,11 +37,13 @@ export const Account = Norn.object(business, {
   unique: [["resource_code"]],
 })
 
-const Event = T.enum([
+export const Event = T.enum([
   "goods_purchased", "goods_sold", "goods_returned_by_customer", "goods_returned_to_supplier", "goods_found", "goods_lost",
   "invoice_sent", "invoice_received", "tax_on_sale", "tax_on_purchase",
   "money_in", "money_out", "refund_in", "refund_out", "money_in_used", "money_out_used", "refund_in_used", "refund_out_used",
   "credit_refunded_to_us", "credit_refunded_by_us", "till_over", "till_short",
+  "money_lent", "money_borrowed", "loan_returned_to_us", "loan_returned_by_us", "pay_earned", "pay_tax", "pay_insurance", "pay_other_withheld", "employer_insurance", "advance_taken_back", "wages_paid",
+  "equipment_worn", "equipment_written_down", "equipment_disposed", "adjusted",
 ])
 
 export const PostingRule = Norn.object(business, {
@@ -109,6 +112,7 @@ export const Entry = Norn.object(business, {
     owner_code: Key,
     source_kind: T.enum(["movement", "invoice_line", "invoice_tax", "payment", "allocation", "release", "adjustment"]),
     source_code: Key,
+    event_kind: Event,
     period_code: Key,
     action: T.enum(["transfer_ownership", "transfer_custody", "consume", "produce"]),
     occurred_at: Moment,
@@ -124,7 +128,7 @@ export const Entry = Norn.object(business, {
     provider: T.link(Party, "one"), receiver: T.link(Party, "one"), resource: T.link(Account, "one"),
     period: T.link(Period, "one"), reverses: T.link("business.Entry", "optional"),
   },
-  unique: [["code"], ["owner_code", "source_kind", "source_code"]],
+  unique: [["code"], ["owner_code", "source_kind", "source_code", "event_kind"]],
 })
 
 export const PeriodClosed = Norn.refusal(business, { code: "period_closed", status: "conflict", message: "This period is closed, or the date is outside it." })
@@ -276,7 +280,7 @@ export const BookValue = Norn.object(business, {
     observed_at: T.named("core.time.instant", T.instant()),
     observable_property: Key,
     payload_digest: Key,
-    amount: Posted,
+    amount: Stated,
     currency_code: T.currency(),
     event: Event,
     owner_code: Key,
@@ -287,7 +291,7 @@ export const BookValue = Norn.object(business, {
     is_reversal: T.bool(),
     stated_by: Actor,
   },
-  unique: [["source_record"]],
+  unique: [["source_record", "event"]],
 })
 
 export const NotTheCost = Norn.refusal(business, { code: "not_the_cost", status: "conflict", message: "This is not what the goods of this movement cost." })
@@ -301,7 +305,7 @@ export const stateBookValue = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.evidence)), 0), MissingValue),
-      Norn.refuseIf(ctx.movement.reason === "transfer" || ctx.movement.reason === "conversion", NotPosted),
+      Norn.refuseIf(ctx.movement.reason === "transfer" || ctx.movement.reason === "conversion" || ctx.movement.reason === "making", NotPosted),
       Norn.refuseIf(Norn.declassify(ctx.input.amount !== ctx.movement.moved_cost, "business.cost", "stated_is_moved_cost"), NotTheCost),
     ],
     write: { value: {
@@ -312,6 +316,28 @@ export const stateBookValue = Norn.action(business, {
       event: E.if(ctx.movement.reason === "purchase", "goods_purchased", E.if(ctx.movement.reason === "sale", "goods_sold",
         E.if(ctx.movement.reason === "customer_return", "goods_returned_by_customer", E.if(ctx.movement.reason === "supplier_return", "goods_returned_to_supplier",
           E.if(ctx.movement.reason === "count" && ctx.movement.incoming !== ctx.movement.is_reversal, "goods_found", "goods_lost"))))),
+    } },
+  }),
+})
+
+export const TillNotDecided = Norn.refusal(business, { code: "till_not_decided", status: "precondition", message: "Only an accepted shift with a difference can be booked." })
+export const stateTillDifference = Norn.action(business, {
+  id: "state_till_difference",
+  pins: { shift: TillShift, account: CashAccount, owner: Party },
+  produces: { value: BookValue },
+  input: { amount: Posted, over: T.bool(), evidence: Key },
+  refusal: [MissingValue, TillNotDecided, NotTheCost],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.evidence)) === 0, MissingValue),
+      Norn.refuseIf(ctx.shift.status !== "accepted" || ctx.input.amount === nil || ctx.account.resource_code !== ctx.shift.account_code || ctx.account.owner.code !== ctx.owner.code, TillNotDecided),
+      Norn.refuseIf(Norn.declassify(ctx.shift.difference !== (ctx.input.over ? ctx.input.amount : nil - ctx.input.amount), "business.blind_count", "stated_is_difference"), NotTheCost),
+    ],
+    write: { value: {
+      observation_id: ctx.shift.code, source_system: "till", source_record: ctx.shift.code, occurred_at: ctx.shift.opened_at, observed_at: ctx.now,
+      observable_property: "difference", payload_digest: ctx.input.evidence, amount: ctx.input.amount, currency_code: ctx.account.currency_code, stated_by: ctx.actor.id,
+      owner_code: ctx.owner.code, item_code: "", provider_code: ctx.owner.code, receiver_code: ctx.owner.code, action: E.if(ctx.input.over, "produce", "consume"),
+      is_reversal: false, event: E.if(ctx.input.over, "till_over", "till_short"),
     } },
   }),
 })
@@ -342,7 +368,7 @@ export const postMovement = Norn.action(business, {
         credit: { balance: E.max(E.min(ctx.credit.balance - signed, highest), lowest), quantity: E.min(E.abs(ctx.credit.balance - signed), highest) },
         entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code,
-          source_kind: "movement", source_code: ctx.value.source_record, period_code: ctx.period.code, action: ctx.value.action, occurred_at: ctx.input.booked_at,
+          source_kind: "movement", event_kind: ctx.rule.event, source_code: ctx.value.source_record, period_code: ctx.period.code, action: ctx.value.action, occurred_at: ctx.input.booked_at,
           quantity: ctx.value.amount, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
         },
@@ -381,7 +407,7 @@ export const postInvoiceLine = Norn.action(business, {
         credit: { balance: E.max(E.min(ctx.credit.balance - signed, highest), lowest), quantity: E.min(E.abs(ctx.credit.balance - signed), highest) },
         entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code,
-          source_kind: "invoice_line", source_code: ctx.line.row_id, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
+          source_kind: "invoice_line", event_kind: ctx.rule.event, source_code: ctx.line.row_id, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
           quantity: E.round(nil + ctx.line.amount, 6, "half_even"), unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
         },
@@ -390,13 +416,14 @@ export const postInvoiceLine = Norn.action(business, {
   },
 })
 
+export const RateNotValid = Norn.refusal(business, { code: "rate_not_valid", status: "precondition", message: "This tax rate was not valid on the day of the invoice." })
 export const postInvoiceTax = Norn.action(business, {
   id: "post_invoice_tax",
-  pins: { rule: PostingRule, debit: Account, credit: Account, tax: InvoiceTax, invoice: Invoice, provider: Party, receiver: Party, period: Period },
+  pins: { rule: PostingRule, debit: Account, credit: Account, tax_rate: TaxRate, tax: InvoiceTax, invoice: Invoice, provider: Party, receiver: Party, period: Period },
   produces: { entry: Entry },
   ownedRows: { entry: { effects: "lines" } },
   input: { code: Key, booked_at: T.instant() },
-  refusal: [RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced],
+  refusal: [RuleNotUsable, RateNotValid, AccountsMismatch, PeriodClosed, LinesUnbalanced],
   decide: ctx => {
     const selling = ctx.invoice.issuer_code === ctx.rule.owner_code
     const signed = ctx.invoice.kind === "credit_note" ? nil - ctx.tax.amount : nil + ctx.tax.amount
@@ -405,6 +432,8 @@ export const postInvoiceTax = Norn.action(business, {
         Norn.refuseIf(ctx.invoice.status !== "issued" || ctx.tax.amount === E.dec("0.00"), RuleNotUsable),
         Norn.refuseIf(ctx.tax.document.code !== ctx.invoice.code || ctx.tax.document.issuer_code !== ctx.invoice.issuer_code, RuleNotUsable),
         Norn.refuseIf(ctx.rule.status !== "in_use" || ctx.rule.event !== E.if(selling, "tax_on_sale", "tax_on_purchase") || ctx.rule.applies_to !== ctx.tax.category, RuleNotUsable),
+        Norn.refuseIf(ctx.tax_rate.category !== ctx.tax.category || ctx.tax_rate.rate_bps !== ctx.tax.rate_bps || ctx.invoice.invoice_date < ctx.tax_rate.starts_on ||
+          ctx.invoice.invoice_date > E.orElse(ctx.tax_rate.ends_on, ctx.invoice.invoice_date), RateNotValid),
         Norn.refuseIf(ctx.provider.code !== ctx.invoice.creditor.code || ctx.receiver.code !== ctx.invoice.debtor.code ||
           (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) || ctx.debit.currency_code !== ctx.invoice.currency_code ||
           ctx.credit.currency_code !== ctx.invoice.currency_code, AccountsMismatch),
@@ -420,7 +449,7 @@ export const postInvoiceTax = Norn.action(business, {
         credit: { balance: E.max(E.min(ctx.credit.balance - signed, highest), lowest), quantity: E.min(E.abs(ctx.credit.balance - signed), highest) },
         entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code,
-          source_kind: "invoice_tax", source_code: ctx.tax.row_id, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
+          source_kind: "invoice_tax", event_kind: ctx.rule.event, source_code: ctx.tax.row_id, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
           quantity: E.round(nil + ctx.tax.amount, 6, "half_even"), unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
         },
@@ -456,7 +485,7 @@ export const postPayment = Norn.action(business, {
         credit: { balance: E.max(E.min(ctx.credit.balance - signed, highest), lowest), quantity: E.min(E.abs(ctx.credit.balance - signed), highest) },
         entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code,
-          source_kind: "payment", source_code: ctx.payment.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
+          source_kind: "payment", event_kind: ctx.rule.event, source_code: ctx.payment.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
           quantity: ctx.payment.quantity, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
         },
@@ -475,9 +504,10 @@ export const postAllocation = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.allocation.released || ctx.rule.status !== "in_use" ||
-        ctx.rule.event !== E.if(ctx.allocation.kind === "refund", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "refund_out_used", "refund_in_used"),
+        ctx.rule.event !== E.if(ctx.allocation.purpose === "wages", "wages_paid", E.if(ctx.allocation.purpose === "debt", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "money_borrowed", "money_lent"),
+          E.if(ctx.allocation.purpose === "repayment", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "loan_returned_to_us", "loan_returned_by_us"), E.if(ctx.allocation.purpose === "refund", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "refund_out_used", "refund_in_used"),
           E.if(ctx.payment.is_refund, E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "credit_refunded_to_us", "credit_refunded_by_us"),
-            E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "money_in_used", "money_out_used"))), RuleNotUsable),
+            E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "money_in_used", "money_out_used")))))), RuleNotUsable),
       Norn.refuseIf(ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||
         (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) ||
         ctx.debit.currency_code !== ctx.allocation.currency || ctx.credit.currency_code !== ctx.allocation.currency, AccountsMismatch),
@@ -492,7 +522,7 @@ export const postAllocation = Norn.action(business, {
       credit: { balance: E.max(E.min(ctx.credit.balance - ctx.allocation.amount, highest), lowest), quantity: E.min(E.abs(ctx.credit.balance - ctx.allocation.amount), highest) },
       entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code,
-          source_kind: "allocation", source_code: ctx.allocation.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
+          source_kind: "allocation", event_kind: ctx.rule.event, source_code: ctx.allocation.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
           quantity: ctx.allocation.amount, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
         },
@@ -512,9 +542,10 @@ export const postRelease = Norn.action(business, {
       Norn.refuseIf(ctx.original.reversed || ctx.original.source_kind !== "allocation" || ctx.original.source_code !== ctx.allocation.code ||
         ctx.original.owner_code !== ctx.rule.owner_code || ctx.original.resource.resource_code !== ctx.debit.resource_code, NotReversible),
       Norn.refuseIf(!ctx.allocation.released || ctx.rule.status !== "in_use" ||
-        ctx.rule.event !== E.if(ctx.allocation.kind === "refund", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "refund_out_used", "refund_in_used"),
+        ctx.rule.event !== E.if(ctx.allocation.purpose === "wages", "wages_paid", E.if(ctx.allocation.purpose === "debt", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "money_borrowed", "money_lent"),
+          E.if(ctx.allocation.purpose === "repayment", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "loan_returned_to_us", "loan_returned_by_us"), E.if(ctx.allocation.purpose === "refund", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "refund_out_used", "refund_in_used"),
           E.if(ctx.payment.is_refund, E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "credit_refunded_to_us", "credit_refunded_by_us"),
-            E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "money_in_used", "money_out_used"))), RuleNotUsable),
+            E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "money_in_used", "money_out_used")))))), RuleNotUsable),
       Norn.refuseIf(ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||
         (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) ||
         ctx.debit.currency_code !== ctx.allocation.currency || ctx.credit.currency_code !== ctx.allocation.currency, AccountsMismatch),
@@ -530,7 +561,7 @@ export const postRelease = Norn.action(business, {
       credit: { balance: E.max(E.min(ctx.credit.balance + ctx.allocation.amount, highest), lowest), quantity: E.min(E.abs(ctx.credit.balance + ctx.allocation.amount), highest) },
       entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, reverses: ctx.original, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code,
-          source_kind: "release", source_code: ctx.allocation.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
+          source_kind: "release", event_kind: ctx.rule.event, source_code: ctx.allocation.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
           quantity: ctx.allocation.amount, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: true, reversed: false, recorded_by: ctx.actor.id,
         },
@@ -603,7 +634,7 @@ export const postAdjustment = Norn.action(business, {
       credit: { balance: E.max(E.min(ctx.credit.balance - ctx.adjustment.amount, highest), lowest), quantity: E.min(E.abs(ctx.credit.balance - ctx.adjustment.amount), highest) },
       entry: {
         provider: ctx.owner, receiver: ctx.owner, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.adjustment.owner_code,
-        source_kind: "adjustment", source_code: ctx.adjustment.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.adjustment.booked_at,
+        source_kind: "adjustment", event_kind: "adjusted", source_code: ctx.adjustment.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.adjustment.booked_at,
         quantity: ctx.adjustment.amount, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
         is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
       },
