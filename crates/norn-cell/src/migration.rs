@@ -105,14 +105,16 @@ pub(crate) fn installed_column_default<E: SqlEngine>(
     ) {
         return Ok(None);
     }
+    Ok(column_default(column, literal.as_deref()))
+}
+
+pub(crate) fn column_default(column: &PropertyColumn, literal: Option<&str>) -> Option<SqlValue> {
     let Some(text) = literal else {
-        return Ok(Some(SqlValue::Null));
+        return Some(SqlValue::Null);
     };
-    if column.column.is_none() {
-        return Ok(None);
-    }
-    let default = match column.encoding {
-        ValueEncoding::Boolean => match text.as_str() {
+    column.column.as_ref()?;
+    match column.encoding {
+        ValueEncoding::Boolean => match text {
             "0" => Some(SqlValue::Integer(0)),
             "1" => Some(SqlValue::Integer(1)),
             _ => None,
@@ -126,13 +128,18 @@ pub(crate) fn installed_column_default<E: SqlEngine>(
             .strip_prefix('\'')
             .and_then(|quoted| quoted.strip_suffix('\''))
             .map(|body| body.replace("''", "'"))
-            .filter(|body| format!("'{}'", body.replace('\'', "''")) == text)
+            .filter(|body| text_literal(body).is_some_and(|written| written == text))
             .map(SqlValue::Text),
-    };
-    Ok(default)
+    }
 }
 
-fn migration_default(prop: &EffectiveProperty) -> Result<Option<RuntimeValue>, CellError> {
+pub(crate) fn text_literal(text: &str) -> Option<String> {
+    (!text.contains('\0')).then(|| format!("'{}'", text.replace('\'', "''")))
+}
+
+pub(crate) fn migration_default(
+    prop: &EffectiveProperty,
+) -> Result<Option<RuntimeValue>, CellError> {
     let Some(literal) = prop.default() else {
         return Ok(None);
     };
@@ -154,15 +161,38 @@ fn sql_default_literal(
     let encoded = property_codec::encode(column.kind, &value).map_err(|_codec_error| {
         refused(format!("unencodable default for `{}`", prop.id.as_str()))
     })?;
-    match encoded {
-        EncodedValue::Integer(value) => Ok(Some(value.to_string())),
-        EncodedValue::Text(text) if !text.contains('\0') => {
-            Ok(Some(format!("'{}'", text.replace('\'', "''"))))
-        }
-        EncodedValue::Null | EncodedValue::Text(_) => Err(refused(format!(
-            "invalid SQL default for `{}`",
-            prop.id.as_str()
-        ))),
+    let literal = match encoded {
+        EncodedValue::Integer(value) => Some(value.to_string()),
+        EncodedValue::Text(text) => text_literal(&text),
+        EncodedValue::Null => None,
+    };
+    literal
+        .map(Some)
+        .ok_or_else(|| refused(format!("invalid SQL default for `{}`", prop.id.as_str())))
+}
+
+pub(crate) trait AddedDefaults {
+    fn literal(
+        &self,
+        field: (&ObjectTable, &PropertyColumn, &EffectiveProperty),
+        candidate: &Model,
+        defined: Option<String>,
+        has_rows: &dyn Fn() -> Result<bool, CellError>,
+    ) -> Result<Option<String>, CellError>;
+}
+
+#[derive(Debug)]
+pub(crate) struct AsDefined;
+
+impl AddedDefaults for AsDefined {
+    fn literal(
+        &self,
+        _: (&ObjectTable, &PropertyColumn, &EffectiveProperty),
+        _: &Model,
+        defined: Option<String>,
+        _: &dyn Fn() -> Result<bool, CellError>,
+    ) -> Result<Option<String>, CellError> {
+        Ok(defined)
     }
 }
 
@@ -170,7 +200,7 @@ fn sql_default_literal(
 enum ColumnPass<'a> {
     Preflight(&'a Model),
     Repeated,
-    Apply,
+    Apply(&'a Model, &'a dyn AddedDefaults),
 }
 
 fn missing_required(ty: &str, name: &str) -> CellError {
@@ -260,11 +290,15 @@ fn check_or_apply_columns(
             continue;
         }
         let physical = next.column.as_deref();
-        let default = physical
-            .and_then(|_| props.iter().find(|p| p.id == next.property))
+        let property = physical.and_then(|_| props.iter().find(|p| p.id == next.property));
+        let mut default = property
             .map(|p| sql_default_literal(p, next))
             .transpose()?
             .flatten();
+        #[cfg(all(test, feature = "native"))]
+        if crate::test_door::earlier_column_defaults() {
+            default = property.and_then(|p| crate::added_fields::earlier_literal(p, next.encoding));
+        }
         if matches!(pass, ColumnPass::Preflight(_))
             && !next.nullable
             && default.is_none()
@@ -272,7 +306,12 @@ fn check_or_apply_columns(
         {
             return Err(missing_required(ty, name));
         }
-        if let (ColumnPass::Apply, Some(column_name)) = (pass, physical) {
+        if let (ColumnPass::Apply(candidate, added), Some(column_name)) = (pass, physical) {
+            if let Some(property) = property {
+                default = added.literal((target, next, property), candidate, default, &|| {
+                    table_has_rows(engine, table)
+                })?;
+            }
             let mut ddl = format!(
                 "ALTER TABLE {} ADD COLUMN {} {}",
                 quote_identifier(table),
@@ -670,6 +709,7 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
     previous: &Model,
     candidate: &Model,
     plan: &MigrationPlan,
+    added: &dyn AddedDefaults,
 ) -> Result<(), CellError> {
     let drop_tbl = |name: &str| {
         engine.execute_batch(&format!("DROP TABLE IF EXISTS {}", quote_identifier(name)))
@@ -706,7 +746,8 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
                 .object_type_named(t.object_type.as_str())
                 .and_then(Result::ok)
                 .map_or(&[][..], |o| o.properties.as_slice());
-            check_or_apply_columns(engine, t, &prev.columns, props, ColumnPass::Apply)?;
+            let pass = ColumnPass::Apply(candidate, added);
+            check_or_apply_columns(engine, t, &prev.columns, props, pass)?;
         } else if let Some(create) = t.statements.first() {
             engine.execute_batch(create)?;
         }

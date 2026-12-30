@@ -1,7 +1,11 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 mod action_sight;
+#[cfg(feature = "native")]
+mod added_fields;
 pub use action_sight::{ActionSight, GivenVersion, KeptSight, RecordSight};
+#[cfg(feature = "native")]
+pub use added_fields::{AddedField, AddedFieldReason, AddedFields};
 pub mod cell_identity;
 pub mod classification;
 mod codec;

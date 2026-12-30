@@ -247,9 +247,10 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
         .unwrap_or(0);
     Ok((
         format!(
-            "restored {commits} commits into {} ({fenced} commands fenced){}{}",
+            "restored {commits} commits into {} ({fenced} commands fenced){}{}{}",
             target.display(),
             left_out_line(&report),
+            not_compared_line(&report, "/restored/addedFieldsNotCompared"),
             missing_lines(&report, "/restored/versionRecordsMissing"),
         ),
         true,
@@ -270,6 +271,26 @@ fn left_out_line(report: &serde_json::Value) -> String {
     }
 }
 
+fn not_compared_line(report: &serde_json::Value, path: &str) -> String {
+    let fields: Vec<_> = report
+        .pointer(path)
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|added| {
+            let named = |key: &str| added.get(key).and_then(serde_json::Value::as_str);
+            Some(format!("{}.{}", named("objectType")?, named("field")?))
+        })
+        .collect();
+    if fields.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nthe default of these added fields isn't compared with the original, because their type had no records when they were added: {}",
+        fields.join(", ")
+    )
+}
+
 fn later_commits_line(report: &serde_json::Value, consequence: &str) -> String {
     let number = |path: &str| report.pointer(path).and_then(serde_json::Value::as_u64);
     number("/diagnosis/provenThrough")
@@ -287,11 +308,12 @@ fn trial_lines(report: &serde_json::Value) -> String {
     if let Some(reason) = tried.get("unreadable").and_then(serde_json::Value::as_str) {
         return format!("\na restore couldn't be tried: {reason}");
     }
+    let not_compared = not_compared_line(report, "/restoreTried/addedFieldsNotCompared");
     let number = |name: &str| tried.get(name).and_then(serde_json::Value::as_u64);
     let through = number("through").unwrap_or_default();
     let head = number("headCommit").unwrap_or_default();
     let Some(stop) = tried.get("stopped").filter(|stop| !stop.is_null()) else {
-        return format!("\na restore was tried and works through commit {through}");
+        return format!("\na restore was tried and works through commit {through}{not_compared}");
     };
     let reason = stop
         .get("reason")
@@ -310,7 +332,7 @@ fn trial_lines(report: &serde_json::Value) -> String {
             )
         },
     );
-    format!("\na restore was tried and stopped{place}: {reason}\n{rest}")
+    format!("\na restore was tried and stopped{place}: {reason}\n{rest}{not_compared}")
 }
 
 fn marked_lines(report: &serde_json::Value) -> String {

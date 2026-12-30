@@ -847,6 +847,8 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) action_sight: crate::action_sight::SightSlot,
     #[cfg(feature = "native")]
     pub(crate) export_notify: Arc<Notify>,
+    #[cfg(feature = "native")]
+    pub(crate) replayed: Option<crate::added_fields::ReplayedDefaults>,
     verified: RefCell<LedgerHead>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
     pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
@@ -1211,6 +1213,19 @@ impl<E: SqlEngine> HostStore<E> {
     #[allow(clippy::unused_self, reason = "called by SHA-256 pinned due_retry.rs")]
     pub(crate) const fn persist_pending_fence(&self) {}
 
+    #[cfg(feature = "native")]
+    fn added_defaults(store: &Self) -> &dyn crate::migration::AddedDefaults {
+        match &store.replayed {
+            Some(replayed) => replayed,
+            None => &crate::migration::AsDefined,
+        }
+    }
+
+    #[cfg(not(feature = "native"))]
+    fn added_defaults(_: &Self) -> &dyn crate::migration::AddedDefaults {
+        &crate::migration::AsDefined
+    }
+
     fn unverified(conn: E, model: Model) -> Self {
         Self {
             conn,
@@ -1221,6 +1236,8 @@ impl<E: SqlEngine> HostStore<E> {
             action_sight: Arc::default(),
             #[cfg(feature = "native")]
             export_notify: Arc::new(Notify::new()),
+            #[cfg(feature = "native")]
+            replayed: None,
             verified: RefCell::new(LedgerHead::genesis()),
             verified_receipts: RefCell::default(),
             record_proofs: RefCell::default(),
@@ -1987,7 +2004,7 @@ impl<E: SqlEngine> HostStore<E> {
                 crate::definition_scope::check_install_policy(&self.conn, install.input, matches!(origin, CommitOrigin::Provisioning(..)))?;
                 crate::definition_scope::bind_cell_scope(&self.conn, batch.scope.as_str())?;
                 installed_law_checked.set(Some(preflight.migration.law_checked));
-                crate::migration::apply_model_migration(&self.conn, &self.model, install.candidate_model, &preflight.migration)?;
+                crate::migration::apply_model_migration(&self.conn, &self.model, install.candidate_model, &preflight.migration, Self::added_defaults(self))?;
                 let version = preflight.installed.version;
                 let mut event_batch = batch.clone();
                 crate::quantity::install::attach(&mut event_batch, preflight.quantity, version);

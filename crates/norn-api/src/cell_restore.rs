@@ -8,9 +8,9 @@ use norn_cell::export::EXPORT_FORMAT;
 use norn_cell::restore::HistoryDiagnosis;
 use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
 use norn_cell::{
-    CellError, CommitDecides, DroppedMarking, HostStore, ListedRecords, PrefixBackup, RestoreError,
-    RestoreReport, RestoreSights, RestoreTrial, SavedRecordsUnderLaws, SightGap, StoreDiagnosis,
-    StoreOptions, WithoutSights,
+    AddedField, CellError, CommitDecides, DroppedMarking, HostStore, ListedRecords, PrefixBackup,
+    RestoreError, RestoreReport, RestoreSights, RestoreTrial, SavedRecordsUnderLaws, SightGap,
+    StoreDiagnosis, StoreOptions, WithoutSights,
 };
 use serde_json::{Value, json};
 
@@ -41,6 +41,20 @@ fn missing_json(gaps: &[SightGap]) -> Value {
         .collect()
 }
 
+fn added_fields_json(fields: &[AddedField]) -> Value {
+    fields
+        .iter()
+        .map(|added| {
+            json!({
+                "objectType": added.object_type,
+                "field": added.field,
+                "commit": added.commit,
+                "reason": added.reason.text(),
+            })
+        })
+        .collect()
+}
+
 fn restored_json(report: &RestoreReport) -> Value {
     json!({
         "commits": report.ledger_head.commits,
@@ -50,6 +64,7 @@ fn restored_json(report: &RestoreReport) -> Value {
         "exportHead": report.manifest.head_hash,
         "fencedCommands": report.fenced_commands,
         "versionRecordsMissing": missing_json(&report.sight_gaps),
+        "addedFieldsNotCompared": added_fields_json(&report.not_compared),
     })
 }
 
@@ -61,6 +76,8 @@ fn told_trial(tried: &Result<RestoreTrial, RestoreError>) -> (Value, bool) {
             "provenInFull": trial.proven_in_full,
             "through": trial.through,
             "restorableThrough": trial.restorable_through,
+            "addedFieldsRefused": added_fields_json(&trial.added_fields.refused),
+            "addedFieldsNotCompared": added_fields_json(&trial.added_fields.not_compared),
             "stopped": trial.stopped.as_ref().map(|stop| json!({
                 "commit": stop.commit,
                 "reason": stop.reason,

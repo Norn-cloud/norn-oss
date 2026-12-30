@@ -1,9 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::added_fields::{
+    AddedField, AddedFields, ReplayedDefaults, TableDrop, listed, read_tables, table_names,
+};
 use crate::companion::{CompanionContent, CompanionKey};
 use crate::engine::{NativeEngine, SqlEngine, params};
-use crate::export::{ExportError, ExportManifest, ExportRecord, Exporter};
+use crate::export::{
+    ColumnDefaults, ExportError, ExportManifest, ExportRecord, Exporter, TableDefaults,
+};
 use crate::history::restore_input;
 use crate::migration::v2_laws::{SavedRecordsUnderLaws, saved_records_under_laws};
 use crate::sight_restore::{SightGap, StoredSights};
@@ -41,11 +46,13 @@ restore_types! {
         VersionRecordsUnproven,
         #[error("the source's receipt key can't be read; nothing was restored. A backup directory made with `norn cell backup` restores without the key, but the handles of its receipts then change")]
         ReceiptKeyUnproven,
+        #[error("a restore can't give these added fields the default the original has, so nothing was restored: {}", listed(.0))]
+        AddedFields(Vec<AddedField>),
         #[error("restore cell: {0}")] Cell(#[from] CellError),
         #[error("restore file: {0}")] File(#[from] std::io::Error),
     }
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct RestoreReport { pub manifest: ExportManifest, pub ledger_head: LedgerHead, pub fenced_commands: usize, pub sight_gaps: Vec<SightGap>, pub left_out: u64 }
+    pub struct RestoreReport { pub manifest: ExportManifest, pub ledger_head: LedgerHead, pub fenced_commands: usize, pub sight_gaps: Vec<SightGap>, pub left_out: u64, pub not_compared: Vec<AddedField> }
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct HistoryDiagnosis { pub head_commit: u64, pub journal_commits: u64, pub proven_through: u64, pub first_unproven: Option<UnprovenEntry> }
     #[derive(Debug)]
@@ -61,19 +68,23 @@ restore_types! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct RestoreStop { pub commit: Option<u64>, pub reason: String }
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct RestoreTrial { pub through: u64, pub head_commit: u64, pub proven_in_full: bool, pub stopped: Option<RestoreStop>, pub restorable_through: Option<u64> }
+    pub struct RestoreTrial { pub through: u64, pub head_commit: u64, pub proven_in_full: bool, pub stopped: Option<RestoreStop>, pub restorable_through: Option<u64>, pub added_fields: AddedFields }
     #[derive(Debug, Clone)]
     pub enum RestoreSights<'a> { Companion { file: &'a [u8], key: &'a CompanionKey }, Carried(StoredSights), Without(WithoutSights) }
     #[derive(Clone)]
     struct Kept<'a> { receipt_key: Option<zeroize::Zeroizing<[u8; 32]>>, sights: RestoreSights<'a> }
-    struct CellSource { diagnosis: HistoryDiagnosis, records: Vec<ExportRecord>, kept: Kept<'static> }
+    struct CellSource { diagnosis: HistoryDiagnosis, records: Vec<ExportRecord>, tables: StatedTables, kept: Kept<'static> }
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Extent { Whole, Proven, Through(u64) }
     #[derive(Clone, Copy)]
     struct Expected<'a> { model: &'a Model, scope: &'a str, bindings: &'a BTreeMap<String, String> }
     #[derive(Debug)]
-    struct History { exported: ExportManifest, manifest: ExportManifest, records: Vec<ExportRecord> }
+    struct History { exported: ExportManifest, manifest: ExportManifest, records: Vec<ExportRecord>, defaults: Option<ColumnDefaults>, drops: Vec<TableDrop> }
+    #[derive(Default)]
+    struct Attempt { replaying: Option<u64>, added_fields: AddedFields }
 }
+
+type StatedTables = BTreeMap<String, Option<TableDefaults>>;
 
 impl HistoryDiagnosis {
     #[must_use]
@@ -123,6 +134,8 @@ impl RestoreError {
             | Self::CompanionRefused
             | Self::VersionRecordsUnproven
             | Self::ReceiptKeyUnproven
+            | Self::AddedFields(_)
+            | Self::Export(ExportError::ColumnDefaults(_))
             | Self::File(_) => self.to_string(),
             Self::Cell(_) | Self::Export(_) => {
                 "the full error can name records, so it isn't shown here; the restore itself shows it".to_owned()
@@ -178,8 +191,10 @@ impl RestoreSights<'_> {
 
 impl History {
     async fn read(exporter: &mut Exporter) -> Result<Self, RestoreError> {
-        let (manifest, records) = exporter.verify_records().await?;
+        let (manifest, records, defaults) = exporter.verify_records().await?;
         Ok(Self {
+            drops: table_drops(&records),
+            defaults,
             exported: manifest.clone(),
             manifest,
             records,
@@ -234,11 +249,71 @@ fn check_cut(
     }
 }
 
-async fn export_prefix(records: &[ExportRecord], out_dir: &Path) -> Result<History, RestoreError> {
-    let mut exporter = Exporter::local(out_dir)?;
+fn table_drops(records: &[ExportRecord]) -> Vec<TableDrop> {
+    let mut before: Option<(&str, BTreeSet<String>)> = None;
+    let mut drops = Vec::new();
     for record in records {
-        exporter.append(record).await?;
+        if before
+            .as_ref()
+            .is_some_and(|(ddl_hash, _)| *ddl_hash == record.ddl_hash)
+        {
+            continue;
+        }
+        let Some(model) = retained_model(record) else {
+            continue;
+        };
+        let tables = model.ok().map(|model| table_names(&model));
+        let kept = |table: &String| tables.as_ref().is_some_and(|names| names.contains(table));
+        if let Some((_, earlier)) = &before {
+            let gone = earlier.iter().filter(|table| !kept(table));
+            drops.extend(gone.map(|table| TableDrop {
+                commit: record.receipt.body.commit_seq,
+                table: table.clone(),
+            }));
+        }
+        before = tables.map(|names| (record.ddl_hash.as_str(), names));
     }
+    drops
+}
+
+fn stated_tables(
+    engine: &NativeEngine,
+    records: &[ExportRecord],
+    cut: u64,
+) -> Result<StatedTables, RestoreError> {
+    let prefix = first_records(records, cut)?;
+    let model = latest_model(prefix)?;
+    let recorded = records
+        .last()
+        .map(|record| record.receipt.body.definitions_version);
+    let active = crate::read::active_definition_version(engine).ok();
+    if recorded != active.map(Option::unwrap_or_default) {
+        let names = table_names(&model).into_iter();
+        return Ok(names.map(|name| (name, None)).collect());
+    }
+    let mut tables: StatedTables = read_tables(engine, &model)?
+        .into_iter()
+        .map(|(name, columns)| (name, Some(columns)))
+        .collect();
+    if prefix.len() < records.len() {
+        for drop in table_drops(records) {
+            if drop.commit > cut
+                && let Some(stated) = tables.get_mut(&drop.table)
+            {
+                *stated = None;
+            }
+        }
+    }
+    Ok(tables)
+}
+
+async fn export_prefix(
+    records: &[ExportRecord],
+    tables: StatedTables,
+    out_dir: &Path,
+) -> Result<History, RestoreError> {
+    let mut exporter = Exporter::local(out_dir)?;
+    exporter.append_all(records, tables).await?;
     History::read(&mut exporter).await
 }
 
@@ -267,7 +342,7 @@ impl HostStore<NativeEngine> {
             },
             options,
             kept,
-            &mut None,
+            &mut Attempt::default(),
         )
     }
 
@@ -290,7 +365,7 @@ impl HostStore<NativeEngine> {
             receipt_key: None,
             sights: sights.ok_or(RestoreError::CompanionMissing)?,
         };
-        Self::restore_as_recorded(&history, target, options, kept, &mut None)
+        Self::restore_as_recorded(&history, target, options, kept, &mut Attempt::default())
     }
 
     fn restore_as_recorded(
@@ -298,7 +373,7 @@ impl HostStore<NativeEngine> {
         target: &Path,
         options: StoreOptions,
         kept: Kept<'_>,
-        replaying: &mut Option<u64>,
+        attempt: &mut Attempt,
     ) -> Result<RestoreReport, RestoreError> {
         Self::restore_with_key(
             history,
@@ -310,7 +385,7 @@ impl HostStore<NativeEngine> {
             },
             options,
             kept,
-            replaying,
+            attempt,
         )
     }
 
@@ -322,27 +397,38 @@ impl HostStore<NativeEngine> {
     ) -> Result<RestoreTrial, RestoreError> {
         let through = history.manifest.head_commit_seq;
         let mut stopped = None;
-        let told = |stopped, restorable_through| RestoreTrial {
+        let mut added_fields = AddedFields::default();
+        let told = |stopped, restorable_through, added_fields| RestoreTrial {
             through,
             head_commit: diagnosis.head_commit,
             proven_in_full: diagnosis.is_proven(),
             stopped,
             restorable_through,
+            added_fields,
         };
         loop {
             let folder = tempfile::tempdir_in(scratch)?;
-            let mut replaying = None;
+            let mut attempt = Attempt::default();
             let restored = Self::restore_as_recorded(
                 &history,
                 &folder.path().join("trial.sqlite"),
                 StoreOptions::default(),
                 kept.clone(),
-                &mut replaying,
+                &mut attempt,
             );
             folder.close()?;
+            let Attempt {
+                replaying,
+                added_fields: found,
+            } = attempt;
+            added_fields.include(found);
             let refused = match restored {
                 Ok(_) => {
-                    return Ok(told(stopped, Some(history.manifest.head_commit_seq)));
+                    return Ok(told(
+                        stopped,
+                        Some(history.manifest.head_commit_seq),
+                        added_fields,
+                    ));
                 }
                 Err(failed) if failed.says_nothing_about_the_history() => return Err(failed),
                 Err(refused) => refused,
@@ -355,7 +441,7 @@ impl HostStore<NativeEngine> {
                 before_open_group(&history.records, commit.saturating_sub(1))
             });
             if before == 0 {
-                return Ok(told(stopped, None));
+                return Ok(told(stopped, None, added_fields));
             }
             history = history.up_to(before)?;
         }
@@ -380,6 +466,7 @@ impl HostStore<NativeEngine> {
             proven_through
         };
         check_cut(&records, cut, proven_through, head_commit)?;
+        let tables = stated_tables(engine, &records, cut)?;
         records.truncate(first_records(&records, cut)?.len());
         admit_records(&records)?;
         let sights = if let Some(chosen) = without {
@@ -394,6 +481,7 @@ impl HostStore<NativeEngine> {
         Ok(CellSource {
             diagnosis,
             records,
+            tables,
             kept: Kept {
                 receipt_key,
                 sights,
@@ -426,13 +514,14 @@ impl HostStore<NativeEngine> {
         let CellSource {
             diagnosis,
             records,
+            tables,
             kept,
         } = source;
         let staging = tempfile::tempdir_in(scratch)?;
         let exported = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(export_prefix(&records, staging.path()));
+            .block_on(export_prefix(&records, tables, staging.path()));
         staging.close()?;
         drop(records);
         Self::try_restore(exported?, &diagnosis, scratch, &kept)
@@ -452,7 +541,7 @@ impl HostStore<NativeEngine> {
         }: Expected<'_>,
         options: StoreOptions,
         kept: Kept<'_>,
-        replaying: &mut Option<u64>,
+        attempt: &mut Attempt,
     ) -> Result<RestoreReport, RestoreError> {
         let History {
             manifest, records, ..
@@ -481,7 +570,7 @@ impl HostStore<NativeEngine> {
             return Err(RestoreError::IdentityMismatch);
         }
         let refused = kept.sights.refusal();
-        let sights = kept.sights.resolve(history, replaying)?;
+        let sights = kept.sights.resolve(history, &mut attempt.replaying)?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -490,59 +579,38 @@ impl HostStore<NativeEngine> {
         let file = tempfile::NamedTempFile::new_in(staging.path())?;
         let first = records.first().ok_or(RestoreError::EmptyExport)?;
         let initial = retained_model(first).ok_or(RestoreError::ModelDefinitionsMismatch)??;
+        let installed = first.definition_install.as_ref();
+        let first_installed = installed.map_or_else(BTreeSet::new, |_| table_names(&initial));
         let mut store = Self::from_retained_engine(
             NativeEngine::open(file.path(), options)?,
             initial,
             &expected_id,
         )?;
         store.require_cell_id(&expected_id)?;
-        for record in records {
-            let seq = record.receipt.body.commit_seq;
-            *replaying = Some(seq);
-            for (k, v) in &record.bindings {
-                store.bind(k, v)?;
+        store.replayed = Some(ReplayedDefaults::new(
+            history.defaults.clone(),
+            history.drops.clone(),
+            first_installed,
+            manifest.head_commit_seq,
+        ));
+        let replayed = Self::replay_records(&mut store, records, &mut attempt.replaying);
+        if let Some(defaults) = store.replayed.take() {
+            if replayed.is_ok() {
+                defaults.compare(&store.conn, &store.model)?;
             }
-            if let Some(install) = &record.definition_install {
-                if store.install_retained_definitions(record)? != install.installed {
-                    return Err(RestoreError::ReceiptMismatch(seq));
-                }
-            } else {
-                if record.ddl_hash != store.model().ddl_hash()
-                    || record.model_hash != store.model().model_hash()
-                    || record.ddl_sql != store.model().ddl_sql()
-                {
-                    return Err(RestoreError::ModelDefinitionsMismatch);
-                }
-                restore_input(&mut store, record).map_err(|e| {
-                    if let CellError::HistoricalValueUnproven(_) = e {
-                        RestoreError::InputMismatch(seq)
-                    } else {
-                        RestoreError::Cell(e)
-                    }
-                })?;
-                let outcome = store
-                    .commit_retained_batch(record)
-                    .map_err(|error| match error {
-                        CellError::ClassifiedLinkMutation => RestoreError::MarkedLink(seq),
-                        other => RestoreError::Cell(other),
-                    })?;
-                if !matches!(outcome, CommitOutcome::Committed(_))
-                    || outcome.receipt() != &record.receipt
-                {
-                    return Err(RestoreError::ReceiptMismatch(seq));
-                }
-            }
-            if store.export_record(seq)?.as_ref() != Some(record) {
-                return Err(RestoreError::JournalMismatch(seq));
-            }
+            attempt.added_fields = defaults.into_found();
         }
-        *replaying = None;
-        crate::sight_restore::restore_sights(&store.conn, &sights, records, replaying).map_err(
-            |error| match error {
+        let refused_fields = &attempt.added_fields.refused;
+        if !refused_fields.is_empty() {
+            attempt.replaying = refused_fields.iter().filter_map(|field| field.commit).min();
+            return Err(RestoreError::AddedFields(refused_fields.clone()));
+        }
+        replayed?;
+        crate::sight_restore::restore_sights(&store.conn, &sights, records, &mut attempt.replaying)
+            .map_err(|error| match error {
                 CellError::HistoricalValueUnproven(_) => refused,
                 other => RestoreError::Cell(other),
-            },
-        )?;
+            })?;
         store.admit_reconstructed_model()?;
         let ledger_head = store.read().verify_ledger()?;
         let rebuilt_hash = store
@@ -592,7 +660,60 @@ impl HostStore<NativeEngine> {
             ledger_head,
             fenced_commands,
             sight_gaps: sights.into_gaps(),
+            not_compared: attempt.added_fields.not_compared.clone(),
         })
+    }
+
+    fn replay_records(
+        store: &mut Self,
+        records: &[ExportRecord],
+        replaying: &mut Option<u64>,
+    ) -> Result<(), RestoreError> {
+        for record in records {
+            let seq = record.receipt.body.commit_seq;
+            *replaying = Some(seq);
+            if let Some(defaults) = &store.replayed {
+                defaults.replaying(seq);
+            }
+            for (k, v) in &record.bindings {
+                store.bind(k, v)?;
+            }
+            if let Some(install) = &record.definition_install {
+                if store.install_retained_definitions(record)? != install.installed {
+                    return Err(RestoreError::ReceiptMismatch(seq));
+                }
+            } else {
+                if record.ddl_hash != store.model().ddl_hash()
+                    || record.model_hash != store.model().model_hash()
+                    || record.ddl_sql != store.model().ddl_sql()
+                {
+                    return Err(RestoreError::ModelDefinitionsMismatch);
+                }
+                restore_input(store, record).map_err(|e| {
+                    if let CellError::HistoricalValueUnproven(_) = e {
+                        RestoreError::InputMismatch(seq)
+                    } else {
+                        RestoreError::Cell(e)
+                    }
+                })?;
+                let outcome = store
+                    .commit_retained_batch(record)
+                    .map_err(|error| match error {
+                        CellError::ClassifiedLinkMutation => RestoreError::MarkedLink(seq),
+                        other => RestoreError::Cell(other),
+                    })?;
+                if !matches!(outcome, CommitOutcome::Committed(_))
+                    || outcome.receipt() != &record.receipt
+                {
+                    return Err(RestoreError::ReceiptMismatch(seq));
+                }
+            }
+            if store.export_record(seq)?.as_ref() != Some(record) {
+                return Err(RestoreError::JournalMismatch(seq));
+            }
+        }
+        *replaying = None;
+        Ok(())
     }
 
     pub fn diagnose_history(source: &Path) -> Result<HistoryDiagnosis, CellError> {
@@ -623,6 +744,7 @@ impl HostStore<NativeEngine> {
         let CellSource {
             diagnosis,
             records,
+            tables,
             kept,
         } = {
             let engine = NativeEngine::open_read_only(source)?;
@@ -631,9 +753,10 @@ impl HostStore<NativeEngine> {
                 Ok(Self::read_cell(&engine, found, extent, without))
             })??
         };
-        let history = export_prefix(&records, staging).await?;
+        let history = export_prefix(&records, tables, staging).await?;
         drop(records);
-        let mut report = Self::restore_as_recorded(&history, target, options, kept, &mut None)?;
+        let mut report =
+            Self::restore_as_recorded(&history, target, options, kept, &mut Attempt::default())?;
         report.left_out = diagnosis
             .head_commit
             .saturating_sub(report.ledger_head.commits);
@@ -652,7 +775,7 @@ impl HostStore<NativeEngine> {
                 .map_err(|reason| RestoreError::CompanionUnwritten(path.to_owned(), reason))?;
         }
         let engine = NativeEngine::open_read_only(source)?;
-        let ((diagnosis, records), sights) = engine.read_snapshot(|| {
+        let ((diagnosis, records), sights, tables) = engine.read_snapshot(|| {
             let found = diagnose(&engine)?;
             let sights = companion
                 .map(|_given| crate::sight_restore::read_sights(&engine, found.0.proven_through))
@@ -662,13 +785,18 @@ impl HostStore<NativeEngine> {
                     "the record of which version a person had open at commit {at} can't be read"
                 )));
             }
-            Ok((found, sights))
+            let tables = if found.0.proven_through == 0 {
+                Ok(StatedTables::new())
+            } else {
+                stated_tables(&engine, &found.1, found.0.proven_through)
+            };
+            Ok((found, sights, tables))
         })?;
         let prefix = proven_slice(&diagnosis, &records)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let history = runtime.block_on(export_prefix(prefix, out_dir))?;
+        let history = runtime.block_on(export_prefix(prefix, tables?, out_dir))?;
         drop(records);
         let manifest = history.manifest.clone();
         let sealed;

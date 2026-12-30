@@ -20,7 +20,11 @@ use crate::{
     Receipt,
 };
 
+mod column_defaults;
 mod optional_fields;
+pub(crate) use column_defaults::ColumnDefaults;
+#[cfg(feature = "native")]
+pub(crate) use column_defaults::{ColumnDefault, TableDefaults};
 pub use optional_fields::{ExportInitialModel, ExportStorageVersion};
 pub(crate) use optional_fields::{ExportInitialModelRef, is_legacy_storage_version};
 
@@ -53,6 +57,7 @@ export_dto! {
         pub store_format: String, pub format: String, pub head_commit_seq: u64, pub head_hash: String,
         pub head_ledger_seq: u64, pub head_ledger_hash: String, pub ddl_hash: String, pub model_hash: String,
         pub definitions_version: u64, pub bindings: BTreeMap<String, String>, pub scope: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub column_defaults: Option<String>,
     }
 }
 
@@ -171,7 +176,7 @@ impl ExportRecord {
                 .checked_sub(1)
                 .ok_or(ExportError::LedgerMismatch)?,
         };
-        if self.manifest_at(ledger_seq)? != *manifest {
+        if self.manifest_at(ledger_seq)?.naming(manifest) != *manifest {
             return Err(ExportError::ManifestMismatch);
         }
         Ok(())
@@ -191,6 +196,7 @@ impl ExportRecord {
             definitions_version: b.definitions_version,
             bindings: self.bindings.clone(),
             scope: self.batch.scope.clone(),
+            column_defaults: None,
         })
     }
 
@@ -321,11 +327,19 @@ impl Default for ExportManifest {
             definitions_version: 0,
             bindings: BTreeMap::new(),
             scope: String::new(),
+            column_defaults: None,
         }
     }
 }
 
 impl ExportManifest {
+    fn naming(self, stated: &Self) -> Self {
+        Self {
+            column_defaults: stated.column_defaults.clone(),
+            ..self
+        }
+    }
+
     pub fn bytes(&self) -> Result<Vec<u8>, CellError> {
         Ok(canonical_json(self)?.into_bytes())
     }
@@ -371,6 +385,7 @@ export_errors! {
     #[error("export genesis mismatch")] GenesisMismatch,
     #[error("manifest head or identity mismatch")] ManifestMismatch,
     #[error("content address mismatch")] ContentAddressMismatch,
+    #[error("the export's list of column defaults {0}")] ColumnDefaults(&'static str),
     #[error("object storage: {0}")] Storage(String),
     #[cfg(feature = "native")] #[error("export directory: {0}")] Directory(#[from] std::io::Error),
     #[error("cell export record: {0}")] Cell(#[from] CellError),
@@ -457,18 +472,19 @@ impl<S: ExportStorage> StorageExporter<S> {
             if self.load_record(&manifest.head_hash).await? != record {
                 return Err(ExportError::IdentityMismatch);
             }
+            self.load_column_defaults(&manifest).await?;
         }
         self.head = Some(manifest.clone());
         Ok(manifest)
     }
 
     pub async fn verify(&mut self) -> Result<ExportManifest, ExportError> {
-        self.verify_records().await.map(|(m, _)| m)
+        self.verify_records().await.map(|(m, _, _)| m)
     }
 
     pub(crate) async fn verify_records(
         &mut self,
-    ) -> Result<(ExportManifest, Vec<ExportRecord>), ExportError> {
+    ) -> Result<(ExportManifest, Vec<ExportRecord>, Option<ColumnDefaults>), ExportError> {
         (self.head, self.staged) = (None, None);
         let manifest = self.read_manifest().await?;
         let (mut address, mut expected_seq, mut records) = (
@@ -505,17 +521,19 @@ impl<S: ExportStorage> StorageExporter<S> {
                 "export ends inside an incomplete atomic definition-install backfill".to_owned(),
             ));
         }
+        let verified = verified.naming(&manifest);
         if verified != manifest {
             return Err(ExportError::ManifestMismatch);
         }
+        let column_defaults = self.load_column_defaults(&verified).await?;
         self.head = Some(verified.clone());
-        Ok((verified, records))
+        Ok((verified, records, column_defaults))
     }
 
     pub async fn active_definitions(
         &mut self,
     ) -> Result<Option<InstalledDefinitionSet>, ExportError> {
-        let (manifest, records) = self.verify_records().await?;
+        let (manifest, records, _) = self.verify_records().await?;
         if manifest.definitions_version == 0 {
             return Ok(None);
         }
@@ -532,6 +550,22 @@ impl<S: ExportStorage> StorageExporter<S> {
         Err(ExportError::Invalid(
             "active exported definitions have no installation record".to_owned(),
         ))
+    }
+
+    async fn load_column_defaults(
+        &self,
+        manifest: &ExportManifest,
+    ) -> Result<Option<ColumnDefaults>, ExportError> {
+        let Some(hash) = &manifest.column_defaults else {
+            return Ok(None);
+        };
+        let bytes = self
+            .storage
+            .get(&column_defaults::key(hash)?)
+            .await
+            .map_err(ExportError::Storage)?
+            .ok_or(ExportError::ColumnDefaults("is missing"))?;
+        ColumnDefaults::read(hash, &manifest.head_hash, &bytes).map(Some)
     }
 
     async fn load_record(&self, hash: &str) -> Result<ExportRecord, ExportError> {
@@ -572,39 +606,83 @@ impl<S: ExportStorage> StorageExporter<S> {
             Some((staged, end)) => (staged.clone(), Some(*end)),
             None => (published_head.clone(), None),
         };
-        let hash = record.hash()?;
-        if record.receipt.body.commit_seq == effective_head.head_commit_seq
-            && hash == effective_head.head_hash
-        {
-            let _ = self.load_record(&hash).await?;
+        let Some((next, next_pending)) = self.keep(&effective_head, pending_atomic, record).await?
+        else {
             return Ok(published_head);
-        }
-        let next = record.advance(&effective_head)?;
-        let next_pending = advance_atomic_state(pending_atomic, record)?;
-        let (bytes, key) = (record.bytes()?, object_key(&hash)?);
-        if !self
-            .storage
-            .put(&key, bytes.clone(), true)
-            .await
-            .map_err(ExportError::Storage)?
-        {
-            let existing = self
-                .storage
-                .get(&key)
-                .await
-                .map_err(ExportError::Storage)?
-                .ok_or_else(|| ExportError::Storage(format!("missing existing object {key}")))?;
-            if existing.as_slice() != bytes.as_slice() {
-                return Err(ExportError::Invalid(
-                    "immutable export object differs".to_owned(),
-                ));
-            }
-        }
+        };
         self.state_omitted().await?;
         if let Some(end) = next_pending {
             self.staged = Some((next, end));
             return Ok(published_head);
         }
+        self.write_manifest(next.clone()).await?;
+        Ok(next)
+    }
+
+    #[cfg(feature = "native")]
+    pub(crate) async fn append_all(
+        &mut self,
+        records: &[ExportRecord],
+        tables: BTreeMap<String, Option<TableDefaults>>,
+    ) -> Result<ExportManifest, ExportError> {
+        let (mut head, mut pending) = (self.verify().await?, None);
+        for record in records {
+            if let Some(kept) = self.keep(&head, pending, record).await? {
+                (head, pending) = kept;
+            }
+        }
+        if pending.is_some() || head.head_commit_seq == 0 {
+            return Err(ExportError::SequenceMismatch);
+        }
+        self.state_omitted().await?;
+        let (hash, bytes) = ColumnDefaults::new(&head.head_hash, tables).stored()?;
+        self.put_once(&column_defaults::key(&hash)?, bytes).await?;
+        head.column_defaults = Some(hash);
+        self.write_manifest(head.clone()).await?;
+        Ok(head)
+    }
+
+    async fn keep(
+        &self,
+        head: &ExportManifest,
+        pending: Option<u64>,
+        record: &ExportRecord,
+    ) -> Result<Option<(ExportManifest, Option<u64>)>, ExportError> {
+        let hash = record.hash()?;
+        if record.receipt.body.commit_seq == head.head_commit_seq && hash == head.head_hash {
+            let _ = self.load_record(&hash).await?;
+            return Ok(None);
+        }
+        let next = record.advance(head)?;
+        let next_pending = advance_atomic_state(pending, record)?;
+        self.put_once(&object_key(&hash)?, record.bytes()?).await?;
+        Ok(Some((next, next_pending)))
+    }
+
+    async fn put_once(&self, key: &str, bytes: Vec<u8>) -> Result<(), ExportError> {
+        if self
+            .storage
+            .put(key, bytes.clone(), true)
+            .await
+            .map_err(ExportError::Storage)?
+        {
+            return Ok(());
+        }
+        let existing = self
+            .storage
+            .get(key)
+            .await
+            .map_err(ExportError::Storage)?
+            .ok_or_else(|| ExportError::Storage(format!("missing existing object {key}")))?;
+        if existing.as_slice() != bytes.as_slice() {
+            return Err(ExportError::Invalid(
+                "immutable export object differs".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn write_manifest(&mut self, next: ExportManifest) -> Result<(), ExportError> {
         if !self
             .storage
             .put(MANIFEST_PATH, next.bytes()?, false)
@@ -616,8 +694,8 @@ impl<S: ExportStorage> StorageExporter<S> {
             ));
         }
         self.staged = None;
-        self.head = Some(next.clone());
-        Ok(next)
+        self.head = Some(next);
+        Ok(())
     }
 }
 
@@ -728,6 +806,10 @@ pub(crate) async fn create_beside(path: &Path, bytes: Vec<u8>) -> Result<(), Str
 }
 
 pub fn object_key(hash: &str) -> Result<String, ExportError> {
+    address("commits", hash)
+}
+
+fn address(folder: &str, hash: &str) -> Result<String, ExportError> {
     if hash.len() != 64
         || !hash
             .bytes()
@@ -735,7 +817,7 @@ pub fn object_key(hash: &str) -> Result<String, ExportError> {
     {
         return Err(ExportError::Invalid("invalid content address".to_owned()));
     }
-    Ok(format!("commits/{hash}.json"))
+    Ok(format!("{folder}/{hash}.json"))
 }
 
 #[cfg(feature = "native")]

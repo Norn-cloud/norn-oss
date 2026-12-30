@@ -5,6 +5,9 @@ mod common;
 #[path = "../tests/quantity_support/mod.rs"]
 mod quantity_support;
 
+#[cfg(feature = "native")]
+#[path = "../tests/added_fields.rs"]
+mod added_fields;
 #[path = "../tests/cell_identity.rs"]
 mod cell_identity;
 #[path = "../tests/companion.rs"]
