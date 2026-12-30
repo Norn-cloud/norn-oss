@@ -233,7 +233,7 @@
   "mantle.facility.FacilityGlAppl": {
    "state": "out",
    "to": null,
-   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+   "why": "These lists only suggest accounts on a screen. Posting rules decide the account."
   },
   "mantle.facility.FacilityGroup": {
    "state": "todo",
@@ -456,7 +456,7 @@
   "mantle.ledger.account.GlAccountEnumAppl": {
    "state": "out",
    "to": null,
-   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+   "why": "These lists only suggest accounts on a screen. Posting rules decide the account."
   },
   "mantle.ledger.account.GlAccountGroup": {
    "state": "todo",
@@ -1143,7 +1143,7 @@
   "mantle.product.ProductGlAppl": {
    "state": "out",
    "to": null,
-   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+   "why": "These lists only suggest accounts on a screen. Posting rules decide the account."
   },
   "mantle.product.ProductIdentification": {
    "state": "todo",
@@ -1222,7 +1222,7 @@
   "mantle.product.asset.AssetGlAppl": {
    "state": "out",
    "to": null,
-   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+   "why": "These lists only suggest accounts on a screen. Posting rules decide the account."
   },
   "mantle.product.asset.AssetIdentification": {
    "state": "partial",
@@ -1872,8 +1872,8 @@
   },
   "mantle.work.time.TimesheetParty": {
    "state": "todo",
-   "to": "TimeEntry",
-   "why": "Hours are entered one by one, without a sheet."
+   "to": "Timesheet",
+   "why": "A sheet belongs to one pay rate of one person. Approvers are not listed on it."
   }
  }
 }

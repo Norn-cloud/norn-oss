@@ -40,3 +40,4 @@ What this model does not check.
 
 **Sales between your own companies**
 - A bill between them is settled when paid. The receipt is paired with it by hand.
+- A booking rule for the use of such a payment can follow the account of the invoice, not the bank account.

@@ -173,7 +173,7 @@ export const issueCard = Norn.action(business, {
       Norn.refuseIf(ctx.invoice.status !== "issued", NotSold),
       Norn.refuseIf(ctx.invoice.kind !== "invoice" || ctx.line.document.code !== ctx.invoice.code || ctx.line.document.issuer_code !== ctx.invoice.issuer_code || ctx.line.document.draft_code !== ctx.invoice.draft_code ||
         ctx.line.books_as !== "stored_value" || ctx.line.kind === "allowance" || ctx.invoice.creditor.code !== ctx.issuer.code || ctx.invoice.settled_amount !== ctx.invoice.amount, NotSold),
-      Norn.refuseIf(ctx.line.amount > E.dec("1000000000.00") || ctx.line.credited + ctx.line.exchanged > noDebt || ctx.invoice.credited_amount + ctx.invoice.exchanged + ctx.invoice.cards_value + ctx.line.amount > ctx.invoice.amount, MoreThanOpen),
+      Norn.refuseIf(ctx.line.amount > E.dec("1000000000.00") || ctx.line.credited + ctx.line.exchanged > noDebt || ctx.invoice.credited_amount + ctx.invoice.exchanged + ctx.invoice.cards_value + ctx.line.amount > ctx.invoice.net_total + ctx.invoice.credited_tax, MoreThanOpen),
     ],
     write: { line: { exchanged: ctx.line.amount }, invoice: { cards_value: E.min(ctx.invoice.cards_value + ctx.line.amount, E.dec("10000000000.00")) }, card: {
       owner: ctx.owner, issuer: ctx.issuer, resource_code: ctx.input.code, display_name: ctx.input.display_name, kind: "gift_card", quantity: E.min(E.round(ctx.line.amount, 6, "half_even"), E.dec("1000000000.000000")),

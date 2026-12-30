@@ -637,7 +637,7 @@ export const postAllocation = Norn.action(business, {
         ctx.rule.event !== E.if(ctx.allocation.purpose === "wages", "wages_paid", E.if(ctx.allocation.purpose === "debt", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "money_borrowed", "money_lent"),
           E.if(ctx.allocation.purpose === "repayment", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "loan_returned_to_us", "loan_returned_by_us"), E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "refund_out_used", "refund_in_used")))), RuleNotUsable),
       Norn.refuseIf(ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||
-        (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) ||
+        (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) || (ctx.payment.paired_code === "" && ctx.payment.method !== "stored_value" && ctx.payment.resource.owner.code !== ctx.rule.owner_code) ||
         !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.allocation.currency || ctx.credit.currency_code !== ctx.allocation.currency, AccountsMismatch),
       Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.rule.owner_code || ctx.input.booked_at < ctx.period.starts_at || ctx.input.booked_at >= ctx.period.ends_at || ctx.input.booked_at < ctx.allocation.happened_at, PeriodClosed),
       Norn.refuseIf(E.len(ctx.input.lines) !== 2 ||
@@ -673,7 +673,7 @@ export const postSettlement = Norn.action(business, {
         ctx.rule.event !== E.if(ctx.payment.is_refund, E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "credit_refunded_to_us", "credit_refunded_by_us"),
             E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "money_in_used", "money_out_used")), RuleNotUsable),
       Norn.refuseIf(ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||
-        (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) ||
+        (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) || (ctx.payment.paired_code === "" && ctx.payment.method !== "stored_value" && ctx.payment.resource.owner.code !== ctx.rule.owner_code) ||
         !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.allocation.currency || ctx.credit.currency_code !== ctx.allocation.currency ||
         (ctx.payment.receiver.code === ctx.rule.owner_code ? ctx.credit.resource_code : ctx.debit.resource_code) !== (ctx.allocation.invoice.issuer_code === ctx.rule.owner_code ? ctx.allocation.invoice.seller_account : ctx.allocation.invoice.buyer_account), AccountsMismatch),
       Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.rule.owner_code || ctx.input.booked_at < ctx.period.starts_at || ctx.input.booked_at >= ctx.period.ends_at || ctx.input.booked_at < ctx.allocation.happened_at || ctx.allocation.invoice.invoice_date > ctx.period.last_day, PeriodClosed),

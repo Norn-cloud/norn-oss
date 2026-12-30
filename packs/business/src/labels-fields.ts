@@ -999,6 +999,7 @@ export const fieldLabels = Norn.lexicon(business, {
     { target: { kind: "property", objectType: "business.Return", property: "buyer_holds" }, label: { en: "Buyer holds", "ar-EG": "ما زالت لدى المشتري" } },
     { target: { kind: "property", objectType: "business.Return", property: "settled_by" }, label: { en: "Settled by", "ar-EG": "سُدد بواسطة" } },
     { target: { kind: "property", objectType: "business.Return", property: "exchange_line" }, label: { en: "Exchange line", "ar-EG": "سطر الاستبدال" } },
+    { target: { kind: "property", objectType: "business.Return", property: "exchange_quantity" }, label: { en: "Exchange quantity", "ar-EG": "الكمية المستبدلة" } },
     { target: { kind: "property", objectType: "business.Return", property: "settled_quantity" }, label: { en: "Settled quantity", "ar-EG": "كمية تمت تسويتها" } },
     { target: { kind: "property", objectType: "business.Return", property: "credited" }, label: { en: "Credited", "ar-EG": "صدر به إشعار دائن" } },
     { target: { kind: "property", objectType: "business.Return", property: "replaced_by" }, label: { en: "Replaced by", "ar-EG": "استُبدل بـ" } },

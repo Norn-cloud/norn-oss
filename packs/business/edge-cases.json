@@ -2295,9 +2295,11 @@
    "says": "Unable to remove reservations for ${quantityToDeduct} out of ${-quantityRemaining} attempted, not enough quantity reserved and not issued",
    "state": "handled",
    "in": [
-    "hold_stock",
-    "deliver_sale"
-   ]
+    "release_hold",
+    "expire_hold",
+    "deliver_held"
+   ],
+   "why": "A hold ends as a whole, never in part."
   },
   {
    "operation": "mantle.product.AssetServices.reserve#AssetForOrderItem",

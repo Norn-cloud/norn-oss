@@ -170,8 +170,8 @@ export const Invoice = Norn.object(business, {
     not_overcredited: row => row.credited_amount <= row.amount,
     not_overcredited_tax: row => row.credited_tax <= row.tax_total,
     not_overcredited_net: row => row.credited_amount <= row.net_total + row.credited_tax,
-    cards_are_paid: row => row.cards_value <= row.settled_amount && row.cards_value + row.credited_amount + row.exchanged <= row.amount,
-    not_overexchanged: row => row.credited_amount + row.exchanged <= row.net_total + row.credited_tax,
+    cards_are_paid: row => row.cards_value <= row.settled_amount,
+    not_overexchanged: row => row.credited_amount + row.exchanged + row.cards_value <= row.net_total + row.credited_tax,
     due_after_date: row => row.invoice_date <= row.due_date,
   },
   lifecycle: {
@@ -287,9 +287,9 @@ export const issueCreditNote = Norn.action(business, {
       Norn.refuseIf(ctx.invoice.prepared_by === ctx.actor.id, OwnInvoice),
       Norn.refuseIf(ctx.invoice.kind !== "credit_note" || ctx.invoice.returns_code !== "" || ctx.original.order_code !== "" || ctx.original.kind !== "invoice" ||
         ctx.invoice.corrects_code !== ctx.original.code || ctx.invoice.issuer_code !== ctx.original.issuer_code || ctx.invoice.currency_code !== ctx.original.currency_code ||
-        ctx.invoice.creditor.code !== ctx.original.debtor.code || ctx.invoice.debtor.code !== ctx.original.creditor.code, WrongDocument),
+        ctx.invoice.creditor.code !== ctx.original.debtor.code || ctx.invoice.debtor.code !== ctx.original.creditor.code || ctx.invoice.invoice_date < ctx.original.invoice_date, WrongDocument),
       Norn.refuseIf(ctx.original.status !== "issued", NotUsable),
-      Norn.refuseIf(ctx.original.credited_amount + ctx.original.exchanged + ctx.original.cards_value + ctx.invoice.amount > ctx.original.amount || ctx.original.credited_amount + ctx.original.exchanged + ctx.invoice.net_total > ctx.original.net_total + ctx.original.credited_tax, MoreThanAgreed),
+      Norn.refuseIf(ctx.original.credited_amount + ctx.original.exchanged + ctx.original.cards_value + ctx.invoice.net_total > ctx.original.net_total + ctx.original.credited_tax, MoreThanAgreed),
       Norn.refuseIf(ctx.credit_tax.document.code !== ctx.invoice.code || ctx.credit_tax.document.issuer_code !== ctx.invoice.issuer_code || ctx.credit_tax.document.draft_code !== ctx.invoice.draft_code ||
         ctx.original_tax.document.code !== ctx.original.code || ctx.original_tax.document.issuer_code !== ctx.original.issuer_code || ctx.original_tax.document.draft_code !== ctx.original.draft_code ||
         ctx.credit_tax.category !== ctx.original_tax.category || ctx.credit_tax.rate_bps !== ctx.original_tax.rate_bps || ctx.credit_tax.base !== ctx.invoice.net_total || ctx.original_tax.credited + ctx.invoice.net_total > ctx.original_tax.base, OtherTaxRate),
@@ -313,9 +313,9 @@ export const issueOrderCredit = Norn.action(business, {
       Norn.refuseIf(ctx.invoice.prepared_by === ctx.actor.id, OwnInvoice),
       Norn.refuseIf(ctx.invoice.kind !== "credit_note" || ctx.invoice.returns_code !== "" || ctx.original.order_code !== ctx.order.code || ctx.original.kind !== "invoice" ||
         ctx.invoice.corrects_code !== ctx.original.code || ctx.invoice.issuer_code !== ctx.original.issuer_code || ctx.invoice.currency_code !== ctx.original.currency_code ||
-        ctx.invoice.creditor.code !== ctx.original.debtor.code || ctx.invoice.debtor.code !== ctx.original.creditor.code, WrongDocument),
+        ctx.invoice.creditor.code !== ctx.original.debtor.code || ctx.invoice.debtor.code !== ctx.original.creditor.code || ctx.invoice.invoice_date < ctx.original.invoice_date, WrongDocument),
       Norn.refuseIf(ctx.original.status !== "issued", NotUsable),
-      Norn.refuseIf(ctx.original.credited_amount + ctx.original.exchanged + ctx.original.cards_value + ctx.invoice.amount > ctx.original.amount || ctx.original.credited_amount + ctx.original.exchanged + ctx.invoice.net_total > ctx.original.net_total + ctx.original.credited_tax || ctx.invoice.net_total > ctx.order.billed, MoreThanAgreed),
+      Norn.refuseIf(ctx.original.credited_amount + ctx.original.exchanged + ctx.original.cards_value + ctx.invoice.net_total > ctx.original.net_total + ctx.original.credited_tax || ctx.invoice.net_total > ctx.order.billed, MoreThanAgreed),
       Norn.refuseIf(ctx.credit_tax.document.code !== ctx.invoice.code || ctx.credit_tax.document.issuer_code !== ctx.invoice.issuer_code || ctx.credit_tax.document.draft_code !== ctx.invoice.draft_code ||
         ctx.original_tax.document.code !== ctx.original.code || ctx.original_tax.document.issuer_code !== ctx.original.issuer_code || ctx.original_tax.document.draft_code !== ctx.original.draft_code ||
         ctx.credit_tax.category !== ctx.original_tax.category || ctx.credit_tax.rate_bps !== ctx.original_tax.rate_bps || ctx.credit_tax.base !== ctx.invoice.net_total || ctx.original_tax.credited + ctx.invoice.net_total > ctx.original_tax.base, OtherTaxRate),
@@ -397,7 +397,7 @@ export const applyPayment = Norn.action(business, {
   }),
 })
 
-export const NotOneAccount = Norn.refusal(business, { code: "not_one_account", status: "precondition", message: "The invoice and the credit note have to be on the same account. Book one of them first, use another invoice, or pay the credit back." })
+export const NotOneAccount = Norn.refusal(business, { code: "not_one_account", status: "precondition", message: "The invoice and the credit note have to be on the same account. Book both first, use another invoice, or pay the credit back." })
 export const applyCredit = Norn.action(business, {
   id: "apply_credit",
   pins: { credit: Invoice, invoice: Invoice },
@@ -410,14 +410,13 @@ export const applyCredit = Norn.action(business, {
       Norn.refuseIf(ctx.invoice.status !== "issued" || ctx.credit.status !== "issued" || ctx.invoice.kind !== "invoice" || ctx.credit.kind !== "credit_note", NotUsable),
       Norn.refuseIf(ctx.credit.debtor.code !== ctx.invoice.creditor.code || ctx.credit.creditor.code !== ctx.invoice.debtor.code ||
         ctx.credit.currency_code !== ctx.invoice.currency_code, PartiesDiffer),
-      Norn.refuseIf((ctx.invoice.creditor.keeps_ledger && ctx.credit.seller_account === "" && ctx.invoice.seller_account === "") || (ctx.invoice.debtor.keeps_ledger && ctx.credit.buyer_account === "" && ctx.invoice.buyer_account === "") ||
-        (ctx.credit.seller_account !== "" && ctx.invoice.seller_account !== "" && ctx.credit.seller_account !== ctx.invoice.seller_account) ||
-        (ctx.credit.buyer_account !== "" && ctx.invoice.buyer_account !== "" && ctx.credit.buyer_account !== ctx.invoice.buyer_account), NotOneAccount),
+      Norn.refuseIf((ctx.invoice.creditor.keeps_ledger && ctx.credit.seller_account === "") || ctx.credit.seller_account !== ctx.invoice.seller_account ||
+        (ctx.invoice.debtor.keeps_ledger && ctx.credit.buyer_account === "") || ctx.credit.buyer_account !== ctx.invoice.buyer_account, NotOneAccount),
       Norn.refuseIf(ctx.credit.settled_amount + ctx.input.amount > ctx.credit.amount || ctx.invoice.settled_amount + ctx.input.amount > ctx.invoice.amount, MoreThanOpen),
     ],
     write: {
-      credit: { settled_amount: ctx.credit.settled_amount + ctx.input.amount, seller_account: ctx.credit.seller_account === "" ? ctx.invoice.seller_account : ctx.credit.seller_account, buyer_account: ctx.credit.buyer_account === "" ? ctx.invoice.buyer_account : ctx.credit.buyer_account },
-      invoice: { settled_amount: ctx.invoice.settled_amount + ctx.input.amount, seller_account: ctx.invoice.seller_account === "" ? ctx.credit.seller_account : ctx.invoice.seller_account, buyer_account: ctx.invoice.buyer_account === "" ? ctx.credit.buyer_account : ctx.invoice.buyer_account },
+      credit: { settled_amount: ctx.credit.settled_amount + ctx.input.amount },
+      invoice: { settled_amount: ctx.invoice.settled_amount + ctx.input.amount },
       allocation: { kind: "payment", purpose: "credit", invoice: ctx.invoice, credit: ctx.credit, currency: ctx.invoice.currency_code, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: "", run_code: "", slip_code: "", happened_at: ctx.now, released: false, recorded_by: ctx.actor.id, released_by: null, released_at: null },
     },
   }),
