@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::claims::{ActionContractV2, BindingMode};
+use norn_ir::v2::claims::{ActionContractV2, BindingMode, ResourceBinding};
 use serde_json::Value;
 
+use super::made_links::made_links;
 use super::{EXT, EXTENSION_KEY, World, array, at, programs};
 
 const PAYLOAD_PARTS: [&str; 11] = [
@@ -45,6 +46,30 @@ fn reads_bound_records_only(action: &Value) -> bool {
     slices.chain([at(action, "/slice")]).all(|slice| {
         let bound = |entry: &Value| at(entry, "/key").as_str() == Some("triggerObject");
         slice.is_null() || slice.as_array().is_some_and(|held| held.iter().all(bound))
+    })
+}
+
+fn may_link_a_new_record(world: &World, bindings: &[ResourceBinding]) -> bool {
+    let created = bindings
+        .iter()
+        .filter(|binding| binding.mode == BindingMode::Produce);
+    let stated: Option<BTreeMap<_, _>> = created
+        .map(|binding| {
+            let links = world.rules.links_in_lineage(&binding.object_type)?;
+            Some((binding.object_type.as_str(), links))
+        })
+        .collect();
+    stated.is_none_or(|stated| {
+        let links_of = |owner: &str| stated.get(owner).cloned().unwrap_or_default();
+        let made = made_links(
+            bindings,
+            |binding| {
+                let created = binding.mode == BindingMode::Produce;
+                (created, binding.object_type.as_str())
+            },
+            links_of,
+        );
+        !made.is_empty()
     })
 }
 
@@ -92,7 +117,7 @@ fn covered_by(world: &World, contract: &ActionContractV2, writes: &[Value]) -> B
         let mut fields = written.iter();
         fields.all(|field| world.catalog.flows_to(row, field))
     });
-    if !decided || types.len() != bindings.len() {
+    if !decided || types.len() != bindings.len() || may_link_a_new_record(world, bindings) {
         return BTreeSet::new();
     }
     let created = bindings

@@ -15,6 +15,7 @@ pub mod interfaces;
 pub use fuel::rule_fuel_risks;
 pub mod law_flow;
 pub mod link_fields;
+pub mod made_links;
 mod obligations;
 mod presentation;
 mod prose;
@@ -349,6 +350,7 @@ struct World {
     actions: BTreeMap<String, Value>,
     governed: BTreeMap<String, Vec<GovernedLaw>>,
     added: BTreeMap<String, AddedRules>,
+    rules: RuleContracts,
     compared: BTreeSet<String>,
     policies: BTreeMap<String, Grants>,
     declassifies: BTreeMap<String, Grants>,
@@ -532,6 +534,7 @@ impl World {
             actions,
             governed,
             added,
+            rules,
             compared,
             policies,
             declassifies,

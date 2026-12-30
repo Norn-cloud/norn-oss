@@ -9,6 +9,7 @@ use norn_ir::{
 use crate::v2_ext::EXTENSION_KEY;
 
 pub type Parents = BTreeMap<ObjectTypeName, ObjectTypeName>;
+type StatedLinks = Vec<(String, String)>;
 pub type RulesByType = BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -64,6 +65,7 @@ pub struct RuleContracts {
     invariants: BTreeMap<ObjectTypeName, Vec<Invariant>>,
     implements: BTreeMap<ObjectTypeName, Vec<InterfaceName>>,
     interfaces: BTreeMap<InterfaceName, InterfaceDef>,
+    links: BTreeMap<ObjectTypeName, Option<StatedLinks>>,
     repeated: BTreeMap<String, Vec<UnreadRule>>,
     unread: BTreeMap<String, Vec<UnreadRule>>,
 }
@@ -125,6 +127,17 @@ impl Reading<'_> {
             .filter_map(|(index, item)| self.one(&format!("{place}/{index}"), read(item)))
             .collect()
     }
+}
+
+fn stated_links(value: &JsonValue) -> Option<StatedLinks> {
+    let JsonValue::Array(links) = value else {
+        return None;
+    };
+    let text = |link: &JsonValue, name: &str| member(link, name)?.decode::<String>().ok();
+    let read = links
+        .iter()
+        .map(|link| Some((text(link, "id")?, text(link, "target")?)));
+    read.collect()
 }
 
 fn names_in(value: &JsonValue, found: &mut BTreeSet<InterfaceName>) {
@@ -242,6 +255,7 @@ impl RuleContracts {
             member(object, "invariants"),
             JsonValue::decode,
         );
+        let mut parent_unread = extends.is_none() && member(object, "extends").is_some();
         let form = member(&payload, "extensions").and_then(|held| member(held, EXTENSION_KEY));
         if let Some(form) = form {
             let mut rules: Vec<RulePayloadV3> =
@@ -261,11 +275,21 @@ impl RuleContracts {
                 let parent = member(declared, "extends");
                 let parent =
                     parent.and_then(|parent| reading.one("object/extends", parent.decode()));
+                parent_unread |= parent.is_none() && member(declared, "extends").is_some();
                 extends = extends.or(parent);
                 let interfaces = member(declared, "implements").cloned();
                 stated.extend(interfaces.map(|value| (name.clone(), value)));
             }
         }
+        let links = member(object, "links").map_or_else(|| Some(Vec::new()), stated_links);
+        let held = self
+            .links
+            .entry(name.clone())
+            .or_insert_with(|| Some(Vec::new()));
+        *held = held
+            .take()
+            .zip(links.filter(|_| !parent_unread))
+            .map(|(held, links)| held.into_iter().chain(links).collect());
         self.implements
             .entry(name.clone())
             .or_default()
@@ -330,6 +354,20 @@ impl RuleContracts {
             at = parent;
         }
         chain
+    }
+
+    #[must_use]
+    pub fn links_in_lineage(&self, name: &ObjectTypeName) -> Option<Vec<(&str, &str)>> {
+        let mut found = Vec::new();
+        for owner in self.ancestors(name).into_iter().chain([name]) {
+            let links = self.links.get(owner)?.as_ref()?;
+            found.extend(
+                links
+                    .iter()
+                    .map(|(link, target)| (link.as_str(), target.as_str())),
+            );
+        }
+        Some(found)
     }
 
     #[must_use]

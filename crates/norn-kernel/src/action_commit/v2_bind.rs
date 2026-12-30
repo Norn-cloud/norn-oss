@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::v2_ext::law_flow;
+use norn_checker::v2_ext::made_links::made_links;
 use norn_core::{Abs, CoreEnv, Date, Value, persisted::core};
 use norn_ir::function::Digest;
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
@@ -1085,31 +1086,35 @@ pub(super) fn produced_links<H: CellHost + ?Sized>(
     policy: &V2Policy,
     bound: &[Bound],
 ) -> Result<Vec<LinkWrite>, Refused<H::Error>> {
+    let links_of = |owner: &str| {
+        let stated = policy.links.iter();
+        let own = stated.filter(|((of, _), _)| of.as_str() == owner);
+        own.map(|((_, link), target)| (link.as_str(), target.as_str()))
+            .collect()
+    };
+    let made = made_links(
+        bound,
+        |row| {
+            let created = row.mode == BindingMode::Produce;
+            (created, row.key.object_type.as_str())
+        },
+        links_of,
+    );
     let mut links = Vec::new();
-    for row in bound.iter().filter(|row| row.mode == BindingMode::Produce) {
-        for ((owner, link), target) in &policy.links {
-            if *owner != row.key.object_type {
-                continue;
-            }
-            let mut targets = bound.iter().filter(|other| {
-                other.mode != BindingMode::Produce && other.key.object_type == *target
-            });
-            let (Some(other), None) = (targets.next(), targets.next()) else {
-                continue;
-            };
-            let key = LinkKey::new(row.key.clone(), link.clone(), other.key.clone());
-            let expected = host
-                .load_link(&key)
-                .map_err(super::super::host_failure)?
-                .version;
-            links.push(LinkWrite {
-                key,
-                expected,
-                mutation: LinkMutation::Add {
-                    values: JsonObject::new(),
-                },
-            });
-        }
+    for made in made {
+        let (source, target) = (made.source.key.clone(), made.target.key.clone());
+        let key = LinkKey::new(source, made.link.to_owned(), target);
+        let expected = host
+            .load_link(&key)
+            .map_err(super::super::host_failure)?
+            .version;
+        links.push(LinkWrite {
+            key,
+            expected,
+            mutation: LinkMutation::Add {
+                values: JsonObject::new(),
+            },
+        });
     }
     Ok(links)
 }

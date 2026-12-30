@@ -355,7 +355,13 @@ enum Stated {
 fn a_missing_interface_is_named_once(stated: Stated, in_base: bool, below: bool) {
     let gone = json!(["sample.Gone"]);
     let properties = json!([{"id": "count", "type": {"kind": "integer"}}]);
-    let type_named = |name: &str| json!({"entityVersion": "2.0", "objectType": {"name": name, "properties": properties}});
+    let type_named = |name: &str| {
+        json!({
+            "entityVersion": "2.0",
+            "objectType": {"name": name, "properties": properties},
+            "extensions": {(EXTENSION_KEY): {"laws": []}}
+        })
+    };
     let mut interface = json!({"entityVersion": "2.0", "interface": {
         "name": INTERFACES[0], "properties": properties
     }});

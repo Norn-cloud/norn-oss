@@ -68,6 +68,7 @@ enum End {
     OwnEmpty(&'static str),
     EmptyAt(usize),
     GoneAt(usize),
+    Apart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,6 +263,7 @@ struct Yard {
 }
 
 const ROUNDS: usize = 360;
+const FEW: usize = 8;
 
 fn linked(kind: &str, link: &str, source: &str, target: (&str, String)) -> LinkChange {
     LinkChange::Add {
@@ -295,10 +297,13 @@ fn lose_targets(engine: &NativeEngine, gone: Vec<(&str, String)>) -> Result<(), 
     Ok(())
 }
 
+const fn cold(end: &End) -> bool {
+    matches!(end, End::Cold | End::ColdEmpty)
+}
+
 impl Yard {
     fn on(stored: &Path, ends: &[End], held: Held) -> Result<Self, Failure> {
         let marked = base()?;
-        let cold = |end: &End| matches!(end, End::Cold | End::ColdEmpty);
         let marked = ends.iter().any(cold).then_some(marked.as_slice());
         Self::with(stored, ends, held, (&unmarked(base()?)?, marked))
     }
@@ -324,17 +329,14 @@ impl Yard {
             batch.writes.push(put_row(PURSE, purse, held));
         }
         for (kind, end) in ends.iter().enumerate() {
-            let own = match end {
-                End::Own(shelf) | End::OwnEmpty(shelf) => Some(*shelf),
-                End::Filled | End::Cold | End::ColdEmpty | End::EmptyAt(_) | End::GoneAt(_) => None,
+            let own = if let End::Own(shelf) | End::OwnEmpty(shelf) = end {
+                Some(*shelf)
+            } else {
+                None
             };
             let [bay, slot, last] = ["bay", "slot", "last"].map(|name| format!("{name}{kind}"));
-            let shelf = match end {
-                End::Cold | End::ColdEmpty => COLD,
-                End::Filled | End::Own(_) | End::OwnEmpty(_) | End::EmptyAt(_) | End::GoneAt(_) => {
-                    own.unwrap_or(BAY)
-                }
-            };
+            let otherwise = if cold(end) { COLD } else { BAY };
+            let shelf = own.unwrap_or(otherwise);
             batch.writes.push(put_row(shelf, &bay, code(0)));
             batch.writes.push(put_row(SLOT, &slot, code(1)));
             batch.writes.push(put_row(SLOT, &last, code(2)));
@@ -355,14 +357,16 @@ impl Yard {
                 let from = [format!("case{kind}-%"), bay.clone()][*at].clone();
                 gone.push((["bay", "slot"][*at], from));
             }
-            for round in 0..ROUNDS {
+            let apart = *end == End::Apart;
+            let rounds = if apart { FEW } else { ROUNDS };
+            for round in 0..rounds {
                 let case = format!("case{kind}-{round}");
                 batch.writes.push(put_row(
                     CASE,
                     &case,
-                    [("label", "held".into()), ("seen", false.into())],
+                    [("label", "held".into()), ("seen", apart.into())],
                 ));
-                if *end != End::EmptyAt(0) {
+                if !matches!(end, End::EmptyAt(0) | End::Apart) {
                     let to = (shelf, bay.clone());
                     batch.links.push(linked(CASE, "bay", &case, to));
                 }
