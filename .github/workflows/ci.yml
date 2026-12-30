@@ -867,7 +867,7 @@ jobs:
 
   assurance:
     name: engine assurance
-    needs: [plan, gate, verus, runtime_controls, match_runtime_controls, batch_runtime_controls, evolution_engine_runtime_controls, evolution_cli_runtime_controls, spock]
+    needs: [plan, gate, lean, verus, runtime_controls, match_runtime_controls, batch_runtime_controls, evolution_engine_runtime_controls, evolution_cli_runtime_controls, spock]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.gate.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -936,31 +936,21 @@ jobs:
               any($paths[]; startswith($path + " ("))) and
             any($paths[]; startswith("sdks/openapi/norn-api.openapi.json ("))
           ' "$RUNNER_TEMP/sdk-journey.json"
-      - name: Install checksum-pinned Lean
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          version=4.34.1
-          digest=47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4
-          asset="lean-$version-linux.tar.zst"
-          test "$(cat verification/kernel-l1/lean-toolchain)" = "leanprover/lean4:v$version"
-          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/$asset" -o "$RUNNER_TEMP/$asset"
-          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check --status
-          mkdir -p "$RUNNER_TEMP/lean"
-          tar --zstd -xf "$RUNNER_TEMP/$asset" --strip-components=1 -C "$RUNNER_TEMP/lean"
-      - name: Prepare the locked Lean proof libraries
-        if: ${{ !cancelled() }}
-        run: PATH="$RUNNER_TEMP/lean/bin:$PATH" python3 -B verification/assurance/libraries.py prepare "$RUNNER_TEMP/assurance-libs"
-      - name: Check composition theorems and their axioms
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          PATH="$RUNNER_TEMP/lean/bin:$PATH" verification/assurance/check.sh "$RUNNER_TEMP/assurance-libs" | tee "$RUNNER_TEMP/lean.json"
       - name: Require all proof reports before assembling evidence
-        if: ${{ !cancelled() && (needs.verus.result != 'success' || needs.runtime_controls.result != 'success' || needs.match_runtime_controls.result != 'success' || needs.batch_runtime_controls.result != 'success' || needs.evolution_engine_runtime_controls.result != 'success' || needs.evolution_cli_runtime_controls.result != 'success' || needs.spock.result != 'success') }}
+        if: ${{ !cancelled() && (needs.lean.result != 'success' || needs.verus.result != 'success' || needs.runtime_controls.result != 'success' || needs.match_runtime_controls.result != 'success' || needs.batch_runtime_controls.result != 'success' || needs.evolution_engine_runtime_controls.result != 'success' || needs.evolution_cli_runtime_controls.result != 'success' || needs.spock.result != 'success') }}
         run: |
           echo "A proof job failed. The combined assessment is unavailable." >> "$GITHUB_STEP_SUMMARY"
           exit 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: engine-lean-${{ github.sha }}-${{ needs.lean.outputs.attempt }}
+          path: ${{ runner.temp }}
+      - name: Verify the Lean report from this build
+        env:
+          LEAN_SHA: ${{ needs.lean.outputs.report }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$LEAN_SHA" "$RUNNER_TEMP/lean.json" | sha256sum --check --status
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: engine-verus-${{ github.sha }}-${{ needs.verus.outputs.attempt }}
@@ -1049,6 +1039,50 @@ jobs:
             ${{ runner.temp }}/sdk-journey.json
             ${{ runner.temp }}/lean.json
             ${{ runner.temp }}/assessment.json
+          retention-days: 7
+          if-no-files-found: error
+
+  lean:
+    name: lean
+    needs: [plan]
+    outputs:
+      attempt: ${{ steps.digests.outputs.attempt }}
+      report: ${{ steps.digests.outputs.report }}
+    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # Check out this commit.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install checksum-pinned Lean
+        run: |
+          set -euo pipefail
+          version=4.34.1
+          digest=47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4
+          asset="lean-$version-linux.tar.zst"
+          test "$(cat verification/kernel-l1/lean-toolchain)" = "leanprover/lean4:v$version"
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/$asset" -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check --status
+          mkdir -p "$RUNNER_TEMP/lean"
+          tar --zstd -xf "$RUNNER_TEMP/$asset" --strip-components=1 -C "$RUNNER_TEMP/lean"
+      - name: Prepare the locked Lean proof libraries
+        run: PATH="$RUNNER_TEMP/lean/bin:$PATH" python3 -B verification/assurance/libraries.py prepare "$RUNNER_TEMP/assurance-libs"
+      - name: Check composition theorems and their axioms
+        run: |
+          set -euo pipefail
+          PATH="$RUNNER_TEMP/lean/bin:$PATH" verification/assurance/check.sh "$RUNNER_TEMP/assurance-libs" | tee "$RUNNER_TEMP/lean.json"
+      - id: digests
+        run: |
+          set -euo pipefail
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "report=$(sha256sum "$RUNNER_TEMP/lean.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-lean-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lean.json
           retention-days: 7
           if-no-files-found: error
 
@@ -1427,11 +1461,11 @@ jobs:
 
   cache:
     name: cache (${{ matrix.task }})
-    needs: [plan, core, test, verus, runtime_controls, match_runtime_controls, batch_runtime_controls, evolution_engine_runtime_controls, evolution_cli_runtime_controls, spock, assurance]
+    needs: [plan, core, test, lean, verus, runtime_controls, match_runtime_controls, batch_runtime_controls, evolution_engine_runtime_controls, evolution_cli_runtime_controls, spock, assurance]
     if: >-
       ${{
         !cancelled() && (
-          (needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.verus.result == 'success' && needs.runtime_controls.result == 'success' && needs.match_runtime_controls.result == 'success' && needs.batch_runtime_controls.result == 'success' && needs.evolution_engine_runtime_controls.result == 'success' && needs.evolution_cli_runtime_controls.result == 'success' && needs.spock.result == 'success' && needs.assurance.result == 'success' && needs.plan.outputs.is_writer == 'true') ||
+          (needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.lean.result == 'success' && needs.verus.result == 'success' && needs.runtime_controls.result == 'success' && needs.match_runtime_controls.result == 'success' && needs.batch_runtime_controls.result == 'success' && needs.evolution_engine_runtime_controls.result == 'success' && needs.evolution_cli_runtime_controls.result == 'success' && needs.spock.result == 'success' && needs.assurance.result == 'success' && needs.plan.outputs.is_writer == 'true') ||
           (needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.promoted_run_id != '')
         )
       }}
@@ -1603,7 +1637,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [plan, names, core, test, tests, studio, verus, runtime_controls, match_runtime_controls, batch_runtime_controls, evolution_engine_runtime_controls, evolution_cli_runtime_controls, spock, assurance]
+    needs: [plan, names, core, test, tests, studio, lean, verus, runtime_controls, match_runtime_controls, batch_runtime_controls, evolution_engine_runtime_controls, evolution_cli_runtime_controls, spock, assurance]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1623,6 +1657,7 @@ jobs:
           TESTS: ${{ needs.tests.result }}
           STUDIO: ${{ needs.studio.result }}
           STUDIO_CHANGED: ${{ needs.plan.outputs.studio }}
+          LEAN: ${{ needs.lean.result }}
           VERUS: ${{ needs.verus.result }}
           RUNTIME_CONTROLS: ${{ needs.runtime_controls.result }}
           MATCH_RUNTIME_CONTROLS: ${{ needs.match_runtime_controls.result }}
@@ -1639,6 +1674,7 @@ jobs:
           if [ "$EVENT" = push ] && [ "$REF_NAME" = refs/heads/main ] && [ -n "$PROMOTED_RUN_ID" ]; then
             [ "$CORE" = skipped ] || [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
             [ "$TEST" = skipped ] || [ "$TEST" = success ] || { echo "::error::test ended $TEST"; exit 1; }
+            [ "$LEAN" = skipped ] || [ "$LEAN" = success ] || { echo "::error::lean ended $LEAN"; exit 1; }
             [ "$VERUS" = skipped ] || [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
             [ "$RUNTIME_CONTROLS" = skipped ] || [ "$RUNTIME_CONTROLS" = success ] || { echo "::error::runtime_controls ended $RUNTIME_CONTROLS"; exit 1; }
             [ "$MATCH_RUNTIME_CONTROLS" = skipped ] || [ "$MATCH_RUNTIME_CONTROLS" = success ] || { echo "::error::match_runtime_controls ended $MATCH_RUNTIME_CONTROLS"; exit 1; }
@@ -1654,6 +1690,7 @@ jobs:
           [ "$TEST" = success ] || { [ "$EVENT" = pull_request ] && [ "$TEST_GROUPS" = '[]' ] && [ "$TEST" = skipped ]; } || { echo "::error::test ended $TEST"; exit 1; }
           [ "$TESTS" = success ] || { echo "::error::tests run and left out ended $TESTS"; exit 1; }
           [ "$STUDIO" = success ] || { [ "$STUDIO_CHANGED" = false ] && [ "$STUDIO" = skipped ]; } || { echo "::error::studio ended $STUDIO"; exit 1; }
+          [ "$LEAN" = success ] || { echo "::error::lean ended $LEAN"; exit 1; }
           [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
           [ "$RUNTIME_CONTROLS" = success ] || { echo "::error::runtime_controls ended $RUNTIME_CONTROLS"; exit 1; }
           [ "$MATCH_RUNTIME_CONTROLS" = success ] || { echo "::error::match_runtime_controls ended $MATCH_RUNTIME_CONTROLS"; exit 1; }
