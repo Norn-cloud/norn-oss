@@ -445,7 +445,7 @@ jobs:
       NORN_TEST_PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' && 'staging' || 'default' }}
       NORN_CI_TASK: ${{ matrix.task }}
       # Keep the lint key outside the checks- prefix used for runtime restores.
-      NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-cell' && 'cell' || matrix.task == 'checks-runtime' && 'checks' || (matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2' || matrix.task }}
+      NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-cell' && 'cell' || matrix.task == 'checks-runtime' && 'checks' || matrix.task == 'native-tests' && 'native-2' || matrix.task }}
       MOON_CACHE: ${{ needs.plan.outputs.is_writer == 'true' && 'read-write' || 'read' }}
     steps:
       - name: Start the matrix worker clock
@@ -509,6 +509,7 @@ jobs:
           restore-keys: |
             moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ env.NORN_CACHE_GROUP }}-
             ${{ matrix.task == 'checks-cell' && format('moon-2.6.8-{0}-checks-', env.NORN_CI_TOOLCHAIN) || '' }}
+            ${{ matrix.task == 'native-aux' && format('moon-2.6.8-{0}-native-2-', env.NORN_CI_TOOLCHAIN) || '' }}
       - name: Restore the tested gate for native checks
         id: native-gate
         if: >-
@@ -1479,7 +1480,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [core, native-1, native-2, checks]
+        task: [core, native-1, native-2, native-aux, checks]
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1503,16 +1504,9 @@ jobs:
             exit 0
           fi
           if [[ $TASK == native-2 ]]; then
-            if [[ -f "$dir/cache-native-tests.tar" || -f "$dir/cache-native-aux.tar" || -f "$dir/toolchain-native-tests" || -f "$dir/toolchain-native-aux" ]]; then
-              for part in native-tests native-aux; do
-                if [[ ! -f "$dir/cache-$part.tar" || ! -f "$dir/toolchain-$part" ]]; then
-                  echo "::warning::incomplete split native-2 task cache (missing $part); skipping cache save"
-                  echo "toolchain=" >> "$GITHUB_OUTPUT"
-                  exit 0
-                fi
-              done
-              archives=("$dir/cache-native-tests.tar" "$dir/cache-native-aux.tar")
-              tc_files=("$dir/toolchain-native-tests" "$dir/toolchain-native-aux")
+            if [[ -f "$dir/cache-native-tests.tar" && -f "$dir/toolchain-native-tests" ]]; then
+              archives=("$dir/cache-native-tests.tar")
+              tc_files=("$dir/toolchain-native-tests")
             elif [[ -f "$dir/cache-native-2.tar" && -f "$dir/toolchain-native-2" ]]; then
               archives=("$dir/cache-native-2.tar")
               tc_files=("$dir/toolchain-native-2")

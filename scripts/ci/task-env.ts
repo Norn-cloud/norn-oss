@@ -113,12 +113,16 @@ export function nativeCacheEnv(
   return Effect.gen(function* () {
     const cwd = opts?.cwd ?? currentProcess().cwd()
     const env = compilerReportEnv(lane, opts?.env ?? currentEnv())
-    const writer = lane.startsWith("rivet-") ? "rivet" : "features"
-    if (env.MBX_REMOTE_NAMESPACE !== "norn-oss-native-2" || lane === "rivet-test") {
+    const writer = lane === "rivet" || lane.startsWith("rivet-") ? "rivet" : "features"
+    const baseNs =
+      env.MBX_REMOTE_NAMESPACE === "norn-oss-native-aux" || env.MBX_REMOTE_NAMESPACE === "norn-oss-native-2"
+        ? env.MBX_REMOTE_NAMESPACE
+        : undefined
+    if (!baseNs) {
       return env
     }
     if (env.NORN_CI_SCOPE !== "affected") {
-      return { ...env, MBX_REMOTE_NAMESPACE: `norn-oss-native-2/${lane}` }
+      return { ...env, MBX_REMOTE_NAMESPACE: `${baseNs}/${lane}` }
     }
     const base = env.NORN_CI_BASE
     if (!base) {
@@ -131,7 +135,7 @@ export function nativeCacheEnv(
     for (const [pathspec, marker] of candidates) {
       const matched = yield* gitGrepFixed(base, marker, pathspec, cwd, env)
       if (matched) {
-        return { ...env, MBX_REMOTE_NAMESPACE: `norn-oss-native-2/${lane}` }
+        return { ...env, MBX_REMOTE_NAMESPACE: `${baseNs}/${lane}` }
       }
     }
     return env

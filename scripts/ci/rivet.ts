@@ -64,27 +64,27 @@ export function runRivetChecks(): Effect.Effect<number, AppError> {
 
             const featureSets: readonly (readonly string[])[] = [[]]
 
-            const actions = ["clippy", "doc", "test"] as const
+            const actions = ["test", "clippy", "doc"] as const
             for (const action of actions) {
               for (const extra of featureSets) {
                 let code: number
-                if (action === "clippy") {
+                if (action === "test") {
                   code = yield* withNativeCache(
-                    "rivet-clippy",
+                    "rivet",
+                    ["cargo", "test", "--locked", ...extra],
+                    { cwd: rivetCwd, env: rivetEnv },
+                  )
+                } else if (action === "clippy") {
+                  code = yield* withNativeCache(
+                    "rivet",
                     ["cargo", "clippy", "--locked", "--all-targets", ...extra, "--", "-D", "warnings"],
                     { cwd: rivetCwd, env: rivetEnv },
                   )
-                } else if (action === "doc") {
-                  code = yield* withNativeCache(
-                    "rivet-doc",
-                    ["cargo", "doc", "--locked", "--no-deps", ...extra],
-                    { cwd: rivetCwd, env: { ...rivetEnv, RUSTDOCFLAGS: "-D warnings" } },
-                  )
                 } else {
                   code = yield* withNativeCache(
-                    "rivet-test",
-                    ["cargo", "test", "--locked", ...extra],
-                    { cwd: rivetCwd, env: rivetEnv },
+                    "rivet",
+                    ["cargo", "doc", "--locked", "--no-deps", ...extra],
+                    { cwd: rivetCwd, env: { ...rivetEnv, RUSTDOCFLAGS: "-D warnings" } },
                   )
                 }
                 if (code !== 0) return code

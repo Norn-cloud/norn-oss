@@ -55,7 +55,7 @@ import {
   plan as moonCratesPlan,
   runMoonCrates,
 } from "./moon-crates.ts"
-import { stripMbxIncompatibleRustflags } from "./moon-group.ts"
+import { mbxNamespaceForGroup, stripMbxIncompatibleRustflags } from "./moon-group.ts"
 import { checksCacheEnv, nativeCacheEnv } from "./task-env.ts"
 import {
   type AppError,
@@ -940,7 +940,7 @@ describe("CacheIsolationAndTrust", () => {
           writeFile(root, "scripts/ci/task-env.ts", "export function withChecksCache(\n")
           writeFile(root, "scripts/ci/wasm-build.ts", "withChecksCache(\n")
           writeFile(root, "crates/norn-checker-wasm/moon.yml", "with-checks-cache wasm-target\n")
-          writeFile(root, "scripts/ci/rivet.ts", 'withNativeCache("rivet-clippy"\nwithNativeCache("rivet-doc"\n')
+          writeFile(root, "scripts/ci/rivet.ts", 'withNativeCache("rivet"\n')
           writeFile(root, "scripts/ci/features.ts", 'withNativeCache("datafusion-check"\n')
           yield* gitRun(root, ["add", "."])
           yield* gitRun(root, ["commit", "-qm", "seeded"])
@@ -948,11 +948,61 @@ describe("CacheIsolationAndTrust", () => {
           const hostEnoughCpus = cpuCount(currentEnv()) >= 8
 
           yield* checkProperty(
+            "mbxNamespaceForGroup isolates native-aux from native-tests, shares checks across shards, and routes aux-only native-2 to native-aux",
+            Arbitrary.all({
+              requestedGroup: literals([
+                "core",
+                "native-1",
+                "native-2",
+                "native-tests",
+                "native-aux",
+                "checks",
+                "checks-lint",
+                "checks-runtime",
+                "checks-cell",
+                "docs",
+              ]),
+              targets: Arbitrary.array(
+                literals([
+                  "scripts:native-2",
+                  "rust:tests-2",
+                  "rust:admission-doctests",
+                  "rivet-rust:check",
+                  "rust:features",
+                  "rust:clippy",
+                ]),
+                { minLength: 0, maxLength: 4 },
+              ),
+            }),
+            ({ requestedGroup, targets }) =>
+              Effect.sync(() => {
+                const ns = mbxNamespaceForGroup(requestedGroup, targets)
+                const auxNs = mbxNamespaceForGroup("native-aux", targets)
+                const testsNs = mbxNamespaceForGroup("native-tests", targets)
+                assert.notEqual(auxNs, testsNs)
+                if (requestedGroup === "checks-lint" || requestedGroup === "checks-runtime" || requestedGroup === "checks-cell") {
+                  assert.equal(ns, mbxNamespaceForGroup("checks", targets))
+                } else if (requestedGroup === "native-tests") {
+                  assert.equal(ns, "norn-oss-native-2")
+                } else if (requestedGroup === "native-aux") {
+                  assert.equal(ns, "norn-oss-native-aux")
+                } else if (requestedGroup === "native-2") {
+                  const hasTests = targets.length === 0 || targets.includes("rust:tests-2") || targets.includes("scripts:native-2")
+                  assert.equal(ns, hasTests ? testsNs : auxNs)
+                } else {
+                  assert.equal(ns, `norn-oss-${requestedGroup}`)
+                }
+              }),
+            { runs: 80 },
+          )
+
+          yield* checkProperty(
             "cache env helpers never escalate mode, leave custom namespaces alone, and split CI namespaces iff full or seeded",
             Arbitrary.all({
               kind: literals(["checks", "native"]),
               checksLane: literals(["lint", "cell", "checker", "demo", "wasm-target", "wasm-release", "wasm-cell"]),
-              nativeLane: literals(["rivet-clippy", "rivet-doc", "rivet-test", "datafusion-check"]),
+              nativeLane: literals(["rivet", "datafusion-check"]),
+              nativeBaseNs: literals(["norn-oss-native-aux", "norn-oss-native-2"]),
               namespaceKind: literals(["ci", "custom", "empty"]),
               mode: literals(["read-only", "read-write"]),
               scope: literals(["full", "affected"]),
@@ -964,7 +1014,7 @@ describe("CacheIsolationAndTrust", () => {
               Effect.gen(function* () {
                 const isChecks = c.kind === "checks"
                 const lane = isChecks ? c.checksLane : c.nativeLane
-                const ciNs = isChecks ? "norn-oss-checks" : "norn-oss-native-2"
+                const ciNs = isChecks ? "norn-oss-checks" : c.nativeBaseNs
                 const namespace = c.namespaceKind === "ci" ? ciNs : c.namespaceKind === "custom" ? "custom-ns" : ""
                 const baseVal = c.baseKind === "seeded" ? seeded : c.baseKind === "unseeded" ? unseeded : ""
                 const reportsDir = join(root, "reports")
@@ -982,7 +1032,7 @@ describe("CacheIsolationAndTrust", () => {
                 const res = yield* Effect.result(
                   isChecks ? checksCacheEnv(lane, { cwd: root, env }) : nativeCacheEnv(lane, { cwd: root, env }),
                 )
-                const needsBase = c.namespaceKind === "ci" && c.scope === "affected" && (isChecks || lane !== "rivet-test")
+                const needsBase = c.namespaceKind === "ci" && c.scope === "affected"
                 if (needsBase && c.baseKind === "missing") {
                   assert(Result.isFailure(res))
                   return
@@ -991,7 +1041,7 @@ describe("CacheIsolationAndTrust", () => {
                 const out = res.success
                 assert.equal(out.MBX_REMOTE_MODE, c.mode)
                 assert(c.presetReport ? out.MBX_STATS_REPORT === "/already/set.json" : Boolean(out.MBX_STATS_REPORT?.startsWith(`${reportsDir}/${lane}.`)))
-                const shouldSplit = c.namespaceKind === "ci" && (isChecks || lane !== "rivet-test") && (c.scope !== "affected" || c.baseKind === "seeded")
+                const shouldSplit = c.namespaceKind === "ci" && (c.scope !== "affected" || c.baseKind === "seeded")
                 assert.equal(out.MBX_REMOTE_NAMESPACE ?? "", shouldSplit ? `${ciNs}/${lane}` : namespace)
                 if (isChecks && c.namespaceKind === "ci" && (lane === "cell" || lane === "checker") && hostEnoughCpus) {
                   assert.equal(out.CARGO_TARGET_DIR, "custom-target/ci-oracles")
