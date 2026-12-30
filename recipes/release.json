@@ -13,8 +13,6 @@
   "--cfg",
   "exact_typography",
   "--cfg",
-  "exact_no_shared_streams",
-  "--cfg",
   "exact_no_lossless_changes",
   "--cfg",
   "exact_local_calls",
