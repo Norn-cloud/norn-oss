@@ -178,7 +178,7 @@
      "code": "o1",
      "reason": "bill",
      "pays_code": "",
-     "note": "",
+     "note": "n",
      "due_at": "2027-01-01T00:00:00Z",
      "amount": "60"
     }
@@ -207,7 +207,7 @@
     "input": {
      "code": "o1",
      "reason": "other",
-     "pays_code": "b1",
+     "pays_code": "",
      "note": "",
      "due_at": "2027-01-01T00:00:00Z",
      "amount": "60"
@@ -236,9 +236,9 @@
     },
     "input": {
      "code": "o1",
-     "reason": "bill",
-     "pays_code": "b1",
-     "note": "",
+     "reason": "other",
+     "pays_code": "",
+     "note": "n",
      "due_at": "2027-01-01T00:00:00Z",
      "amount": "60"
     }
@@ -266,9 +266,9 @@
     },
     "input": {
      "code": "o1",
-     "reason": "bill",
-     "pays_code": "b1",
-     "note": "",
+     "reason": "other",
+     "pays_code": "",
+     "note": "n",
      "due_at": "2027-01-01T00:00:00Z",
      "amount": "60"
     }
@@ -476,9 +476,9 @@
     },
     "input": {
      "code": "o2",
-     "reason": "bill",
-     "pays_code": "b1",
-     "note": "",
+     "reason": "other",
+     "pays_code": "",
+     "note": "n",
      "due_at": "2027-01-01T00:00:00Z",
      "amount": "60"
     }
@@ -604,9 +604,9 @@
     },
     "input": {
      "code": "o3",
-     "reason": "refund",
-     "pays_code": "b1",
-     "note": "",
+     "reason": "other",
+     "pays_code": "",
+     "note": "n",
      "due_at": "2027-01-01T00:00:00Z",
      "amount": "10"
     }
@@ -694,23 +694,6 @@
    }
   },
   {
-   "op": "get_object",
-   "type": "business.Payment",
-   "id": "p3",
-   "actor": {
-    "userId": "keeper",
-    "roles": [
-     "owner"
-    ]
-   },
-   "expect": {
-    "ok": true,
-    "fields": {
-     "is_refund": true
-    }
-   }
-  },
-  {
    "op": "action",
    "actionId": "business.open_shift",
    "idempotencyKey": "25-open_shift",
@@ -780,9 +763,9 @@
     },
     "input": {
      "code": "o4",
-     "reason": "bill",
-     "pays_code": "b1",
-     "note": "",
+     "reason": "other",
+     "pays_code": "",
+     "note": "n",
      "due_at": "2027-01-01T00:00:00Z",
      "amount": "20"
     }
@@ -810,9 +793,9 @@
     },
     "input": {
      "code": "o5",
-     "reason": "bill",
-     "pays_code": "b1",
-     "note": "",
+     "reason": "other",
+     "pays_code": "",
+     "note": "n",
      "due_at": "2027-01-01T00:00:00Z",
      "amount": "20"
     }

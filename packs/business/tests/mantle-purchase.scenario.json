@@ -1833,6 +1833,7 @@
      "debtor": "org"
     },
     "input": {
+     "draft_code": "bill",
      "code": "bill",
      "kind": "invoice",
      "invoice_date": "2089-01-02",
@@ -1846,6 +1847,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "",
        "description": "inventory",
@@ -1860,6 +1863,8 @@
        "books_as": "inventory"
       },
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "",
        "description": "inventory",
@@ -1874,6 +1879,8 @@
        "books_as": "inventory"
       },
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "",
        "description": "asset",
@@ -1888,6 +1895,8 @@
        "books_as": "asset"
       },
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "",
        "description": "asset",
@@ -1902,6 +1911,8 @@
        "books_as": "asset"
       },
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "charge",
        "item_code": "",
        "description": "freight",
@@ -1918,7 +1929,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 5,
+       "tax_position": 1,
        "category": "O",
        "rate_bps": 0,
        "base": "23795.00",
@@ -2253,6 +2264,7 @@
      "debtor": "org"
     },
     "input": {
+     "draft_code": "late",
      "code": "late",
      "kind": "invoice",
      "invoice_date": "2089-01-02",
@@ -2266,6 +2278,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "charge",
        "item_code": "",
        "description": "late_charge",
@@ -2282,7 +2296,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "O",
        "rate_bps": 0,
        "base": "50.00",
@@ -2377,6 +2391,7 @@
      "debtor": "supplier"
     },
     "input": {
+     "draft_code": "prompt",
      "code": "prompt",
      "kind": "credit_note",
      "invoice_date": "2089-01-02",
@@ -2390,6 +2405,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "charge",
        "item_code": "",
        "description": "discount",
@@ -2406,7 +2423,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "O",
        "rate_bps": 0,
        "base": "15.00",
@@ -2611,9 +2628,9 @@
     },
     "input": {
      "code": "o-p1",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "p1",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "24000"
     }

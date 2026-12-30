@@ -170,7 +170,7 @@ export const billAgreement = Norn.action(business, {
       Norn.refuseIf(ctx.invoice.status !== "issued", NotDueYet),
       Norn.refuseIf(ctx.agreement.bill_every === "never" || ctx.invoice.kind !== "invoice" || ctx.invoice.creditor.code !== ctx.agreement.provider.code || ctx.invoice.debtor.code !== ctx.agreement.receiver.code ||
         ctx.invoice.currency_code !== ctx.agreement.currency_code || ctx.invoice.net_total !== ctx.agreement.bill_amount || ctx.invoice.invoice_date < ctx.agreement.next_bill_on, NotDueYet),
-      Norn.refuseIf(ctx.invoice.agreement_code !== "" || ctx.agreement.next_bill_on > ctx.agreement.ends_on || ctx.agreement.bills >= 10000, NotDueYet),
+      Norn.refuseIf(ctx.invoice.agreement_code !== "" || ctx.invoice.order_code !== "" || ctx.agreement.next_bill_on > ctx.agreement.ends_on || ctx.agreement.bills >= 10000, NotDueYet),
     ],
     write: {
       invoice: { agreement_code: ctx.agreement.code },
@@ -272,9 +272,9 @@ export const endPrice = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.price.status !== "in_use", PriceDecided),
-      Norn.refuseIf(ctx.input.ends_at > ctx.price.ends_at || ctx.input.ends_at <= ctx.price.starts_at || (ctx.input.ends_at < ctx.now && ctx.input.ends_at !== ctx.price.ends_at), PriceStarted),
+      Norn.refuseIf(ctx.input.ends_at > ctx.price.ends_at || (ctx.price.starts_at <= ctx.now && (ctx.input.ends_at <= ctx.price.starts_at || (ctx.input.ends_at < ctx.now && ctx.input.ends_at !== ctx.price.ends_at))), PriceStarted),
     ],
-    write: { price: { status: "ended", ends_at: ctx.input.ends_at, closed_code: E.if(ctx.input.ends_at <= ctx.now, ctx.price.code, "") } },
+    write: { price: { status: "ended", ends_at: E.if(ctx.input.ends_at <= ctx.price.starts_at, ctx.price.ends_at, ctx.input.ends_at), closed_code: E.if(ctx.input.ends_at <= ctx.now || ctx.input.ends_at <= ctx.price.starts_at, ctx.price.code, "") } },
   }),
 })
 

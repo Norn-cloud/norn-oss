@@ -397,9 +397,9 @@
     },
     "input": {
      "code": "o-p3",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "p3",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "50.50"
     }
@@ -474,9 +474,9 @@
     },
     "input": {
      "code": "o-p4",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "p4",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "200.01"
     }
@@ -843,6 +843,7 @@
      "received": "mv33b"
     },
     "input": {
+     "occurred_at": null,
      "code": "mv33a",
      "received_code": "mv33b",
      "amount": "150",
@@ -872,6 +873,7 @@
      "received": "mv34b"
     },
     "input": {
+     "occurred_at": null,
      "code": "mv34a",
      "received_code": "mv34b",
      "amount": "41",
@@ -901,6 +903,7 @@
      "received": "mv35b"
     },
     "input": {
+     "occurred_at": null,
      "code": "mv35a",
      "received_code": "mv35b",
      "amount": "1",
@@ -930,6 +933,7 @@
      "received": "mv36b"
     },
     "input": {
+     "occurred_at": null,
      "code": "mv36a",
      "received_code": "mv36b",
      "amount": "1",
@@ -959,6 +963,7 @@
      "received": "mv37b"
     },
     "input": {
+     "occurred_at": null,
      "code": "mv37a",
      "received_code": "mv37b",
      "amount": "1",
@@ -1060,6 +1065,7 @@
      "received": "mv40b"
     },
     "input": {
+     "occurred_at": null,
      "code": "mv40a",
      "received_code": "mv40b",
      "amount": "5",
@@ -1149,9 +1155,9 @@
     },
     "input": {
      "code": "o-b2",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "b2",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "1000.01"
     }
@@ -1228,9 +1234,9 @@
     },
     "input": {
      "code": "o-b3",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "b3",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "400"
     }
@@ -1310,7 +1316,7 @@
    "actionId": "business.reverse_payment",
    "idempotencyKey": "50-reverse_payment",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -1386,7 +1392,7 @@
    "actionId": "business.reverse_payment",
    "idempotencyKey": "51-reverse_payment",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -1410,7 +1416,7 @@
    "actionId": "business.reverse_payment",
    "idempotencyKey": "52-reverse_payment",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -1448,6 +1454,7 @@
      "received": "mv52b"
     },
     "input": {
+     "occurred_at": null,
      "code": "mv52a",
      "received_code": "mv52b",
      "amount": "1",
@@ -1477,6 +1484,7 @@
      "received": "mv53b"
     },
     "input": {
+     "occurred_at": null,
      "code": "mv53a",
      "received_code": "mv53b",
      "amount": "1",
@@ -1618,7 +1626,7 @@
    "actionId": "business.reverse_payment",
    "idempotencyKey": "58-reverse_payment",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]

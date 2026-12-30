@@ -342,7 +342,8 @@
    },
    "input": {
     "ids": {
-     "part": "z"
+     "part": "z",
+     "product": "ring"
     },
     "input": {}
    },
@@ -362,7 +363,8 @@
    },
    "input": {
     "ids": {
-     "part": "z"
+     "part": "z",
+     "product": "ring"
     },
     "input": {}
    },
@@ -767,8 +769,213 @@
   },
   {
    "op": "action",
+   "actionId": "business.plan_material",
+   "idempotencyKey": "31-plan_material",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "part": "a",
+     "production": "x1",
+     "need": "x1a"
+    },
+    "input": {
+     "code": "x1a"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_the_maker"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_material",
+   "idempotencyKey": "32-plan_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "part": "d",
+     "production": "x1",
+     "need": "x1d"
+    },
+    "input": {
+     "code": "x1d"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_the_recipe"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_material",
+   "idempotencyKey": "33-plan_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "part": "z",
+     "production": "x1",
+     "need": "x1z"
+    },
+    "input": {
+     "code": "x1z"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_the_recipe"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_material",
+   "idempotencyKey": "34-plan_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "part": "a",
+     "production": "x1",
+     "need": "x1a"
+    },
+    "input": {
+     "code": "x1a"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_material",
+   "idempotencyKey": "35-plan_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "part": "a",
+     "production": "x1",
+     "need": "x1a"
+    },
+    "input": {
+     "code": "x1a"
+    }
+   },
+   "expect": {
+    "refusalCode": "action.id_unavailable"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_material",
+   "idempotencyKey": "36-plan_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "part": "c",
+     "production": "x1",
+     "need": "x1c"
+    },
+    "input": {
+     "code": "x1c"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_material",
+   "idempotencyKey": "37-plan_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "part": "a",
+     "production": "x2",
+     "need": "x2a"
+    },
+    "input": {
+     "code": "x2a"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.MaterialNeed",
+   "id": "x1a",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "needed": 8.4,
+     "most": 8.568
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Production",
+   "id": "x1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "parts_needed": 2,
+     "parts_planned": 2,
+     "parts_open": 2
+    }
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.cancel_production",
-   "idempotencyKey": "31-cancel_production",
+   "idempotencyKey": "38-cancel_production",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -788,7 +995,7 @@
   {
    "op": "action",
    "actionId": "business.use_material",
-   "idempotencyKey": "32-use_material",
+   "idempotencyKey": "39-use_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -797,13 +1004,14 @@
    },
    "input": {
     "ids": {
+     "need": "x2a",
      "production": "x2",
-     "part": "a",
      "stock": "metal",
      "maker": "shop",
      "movement": "u0"
     },
     "input": {
+     "happened_at": null,
      "code": "u0",
      "quantity": "1",
      "weight": "1",
@@ -817,7 +1025,7 @@
   {
    "op": "action",
    "actionId": "business.finish_production",
-   "idempotencyKey": "33-finish_production",
+   "idempotencyKey": "40-finish_production",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -832,6 +1040,7 @@
      "movement": "f0"
     },
     "input": {
+     "happened_at": null,
      "code": "f0",
      "made": "2",
      "weight_out": "0",
@@ -845,7 +1054,7 @@
   {
    "op": "action",
    "actionId": "business.use_material",
-   "idempotencyKey": "34-use_material",
+   "idempotencyKey": "41-use_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -854,13 +1063,14 @@
    },
    "input": {
     "ids": {
+     "need": "x1c",
      "production": "x1",
-     "part": "c",
      "stock": "ring",
      "maker": "shop",
      "movement": "u0"
     },
     "input": {
+     "happened_at": null,
      "code": "u0",
      "quantity": "1",
      "weight": "1",
@@ -874,7 +1084,7 @@
   {
    "op": "action",
    "actionId": "business.use_material",
-   "idempotencyKey": "35-use_material",
+   "idempotencyKey": "42-use_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -883,13 +1093,14 @@
    },
    "input": {
     "ids": {
+     "need": "x2a",
      "production": "x1",
-     "part": "d",
      "stock": "metal",
      "maker": "shop",
      "movement": "u0"
     },
     "input": {
+     "happened_at": null,
      "code": "u0",
      "quantity": "1",
      "weight": "1",
@@ -897,13 +1108,13 @@
     }
    },
    "expect": {
-    "refusalCode": "business.not_the_recipe"
+    "refusalCode": "action.target_not_found"
    }
   },
   {
    "op": "action",
    "actionId": "business.use_material",
-   "idempotencyKey": "36-use_material",
+   "idempotencyKey": "43-use_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -912,13 +1123,14 @@
    },
    "input": {
     "ids": {
+     "need": "x1a",
      "production": "x1",
-     "part": "a",
      "stock": "metal",
      "maker": "shop",
      "movement": "u0"
     },
     "input": {
+     "happened_at": null,
      "code": "u0",
      "quantity": "8.6",
      "weight": "8.6",
@@ -932,7 +1144,7 @@
   {
    "op": "action",
    "actionId": "business.use_material",
-   "idempotencyKey": "37-use_material",
+   "idempotencyKey": "44-use_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -941,13 +1153,14 @@
    },
    "input": {
     "ids": {
+     "need": "x1a",
      "production": "x1",
-     "part": "a",
      "stock": "metal",
      "maker": "shop",
      "movement": "u0"
     },
     "input": {
+     "happened_at": null,
      "code": "u0",
      "quantity": "1",
      "weight": "0",
@@ -961,7 +1174,7 @@
   {
    "op": "action",
    "actionId": "business.use_material",
-   "idempotencyKey": "38-use_material",
+   "idempotencyKey": "45-use_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -970,13 +1183,14 @@
    },
    "input": {
     "ids": {
+     "need": "x1a",
      "production": "x1",
-     "part": "a",
      "stock": "metal",
      "maker": "shop",
      "movement": "u0"
     },
     "input": {
+     "happened_at": null,
      "code": "u0",
      "quantity": "11",
      "weight": "11",
@@ -990,7 +1204,7 @@
   {
    "op": "action",
    "actionId": "business.use_material",
-   "idempotencyKey": "39-use_material",
+   "idempotencyKey": "46-use_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -999,13 +1213,14 @@
    },
    "input": {
     "ids": {
+     "need": "x1a",
      "production": "x1",
-     "part": "a",
      "stock": "metal",
      "maker": "shop",
      "movement": "u1"
     },
     "input": {
+     "happened_at": null,
      "code": "u1",
      "quantity": "8",
      "weight": "8",
@@ -1019,7 +1234,7 @@
   {
    "op": "action",
    "actionId": "business.use_material",
-   "idempotencyKey": "40-use_material",
+   "idempotencyKey": "47-use_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1028,13 +1243,14 @@
    },
    "input": {
     "ids": {
+     "need": "x1c",
      "production": "x1",
-     "part": "c",
      "stock": "stone",
      "maker": "shop",
      "movement": "u2"
     },
     "input": {
+     "happened_at": null,
      "code": "u2",
      "quantity": "2",
      "weight": "0.4",
@@ -1066,7 +1282,7 @@
   {
    "op": "action",
    "actionId": "business.cancel_production",
-   "idempotencyKey": "41-cancel_production",
+   "idempotencyKey": "48-cancel_production",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1086,7 +1302,7 @@
   {
    "op": "action",
    "actionId": "business.finish_production",
-   "idempotencyKey": "42-finish_production",
+   "idempotencyKey": "49-finish_production",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1101,6 +1317,7 @@
      "movement": "f1"
     },
     "input": {
+     "happened_at": null,
      "code": "f1",
      "made": "2",
      "weight_out": "8.4",
@@ -1114,7 +1331,7 @@
   {
    "op": "action",
    "actionId": "business.finish_production",
-   "idempotencyKey": "43-finish_production",
+   "idempotencyKey": "50-finish_production",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1129,10 +1346,11 @@
      "movement": "f1"
     },
     "input": {
+     "happened_at": null,
      "code": "f1",
      "made": "2",
      "weight_out": "8.5",
-     "loss_reason": ""
+     "loss_reason": "x"
     }
    },
    "expect": {
@@ -1142,7 +1360,7 @@
   {
    "op": "action",
    "actionId": "business.finish_production",
-   "idempotencyKey": "44-finish_production",
+   "idempotencyKey": "51-finish_production",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1157,6 +1375,7 @@
      "movement": "f1"
     },
     "input": {
+     "happened_at": null,
      "code": "f1",
      "made": "3",
      "weight_out": "8.4",
@@ -1164,13 +1383,30 @@
     }
    },
    "expect": {
-    "refusalCode": "business.weight_gained"
+    "refusalCode": "business.not_the_recipe"
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Production",
+   "id": "x1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "parts_open": 1
+    }
    }
   },
   {
    "op": "action",
    "actionId": "business.finish_production",
-   "idempotencyKey": "45-finish_production",
+   "idempotencyKey": "52-finish_production",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1185,6 +1421,36 @@
      "movement": "f1"
     },
     "input": {
+     "happened_at": null,
+     "code": "f1",
+     "made": "2",
+     "weight_out": "8.4",
+     "loss_reason": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_the_recipe"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.finish_production",
+   "idempotencyKey": "53-finish_production",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "production": "x1",
+     "stock": "ring",
+     "maker": "shop",
+     "movement": "f1"
+    },
+    "input": {
+     "happened_at": null,
      "code": "f1",
      "made": "1",
      "weight_out": "8.4",
@@ -1192,13 +1458,13 @@
     }
    },
    "expect": {
-    "refusalCode": "business.weight_gained"
+    "refusalCode": "business.not_the_recipe"
    }
   },
   {
    "op": "action",
    "actionId": "business.finish_production",
-   "idempotencyKey": "46-finish_production",
+   "idempotencyKey": "54-finish_production",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1213,6 +1479,7 @@
      "movement": "f1"
     },
     "input": {
+     "happened_at": null,
      "code": "f1",
      "made": "2",
      "weight_out": "8.3",
@@ -1220,13 +1487,13 @@
     }
    },
    "expect": {
-    "refusalCode": "business.weight_gained"
+    "refusalCode": "business.not_the_recipe"
    }
   },
   {
    "op": "action",
    "actionId": "business.finish_production",
-   "idempotencyKey": "47-finish_production",
+   "idempotencyKey": "55-finish_production",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1241,6 +1508,7 @@
      "movement": "f1"
     },
     "input": {
+     "happened_at": null,
      "code": "f1",
      "made": "2",
      "weight_out": "8.3",
@@ -1254,7 +1522,7 @@
   {
    "op": "action",
    "actionId": "business.finish_production",
-   "idempotencyKey": "48-finish_production",
+   "idempotencyKey": "56-finish_production",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1269,6 +1537,7 @@
      "movement": "f1"
     },
     "input": {
+     "happened_at": null,
      "code": "f1",
      "made": "2",
      "weight_out": "8.3",
@@ -1285,7 +1554,7 @@
    "id": "ring",
    "property": "stock_cost",
    "purpose": "check",
-   "idempotencyKey": "r49",
+   "idempotencyKey": "r57",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1317,7 +1586,7 @@
    "id": "metal",
    "property": "stock_cost",
    "purpose": "check",
-   "idempotencyKey": "r50",
+   "idempotencyKey": "r58",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1365,7 +1634,7 @@
   {
    "op": "action",
    "actionId": "business.state_book_value",
-   "idempotencyKey": "51-state_book_value",
+   "idempotencyKey": "59-state_book_value",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1389,7 +1658,7 @@
   {
    "op": "action",
    "actionId": "business.state_book_value",
-   "idempotencyKey": "52-state_book_value",
+   "idempotencyKey": "60-state_book_value",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1447,9 +1716,9 @@
   {
    "op": "action",
    "actionId": "business.reverse_movement",
-   "idempotencyKey": "53-reverse_movement",
+   "idempotencyKey": "61-reverse_movement",
    "actor": {
-    "userId": "keeper",
+    "userId": "clerk",
     "roles": [
      "owner"
     ]
@@ -1473,7 +1742,7 @@
   {
    "op": "action",
    "actionId": "business.open_production",
-   "idempotencyKey": "54-open_production",
+   "idempotencyKey": "62-open_production",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1499,8 +1768,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.use_material",
-   "idempotencyKey": "55-use_material",
+   "actionId": "business.plan_material",
+   "idempotencyKey": "63-plan_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1509,13 +1778,38 @@
    },
    "input": {
     "ids": {
-     "production": "x3",
      "part": "a",
+     "production": "x3",
+     "need": "x3a"
+    },
+    "input": {
+     "code": "x3a"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.use_material",
+   "idempotencyKey": "64-use_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "need": "x3a",
+     "production": "x3",
      "stock": "metal",
      "maker": "shop",
      "movement": "r1"
     },
     "input": {
+     "happened_at": null,
      "code": "r1",
      "quantity": "1",
      "weight": "1",
@@ -1529,7 +1823,7 @@
   {
    "op": "action",
    "actionId": "business.use_material",
-   "idempotencyKey": "56-use_material",
+   "idempotencyKey": "65-use_material",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1538,13 +1832,14 @@
    },
    "input": {
     "ids": {
+     "need": "x3a",
      "production": "x3",
-     "part": "a",
      "stock": "metal",
      "maker": "shop",
      "movement": "r0"
     },
     "input": {
+     "happened_at": null,
      "code": "r0",
      "quantity": "0.5",
      "weight": "0.5",
@@ -1558,7 +1853,7 @@
   {
    "op": "action",
    "actionId": "business.return_material",
-   "idempotencyKey": "57-return_material",
+   "idempotencyKey": "66-return_material",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1568,6 +1863,7 @@
    "input": {
     "ids": {
      "original": "r1",
+     "need": "x3a",
      "production": "x3",
      "stock": "metal",
      "maker": "shop",
@@ -1584,7 +1880,7 @@
   {
    "op": "action",
    "actionId": "business.return_material",
-   "idempotencyKey": "58-return_material",
+   "idempotencyKey": "67-return_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1594,6 +1890,7 @@
    "input": {
     "ids": {
      "original": "u1",
+     "need": "x3a",
      "production": "x3",
      "stock": "metal",
      "maker": "shop",
@@ -1610,7 +1907,7 @@
   {
    "op": "action",
    "actionId": "business.return_material",
-   "idempotencyKey": "59-return_material",
+   "idempotencyKey": "68-return_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1620,6 +1917,7 @@
    "input": {
     "ids": {
      "original": "r1",
+     "need": "x3a",
      "production": "x3",
      "stock": "metal",
      "maker": "shop",
@@ -1636,7 +1934,7 @@
   {
    "op": "action",
    "actionId": "business.return_material",
-   "idempotencyKey": "60-return_material",
+   "idempotencyKey": "69-return_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1646,6 +1944,7 @@
    "input": {
     "ids": {
      "original": "r1",
+     "need": "x3a",
      "production": "x3",
      "stock": "metal",
      "maker": "shop",
@@ -1683,7 +1982,7 @@
    "id": "metal",
    "property": "stock_cost",
    "purpose": "check",
-   "idempotencyKey": "r61",
+   "idempotencyKey": "r70",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1712,7 +2011,7 @@
   {
    "op": "action",
    "actionId": "business.state_book_value",
-   "idempotencyKey": "62-state_book_value",
+   "idempotencyKey": "71-state_book_value",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1754,7 +2053,7 @@
   {
    "op": "action",
    "actionId": "business.cancel_production",
-   "idempotencyKey": "63-cancel_production",
+   "idempotencyKey": "72-cancel_production",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1774,7 +2073,7 @@
   {
    "op": "action",
    "actionId": "business.open_production",
-   "idempotencyKey": "64-open_production",
+   "idempotencyKey": "73-open_production",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1800,8 +2099,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.use_material",
-   "idempotencyKey": "65-use_material",
+   "actionId": "business.plan_material",
+   "idempotencyKey": "74-plan_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1810,13 +2109,38 @@
    },
    "input": {
     "ids": {
-     "production": "x4",
      "part": "a",
+     "production": "x4",
+     "need": "x4a"
+    },
+    "input": {
+     "code": "x4a"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.use_material",
+   "idempotencyKey": "75-use_material",
+   "actor": {
+    "userId": "smith",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "need": "x4a",
+     "production": "x4",
      "stock": "metal",
      "maker": "shop",
      "movement": "r2"
     },
     "input": {
+     "happened_at": null,
      "code": "r2",
      "quantity": "2",
      "weight": "2",
@@ -1830,7 +2154,7 @@
   {
    "op": "action",
    "actionId": "business.scrap_production",
-   "idempotencyKey": "66-scrap_production",
+   "idempotencyKey": "76-scrap_production",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1854,7 +2178,7 @@
   {
    "op": "action",
    "actionId": "business.scrap_production",
-   "idempotencyKey": "67-scrap_production",
+   "idempotencyKey": "77-scrap_production",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1878,7 +2202,7 @@
   {
    "op": "action",
    "actionId": "business.scrap_production",
-   "idempotencyKey": "68-scrap_production",
+   "idempotencyKey": "78-scrap_production",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1902,7 +2226,7 @@
   {
    "op": "action",
    "actionId": "business.scrap_production",
-   "idempotencyKey": "69-scrap_production",
+   "idempotencyKey": "79-scrap_production",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1926,7 +2250,7 @@
   {
    "op": "action",
    "actionId": "business.scrap_production",
-   "idempotencyKey": "70-scrap_production",
+   "idempotencyKey": "80-scrap_production",
    "actor": {
     "userId": "boss",
     "roles": [

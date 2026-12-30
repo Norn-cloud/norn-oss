@@ -222,24 +222,28 @@
    "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
   },
   "mantle.facility.FacilityGroup": {
-   "state": "partial",
-   "to": "Place"
+   "state": "todo",
+   "to": "Place",
+   "why": "Places are not grouped yet."
   },
   "mantle.facility.FacilityGroupMember": {
-   "state": "partial",
-   "to": "Place"
+   "state": "todo",
+   "to": "Place",
+   "why": "Places are not grouped yet."
   },
   "mantle.facility.FacilityGroupParty": {
    "state": "todo",
    "to": "Place"
   },
   "mantle.facility.FacilityLocation": {
-   "state": "partial",
-   "to": "Place"
+   "state": "todo",
+   "to": "Place",
+   "why": "A place has no shelves yet."
   },
   "mantle.facility.FacilityLocationType": {
-   "state": "partial",
-   "to": "Place"
+   "state": "todo",
+   "to": "Place",
+   "why": "A place has no shelves yet."
   },
   "mantle.facility.FacilityNote": {
    "state": "out",
@@ -284,8 +288,9 @@
    "to": "Employment"
   },
   "mantle.humanres.employment.EmploymentBenefit": {
-   "state": "partial",
-   "to": "Employment"
+   "state": "todo",
+   "to": "Employment",
+   "why": "Benefits are not there yet. Extra pay is a line on the slip."
   },
   "mantle.humanres.employment.EmploymentLeave": {
    "state": "done",
@@ -298,7 +303,7 @@
   "mantle.humanres.employment.EmploymentPayHistory": {
    "state": "partial",
    "to": "PayRate",
-   "why": "Rates are dated and approved. The reason for a change is not kept."
+   "why": "Slips and runs are the history. Totals for the year are not kept."
   },
   "mantle.humanres.employment.EmploymentSalary": {
    "state": "done",
@@ -406,12 +411,14 @@
    "to": "PayRate"
   },
   "mantle.humanres.rate.RateAmount": {
-   "state": "done",
-   "to": "PayRate"
+   "state": "partial",
+   "to": "PayRate",
+   "why": "Pay rates of employees only. Rates for customers and suppliers are not there yet."
   },
   "mantle.ledger.account.GlAccount": {
-   "state": "done",
-   "to": "Account"
+   "state": "partial",
+   "to": "Account",
+   "why": "An account has no parent account yet."
   },
   "mantle.ledger.account.GlAccountCategory": {
    "state": "todo",
@@ -534,8 +541,9 @@
    "why": "An adjustment holds one entry, not a batch."
   },
   "mantle.marketing.campaign.MarketingCampaign": {
-   "state": "partial",
-   "to": "Request"
+   "state": "todo",
+   "to": "Request",
+   "why": "Campaigns and interests are not there yet."
   },
   "mantle.marketing.campaign.MarketingCampaignNote": {
    "state": "out",
@@ -547,8 +555,9 @@
    "to": "Request"
   },
   "mantle.marketing.contact.ContactList": {
-   "state": "done",
-   "to": "Consent"
+   "state": "partial",
+   "to": "Consent",
+   "why": "Consent is kept per person and purpose. There are no lists."
   },
   "mantle.marketing.contact.ContactListCommStatus": {
    "state": "out",
@@ -565,8 +574,9 @@
    "to": "Consent"
   },
   "mantle.marketing.segment.MarketInterest": {
-   "state": "partial",
-   "to": "Request"
+   "state": "todo",
+   "to": "Request",
+   "why": "Campaigns and interests are not there yet."
   },
   "mantle.marketing.segment.MarketSegment": {
    "state": "todo",
@@ -703,8 +713,9 @@
    "to": "Return"
   },
   "mantle.order.return.ReturnItemBilling": {
-   "state": "done",
-   "to": "Return"
+   "state": "partial",
+   "to": "Return",
+   "why": "A credit names the billed line and adds up the quantity on it. One return has one credit."
   },
   "mantle.order.return.ReturnSystemMessage": {
    "state": "out",
@@ -885,8 +896,9 @@
    "to": "Agreement"
   },
   "mantle.party.agreement.AgreementAddendum": {
-   "state": "partial",
-   "to": "Agreement"
+   "state": "todo",
+   "to": "Agreement",
+   "why": "An agreement has one set of terms and no lines yet."
   },
   "mantle.party.agreement.AgreementAssoc": {
    "state": "partial",
@@ -898,8 +910,9 @@
    "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
   },
   "mantle.party.agreement.AgreementItem": {
-   "state": "partial",
-   "to": "Agreement"
+   "state": "todo",
+   "to": "Agreement",
+   "why": "An agreement has one set of terms and no lines yet."
   },
   "mantle.party.agreement.AgreementItemEmployment": {
    "state": "todo",
@@ -907,16 +920,19 @@
    "why": "An employment does not name an agreement yet."
   },
   "mantle.party.agreement.AgreementItemGeo": {
-   "state": "partial",
-   "to": "Agreement"
+   "state": "todo",
+   "to": "Agreement",
+   "why": "An agreement has one set of terms and no lines yet."
   },
   "mantle.party.agreement.AgreementItemParty": {
-   "state": "partial",
-   "to": "Agreement"
+   "state": "todo",
+   "to": "Agreement",
+   "why": "An agreement has one set of terms and no lines yet."
   },
   "mantle.party.agreement.AgreementItemWorkEffort": {
-   "state": "partial",
-   "to": "Agreement"
+   "state": "todo",
+   "to": "Agreement",
+   "why": "An agreement has one set of terms and no lines yet."
   },
   "mantle.party.agreement.AgreementParty": {
    "state": "done",
@@ -974,8 +990,9 @@
    "to": "ContactPoint"
   },
   "mantle.party.contact.PostalAddress": {
-   "state": "done",
-   "to": "ContactPoint"
+   "state": "partial",
+   "to": "ContactPoint",
+   "why": "An address is one text and a country, without city, region or postcode."
   },
   "mantle.party.contact.TelecomNumber": {
    "state": "done",
@@ -1252,8 +1269,9 @@
    "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
   },
   "mantle.product.maintenance.AssetMaintenanceOrderItem": {
-   "state": "partial",
-   "to": "Upkeep"
+   "state": "todo",
+   "to": "Upkeep",
+   "why": "Upkeep does not name an order yet."
   },
   "mantle.product.maintenance.AssetMeter": {
    "state": "done",
@@ -1336,20 +1354,23 @@
    "to": "Item"
   },
   "mantle.product.store.ProductStorePromoCode": {
-   "state": "done",
-   "to": "Promotion"
+   "state": "partial",
+   "to": "Promotion",
+   "why": "A promotion has a code and a limit on uses, not a limit per customer."
   },
   "mantle.product.store.ProductStorePromoCodeParty": {
    "state": "todo",
    "to": "Price"
   },
   "mantle.product.store.ProductStorePromoParameter": {
-   "state": "partial",
-   "to": "Promotion"
+   "state": "todo",
+   "to": "Promotion",
+   "why": "A promotion applies to the whole order. Conditions per item are not there yet."
   },
   "mantle.product.store.ProductStorePromoProduct": {
-   "state": "partial",
-   "to": "Promotion"
+   "state": "todo",
+   "to": "Promotion",
+   "why": "A promotion applies to the whole order. Conditions per item are not there yet."
   },
   "mantle.product.store.ProductStorePromotion": {
    "state": "partial",
@@ -1443,8 +1464,9 @@
    "to": "Request"
   },
   "mantle.request.RequestWorkEffort": {
-   "state": "partial",
-   "to": "Request"
+   "state": "todo",
+   "to": "Request",
+   "why": "A request does not name the work it leads to yet."
   },
   "mantle.request.WikiPageRequest": {
    "state": "out",
@@ -1456,8 +1478,9 @@
    "to": "Request"
   },
   "mantle.request.requirement.RequirementBudgetAllocation": {
-   "state": "partial",
-   "to": "Budget"
+   "state": "todo",
+   "to": "Budget",
+   "why": "A request does not name a budget yet."
   },
   "mantle.request.requirement.RequirementOrderItem": {
    "state": "partial",
@@ -1474,8 +1497,9 @@
    "why": "A request has one item."
   },
   "mantle.request.requirement.WorkRequirementFulfillment": {
-   "state": "partial",
-   "to": "Request"
+   "state": "todo",
+   "to": "Request",
+   "why": "A request does not name the work it leads to yet."
   },
   "mantle.sales.forecast.SalesForecast": {
    "state": "partial",
@@ -1541,12 +1565,14 @@
    "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
   },
   "mantle.shipment.ShipmentItem": {
-   "state": "done",
-   "to": "Shipment"
+   "state": "partial",
+   "to": "Shipment",
+   "why": "A shipment holds whole deliveries, which name their order line. It has no lines of its own."
   },
   "mantle.shipment.ShipmentItemSource": {
-   "state": "done",
-   "to": "Shipment"
+   "state": "partial",
+   "to": "Shipment",
+   "why": "A shipment holds whole deliveries, which name their order line. It has no lines of its own."
   },
   "mantle.shipment.ShipmentPackage": {
    "state": "partial",
@@ -1616,8 +1642,9 @@
    "why": "Settings of an outside service belong to its connector."
   },
   "mantle.work.effort.Deliverable": {
-   "state": "partial",
-   "to": "Work"
+   "state": "todo",
+   "to": "Work",
+   "why": "Work has no list of results yet."
   },
   "mantle.work.effort.WikiPageWorkEffort": {
    "state": "out",

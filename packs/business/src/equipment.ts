@@ -100,13 +100,14 @@ export const writeDownMonth = Norn.action(business, {
   pins: { equipment: Equipment, period: Period },
   produces: { value: BookValue },
   input: { code: Key },
-  refusal: [EquipmentGone, FullyWorn],
+  refusal: [MissingValue, EquipmentGone, FullyWorn],
   decide: ctx => {
     const left = E.max(ctx.equipment.price - ctx.equipment.end_worth - ctx.equipment.worn, E.dec("0.00"))
     const share = E.if(ctx.equipment.months_done + 1 >= ctx.equipment.life_months, left,
       E.min(left, E.max(E.div(ctx.equipment.price - ctx.equipment.end_worth, ctx.equipment.life_months, { scale: 2, rounding: "half_even" }), cent)))
     return {
       refuse: [
+        Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
         Norn.refuseIf(ctx.equipment.status !== "in_use", EquipmentGone),
         Norn.refuseIf(left === E.dec("0.00") || ctx.equipment.months_done >= 1200 || ctx.period.closed || ctx.period.owner_code !== ctx.equipment.owner_code || E.dateAddMonths(ctx.period.first_day, 1, "clamp") !== E.addDays(ctx.period.last_day, 1) || (ctx.equipment.months_done > 0 && ctx.period.first_day <= ctx.equipment.worn_until) ||
           ctx.period.starts_at > ctx.now || ctx.period.last_day < ctx.equipment.acquired_on, FullyWorn),

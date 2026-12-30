@@ -2,7 +2,7 @@
 
 One model for how a business runs, without separate CRM, ERP, HR or finance parts. An order, its goods, invoice, money and bookkeeping are linked records.
 
-Copy it and change it. It follows Mantle's records and error rules, uses UBL ideas for invoices, and anchors every record to the core and canon interfaces.
+Copy and change it. It follows Mantle's records and error rules, uses UBL ideas for invoices, and anchors every record to the core and canon interfaces.
 
 | File | Holds |
 | --- | --- |
@@ -21,10 +21,11 @@ Costs, pay, contact details and the expected cash in a till are private. Stock c
 
 `coverage.json` lists every Mantle record type, `edge-cases.json` every Mantle error rule. Both name what is still missing.
 
-- An invoice holds up to 95 lines and 5 tax groups. Money has two decimals.
 - Goods that move without an order need an approved stock slip.
+- A bill or refund is settled in the same step that pays it.
 - Between your own companies, use one sale order. The buyer takes in what arrived.
-- Hours are entered in order.
+
+[LIMITS.md](LIMITS.md) says what it does not do.
 
 Rename things in your own `tenant` lexicon, not in the model. Add fields with an object type extension, not a copy of the record.
 

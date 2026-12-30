@@ -374,7 +374,8 @@
    },
    "input": {
     "ids": {
-     "rate": "q1"
+     "rate": "q1",
+     "employment": "e1"
     },
     "input": {}
    },
@@ -394,7 +395,8 @@
    },
    "input": {
     "ids": {
-     "rate": "q1"
+     "rate": "q1",
+     "employment": "e1"
     },
     "input": {}
    },
@@ -441,7 +443,8 @@
    },
    "input": {
     "ids": {
-     "rate": "q2"
+     "rate": "q2",
+     "employment": "e2"
     },
     "input": {}
    },
@@ -488,7 +491,8 @@
    },
    "input": {
     "ids": {
-     "rate": "q3"
+     "rate": "q3",
+     "employment": "e1"
     },
     "input": {}
    },
@@ -528,7 +532,8 @@
    },
    "input": {
     "ids": {
-     "rate": "q3"
+     "rate": "q3",
+     "employment": "e1"
     },
     "input": {
      "ends_on": "2027-01-01"
@@ -997,7 +1002,7 @@
    "input": {
     "ids": {
      "entry": "t1",
-     "employment": "e2"
+     "rate": "q2"
     },
     "input": {}
    },
@@ -1069,7 +1074,7 @@
    "input": {
     "ids": {
      "entry": "t3",
-     "employment": "e2"
+     "rate": "q2"
     },
     "input": {}
    },
@@ -1090,7 +1095,7 @@
    "input": {
     "ids": {
      "entry": "t3",
-     "employment": "e2"
+     "rate": "q2"
     },
     "input": {}
    },
@@ -1100,8 +1105,8 @@
   },
   {
    "op": "get_object",
-   "type": "business.Employment",
-   "id": "e2",
+   "type": "business.PayRate",
+   "id": "q2",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1605,7 +1610,7 @@
     "ids": {
      "slip": "s2",
      "run": "r1",
-     "employment": "e2"
+     "rate": "q2"
     },
     "input": {}
    },
@@ -1615,8 +1620,8 @@
   },
   {
    "op": "get_object",
-   "type": "business.Employment",
-   "id": "e2",
+   "type": "business.PayRate",
+   "id": "q2",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1683,8 +1688,8 @@
   },
   {
    "op": "get_object",
-   "type": "business.Employment",
-   "id": "e2",
+   "type": "business.PayRate",
+   "id": "q2",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1773,9 +1778,9 @@
     },
     "input": {
      "code": "o-y1",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "y1",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "300"
     }
@@ -2000,7 +2005,7 @@
     "ids": {
      "slip": "s1",
      "run": "r1",
-     "employment": "e1"
+     "rate": "q1"
     },
     "input": {}
    },
@@ -2319,7 +2324,7 @@
     "ids": {
      "slip": "s9",
      "run": "r1x",
-     "employment": "e2"
+     "rate": "q2"
     },
     "input": {}
    },
@@ -2482,9 +2487,9 @@
     },
     "input": {
      "code": "o-y2",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "y2",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "2931"
     }
@@ -2561,9 +2566,9 @@
     },
     "input": {
      "code": "o-y3",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "y3",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "2930"
     }
@@ -2640,9 +2645,9 @@
     },
     "input": {
      "code": "o-y4",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "y4",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "2930"
     }
@@ -3541,7 +3546,8 @@
    },
    "input": {
     "ids": {
-     "rate": "q5"
+     "rate": "q5",
+     "employment": "e3"
     },
     "input": {}
    },
@@ -3567,7 +3573,7 @@
     },
     "input": {
      "code": "r3",
-     "kind": "extra",
+     "kind": "correction",
      "currency": "USD",
      "paid_through": ""
     }
@@ -3733,9 +3739,9 @@
     },
     "input": {
      "code": "o-z1",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "z1",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "10"
     }
@@ -3812,9 +3818,9 @@
     },
     "input": {
      "code": "o-z2",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "z2",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "10"
     }
@@ -3891,9 +3897,9 @@
     },
     "input": {
      "code": "o-z3",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "z3",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "11"
     }
@@ -4446,6 +4452,7 @@
      "debtor": "other"
     },
     "input": {
+     "draft_code": "bi",
      "code": "bi",
      "kind": "invoice",
      "invoice_date": "2027-01-02",
@@ -4459,6 +4466,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "",
        "description": "hours",
@@ -4475,7 +4484,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "10.00",

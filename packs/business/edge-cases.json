@@ -28,8 +28,13 @@
   {
    "operation": "mantle.account.FinancialAccountServices.adjust#FinancialAccount",
    "says": "Error adjusting financial account ${ec.resource.expand('FinancialAccountNameTemplate','',financialAccount)}, pre balance ${preBalance} and post balance ${postBalance} differ by ${differAmount} and not",
-   "state": "impossible",
-   "why": "A balance and its event are written together or not at all."
+   "state": "handled",
+   "in": [
+    "accept_shift",
+    "move_money",
+    "reverse_payment"
+   ],
+   "why": "A bank balance and its event are written together. A till changes its balance when the shift is accepted. Cards keep their own balance."
   },
   {
    "operation": "mantle.account.FinancialAccountServices.deposit#FinancialAccount",
@@ -44,24 +49,33 @@
   {
    "operation": "mantle.account.FinancialAccountServices.deposit#FinancialAccount",
    "says": "Error adjusting financial account ${ec.resource.expand('FinancialAccountNameTemplate','',financialAccount)}, pre balance ${preBalance} and post balance ${postBalance} differ by ${differAmount} and not",
-   "state": "impossible",
-   "why": "A balance and its event are written together or not at all."
+   "state": "handled",
+   "in": [
+    "accept_shift",
+    "move_money",
+    "reverse_payment"
+   ],
+   "why": "A bank balance and its event are written together. A till changes its balance when the shift is accepted. Cards keep their own balance."
   },
   {
    "operation": "mantle.account.FinancialAccountServices.withdraw#FinancialAccount",
    "says": "Cannot withdraw negative amount ${amount}, do a deposit instead",
    "state": "handled",
    "in": [
-    "record_payment",
-    "move_money",
-    "pay_at_till"
-   ]
+    "request_payout"
+   ],
+   "why": "Taking money in and paying it out are separate steps, and neither takes a negative amount."
   },
   {
    "operation": "mantle.account.FinancialAccountServices.withdraw#FinancialAccount",
    "says": "Error withdrawing from financial account ${ec.resource.expand('FinancialAccountNameTemplate','',financialAccount)}, pre balance ${preBalance} and post balance ${postBalance} differ by ${differAmount} ",
-   "state": "impossible",
-   "why": "A balance and its event are written together or not at all."
+   "state": "handled",
+   "in": [
+    "accept_shift",
+    "move_money",
+    "reverse_payment"
+   ],
+   "why": "A bank balance and its event are written together. A till changes its balance when the shift is accepted. Cards keep their own balance."
   },
   {
    "operation": "mantle.account.FinancialAccountServices.transfer#FinancialAccount",
@@ -86,8 +100,11 @@
   {
    "operation": "mantle.account.FinancialAccountServices.transfer#FinancialAccount",
    "says": "${withdrawOut.responseMessage}",
-   "state": "impossible",
-   "why": "The engine refuses an action whose record does not exist."
+   "state": "handled",
+   "in": [
+    "move_money"
+   ],
+   "why": "A transfer needs enough money in the first account."
   },
   {
    "operation": "mantle.account.FinancialAccountServices.reverse#FinancialAccountTrans",
@@ -100,8 +117,13 @@
   {
    "operation": "mantle.account.FinancialAccountServices.reverse#FinancialAccountTrans",
    "says": "Error withdrawing from financial account ${ec.resource.expand('FinancialAccountNameTemplate','',financialAccount)}, pre balance ${preBalance} and post balance ${postBalance} differ by ${differAmount} ",
-   "state": "impossible",
-   "why": "A balance and its event are written together or not at all."
+   "state": "handled",
+   "in": [
+    "accept_shift",
+    "move_money",
+    "reverse_payment"
+   ],
+   "why": "A bank balance and its event are written together. A till changes its balance when the shift is accepted. Cards keep their own balance."
   },
   {
    "operation": "mantle.account.FinancialAccountServices.authorize#FinancialAccount",
@@ -799,14 +821,17 @@
    "says": "Cannot process refund payment ${paymentId} with status ${refundPayment.status?.description}, must be Promised or Authorized",
    "state": "handled",
    "in": [
-    "apply_refund"
-   ]
+    "money_back"
+   ],
+   "why": "Only an approved payout can be paid."
   },
   {
    "operation": "mantle.account.PaymentServices.refund#SinglePayment",
    "says": "From Party ${refundPayment.fromPartyId} on refund payment ${refundPaymentId} does not match To Party ${payment.toPartyId} on original payment ${paymentId}",
    "state": "handled",
    "in": [
+    "money_back",
+    "money_back_at_till",
     "apply_refund"
    ]
   },
@@ -815,6 +840,8 @@
    "says": "To Party ${refundPayment.toPartyId} on refund payment ${refundPaymentId} does not match From Party ${payment.fromPartyId} on original payment ${paymentId}",
    "state": "handled",
    "in": [
+    "money_back",
+    "money_back_at_till",
     "apply_refund"
    ]
   },
@@ -823,6 +850,8 @@
    "says": "Cannot refund payment ${paymentId}, because it is not delivered (captured). The payment is authorized, so try a release (void) instead of a refund.",
    "state": "handled",
    "in": [
+    "money_back",
+    "money_back_at_till",
     "apply_refund"
    ]
   },
@@ -831,6 +860,8 @@
    "says": "Cannot refund payment ${paymentId}, must be delivered (captured) or confirmed paid",
    "state": "handled",
    "in": [
+    "money_back",
+    "money_back_at_till",
     "apply_refund"
    ]
   },
@@ -839,6 +870,8 @@
    "says": "Refund amount cannot be zero",
    "state": "handled",
    "in": [
+    "money_back",
+    "money_back_at_till",
     "apply_refund"
    ]
   },
@@ -847,6 +880,8 @@
    "says": "Refund amount ${amount} is greater than refundable amount ${refundRemaining} for payment ${paymentId} (original amount ${payment.amount}, other refunds ${otherRefundTotal})",
    "state": "handled",
    "in": [
+    "money_back",
+    "money_back_at_till",
     "apply_refund"
    ]
   },
@@ -921,7 +956,7 @@
    "says": "Bank account ${paymentMethodId} transaction ${fitId} is already reconciled, not setting no reconcile",
    "state": "handled",
    "in": [
-    "match_record"
+    "set_aside_record"
    ]
   },
   {
@@ -1024,7 +1059,10 @@
    "says": "Not processing pay for period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}, already closed.",
    "state": "handled",
    "in": [
-    "open_run"
+    "open_run",
+    "add_slip",
+    "approve_run",
+    "state_pay"
    ]
   },
   {
@@ -1036,8 +1074,8 @@
   {
    "operation": "mantle.humanres.PayrollServices.reopen#PayrollPeriod",
    "says": "Found ${approvedCount} invoices in Approved or later status, cannot re-open period",
-   "state": "impossible",
-   "why": "An approved pay run never goes back to open."
+   "state": "later",
+   "why": "A payroll period can be reopened while it has approved pay runs. The runs themselves stay approved."
   },
   {
    "operation": "mantle.humanres.PayrollServices.process#EmploymentPay",
@@ -1122,9 +1160,7 @@
    "says": "Found more than one accounting transaction for Asset Issuance ${assetIssuanceId}, may already be reversed, not posting reverse transaction.",
    "state": "handled",
    "in": [
-    "post_movement",
-    "post_payment",
-    "post_allocation"
+    "post_movement_reversal"
    ]
   },
   {
@@ -1797,10 +1833,8 @@
   {
    "operation": "mantle.order.OrderServices.cancel#OrderItem",
    "says": "Item ${orderItemSeqId} is not a product type item, not closing",
-   "state": "handled",
-   "in": [
-    "confirm_service"
-   ]
+   "state": "impossible",
+   "why": "A line of any kind can be cancelled. The service and the goods lines follow the same rule."
   },
   {
    "operation": "mantle.order.OrderServices.cancel#OrderItem",
@@ -1849,10 +1883,8 @@
   {
    "operation": "mantle.order.OrderServices.reject#OrderItem",
    "says": "Item ${orderItemSeqId} is not a product type item, not rejecting",
-   "state": "handled",
-   "in": [
-    "confirm_service"
-   ]
+   "state": "impossible",
+   "why": "A line of any kind can be cancelled. The service and the goods lines follow the same rule."
   },
   {
    "operation": "mantle.order.OrderServices.reject#OrderItem",
@@ -1984,7 +2016,7 @@
     "request_return",
     "issue_return_credit"
    ],
-   "why": "The return is limited by what was delivered, the credit by what was billed."
+   "why": "The return is limited by what was delivered, the credit by the billed line."
   },
   {
    "operation": "mantle.order.ReturnServices.add#OrderItemToReturn",
@@ -1994,7 +2026,7 @@
     "request_return",
     "issue_return_credit"
    ],
-   "why": "The return is limited by what was delivered, the credit by what was billed."
+   "why": "The return is limited by what was delivered, the credit by the billed line."
   },
   {
    "operation": "mantle.order.ReturnServices.cancel#ReturnItem",
@@ -2043,20 +2075,14 @@
   {
    "operation": "mantle.order.ReturnServices.resell#Shipment",
    "says": "Shipment ${shipmentId} is not a Sales shipment",
-   "state": "handled",
-   "in": [
-    "request_return",
-    "fail_delivery"
-   ]
+   "state": "out",
+   "why": "Goods that come back are received and sold again on a new order. One step for both is left out."
   },
   {
    "operation": "mantle.order.ReturnServices.resell#Shipment",
    "says": "Shipment ${shipmentId} is not in the Packed or Shipped status",
-   "state": "handled",
-   "in": [
-    "request_return",
-    "fail_delivery"
-   ]
+   "state": "out",
+   "why": "Goods that come back are received and sold again on a new order. One step for both is left out."
   },
   {
    "operation": "mantle.other.BudgetReportServices.run#BudgetExpenseDetailReport",
@@ -2190,11 +2216,8 @@
   {
    "operation": "mantle.party.TimeServices.create#TimePeriod",
    "says": "With no previousPeriodId or nextPeriodId must specify timePeriodTypeId",
-   "state": "handled",
-   "in": [
-    "open_first_period",
-    "open_next_period"
-   ]
+   "state": "later",
+   "why": "Periods have no kind yet."
   },
   {
    "operation": "mantle.party.TimeServices.create#TimePeriod",
@@ -2446,14 +2469,18 @@
   {
    "operation": "mantle.product.AssetServices.issue#AssetToWorkEffort",
    "says": "Not issuing Asset [${assetId}], Product ${ec.resource.expand('ProductNameTemplate','',product)} is not a product to consume",
-   "state": "later",
-   "why": "A recipe does not limit what a production may use."
+   "state": "handled",
+   "in": [
+    "plan_material",
+    "use_material"
+   ],
+   "why": "Only a material of the recipe can be planned and used."
   },
   {
    "operation": "mantle.product.AssetServices.issue#AssetToWorkEffort",
    "says": "Not issuing Asset [${assetId}], Origin Facility ${ec.resource.expand('FacilityNameTemplate','',facility)} is not an origin facility",
    "state": "later",
-   "why": "A recipe does not limit what a production may use."
+   "why": "A production does not name its place yet."
   },
   {
    "operation": "mantle.product.AssetServices.issue#AnyAssetForShipmentItemSource",
@@ -2478,36 +2505,33 @@
    "says": "Quantity to cancel ${quantityToCancel} is greater than quantity ${assetIssuance.quantity} for asset issuance ${assetIssuanceId}",
    "state": "handled",
    "in": [
-    "reverse_movement",
-    "receive_return"
-   ]
+    "undo_order_movement"
+   ],
+   "why": "The whole delivery is undone. Part of it comes back as a return."
   },
   {
    "operation": "mantle.product.AssetServices.cancel#AssetIssuance",
    "says": "Cannot cancel issuance ${assetIssuanceId}, already on invoice ${assetIssuance.invoiceId}",
-   "state": "handled",
-   "in": [
-    "reverse_movement",
-    "receive_return"
-   ]
+   "state": "later",
+   "why": "Undoing a delivery does not look at the invoice. A billed delivery needs a credit note by hand."
   },
   {
    "operation": "mantle.product.AssetServices.cancel#AssetIssuance",
    "says": "No prior Owner Party for Asset ${asset.assetId} while canceling issuance ${assetIssuanceId}, leaving current owner",
    "state": "handled",
    "in": [
-    "reverse_movement",
-    "receive_return"
-   ]
+    "undo_order_movement"
+   ],
+   "why": "The whole delivery is undone. Part of it comes back as a return."
   },
   {
    "operation": "mantle.product.AssetServices.cancel#AssetIssuance",
    "says": "No prior Status for Asset ${asset.assetId} while canceling issuance ${assetIssuanceId}, leaving current status",
    "state": "handled",
    "in": [
-    "reverse_movement",
-    "receive_return"
-   ]
+    "undo_order_movement"
+   ],
+   "why": "The whole delivery is undone. Part of it comes back as a return."
   },
   {
    "operation": "mantle.product.AssetServices.receive#Asset",
@@ -3011,7 +3035,7 @@
    "says": "Cannot pack Shipment ${shipmentId} in status ${shipment.status?.description ?: shipment.statusId}",
    "state": "handled",
    "in": [
-    "open_shipment"
+    "pack_goods"
    ]
   },
   {
@@ -3090,7 +3114,6 @@
    "says": "Cannot pack Shipment ${shipmentId} in status ${shipment.status?.description ?: shipment.statusId}",
    "state": "handled",
    "in": [
-    "finish_production",
     "use_material"
    ]
   },
@@ -3099,6 +3122,7 @@
    "says": "No assembly product found for component ${ec.resource.expand('ProductNameTemplate', null, componentProduct)} on Shipment ${shipmentId}",
    "state": "handled",
    "in": [
+    "plan_material",
     "use_material"
    ],
    "why": "A material must be in the recipe of the product."
@@ -3108,6 +3132,7 @@
    "says": "Assembly product ${ec.resource.expand('ProductNameTemplate', null, assemblyProduct)} not found on Shipment ${shipmentId}",
    "state": "handled",
    "in": [
+    "plan_material",
     "use_material"
    ],
    "why": "A material must be in the recipe of the product."
@@ -3117,6 +3142,7 @@
    "says": "Product ${ec.resource.expand('ProductNameTemplate', null, componentProduct)} is not a component of assembly product ${ec.resource.expand('ProductNameTemplate', null, assemblyProduct)}",
    "state": "handled",
    "in": [
+    "plan_material",
     "use_material"
    ],
    "why": "A material must be in the recipe of the product."
@@ -3126,7 +3152,6 @@
    "says": "Asset ${assetId} not found, not packing",
    "state": "handled",
    "in": [
-    "finish_production",
     "use_material"
    ]
   },
@@ -3135,7 +3160,6 @@
    "says": "Asset product ${asset.productId} is not the same as shipment assembly component ${ec.resource.expand('ProductNameTemplate', null, componentProduct)}, not packing",
    "state": "handled",
    "in": [
-    "finish_production",
     "use_material"
    ]
   },
@@ -3144,7 +3168,6 @@
    "says": "Quantity specified ${ec.l10n.format(quantity, null)} is greater than asset ${assetId} quantity on hand ${ec.l10n.format(asset.quantityOnHandTotal, null)}, not packing",
    "state": "handled",
    "in": [
-    "finish_production",
     "use_material"
    ]
   },
@@ -3153,16 +3176,15 @@
    "says": "Already packed, assembly has ${ec.l10n.format(assemblyQuantity, null)} out of ${ec.l10n.format(shipmentTotalQuantity, null)} of component ${ec.resource.expand('ProductNameTemplate', null, componentPro",
    "state": "handled",
    "in": [
-    "finish_production",
     "use_material"
-   ]
+   ],
+   "why": "Use is added up per material and compared with the recipe."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
    "says": "Could not pack and issue ${quantityRemaining} of ${quantity}, inventory not available, not packing (component ${productId} assemblies ${allAssemblyProductIds})",
    "state": "handled",
    "in": [
-    "finish_production",
     "use_material"
    ]
   },
@@ -3339,20 +3361,14 @@
   {
    "operation": "mantle.work.ManufacturingServices.create#ShipmentAssemblyWorkEffort",
    "says": "Assembly Task ${shipment.assemblyWorkEffortId} already exists for Shipment ${shipmentId}",
-   "state": "handled",
-   "in": [
-    "finish_production",
-    "use_material"
-   ]
+   "state": "later",
+   "why": "A production does not name the shipment it is made for."
   },
   {
    "operation": "mantle.work.ManufacturingServices.create#ShipmentAssemblyWorkEffort",
    "says": "Not creating Assembly Task for Shipment ${shipmentId} with no Pick Assembly products",
-   "state": "handled",
-   "in": [
-    "finish_production",
-    "use_material"
-   ]
+   "state": "later",
+   "why": "A production does not name the shipment it is made for."
   },
   {
    "operation": "mantle.work.ManufacturingServices.breakDown#Assembly",
@@ -3497,7 +3513,7 @@
    "in": [
     "enter_time"
    ],
-   "why": "The day must be inside the employment. The person record itself is not checked."
+   "why": "The person must be active and the day inside the employment."
   },
   {
    "operation": "mantle.work.TimeServices.store#TimeEntry",
@@ -3532,10 +3548,8 @@
   {
    "operation": "mantle.work.TimeServices.delete#TimeEntry",
    "says": "Cannot delete time entry ${timeEntryId}. Found child Time Entry.",
-   "state": "handled",
-   "in": [
-    "refuse_time"
-   ]
+   "state": "impossible",
+   "why": "Hours have no hours below them."
   },
   {
    "operation": "mantle.work.TimeServices.store#TimeEntryWorkEffort",
@@ -3555,7 +3569,8 @@
    "state": "handled",
    "in": [
     "enter_time"
-   ]
+   ],
+   "why": "The person must be active and the day inside the employment."
   },
   {
    "operation": "mantle.work.TimeServices.store#WorkEffortPartyTime",

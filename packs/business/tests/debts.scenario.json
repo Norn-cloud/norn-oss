@@ -226,9 +226,9 @@
     },
     "input": {
      "code": "o-y1",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "y1",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "1000"
     }
@@ -305,9 +305,9 @@
     },
     "input": {
      "code": "o-y2",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "y2",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "300"
     }
@@ -1321,7 +1321,7 @@
    "actionId": "business.set_aside_record",
    "idempotencyKey": "45-set_aside_record",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -1343,7 +1343,7 @@
    "actionId": "business.set_aside_record",
    "idempotencyKey": "46-set_aside_record",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -1419,6 +1419,7 @@
      "debtor": "client"
     },
     "input": {
+     "draft_code": "v1",
      "code": "v1",
      "kind": "invoice",
      "invoice_date": "2027-01-02",
@@ -1432,6 +1433,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "",
        "description": "x",
@@ -1448,7 +1451,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "O",
        "rate_bps": 0,
        "base": "100.00",
@@ -1500,6 +1503,7 @@
      "debtor": "client"
     },
     "input": {
+     "draft_code": "v2",
      "code": "v2",
      "kind": "invoice",
      "invoice_date": "2027-01-02",
@@ -1513,6 +1517,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "",
        "description": "x",
@@ -1529,7 +1535,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "O",
        "rate_bps": 0,
        "base": "80.00",
@@ -1695,7 +1701,7 @@
     }
    },
    "expect": {
-    "refusalCode": "action.write.unique_conflict"
+    "refusalCode": "business.more_than_open"
    }
   },
   {
@@ -1883,6 +1889,7 @@
      "debtor": "firm"
     },
     "input": {
+     "draft_code": "n1",
      "code": "n1",
      "kind": "credit_note",
      "invoice_date": "2027-01-02",
@@ -1896,6 +1903,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "",
        "description": "x",
@@ -1912,7 +1921,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "O",
        "rate_bps": 0,
        "base": "20.00",
@@ -2080,7 +2089,7 @@
    "actionId": "business.reverse_payment",
    "idempotencyKey": "68-reverse_payment",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -2550,6 +2559,7 @@
      "payment": "a1"
     },
     "input": {
+     "explanation": "n",
      "code": "a1",
      "is_refund": false,
      "method": "card"
@@ -2578,6 +2588,7 @@
      "payment": "a1"
     },
     "input": {
+     "explanation": "n",
      "code": "a1",
      "is_refund": false,
      "method": "card"
@@ -2606,6 +2617,7 @@
      "payment": "a1"
     },
     "input": {
+     "explanation": "n",
      "code": "a1",
      "is_refund": false,
      "method": "card"
@@ -2634,6 +2646,7 @@
      "payment": "a2"
     },
     "input": {
+     "explanation": "n",
      "code": "a2",
      "is_refund": false,
      "method": "card"
@@ -2681,6 +2694,7 @@
      "payment": "a2"
     },
     "input": {
+     "explanation": "n",
      "code": "a2",
      "is_refund": false,
      "method": "card"
@@ -2780,9 +2794,9 @@
     },
     "input": {
      "code": "o-v1",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "v1",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "50"
     }
@@ -3189,7 +3203,7 @@
    "actionId": "business.reverse_payment",
    "idempotencyKey": "104-reverse_payment",
    "actor": {
-    "userId": "keeper",
+    "userId": "clerk",
     "roles": [
      "owner"
     ]

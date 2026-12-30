@@ -127,34 +127,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.open_cash_account",
-   "idempotencyKey": "6-open_cash_account",
-   "actor": {
-    "userId": "keeper",
-    "roles": [
-     "owner"
-    ]
-   },
-   "input": {
-    "ids": {
-     "account": "b-north",
-     "owner": "north"
-    },
-    "input": {
-     "code": "b-north",
-     "display_name": "north",
-     "kind": "bank",
-     "currency": "USD"
-    }
-   },
-   "expect": {
-    "assertReceipt": true
-   }
-  },
-  {
-   "op": "action",
    "actionId": "business.open_stock",
-   "idempotencyKey": "7-open_stock",
+   "idempotencyKey": "6-open_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -181,34 +155,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.open_cash_account",
-   "idempotencyKey": "8-open_cash_account",
-   "actor": {
-    "userId": "keeper",
-    "roles": [
-     "owner"
-    ]
-   },
-   "input": {
-    "ids": {
-     "account": "b-south",
-     "owner": "south"
-    },
-    "input": {
-     "code": "b-south",
-     "display_name": "south",
-     "kind": "bank",
-     "currency": "USD"
-    }
-   },
-   "expect": {
-    "assertReceipt": true
-   }
-  },
-  {
-   "op": "action",
    "actionId": "business.open_stock",
-   "idempotencyKey": "9-open_stock",
+   "idempotencyKey": "7-open_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -236,7 +184,7 @@
   {
    "op": "action",
    "actionId": "business.request_slip",
-   "idempotencyKey": "10-request_slip",
+   "idempotencyKey": "8-request_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -266,7 +214,7 @@
   {
    "op": "action",
    "actionId": "business.approve_slip",
-   "idempotencyKey": "11-approve_slip",
+   "idempotencyKey": "9-approve_slip",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -286,7 +234,7 @@
   {
    "op": "action",
    "actionId": "business.receive_stock",
-   "idempotencyKey": "12-receive_stock",
+   "idempotencyKey": "10-receive_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -312,7 +260,7 @@
   {
    "op": "action",
    "actionId": "business.request_order",
-   "idempotencyKey": "13-request_order",
+   "idempotencyKey": "11-request_order",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -355,7 +303,7 @@
   {
    "op": "action",
    "actionId": "business.promise_order",
-   "idempotencyKey": "14-promise_order",
+   "idempotencyKey": "12-promise_order",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -375,7 +323,7 @@
   {
    "op": "action",
    "actionId": "business.deliver_sale",
-   "idempotencyKey": "15-deliver_sale",
+   "idempotencyKey": "13-deliver_sale",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -384,7 +332,7 @@
    },
    "input": {
     "ids": {
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "order": "so",
      "stock": "c-north",
      "provider": "north",
@@ -404,7 +352,7 @@
   {
    "op": "action",
    "actionId": "business.receive_sale",
-   "idempotencyKey": "16-receive_sale",
+   "idempotencyKey": "14-receive_sale",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -413,7 +361,7 @@
    },
    "input": {
     "ids": {
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "order": "so",
      "stock": "c-south",
      "provider": "north",
@@ -421,6 +369,7 @@
      "movement": "m2"
     },
     "input": {
+     "happened_at": null,
      "code": "m2",
      "quantity": "6",
      "landed_cost": "1",
@@ -433,8 +382,34 @@
   },
   {
    "op": "action",
+   "actionId": "business.open_cash_account",
+   "idempotencyKey": "15-open_cash_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "b-north",
+     "owner": "north"
+    },
+    "input": {
+     "code": "b-north",
+     "display_name": "north",
+     "kind": "bank",
+     "currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.open_first_period",
-   "idempotencyKey": "17-open_first_period",
+   "idempotencyKey": "16-open_first_period",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -453,6 +428,32 @@
      "first_day": "2020-01-01",
      "last_day": "2099-12-31",
      "timezone": "Africa/Cairo"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_cash_account",
+   "idempotencyKey": "17-open_cash_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "b-south",
+     "owner": "south"
+    },
+    "input": {
+     "code": "b-south",
+     "display_name": "south",
+     "kind": "bank",
+     "currency": "USD"
     }
    },
    "expect": {
@@ -533,7 +534,7 @@
    },
    "input": {
     "ids": {
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "order": "so",
      "stock": "c-south",
      "provider": "north",
@@ -541,6 +542,7 @@
      "movement": "m2"
     },
     "input": {
+     "happened_at": null,
      "code": "m2",
      "quantity": "7",
      "landed_cost": "1",
@@ -563,7 +565,7 @@
    },
    "input": {
     "ids": {
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "order": "so",
      "stock": "c-north",
      "provider": "north",
@@ -571,6 +573,7 @@
      "movement": "m2"
     },
     "input": {
+     "happened_at": null,
      "code": "m2",
      "quantity": "6",
      "landed_cost": "1",
@@ -593,7 +596,7 @@
    },
    "input": {
     "ids": {
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "order": "so",
      "stock": "c-south",
      "provider": "north",
@@ -601,6 +604,7 @@
      "movement": "m2"
     },
     "input": {
+     "happened_at": null,
      "code": "m2",
      "quantity": "4",
      "landed_cost": "1",
@@ -623,7 +627,7 @@
    },
    "input": {
     "ids": {
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "order": "so",
      "stock": "c-south",
      "provider": "north",
@@ -631,6 +635,7 @@
      "movement": "m3"
     },
     "input": {
+     "happened_at": null,
      "code": "m3",
      "quantity": "3",
      "landed_cost": "1",
@@ -653,7 +658,7 @@
    },
    "input": {
     "ids": {
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "order": "so",
      "stock": "c-south",
      "provider": "north",
@@ -661,6 +666,7 @@
      "movement": "m3"
     },
     "input": {
+     "happened_at": null,
      "code": "m3",
      "quantity": "2",
      "landed_cost": "1",
@@ -706,7 +712,7 @@
   {
    "op": "get_object",
    "type": "business.OrderLine",
-   "id": "64d792c61d5020376d831f92e317ef73",
+   "id": "fc3649aaf7e32965affb4d08aed00dac",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -756,6 +762,7 @@
      "debtor": "south"
     },
     "input": {
+     "draft_code": "v",
      "code": "v",
      "kind": "invoice",
      "invoice_date": "2027-01-02",
@@ -769,6 +776,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
        "description": "",
@@ -785,7 +794,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "48.00",
@@ -870,9 +879,9 @@
     },
     "input": {
      "code": "o-s1",
-     "reason": "bill",
+     "reason": "other",
      "pays_code": "s1",
-     "note": "",
+     "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "48"
     }
@@ -1235,7 +1244,7 @@
    "actionId": "business.reverse_payment",
    "idempotencyKey": "42-reverse_payment",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -1766,7 +1775,7 @@
    },
    "input": {
     "ids": {
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "order": "so",
      "provider": "south",
      "receiver": "north",
@@ -1818,7 +1827,7 @@
    "input": {
     "ids": {
      "goods_return": "g1",
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "original": "m1",
      "stock": "c-north",
      "provider": "south",
@@ -1848,7 +1857,7 @@
    "input": {
     "ids": {
      "goods_return": "g1",
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "stock": "c-north",
      "provider": "south",
      "receiver": "north",
@@ -1875,7 +1884,7 @@
    "input": {
     "ids": {
      "goods_return": "g1",
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "stock": "c-south",
      "provider": "south",
      "receiver": "north",
@@ -1902,7 +1911,7 @@
    "input": {
     "ids": {
      "goods_return": "g1",
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "stock": "c-south",
      "provider": "south",
      "receiver": "north",
@@ -1929,7 +1938,7 @@
    "input": {
     "ids": {
      "goods_return": "g1",
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "original": "m1",
      "stock": "c-north",
      "provider": "south",
@@ -1983,7 +1992,7 @@
   {
    "op": "get_object",
    "type": "business.OrderLine",
-   "id": "64d792c61d5020376d831f92e317ef73",
+   "id": "fc3649aaf7e32965affb4d08aed00dac",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2011,7 +2020,7 @@
    },
    "input": {
     "ids": {
-     "line": "64d792c61d5020376d831f92e317ef73",
+     "line": "fc3649aaf7e32965affb4d08aed00dac",
      "order": "so",
      "stock": "c-south",
      "provider": "north",
@@ -2019,6 +2028,7 @@
      "movement": "b4"
     },
     "input": {
+     "happened_at": null,
      "code": "b4",
      "quantity": "1",
      "landed_cost": "1",

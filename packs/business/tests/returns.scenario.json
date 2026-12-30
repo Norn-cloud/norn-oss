@@ -2510,12 +2510,13 @@
      "debtor": "client"
     },
     "input": {
+     "draft_code": "inv",
      "code": "inv",
      "kind": "invoice",
      "invoice_date": "2027-01-02",
      "due_date": "2027-02-01",
      "buyer_reference": "",
-     "order_code": "",
+     "order_code": "so",
      "corrects_code": "",
      "returns_code": "",
      "currency": "USD",
@@ -2523,6 +2524,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
        "description": "",
@@ -2539,7 +2542,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "100.00",
@@ -2556,8 +2559,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.issue_invoice",
-   "idempotencyKey": "90-issue_invoice",
+   "actionId": "business.issue_order_invoice",
+   "idempotencyKey": "90-issue_order_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2566,7 +2569,8 @@
    },
    "input": {
     "ids": {
-     "invoice": "inv"
+     "invoice": "inv",
+     "order": "so"
     },
     "input": {}
    },
@@ -2591,12 +2595,13 @@
      "debtor": "shop"
     },
     "input": {
+     "draft_code": "cn2",
      "code": "cn2",
      "kind": "credit_note",
      "invoice_date": "2027-01-02",
      "due_date": "2027-02-01",
      "buyer_reference": "",
-     "order_code": "",
+     "order_code": "so",
      "corrects_code": "inv",
      "returns_code": "",
      "currency": "USD",
@@ -2604,6 +2609,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
        "description": "",
@@ -2620,7 +2627,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "1.00",
@@ -2637,8 +2644,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.issue_credit_note",
-   "idempotencyKey": "92-issue_credit_note",
+   "actionId": "business.issue_order_credit",
+   "idempotencyKey": "92-issue_order_credit",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2648,7 +2655,8 @@
    "input": {
     "ids": {
      "invoice": "cn2",
-     "original": "inv"
+     "original": "inv",
+     "order": "so"
     },
     "input": {}
    },
@@ -2673,12 +2681,13 @@
      "debtor": "shop"
     },
     "input": {
+     "draft_code": "cn0",
      "code": "cn0",
      "kind": "credit_note",
      "invoice_date": "2027-01-02",
      "due_date": "2027-02-01",
      "buyer_reference": "",
-     "order_code": "",
+     "order_code": "so",
      "corrects_code": "inv",
      "returns_code": "t1",
      "currency": "USD",
@@ -2686,6 +2695,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
        "description": "",
@@ -2702,7 +2713,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "37.51",
@@ -2734,12 +2745,13 @@
      "debtor": "shop"
     },
     "input": {
+     "draft_code": "cn1",
      "code": "cn1",
      "kind": "credit_note",
      "invoice_date": "2027-01-02",
      "due_date": "2027-02-01",
      "buyer_reference": "",
-     "order_code": "",
+     "order_code": "so",
      "corrects_code": "inv",
      "returns_code": "t1",
      "currency": "USD",
@@ -2747,6 +2759,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
        "description": "",
@@ -2763,7 +2777,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "37.50",
@@ -2795,12 +2809,13 @@
      "debtor": "shop"
     },
     "input": {
+     "draft_code": "cn3",
      "code": "cn3",
      "kind": "credit_note",
      "invoice_date": "2027-01-02",
      "due_date": "2027-02-01",
      "buyer_reference": "",
-     "order_code": "",
+     "order_code": "so",
      "corrects_code": "inv",
      "returns_code": "t1",
      "currency": "USD",
@@ -2808,6 +2823,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
        "description": "",
@@ -2824,7 +2841,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "1.00",
@@ -2856,12 +2873,13 @@
      "debtor": "shop"
     },
     "input": {
+     "draft_code": "cn4",
      "code": "cn4",
      "kind": "credit_note",
      "invoice_date": "2027-01-02",
      "due_date": "2027-02-01",
      "buyer_reference": "",
-     "order_code": "",
+     "order_code": "so",
      "corrects_code": "inv",
      "returns_code": "t2",
      "currency": "USD",
@@ -2869,6 +2887,8 @@
      "tax_total": "0.00",
      "lines": [
       {
+       "returned": "0",
+       "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
        "description": "",
@@ -2885,7 +2905,7 @@
      ],
      "taxes": [
       {
-       "lines_count": 1,
+       "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "1.00",
@@ -2933,6 +2953,7 @@
    },
    "input": {
     "ids": {
+     "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t1",
      "invoice": "cn0",
      "original": "inv"
@@ -2955,6 +2976,7 @@
    },
    "input": {
     "ids": {
+     "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t1",
      "invoice": "cn4",
      "original": "inv"
@@ -2977,6 +2999,7 @@
    },
    "input": {
     "ids": {
+     "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t2",
      "invoice": "cn4",
      "original": "inv"
@@ -2999,6 +3022,7 @@
    },
    "input": {
     "ids": {
+     "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t1",
      "invoice": "cn1",
      "original": "inv"
@@ -3021,6 +3045,7 @@
    },
    "input": {
     "ids": {
+     "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t1",
      "invoice": "cn1",
      "original": "inv"
@@ -3043,6 +3068,7 @@
    },
    "input": {
     "ids": {
+     "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t1",
      "invoice": "cn3",
      "original": "inv"
@@ -3065,6 +3091,7 @@
    },
    "input": {
     "ids": {
+     "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t1",
      "invoice": "cn1",
      "original": "inv"
@@ -3335,16 +3362,16 @@
      "kind": "sale",
      "due_at": "2089-03-01T10:00:00Z",
      "currency": "USD",
-     "total": "0.01",
+     "total": "12.50",
      "lines": [
       {
        "arrived": "0",
        "item_code": "cup",
        "quantity": "1",
        "unit": "{piece}",
-       "unit_price": "0.01",
+       "unit_price": "12.5",
        "currency": "USD",
-       "amount": "0.01",
+       "amount": "12.50",
        "delivered": "0",
        "refused": "0",
        "cancelled": "0",
@@ -3627,7 +3654,7 @@
    "actionId": "business.reverse_payment",
    "idempotencyKey": "122-reverse_payment",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]

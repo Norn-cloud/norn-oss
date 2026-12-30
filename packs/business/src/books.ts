@@ -3,7 +3,7 @@ import { Actor, business, Code, Inactive, Key, Label, MissingValue, Moment, Name
 import { Allocation, Invoice, InvoiceLine, InvoiceTax, TaxRate } from "./invoices.ts"
 import { CashAccount, Payment, TillShift } from "./cash.ts"
 import { Party } from "./parties.ts"
-import { Movement } from "./stock.ts"
+import { Conversion, Movement } from "./stock.ts"
 
 const nil = E.dec("0.000000")
 const Signed = T.named("core.money_amount", T.decimal({ scale: 6, lo: "-100000000000.000000", hi: "100000000000.000000", additivity: { kind: "additive" } }))
@@ -38,10 +38,10 @@ export const Account = Norn.object(business, {
 })
 
 export const Event = T.enum([
-  "goods_purchased", "goods_sold", "goods_returned_by_customer", "goods_returned_to_supplier", "goods_brought_in", "goods_found", "goods_lost", "materials_used", "goods_made", "production_scrapped",
+  "goods_purchased", "goods_sold", "goods_returned_by_customer", "goods_returned_to_supplier", "goods_brought_in", "goods_found", "goods_lost", "materials_used", "goods_made", "production_scrapped", "conversion_work",
   "invoice_sent", "invoice_received", "tax_on_sale", "tax_on_purchase",
   "money_in", "money_out", "money_sent", "money_received", "refund_in", "refund_out", "money_in_used", "money_out_used", "refund_in_used", "refund_out_used",
-  "credit_refunded_to_us", "credit_refunded_by_us", "till_over", "till_short",
+  "credit_refunded_to_us", "credit_refunded_by_us", "till_over", "till_short", "bank_fee", "card_unused",
   "money_lent", "money_borrowed", "loan_returned_to_us", "loan_returned_by_us", "debt_forgiven_by_us", "debt_forgiven_to_us", "pay_earned", "pay_tax", "pay_insurance", "pay_other_withheld", "employer_insurance", "advance_taken_back", "wages_paid",
   "equipment_worn", "equipment_written_down", "equipment_disposed", "adjusted",
 ])
@@ -335,6 +335,25 @@ export const stateBookValue = Norn.action(business, {
   }),
 })
 
+export const stateConversionWork = Norn.action(business, {
+  id: "state_conversion_work",
+  pins: { conversion: Conversion },
+  produces: { value: BookValue },
+  input: { amount: Posted, evidence: Key },
+  refusal: [MissingValue, NotTheCost],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.evidence)) === 0, MissingValue),
+      Norn.refuseIf(Norn.declassify(ctx.input.amount !== ctx.conversion.work_cost, "business.cost", "stated_is_work_cost"), NotTheCost),
+    ],
+    write: { value: {
+      observation_id: ctx.conversion.code, source_system: "stock", source_record: ctx.conversion.code, occurred_at: ctx.conversion.occurred_at, observed_at: ctx.now, observable_property: "work_cost", payload_digest: ctx.input.evidence,
+      amount: ctx.input.amount, currency_code: ctx.conversion.cost_currency, stated_by: ctx.actor.id, owner_code: ctx.conversion.owner_code, item_code: ctx.conversion.product_code,
+      provider_code: ctx.conversion.owner_code, receiver_code: ctx.conversion.owner_code, action: "consume", is_reversal: false, reverses_code: "", event: "conversion_work",
+    } },
+  }),
+})
+
 export const TillNotDecided = Norn.refusal(business, { code: "till_not_decided", status: "precondition", message: "Only an accepted shift with a difference can be booked." })
 export const stateTillDifference = Norn.action(business, {
   id: "state_till_difference",
@@ -351,7 +370,7 @@ export const stateTillDifference = Norn.action(business, {
     write: { value: {
       observation_id: ctx.shift.code, source_system: "till", source_record: ctx.shift.code, occurred_at: ctx.shift.opened_at, observed_at: ctx.now,
       observable_property: "difference", payload_digest: ctx.input.evidence, amount: ctx.input.amount, currency_code: ctx.account.currency_code, stated_by: ctx.actor.id,
-      owner_code: ctx.owner.code, item_code: "", provider_code: ctx.owner.code, receiver_code: ctx.owner.code, action: E.if(ctx.input.over, "produce", "consume"),
+      owner_code: ctx.owner.code, item_code: ctx.account.resource_code, provider_code: ctx.owner.code, receiver_code: ctx.owner.code, action: E.if(ctx.input.over, "produce", "consume"),
       is_reversal: false, reverses_code: "", event: E.if(ctx.input.over, "till_over", "till_short"),
     } },
   }),
@@ -363,11 +382,12 @@ export const postMovement = Norn.action(business, {
   produces: { entry: Entry },
   ownedRows: { entry: { effects: "lines" } },
   input: { code: Key, booked_at: T.instant() },
-  refusal: [RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
+  refusal: [MissingValue, RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
   decide: ctx => {
     const signed = ctx.value.amount
     return {
       refuse: [
+        Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
         Norn.refuseIf(ctx.value.is_reversal || ctx.value.amount === nil || ctx.rule.status !== "in_use" || ctx.rule.event !== ctx.value.event || (ctx.rule.applies_to !== "" && ctx.rule.applies_to !== ctx.value.item_code), RuleNotUsable),
         Norn.refuseIf(ctx.value.owner_code !== ctx.rule.owner_code || !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.value.currency_code ||
           ctx.credit.currency_code !== ctx.value.currency_code || ctx.provider.code !== ctx.value.provider_code || ctx.receiver.code !== ctx.value.receiver_code, AccountsMismatch),
@@ -399,13 +419,14 @@ export const postMovementReversal = Norn.action(business, {
   produces: { entry: Entry },
   ownedRows: { entry: { effects: "lines" } },
   input: { code: Key, booked_at: T.instant() },
-  refusal: [NotReversible, RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
+  refusal: [MissingValue, NotReversible, RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
   decide: ctx => {
     const signed = nil - ctx.value.amount
     return {
       refuse: [
+        Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
         Norn.refuseIf(!ctx.value.is_reversal || ctx.original.reversed || ctx.original.is_reversal || ctx.original.source_kind !== "movement" || ctx.original.source_code !== ctx.value.reverses_code ||
-          ctx.original.owner_code !== ctx.rule.owner_code || ctx.original.rule_code !== ctx.rule.code, NotReversible),
+          ctx.original.owner_code !== ctx.rule.owner_code || ctx.original.rule_code !== ctx.rule.code || ctx.original.event_kind !== ctx.value.event || ctx.original.quantity !== ctx.value.amount || ctx.original.valuation_currency !== ctx.value.currency_code, NotReversible),
         Norn.refuseIf(ctx.rule.status === "proposed" || ctx.value.amount === nil, RuleNotUsable),
         Norn.refuseIf(ctx.value.owner_code !== ctx.rule.owner_code || !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.value.currency_code ||
           ctx.credit.currency_code !== ctx.value.currency_code || ctx.provider.code !== ctx.value.provider_code || ctx.receiver.code !== ctx.value.receiver_code, AccountsMismatch),
@@ -438,12 +459,13 @@ export const postInvoiceLine = Norn.action(business, {
   produces: { entry: Entry },
   ownedRows: { entry: { effects: "lines" } },
   input: { code: Key, booked_at: T.instant() },
-  refusal: [RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
+  refusal: [MissingValue, RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
   decide: ctx => {
     const selling = ctx.invoice.issuer_code === ctx.rule.owner_code
     const signed = (ctx.line.kind === "allowance") !== (ctx.invoice.kind === "credit_note") ? nil - ctx.line.amount : nil + ctx.line.amount
     return {
       refuse: [
+        Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
         Norn.refuseIf(ctx.invoice.status !== "issued" || ctx.line.amount === E.dec("0.00"), RuleNotUsable),
         Norn.refuseIf(ctx.line.document.code !== ctx.invoice.code || ctx.line.document.issuer_code !== ctx.invoice.issuer_code, RuleNotUsable),
         Norn.refuseIf(ctx.rule.status !== "in_use" || ctx.rule.event !== E.if(selling, "invoice_sent", "invoice_received") || ctx.rule.applies_to !== ctx.line.books_as, RuleNotUsable),
@@ -479,17 +501,18 @@ export const postInvoiceTax = Norn.action(business, {
   produces: { entry: Entry },
   ownedRows: { entry: { effects: "lines" } },
   input: { code: Key, booked_at: T.instant() },
-  refusal: [RuleNotUsable, RateNotValid, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
+  refusal: [MissingValue, RuleNotUsable, RateNotValid, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
   decide: ctx => {
     const selling = ctx.invoice.issuer_code === ctx.rule.owner_code
     const signed = ctx.invoice.kind === "credit_note" ? nil - ctx.tax.amount : nil + ctx.tax.amount
     return {
       refuse: [
+        Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
         Norn.refuseIf(ctx.invoice.status !== "issued" || ctx.tax.amount === E.dec("0.00"), RuleNotUsable),
         Norn.refuseIf(ctx.tax.document.code !== ctx.invoice.code || ctx.tax.document.issuer_code !== ctx.invoice.issuer_code, RuleNotUsable),
         Norn.refuseIf(ctx.rule.status !== "in_use" || ctx.rule.event !== E.if(selling, "tax_on_sale", "tax_on_purchase") || (ctx.rule.applies_to !== ctx.tax.category && ctx.rule.applies_to !== ctx.tax_rate.code), RuleNotUsable),
-        Norn.refuseIf(ctx.tax_rate.category !== ctx.tax.category || ctx.tax_rate.rate_bps !== ctx.tax.rate_bps || ctx.invoice.invoice_date < ctx.tax_rate.starts_on ||
-          ctx.invoice.invoice_date > E.orElse(ctx.tax_rate.ends_on, ctx.invoice.invoice_date), RateNotValid),
+        Norn.refuseIf(ctx.tax_rate.category !== ctx.tax.category || ctx.tax_rate.rate_bps !== ctx.tax.rate_bps || ctx.invoice.tax_date < ctx.tax_rate.starts_on ||
+          ctx.invoice.tax_date > E.orElse(ctx.tax_rate.ends_on, ctx.invoice.tax_date), RateNotValid),
         Norn.refuseIf(ctx.provider.code !== ctx.invoice.creditor.code || ctx.receiver.code !== ctx.invoice.debtor.code ||
           (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) || !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.invoice.currency_code ||
           ctx.credit.currency_code !== ctx.invoice.currency_code, AccountsMismatch),
@@ -521,12 +544,13 @@ export const postPayment = Norn.action(business, {
   produces: { entry: Entry },
   ownedRows: { entry: { effects: "lines" } },
   input: { code: Key, booked_at: T.instant() },
-  refusal: [RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
+  refusal: [MissingValue, RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
   decide: ctx => {
     const signed = ctx.payment.quantity
     return {
       refuse: [
-        Norn.refuseIf(ctx.payment.is_reversal || ctx.rule.status !== "in_use" || ctx.rule.event !== E.if(ctx.payment.action === "transfer_custody", E.if(ctx.payment.incoming, "money_received", "money_sent"), E.if(ctx.payment.is_refund, E.if(ctx.payment.incoming, "refund_in", "refund_out"), E.if(ctx.payment.incoming, "money_in", "money_out"))) ||
+        Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
+        Norn.refuseIf(ctx.payment.is_reversal || ctx.rule.status !== "in_use" || ctx.rule.event !== E.if(ctx.payment.is_fee, "bank_fee", E.if(ctx.payment.action === "transfer_custody", E.if(ctx.payment.incoming, "money_received", "money_sent"), E.if(ctx.payment.is_refund, E.if(ctx.payment.incoming, "refund_in", "refund_out"), E.if(ctx.payment.incoming, "money_in", "money_out")))) ||
           (ctx.rule.applies_to !== "" && ctx.rule.applies_to !== ctx.payment.resource.resource_code), RuleNotUsable),
         Norn.refuseIf(ctx.payment.resource.owner.code !== ctx.rule.owner_code || ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||
           !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.payment.currency_code || ctx.credit.currency_code !== ctx.payment.currency_code, AccountsMismatch),
@@ -557,11 +581,12 @@ export const postPaymentReversal = Norn.action(business, {
   produces: { entry: Entry },
   ownedRows: { entry: { effects: "lines" } },
   input: { code: Key, booked_at: T.instant() },
-  refusal: [NotReversible, RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
+  refusal: [MissingValue, NotReversible, RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
   decide: ctx => {
     const signed = nil - ctx.payment.quantity
     return {
       refuse: [
+        Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
         Norn.refuseIf(!ctx.payment.is_reversal || ctx.original.reversed || ctx.original.is_reversal || ctx.original.source_kind !== "payment" || ctx.original.source_code !== ctx.payment.reverses_code ||
           ctx.original.owner_code !== ctx.rule.owner_code || ctx.original.rule_code !== ctx.rule.code, NotReversible),
         Norn.refuseIf(ctx.rule.status === "proposed", RuleNotUsable),
@@ -595,10 +620,11 @@ export const postAllocation = Norn.action(business, {
   produces: { entry: Entry },
   ownedRows: { entry: { effects: "lines" } },
   input: { code: Key, booked_at: T.instant() },
-  refusal: [RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
+  refusal: [MissingValue, RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
   decide: ctx => ({
     refuse: [
-      Norn.refuseIf(ctx.allocation.payment_code !== ctx.payment.code || ctx.allocation.released || ctx.rule.status !== "in_use" ||
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
+      Norn.refuseIf(ctx.allocation.purpose === "credit" || ctx.allocation.payment_code !== ctx.payment.code || ctx.allocation.released || ctx.rule.status !== "in_use" ||
         ctx.rule.event !== E.if(ctx.allocation.purpose === "wages", "wages_paid", E.if(ctx.allocation.purpose === "debt", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "money_borrowed", "money_lent"),
           E.if(ctx.allocation.purpose === "repayment", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "loan_returned_to_us", "loan_returned_by_us"), E.if(ctx.allocation.purpose === "refund", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "refund_out_used", "refund_in_used"),
           E.if(ctx.payment.is_refund, E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "credit_refunded_to_us", "credit_refunded_by_us"),
@@ -632,12 +658,13 @@ export const postRelease = Norn.action(business, {
   produces: { entry: Entry },
   ownedRows: { entry: { effects: "lines" } },
   input: { code: Key, booked_at: T.instant() },
-  refusal: [NotReversible, RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
+  refusal: [MissingValue, NotReversible, RuleNotUsable, AccountsMismatch, PeriodClosed, LinesUnbalanced, AccountFull],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
       Norn.refuseIf(ctx.original.reversed || ctx.original.source_kind !== "allocation" || ctx.original.source_code !== ctx.allocation.code ||
         ctx.original.owner_code !== ctx.rule.owner_code || ctx.original.rule_code !== ctx.rule.code || ctx.original.resource.resource_code !== ctx.debit.resource_code, NotReversible),
-      Norn.refuseIf(!ctx.allocation.released || ctx.allocation.payment_code !== ctx.payment.code || ctx.rule.status === "proposed", RuleNotUsable),
+      Norn.refuseIf(!ctx.allocation.released || ctx.allocation.purpose === "credit" || ctx.allocation.payment_code !== ctx.payment.code || ctx.rule.status === "proposed", RuleNotUsable),
       Norn.refuseIf(ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||
         (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) ||
         !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.allocation.currency || ctx.credit.currency_code !== ctx.allocation.currency, AccountsMismatch),
@@ -710,9 +737,10 @@ export const postAdjustment = Norn.action(business, {
   produces: { entry: Entry },
   ownedRows: { entry: { effects: "lines" } },
   input: { code: Key },
-  refusal: [AdjustmentDecided, OwnAdjustment, PeriodClosed, AccountsMismatch, LinesUnbalanced, AccountFull],
+  refusal: [MissingValue, AdjustmentDecided, OwnAdjustment, PeriodClosed, AccountsMismatch, LinesUnbalanced, AccountFull],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
       Norn.refuseIf(ctx.adjustment.status !== "prepared", AdjustmentDecided),
       Norn.refuseIf(ctx.adjustment.prepared_by === ctx.actor.id, OwnAdjustment),
       Norn.refuseIf(ctx.period.closed || ctx.owner.code !== ctx.period.owner_code, PeriodClosed),

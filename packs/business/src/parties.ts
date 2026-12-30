@@ -60,9 +60,10 @@ export const giveRole = Norn.action(business, {
   pins: { agent: Party, counterparty: Party },
   produces: { role: Role },
   input: { code: Key, role: RoleKind, valid_from: T.date(), valid_to: T.option(T.date()) },
-  refusal: [Inactive, RolePeriodWrong],
+  refusal: [MissingValue, Inactive, RolePeriodWrong],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
       Norn.refuseIf(!ctx.agent.active || !ctx.counterparty.active || ctx.agent.code === ctx.counterparty.code, Inactive),
       Norn.refuseIf(E.orElse(ctx.input.valid_to, ctx.input.valid_from) < ctx.input.valid_from, RolePeriodWrong)],
     write: { role: {
@@ -92,6 +93,17 @@ export const endRole = Norn.action(business, {
   decide: ctx => ({
     refuse: [Norn.refuseIf(ctx.input.valid_to < E.orElse(ctx.role.valid_from, ctx.input.valid_to) || ctx.input.valid_to > E.orElse(ctx.role.valid_to, ctx.input.valid_to), RolePeriodWrong)],
     write: { role: { valid_to: ctx.input.valid_to } },
+  }),
+})
+
+export const StillActive = Norn.refusal(business, { code: "still_active", status: "conflict", message: "This record is already in use." })
+export const reactivateParty = Norn.action(business, {
+  id: "reactivate_party",
+  pins: { party: Party },
+  refusal: [StillActive],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.party.active, StillActive)],
+    write: { party: { active: true } },
   }),
 })
 

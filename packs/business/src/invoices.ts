@@ -84,8 +84,10 @@ export const InvoiceLine = Norn.object(business, {
     currency: T.currency(),
     amount: RowMoney,
     tax_category: TaxCategory,
+    tax_position: T.int({ lo: 1, hi: 5 }),
     tax_rate_bps: Rate,
     books_as: Key,
+    returned: T.decimal({ scale: 6, lo: "0.000000", hi: "1000000000.000000" }),
   },
   links: { document: T.link("business.Invoice", "one") },
   invariants: {
@@ -101,7 +103,7 @@ export const InvoiceTax = Norn.object(business, {
   properties: {
     row_id: Key,
     position: T.int({ lo: 1, hi: 5 }),
-    lines_count: T.int({ lo: 1, hi: 95 }),
+    tax_position: T.int({ lo: 1, hi: 5 }),
     category: TaxCategory,
     rate_bps: Rate,
     base: RowMoney,
@@ -125,6 +127,7 @@ export const Invoice = Norn.object(business, {
     issuer_code: Key,
     kind: T.enum(["invoice", "credit_note"]),
     invoice_date: T.date(),
+    tax_date: T.date(),
     due_date: T.named("iso8601.date", T.date()),
     buyer_reference: T.text({ maxBytes: 128 }),
     order_code: Key,
@@ -139,6 +142,8 @@ export const Invoice = Norn.object(business, {
     settled_amount: T.decimal({ scale: 2, lo: "0.00", hi: "30000000000.00", currencySource: { property: "currency_code" }, additivity: { kind: "additive" } }),
     credited_amount: T.decimal({ scale: 2, lo: "0.00", hi: "30000000000.00", currencySource: { property: "currency_code" }, additivity: { kind: "additive" } }),
     credited_tax: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00", currencySource: { property: "currency_code" }, additivity: { kind: "additive" } }),
+    cards_value: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00", currencySource: { property: "currency_code" }, additivity: { kind: "additive" } }),
+    draft_code: Key,
     prepared_by: Actor,
     issued_by: T.option(Actor),
   },
@@ -146,7 +151,7 @@ export const Invoice = Norn.object(business, {
     creditor: T.link(Party, "one"), debtor: T.link(Party, "one"),
     arises_from: T.link(Order, "optional"), corrects: T.link("business.Invoice", "optional"),
   },
-  unique: [["issuer_code", "code"]],
+  unique: [["issuer_code", "code", "draft_code"]],
   invariants: {
     one_currency: row => row.currency === row.currency_code,
     amount_adds_up: row => row.amount === row.net_total + row.tax_total,
@@ -154,6 +159,7 @@ export const Invoice = Norn.object(business, {
     not_overcredited: row => row.credited_amount <= row.amount,
     not_overcredited_tax: row => row.credited_tax <= row.tax_total,
     not_overcredited_net: row => row.credited_amount <= row.net_total + row.credited_tax,
+    cards_are_paid: row => row.cards_value <= row.settled_amount && row.cards_value + row.credited_amount <= row.amount,
     due_after_date: row => row.invoice_date <= row.due_date,
   },
   lifecycle: {
@@ -170,13 +176,17 @@ export const WrongDocument = Norn.refusal(business, { code: "wrong_document", st
 export const MoreThanAgreed = Norn.refusal(business, { code: "more_than_agreed", status: "precondition", message: "This is more than is left to bill or to credit." })
 export const NotUsable = Norn.refusal(business, { code: "not_usable", status: "conflict", message: "One of these is not issued, was reversed or was already released." })
 
+const TaxGroup = T.record({ tax_position: T.int({ lo: 1, hi: 5 }), category: TaxCategory, rate_bps: Rate })
+const TaxPosition = T.int({ lo: 1, hi: 5 })
+const LineGroup = T.record({ tax_position: TaxPosition, tax_category: TaxCategory, tax_rate_bps: Rate })
+
 export const draftInvoice = Norn.action(business, {
   id: "draft_invoice",
   pins: { creditor: Party, debtor: Party },
   produces: { invoice: Invoice },
   ownedRows: { invoice: { lines: "lines", taxes: "taxes" } },
   input: {
-    code: Key, kind: Invoice.properties.kind, invoice_date: T.date(), due_date: T.date(), buyer_reference: T.text({ maxBytes: 128 }),
+    code: Key, draft_code: Key, kind: Invoice.properties.kind, invoice_date: T.date(), due_date: T.date(), buyer_reference: T.text({ maxBytes: 128 }),
     order_code: Key, corrects_code: Key, returns_code: Key, currency: T.currency(),
     net_total: T.decimal({ scale: 2, lo: "0.01", hi: "10000000000.00" }), tax_total: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00" }),
   },
@@ -184,28 +194,35 @@ export const draftInvoice = Norn.action(business, {
   decide: ctx => {
     return {
       refuse: [
-        Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.code)), 0) || (ctx.input.kind === "credit_note" && ctx.input.corrects_code === ""), MissingValue),
+        Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.code)), 0) || E.eq(E.len(E.trim(ctx.input.draft_code)), 0) || (ctx.input.kind === "credit_note" && ctx.input.corrects_code === ""), MissingValue),
         Norn.refuseIf(!ctx.creditor.active || !ctx.debtor.active || ctx.creditor.code === ctx.debtor.code, Inactive),
         Norn.refuseIf(ctx.input.due_date < ctx.input.invoice_date, DatesWrong),
         Norn.refuseIf(E.len(ctx.input.lines) === 0 || E.fold(ctx.input.lines, nothing, (sum, line) => line.kind === "allowance" ? sum - line.amount : sum + line.amount) !== ctx.input.net_total ||
           E.fold(ctx.input.lines, false, (bad, line) => bad || line.currency !== ctx.input.currency), RowsWrong),
         Norn.refuseIf(ctx.input.net_total !== E.fold(ctx.input.taxes, nothing, (sum, tax) => sum + tax.base) ||
           ctx.input.tax_total !== E.fold(ctx.input.taxes, nothing, (sum, tax) => sum + tax.amount), RowsWrong),
-        Norn.refuseIf(E.distinctCount(ctx.input.taxes, ["category", "rate_bps"]) !== E.len(ctx.input.taxes) || E.fold(ctx.input.taxes, 0, (count, tax) => count + tax.lines_count) !== E.len(ctx.input.lines) ||
-          E.fold(ctx.input.taxes, false, (bad, tax) => bad || tax.currency !== ctx.input.currency), RowsWrong),
-        Norn.refuseIf(E.fold(ctx.input.taxes, false, (bad, tax) => tax.category === "S" ? bad || E.fold(ctx.input.lines, 0, (count, line) => line.tax_rate_bps === tax.rate_bps && line.tax_category === tax.category ? count + 1 : count) !== tax.lines_count : bad), RowsWrong),
-        Norn.refuseIf(E.fold(ctx.input.taxes, false, (bad, tax) => tax.category !== "S" ? bad || E.fold(ctx.input.lines, 0, (count, line) => line.tax_rate_bps === tax.rate_bps && line.tax_category === tax.category ? count + 1 : count) !== tax.lines_count : bad), RowsWrong),
-        Norn.refuseIf(E.fold(ctx.input.taxes, false, (bad, tax) => tax.category === "S" ? bad || E.fold(ctx.input.lines, nothing, (sum, line) => line.tax_rate_bps === tax.rate_bps && line.tax_category === tax.category ? (line.kind === "allowance" ? sum - line.amount : sum + line.amount) : sum) !== tax.base : bad), RowsWrong),
-        Norn.refuseIf(E.fold(ctx.input.taxes, false, (bad, tax) => tax.category !== "S" ? bad || E.fold(ctx.input.lines, nothing, (sum, line) => line.tax_rate_bps === tax.rate_bps && line.tax_category === tax.category ? (line.kind === "allowance" ? sum - line.amount : sum + line.amount) : sum) !== tax.base : bad), RowsWrong),
+        Norn.refuseIf(E.distinctCount(ctx.input.taxes, ["tax_position"]) !== E.len(ctx.input.taxes) || E.distinctCount(ctx.input.taxes, ["category", "rate_bps"]) !== E.len(ctx.input.taxes) || E.fold(ctx.input.taxes, false, (bad, tax) => bad || tax.currency !== ctx.input.currency), RowsWrong),
+        Norn.refuseIf(E.fold(ctx.input.lines, false, (bad, line) => bad || line.returned > E.dec("0.000000") || !E.hasKey(ctx.input.taxes, E.record(TaxGroup, { tax_position: line.tax_position, category: line.tax_category, rate_bps: line.tax_rate_bps }))), RowsWrong),
+        Norn.refuseIf(E.fold(ctx.input.taxes, false, (bad, tax) => bad || !E.hasKey(ctx.input.lines, E.record(LineGroup, { tax_position: tax.tax_position, tax_category: tax.category, tax_rate_bps: tax.rate_bps }))), RowsWrong),
+        Norn.refuseIf(E.fold(ctx.input.lines, nothing, (sum, line) => line.tax_position === 1 ? (line.kind === "allowance" ? sum - line.amount : sum + line.amount) : sum) !==
+          E.fold(ctx.input.taxes, nothing, (sum, tax) => tax.tax_position === 1 ? sum + tax.base : sum), RowsWrong),
+        Norn.refuseIf(E.fold(ctx.input.lines, nothing, (sum, line) => line.tax_position === 2 ? (line.kind === "allowance" ? sum - line.amount : sum + line.amount) : sum) !==
+          E.fold(ctx.input.taxes, nothing, (sum, tax) => tax.tax_position === 2 ? sum + tax.base : sum), RowsWrong),
+        Norn.refuseIf(E.fold(ctx.input.lines, nothing, (sum, line) => line.tax_position === 3 ? (line.kind === "allowance" ? sum - line.amount : sum + line.amount) : sum) !==
+          E.fold(ctx.input.taxes, nothing, (sum, tax) => tax.tax_position === 3 ? sum + tax.base : sum), RowsWrong),
+        Norn.refuseIf(E.fold(ctx.input.lines, nothing, (sum, line) => line.tax_position === 4 ? (line.kind === "allowance" ? sum - line.amount : sum + line.amount) : sum) !==
+          E.fold(ctx.input.taxes, nothing, (sum, tax) => tax.tax_position === 4 ? sum + tax.base : sum), RowsWrong),
+        Norn.refuseIf(E.fold(ctx.input.lines, nothing, (sum, line) => line.tax_position === 5 ? (line.kind === "allowance" ? sum - line.amount : sum + line.amount) : sum) !==
+          E.fold(ctx.input.taxes, nothing, (sum, tax) => tax.tax_position === 5 ? sum + tax.base : sum), RowsWrong),
       ],
       write: { invoice: {
         creditor: ctx.creditor, debtor: ctx.debtor, code: ctx.input.code, kind: ctx.input.kind,
         issuer_code: ctx.input.kind === "credit_note" ? ctx.debtor.code : ctx.creditor.code,
-        invoice_date: ctx.input.invoice_date, due_date: ctx.input.due_date, buyer_reference: ctx.input.buyer_reference,
+        invoice_date: ctx.input.invoice_date, tax_date: ctx.input.invoice_date, due_date: ctx.input.due_date, buyer_reference: ctx.input.buyer_reference,
         order_code: ctx.input.order_code, corrects_code: ctx.input.corrects_code, returns_code: ctx.input.returns_code, agreement_code: "", currency: ctx.input.currency, currency_code: ctx.input.currency,
         net_total: ctx.input.net_total, tax_total: ctx.input.tax_total,
         amount: E.round(ctx.input.net_total + ctx.input.tax_total, 6, "half_even"),
-        settled_amount: nothing, credited_amount: nothing, credited_tax: nothing, prepared_by: ctx.actor.id, issued_by: null, status: "draft",
+        settled_amount: nothing, credited_amount: nothing, credited_tax: nothing, cards_value: nothing, draft_code: ctx.input.draft_code, prepared_by: ctx.actor.id, issued_by: null, status: "draft",
       } },
     }
   },
@@ -221,7 +238,7 @@ export const issueInvoice = Norn.action(business, {
       Norn.refuseIf(ctx.invoice.prepared_by === ctx.actor.id, OwnInvoice),
       Norn.refuseIf(ctx.invoice.kind !== "invoice" || ctx.invoice.order_code !== "", WrongDocument),
     ],
-    write: { invoice: { status: "issued", issued_by: ctx.actor.id } },
+    write: { invoice: { status: "issued", draft_code: "", issued_by: ctx.actor.id } },
   }),
 })
 
@@ -236,10 +253,10 @@ export const issueOrderInvoice = Norn.action(business, {
       Norn.refuseIf(ctx.invoice.kind !== "invoice" || ctx.invoice.order_code !== ctx.order.code || ctx.invoice.currency_code !== ctx.order.currency_code ||
         ctx.invoice.creditor.code !== ctx.order.provider.code || ctx.invoice.debtor.code !== ctx.order.receiver.code, WrongDocument),
       Norn.refuseIf(ctx.order.status === "requested" || ctx.order.status === "cancelled", NotUsable),
-      Norn.refuseIf(ctx.order.billed + ctx.invoice.net_total + E.div((ctx.order.total - ctx.order.cancelled_amount) * ctx.order.discount_bps, 10000, { scale: 2, rounding: "half_even" }) > ctx.order.total - ctx.order.cancelled_amount, MoreThanAgreed),
+      Norn.refuseIf(ctx.order.billed + ctx.order.covered + ctx.invoice.net_total + E.div((ctx.order.total - ctx.order.cancelled_amount) * ctx.order.discount_bps, 10000, { scale: 2, rounding: "half_even" }) > ctx.order.total - ctx.order.cancelled_amount, MoreThanAgreed),
     ],
     write: {
-      invoice: { status: "issued", issued_by: ctx.actor.id, arises_from: ctx.order },
+      invoice: { status: "issued", draft_code: "", issued_by: ctx.actor.id, arises_from: ctx.order },
       order: { billed: ctx.order.billed + ctx.invoice.net_total },
     },
   }),
@@ -257,10 +274,10 @@ export const issueCreditNote = Norn.action(business, {
         ctx.invoice.corrects_code !== ctx.original.code || ctx.invoice.issuer_code !== ctx.original.issuer_code || ctx.invoice.currency_code !== ctx.original.currency_code ||
         ctx.invoice.creditor.code !== ctx.original.debtor.code || ctx.invoice.debtor.code !== ctx.original.creditor.code, WrongDocument),
       Norn.refuseIf(ctx.original.status !== "issued", NotUsable),
-      Norn.refuseIf(ctx.original.credited_amount + ctx.invoice.amount > ctx.original.amount || ctx.original.credited_tax + ctx.invoice.tax_total > ctx.original.tax_total || ctx.original.credited_amount + ctx.invoice.net_total > ctx.original.net_total + ctx.original.credited_tax, MoreThanAgreed),
+      Norn.refuseIf(ctx.original.credited_amount + ctx.original.cards_value + ctx.invoice.amount > ctx.original.amount || ctx.original.credited_tax + ctx.invoice.tax_total > ctx.original.tax_total || ctx.original.credited_amount + ctx.invoice.net_total > ctx.original.net_total + ctx.original.credited_tax, MoreThanAgreed),
     ],
     write: {
-      invoice: { status: "issued", issued_by: ctx.actor.id, corrects: ctx.original },
+      invoice: { status: "issued", draft_code: "", issued_by: ctx.actor.id, corrects: ctx.original, tax_date: ctx.original.tax_date },
       original: { credited_amount: E.round(ctx.original.credited_amount + ctx.invoice.amount, 2, "half_even"), credited_tax: ctx.original.credited_tax + ctx.invoice.tax_total },
     },
   }),
@@ -278,10 +295,10 @@ export const issueOrderCredit = Norn.action(business, {
         ctx.invoice.corrects_code !== ctx.original.code || ctx.invoice.issuer_code !== ctx.original.issuer_code || ctx.invoice.currency_code !== ctx.original.currency_code ||
         ctx.invoice.creditor.code !== ctx.original.debtor.code || ctx.invoice.debtor.code !== ctx.original.creditor.code, WrongDocument),
       Norn.refuseIf(ctx.original.status !== "issued", NotUsable),
-      Norn.refuseIf(ctx.original.credited_amount + ctx.invoice.amount > ctx.original.amount || ctx.original.credited_tax + ctx.invoice.tax_total > ctx.original.tax_total || ctx.original.credited_amount + ctx.invoice.net_total > ctx.original.net_total + ctx.original.credited_tax || ctx.invoice.net_total > ctx.order.billed, MoreThanAgreed),
+      Norn.refuseIf(ctx.original.credited_amount + ctx.original.cards_value + ctx.invoice.amount > ctx.original.amount || ctx.original.credited_tax + ctx.invoice.tax_total > ctx.original.tax_total || ctx.original.credited_amount + ctx.invoice.net_total > ctx.original.net_total + ctx.original.credited_tax || ctx.invoice.net_total > ctx.order.billed, MoreThanAgreed),
     ],
     write: {
-      invoice: { status: "issued", issued_by: ctx.actor.id, corrects: ctx.original },
+      invoice: { status: "issued", draft_code: "", issued_by: ctx.actor.id, corrects: ctx.original, tax_date: ctx.original.tax_date },
       original: { credited_amount: E.round(ctx.original.credited_amount + ctx.invoice.amount, 2, "half_even"), credited_tax: ctx.original.credited_tax + ctx.invoice.tax_total },
       order: { billed: E.max(ctx.order.billed - ctx.invoice.net_total, nothing) },
     },
@@ -308,6 +325,8 @@ export const Allocation = Norn.object(business, {
     amount: T.decimal({ scale: 6, lo: "0.000001", hi: "10000000000.000000", currencySource: { property: "currency" }, additivity: { kind: "additive" } }),
     currency: T.currency(),
     payment_code: Key,
+    run_code: Key,
+    slip_code: Key,
     released: T.bool(),
     recorded_by: Actor,
     released_by: T.option(Actor),
@@ -329,9 +348,10 @@ export const applyPayment = Norn.action(business, {
   pins: { payment: Payment, invoice: Invoice },
   produces: { allocation: Allocation },
   input: { code: Key, amount: Applied },
-  refusal: [NotPaired, NotUsable, PartiesDiffer, MoreThanOpen],
+  refusal: [MissingValue, NotPaired, NotUsable, PartiesDiffer, MoreThanOpen],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
       Norn.refuseIf((ctx.payment.provider.keeps_books && ctx.payment.receiver.keeps_books && (!ctx.payment.incoming || ctx.payment.paired_code === "") && ctx.payment.method !== "stored_value"), NotPaired),
       Norn.refuseIf(ctx.invoice.status !== "issued" || ctx.payment.reversed || ctx.payment.is_reversal ||
         ctx.payment.is_refund !== (ctx.invoice.kind === "credit_note"), NotUsable),
@@ -342,7 +362,7 @@ export const applyPayment = Norn.action(business, {
     write: {
       payment: { allocated: ctx.payment.allocated + ctx.input.amount },
       invoice: { settled_amount: ctx.invoice.settled_amount + ctx.input.amount },
-      allocation: { kind: "payment", purpose: "settle", invoice: ctx.invoice, payment: ctx.payment, currency: ctx.invoice.currency_code, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: ctx.payment.code, released: false, recorded_by: ctx.actor.id, released_by: null },
+      allocation: { kind: "payment", purpose: "settle", invoice: ctx.invoice, payment: ctx.payment, currency: ctx.invoice.currency_code, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: ctx.payment.code, run_code: "", slip_code: "", released: false, recorded_by: ctx.actor.id, released_by: null },
     },
   }),
 })
@@ -352,9 +372,10 @@ export const applyCredit = Norn.action(business, {
   pins: { credit: Invoice, invoice: Invoice },
   produces: { allocation: Allocation },
   input: { code: Key, amount: Applied },
-  refusal: [NotUsable, PartiesDiffer, MoreThanOpen],
+  refusal: [MissingValue, NotUsable, PartiesDiffer, MoreThanOpen],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
       Norn.refuseIf(ctx.invoice.status !== "issued" || ctx.credit.status !== "issued" || ctx.invoice.kind !== "invoice" || ctx.credit.kind !== "credit_note", NotUsable),
       Norn.refuseIf(ctx.credit.debtor.code !== ctx.invoice.creditor.code || ctx.credit.creditor.code !== ctx.invoice.debtor.code ||
         ctx.credit.currency_code !== ctx.invoice.currency_code, PartiesDiffer),
@@ -363,7 +384,7 @@ export const applyCredit = Norn.action(business, {
     write: {
       credit: { settled_amount: ctx.credit.settled_amount + ctx.input.amount },
       invoice: { settled_amount: ctx.invoice.settled_amount + ctx.input.amount },
-      allocation: { kind: "payment", purpose: "credit", invoice: ctx.invoice, credit: ctx.credit, currency: ctx.invoice.currency_code, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: "", released: false, recorded_by: ctx.actor.id, released_by: null },
+      allocation: { kind: "payment", purpose: "credit", invoice: ctx.invoice, credit: ctx.credit, currency: ctx.invoice.currency_code, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: "", run_code: "", slip_code: "", released: false, recorded_by: ctx.actor.id, released_by: null },
     },
   }),
 })
@@ -373,9 +394,10 @@ export const applyRefund = Norn.action(business, {
   pins: { payment: Payment, refund: Payment },
   produces: { allocation: Allocation },
   input: { code: Key, amount: Applied, currency: T.currency() },
-  refusal: [NotPaired, NotUsable, PartiesDiffer, MoreThanOpen],
+  refusal: [MissingValue, NotPaired, NotUsable, PartiesDiffer, MoreThanOpen],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
       Norn.refuseIf((ctx.payment.provider.keeps_books && ctx.payment.receiver.keeps_books && (!ctx.payment.incoming || ctx.payment.paired_code === "") && ctx.payment.method !== "stored_value") || (ctx.refund.provider.keeps_books && ctx.refund.receiver.keeps_books && (!ctx.refund.incoming || ctx.refund.paired_code === "") && ctx.refund.method !== "stored_value"), NotPaired),
       Norn.refuseIf(ctx.payment.reversed || ctx.payment.is_reversal || ctx.refund.reversed || ctx.refund.is_reversal || ctx.payment.is_refund || !ctx.refund.is_refund, NotUsable),
       Norn.refuseIf(ctx.payment.provider.code !== ctx.refund.receiver.code || ctx.payment.receiver.code !== ctx.refund.provider.code ||
@@ -385,17 +407,19 @@ export const applyRefund = Norn.action(business, {
     write: {
       payment: { allocated: ctx.payment.allocated + ctx.input.amount },
       refund: { allocated: ctx.refund.allocated + ctx.input.amount },
-      allocation: { kind: "refund", purpose: "refund", payment: ctx.payment, refund: ctx.refund, currency: ctx.input.currency, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: ctx.payment.code, released: false, recorded_by: ctx.actor.id, released_by: null },
+      allocation: { kind: "refund", purpose: "refund", payment: ctx.payment, refund: ctx.refund, currency: ctx.input.currency, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: ctx.payment.code, run_code: "", slip_code: "", released: false, recorded_by: ctx.actor.id, released_by: null },
     },
   }),
 })
 
+export const CardsOut = Norn.refusal(business, { code: "cards_out", status: "conflict", message: "Gift cards were given out for this money. Take the unused cards back first." })
+
 export const releasePayment = Norn.action(business, {
   id: "release_payment",
   pins: { allocation: Allocation, payment: Payment, invoice: Invoice },
-  refusal: [NotUsable],
+  refusal: [NotUsable, CardsOut],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "settle" || (ctx.payment.method === "stored_value" && !ctx.payment.incoming), NotUsable)],
+    refuse: [Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "settle" || (ctx.payment.method === "stored_value" && !ctx.payment.incoming), NotUsable), Norn.refuseIf(ctx.invoice.settled_amount - ctx.allocation.amount < ctx.invoice.cards_value, CardsOut)],
     write: {
       allocation: { released: true, released_by: ctx.actor.id },
       payment: { allocated: E.max(E.round(ctx.payment.allocated - ctx.allocation.amount, 2, "half_even"), nothing) },
@@ -421,9 +445,9 @@ export const releaseRefund = Norn.action(business, {
 export const releaseCredit = Norn.action(business, {
   id: "release_credit",
   pins: { allocation: Allocation, credit: Invoice, invoice: Invoice },
-  refusal: [NotUsable],
+  refusal: [NotUsable, CardsOut],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "credit", NotUsable)],
+    refuse: [Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "credit", NotUsable), Norn.refuseIf(ctx.invoice.settled_amount - ctx.allocation.amount < ctx.invoice.cards_value, CardsOut)],
     write: {
       allocation: { released: true, released_by: ctx.actor.id },
       credit: { settled_amount: E.max(E.round(ctx.credit.settled_amount - ctx.allocation.amount, 2, "half_even"), nothing) },
