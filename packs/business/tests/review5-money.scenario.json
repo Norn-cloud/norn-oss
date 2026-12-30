@@ -735,8 +735,110 @@
   },
   {
    "op": "action",
+   "actionId": "business.record_outside",
+   "idempotencyKey": "99-record_outside",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "record": "b1"
+    },
+    "input": {
+     "source_system": "bank",
+     "source_record": "b1",
+     "digest": "d",
+     "occurred_at": "2025-12-01T00:00:00Z",
+     "incoming": false,
+     "amount": "40",
+     "fee": "0",
+     "currency": "USD",
+     "description": "x"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.match_record",
+   "idempotencyKey": "100-match_record",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "record": "b1",
+     "payment": "q1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.undo_bill_payment",
-   "idempotencyKey": "99-undo_bill_payment",
+   "idempotencyKey": "101-undo_bill_payment",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "shop",
+     "receiver": "client",
+     "allocation": "a-q1",
+     "invoice": "n1",
+     "payment": "q1",
+     "reversal": "q1r"
+    },
+    "input": {
+     "code": "q1r",
+     "source_ref": "q1r"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.bank_confirmed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.unmatch_record",
+   "idempotencyKey": "102-unmatch_record",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "record": "b1",
+     "payment": "q1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.undo_bill_payment",
+   "idempotencyKey": "103-undo_bill_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -765,7 +867,7 @@
   {
    "op": "action",
    "actionId": "business.undo_bill_payment",
-   "idempotencyKey": "100-undo_bill_payment",
+   "idempotencyKey": "104-undo_bill_payment",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -828,7 +930,7 @@
   {
    "op": "action",
    "actionId": "business.request_payout",
-   "idempotencyKey": "101-request_payout",
+   "idempotencyKey": "105-request_payout",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -858,7 +960,7 @@
   {
    "op": "action",
    "actionId": "business.approve_payout",
-   "idempotencyKey": "102-approve_payout",
+   "idempotencyKey": "106-approve_payout",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -878,7 +980,7 @@
   {
    "op": "action",
    "actionId": "business.pay_bill",
-   "idempotencyKey": "103-pay_bill",
+   "idempotencyKey": "107-pay_bill",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -926,7 +1028,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "104-draft_invoice",
+   "idempotencyKey": "108-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -993,7 +1095,7 @@
   {
    "op": "action",
    "actionId": "business.issue_credit_note",
-   "idempotencyKey": "105-issue_credit_note",
+   "idempotencyKey": "109-issue_credit_note",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1014,7 +1116,7 @@
   {
    "op": "action",
    "actionId": "business.open_shift",
-   "idempotencyKey": "106-open_shift",
+   "idempotencyKey": "110-open_shift",
    "actor": {
     "userId": "cashier",
     "roles": [
@@ -1037,7 +1139,7 @@
   {
    "op": "action",
    "actionId": "business.pay_at_till",
-   "idempotencyKey": "107-pay_at_till",
+   "idempotencyKey": "111-pay_at_till",
    "actor": {
     "userId": "cashier",
     "roles": [
@@ -1065,7 +1167,7 @@
   {
    "op": "action",
    "actionId": "business.request_payout",
-   "idempotencyKey": "108-request_payout",
+   "idempotencyKey": "112-request_payout",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1095,7 +1197,7 @@
   {
    "op": "action",
    "actionId": "business.approve_payout",
-   "idempotencyKey": "109-approve_payout",
+   "idempotencyKey": "113-approve_payout",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1115,7 +1217,7 @@
   {
    "op": "action",
    "actionId": "business.pay_bill_at_till",
-   "idempotencyKey": "110-pay_bill_at_till",
+   "idempotencyKey": "114-pay_bill_at_till",
    "actor": {
     "userId": "cashier",
     "roles": [
@@ -1147,7 +1249,7 @@
    "id": "t1",
    "property": "expected",
    "purpose": "check",
-   "idempotencyKey": "r111",
+   "idempotencyKey": "r115",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1159,7 +1261,7 @@
   {
    "op": "action",
    "actionId": "business.undo_bill_payment_at_till",
-   "idempotencyKey": "112-undo_bill_payment_at_till",
+   "idempotencyKey": "116-undo_bill_payment_at_till",
    "actor": {
     "userId": "cashier",
     "roles": [
@@ -1189,7 +1291,7 @@
   {
    "op": "action",
    "actionId": "business.undo_bill_payment_at_till",
-   "idempotencyKey": "113-undo_bill_payment_at_till",
+   "idempotencyKey": "117-undo_bill_payment_at_till",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1219,7 +1321,7 @@
   {
    "op": "action",
    "actionId": "business.undo_bill_payment_at_till",
-   "idempotencyKey": "114-undo_bill_payment_at_till",
+   "idempotencyKey": "118-undo_bill_payment_at_till",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1252,7 +1354,7 @@
    "id": "t1",
    "property": "expected",
    "purpose": "check",
-   "idempotencyKey": "r115",
+   "idempotencyKey": "r119",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1281,7 +1383,7 @@
   {
    "op": "action",
    "actionId": "business.request_slip",
-   "idempotencyKey": "116-request_slip",
+   "idempotencyKey": "120-request_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1311,7 +1413,7 @@
   {
    "op": "action",
    "actionId": "business.approve_slip",
-   "idempotencyKey": "117-approve_slip",
+   "idempotencyKey": "121-approve_slip",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1331,7 +1433,7 @@
   {
    "op": "action",
    "actionId": "business.receive_stock",
-   "idempotencyKey": "118-receive_stock",
+   "idempotencyKey": "122-receive_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1357,7 +1459,7 @@
   {
    "op": "action",
    "actionId": "business.request_order",
-   "idempotencyKey": "119-request_order",
+   "idempotencyKey": "123-request_order",
    "actor": {
     "userId": "seller",
     "roles": [
@@ -1400,7 +1502,7 @@
   {
    "op": "action",
    "actionId": "business.promise_order",
-   "idempotencyKey": "120-promise_order",
+   "idempotencyKey": "124-promise_order",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1420,7 +1522,7 @@
   {
    "op": "action",
    "actionId": "business.deliver_sale",
-   "idempotencyKey": "121-deliver_sale",
+   "idempotencyKey": "125-deliver_sale",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1433,7 +1535,7 @@
      "stock": "cups",
      "provider": "shop",
      "receiver": "client",
-     "line": "0165622754e5ff65f84308fbd89374bb",
+     "line": "1e1d9f63daf63c6712ac19cb43c3e92b",
      "movement": "da"
     },
     "input": {
@@ -1449,7 +1551,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "122-draft_invoice",
+   "idempotencyKey": "126-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1480,7 +1582,7 @@
        "returned": "0",
        "credited": "0",
        "exchanged": "0",
-       "order_line": "0165622754e5ff65f84308fbd89374bb",
+       "order_line": "1e1d9f63daf63c6712ac19cb43c3e92b",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -1516,7 +1618,7 @@
   {
    "op": "action",
    "actionId": "business.issue_order_invoice",
-   "idempotencyKey": "123-issue_order_invoice",
+   "idempotencyKey": "127-issue_order_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1537,7 +1639,7 @@
   {
    "op": "action",
    "actionId": "business.open_shipment",
-   "idempotencyKey": "124-open_shipment",
+   "idempotencyKey": "128-open_shipment",
    "actor": {
     "userId": "packer",
     "roles": [
@@ -1566,7 +1668,7 @@
   {
    "op": "action",
    "actionId": "business.pack_goods",
-   "idempotencyKey": "125-pack_goods",
+   "idempotencyKey": "129-pack_goods",
    "actor": {
     "userId": "packer",
     "roles": [
@@ -1587,7 +1689,7 @@
   {
    "op": "action",
    "actionId": "business.ship_out",
-   "idempotencyKey": "126-ship_out",
+   "idempotencyKey": "130-ship_out",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1609,7 +1711,7 @@
   {
    "op": "action",
    "actionId": "business.confirm_delivery",
-   "idempotencyKey": "127-confirm_delivery",
+   "idempotencyKey": "131-confirm_delivery",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1629,7 +1731,7 @@
   {
    "op": "action",
    "actionId": "business.record_payment",
-   "idempotencyKey": "128-record_payment",
+   "idempotencyKey": "132-record_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1659,7 +1761,7 @@
   {
    "op": "action",
    "actionId": "business.match_collection",
-   "idempotencyKey": "129-match_collection",
+   "idempotencyKey": "133-match_collection",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1681,7 +1783,7 @@
   {
    "op": "action",
    "actionId": "business.request_payout",
-   "idempotencyKey": "130-request_payout",
+   "idempotencyKey": "134-request_payout",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1711,7 +1813,7 @@
   {
    "op": "action",
    "actionId": "business.approve_payout",
-   "idempotencyKey": "131-approve_payout",
+   "idempotencyKey": "135-approve_payout",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1731,7 +1833,7 @@
   {
    "op": "action",
    "actionId": "business.money_back",
-   "idempotencyKey": "132-money_back",
+   "idempotencyKey": "136-money_back",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1762,7 +1864,7 @@
   {
    "op": "action",
    "actionId": "business.request_payout",
-   "idempotencyKey": "133-request_payout",
+   "idempotencyKey": "137-request_payout",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1792,7 +1894,7 @@
   {
    "op": "action",
    "actionId": "business.approve_payout",
-   "idempotencyKey": "134-approve_payout",
+   "idempotencyKey": "138-approve_payout",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1812,7 +1914,7 @@
   {
    "op": "action",
    "actionId": "business.send_payout",
-   "idempotencyKey": "135-send_payout",
+   "idempotencyKey": "139-send_payout",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1841,7 +1943,7 @@
   {
    "op": "action",
    "actionId": "business.record_debt",
-   "idempotencyKey": "136-record_debt",
+   "idempotencyKey": "140-record_debt",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1872,7 +1974,7 @@
   {
    "op": "action",
    "actionId": "business.repay_debt",
-   "idempotencyKey": "137-repay_debt",
+   "idempotencyKey": "141-repay_debt",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1897,7 +1999,7 @@
   {
    "op": "action",
    "actionId": "business.apply_payment",
-   "idempotencyKey": "138-apply_payment",
+   "idempotencyKey": "142-apply_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1939,7 +2041,7 @@
   {
    "op": "action",
    "actionId": "business.unmatch_collection",
-   "idempotencyKey": "139-unmatch_collection",
+   "idempotencyKey": "143-unmatch_collection",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1960,7 +2062,7 @@
   {
    "op": "action",
    "actionId": "business.release_payment",
-   "idempotencyKey": "140-release_payment",
+   "idempotencyKey": "144-release_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1982,7 +2084,7 @@
   {
    "op": "action",
    "actionId": "business.unmatch_collection",
-   "idempotencyKey": "141-unmatch_collection",
+   "idempotencyKey": "145-unmatch_collection",
    "actor": {
     "userId": "keeper",
     "roles": [

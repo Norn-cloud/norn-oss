@@ -282,6 +282,8 @@ export const acceptShift = Norn.action(business, {
   }),
 })
 
+export const BankConfirmed = Norn.refusal(business, { code: "bank_confirmed", status: "conflict", message: "The bank has confirmed this payment. Take that match off first." })
+
 export const reversePayment = Norn.action(business, {
   id: "reverse_payment",
   pins: { original: Payment, account: CashAccount, provider: Party, receiver: Party },

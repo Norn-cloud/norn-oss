@@ -1,7 +1,7 @@
 import { E, Norn, T } from "@norn/authoring/v2"
 import { Actor, business, Code, Inactive, Key, MissingValue, Name, NotYet, pay, When } from "./base.ts"
 import { BookValue, Period, PeriodClosed } from "./books.ts"
-import { CashAccount, NotEnoughMoney, NotTheCashier, Payment, ShiftNotOpen, ShiftOpen, TillShift, TooMuchMoney, WrongParties } from "./cash.ts"
+import { BankConfirmed, CashAccount, NotEnoughMoney, NotTheCashier, Payment, ShiftNotOpen, ShiftOpen, TillShift, TooMuchMoney, WrongParties } from "./cash.ts"
 import { Debt } from "./debts.ts"
 import { Allocation, Invoice } from "./invoices.ts"
 import { Party, Place } from "./parties.ts"
@@ -826,9 +826,10 @@ export const undoSlipPayment = Norn.action(business, {
   pins: { allocation: Allocation, payment: Payment, slip: PaySlip, run: PayRun, account: CashAccount, provider: Party, receiver: Party },
   produces: { reversal: Payment },
   input: { code: Key, source_ref: T.text({ maxBytes: 160 }) },
-  refusal: [MissingValue, Inactive, RunNotOpen, NotTheTotal, WrongParties, ShiftOpen, TooMuchMoney],
+  refusal: [BankConfirmed, MissingValue, Inactive, RunNotOpen, NotTheTotal, WrongParties, ShiftOpen, TooMuchMoney],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(ctx.payment.confirmed_by !== "", BankConfirmed),
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.source_ref)) === 0, MissingValue),
       Norn.refuseIf(!ctx.account.active, Inactive),
       Norn.refuseIf((ctx.run.status !== "approved" && ctx.run.status !== "paid") || ctx.allocation.run_code !== ctx.run.code, RunNotOpen),
@@ -888,9 +889,10 @@ export const undoRunPayment = Norn.action(business, {
   pins: { allocation: Allocation, payment: Payment, run: PayRun, account: CashAccount, provider: Party, receiver: Party },
   produces: { reversal: Payment },
   input: { code: Key, source_ref: T.text({ maxBytes: 160 }) },
-  refusal: [MissingValue, Inactive, RunNotOpen, NotTheTotal, WrongParties, ShiftOpen, TooMuchMoney],
+  refusal: [BankConfirmed, MissingValue, Inactive, RunNotOpen, NotTheTotal, WrongParties, ShiftOpen, TooMuchMoney],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(ctx.payment.confirmed_by !== "", BankConfirmed),
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.source_ref)) === 0, MissingValue),
       Norn.refuseIf(!ctx.account.active, Inactive),
       Norn.refuseIf((ctx.run.status !== "approved" && ctx.run.status !== "paid") || ctx.allocation.run_code !== ctx.run.code, RunNotOpen),

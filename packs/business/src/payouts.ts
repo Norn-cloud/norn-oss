@@ -1,6 +1,6 @@
 import { E, Norn, T } from "@norn/authoring/v2"
 import { Actor, business, Code, Inactive, Key, MissingValue, Moment, NotYet, Quantity, Unit, When } from "./base.ts"
-import { CashAccount, NotEnoughMoney, NotPaired, NotTheCashier, Payment, ShiftNotOpen, ShiftOpen, TillShift, TooMuchMoney, WrongParties } from "./cash.ts"
+import { BankConfirmed, CashAccount, NotEnoughMoney, NotPaired, NotTheCashier, Payment, ShiftNotOpen, ShiftOpen, TillShift, TooMuchMoney, WrongParties } from "./cash.ts"
 import { Allocation, CardsOut, Invoice, MoreThanOpen, NotUsable, PaysAnotherOrder } from "./invoices.ts"
 import { Party } from "./parties.ts"
 
@@ -273,9 +273,10 @@ export const undoRefund = Norn.action(business, {
   pins: { allocation: Allocation, payment: Payment, refund: Payment, account: CashAccount, provider: Party, receiver: Party },
   produces: { reversal: Payment },
   input: { code: Key, source_ref: T.text({ maxBytes: 160 }) },
-  refusal: [MissingValue, Inactive, NotUsable, WrongParties, ShiftOpen, TooMuchMoney],
+  refusal: [BankConfirmed, MissingValue, Inactive, NotUsable, WrongParties, ShiftOpen, TooMuchMoney],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(ctx.refund.confirmed_by !== "", BankConfirmed),
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.source_ref)) === 0, MissingValue),
       Norn.refuseIf(!ctx.account.active, Inactive),
       Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "refund" || ctx.refund.incoming || ctx.refund.paired_code !== "" || ctx.refund.allocated !== ctx.allocation.amount, NotUsable),
@@ -331,9 +332,10 @@ export const undoBillPayment = Norn.action(business, {
   pins: { allocation: Allocation, invoice: Invoice, payment: Payment, account: CashAccount, provider: Party, receiver: Party },
   produces: { reversal: Payment },
   input: { code: Key, source_ref: T.text({ maxBytes: 160 }) },
-  refusal: [MissingValue, Inactive, NotUsable, CardsOut, WrongParties, ShiftOpen, TooMuchMoney],
+  refusal: [BankConfirmed, MissingValue, Inactive, NotUsable, CardsOut, WrongParties, ShiftOpen, TooMuchMoney],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(ctx.payment.confirmed_by !== "", BankConfirmed),
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.source_ref)) === 0, MissingValue),
       Norn.refuseIf(!ctx.account.active, Inactive),
       Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "settle" || ctx.allocation.payment_code !== ctx.payment.code || ctx.payment.incoming || ctx.payment.paired_code !== "" || ctx.payment.allocated !== ctx.allocation.amount || ctx.payment.method === "stored_value", NotUsable),
