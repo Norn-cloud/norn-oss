@@ -36,6 +36,7 @@ pub(crate) use batch::{
     EVIDENCE_ROW_BYTES, answered_prefix, batch_binding, evidence_budget_binding, read_batched,
 };
 pub use holders::day_in;
+pub(crate) use late_markings::CurrentRecord;
 pub use ledger::{LedgerEntry, LedgerHead};
 pub use links::{
     LinkDirection, LinkEdgeRecord, LinkPagePosition, LinkReadPage, LinkRecord, LinkRef,

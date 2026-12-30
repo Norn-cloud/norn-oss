@@ -5,6 +5,9 @@
 )]
 
 use crate::hegel_support::{TestCase, assert_hegel, draw};
+use crate::read::{CurrentRecord, HEADER_COLUMNS};
+use crate::system::{FACT_VALUES, MARKING_SNAPSHOT, VERSIONS};
+use crate::test_door::{BatchBudgets, RECORD_READ_EVIDENCE_BYTES, with_batch_budgets_charged};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -40,6 +43,28 @@ const SHOWN: [[bool; 2]; 4] = [[false, false], [true, false], [false, true], [tr
 const SEEDED: usize = 300;
 const RECORDS: usize = 320;
 const STEPS_TO_FINISH: usize = 64;
+const ADDED_FIELDS: usize = 20;
+const OVER_A_DAY_MS: u64 = 86_400_001;
+const DAMAGE: [&str; 8] = [
+    "INSERT OR IGNORE INTO _norn_marking_snapshot
+            (world, object_type, id, version, is_current, nonempty_slots)
+        SELECT world, object_type, id, version + 1000, 1, nonempty_slots
+        FROM _norn_marking_snapshot WHERE is_current = 1 AND id = ?1",
+    "DELETE FROM _norn_marking_snapshot WHERE is_current = 1 AND id = ?1",
+    "UPDATE _norn_marking_snapshot SET nonempty_slots = nonempty_slots + 1
+        WHERE is_current = 1 AND id = ?1",
+    "UPDATE _norn_marking_snapshot SET version = version + 1 WHERE is_current = 1 AND id = ?1",
+    "UPDATE _norn_marking_current SET version = version + 1 WHERE subject IN
+        (SELECT subject FROM _norn_marking_subject WHERE id = ?1)",
+    "DELETE FROM _norn_marking_current WHERE subject IN
+        (SELECT subject FROM _norn_marking_subject WHERE id = ?1)",
+    "UPDATE _norn_marking_current SET property = 'unknown' WHERE property = 'code' AND subject IN
+        (SELECT subject FROM _norn_marking_subject WHERE id = ?1)",
+    "DELETE FROM _norn_marking_current WHERE property = 'code' AND subject IN
+        (SELECT subject FROM _norn_marking_subject WHERE id = ?1)",
+];
+const UNREADABLE: &str = "UPDATE _norn_marking_current SET markings = 'unreadable' WHERE subject IN
+    (SELECT subject FROM _norn_marking_subject WHERE id = ?1)";
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Edition {
@@ -55,9 +80,6 @@ enum Change {
     MarkInterface,
 }
 
-const OVER_A_DAY_MS: u64 = 86_400_001;
-const UNREADABLE: &str = "UPDATE _norn_marking_current SET markings = 'unreadable' WHERE subject IN
-    (SELECT subject FROM _norn_marking_subject WHERE id = ?1)";
 const CHANGES: [Change; 3] = [Change::AddField, Change::MarkCode, Change::MarkInterface];
 
 fn marking(id: &str) -> Json {
@@ -334,9 +356,62 @@ impl Desk {
         self.reopen()
     }
 
+    fn damage_markings(&mut self, tc: &TestCase) -> Outcome<()> {
+        let other = NativeEngine::open(&self.path, Self::options())?;
+        for _ in 0..draw(tc, 1..6_usize) {
+            let change = DAMAGE
+                .get(draw(tc, 0..DAMAGE.len()))
+                .ok_or("marking damage")?;
+            let key = format!("r{:04}", draw(tc, 0..RECORDS));
+            other.execute(change, &[SqlValue::from(key)])?;
+        }
+        Ok(())
+    }
+
+    fn forget_saved_counts(&self) -> Outcome<()> {
+        NativeEngine::open(&self.path, Self::options())?
+            .execute_batch("DELETE FROM _norn_meta WHERE key = 'count:head'")?;
+        Ok(())
+    }
+
+    fn marked_records(&self, records: &BTreeSet<usize>) -> Outcome<Vec<CurrentRecord>> {
+        let other = NativeEngine::open(&self.path, Self::options())?;
+        let sql = format!(
+            r#"SELECT v.version, {} FROM "{VERSIONS}" AS v
+            LEFT JOIN "{MARKING_SNAPSHOT}" AS s ON s.world = v.world
+                AND s.object_type = ?2 AND s.id = v.id AND s.is_current = 1
+            LEFT JOIN "{FACT_VALUES}" AS fv ON fv.world = v.world
+                AND fv.root_type = v.root_type AND fv.id = v.id AND fv.version = v.version
+            WHERE v.world = ?1 AND v.root_type = ?3 AND v.id = ?4 AND v.version > 0"#,
+            HEADER_COLUMNS.join(", ")
+        );
+        let mut found = Vec::new();
+        for record in records {
+            let id = format!("r{record:04}");
+            let object_type = Self::kind(*record).to_owned();
+            let asked = [MAIN_WORLD, &object_type, PAPER, &id].map(SqlValue::from);
+            let rows = other.query(&sql, &asked)?;
+            let [row] = rows.as_slice() else {
+                continue;
+            };
+            let Some((SqlValue::Integer(version), header)) = row.split_first() else {
+                return Err("the record version".into());
+            };
+            found.push(CurrentRecord {
+                version: *version,
+                header: header.to_vec(),
+                object_type,
+                id,
+            });
+        }
+        Ok(found)
+    }
+
     fn change_definitions(&mut self, change: Change) -> Outcome<()> {
         match change {
-            Change::AddField => self.edition.added = self.edition.added.saturating_add(1),
+            Change::AddField => {
+                self.edition.added = self.edition.added.saturating_add(ADDED_FIELDS);
+            }
             Change::MarkCode => self.edition.marks_code = true,
             Change::MarkInterface => self.edition.marks_interface = true,
         }
@@ -395,12 +470,6 @@ impl Desk {
             }
         }
         Err("the count did not finish".into())
-    }
-
-    fn forget_saved_counts(&self) -> Outcome<()> {
-        NativeEngine::open(&self.path, Self::options())?
-            .execute_batch("DELETE FROM _norn_meta WHERE key = 'count:head'")?;
-        Ok(())
     }
 
     fn count_all(&mut self) -> Outcome<()> {
@@ -573,7 +642,90 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         desk.release_code(tc)?;
         assert_eq!(desk.same_as_full_count()?, questions);
     }
+    desk.damage_markings(tc)?;
+    if draw(tc, 0..3_u8) == 0 {
+        desk.clock = desk.clock.saturating_add(OVER_A_DAY_MS);
+    } else {
+        desk.forget_saved_counts()?;
+        assert_eq!(desk.same_as_full_count()?, 0);
+    }
+    desk.finish_counting()?;
+    assert_eq!(desk.same_as_full_count()?, questions);
     Ok(())
+}
+
+fn markings_read_together_equal_markings_read_alone(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"))?;
+    for _ in 0..draw(tc, 1..8_usize) {
+        match draw(tc, 0..5_u8) {
+            0 => {
+                let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+                desk.change_definitions(*change)?;
+            }
+            1 => desk.release_code(tc)?,
+            _ => desk.write(tc)?,
+        }
+    }
+    let records = if draw(tc, 0..4_u8) == 0 {
+        (0..RECORDS).collect::<BTreeSet<_>>()
+    } else {
+        (0..draw(tc, 1..40_usize))
+            .map(|_| draw(tc, 0..RECORDS))
+            .collect()
+    };
+    let other = NativeEngine::open(&desk.path, Desk::options())?;
+    for record in &records {
+        let damage = match draw(tc, 0..16_usize) {
+            0 => Some(&UNREADABLE),
+            drawn => DAMAGE.get(drawn.saturating_sub(1)),
+        };
+        if let Some(damage) = damage {
+            other.execute(damage, &[SqlValue::from(format!("r{record:04}"))])?;
+        }
+    }
+    let mut asked = desk.marked_records(&records)?;
+    if draw(tc, 0..2_u8) == 0 {
+        asked.reverse();
+    }
+    let budgets = [None, Some(0), Some(draw(tc, 100..12_000_usize))];
+    let reader = desk.store()?.read();
+    let mut alone = Vec::with_capacity(asked.len());
+    for record in &asked {
+        let point = reader.joined_markings(MAIN_WORLD, &record.object_type, &record.id, None);
+        let batch = reader.joined_current_markings(std::slice::from_ref(record));
+        let point = point.ok();
+        assert_eq!(batch.ok(), point.clone().map(|read| vec![read]));
+        alone.push(point);
+    }
+    let together = |asked: &[CurrentRecord], alone: &[Option<_>]| {
+        let expected = alone.iter().cloned().collect::<Option<Vec<_>>>();
+        for evidence_bytes in budgets {
+            let budget = BatchBudgets {
+                evidence_bytes,
+                ..BatchBudgets::default()
+            };
+            let (read, _, statements) =
+                with_batch_budgets_charged(budget, || reader.joined_current_markings(asked));
+            assert_eq!(read.ok(), expected, "{evidence_bytes:?}");
+            let limit = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
+            assert!(statements.max_bytes <= limit, "{statements:?} {limit}");
+        }
+    };
+    together(&asked, &alone);
+    let mut readable = alone.iter().map(Option::is_some);
+    asked.retain(|_| readable.next() == Some(true));
+    alone.retain(Option::is_some);
+    together(&asked, &alone);
+    Ok(())
+}
+
+#[test]
+fn markings_read_for_many_records_are_those_read_for_each_one() {
+    assert_hegel(24, |tc| {
+        markings_read_together_equal_markings_read_alone(&tc)
+            .unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 #[test]

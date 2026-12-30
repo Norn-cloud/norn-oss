@@ -499,6 +499,12 @@ unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "classification-version"
 guard = "crate::marking_evidence::same_slot"
 
+[mediation."crates/norn-cell/src/read/late_markings.rs::HostReader::current_slots -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "classification-version"
+guard = "crate::marking_evidence::same_fact"
+
 [mediation."crates/norn-cell/src/read/holders.rs::HostReader::any_holding -> query"]
 layer = "durable"
 unit = "crates/norn-cell/src/review_subjects.rs"
