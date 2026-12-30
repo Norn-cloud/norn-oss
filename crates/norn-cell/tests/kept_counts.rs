@@ -6,13 +6,14 @@
 
 use crate::hegel_support::{TestCase, assert_hegel, draw};
 use crate::read::{CurrentRecord, HEADER_COLUMNS, HostReader};
-use crate::record_proof::{Receipted, older_hashes, older_records};
+use crate::record_proof::{Receipted, older_hashes, older_records, take_turn, turn_length};
 use crate::system::{
     DEFINITION_ACTIVE, DEFINITION_VERSION, FACT_VALUES, MARKING_SNAPSHOT, VERSIONS,
 };
 use crate::test_door::{BatchBudgets, RECORD_READ_EVIDENCE_BYTES, with_batch_budgets_charged};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use norn_cell::classification::ClassificationLabel;
 use norn_cell::disclosure::{
@@ -459,10 +460,23 @@ impl Desk {
 
     fn count_some(&mut self, tc: &TestCase) -> Outcome<()> {
         for _ in 0..draw(tc, 1..4_usize) {
-            let now = self.clock;
-            let _step = self.store()?.prove_next_records(now)?;
+            let _step = self.drawn_turn(tc)??;
         }
         Ok(())
+    }
+
+    fn drawn_turn(&mut self, tc: &TestCase) -> Outcome<Result<ProofStep, CellError>> {
+        let waited = Duration::from_millis(draw(tc, 0..400_u64));
+        let each = Duration::from_millis(draw(tc, 5..60_u64));
+        let now = self.clock;
+        let store = self.store()?;
+        let mut spent = Duration::ZERO;
+        let clock = || {
+            let at = spent;
+            spent = spent.saturating_add(each);
+            at
+        };
+        Ok(take_turn(waited, clock, || store.prove_next_records(now)))
     }
 
     fn finish_counting(&mut self) -> Outcome<()> {
@@ -879,8 +893,7 @@ fn every_older_record_is_checked_once(tc: &TestCase) -> Outcome<()> {
     let mut reported = 0_usize;
     let mut rested = false;
     for _ in 0..STEPS_TO_FINISH {
-        let now = desk.clock;
-        match desk.store()?.prove_next_records(now) {
+        match desk.drawn_turn(tc)? {
             Ok(ProofStep::Rested) => {
                 rested = true;
                 break;
@@ -1085,4 +1098,64 @@ fn a_record_check_finds_every_record_a_full_query_finds() {
     assert_hegel(24, |tc| {
         older_records_are_those_of_a_full_query(&tc).unwrap_or_else(|error| panic!("{error}"));
     });
+}
+
+fn a_turn_keeps_to_its_time(tc: &TestCase) {
+    const ANSWERS: [Result<ProofStep, &str>; 4] = [
+        Ok(ProofStep::Counted),
+        Ok(ProofStep::Paced),
+        Ok(ProofStep::Rested),
+        Err("does not match"),
+    ];
+    let waited = Duration::from_millis(draw(tc, 0..400_u64));
+    let start = Duration::from_millis(draw(tc, 0..1_000_u64));
+    let last = draw(tc, 0..60_usize);
+    let answer = ANSWERS
+        .get(draw(tc, 0..ANSWERS.len()))
+        .copied()
+        .unwrap_or(Ok(ProofStep::Rested));
+    let costs = (0..=last)
+        .map(|_| Duration::from_millis(draw(tc, 0..12_u64)))
+        .collect::<Vec<_>>();
+    let spent = std::cell::Cell::new(start);
+    let mut made = 0_usize;
+    let given = take_turn(
+        waited,
+        || spent.get(),
+        || {
+            assert!(made <= last, "a portion after the last answer");
+            let cost = costs.get(made).copied().unwrap_or_default();
+            spent.set(spent.get().saturating_add(cost));
+            made = made.saturating_add(1);
+            if made > last {
+                answer
+            } else {
+                Ok(ProofStep::More)
+            }
+        },
+    );
+    let ended = made > last;
+    assert_eq!(given, if ended { answer } else { Ok(ProofStep::More) });
+    let fifth = Duration::from_micros(200)
+        .saturating_mul(u32::try_from(waited.as_millis()).unwrap_or(u32::MAX));
+    let allowed = fifth.min(Duration::from_millis(50));
+    let short = waited <= Duration::from_millis(50);
+    assert_eq!(
+        turn_length(waited),
+        if short { Duration::ZERO } else { allowed }
+    );
+    let would_end = |portions: usize| {
+        let done = costs.iter().take(portions);
+        let longest = done.clone().max().copied().unwrap_or_default();
+        done.sum::<Duration>().saturating_add(longest)
+    };
+    assert!(made > 0);
+    assert!(!short || made == 1);
+    assert!((1..made).all(|portions| would_end(portions) < allowed));
+    assert!(ended || short || would_end(made) >= allowed);
+}
+
+#[test]
+fn a_turn_does_more_portions_only_after_a_long_wait() {
+    assert_hegel(200, |tc| a_turn_keeps_to_its_time(&tc));
 }

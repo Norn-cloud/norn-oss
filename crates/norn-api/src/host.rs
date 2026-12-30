@@ -34,7 +34,7 @@ pub struct DevHost<E: SqlEngine> {
     pub(crate) accepted_sets: crate::kernel_set::AcceptedSets,
     definitions: RwLock<()>,
     pub(crate) cell: Mutex<Option<ActionCell<E>>>,
-    waiting: std::sync::atomic::AtomicUsize,
+    pub(crate) waiting: std::sync::atomic::AtomicUsize,
     reads: RwLock<()>,
     pseudonyms: Option<crate::privacy::PseudonymKey>,
     markings: Mutex<Option<CachedCatalog>>,
@@ -611,12 +611,28 @@ impl<E: SqlEngine> DevHost<E> {
         Reading { _pinned: pinned }
     }
 
-    pub(crate) fn prove_next_records(&self, now_ms: u64) -> Result<norn_cell::ProofStep, Refusal> {
+    pub(crate) fn prove_next_records(
+        &self,
+        waited: std::time::Duration,
+        now_ms: u64,
+    ) -> Result<norn_cell::ProofStep, Refusal> {
+        let (cell, waited_here) = self.cell_after_requests()?;
+        let begun = std::time::Instant::now();
+        norn_cell::take_turn(
+            waited.saturating_add(waited_here),
+            || begun.elapsed(),
+            || cell.owner().prove_next_records(now_ms),
+        )
+        .map_err(Refusal::host)
+    }
+
+    pub(crate) fn cell_after_requests(
+        &self,
+    ) -> Result<(CellGuard<'_, E>, std::time::Duration), Refusal> {
+        let asked = std::time::Instant::now();
         self.let_waiting_requests_in();
-        self.cell()?
-            .owner()
-            .prove_next_records(now_ms)
-            .map_err(Refusal::host)
+        let cell = self.cell()?;
+        Ok((cell, asked.elapsed()))
     }
 
     pub(crate) fn let_waiting_requests_in(&self) {

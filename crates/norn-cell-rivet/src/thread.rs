@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use norn_api::CellRuntime;
 use norn_api::http_server::PrincipalResolver;
+use norn_api::store_wait::lock_after_wait;
 use norn_cell::ProofStep;
 use norn_cell::engine::SqlEngine as _;
 use rivetkit::SqliteDb;
@@ -147,7 +148,7 @@ async fn prove_records(owner: Weak<Mutex<Slot>>, proving: Proving, wake: Arc<Not
         let Some(slot) = owner.upgrade() else {
             return;
         };
-        let slot = slot.lock_owned().await;
+        let (slot, waited) = lock_after_wait(slot).await;
         let Ok(permit) = Arc::clone(global_workers()).acquire_owned().await else {
             return;
         };
@@ -155,7 +156,11 @@ async fn prove_records(owner: Weak<Mutex<Slot>>, proving: Proving, wake: Arc<Not
             let _worker = permit;
             let runtime = slot.runtime.as_ref()?;
             let _advanced = runtime.advance_clock_to(crate::actor::now_ms());
-            Some(runtime.prove_next_records().unwrap_or(ProofStep::Paced))
+            Some(
+                runtime
+                    .prove_next_records(waited)
+                    .unwrap_or(ProofStep::Paced),
+            )
         })
         .await;
         let pause = match step {

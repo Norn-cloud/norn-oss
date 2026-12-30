@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use norn_ir::RuntimeValue as Value;
 
@@ -19,6 +20,9 @@ const PROVE_RECORDS: usize = 16;
 const PROVE_PORTION: usize = 64;
 const PROVE_ROWS: usize = 256;
 const PROVE_AGAIN_MS: u64 = 86_400_000;
+const SHORT_WAIT: Duration = Duration::from_millis(50);
+const LONGEST_TURN: Duration = Duration::from_millis(50);
+const WAIT_SHARE: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProofStep {
@@ -26,6 +30,37 @@ pub enum ProofStep {
     Counted,
     Paced,
     Rested,
+}
+
+pub(crate) fn turn_length(waited: Duration) -> Duration {
+    if waited <= SHORT_WAIT {
+        return Duration::ZERO;
+    }
+    waited
+        .checked_div(WAIT_SHARE)
+        .unwrap_or_default()
+        .min(LONGEST_TURN)
+}
+
+pub fn take_turn<E>(
+    waited: Duration,
+    mut clock: impl FnMut() -> Duration,
+    mut portion: impl FnMut() -> Result<ProofStep, E>,
+) -> Result<ProofStep, E> {
+    let length = turn_length(waited);
+    let begun = clock();
+    let mut before = begun;
+    let mut longest = Duration::ZERO;
+    loop {
+        let step = portion()?;
+        let now = clock();
+        longest = longest.max(now.saturating_sub(before));
+        before = now;
+        let next_ends = now.saturating_sub(begun).saturating_add(longest);
+        if step != ProofStep::More || next_ends >= length {
+            return Ok(step);
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
