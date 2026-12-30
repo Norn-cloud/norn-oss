@@ -48,6 +48,7 @@ pub mod mapping_page;
 pub mod mapping_process;
 mod marking_evidence;
 mod migration;
+pub(crate) mod migration_core;
 pub mod model;
 mod observation_quality;
 mod open_checkpoint;
@@ -65,6 +66,7 @@ pub use record_proof::ProofStep;
 mod record_vouch;
 #[cfg(feature = "native")]
 pub mod restore;
+pub mod resumable_migration;
 pub mod retained;
 mod review_subjects;
 mod scrub;

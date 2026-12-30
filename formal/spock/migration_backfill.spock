@@ -1,0 +1,360 @@
+const SKIP_SCAN_CHECK: Bool;
+const IGNORE_DIRTY: Bool;
+const ALLOW_STALE_SEAL: Bool;
+const IGNORE_VIOLATIONS: Bool;
+const TORN_CUTOVER_VERSION: Bool;
+const DIRTY_ABORT: Bool;
+const CRASH_LOSES_CHECKPOINT: Bool;
+const CRASH_DROPS_DIRTY: Bool;
+
+type Key = 0..3;
+type ChunkSize = 1..=2;
+type Phase = | Backfilling | Sealed | Committed | Refused | Aborted
+
+struct State {
+    valid: Seq<Bool>,
+    scanned: Seq<Bool>,
+    dirty: Seq<Bool>,
+    observed_violation: Seq<Bool>,
+    cursor: Int,
+    checkpoint: Int,
+    store_rev: Int,
+    sealed_at_rev: Int,
+    schema_version: Int,
+    crashes: Int,
+    saw_dirty_block: Bool,
+    saw_stale_seal: Bool,
+    phase: Phase,
+}
+
+fn b2i(flag: Bool) -> Int {
+    if flag { 1 } else { 0 }
+}
+
+fn count_true(flags: Seq<Bool>) -> Int {
+    b2i(flags[0]) + b2i(flags[1]) + b2i(flags[2])
+}
+
+fn min3(a: Int, b: Int) -> Int {
+    if a < b { a } else { b }
+}
+
+impl State {
+    action init() -> State {
+        State {
+            valid: [true, true, true],
+            scanned: [false, false, false],
+            dirty: [false, false, false],
+            observed_violation: [false, false, false],
+            cursor: 0,
+            checkpoint: 0,
+            store_rev: 0,
+            sealed_at_rev: 0,
+            schema_version: 1,
+            crashes: 0,
+            saw_dirty_block: false,
+            saw_stale_seal: false,
+            phase: Backfilling,
+        }
+    }
+
+    fn apply_scan(self, chunk_size: ChunkSize, persist: Bool) -> State {
+        let next_cursor = min3(3, self.cursor + chunk_size);
+        let s0 = self.scanned[0] || (self.cursor <= 0 && 0 < next_cursor);
+        let s1 = self.scanned[1] || (self.cursor <= 1 && 1 < next_cursor);
+        let s2 = self.scanned[2] || (self.cursor <= 2 && 2 < next_cursor);
+        let v0 = if self.cursor <= 0 && 0 < next_cursor { !self.valid[0] } else { self.observed_violation[0] };
+        let v1 = if self.cursor <= 1 && 1 < next_cursor { !self.valid[1] } else { self.observed_violation[1] };
+        let v2 = if self.cursor <= 2 && 2 < next_cursor { !self.valid[2] } else { self.observed_violation[2] };
+        let next_checkpoint = if persist { next_cursor } else { self.checkpoint };
+        Self {
+            ..self,
+            scanned: [s0, s1, s2],
+            observed_violation: [v0, v1, v2],
+            cursor: next_cursor,
+            checkpoint: next_checkpoint,
+        }
+    }
+
+    action scan_chunk_persist(self, chunk_size: ChunkSize) -> State {
+        require self.phase == Backfilling && self.cursor < 3;
+        self.apply_scan(chunk_size, true)
+    }
+
+    action scan_chunk_unpersisted(self, chunk_size: ChunkSize) -> State {
+        require self.phase == Backfilling && self.cursor < 3;
+        self.apply_scan(chunk_size, false)
+    }
+
+    fn apply_live_write(self, key: Key, breaks_law: Bool) -> State {
+        let next_valid = self.valid.update(key, !breaks_law);
+        let next_dirty = if key < self.cursor { self.dirty.update(key, true) } else { self.dirty };
+        Self {
+            ..self,
+            valid: next_valid,
+            dirty: next_dirty,
+            store_rev: self.store_rev + 1,
+        }
+    }
+
+    action live_write_dirty_valid(self, key: Key) -> State {
+        require (self.phase == Backfilling || self.phase == Sealed) && self.store_rev < 2;
+        self.apply_live_write(key, false)
+    }
+
+    action live_write_dirty_invalid(self, key: Key) -> State {
+        require (self.phase == Backfilling || self.phase == Sealed) && self.store_rev < 2;
+        self.apply_live_write(key, true)
+    }
+
+    action crash_restart(self) -> State {
+        require self.phase == Backfilling && self.crashes == 0 && self.cursor > 0;
+        let next_cursor = if CRASH_LOSES_CHECKPOINT { 0 } else { self.checkpoint };
+        let next_dirty = if CRASH_DROPS_DIRTY { [false, false, false] } else { self.dirty };
+        let next_scanned = [
+            self.scanned[0] && 0 < next_cursor,
+            self.scanned[1] && 1 < next_cursor,
+            self.scanned[2] && 2 < next_cursor,
+        ];
+        let next_obs = [
+            self.observed_violation[0] && 0 < next_cursor,
+            self.observed_violation[1] && 1 < next_cursor,
+            self.observed_violation[2] && 2 < next_cursor,
+        ];
+        Self {
+            ..self,
+            cursor: next_cursor,
+            dirty: next_dirty,
+            scanned: next_scanned,
+            observed_violation: next_obs,
+            crashes: self.crashes + 1,
+        }
+    }
+
+    action drain_dirty(self, key: Key) -> State {
+        require self.phase == Backfilling && self.dirty[key];
+        Self {
+            ..self,
+            dirty: self.dirty.update(key, false),
+            observed_violation: self.observed_violation.update(key, !self.valid[key]),
+        }
+    }
+
+    action abort_migration(self) -> State {
+        require self.phase == Backfilling || self.phase == Sealed;
+        let next_dirty = if DIRTY_ABORT { self.dirty } else { [false, false, false] };
+        Self {
+            ..self,
+            cursor: 0,
+            checkpoint: 0,
+            scanned: [false, false, false],
+            dirty: next_dirty,
+            observed_violation: [false, false, false],
+            schema_version: 1,
+            phase: Aborted,
+        }
+    }
+
+    action seal_completion(self) -> State {
+        require self.phase == Backfilling;
+        require self.cursor == 3 || SKIP_SCAN_CHECK;
+        if !IGNORE_DIRTY && count_true(self.dirty) > 0 {
+            Self { ..self, saw_dirty_block: true }
+        } else {
+            Self { ..self, phase: Sealed, sealed_at_rev: self.store_rev }
+        }
+    }
+
+    action attempt_cutover(self) -> State {
+        require self.phase == Sealed;
+        if !ALLOW_STALE_SEAL && self.store_rev != self.sealed_at_rev {
+            Self { ..self, phase: Refused, saw_stale_seal: true }
+        } else if !IGNORE_VIOLATIONS && count_true(self.observed_violation) > 0 {
+            let next_version = if TORN_CUTOVER_VERSION { 2 } else { self.schema_version };
+            Self { ..self, phase: Refused, schema_version: next_version }
+        } else {
+            Self { ..self, phase: Committed, schema_version: 2 }
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any sz: ChunkSize { self.scan_chunk_persist(sz) },
+            any sz: ChunkSize { self.scan_chunk_unpersisted(sz) },
+            any k: Key { self.live_write_dirty_valid(k) },
+            any k: Key { self.live_write_dirty_invalid(k) },
+            self.crash_restart(),
+            any k: Key { self.drain_dirty(k) },
+            self.abort_migration(),
+            self.seal_completion(),
+            self.attempt_cutover(),
+        }
+    }
+
+    fn coverage_complete_at_cutover(self) -> Bool {
+        self.phase == Committed ==> (self.cursor == 3 && all i in {0, 1, 2} { self.scanned[i] })
+    }
+
+    fn dirty_blocks_cutover(self) -> Bool {
+        self.phase == Committed ==> (
+            self.store_rev == self.sealed_at_rev ==> (all i in {0, 1, 2} { !self.dirty[i] })
+        )
+    }
+
+    fn stale_seal_blocked(self) -> Bool {
+        self.phase == Committed ==> self.store_rev == self.sealed_at_rev
+    }
+
+    fn violations_block_cutover(self) -> Bool {
+        self.phase == Committed ==> count_true(self.observed_violation) == 0
+    }
+
+    fn atomic_version_binding(self) -> Bool {
+        (self.phase == Committed) == (self.schema_version == 2)
+    }
+
+    fn abort_cleans_state(self) -> Bool {
+        self.phase == Aborted ==> (
+            self.cursor == 0 && count_true(self.dirty) == 0 && self.schema_version == 1
+        )
+    }
+
+    fn all_keys_valid_at_cutover(self) -> Bool {
+        self.phase == Committed ==> (all i in {0, 1, 2} { self.valid[i] })
+    }
+
+    fn scanned_clean_matches_live(self) -> Bool {
+        all i in {0, 1, 2} {
+            (self.scanned[i] && !self.dirty[i]) ==> (self.observed_violation[i] == !self.valid[i])
+        }
+    }
+
+    fn crash_resumes_at_durable_checkpoint(self, next: State) -> Bool {
+        next.crashes > self.crashes ==> (
+            next.cursor == self.checkpoint && next.cursor <= self.cursor
+        )
+    }
+
+    fn crash_preserves_dirty_keys(self, next: State) -> Bool {
+        next.crashes > self.crashes ==> next.dirty == self.dirty
+    }
+
+    fn witness_crash_resume_commits() -> Temporal {
+        possibly(fn(s: State) { s.crashes > 0 && s.phase == Committed })
+    }
+
+    fn witness_dirty_blocks_then_drains_and_commits() -> Temporal {
+        possibly(fn(s: State) { s.saw_dirty_block && s.phase == Committed })
+    }
+
+    fn witness_law_violation_refuses_cutover() -> Temporal {
+        possibly(fn(s: State) { count_true(s.observed_violation) > 0 && s.phase == Refused })
+    }
+
+    fn witness_write_after_seal_refused() -> Temporal {
+        possibly(fn(s: State) { s.saw_stale_seal && s.phase == Refused })
+    }
+
+    fn witness_abort_cleans_up() -> Temporal {
+        possibly(fn(s: State) { s.phase == Aborted })
+    }
+}
+
+model migration_backfill {
+    const SKIP_SCAN_CHECK = false;
+    const IGNORE_DIRTY = false;
+    const ALLOW_STALE_SEAL = false;
+    const IGNORE_VIOLATIONS = false;
+    const TORN_CUTOVER_VERSION = false;
+    const DIRTY_ABORT = false;
+    const CRASH_LOSES_CHECKPOINT = false;
+    const CRASH_DROPS_DIRTY = false;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::coverage_complete_at_cutover,
+        State::dirty_blocks_cutover,
+        State::stale_seal_blocked,
+        State::violations_block_cutover,
+        State::atomic_version_binding,
+        State::abort_cleans_state,
+    ];
+    step_properties = [
+        State::crash_resumes_at_durable_checkpoint,
+        State::crash_preserves_dirty_keys,
+    ];
+    deadlock = false;
+}
+
+model migration_backfill_strong {
+    ..migration_backfill;
+    invariants = [
+        State::coverage_complete_at_cutover,
+        State::dirty_blocks_cutover,
+        State::stale_seal_blocked,
+        State::violations_block_cutover,
+        State::atomic_version_binding,
+        State::abort_cleans_state,
+        State::all_keys_valid_at_cutover,
+        State::scanned_clean_matches_live,
+    ];
+}
+
+model migration_backfill_paths {
+    ..migration_backfill;
+    properties = [
+        State::witness_crash_resume_commits,
+        State::witness_dirty_blocks_then_drains_and_commits,
+        State::witness_law_violation_refuses_cutover,
+        State::witness_write_after_seal_refused,
+        State::witness_abort_cleans_up,
+    ];
+}
+
+model skip_scan_cutover {
+    ..migration_backfill;
+    const SKIP_SCAN_CHECK = true;
+    expect = invariant(State::coverage_complete_at_cutover);
+}
+
+model ignore_dirty_cutover {
+    ..migration_backfill;
+    const IGNORE_DIRTY = true;
+    expect = invariant(State::dirty_blocks_cutover);
+}
+
+model allow_stale_seal_cutover {
+    ..migration_backfill;
+    const ALLOW_STALE_SEAL = true;
+    expect = invariant(State::stale_seal_blocked);
+}
+
+model ignore_violations_cutover {
+    ..migration_backfill;
+    const IGNORE_VIOLATIONS = true;
+    expect = invariant(State::violations_block_cutover);
+}
+
+model torn_cutover_version {
+    ..migration_backfill;
+    const TORN_CUTOVER_VERSION = true;
+    expect = invariant(State::atomic_version_binding);
+}
+
+model dirty_abort_cleanup {
+    ..migration_backfill;
+    const DIRTY_ABORT = true;
+    expect = invariant(State::abort_cleans_state);
+}
+
+model crash_loses_checkpoint {
+    ..migration_backfill;
+    const CRASH_LOSES_CHECKPOINT = true;
+    expect = step_property(State::crash_resumes_at_durable_checkpoint);
+}
+
+model crash_loses_dirty_keys {
+    ..migration_backfill;
+    const CRASH_DROPS_DIRTY = true;
+    expect = step_property(State::crash_preserves_dirty_keys);
+}
