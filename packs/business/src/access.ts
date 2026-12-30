@@ -10,7 +10,7 @@ import { breachOrder, cancelLine, cancelOrder, completeOrder, Order, promiseOrde
 import { approvePayout, cancelPayout, payOutAtTill, Payout, sendPayout } from "./payouts.ts"
 import { approveLeave, approvePay, approveRun, cancelRun, endPay, finishRun, acceptTime, Leave, PayRate, PayRun, payRun, refuseTime, rejectLeave, rejectPay, TimeEntry, withdrawLeave } from "./people.ts"
 import { approveBudget, Budget, endBudget, rejectBudget } from "./planning.ts"
-import { approveReturn, cancelReturn, expireReturn, issueReturnCredit, receiveReturn, Return, sendReturn } from "./returns.ts"
+import { approveReturn, cancelReturn, expireReturn, giveBackSale, issueReturnCredit, receiveReturn, Return, sendReturn } from "./returns.ts"
 import { cancelShipment, confirmDelivery, failDelivery, Shipment, shipOut } from "./shipments.ts"
 import { acceptCount, approveSlip, cancelSlip, confirmCount, issueStock, receiveStock, rejectCount, StockCount, StockSlip } from "./stock.ts"
 import { approvePrice, Agreement, breachAgreement, cancelAgreement, completeAgreement, endPrice, Price, rejectPrice, signAgreement } from "./terms.ts"
@@ -83,6 +83,7 @@ export const operations = Norn.access(business, {
     { kind: "independentActor", action: cancelReturn, resource: Return, binding: "goods_return", actorFields: ["requested_by"] },
     { kind: "priorApproval", action: receiveReturn, resource: Return, binding: "goods_return", approvalActions: [approveReturn, cancelReturn], immutableTerms: returned },
     { kind: "priorApproval", action: sendReturn, resource: Return, binding: "goods_return", approvalActions: [approveReturn, cancelReturn], immutableTerms: returned },
+    { kind: "priorApproval", action: giveBackSale, resource: Return, binding: "goods_return", approvalActions: [approveReturn, cancelReturn], immutableTerms: returned },
     { kind: "priorApproval", action: expireReturn, resource: Return, binding: "goods_return", approvalActions: [approveReturn, cancelReturn], immutableTerms: returned },
     { kind: "priorApproval", action: completeOrder, resource: Order, binding: "order", approvalActions: [promiseOrder, cancelOrder], immutableTerms: agreed },
     { kind: "priorApproval", action: breachOrder, resource: Order, binding: "order", approvalActions: [promiseOrder, cancelOrder], immutableTerms: agreed },

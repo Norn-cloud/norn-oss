@@ -407,7 +407,7 @@ export const openRun = Norn.action(business, {
   input: { code: Key, kind: PayRun.properties.kind, currency: T.currency(), paid_through: Key },
   refusal: [MissingValue, RunNotOpen],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue), Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.employer.code || ctx.period.starts_at > ctx.now, RunNotOpen)],
+    refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || ctx.input.paid_through === ctx.employer.code, MissingValue), Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.employer.code || ctx.period.starts_at > ctx.now, RunNotOpen)],
     write: { run: {
       employer: ctx.employer, period: ctx.period, code: ctx.input.code, employer_code: ctx.employer.code, period_code: ctx.period.code, kind: ctx.input.kind, place_code: ctx.input.code, slips: 0, open_slips: 0, paid_through: ctx.input.paid_through,
       total_gross: noPay, total_tax: noPay, total_insurance: noPay, total_other: noPay, total_employer: noPay, total_advances: noPay, total_net: noPay, currency_code: ctx.input.currency, payment_code: "", prepared_by: ctx.actor.id, approved_by: null, status: "open",

@@ -1753,6 +1753,281 @@
      "balance": 48
     }
    }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_return",
+   "idempotencyKey": "60-request_return",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "64d792c61d5020376d831f92e317ef73",
+     "order": "so",
+     "provider": "south",
+     "receiver": "north",
+     "goods_return": "g1"
+    },
+    "input": {
+     "code": "g1",
+     "quantity": "2",
+     "reason": "faulty",
+     "wanted": "credit",
+     "amount": "16.00",
+     "due_at": "2089-01-01T00:00:00Z"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_return",
+   "idempotencyKey": "61-approve_return",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "g1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_return",
+   "idempotencyKey": "62-receive_return",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "g1",
+     "line": "64d792c61d5020376d831f92e317ef73",
+     "original": "m1",
+     "stock": "c-north",
+     "provider": "south",
+     "receiver": "north",
+     "movement": "b1"
+    },
+    "input": {
+     "code": "b1",
+     "quantity": "2",
+     "condition": "good"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.buyer_holds"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.give_back_sale",
+   "idempotencyKey": "63-give_back_sale",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "g1",
+     "line": "64d792c61d5020376d831f92e317ef73",
+     "stock": "c-north",
+     "provider": "south",
+     "receiver": "north",
+     "movement": "b2"
+    },
+    "input": {
+     "code": "b2"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.line_mismatch"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.give_back_sale",
+   "idempotencyKey": "64-give_back_sale",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "g1",
+     "line": "64d792c61d5020376d831f92e317ef73",
+     "stock": "c-south",
+     "provider": "south",
+     "receiver": "north",
+     "movement": "b2"
+    },
+    "input": {
+     "code": "b2"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.give_back_sale",
+   "idempotencyKey": "65-give_back_sale",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "g1",
+     "line": "64d792c61d5020376d831f92e317ef73",
+     "stock": "c-south",
+     "provider": "south",
+     "receiver": "north",
+     "movement": "b3"
+    },
+    "input": {
+     "code": "b3"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.return_not_open"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_return",
+   "idempotencyKey": "66-receive_return",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "g1",
+     "line": "64d792c61d5020376d831f92e317ef73",
+     "original": "m1",
+     "stock": "c-north",
+     "provider": "south",
+     "receiver": "north",
+     "movement": "b1"
+    },
+    "input": {
+     "code": "b1",
+     "quantity": "2",
+     "condition": "good"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "c-south",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 4
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "c-north",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 6
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.OrderLine",
+   "id": "64d792c61d5020376d831f92e317ef73",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "delivered": 6,
+     "arrived": 4,
+     "returned": 2
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_sale",
+   "idempotencyKey": "67-receive_sale",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "64d792c61d5020376d831f92e317ef73",
+     "order": "so",
+     "stock": "c-south",
+     "provider": "north",
+     "receiver": "south",
+     "movement": "b4"
+    },
+    "input": {
+     "code": "b4",
+     "quantity": "1",
+     "landed_cost": "1",
+     "exchange_rate": "1"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.more_than_ordered"
+   }
   }
  ]
 }
