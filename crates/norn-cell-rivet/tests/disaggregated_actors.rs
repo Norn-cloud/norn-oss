@@ -1052,6 +1052,9 @@ async fn assert_analytics_pin_safe_gc(
 
 #[tokio::test]
 async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
+    if signed::ran_in_child()? {
+        return Ok(());
+    }
     let dir = std::env::temp_dir().join(format!("norn-rivet-blob-test-{}", std::process::id()));
     let _cleanup_pre = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
