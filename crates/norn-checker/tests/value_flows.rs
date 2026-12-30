@@ -257,6 +257,10 @@ fn invariants(laws: Laws) -> Vec<Value> {
 }
 
 fn artifacts(rules: &Rules, laws: Laws, marked: &Places) -> Vec<ArtifactEnvelope> {
+    artifacts_with("pin", rules, laws, marked)
+}
+
+fn artifacts_with(mode: &str, rules: &Rules, laws: Laws, marked: &Places) -> Vec<ArtifactEnvelope> {
     let mark = |id: &str| {
         json!({
             "id": id, "label": id, "category": "m", "severity": "high",
@@ -295,7 +299,7 @@ fn artifacts(rules: &Rules, laws: Laws, marked: &Places) -> Vec<ArtifactEnvelope
         .collect();
     let bindings = json!([
         {"mode": "pin", "name": "s", "objectType": SLIP},
-        {"mode": "pin", "name": "t", "objectType": TAG}
+        {"mode": mode, "name": "t", "objectType": TAG}
     ]);
     let action = json!({
         "access": "sample.desk", "scope": ["org", "environment"], "slice": bound, "writes": writes,
@@ -343,8 +347,8 @@ fn artifacts(rules: &Rules, laws: Laws, marked: &Places) -> Vec<ArtifactEnvelope
     .collect()
 }
 
-fn refused(rules: &Rules, laws: Laws, marked: &Places) -> Places {
-    v2_ext::check(&artifacts(rules, laws, marked), &[])
+fn refused(mode: &str, rules: &Rules, laws: Laws, marked: &Places) -> Places {
+    v2_ext::check(&artifacts_with(mode, rules, laws, marked), &[])
         .into_iter()
         .filter(|finding| finding.code.as_str() == IFC_FLOW)
         .filter_map(|finding| {
@@ -459,26 +463,28 @@ fn the_list_agrees_with_the_flow_check(tc: &TestCase) {
         MarkedPlace::whole(SLIP),
         MarkedPlace::field(SLIP, "a"),
         MarkedPlace::field(TAG, "h"),
+        MarkedPlace::whole(TAG),
     ]));
+    let mode = tc.draw(gs::sampled_from(vec!["pin", "produce"]));
     let already: Places = kept
         .then(|| MarkedPlace::field(TAG, "h"))
         .into_iter()
         .collect();
-    let given = format!("{stated:?} {laws:?} {seed:?} {already:?}");
+    let given = format!("{mode} {stated:?} {laws:?} {seed:?} {already:?}");
     assert_eq!(
-        refused(&stated, laws, &Places::new()),
+        refused(mode, &stated, laws, &Places::new()),
         Places::new(),
         "{given}"
     );
     let rules = without_unused(&stated);
-    let mut all = followed(&seed, |marked| refused(&rules, laws, marked));
+    let mut all = followed(&seed, |marked| refused(mode, &rules, laws, marked));
     let mut decided = BTreeSet::new();
     let mut copied = followed(&seed, |marked| {
-        let mut more = refused(&rules, LAWLESS, marked);
+        let mut more = refused(mode, &rules, LAWLESS, marked);
         for index in 0..laws.len() {
             let mut one = LAWLESS;
             one[index] = laws[index];
-            if refused(&rules, one, marked) != more {
+            if refused(mode, &rules, one, marked) != more {
                 decided.extend(compared(&rules, index));
             }
         }
@@ -494,7 +500,7 @@ fn the_list_agrees_with_the_flow_check(tc: &TestCase) {
         });
     }
     let mut flows = ValueFlows::default();
-    flows.add(&artifacts(&stated, laws, &Places::new()));
+    flows.add(&artifacts_with(mode, &stated, laws, &Places::new()));
     assert_eq!(flows.unread(), &BTreeSet::new());
     let found = listed(&flows, &seed, &held);
     let expected = Listed {

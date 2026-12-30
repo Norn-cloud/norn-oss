@@ -24,6 +24,8 @@ use crate::carried_markings::Failure;
 use crate::cell_fixture::{demo_scope, put_row, writes};
 use crate::query_support::governed::commit_owned;
 
+#[path = "optional_created.rs"]
+mod created;
 #[path = "optional_effects.rs"]
 mod effects;
 #[path = "optional_moves.rs"]

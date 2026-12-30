@@ -5,6 +5,7 @@ mod connector_binding;
 pub(crate) mod count;
 pub use count::validate_count_contract;
 pub mod coverage;
+mod created_records;
 mod endorsements;
 pub use endorsements::{ActionEndorsement, action_endorsements};
 mod flow_text;
@@ -539,9 +540,10 @@ impl World {
 
     fn governing(
         &self,
-        action: &Value,
+        (payload, action): (&Value, &Value),
         writes: &law_flow::Writes,
     ) -> (Vec<ImplicitRead>, Vec<(String, LabelSet)>) {
+        let created = created_records::covered(self, payload, action);
         let (mut out, mut laws) = (Vec::new(), BTreeMap::<String, LabelSet>::new());
         for governing in self.governing_laws(action, writes) {
             if !governing.decides {
@@ -565,6 +567,9 @@ impl World {
                             || self.read(&law.slice_aliases, path),
                             |write| {
                                 let row = self.row(object_type).ok()?;
+                                if created.contains(binding) && matches!(op, Op::Read { .. }) {
+                                    return Some(write.label.clone());
+                                }
                                 Some(self.catalog.join(&row, &write.label))
                             },
                         )
@@ -761,7 +766,7 @@ impl World {
             .collect();
         let writes = self.writes(&action_programs, &admitted, &aliases, &audit);
         action_timers::check(self, site, action_id, action, &writes);
-        let (governing, laws) = self.governing(action, &writes);
+        let (governing, laws) = self.governing((payload, action), &writes);
         let mut state = confidential_outcome::ActionIfc::default();
         for (program, cached) in action_programs.iter().zip(admitted) {
             self.check_program(
