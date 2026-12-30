@@ -392,6 +392,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -479,6 +481,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -506,6 +510,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "e21aa2c8933ca5a20b09dabccb2d60ea",
+     "original_tax": "b360722a3ba11c7e0a5ce1be161d2d59",
      "invoice": "n1",
      "original": "s1"
     },
@@ -1077,6 +1083,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -1104,6 +1112,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "25c261f20a678af39ee22e87bec42f25",
+     "original_tax": "b360722a3ba11c7e0a5ce1be161d2d59",
      "invoice": "n2",
      "original": "s1"
     },
@@ -1600,6 +1610,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,

@@ -173,9 +173,9 @@ export const issueCard = Norn.action(business, {
       Norn.refuseIf(ctx.invoice.status !== "issued", NotSold),
       Norn.refuseIf(ctx.invoice.kind !== "invoice" || ctx.line.document.code !== ctx.invoice.code || ctx.line.document.issuer_code !== ctx.invoice.issuer_code || ctx.line.document.draft_code !== ctx.invoice.draft_code ||
         ctx.line.books_as !== "stored_value" || ctx.line.kind === "allowance" || ctx.invoice.creditor.code !== ctx.issuer.code || ctx.invoice.settled_amount !== ctx.invoice.amount, NotSold),
-      Norn.refuseIf(ctx.line.amount > E.dec("1000000000.00") || ctx.invoice.credited_amount + ctx.invoice.exchanged + ctx.invoice.cards_value + ctx.line.amount > ctx.invoice.amount, MoreThanOpen),
+      Norn.refuseIf(ctx.line.amount > E.dec("1000000000.00") || ctx.line.credited + ctx.line.exchanged > noDebt || ctx.invoice.credited_amount + ctx.invoice.exchanged + ctx.invoice.cards_value + ctx.line.amount > ctx.invoice.amount, MoreThanOpen),
     ],
-    write: { invoice: { cards_value: E.min(ctx.invoice.cards_value + ctx.line.amount, E.dec("10000000000.00")) }, card: {
+    write: { line: { exchanged: ctx.line.amount }, invoice: { cards_value: E.min(ctx.invoice.cards_value + ctx.line.amount, E.dec("10000000000.00")) }, card: {
       owner: ctx.owner, issuer: ctx.issuer, resource_code: ctx.input.code, display_name: ctx.input.display_name, kind: "gift_card", quantity: E.min(E.round(ctx.line.amount, 6, "half_even"), E.dec("1000000000.000000")),
       unit: null, currency: ctx.invoice.currency_code, currency_code: ctx.invoice.currency_code, valuation_method: null, source_code: ctx.line.row_id, usable_until: ctx.input.usable_until, stopped: false, stopped_by: null, written_off: false, issued_by: ctx.actor.id,
     } },
@@ -356,7 +356,7 @@ export const matchRecord = Norn.action(business, {
   refusal: [AlreadyMatched, NotAMatch],
   decide: ctx => ({
     refuse: [
-      Norn.refuseIf(ctx.record.matched_code !== "" || ctx.record.set_aside !== "" || ctx.payment.confirmed_by !== "" || ctx.payment.reversed, AlreadyMatched),
+      Norn.refuseIf(ctx.record.matched_code !== "" || ctx.record.set_aside !== "" || ctx.payment.confirmed_by !== "", AlreadyMatched),
       Norn.refuseIf(ctx.payment.resource.resource_code !== ctx.record.account_code || ctx.payment.incoming !== ctx.record.incoming || ctx.payment.currency_code !== ctx.record.currency_code ||
         ctx.payment.quantity !== ctx.record.amount, NotAMatch),
     ],
@@ -464,7 +464,7 @@ export const returnCard = Norn.action(business, {
   refusal: [CardNotUsable],
   decide: ctx => ({
     refuse: [Norn.refuseIf(ctx.card.kind !== "gift_card" || ctx.card.source_code !== ctx.line.row_id || ctx.card.quantity !== ctx.line.amount || ctx.line.document.code !== ctx.invoice.code || ctx.line.document.issuer_code !== ctx.invoice.issuer_code, CardNotUsable)],
-    write: { card: { quantity: E.dec("0.000000"), stopped: true }, invoice: { cards_value: E.max(ctx.invoice.cards_value - ctx.line.amount, noDebt) } },
+    write: { card: { quantity: E.dec("0.000000"), stopped: true }, line: { exchanged: noDebt }, invoice: { cards_value: E.max(ctx.invoice.cards_value - ctx.line.amount, noDebt) } },
   }),
 })
 

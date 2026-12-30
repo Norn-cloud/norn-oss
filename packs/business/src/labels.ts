@@ -366,7 +366,7 @@ export const labels = Norn.lexicon(business, {
     { target: { kind: "refusal", code: "business.wrong_document" }, label: { en: "The parties, currency or number do not match this invoice.", "ar-EG": "الأطراف أو العملة أو الرقم لا تطابق هذه الفاتورة." } },
     { target: { kind: "refusal", code: "business.more_than_agreed" }, label: { en: "This is more than is left to bill or to credit.", "ar-EG": "هذا أكثر مما تبقى للفوترة أو للخصم." } },
     { target: { kind: "refusal", code: "business.not_usable" }, label: { en: "One of these is not issued, was reversed or was already released.", "ar-EG": "أحدهما لم يصدر أو عُكس أو أُلغي تخصيصه من قبل." } },
-    { target: { kind: "refusal", code: "business.other_tax_rate" }, label: { en: "The credit note uses another tax rate than its invoice.", "ar-EG": "الإشعار الدائن بنسبة ضريبة غير نسبة فاتورته." } },
+    { target: { kind: "refusal", code: "business.other_tax_rate" }, label: { en: "One credit note takes back one tax rate, and not more than the invoice has at that rate.", "ar-EG": "الإشعار الدائن بنسبة ضريبة غير نسبة فاتورته." } },
     { target: { kind: "refusal", code: "business.tax_not_the_rest" }, label: { en: "The tax differs from the rate. That is only right for the tax still left on the invoice.", "ar-EG": "الضريبة تختلف عن النسبة. لا يصح ذلك إلا لباقي ضريبة الفاتورة." } },
     { target: { kind: "refusal", code: "business.parties_differ" }, label: { en: "These two are not between the same parties in the same currency.", "ar-EG": "هذان ليسا بين الطرفين نفسيهما وبالعملة نفسها." } },
     { target: { kind: "refusal", code: "business.more_than_open" }, label: { en: "This is more than is still open on one of them.", "ar-EG": "هذا أكثر من المتبقي على أحدهما." } },

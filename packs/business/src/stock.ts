@@ -591,7 +591,7 @@ export const acceptCount = Norn.action(business, {
         stock: {
           open_count: "",
           quantity: more ? E.min(ctx.stock.quantity + difference, maxQuantity) : E.max(ctx.stock.quantity - difference, zero),
-          stock_cost: more ? E.min(ctx.stock.stock_cost + value, maxCost) : E.max(ctx.stock.stock_cost - value, zero),
+          stock_cost: E.max(E.min(ctx.stock.stock_cost + value * (more ? 1 : -1), maxCost), zero),
           last_change: ctx.input.code,
         },
         movement: {

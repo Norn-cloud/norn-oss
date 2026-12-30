@@ -530,6 +530,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -597,6 +599,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -777,6 +781,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -1097,7 +1103,7 @@
        "exchanged": "0",
        "order_line": "",
        "tax_position": 1,
-       "kind": "item",
+       "kind": "charge",
        "item_code": "cup",
        "description": "x",
        "quantity": "2",
@@ -1113,6 +1119,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -1140,15 +1148,15 @@
    },
    "input": {
     "ids": {
+     "credit_line": "0715f0660214a9ec2357f732c7b99c43",
+     "credit_tax": "55294bfc5b8cbc1eb4df7413b2949035",
+     "original_tax": "c0bfee3916a597205489f5f6e9e6eb5e",
      "billed_line": "49816bbd3586b7947c7a5d5c2c367aee",
      "goods_return": "r1",
      "invoice": "c0",
-     "original": "i1",
-     "credit_tax": "55294bfc5b8cbc1eb4df7413b2949035"
+     "original": "i1"
     },
-    "input": {
-     "quantity": "0"
-    }
+    "input": {}
    },
    "expect": {
     "refusalCode": "business.not_returnable"
@@ -1190,7 +1198,7 @@
        "exchanged": "0",
        "order_line": "",
        "tax_position": 1,
-       "kind": "item",
+       "kind": "charge",
        "item_code": "cup",
        "description": "x",
        "quantity": "2",
@@ -1206,6 +1214,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -1233,15 +1243,15 @@
    },
    "input": {
     "ids": {
+     "credit_line": "0c83e02795d16f19b94ef72cf5a16446",
+     "credit_tax": "99c73b06e618597f66df648f72273a27",
+     "original_tax": "c0bfee3916a597205489f5f6e9e6eb5e",
      "billed_line": "2c2f0503f2361e9b7d73a8dfd16e6ee6",
      "goods_return": "r1",
      "invoice": "c1",
-     "original": "i1",
-     "credit_tax": "99c73b06e618597f66df648f72273a27"
+     "original": "i1"
     },
-    "input": {
-     "quantity": "0"
-    }
+    "input": {}
    },
    "expect": {
     "refusalCode": "business.line_mismatch"
@@ -1350,7 +1360,7 @@
        "exchanged": "0",
        "order_line": "",
        "tax_position": 1,
-       "kind": "item",
+       "kind": "charge",
        "item_code": "cup",
        "description": "x",
        "quantity": "2",
@@ -1366,6 +1376,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -1393,15 +1405,15 @@
    },
    "input": {
     "ids": {
+     "credit_line": "74419946841130aa0204536171f97750",
+     "credit_tax": "768c432402ca9b937a73dd3f779e534c",
+     "original_tax": "c0bfee3916a597205489f5f6e9e6eb5e",
      "billed_line": "49816bbd3586b7947c7a5d5c2c367aee",
      "goods_return": "r1",
      "invoice": "c2",
-     "original": "i1",
-     "credit_tax": "768c432402ca9b937a73dd3f779e534c"
+     "original": "i1"
     },
-    "input": {
-     "quantity": "0"
-    }
+    "input": {}
    },
    "expect": {
     "assertReceipt": true
@@ -1569,6 +1581,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 2000,
@@ -1729,8 +1743,8 @@
        "description": "x",
        "quantity": "1",
        "unit": "{piece}",
-       "unit_price": "10.02",
-       "discount": "0",
+       "unit_price": "10.020000",
+       "discount": "0.00",
        "currency": "USD",
        "amount": "10.02",
        "tax_category": "S",
@@ -1740,6 +1754,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 2000,
@@ -1767,15 +1783,15 @@
    },
    "input": {
     "ids": {
+     "credit_line": "78a0bbe062feebf27b27940ed0c251b3",
+     "credit_tax": "15c6b664afc87ba088a1c543bf06a6e5",
+     "original_tax": "3b00dbf23d80f933cbbe5b676eee0f81",
      "billed_line": "72136e0b608ab855ca8cad506707c0a7",
      "goods_return": "ta",
      "invoice": "fa",
-     "original": "i3",
-     "credit_tax": "15c6b664afc87ba088a1c543bf06a6e5"
+     "original": "i3"
     },
-    "input": {
-     "quantity": "1"
-    }
+    "input": {}
    },
    "expect": {
     "assertReceipt": true
@@ -1905,8 +1921,8 @@
        "description": "x",
        "quantity": "1",
        "unit": "{piece}",
-       "unit_price": "10.02",
-       "discount": "0",
+       "unit_price": "10.020000",
+       "discount": "0.00",
        "currency": "USD",
        "amount": "10.02",
        "tax_category": "S",
@@ -1916,6 +1932,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 2000,
@@ -1943,15 +1961,15 @@
    },
    "input": {
     "ids": {
+     "credit_line": "2176d62824904aea05ca76d392e533e9",
+     "credit_tax": "7926fed0486de509bc4501cf8e8da265",
+     "original_tax": "3b00dbf23d80f933cbbe5b676eee0f81",
      "billed_line": "72136e0b608ab855ca8cad506707c0a7",
      "goods_return": "tb",
      "invoice": "fb",
-     "original": "i3",
-     "credit_tax": "7926fed0486de509bc4501cf8e8da265"
+     "original": "i3"
     },
-    "input": {
-     "quantity": "1"
-    }
+    "input": {}
    },
    "expect": {
     "assertReceipt": true
@@ -2184,6 +2202,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1400,
@@ -2271,6 +2291,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1400,
@@ -2298,6 +2320,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "0b67a3f90f80b4836a9aa182d8466e9a",
+     "original_tax": "c8ccf623e59493aaf6ac26cd92d46ef3",
      "invoice": "n1",
      "original": "i5"
     },
@@ -2359,6 +2383,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1400,
@@ -2386,6 +2412,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "14ce10c51b02cd3d54af34501f9af42d",
+     "original_tax": "c8ccf623e59493aaf6ac26cd92d46ef3",
      "invoice": "n2",
      "original": "i5"
     },
@@ -2447,6 +2475,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1400,
@@ -2474,6 +2504,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "d1a7cde3a9366ce9f5dac3816623d271",
+     "original_tax": "c8ccf623e59493aaf6ac26cd92d46ef3",
      "invoice": "n3",
      "original": "i5"
     },
@@ -2535,6 +2567,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1400,
@@ -2562,6 +2596,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "4ce9a312786e7fce661c1d401bdd0f87",
+     "original_tax": "c8ccf623e59493aaf6ac26cd92d46ef3",
      "invoice": "n4",
      "original": "i5"
     },
@@ -2623,6 +2659,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1400,
@@ -2650,6 +2688,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "4e23154c868a143784658dcb55ba1c53",
+     "original_tax": "c8ccf623e59493aaf6ac26cd92d46ef3",
      "invoice": "n5",
      "original": "i5"
     },

@@ -378,9 +378,9 @@
    "why": "Rules or forms of one country. Belongs in a country pack."
   },
   "mantle.humanres.employment.WorkTypeGlOverride": {
-   "state": "partial",
+   "state": "todo",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
+   "why": "Pay is booked by what happened, not by kind of work."
   },
   "mantle.humanres.employment.WorkTypeRiskClass": {
    "state": "out",

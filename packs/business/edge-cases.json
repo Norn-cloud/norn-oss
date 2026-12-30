@@ -1997,22 +1997,14 @@
   {
    "operation": "mantle.order.ReturnServices.add#OrderItemToReturn",
    "says": "Tried to return more than is returnable; quantity billed ${invoiceQuantity}, already returned ${returnedQuantity}, tried to return ${returnQuantity}",
-   "state": "handled",
-   "in": [
-    "request_return",
-    "issue_return_credit"
-   ],
-   "why": "The return is limited by what was delivered, the credit by the billed line."
+   "state": "later",
+   "why": "A return is limited by what was delivered. What was billed limits the credit, not the return, and services are limited per invoice, not per line."
   },
   {
    "operation": "mantle.order.ReturnServices.add#OrderItemToReturn",
    "says": "Tried to return total more than is returnable for non-product item; total billed ${ec.l10n.format(invoiceTotal, '#,##0.00')}, already returned ${ec.l10n.format(returnedTotal, '#,##0.00')} for Order It",
-   "state": "handled",
-   "in": [
-    "issue_credit_note",
-    "issue_order_credit"
-   ],
-   "why": "Only goods are returned. A service or charge is credited, up to what was billed."
+   "state": "later",
+   "why": "A return is limited by what was delivered. What was billed limits the credit, not the return, and services are limited per invoice, not per line."
   },
   {
    "operation": "mantle.order.ReturnServices.cancel#ReturnItem",

@@ -1010,6 +1010,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -1432,6 +1434,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -1459,6 +1463,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "03cf179ce732ee6d3659716fb0b10fab",
+     "original_tax": "620d56a59655a7197cd6d329df9337d0",
      "invoice": "c1",
      "original": "v1"
     },

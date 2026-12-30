@@ -530,6 +530,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -688,10 +690,10 @@
        "kind": "item",
        "item_code": "cup",
        "description": "cup",
-       "quantity": "1",
+       "quantity": "2",
        "unit": "{piece}",
-       "unit_price": "20.00",
-       "discount": "0",
+       "unit_price": "10.000000",
+       "discount": "0.00",
        "currency": "USD",
        "amount": "20.00",
        "tax_category": "Z",
@@ -701,6 +703,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -728,15 +732,15 @@
    },
    "input": {
     "ids": {
+     "credit_line": "93cbdc9c2546f808995cd238f83845ec",
+     "credit_tax": "65b26f4dd58b401d15feb02a7803c57a",
+     "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r1",
      "invoice": "n0",
-     "original": "i1",
-     "credit_tax": "65b26f4dd58b401d15feb02a7803c57a"
+     "original": "i1"
     },
-    "input": {
-     "quantity": "2"
-    }
+    "input": {}
    },
    "expect": {
     "refusalCode": "business.line_mismatch"
@@ -781,10 +785,10 @@
        "kind": "item",
        "item_code": "cup",
        "description": "cup",
-       "quantity": "1",
+       "quantity": "2",
        "unit": "{piece}",
-       "unit_price": "20.00",
-       "discount": "0",
+       "unit_price": "10.000000",
+       "discount": "0.00",
        "currency": "USD",
        "amount": "20.00",
        "tax_category": "S",
@@ -794,6 +798,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -821,15 +827,15 @@
    },
    "input": {
     "ids": {
+     "credit_line": "b2332c9e18d298c77c9b9e65f653a523",
+     "credit_tax": "4171bb3263205e7195a377e1395985a4",
+     "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r1",
      "invoice": "n1",
-     "original": "i1",
-     "credit_tax": "4171bb3263205e7195a377e1395985a4"
+     "original": "i1"
     },
-    "input": {
-     "quantity": "2"
-    }
+    "input": {}
    },
    "expect": {
     "assertReceipt": true
@@ -1171,6 +1177,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -1531,7 +1539,7 @@
        "exchanged": "0",
        "order_line": "",
        "tax_position": 1,
-       "kind": "item",
+       "kind": "charge",
        "item_code": "cup",
        "description": "cup",
        "quantity": "1",
@@ -1547,6 +1555,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -1574,15 +1584,15 @@
    },
    "input": {
     "ids": {
+     "credit_line": "04f335287ed00143670d52bc8c7f6bde",
+     "credit_tax": "fe9383561f7e8577eecfab1fb68063a6",
+     "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r2",
      "invoice": "n2",
-     "original": "i1",
-     "credit_tax": "fe9383561f7e8577eecfab1fb68063a6"
+     "original": "i1"
     },
-    "input": {
-     "quantity": "0"
-    }
+    "input": {}
    },
    "expect": {
     "refusalCode": "business.not_returnable"
@@ -1624,7 +1634,7 @@
        "exchanged": "0",
        "order_line": "",
        "tax_position": 1,
-       "kind": "item",
+       "kind": "charge",
        "item_code": "cup",
        "description": "cup",
        "quantity": "1",
@@ -1640,6 +1650,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -1667,15 +1679,15 @@
    },
    "input": {
     "ids": {
+     "credit_line": "76f13bbdbd12d562ebf2318f40ed2c2b",
+     "credit_tax": "fe7eaca9d323b0c7303c4e32d9c835a2",
+     "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r2",
      "invoice": "n3",
-     "original": "i1",
-     "credit_tax": "fe7eaca9d323b0c7303c4e32d9c835a2"
+     "original": "i1"
     },
-    "input": {
-     "quantity": "0"
-    }
+    "input": {}
    },
    "expect": {
     "assertReceipt": true
@@ -1735,7 +1747,7 @@
        "exchanged": "0",
        "order_line": "",
        "tax_position": 1,
-       "kind": "item",
+       "kind": "charge",
        "item_code": "cup",
        "description": "cup",
        "quantity": "1",
@@ -1751,6 +1763,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -1778,15 +1792,15 @@
    },
    "input": {
     "ids": {
+     "credit_line": "b6343185ffe780fd25306386d500f9d6",
+     "credit_tax": "72861e656d16314a0b0c0501968cc0ab",
+     "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r2",
      "invoice": "n4",
-     "original": "i1",
-     "credit_tax": "72861e656d16314a0b0c0501968cc0ab"
+     "original": "i1"
     },
-    "input": {
-     "quantity": "0"
-    }
+    "input": {}
    },
    "expect": {
     "refusalCode": "business.not_returnable"
@@ -1871,7 +1885,7 @@
        "exchanged": "0",
        "order_line": "",
        "tax_position": 1,
-       "kind": "item",
+       "kind": "charge",
        "item_code": "cup",
        "description": "cup",
        "quantity": "1",
@@ -1887,6 +1901,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -1914,15 +1930,15 @@
    },
    "input": {
     "ids": {
+     "credit_line": "466f162936b7890fc4951fd88b101ce3",
+     "credit_tax": "4c48b3509610e170caacde94979ca39b",
+     "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r2",
      "invoice": "n5",
-     "original": "i1",
-     "credit_tax": "4c48b3509610e170caacde94979ca39b"
+     "original": "i1"
     },
-    "input": {
-     "quantity": "0"
-    }
+    "input": {}
    },
    "expect": {
     "refusalCode": "business.not_returnable"

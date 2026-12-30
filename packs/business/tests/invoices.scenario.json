@@ -165,6 +165,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -174,6 +176,8 @@
        "exemption_reason": ""
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "Z",
        "rate_bps": 0,
@@ -279,6 +283,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -288,6 +294,8 @@
        "exemption_reason": ""
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "Z",
        "rate_bps": 0,
@@ -393,6 +401,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -535,6 +545,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -544,6 +556,8 @@
        "exemption_reason": ""
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "Z",
        "rate_bps": 0,
@@ -553,6 +567,8 @@
        "exemption_reason": ""
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 3,
        "category": "Z",
        "rate_bps": 0,
@@ -677,6 +693,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -686,6 +704,8 @@
        "exemption_reason": ""
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "Z",
        "rate_bps": 0,
@@ -791,6 +811,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -800,6 +822,8 @@
        "exemption_reason": ""
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "Z",
        "rate_bps": 0,
@@ -984,6 +1008,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -993,6 +1019,8 @@
        "exemption_reason": ""
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "Z",
        "rate_bps": 0,
@@ -1667,6 +1695,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -1734,6 +1764,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -1798,6 +1830,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "4b2132529f44b53aa58665880da64bc5",
+     "original_tax": "aaaaa6bd12978831468deecd75ae8c75",
      "invoice": "c1",
      "original": "i1"
     },
@@ -1876,6 +1910,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -1903,6 +1939,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "c81e40818a7f69923a033a4bc739362f",
+     "original_tax": "aaaaa6bd12978831468deecd75ae8c75",
      "invoice": "c2",
      "original": "i1"
     },
@@ -2273,6 +2311,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -2439,6 +2479,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -2527,6 +2569,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -2554,6 +2598,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "51cf1c32692a6fd01ce3cbe0ee399dbc",
+     "original_tax": "56a85f3252289c37fe0da72f89b64a8e",
      "invoice": "c3",
      "original": "i3"
     },
@@ -2575,6 +2621,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "51cf1c32692a6fd01ce3cbe0ee399dbc",
+     "original_tax": "56a85f3252289c37fe0da72f89b64a8e",
      "invoice": "c3",
      "original": "i3",
      "order": "o1"
@@ -2597,6 +2645,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "51cf1c32692a6fd01ce3cbe0ee399dbc",
+     "original_tax": "56a85f3252289c37fe0da72f89b64a8e",
      "invoice": "c3",
      "original": "i3",
      "order": "o1"
@@ -2834,6 +2884,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -2921,6 +2973,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "Z",
        "rate_bps": 0,
@@ -2948,6 +3002,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "fd088cc9d1bacc25d2afae08674ac8bf",
+     "original_tax": "e1b8694269b852a1584f386055f84e47",
      "invoice": "j2",
      "original": "j1"
     },
@@ -3009,6 +3065,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 2100,
@@ -3036,13 +3094,15 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "9d9f3cb1176701e6ef46ce583ac91d7b",
+     "original_tax": "e1b8694269b852a1584f386055f84e47",
      "invoice": "j3",
      "original": "j1"
     },
     "input": {}
    },
    "expect": {
-    "refusalCode": "business.more_than_agreed"
+    "refusalCode": "business.other_tax_rate"
    }
   },
   {
@@ -3097,6 +3157,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -3124,6 +3186,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "c7b165f0f54d729b8a58e161d6a1cde1",
+     "original_tax": "e1b8694269b852a1584f386055f84e47",
      "invoice": "j4",
      "original": "j1"
     },
@@ -4989,6 +5053,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 100,
@@ -6842,6 +6908,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 100,
@@ -6851,6 +6919,8 @@
        "exemption_reason": ""
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "S",
        "rate_bps": 101,
@@ -6860,6 +6930,8 @@
        "exemption_reason": ""
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 3,
        "category": "S",
        "rate_bps": 102,
@@ -7668,6 +7740,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 500,
@@ -7677,6 +7751,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "S",
        "rate_bps": 1000,
@@ -7686,6 +7762,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 3,
        "category": "S",
        "rate_bps": 1400,
@@ -7695,6 +7773,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 4,
        "category": "Z",
        "rate_bps": 0,
@@ -7704,6 +7784,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 5,
        "category": "E",
        "rate_bps": 0,
@@ -8892,6 +8974,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 500,
@@ -8901,6 +8985,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "S",
        "rate_bps": 1000,
@@ -8910,6 +8996,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 3,
        "category": "S",
        "rate_bps": 1400,
@@ -8919,6 +9007,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 4,
        "category": "Z",
        "rate_bps": 0,
@@ -8928,6 +9018,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 5,
        "category": "E",
        "rate_bps": 0,
@@ -10496,6 +10588,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 500,
@@ -10505,6 +10599,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "S",
        "rate_bps": 1000,
@@ -10514,6 +10610,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 3,
        "category": "S",
        "rate_bps": 1400,
@@ -10523,6 +10621,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 4,
        "category": "Z",
        "rate_bps": 0,
@@ -10532,6 +10632,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 5,
        "category": "E",
        "rate_bps": 0,
@@ -12385,6 +12487,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 500,
@@ -12394,6 +12498,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "S",
        "rate_bps": 1000,
@@ -12403,6 +12509,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 3,
        "category": "S",
        "rate_bps": 1400,
@@ -12412,6 +12520,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 4,
        "category": "Z",
        "rate_bps": 0,
@@ -12421,6 +12531,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 5,
        "category": "E",
        "rate_bps": 0,
@@ -14274,6 +14386,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1000,
@@ -14283,6 +14397,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "S",
        "rate_bps": 1400,
@@ -14292,6 +14408,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 3,
        "category": "Z",
        "rate_bps": 0,
@@ -14301,6 +14419,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 4,
        "category": "E",
        "rate_bps": 0,
@@ -16154,6 +16274,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 500,
@@ -16163,6 +16285,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "S",
        "rate_bps": 1000,
@@ -16172,6 +16296,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 3,
        "category": "S",
        "rate_bps": 1400,
@@ -16181,6 +16307,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 4,
        "category": "Z",
        "rate_bps": 0,
@@ -18034,6 +18162,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 500,
@@ -18043,6 +18173,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "S",
        "rate_bps": 1000,
@@ -18052,6 +18184,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 3,
        "category": "S",
        "rate_bps": 1400,
@@ -19905,6 +20039,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 1400,
@@ -19914,6 +20050,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "Z",
        "rate_bps": 0,
@@ -19923,6 +20061,8 @@
        "exemption_reason": "why"
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 3,
        "category": "E",
        "rate_bps": 0,

@@ -2521,6 +2521,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "S",
        "rate_bps": 700,
@@ -2530,6 +2532,8 @@
        "exemption_reason": ""
       },
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 2,
        "category": "O",
        "rate_bps": 0,
@@ -3561,6 +3565,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "O",
        "rate_bps": 0,
@@ -3752,6 +3758,8 @@
      ],
      "taxes": [
       {
+       "credited": "0",
+       "credited_tax": "0",
        "tax_position": 1,
        "category": "O",
        "rate_bps": 0,
@@ -3779,6 +3787,8 @@
    },
    "input": {
     "ids": {
+     "credit_tax": "5f068cfd2207684588678d1eb8c025bb",
+     "original_tax": "5058d75cb667ffc00b5d59846f50499a",
      "invoice": "memo",
      "original": "inv2",
      "order": "b2b"
