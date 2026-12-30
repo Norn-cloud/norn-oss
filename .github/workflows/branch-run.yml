@@ -38,7 +38,7 @@ concurrency:
 jobs:
   run:
     name: one test
-    if: ${{ inputs.target != 'kernel_trace' && inputs.target != 'generated' && inputs.target != 'doc' }}
+    if: ${{ inputs.target != 'kernel_trace' && inputs.target != 'generated' && inputs.target != 'doc' && inputs.target != 'disk' }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.cases != '' && 90 || 45 }}
     permissions:
@@ -130,6 +130,62 @@ jobs:
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           cargo doc --locked --workspace --no-deps
+  disk:
+    name: disk ${{ matrix.order }} ${{ matrix.round }}
+    if: ${{ inputs.target == 'disk' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [remove, keep]
+        round: [1, 2, 3]
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      SHA: ${{ inputs.sha }}
+      ORDER: ${{ matrix.order }}
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check the request
+        run: '[[ $SHA =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Build the tests
+        run: |
+          set -euo pipefail
+          lscpu | grep -E 'Model name|^CPU\(s\)|MHz|L3'
+          df -h /
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo test --locked --no-run -p norn-api --features native,datafusion,http-server
+      - name: Time the tests twice before and twice after
+        run: |
+          set -euo pipefail
+          timed() {
+            sync
+            local from=$(date +%s%3N)
+            cargo test --locked -p norn-api --features native,datafusion,http-server --lib --test suites > "$RUNNER_TEMP/log" 2>&1 || { tail -60 "$RUNNER_TEMP/log"; exit 1; }
+            echo "TIMED $ORDER $1 $(( $(date +%s%3N) - from )) ms $(grep -c '^test .* ok$' "$RUNNER_TEMP/log") tests"
+          }
+          timed warmup
+          timed before-1
+          timed before-2
+          if [[ $ORDER == remove ]]; then
+            from=$(date +%s)
+            sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+            echo "removed in $(( $(date +%s) - from )) s"
+          else
+            sleep 90
+          fi
+          df -h /
+          timed after-1
+          timed after-2
   trace:
     name: kernel trace
     if: ${{ inputs.target == 'kernel_trace' }}
