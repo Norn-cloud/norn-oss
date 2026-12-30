@@ -176,26 +176,26 @@
   {
    "operation": "mantle.account.FinancialAccountServices.authorize#FinancialAccountPayment",
    "says": "No Financial Account associated with Payment ${payment.paymentId}",
-   "state": "impossible",
-   "why": "The engine refuses an action whose record does not exist."
+   "state": "later",
+   "why": "Holding part of an account for a card authorisation comes with a payment provider connector."
   },
   {
    "operation": "mantle.account.FinancialAccountServices.capture#FinancialAccountPayment",
    "says": "No Financial Account associated with Payment ${payment.paymentId}",
-   "state": "impossible",
-   "why": "The engine refuses an action whose record does not exist."
+   "state": "later",
+   "why": "Holding part of an account for a card authorisation comes with a payment provider connector."
   },
   {
    "operation": "mantle.account.FinancialAccountServices.release#FinancialAccountPayment",
    "says": "No authorization associated with Payment ${payment.paymentId}",
-   "state": "impossible",
-   "why": "The engine refuses an action whose record does not exist."
+   "state": "later",
+   "why": "Holding part of an account for a card authorisation comes with a payment provider connector."
   },
   {
    "operation": "mantle.account.FinancialAccountServices.refund#FinancialAccountPayment",
    "says": "No Financial Account associated with Payment ${payment.paymentId}",
-   "state": "impossible",
-   "why": "The engine refuses an action whose record does not exist."
+   "state": "later",
+   "why": "Holding part of an account for a card authorisation comes with a payment provider connector."
   },
   {
    "operation": "mantle.account.InvoiceServices.get#InvoiceBasicInfo",
@@ -396,10 +396,8 @@
   {
    "operation": "mantle.account.InvoiceServices.unapply#InvoiceItemFromOrder",
    "says": "Invoice ID did not match, not unapplying",
-   "state": "handled",
-   "in": [
-    "issue_order_invoice"
-   ]
+   "state": "impossible",
+   "why": "An issued invoice keeps its lines. They are taken back with a credit note."
   },
   {
    "operation": "mantle.account.InvoiceServices.apply#InvoiceItemToShipment",
@@ -848,22 +846,14 @@
   {
    "operation": "mantle.account.PaymentServices.refund#SinglePayment",
    "says": "Cannot refund payment ${paymentId}, because it is not delivered (captured). The payment is authorized, so try a release (void) instead of a refund.",
-   "state": "handled",
-   "in": [
-    "money_back",
-    "money_back_at_till",
-    "apply_refund"
-   ]
+   "state": "impossible",
+   "why": "A payment is recorded when the money has moved. There is no payment that is only authorised."
   },
   {
    "operation": "mantle.account.PaymentServices.refund#SinglePayment",
    "says": "Cannot refund payment ${paymentId}, must be delivered (captured) or confirmed paid",
-   "state": "handled",
-   "in": [
-    "money_back",
-    "money_back_at_till",
-    "apply_refund"
-   ]
+   "state": "impossible",
+   "why": "A payment is recorded when the money has moved. There is no payment that is only authorised."
   },
   {
    "operation": "mantle.account.PaymentServices.refund#SinglePayment",
@@ -1045,14 +1035,14 @@
   {
    "operation": "mantle.humanres.PayrollDocumentServices.generate#Efw2File",
    "says": "Time period is invalid",
-   "state": "impossible",
-   "why": "The engine refuses an action whose record does not exist."
+   "state": "out",
+   "why": "A form or file of one country. It belongs in a country pack."
   },
   {
    "operation": "mantle.humanres.PayrollDocumentServices.generate#Efw2File",
    "says": "No employements found for time period",
-   "state": "impossible",
-   "why": "The engine refuses an action whose record does not exist."
+   "state": "out",
+   "why": "A form or file of one country. It belongs in a country pack."
   },
   {
    "operation": "mantle.humanres.PayrollServices.process#TimePeriodPay",
@@ -1533,7 +1523,8 @@
    "says": "Period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)} is not closed, not reopening.",
    "state": "handled",
    "in": [
-    "reopen_period"
+    "reopen_period",
+    "reopen_first_period"
    ]
   },
   {
@@ -1541,7 +1532,8 @@
    "says": "Not reopening period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}, next period ${ec.resource.expand('TimePeriodNameTemplate','',nextPeriod)} is closed.",
    "state": "handled",
    "in": [
-    "reopen_period"
+    "reopen_period",
+    "reopen_first_period"
    ]
   },
   {
@@ -1615,9 +1607,7 @@
    "says": "Found more than one accounting transaction for Payment Application ${paymentApplicationId}, may already be reversed, not posting reverse transaction.",
    "state": "handled",
    "in": [
-    "post_movement",
-    "post_payment",
-    "post_allocation"
+    "post_release"
    ]
   },
   {
@@ -1629,10 +1619,8 @@
   {
    "operation": "mantle.ledger.PaymentAutoPostServices.repost#PaymentAndApplications",
    "says": "Payment ${paymentId} cannot be posted in status ${payment.statusId}",
-   "state": "handled",
-   "in": [
-    "post_payment"
-   ]
+   "state": "impossible",
+   "why": "A payment has no draft state. It is posted once, and its reversal once."
   },
   {
    "operation": "mantle.order.OrderBulkServices.store#Order",
@@ -2057,20 +2045,14 @@
   {
    "operation": "mantle.order.ReturnServices.return#Shipment",
    "says": "Shipment ${shipmentId} is not a Sales or Purchase shipment",
-   "state": "handled",
-   "in": [
-    "request_return",
-    "fail_delivery"
-   ]
+   "state": "later",
+   "why": "A return names an order line, not a shipment."
   },
   {
    "operation": "mantle.order.ReturnServices.return#Shipment",
    "says": "Shipment ${shipmentId} is not in the Packed or Shipped status",
-   "state": "handled",
-   "in": [
-    "request_return",
-    "fail_delivery"
-   ]
+   "state": "later",
+   "why": "A return names an order line, not a shipment."
   },
   {
    "operation": "mantle.order.ReturnServices.resell#Shipment",
@@ -2518,20 +2500,14 @@
   {
    "operation": "mantle.product.AssetServices.cancel#AssetIssuance",
    "says": "No prior Owner Party for Asset ${asset.assetId} while canceling issuance ${assetIssuanceId}, leaving current owner",
-   "state": "handled",
-   "in": [
-    "undo_order_movement"
-   ],
-   "why": "The whole delivery is undone. Part of it comes back as a return."
+   "state": "impossible",
+   "why": "The goods go back to the stock record they came from, which keeps its owner and place."
   },
   {
    "operation": "mantle.product.AssetServices.cancel#AssetIssuance",
    "says": "No prior Status for Asset ${asset.assetId} while canceling issuance ${assetIssuanceId}, leaving current status",
-   "state": "handled",
-   "in": [
-    "undo_order_movement"
-   ],
-   "why": "The whole delivery is undone. Part of it comes back as a return."
+   "state": "impossible",
+   "why": "The goods go back to the stock record they came from, which keeps its owner and place."
   },
   {
    "operation": "mantle.product.AssetServices.receive#Asset",
@@ -2682,11 +2658,8 @@
   {
    "operation": "mantle.product.AssetServices.move#Asset",
    "says": "Cannot move asset ${assetId} with status ${asset.statusId} to target location ${locationSeqId} of type ${checkFacLoc?.locationTypeEnumId} with auto status ${autoStatusId}",
-   "state": "handled",
-   "in": [
-    "block_stock",
-    "transfer_stock"
-   ]
+   "state": "later",
+   "why": "A place has no shelves with their own status. Blocking a stock record is done by hand."
   },
   {
    "operation": "mantle.product.AssetServices.record#PhysicalInventoryChange",
@@ -2838,42 +2811,30 @@
   {
    "operation": "mantle.shipment.ShipmentServices.update#ShipmentItem",
    "says": "Quantity cannot be less than zero for shipment ${shipmentId} product ${productId} (${quantity})",
-   "state": "handled",
-   "in": [
-    "pack_goods",
-    "unpack_goods",
-    "cancel_shipment"
-   ]
+   "state": "impossible",
+   "why": "A shipment has no lines or package records of its own. It holds whole deliveries."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.update#ShipmentItem",
    "says": "Quantity cannot be reduced below packed/issued quantity ${issuanceSummaryList[0].quantity}",
    "state": "handled",
    "in": [
-    "pack_goods",
     "unpack_goods",
     "cancel_shipment"
-   ]
+   ],
+   "why": "Goods are taken out whole, one delivery at a time."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.update#ShipmentItem",
    "says": "Quantity cannot be reduced below received quantity ${receiptTotal}",
-   "state": "handled",
-   "in": [
-    "pack_goods",
-    "unpack_goods",
-    "cancel_shipment"
-   ]
+   "state": "impossible",
+   "why": "Shipments only go out. Goods that come in are receipts."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.update#ShipmentItem",
    "says": "For outgoing shipments cannot increase quantity above what is on related order items (${increaseRemaining} too many)",
-   "state": "handled",
-   "in": [
-    "pack_goods",
-    "unpack_goods",
-    "cancel_shipment"
-   ]
+   "state": "impossible",
+   "why": "A shipment has no lines or package records of its own. It holds whole deliveries."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.update#ShipmentPackageAndRouteSeg",
@@ -2884,12 +2845,8 @@
   {
    "operation": "mantle.shipment.ShipmentServices.delete#ShipmentPackage",
    "says": "Cannot delete package ${shipmentPackageSeqId}, has items in it",
-   "state": "handled",
-   "in": [
-    "pack_goods",
-    "unpack_goods",
-    "cancel_shipment"
-   ]
+   "state": "impossible",
+   "why": "A shipment has no lines or package records of its own. It holds whole deliveries."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.create#OrderPartShipment",
@@ -3070,27 +3027,27 @@
    "says": "Asset product ${asset.productId} is not the same as shipment item product ${shipmentItemSource.productId}, not packing",
    "state": "handled",
    "in": [
-    "pack_goods",
-    "unpack_goods",
-    "cancel_shipment"
-   ]
+    "deliver_sale",
+    "deliver_held"
+   ],
+   "why": "The delivery checks item and quantity before it can be packed."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
    "says": "Quantity specified (${quantity}) is greater than asset [${assetId}] quantity on hand (${asset.quantityOnHandTotal}), not packing",
    "state": "handled",
    "in": [
-    "pack_goods",
-    "unpack_goods",
-    "cancel_shipment"
-   ]
+    "deliver_sale",
+    "deliver_held"
+   ],
+   "why": "The delivery checks item and quantity before it can be packed."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
    "says": "For reservation ${assetReservation.assetReservationId} tried to issue quantity ${assetReservation.quantity} which is greater than quantity on hand ${curAsset.quantityOnHandTotal} for asset ${curAsset.",
    "state": "handled",
    "in": [
-    "deliver_sale"
+    "deliver_held"
    ]
   },
   {
@@ -3102,91 +3059,62 @@
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
    "says": "Unable to issue ${ec.l10n.format(quantityRemaining, '0.00')} out of quantity specified (${ec.l10n.format(quantity, '0.00')}) for Shipment Item Source ${shipmentItemSourceId}, not packing",
-   "state": "handled",
-   "in": [
-    "pack_goods",
-    "unpack_goods",
-    "cancel_shipment"
-   ]
+   "state": "impossible",
+   "why": "A shipment has no lines or package records of its own. It holds whole deliveries."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
    "says": "Cannot pack Shipment ${shipmentId} in status ${shipment.status?.description ?: shipment.statusId}",
-   "state": "handled",
-   "in": [
-    "use_material"
-   ]
+   "state": "later",
+   "why": "A production does not name the shipment it is made for. Status, recipe and quantity are checked against the production."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
    "says": "No assembly product found for component ${ec.resource.expand('ProductNameTemplate', null, componentProduct)} on Shipment ${shipmentId}",
-   "state": "handled",
-   "in": [
-    "plan_material",
-    "use_material"
-   ],
-   "why": "A material must be in the recipe of the product."
+   "state": "later",
+   "why": "A production does not name the shipment it is made for. Status, recipe and quantity are checked against the production."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
    "says": "Assembly product ${ec.resource.expand('ProductNameTemplate', null, assemblyProduct)} not found on Shipment ${shipmentId}",
-   "state": "handled",
-   "in": [
-    "plan_material",
-    "use_material"
-   ],
-   "why": "A material must be in the recipe of the product."
+   "state": "later",
+   "why": "A production does not name the shipment it is made for. Status, recipe and quantity are checked against the production."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
    "says": "Product ${ec.resource.expand('ProductNameTemplate', null, componentProduct)} is not a component of assembly product ${ec.resource.expand('ProductNameTemplate', null, assemblyProduct)}",
-   "state": "handled",
-   "in": [
-    "plan_material",
-    "use_material"
-   ],
-   "why": "A material must be in the recipe of the product."
+   "state": "later",
+   "why": "A production does not name the shipment it is made for. Status, recipe and quantity are checked against the production."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
    "says": "Asset ${assetId} not found, not packing",
-   "state": "handled",
-   "in": [
-    "use_material"
-   ]
+   "state": "later",
+   "why": "A production does not name the shipment it is made for. Status, recipe and quantity are checked against the production."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
    "says": "Asset product ${asset.productId} is not the same as shipment assembly component ${ec.resource.expand('ProductNameTemplate', null, componentProduct)}, not packing",
-   "state": "handled",
-   "in": [
-    "use_material"
-   ]
+   "state": "later",
+   "why": "A production does not name the shipment it is made for. Status, recipe and quantity are checked against the production."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
    "says": "Quantity specified ${ec.l10n.format(quantity, null)} is greater than asset ${assetId} quantity on hand ${ec.l10n.format(asset.quantityOnHandTotal, null)}, not packing",
-   "state": "handled",
-   "in": [
-    "use_material"
-   ]
+   "state": "later",
+   "why": "A production does not name the shipment it is made for. Status, recipe and quantity are checked against the production."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
    "says": "Already packed, assembly has ${ec.l10n.format(assemblyQuantity, null)} out of ${ec.l10n.format(shipmentTotalQuantity, null)} of component ${ec.resource.expand('ProductNameTemplate', null, componentPro",
-   "state": "handled",
-   "in": [
-    "use_material"
-   ],
-   "why": "Use is added up per material and compared with the recipe."
+   "state": "later",
+   "why": "A production does not name the shipment it is made for. Status, recipe and quantity are checked against the production."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
    "says": "Could not pack and issue ${quantityRemaining} of ${quantity}, inventory not available, not packing (component ${productId} assemblies ${allAssemblyProductIds})",
-   "state": "handled",
-   "in": [
-    "use_material"
-   ]
+   "state": "later",
+   "why": "A production does not name the shipment it is made for. Status, recipe and quantity are checked against the production."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.unpack#ShipmentItemIssuance",
@@ -3203,8 +3131,8 @@
   {
    "operation": "mantle.shipment.ShipmentServices.unpack#ShipmentItemIssuance",
    "says": "Cannot unpack issuance ${assetIssuanceId}, item source ${assetIssuance.shipmentItemSourceId} already on invoice ${shipmentItemSource.invoiceId}",
-   "state": "impossible",
-   "why": "Goods that were handed over come back as a return."
+   "state": "later",
+   "why": "Undoing a delivery does not look at the invoice."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.receive#ShipmentProduct",

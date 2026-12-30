@@ -38,7 +38,7 @@ export const Account = Norn.object(business, {
 })
 
 export const Event = T.enum([
-  "goods_purchased", "goods_sold", "goods_returned_by_customer", "goods_returned_to_supplier", "goods_brought_in", "goods_found", "goods_lost", "materials_used", "goods_made", "production_scrapped", "conversion_work",
+  "goods_purchased", "goods_sold", "goods_returned_by_customer", "goods_returned_to_supplier", "goods_brought_in", "goods_found", "goods_lost", "materials_used", "goods_made", "production_scrapped", "production_work", "conversion_work",
   "invoice_sent", "invoice_received", "tax_on_sale", "tax_on_purchase",
   "money_in", "money_out", "money_sent", "money_received", "refund_in", "refund_out", "money_in_used", "money_out_used", "refund_in_used", "refund_out_used",
   "credit_refunded_to_us", "credit_refunded_by_us", "till_over", "till_short", "bank_fee", "card_unused",
@@ -80,6 +80,7 @@ export const Period = Norn.object(business, {
     timezone: T.option(T.named("core.time.iana_timezone", T.text({ maxBytes: 64 }))),
     closed: T.bool(),
     next_closed: T.bool(),
+    pay_open: T.int({ lo: 0, hi: 1000000 }),
     closed_by: T.option(Actor),
     reopened_because: T.text({ maxBytes: 240 }),
   },
@@ -231,7 +232,7 @@ export const openFirstPeriod = Norn.action(business, {
     ],
     write: { owner: { keeps_books: true }, period: {
       code: ctx.input.code, owner_code: ctx.owner.code, previous_code: "", starts_at: ctx.input.starts_at, ends_at: ctx.input.ends_at,
-      first_day: ctx.input.first_day, last_day: ctx.input.last_day, timezone: ctx.input.timezone, closed: false, next_closed: false, closed_by: null,
+      first_day: ctx.input.first_day, last_day: ctx.input.last_day, timezone: ctx.input.timezone, closed: false, next_closed: false, pay_open: 0, closed_by: null,
       reopened_because: "", owner: ctx.owner,
     } },
   }),
@@ -250,19 +251,22 @@ export const openNextPeriod = Norn.action(business, {
     ],
     write: { period: {
       code: ctx.input.code, owner_code: ctx.owner.code, previous_code: ctx.previous.code, starts_at: ctx.previous.ends_at, ends_at: ctx.input.ends_at,
-      first_day: ctx.input.first_day, last_day: ctx.input.last_day, timezone: ctx.previous.timezone, closed: false, next_closed: false, closed_by: null,
+      first_day: ctx.input.first_day, last_day: ctx.input.last_day, timezone: ctx.previous.timezone, closed: false, next_closed: false, pay_open: 0, closed_by: null,
       reopened_because: "", owner: ctx.owner,
     } },
   }),
 })
 
+export const PayNotStated = Norn.refusal(business, { code: "pay_not_stated", status: "conflict", message: "A pay run of this period is approved, but its gross pay is not stated for the books yet." })
+
 export const closeFirstPeriod = Norn.action(business, {
   id: "close_first_period",
   pins: { period: Period },
-  refusal: [PeriodClosed, PeriodOrder],
+  refusal: [PeriodClosed, PeriodOrder, PayNotStated],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.period.closed, PeriodClosed),
+      Norn.refuseIf(ctx.period.pay_open > 0, PayNotStated),
       Norn.refuseIf(ctx.period.previous_code !== "" || ctx.period.ends_at > ctx.now, PeriodOrder),
     ],
     write: { period: { closed: true, closed_by: ctx.actor.id } },
@@ -272,10 +276,11 @@ export const closeFirstPeriod = Norn.action(business, {
 export const closeNextPeriod = Norn.action(business, {
   id: "close_next_period",
   pins: { period: Period, previous: Period },
-  refusal: [PeriodClosed, PeriodOrder],
+  refusal: [PeriodClosed, PeriodOrder, PayNotStated],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.period.closed, PeriodClosed),
+      Norn.refuseIf(ctx.period.pay_open > 0, PayNotStated),
       Norn.refuseIf(ctx.period.previous_code !== ctx.previous.code || ctx.period.owner_code !== ctx.previous.owner_code || !ctx.previous.closed ||
         ctx.period.ends_at > ctx.now, PeriodOrder),
     ],
@@ -467,7 +472,7 @@ export const postInvoiceLine = Norn.action(business, {
       refuse: [
         Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
         Norn.refuseIf(ctx.invoice.status !== "issued" || ctx.line.amount === E.dec("0.00"), RuleNotUsable),
-        Norn.refuseIf(ctx.line.document.code !== ctx.invoice.code || ctx.line.document.issuer_code !== ctx.invoice.issuer_code, RuleNotUsable),
+        Norn.refuseIf(ctx.line.document.code !== ctx.invoice.code || ctx.line.document.issuer_code !== ctx.invoice.issuer_code || ctx.line.document.draft_code !== ctx.invoice.draft_code, RuleNotUsable),
         Norn.refuseIf(ctx.rule.status !== "in_use" || ctx.rule.event !== E.if(selling, "invoice_sent", "invoice_received") || ctx.rule.applies_to !== ctx.line.books_as, RuleNotUsable),
         Norn.refuseIf(ctx.provider.code !== ctx.invoice.creditor.code || ctx.receiver.code !== ctx.invoice.debtor.code ||
           (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) || !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.invoice.currency_code ||
@@ -509,7 +514,7 @@ export const postInvoiceTax = Norn.action(business, {
       refuse: [
         Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
         Norn.refuseIf(ctx.invoice.status !== "issued" || ctx.tax.amount === E.dec("0.00"), RuleNotUsable),
-        Norn.refuseIf(ctx.tax.document.code !== ctx.invoice.code || ctx.tax.document.issuer_code !== ctx.invoice.issuer_code, RuleNotUsable),
+        Norn.refuseIf(ctx.tax.document.code !== ctx.invoice.code || ctx.tax.document.issuer_code !== ctx.invoice.issuer_code || ctx.tax.document.draft_code !== ctx.invoice.draft_code, RuleNotUsable),
         Norn.refuseIf(ctx.rule.status !== "in_use" || ctx.rule.event !== E.if(selling, "tax_on_sale", "tax_on_purchase") || (ctx.rule.applies_to !== ctx.tax.category && ctx.rule.applies_to !== ctx.tax_rate.code), RuleNotUsable),
         Norn.refuseIf(ctx.tax_rate.category !== ctx.tax.category || ctx.tax_rate.rate_bps !== ctx.tax.rate_bps || ctx.invoice.tax_date < ctx.tax_rate.starts_on ||
           ctx.invoice.tax_date > E.orElse(ctx.tax_rate.ends_on, ctx.invoice.tax_date), RateNotValid),
@@ -632,7 +637,7 @@ export const postAllocation = Norn.action(business, {
       Norn.refuseIf(ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||
         (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) ||
         !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.allocation.currency || ctx.credit.currency_code !== ctx.allocation.currency, AccountsMismatch),
-      Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.rule.owner_code || ctx.input.booked_at < ctx.period.starts_at || ctx.input.booked_at >= ctx.period.ends_at || ctx.input.booked_at < ctx.payment.occurred_at, PeriodClosed),
+      Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.rule.owner_code || ctx.input.booked_at < ctx.period.starts_at || ctx.input.booked_at >= ctx.period.ends_at || ctx.input.booked_at < ctx.allocation.happened_at, PeriodClosed),
       Norn.refuseIf(E.len(ctx.input.lines) !== 2 ||
         E.fold(ctx.input.lines, nil, (sum, line) => line.account_code === ctx.debit.resource_code ? sum + line.amount : sum) !== ctx.allocation.amount ||
         E.fold(ctx.input.lines, nil, (sum, line) => line.account_code === ctx.credit.resource_code ? sum - line.amount : sum) !== ctx.allocation.amount ||

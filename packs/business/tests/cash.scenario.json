@@ -397,7 +397,7 @@
     },
     "input": {
      "code": "o-p3",
-     "reason": "other",
+     "reason": "loan",
      "pays_code": "p3",
      "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
@@ -474,7 +474,7 @@
     },
     "input": {
      "code": "o-p4",
-     "reason": "other",
+     "reason": "loan",
      "pays_code": "p4",
      "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
@@ -1155,7 +1155,7 @@
     },
     "input": {
      "code": "o-b2",
-     "reason": "other",
+     "reason": "loan",
      "pays_code": "b2",
      "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
@@ -1234,7 +1234,7 @@
     },
     "input": {
      "code": "o-b3",
-     "reason": "other",
+     "reason": "loan",
      "pays_code": "b3",
      "note": "n",
      "due_at": "2089-01-01T00:00:00Z",

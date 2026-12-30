@@ -372,6 +372,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -456,6 +457,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -1560,6 +1562,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -1576,6 +1579,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -1827,6 +1831,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -1885,7 +1890,7 @@
    "actionId": "business.return_card",
    "idempotencyKey": "136-return_card",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -1907,7 +1912,7 @@
    "actionId": "business.return_card",
    "idempotencyKey": "137-return_card",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -1929,7 +1934,7 @@
    "actionId": "business.return_card",
    "idempotencyKey": "138-return_card",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -2063,7 +2068,7 @@
     "input": {}
    },
    "expect": {
-    "assertReceipt": true
+    "refusalCode": "business.own_card"
    }
   },
   {
@@ -2071,7 +2076,28 @@
    "actionId": "business.write_off_card",
    "idempotencyKey": "143-write_off_card",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "card": "c50",
+     "value": "w1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.write_off_card",
+   "idempotencyKey": "144-write_off_card",
+   "actor": {
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -2108,7 +2134,7 @@
   {
    "op": "action",
    "actionId": "business.record_outside",
-   "idempotencyKey": "144-record_outside",
+   "idempotencyKey": "145-record_outside",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2139,7 +2165,7 @@
   {
    "op": "action",
    "actionId": "business.adopt_record",
-   "idempotencyKey": "145-adopt_record",
+   "idempotencyKey": "146-adopt_record",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2168,7 +2194,7 @@
   {
    "op": "action",
    "actionId": "business.adopt_record",
-   "idempotencyKey": "146-adopt_record",
+   "idempotencyKey": "147-adopt_record",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2231,7 +2257,7 @@
   {
    "op": "action",
    "actionId": "business.record_outside",
-   "idempotencyKey": "147-record_outside",
+   "idempotencyKey": "148-record_outside",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2262,7 +2288,7 @@
   {
    "op": "action",
    "actionId": "business.charge_fee",
-   "idempotencyKey": "148-charge_fee",
+   "idempotencyKey": "149-charge_fee",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2307,19 +2333,26 @@
   {
    "op": "action",
    "actionId": "business.release_fee",
-   "idempotencyKey": "149-release_fee",
+   "idempotencyKey": "150-release_fee",
    "actor": {
-    "userId": "keeper",
+    "userId": "clerk",
     "roles": [
      "owner"
     ]
    },
    "input": {
     "ids": {
-     "record": "l1",
-     "payment": "f1"
+     "account": "bank",
+     "provider": "shop",
+     "receiver": "maker",
+     "payment": "f1",
+     "reversal": "f1r",
+     "record": "l1"
     },
-    "input": {}
+    "input": {
+     "code": "f1r",
+     "source_ref": "f1r"
+    }
    },
    "expect": {
     "refusalCode": "business.not_a_match"
@@ -2328,22 +2361,75 @@
   {
    "op": "action",
    "actionId": "business.release_fee",
-   "idempotencyKey": "150-release_fee",
+   "idempotencyKey": "151-release_fee",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
    },
    "input": {
     "ids": {
-     "record": "l2",
-     "payment": "f1"
+     "account": "bank",
+     "provider": "shop",
+     "receiver": "maker",
+     "payment": "f1",
+     "reversal": "f1r",
+     "record": "l2"
     },
-    "input": {}
+    "input": {
+     "code": "f1r",
+     "source_ref": "f1r"
+    }
+   },
+   "expect": {
+    "refusalCode": "action.permission_denied"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.release_fee",
+   "idempotencyKey": "152-release_fee",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "shop",
+     "receiver": "maker",
+     "payment": "f1",
+     "reversal": "f1r",
+     "record": "l2"
+    },
+    "input": {
+     "code": "f1r",
+     "source_ref": "f1r"
+    }
    },
    "expect": {
     "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Payment",
+   "id": "f1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "reversed": true,
+     "allocated": 0
+    }
    }
   },
   {
@@ -2365,22 +2451,25 @@
   },
   {
    "op": "action",
-   "actionId": "business.reverse_payment",
-   "idempotencyKey": "151-reverse_payment",
+   "actionId": "business.charge_fee",
+   "idempotencyKey": "153-charge_fee",
    "actor": {
-    "userId": "clerk",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
    },
    "input": {
     "ids": {
-     "original": "f1",
-     "reversal": "f1r"
+     "record": "l2",
+     "account": "bank",
+     "provider": "shop",
+     "receiver": "maker",
+     "payment": "f2"
     },
     "input": {
-     "code": "f1r",
-     "source_ref": "f1r"
+     "code": "f2",
+     "source_ref": "f2"
     }
    },
    "expect": {
@@ -2390,7 +2479,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "152-draft_invoice",
+   "idempotencyKey": "154-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2419,6 +2508,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2454,7 +2544,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "153-draft_invoice",
+   "idempotencyKey": "155-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2483,6 +2573,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2518,7 +2609,7 @@
   {
    "op": "action",
    "actionId": "business.issue_invoice",
-   "idempotencyKey": "154-issue_invoice",
+   "idempotencyKey": "156-issue_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2538,7 +2629,7 @@
   {
    "op": "action",
    "actionId": "business.issue_invoice",
-   "idempotencyKey": "155-issue_invoice",
+   "idempotencyKey": "157-issue_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2558,7 +2649,7 @@
   {
    "op": "action",
    "actionId": "business.discard_invoice",
-   "idempotencyKey": "156-discard_invoice",
+   "idempotencyKey": "158-discard_invoice",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2596,7 +2687,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "157-draft_invoice",
+   "idempotencyKey": "159-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2625,6 +2716,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -2641,6 +2733,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -2657,6 +2750,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -2673,6 +2767,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -2689,6 +2784,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -2705,6 +2801,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -2721,6 +2818,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -2737,6 +2835,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -2753,6 +2852,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -2769,6 +2869,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -2785,6 +2886,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -2801,6 +2903,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -2817,6 +2920,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -2833,6 +2937,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -2849,6 +2954,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -2865,6 +2971,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -2881,6 +2988,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -2897,6 +3005,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -2913,6 +3022,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -2929,6 +3039,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -2945,6 +3056,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -2961,6 +3073,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -2977,6 +3090,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -2993,6 +3107,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3009,6 +3124,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3025,6 +3141,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3041,6 +3158,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -3057,6 +3175,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -3073,6 +3192,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3089,6 +3209,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3105,6 +3226,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3121,6 +3243,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -3137,6 +3260,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -3153,6 +3277,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3169,6 +3294,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3185,6 +3311,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3201,6 +3328,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -3217,6 +3345,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -3233,6 +3362,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3249,6 +3379,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3265,6 +3396,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3281,6 +3413,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -3297,6 +3430,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -3313,6 +3447,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3329,6 +3464,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3345,6 +3481,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3361,6 +3498,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -3377,6 +3515,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -3393,6 +3532,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3409,6 +3549,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3425,6 +3566,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3441,6 +3583,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -3457,6 +3600,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -3473,6 +3617,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3489,6 +3634,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3505,6 +3651,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3521,6 +3668,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -3537,6 +3685,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -3553,6 +3702,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3569,6 +3719,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3585,6 +3736,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3601,6 +3753,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -3617,6 +3770,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -3633,6 +3787,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3649,6 +3804,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3665,6 +3821,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3681,6 +3838,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -3697,6 +3855,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -3713,6 +3872,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3729,6 +3889,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3745,6 +3906,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3761,6 +3923,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -3777,6 +3940,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -3793,6 +3957,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3809,6 +3974,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3825,6 +3991,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3841,6 +4008,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -3857,6 +4025,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -3873,6 +4042,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3889,6 +4059,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3905,6 +4076,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3921,6 +4093,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -3937,6 +4110,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -3953,6 +4127,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -3969,6 +4144,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -3985,6 +4161,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -4001,6 +4178,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -4017,6 +4195,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -4033,6 +4212,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -4049,6 +4229,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -4065,6 +4246,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -4081,6 +4263,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -4097,6 +4280,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 3,
        "kind": "item",
        "item_code": "",
@@ -4113,6 +4297,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 4,
        "kind": "item",
        "item_code": "",
@@ -4129,6 +4314,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 5,
        "kind": "item",
        "item_code": "",
@@ -4200,7 +4386,7 @@
   {
    "op": "action",
    "actionId": "business.issue_invoice",
-   "idempotencyKey": "158-issue_invoice",
+   "idempotencyKey": "160-issue_invoice",
    "actor": {
     "userId": "boss",
     "roles": [

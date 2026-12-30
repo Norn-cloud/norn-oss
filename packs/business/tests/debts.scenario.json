@@ -226,7 +226,7 @@
     },
     "input": {
      "code": "o-y1",
-     "reason": "other",
+     "reason": "loan",
      "pays_code": "y1",
      "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
@@ -305,7 +305,7 @@
     },
     "input": {
      "code": "o-y2",
-     "reason": "other",
+     "reason": "loan",
      "pays_code": "y2",
      "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
@@ -1434,6 +1434,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -1518,6 +1519,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -1904,6 +1906,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -2165,7 +2168,7 @@
    "actionId": "business.take_back_credit",
    "idempotencyKey": "71-take_back_credit",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -2194,7 +2197,7 @@
    "actionId": "business.undo_spend",
    "idempotencyKey": "72-undo_spend",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -2221,7 +2224,7 @@
    "actionId": "business.undo_spend",
    "idempotencyKey": "73-undo_spend",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -2248,7 +2251,7 @@
    "actionId": "business.undo_spend",
    "idempotencyKey": "74-undo_spend",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -2292,7 +2295,7 @@
    "actionId": "business.undo_spend",
    "idempotencyKey": "75-undo_spend",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -2319,7 +2322,7 @@
    "actionId": "business.take_back_credit",
    "idempotencyKey": "76-take_back_credit",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -2348,7 +2351,7 @@
    "actionId": "business.take_back_credit",
    "idempotencyKey": "77-take_back_credit",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
@@ -2794,7 +2797,7 @@
     },
     "input": {
      "code": "o-v1",
-     "reason": "other",
+     "reason": "loan",
      "pays_code": "v1",
      "note": "n",
      "due_at": "2089-01-01T00:00:00Z",

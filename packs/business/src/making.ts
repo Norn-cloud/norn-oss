@@ -37,7 +37,7 @@ export const addRecipePart = Norn.action(business, {
       Norn.refuseIf(ctx.product.recipe_parts >= 1000 || !ctx.product.active || !ctx.material.active, Inactive),
       Norn.refuseIf(ctx.product.code === ctx.material.code || ctx.material.kind === "service" || ctx.product.kind === "service", RecipeLoops),
     ],
-    write: { product: { recipe_parts: E.min(ctx.product.recipe_parts + 1, 1000) }, part: {
+    write: { product: { recipe_parts: E.min(ctx.product.recipe_parts + 1, 1000), recipe_version: E.min(ctx.product.recipe_version + 1, 1000000000) }, part: {
       product: ctx.product, material: ctx.material, id: ctx.input.code, code: ctx.input.code, label: ctx.material.label, product_code: ctx.product.code, material_code: ctx.material.code,
       quantity: ctx.input.quantity, unit: ctx.material.unit, waste_bps: ctx.input.waste_bps, active: true, closed_code: "",
     } },
@@ -49,7 +49,7 @@ export const retireRecipePart = Norn.action(business, {
   refusal: [Inactive],
   decide: ctx => ({
     refuse: [Norn.refuseIf(!ctx.part.active, Inactive)],
-    write: { product: { recipe_parts: E.max(ctx.product.recipe_parts - 1, 0) }, part: { active: false, closed_code: ctx.part.code } },
+    write: { product: { recipe_parts: E.max(ctx.product.recipe_parts - 1, 0), recipe_version: E.min(ctx.product.recipe_version + 1, 1000000000) }, part: { active: false, closed_code: ctx.part.code } },
   }),
 })
 
@@ -72,6 +72,8 @@ export const Production = Norn.object(business, {
     weight_lost: Weight,
     loss_reason: T.text({ maxBytes: 240 }),
     materials: T.int({ lo: 0, hi: 100000 }),
+    recipe_version: T.int({ lo: 0, hi: 1000000000 }),
+    works: T.int({ lo: 0, hi: 100000 }),
     parts_needed: T.int({ lo: 0, hi: 1000 }),
     parts_planned: T.int({ lo: 0, hi: 1000 }),
     parts_open: T.int({ lo: 0, hi: 1000 }),
@@ -99,7 +101,7 @@ export const openProduction = Norn.action(business, {
     refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue), Norn.refuseIf(!ctx.product.active || !ctx.maker.active || ctx.product.kind === "service", Inactive)],
     write: { production: {
       product: ctx.product, maker: ctx.maker, code: ctx.input.code, product_code: ctx.product.code, product_unit: ctx.product.unit, maker_code: ctx.maker.code, planned: ctx.input.planned, made: zero, cost_so_far: zero,
-      cost_currency: ctx.input.cost_currency, weight_unit: ctx.input.weight_unit, weight_in: zero, weight_out: zero, weight_lost: zero, loss_reason: "", materials: 0, parts_needed: ctx.product.recipe_parts, parts_planned: 0, parts_open: 0, opened_by: ctx.actor.id, status: "open",
+      cost_currency: ctx.input.cost_currency, weight_unit: ctx.input.weight_unit, weight_in: zero, weight_out: zero, weight_lost: zero, loss_reason: "", materials: 0, recipe_version: ctx.product.recipe_version, works: 0, parts_needed: ctx.product.recipe_parts, parts_planned: 0, parts_open: 0, opened_by: ctx.actor.id, status: "open",
     } },
   }),
 })
@@ -120,26 +122,29 @@ export const MaterialNeed = Norn.object(business, {
   links: { production: T.link(Production, "one"), part: T.link(RecipePart, "one") },
   unique: [["code"], ["production_code", "material_code"]],
 })
+export const RecipeChanged = Norn.refusal(business, { code: "recipe_changed", status: "conflict", message: "The recipe changed since this production was opened. Give its materials back, cancel it and open a new one, or finish it with a reason." })
+
 export const planMaterial = Norn.action(business, {
   id: "plan_material",
   pins: { part: RecipePart, production: Production },
   produces: { need: MaterialNeed },
   input: { code: Key },
-  refusal: [MissingValue, ProductionClosed, NotTheMaker, NotTheRecipe, StockFull],
+  refusal: [MissingValue, ProductionClosed, NotTheMaker, NotTheRecipe, RecipeChanged, StockFull],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
       Norn.refuseIf(ctx.production.status !== "open" || ctx.production.parts_planned >= 1000 || ctx.production.parts_open >= 1000, ProductionClosed),
       Norn.refuseIf(ctx.production.opened_by !== ctx.actor.id, NotTheMaker),
       Norn.refuseIf(!ctx.part.active || ctx.part.product_code !== ctx.production.product_code, NotTheRecipe),
+      Norn.refuseIf(ctx.part.product.recipe_version !== ctx.production.recipe_version, RecipeChanged),
       Norn.refuseIf(E.div(ctx.part.quantity * ctx.production.planned * (ctx.part.waste_bps + 10000), 10000, { scale: 6, rounding: "half_even" }) > maxQuantity, StockFull),
     ],
     write: {
       production: { parts_planned: E.min(ctx.production.parts_planned + 1, 1000), parts_open: E.min(ctx.production.parts_open + 1, 1000) },
       need: {
         production: ctx.production, part: ctx.part, code: ctx.input.code, production_code: ctx.production.code, material_code: ctx.part.material_code, unit: ctx.part.unit,
-        needed: E.min(E.round(ctx.part.quantity * ctx.production.planned, 6, "half_even"), maxQuantity), used: zero,
-        most: E.min(E.div(ctx.part.quantity * ctx.production.planned * (ctx.part.waste_bps + 10000), 10000, { scale: 6, rounding: "half_even" }), maxQuantity),
+        needed: E.max(E.min(E.round(ctx.part.quantity * ctx.production.planned, 6, "half_even"), maxQuantity), smallest), used: zero,
+        most: E.max(E.min(E.div(ctx.part.quantity * ctx.production.planned * (ctx.part.waste_bps + 10000), 10000, { scale: 6, rounding: "half_even" }), maxQuantity), smallest),
       },
     },
   }),
@@ -172,7 +177,7 @@ export const useMaterial = Norn.action(business, {
       write: {
         production: { cost_so_far: E.min(ctx.production.cost_so_far + taken, maxCost), weight_in: E.min(ctx.production.weight_in + ctx.input.weight, maxQuantity), materials: E.min(ctx.production.materials + 1, 100000), parts_open: ctx.need.used < ctx.need.needed && ctx.need.used + ctx.input.quantity >= ctx.need.needed ? E.max(ctx.production.parts_open - 1, 0) : ctx.production.parts_open },
         need: { used: E.min(ctx.need.used + ctx.input.quantity, maxQuantity) },
-        stock: { quantity: E.max(ctx.stock.quantity - ctx.input.quantity, zero), stock_cost: E.max(ctx.stock.stock_cost - taken, zero) },
+        stock: { quantity: E.max(ctx.stock.quantity - ctx.input.quantity, zero), stock_cost: E.max(ctx.stock.stock_cost - taken, zero), last_change: ctx.input.code },
         movement: {
           provider: ctx.maker, receiver: ctx.maker, resource: ctx.stock, code: ctx.input.code, action: "consume", reason: "making", incoming: false, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.quantity, unit: ctx.stock.unit,
           currency: null, moved_cost: taken, cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: ctx.production.code, weight: ctx.input.weight, order_code: "", line_code: "", shipment_code: "", recorded_by: ctx.actor.id,
@@ -204,7 +209,7 @@ export const finishProduction = Norn.action(business, {
     ],
     write: {
       production: { status: "finished", made: ctx.input.made, weight_out: ctx.input.weight_out, weight_lost: E.max(ctx.production.weight_in - ctx.input.weight_out, zero), loss_reason: ctx.input.loss_reason },
-      stock: { quantity: E.min(ctx.stock.quantity + ctx.input.made, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + ctx.production.cost_so_far, maxCost) },
+      stock: { quantity: E.min(ctx.stock.quantity + ctx.input.made, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + ctx.production.cost_so_far, maxCost), last_change: ctx.input.code },
       movement: {
         provider: ctx.maker, receiver: ctx.maker, resource: ctx.stock, code: ctx.input.code, action: "produce", reason: "making", incoming: true, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.made, unit: ctx.stock.unit,
         currency: null, moved_cost: ctx.production.cost_so_far, cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: ctx.production.code, weight: ctx.input.weight_out, order_code: "", line_code: "", shipment_code: "", recorded_by: ctx.actor.id,
@@ -218,7 +223,7 @@ export const cancelProduction = Norn.action(business, {
   pins: { production: Production },
   refusal: [ProductionClosed],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(ctx.production.status !== "open", ProductionClosed), Norn.refuseIf(ctx.production.materials > 0, ProductionClosed)],
+    refuse: [Norn.refuseIf(ctx.production.status !== "open", ProductionClosed), Norn.refuseIf(ctx.production.materials > 0 || ctx.production.works > 0, ProductionClosed)],
     write: { production: { status: "cancelled" } },
   }),
 })
@@ -244,7 +249,7 @@ export const returnMaterial = Norn.action(business, {
       original: { reversed: true },
       production: { cost_so_far: E.max(ctx.production.cost_so_far - ctx.original.moved_cost, zero), weight_in: E.max(ctx.production.weight_in - ctx.original.weight, zero), materials: E.max(ctx.production.materials - 1, 0), parts_open: ctx.need.used >= ctx.need.needed && ctx.need.used - ctx.original.quantity < ctx.need.needed ? E.min(ctx.production.parts_open + 1, 1000) : ctx.production.parts_open },
       need: { used: E.max(ctx.need.used - ctx.original.quantity, zero) },
-      stock: { quantity: E.min(ctx.stock.quantity + ctx.original.quantity, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + ctx.original.moved_cost, maxCost) },
+      stock: { quantity: E.min(ctx.stock.quantity + ctx.original.quantity, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + ctx.original.moved_cost, maxCost), last_change: ctx.input.code },
       reversal: {
         provider: ctx.maker, receiver: ctx.maker, resource: ctx.stock, reverses: ctx.original, code: ctx.input.code, action: "consume", reason: "making", incoming: true, occurred_at: ctx.now, quantity: ctx.original.quantity, unit: ctx.original.unit,
         currency: null, moved_cost: ctx.original.moved_cost, cost_currency: ctx.original.cost_currency, owner_code: ctx.original.owner_code, item_code: ctx.original.item_code, is_reversal: true, reverses_code: ctx.original.code, reversed: false, returned: zero, returned_cost: zero, production_code: ctx.production.code, weight: ctx.original.weight, order_code: "", line_code: "", shipment_code: "", recorded_by: ctx.actor.id,
@@ -253,7 +258,7 @@ export const returnMaterial = Norn.action(business, {
   }),
 })
 
-export const NotTheSpent = Norn.refusal(business, { code: "not_the_spent", status: "conflict", message: "This is not what the materials of this production cost." })
+export const NotTheSpent = Norn.refusal(business, { code: "not_the_spent", status: "conflict", message: "This is not what this production, or this work on it, cost." })
 export const scrapProduction = Norn.action(business, {
   id: "scrap_production",
   pins: { production: Production },
@@ -264,7 +269,7 @@ export const scrapProduction = Norn.action(business, {
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.reason)) === 0, MissingValue),
       Norn.refuseIf(ctx.production.status !== "open", ProductionClosed),
-      Norn.refuseIf(ctx.production.materials === 0, ProductionClosed),
+      Norn.refuseIf(ctx.production.materials === 0 && ctx.production.works === 0, ProductionClosed),
       Norn.refuseIf(Norn.declassify(ctx.input.amount !== ctx.production.cost_so_far, "business.cost", "stated_is_spent"), NotTheSpent),
     ],
     write: {
@@ -273,6 +278,74 @@ export const scrapProduction = Norn.action(business, {
         observation_id: ctx.production.code, source_system: "making", source_record: ctx.production.code, occurred_at: ctx.now, observed_at: ctx.now, observable_property: "scrapped", payload_digest: ctx.production.code,
         amount: ctx.input.amount, currency_code: ctx.production.cost_currency, stated_by: ctx.actor.id, owner_code: ctx.production.maker_code, item_code: ctx.production.product_code,
         provider_code: ctx.production.maker_code, receiver_code: ctx.production.maker_code, action: "consume", is_reversal: false, reverses_code: "", event: "production_scrapped",
+      },
+    },
+  }),
+})
+
+export const WorkCost = Norn.object(business, {
+  name: "WorkCost",
+  implements: ["core.Process"],
+  distinctFrom: [{ target: "business.MaterialNeed", reason: "Labour or outside work on one production, not a material." }],
+  properties: {
+    code: Code,
+    production_code: Key,
+    amount: T.protected(cost, Cost),
+    cost_currency: T.currency(),
+    evidence: Key,
+    reversed: T.bool(),
+    recorded_by: Actor,
+  },
+  links: { production: T.link(Production, "one") },
+  unique: [["code"]],
+})
+const WorkPaid = T.decimal({ scale: 6, lo: "0.000001", hi: "10000000000.000000" })
+export const addWorkCost = Norn.action(business, {
+  id: "add_work_cost",
+  pins: { production: Production },
+  produces: { work: WorkCost, value: BookValue },
+  input: { code: Key, amount: WorkPaid, evidence: Key, happened_at: When },
+  refusal: [MissingValue, NotYet, ProductionClosed, NotTheMaker, CostTooHigh],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.evidence)) === 0, MissingValue),
+      Norn.refuseIf(E.orElse(ctx.input.happened_at, ctx.now) > ctx.now, NotYet),
+      Norn.refuseIf(ctx.production.status !== "open" || ctx.production.works >= 100000, ProductionClosed),
+      Norn.refuseIf(ctx.production.opened_by !== ctx.actor.id, NotTheMaker),
+      Norn.refuseIf(Norn.declassify(ctx.production.cost_so_far + ctx.input.amount > maxCost, "business.cost", "stock_cost_limit"), CostTooHigh),
+    ],
+    write: {
+      production: { works: E.min(ctx.production.works + 1, 100000), cost_so_far: E.min(ctx.production.cost_so_far + ctx.input.amount, maxCost) },
+      work: { production: ctx.production, code: ctx.input.code, production_code: ctx.production.code, amount: ctx.input.amount, cost_currency: ctx.production.cost_currency, evidence: ctx.input.evidence, reversed: false, recorded_by: ctx.actor.id },
+      value: {
+        observation_id: ctx.input.code, source_system: "making", source_record: ctx.input.code, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), observed_at: ctx.now, observable_property: "work_cost", payload_digest: ctx.input.evidence,
+        amount: ctx.input.amount, currency_code: ctx.production.cost_currency, stated_by: ctx.actor.id, owner_code: ctx.production.maker_code, item_code: ctx.production.product_code,
+        provider_code: ctx.production.maker_code, receiver_code: ctx.production.maker_code, action: "consume", is_reversal: false, reverses_code: "", event: "production_work",
+      },
+    },
+  }),
+})
+export const undoWorkCost = Norn.action(business, {
+  id: "undo_work_cost",
+  pins: { work: WorkCost, production: Production },
+  produces: { value: BookValue },
+  input: { code: Key, amount: WorkPaid },
+  refusal: [MissingValue, ProductionClosed, NotTheMaker, AlreadyReversed, NotTheSpent],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
+      Norn.refuseIf(ctx.production.status !== "open", ProductionClosed),
+      Norn.refuseIf(ctx.production.opened_by !== ctx.actor.id, NotTheMaker),
+      Norn.refuseIf(ctx.work.reversed || ctx.work.production_code !== ctx.production.code, AlreadyReversed),
+      Norn.refuseIf(Norn.declassify(ctx.input.amount !== ctx.work.amount, "business.cost", "stated_is_spent"), NotTheSpent),
+    ],
+    write: {
+      work: { reversed: true },
+      production: { works: E.max(ctx.production.works - 1, 0), cost_so_far: E.max(ctx.production.cost_so_far - ctx.input.amount, zero) },
+      value: {
+        observation_id: ctx.input.code, source_system: "making", source_record: ctx.input.code, occurred_at: ctx.now, observed_at: ctx.now, observable_property: "work_cost", payload_digest: ctx.work.evidence,
+        amount: ctx.input.amount, currency_code: ctx.production.cost_currency, stated_by: ctx.actor.id, owner_code: ctx.production.maker_code, item_code: ctx.production.product_code,
+        provider_code: ctx.production.maker_code, receiver_code: ctx.production.maker_code, action: "consume", is_reversal: true, reverses_code: ctx.work.code, event: "production_work",
       },
     },
   }),

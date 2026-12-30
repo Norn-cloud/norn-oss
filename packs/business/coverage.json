@@ -22,15 +22,18 @@
  "records": {
   "mantle.account.billing.BillingAccount": {
    "state": "partial",
-   "to": "StoredValue"
+   "to": "StoredValue",
+   "why": "A credit limit stands in an agreement and store credit on a card. Buying on one shared account is not there yet."
   },
   "mantle.account.billing.BillingAccountParty": {
    "state": "partial",
-   "to": "StoredValue"
+   "to": "StoredValue",
+   "why": "A card has one owner."
   },
   "mantle.account.billing.BillingAccountTerm": {
    "state": "partial",
-   "to": "Agreement"
+   "to": "Agreement",
+   "why": "An agreement keeps the days to pay and the limit."
   },
   "mantle.account.financial.FinancialAccount": {
    "state": "done",
@@ -41,12 +44,14 @@
    "to": "OutsideRecord"
   },
   "mantle.account.financial.FinancialAccountParty": {
-   "state": "done",
-   "to": "CashAccount"
+   "state": "partial",
+   "to": "CashAccount",
+   "why": "An account has one owner. People who may sign are not kept."
   },
   "mantle.account.financial.FinancialAccountTrans": {
    "state": "partial",
-   "to": "Payment"
+   "to": "Payment",
+   "why": "Every payment changes its account. Fees and interest come from bank lines."
   },
   "mantle.account.financial.FinancialAccountType": {
    "state": "done",
@@ -57,8 +62,9 @@
    "to": "Invoice"
   },
   "mantle.account.invoice.InvoiceContactMech": {
-   "state": "partial",
-   "to": "ContactPoint"
+   "state": "todo",
+   "to": "ContactPoint",
+   "why": "Contact points belong to a party. A document or a place has none of its own yet."
   },
   "mantle.account.invoice.InvoiceContent": {
    "state": "out",
@@ -109,7 +115,8 @@
   },
   "mantle.account.method.BankAccountCheck": {
    "state": "partial",
-   "to": "Payment"
+   "to": "Payment",
+   "why": "Cheque is a way to pay. The cheque number is the reference."
   },
   "mantle.account.method.BitcoinWallet": {
    "state": "out",
@@ -142,7 +149,8 @@
   },
   "mantle.account.method.PaymentGatewayResponse": {
    "state": "partial",
-   "to": "OutsideRecord"
+   "to": "OutsideRecord",
+   "why": "Lines from the bank or provider are kept. Requests to a provider are not."
   },
   "mantle.account.method.PaymentMethod": {
    "state": "done",
@@ -165,7 +173,8 @@
   },
   "mantle.account.method.PaymentMethodTrans": {
    "state": "partial",
-   "to": "OutsideRecord"
+   "to": "OutsideRecord",
+   "why": "Lines from the bank or provider are kept. Requests to a provider are not."
   },
   "mantle.account.payment.Deduction": {
    "state": "out",
@@ -197,7 +206,8 @@
   },
   "mantle.facility.Facility": {
    "state": "partial",
-   "to": "Place"
+   "to": "Place",
+   "why": "A place has a kind and an operator. Size, opening hours and places inside places are not there yet."
   },
   "mantle.facility.FacilityBoxType": {
    "state": "todo",
@@ -208,8 +218,9 @@
    "to": "Place"
   },
   "mantle.facility.FacilityContactMech": {
-   "state": "partial",
-   "to": "ContactPoint"
+   "state": "todo",
+   "to": "ContactPoint",
+   "why": "Contact points belong to a party. A document or a place has none of its own yet."
   },
   "mantle.facility.FacilityContent": {
    "state": "out",
@@ -252,7 +263,8 @@
   },
   "mantle.facility.FacilityParty": {
    "state": "partial",
-   "to": "Place"
+   "to": "Place",
+   "why": "A place names only who runs it."
   },
   "mantle.facility.FacilityPrinter": {
    "state": "out",
@@ -276,8 +288,9 @@
    "to": "Employment"
   },
   "mantle.humanres.employment.Employee": {
-   "state": "done",
-   "to": "Employment"
+   "state": "todo",
+   "to": "Employment",
+   "why": "What a company knows only about the employee, such as marital status, is not kept yet."
   },
   "mantle.humanres.employment.Employment": {
    "state": "done",
@@ -298,12 +311,13 @@
   },
   "mantle.humanres.employment.EmploymentPayDetail": {
    "state": "partial",
-   "to": "PaySlip"
+   "to": "PaySlip",
+   "why": "A slip has fixed amounts for extras, tax, insurance and other. How they are worked out belongs to a country pack."
   },
   "mantle.humanres.employment.EmploymentPayHistory": {
    "state": "partial",
-   "to": "PayRate",
-   "why": "Slips and runs are the history. Totals for the year are not kept."
+   "to": "PaySlip",
+   "why": "Pay slips and runs are the history. Totals for the year are not kept."
   },
   "mantle.humanres.employment.EmploymentSalary": {
    "state": "done",
@@ -319,11 +333,13 @@
   },
   "mantle.humanres.employment.PayrollAdjustment": {
    "state": "partial",
-   "to": "PaySlip"
+   "to": "PaySlip",
+   "why": "A slip has fixed amounts for extras, tax, insurance and other. How they are worked out belongs to a country pack."
   },
   "mantle.humanres.employment.PayrollAdjustmentDetail": {
    "state": "partial",
-   "to": "PaySlip"
+   "to": "PaySlip",
+   "why": "A slip has fixed amounts for extras, tax, insurance and other. How they are worked out belongs to a country pack."
   },
   "mantle.humanres.employment.PayrollAdjustmentExempt": {
    "state": "todo",
@@ -341,7 +357,8 @@
   },
   "mantle.humanres.employment.PayrollAllowance": {
    "state": "partial",
-   "to": "PaySlip"
+   "to": "PaySlip",
+   "why": "A slip has fixed amounts for extras, tax, insurance and other. How they are worked out belongs to a country pack."
   },
   "mantle.humanres.employment.PayrollGarnishMinWage": {
    "state": "out",
@@ -359,7 +376,8 @@
   },
   "mantle.humanres.employment.WorkTypeGlOverride": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.humanres.employment.WorkTypeRiskClass": {
    "state": "out",
@@ -372,7 +390,8 @@
   },
   "mantle.humanres.position.EmplPosition": {
    "state": "partial",
-   "to": "Employment"
+   "to": "Employment",
+   "why": "An employment names a position as text."
   },
   "mantle.humanres.position.EmplPositionClass": {
    "state": "todo",
@@ -396,19 +415,22 @@
   },
   "mantle.humanres.position.EmplPositionParty": {
    "state": "partial",
-   "to": "Employment"
+   "to": "Employment",
+   "why": "An employment names a position as text."
   },
   "mantle.humanres.position.EmplPositionResponsibility": {
    "state": "todo",
    "to": "Employment"
   },
   "mantle.humanres.rate.PayGrade": {
-   "state": "partial",
-   "to": "PayRate"
+   "state": "todo",
+   "to": "PayRate",
+   "why": "Pay grades and their steps are not there yet. Pay is agreed per person."
   },
   "mantle.humanres.rate.PayGradeSalary": {
-   "state": "partial",
-   "to": "PayRate"
+   "state": "todo",
+   "to": "PayRate",
+   "why": "Pay grades and their steps are not there yet. Pay is agreed per person."
   },
   "mantle.humanres.rate.RateAmount": {
    "state": "partial",
@@ -455,67 +477,83 @@
   },
   "mantle.ledger.account.GlBudgetXref": {
    "state": "partial",
-   "to": "Budget"
+   "to": "Budget",
+   "why": "A budget names one account."
   },
   "mantle.ledger.config.AssetTypeGlAccount": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.CreditCardTypeGlAccount": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.FinancialAccountReasonGlAccount": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.FinancialAccountTypeGlAccount": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.GlAccountTypeDefault": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.GlAccountTypePartyDefault": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.InvoiceTypeTransType": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.ItemTypeGlAccount": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.PartyAcctgPreference": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A company has rules, periods and a time zone. Its invoice numbering is not kept."
   },
   "mantle.ledger.config.PaymentInstrumentGlAccount": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.PaymentTypeGlAccount": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.ProductCategoryGlAccount": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.ProductGlAccount": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.TaxAuthorityGlAccount": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.config.VarianceReasonGlAccount": {
    "state": "partial",
-   "to": "PostingRule"
+   "to": "PostingRule",
+   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
   },
   "mantle.ledger.reconciliation.GlReconciliation": {
    "state": "partial",
@@ -570,8 +608,9 @@
    "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
   },
   "mantle.marketing.contact.ContactListParty": {
-   "state": "done",
-   "to": "Consent"
+   "state": "partial",
+   "to": "Consent",
+   "why": "Consent is kept per person, channel and purpose, not per list."
   },
   "mantle.marketing.segment.MarketInterest": {
    "state": "todo",
@@ -627,11 +666,13 @@
   },
   "mantle.order.OrderDecision": {
    "state": "partial",
-   "to": "Order"
+   "to": "Order",
+   "why": "Orders are promised or cancelled with a reason. The decisions are not a list."
   },
   "mantle.order.OrderDecisionReason": {
    "state": "partial",
-   "to": "Order"
+   "to": "Order",
+   "why": "Orders are promised or cancelled with a reason. The decisions are not a list."
   },
   "mantle.order.OrderEmailMessage": {
    "state": "out",
@@ -640,15 +681,18 @@
   },
   "mantle.order.OrderHeader": {
    "state": "partial",
-   "to": "Order"
+   "to": "Order",
+   "why": "An order has lines but no parts for several places or dates."
   },
   "mantle.order.OrderItem": {
    "state": "partial",
-   "to": "Order"
+   "to": "Order",
+   "why": "An order has lines but no parts for several places or dates."
   },
   "mantle.order.OrderItemBilling": {
    "state": "partial",
-   "to": "Order"
+   "to": "Order",
+   "why": "A line adds up what was billed. The invoice line is not named."
   },
   "mantle.order.OrderItemFormResponse": {
    "state": "out",
@@ -657,7 +701,8 @@
   },
   "mantle.order.OrderItemParty": {
    "state": "partial",
-   "to": "Order"
+   "to": "Order",
+   "why": "An order has a seller and a buyer, and no other people."
   },
   "mantle.order.OrderItemWorkEffort": {
    "state": "partial",
@@ -671,15 +716,18 @@
   },
   "mantle.order.OrderPart": {
    "state": "partial",
-   "to": "Order"
+   "to": "Order",
+   "why": "An order has lines but no parts for several places or dates."
   },
   "mantle.order.OrderPartContactMech": {
-   "state": "partial",
-   "to": "ContactPoint"
+   "state": "todo",
+   "to": "ContactPoint",
+   "why": "Contact points belong to a party. A document or a place has none of its own yet."
   },
   "mantle.order.OrderPartParty": {
    "state": "partial",
-   "to": "Order"
+   "to": "Order",
+   "why": "An order has a seller and a buyer, and no other people."
   },
   "mantle.order.OrderPartTerm": {
    "state": "todo",
@@ -687,8 +735,9 @@
    "why": "An order does not name its agreement yet."
   },
   "mantle.order.OrderPromoCode": {
-   "state": "done",
-   "to": "Promotion"
+   "state": "partial",
+   "to": "Promotion",
+   "why": "An order uses one promotion."
   },
   "mantle.order.OrderServiceJobRun": {
    "state": "out",
@@ -701,8 +750,9 @@
    "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
   },
   "mantle.order.return.ReturnContactMech": {
-   "state": "partial",
-   "to": "ContactPoint"
+   "state": "todo",
+   "to": "ContactPoint",
+   "why": "Contact points belong to a party. A document or a place has none of its own yet."
   },
   "mantle.order.return.ReturnHeader": {
    "state": "done",
@@ -715,7 +765,7 @@
   "mantle.order.return.ReturnItemBilling": {
    "state": "partial",
    "to": "Return",
-   "why": "A credit names the billed line and adds up the quantity on it. One return has one credit."
+   "why": "A credit names the return and the billed line, and both add up what was credited. The pair is not kept as a record."
   },
   "mantle.order.return.ReturnSystemMessage": {
    "state": "out",
@@ -727,24 +777,29 @@
    "to": "Budget"
   },
   "mantle.other.budget.BudgetItem": {
-   "state": "done",
-   "to": "Budget"
+   "state": "partial",
+   "to": "Budget",
+   "why": "A budget is one amount for one account and one period, without lines."
   },
   "mantle.other.budget.BudgetItemDetail": {
-   "state": "partial",
-   "to": "Budget"
+   "state": "todo",
+   "to": "Budget",
+   "why": "Changes inside a budget are not listed yet."
   },
   "mantle.other.budget.BudgetParty": {
-   "state": "partial",
-   "to": "Budget"
+   "state": "todo",
+   "to": "Budget",
+   "why": "A budget names only the company it belongs to."
   },
   "mantle.other.budget.BudgetReview": {
-   "state": "done",
-   "to": "Budget"
+   "state": "partial",
+   "to": "Budget",
+   "why": "One second person approves or rejects. More reviewers are not there yet."
   },
   "mantle.other.budget.BudgetRevision": {
-   "state": "done",
-   "to": "Budget"
+   "state": "partial",
+   "to": "Budget",
+   "why": "A new budget replaces the old one. The change itself is not listed."
   },
   "mantle.other.budget.BudgetRevisionImpact": {
    "state": "todo",
@@ -772,7 +827,8 @@
   },
   "mantle.other.tax.TaxAuthorityCategory": {
    "state": "partial",
-   "to": "TaxRate"
+   "to": "TaxRate",
+   "why": "A rate has a category and dates. A category per item is not there yet."
   },
   "mantle.other.tax.TaxAuthorityParty": {
    "state": "todo",
@@ -795,11 +851,13 @@
   },
   "mantle.party.Organization": {
    "state": "partial",
-   "to": "Party"
+   "to": "Party",
+   "why": "Name, kind and whether it keeps books. Birthday, size and similar facts are not kept."
   },
   "mantle.party.Party": {
    "state": "partial",
-   "to": "Party"
+   "to": "Party",
+   "why": "Name, kind and whether it keeps books. Birthday, size and similar facts are not kept."
   },
   "mantle.party.PartyBadge": {
    "state": "out",
@@ -832,8 +890,9 @@
    "why": "Groups, outside numbers and measures of a party are not there yet."
   },
   "mantle.party.PartyGeoPoint": {
-   "state": "partial",
-   "to": "ContactPoint"
+   "state": "todo",
+   "to": "ContactPoint",
+   "why": "A map position is not kept yet."
   },
   "mantle.party.PartyIdentification": {
    "state": "todo",
@@ -880,7 +939,8 @@
   },
   "mantle.party.Person": {
    "state": "partial",
-   "to": "Party"
+   "to": "Party",
+   "why": "Name, kind and whether it keeps books. Birthday, size and similar facts are not kept."
   },
   "mantle.party.RoleGroupMember": {
    "state": "out",
@@ -902,7 +962,8 @@
   },
   "mantle.party.agreement.AgreementAssoc": {
    "state": "partial",
-   "to": "Agreement"
+   "to": "Agreement",
+   "why": "A renewal names the agreement before it. Other links are not kept."
   },
   "mantle.party.agreement.AgreementContent": {
    "state": "out",
@@ -939,8 +1000,9 @@
    "to": "Agreement"
   },
   "mantle.party.agreement.AgreementTerm": {
-   "state": "done",
-   "to": "Agreement"
+   "state": "partial",
+   "to": "Agreement",
+   "why": "The common terms are fixed fields. Free terms are not there yet."
   },
   "mantle.party.communication.CommunicationEvent": {
    "state": "out",
@@ -1000,7 +1062,8 @@
   },
   "mantle.party.time.TimePeriod": {
    "state": "partial",
-   "to": "Period"
+   "to": "Period",
+   "why": "Periods follow each other and are closed in order. A year does not contain months."
   },
   "mantle.party.time.TimePeriodType": {
    "state": "todo",
@@ -1009,11 +1072,13 @@
   },
   "mantle.product.Product": {
    "state": "partial",
-   "to": "Item"
+   "to": "Item",
+   "why": "Name, kind, unit and recipe. Variants, features and categories are not there yet."
   },
   "mantle.product.ProductAssoc": {
    "state": "partial",
-   "to": "RecipePart"
+   "to": "RecipePart",
+   "why": "Only parts of a recipe. Replacements and accessories are not there yet."
   },
   "mantle.product.ProductCalculatedInfo": {
    "state": "out",
@@ -1110,7 +1175,8 @@
   },
   "mantle.product.ProductPriceModify": {
    "state": "partial",
-   "to": "Price"
+   "to": "Price",
+   "why": "Prices depend on kind, customer, place, quantity and dates. Formulas are not there yet."
   },
   "mantle.product.ProductPriceModifyParameter": {
    "state": "todo",
@@ -1274,12 +1340,14 @@
    "why": "Upkeep does not name an order yet."
   },
   "mantle.product.maintenance.AssetMeter": {
-   "state": "done",
-   "to": "Equipment"
+   "state": "partial",
+   "to": "Equipment",
+   "why": "Equipment has one meter with one unit."
   },
   "mantle.product.maintenance.AssetRegistration": {
-   "state": "partial",
-   "to": "Equipment"
+   "state": "todo",
+   "to": "Equipment",
+   "why": "Registrations and licences of equipment are not kept yet."
   },
   "mantle.product.maintenance.ProductMaintenance": {
    "state": "partial",
@@ -1288,7 +1356,8 @@
   },
   "mantle.product.maintenance.ProductMeter": {
    "state": "partial",
-   "to": "Equipment"
+   "to": "Equipment",
+   "why": "A meter belongs to the piece, not to the product."
   },
   "mantle.product.maintenance.ProductMeterType": {
    "state": "todo",
@@ -1300,15 +1369,18 @@
   },
   "mantle.product.store.ProductStore": {
    "state": "partial",
-   "to": "Place"
+   "to": "Place",
+   "why": "A shop is a place with an operator. Settings of a web shop are not kept."
   },
   "mantle.product.store.ProductStoreApprove": {
-   "state": "partial",
-   "to": "Order"
+   "state": "todo",
+   "to": "Order",
+   "why": "Every order needs a second person. Conditions for it are not there yet."
   },
   "mantle.product.store.ProductStoreApproveParam": {
-   "state": "partial",
-   "to": "Order"
+   "state": "todo",
+   "to": "Order",
+   "why": "Every order needs a second person. Conditions for it are not there yet."
   },
   "mantle.product.store.ProductStoreCategory": {
    "state": "todo",
@@ -1326,7 +1398,8 @@
   },
   "mantle.product.store.ProductStoreFacility": {
    "state": "partial",
-   "to": "Place"
+   "to": "Place",
+   "why": "A shop is a place with an operator. Settings of a web shop are not kept."
   },
   "mantle.product.store.ProductStoreGroup": {
    "state": "todo",
@@ -1342,7 +1415,8 @@
   },
   "mantle.product.store.ProductStoreParty": {
    "state": "partial",
-   "to": "Place"
+   "to": "Place",
+   "why": "A shop is a place with an operator. Settings of a web shop are not kept."
   },
   "mantle.product.store.ProductStorePaymentGateway": {
    "state": "out",
@@ -1402,16 +1476,19 @@
    "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
   },
   "mantle.product.subscription.ProductSubscriptionResource": {
-   "state": "partial",
-   "to": "Agreement"
+   "state": "todo",
+   "to": "Agreement",
+   "why": "What a subscription gives the customer is not kept yet."
   },
   "mantle.product.subscription.Subscription": {
-   "state": "done",
-   "to": "Agreement"
+   "state": "partial",
+   "to": "Agreement",
+   "why": "A repeating bill under an agreement. Pausing and what the customer may use are not there yet."
   },
   "mantle.product.subscription.SubscriptionDelivery": {
-   "state": "partial",
-   "to": "Agreement"
+   "state": "todo",
+   "to": "Agreement",
+   "why": "What a subscription gives the customer is not kept yet."
   },
   "mantle.product.subscription.SubscriptionResource": {
    "state": "todo",
@@ -1423,7 +1500,8 @@
   },
   "mantle.request.RequestCategory": {
    "state": "partial",
-   "to": "Request"
+   "to": "Request",
+   "why": "A request has a kind from a fixed list."
   },
   "mantle.request.RequestCommEvent": {
    "state": "out",
@@ -1489,7 +1567,8 @@
   },
   "mantle.request.requirement.RequirementParty": {
    "state": "partial",
-   "to": "Request"
+   "to": "Request",
+   "why": "A request names one party and one person who handles it."
   },
   "mantle.request.requirement.RequirementRequestItem": {
    "state": "partial",
@@ -1503,11 +1582,13 @@
   },
   "mantle.sales.forecast.SalesForecast": {
    "state": "partial",
-   "to": "Budget"
+   "to": "Budget",
+   "why": "An expected amount can be a budget for one account and period, not per item."
   },
   "mantle.sales.forecast.SalesForecastDetail": {
    "state": "partial",
-   "to": "Budget"
+   "to": "Budget",
+   "why": "An expected amount can be a budget for one account and period, not per item."
   },
   "mantle.sales.need.PartyNeed": {
    "state": "done",
@@ -1523,15 +1604,18 @@
   },
   "mantle.sales.opportunity.SalesOpportunityOrder": {
    "state": "partial",
-   "to": "Request"
+   "to": "Request",
+   "why": "A request has a chance, an expected amount and the order that came from it. Stages are not a list."
   },
   "mantle.sales.opportunity.SalesOpportunityParty": {
    "state": "partial",
-   "to": "Request"
+   "to": "Request",
+   "why": "A request has a chance, an expected amount and the order that came from it. Stages are not a list."
   },
   "mantle.sales.opportunity.SalesOpportunityStage": {
    "state": "partial",
-   "to": "Request"
+   "to": "Request",
+   "why": "A request has a chance, an expected amount and the order that came from it. Stages are not a list."
   },
   "mantle.sales.opportunity.SalesOpportunityTracking": {
    "state": "todo",
@@ -1552,7 +1636,8 @@
   },
   "mantle.shipment.ShipmentContactMech": {
    "state": "partial",
-   "to": "ContactPoint"
+   "to": "ContactPoint",
+   "why": "A shipment keeps the delivery address as text, not a contact point."
   },
   "mantle.shipment.ShipmentContent": {
    "state": "out",
@@ -1576,7 +1661,8 @@
   },
   "mantle.shipment.ShipmentPackage": {
    "state": "partial",
-   "to": "Shipment"
+   "to": "Shipment",
+   "why": "A shipment counts its packages. What is in each is not kept."
   },
   "mantle.shipment.ShipmentPackageContent": {
    "state": "partial",
@@ -1585,15 +1671,18 @@
   },
   "mantle.shipment.ShipmentPackageRouteSeg": {
    "state": "partial",
-   "to": "Shipment"
+   "to": "Shipment",
+   "why": "A shipment has one carrier and one tracking code for the whole way."
   },
   "mantle.shipment.ShipmentParty": {
    "state": "partial",
-   "to": "Shipment"
+   "to": "Shipment",
+   "why": "A shipment names its order and its carrier."
   },
   "mantle.shipment.ShipmentRouteSegment": {
    "state": "partial",
-   "to": "Shipment"
+   "to": "Shipment",
+   "why": "A shipment has one carrier and one tracking code for the whole way."
   },
   "mantle.shipment.ShipmentSystemMessage": {
    "state": "out",
@@ -1606,11 +1695,13 @@
   },
   "mantle.shipment.carrier.CarrierShipmentMethod": {
    "state": "partial",
-   "to": "Shipment"
+   "to": "Shipment",
+   "why": "A shipment has one carrier and one tracking code for the whole way."
   },
   "mantle.shipment.carrier.Delivery": {
    "state": "partial",
-   "to": "Shipment"
+   "to": "Shipment",
+   "why": "A shipment has one carrier and one tracking code for the whole way."
   },
   "mantle.shipment.carrier.PartyCarrierAccount": {
    "state": "todo",
@@ -1688,8 +1779,9 @@
    "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
   },
   "mantle.work.effort.WorkEffortContactMech": {
-   "state": "partial",
-   "to": "ContactPoint"
+   "state": "todo",
+   "to": "ContactPoint",
+   "why": "Contact points belong to a party. A document or a place has none of its own yet."
   },
   "mantle.work.effort.WorkEffortContent": {
    "state": "out",
@@ -1720,11 +1812,13 @@
   },
   "mantle.work.effort.WorkEffortParty": {
    "state": "partial",
-   "to": "Work"
+   "to": "Work",
+   "why": "Work has one person it is assigned to."
   },
   "mantle.work.effort.WorkEffortProduct": {
    "state": "partial",
-   "to": "Production"
+   "to": "Production",
+   "why": "A production makes one product with the materials of its recipe."
   },
   "mantle.work.effort.WorkEffortSkillStandard": {
    "state": "todo",
@@ -1732,7 +1826,8 @@
   },
   "mantle.work.estimate.ProductionEstimate": {
    "state": "partial",
-   "to": "Production"
+   "to": "Production",
+   "why": "A production makes one product with the materials of its recipe."
   },
   "mantle.work.estimate.ProductionEstimateAsset": {
    "state": "todo",
@@ -1747,12 +1842,14 @@
    "to": "Reading"
   },
   "mantle.work.measurement.MeasurementType": {
-   "state": "done",
-   "to": "Reading"
+   "state": "partial",
+   "to": "Reading",
+   "why": "A reading names what was measured as text. There is no list of kinds with limits."
   },
   "mantle.work.time.TimeEntry": {
-   "state": "done",
-   "to": "TimeEntry"
+   "state": "partial",
+   "to": "TimeEntry",
+   "why": "Hours name the person and the work, not a rate for the customer."
   },
   "mantle.work.time.Timesheet": {
    "state": "todo",

@@ -38,6 +38,7 @@ export const Agreement = Norn.object(business, {
     first_bill_on: T.date(),
     next_bill_on: T.date(),
     bills: T.int({ lo: 0, hi: 10000 }),
+    last_bill: Key,
     renews: Key,
     renewal_slot: Key,
     requested_by: Actor,
@@ -78,7 +79,7 @@ export const draftAgreement = Norn.action(business, {
     write: { agreement: {
       provider: ctx.provider, receiver: ctx.receiver, code: ctx.input.code, title: ctx.input.title, kind: ctx.input.kind, starts_on: ctx.input.starts_on, ends_on: ctx.input.ends_on,
       due_at: ctx.input.due_at, quantity: E.dec("1.000000"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, payment_days: ctx.input.payment_days,
-      credit_limit: ctx.input.credit_limit, discount_bps: ctx.input.discount_bps, commission_bps: ctx.input.commission_bps, notice_days: ctx.input.notice_days, bill_every: ctx.input.bill_every, bill_amount: ctx.input.bill_amount, first_bill_on: ctx.input.first_bill_on, next_bill_on: ctx.input.first_bill_on, bills: 0, renews: "", renewal_slot: ctx.input.code,
+      credit_limit: ctx.input.credit_limit, discount_bps: ctx.input.discount_bps, commission_bps: ctx.input.commission_bps, notice_days: ctx.input.notice_days, bill_every: ctx.input.bill_every, bill_amount: ctx.input.bill_amount, first_bill_on: ctx.input.first_bill_on, next_bill_on: ctx.input.first_bill_on, bills: 0, last_bill: "", renews: "", renewal_slot: ctx.input.code,
       requested_by: ctx.actor.id, promised_by: null, closing_reason: "", status: "requested",
     } },
   }),
@@ -101,7 +102,7 @@ export const renewAgreement = Norn.action(business, {
     write: { agreement: {
       provider: ctx.provider, receiver: ctx.receiver, code: ctx.input.code, title: ctx.input.title, kind: ctx.input.kind, starts_on: ctx.input.starts_on, ends_on: ctx.input.ends_on,
       due_at: ctx.input.due_at, quantity: E.dec("1.000000"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, payment_days: ctx.input.payment_days,
-      credit_limit: ctx.input.credit_limit, discount_bps: ctx.input.discount_bps, commission_bps: ctx.input.commission_bps, notice_days: ctx.input.notice_days, bill_every: ctx.input.bill_every, bill_amount: ctx.input.bill_amount, first_bill_on: ctx.input.first_bill_on, next_bill_on: ctx.input.first_bill_on, bills: 0, renews: ctx.old.code, renewal_slot: "",
+      credit_limit: ctx.input.credit_limit, discount_bps: ctx.input.discount_bps, commission_bps: ctx.input.commission_bps, notice_days: ctx.input.notice_days, bill_every: ctx.input.bill_every, bill_amount: ctx.input.bill_amount, first_bill_on: ctx.input.first_bill_on, next_bill_on: ctx.input.first_bill_on, bills: 0, last_bill: "", renews: ctx.old.code, renewal_slot: "",
       requested_by: ctx.actor.id, promised_by: null, closing_reason: "", status: "requested",
     } },
   }),
@@ -175,9 +176,30 @@ export const billAgreement = Norn.action(business, {
     write: {
       invoice: { agreement_code: ctx.agreement.code },
       agreement: {
-        bills: E.min(ctx.agreement.bills + 1, 10000),
+        bills: E.min(ctx.agreement.bills + 1, 10000), last_bill: ctx.invoice.code,
         next_bill_on: E.if(ctx.agreement.bill_every === "week", E.addDays(ctx.agreement.first_bill_on, (ctx.agreement.bills + 1) * 7),
           E.dateAddMonths(ctx.agreement.first_bill_on, (ctx.agreement.bills + 1) * E.if(ctx.agreement.bill_every === "month", 1, E.if(ctx.agreement.bill_every === "quarter", 3, 12)), "clamp")),
+      },
+    },
+  }),
+})
+
+export const unbillAgreement = Norn.action(business, {
+  id: "unbill_agreement",
+  pins: { agreement: Agreement, invoice: Invoice },
+  refusal: [AgreementNotOpen, NotDueYet],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(ctx.agreement.status !== "promised", AgreementNotOpen),
+      Norn.refuseIf(ctx.agreement.last_bill === "" || ctx.agreement.last_bill !== ctx.invoice.code || ctx.invoice.agreement_code !== ctx.agreement.code || ctx.invoice.creditor.code !== ctx.agreement.provider.code ||
+        ctx.invoice.credited_amount !== ctx.invoice.amount || ctx.agreement.bills === 0, NotDueYet),
+    ],
+    write: {
+      invoice: { agreement_code: "" },
+      agreement: {
+        bills: E.max(ctx.agreement.bills - 1, 0), last_bill: "",
+        next_bill_on: E.if(ctx.agreement.bill_every === "week", E.addDays(ctx.agreement.first_bill_on, (ctx.agreement.bills - 1) * 7),
+          E.dateAddMonths(ctx.agreement.first_bill_on, (ctx.agreement.bills - 1) * E.if(ctx.agreement.bill_every === "month", 1, E.if(ctx.agreement.bill_every === "quarter", 3, 12)), "clamp")),
       },
     },
   }),

@@ -21,12 +21,18 @@ What this model does not check. Know these before you rely on it.
 **Money**
 - A payment and an invoice in different currencies cannot be settled with each other.
 - A credit cannot move between two receivable accounts in the books.
-- One credit note covers one return and one billed line.
+- One credit note covers one return and one billed line. A price credit for an order is checked against the whole invoice, not each line.
 
 **People and roles**
 - There is one role, `owner`. Narrower roles are yours to add.
-- A cashier who may take money can learn that the till holds less than a payout. Do not give cashiers the right to release the expected cash for anything else.
+- A cashier needs the right to release the expected cash. That right covers every action, so a cashier role can learn it.
+- Payments and payouts of wages show the net pay. Protect them before you add narrower roles.
+- Wages of a whole run are not paid through a sister company that keeps books here.
 - A payroll period can be reopened while it has approved pay runs.
 
+**Making things**
+- A finished production cannot be undone.
+- Goods cannot come out heavier than what went in.
+
 **Sales between your own companies**
-- Both sides keep books. Payments between them are paired before they settle an invoice.
+- Both sides keep books. Payments between them are paired before they settle an invoice, but a refund is not checked for this.

@@ -1848,6 +1848,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -1864,6 +1865,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -1880,6 +1882,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -1896,6 +1899,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -1912,6 +1916,7 @@
       },
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "charge",
        "item_code": "",
@@ -2279,6 +2284,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "charge",
        "item_code": "",
@@ -2406,6 +2412,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "charge",
        "item_code": "",
@@ -2628,7 +2635,7 @@
     },
     "input": {
      "code": "o-p1",
-     "reason": "other",
+     "reason": "loan",
      "pays_code": "p1",
      "note": "n",
      "due_at": "2089-01-01T00:00:00Z",

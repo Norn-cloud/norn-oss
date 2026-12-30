@@ -22,6 +22,7 @@ export const Item = Norn.object(business, {
     kind: T.enum(["good", "material", "service"]),
     unit: Unit,
     recipe_parts: T.int({ lo: 0, hi: 1000 }),
+    recipe_version: T.int({ lo: 0, hi: 1000000000 }),
     active: T.bool(),
   },
   links: { brand: T.link(Party, "optional") },
@@ -43,6 +44,7 @@ export const Stock = Norn.object(business, {
     cost_currency: T.currency(),
     blocked: T.bool(),
     open_count: Key,
+    last_change: Key,
   },
   links: { item: T.link(Item, "one"), place: T.link(Place, "one"), owner: T.link(Party, "one"), custodian: T.link(Party, "one") },
   unique: [["resource_code"]],
@@ -131,6 +133,7 @@ export const StockCount = Norn.object(business, {
     code: Code,
     expected: Amount,
     counted: Amount,
+    as_of: Key,
     counted_by: Actor,
     counted_at: T.instant(),
     accepted_by: T.option(Actor),
@@ -157,7 +160,7 @@ export const addItem = Norn.action(business, {
   refusal: [MissingValue],
   decide: ctx => ({
     refuse: [Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.code)), 0), E.or(E.eq(E.len(E.trim(ctx.input.label)), 0), E.eq(E.len(ctx.input.unit), 0))), MissingValue)],
-    write: { item: { id: ctx.input.code, code: ctx.input.code, label: ctx.input.label, kind: ctx.input.kind, unit: ctx.input.unit, recipe_parts: 0, active: true } },
+    write: { item: { id: ctx.input.code, code: ctx.input.code, label: ctx.input.label, kind: ctx.input.kind, unit: ctx.input.unit, recipe_parts: 0, recipe_version: 0, active: true } },
   }),
 })
 
@@ -175,7 +178,7 @@ export const openStock = Norn.action(business, {
     write: { stock: {
       item: ctx.item, place: ctx.place, owner: ctx.owner, custodian: ctx.custodian, resource_code: ctx.input.code, lot: ctx.input.lot,
       quantity: zero, held: zero, unit: ctx.item.unit, currency: null, valuation_method: "moving_average",
-      stock_cost: E.dec("0.000000"), cost_currency: ctx.input.cost_currency, blocked: false, open_count: "",
+      stock_cost: E.dec("0.000000"), cost_currency: ctx.input.cost_currency, blocked: false, open_count: "", last_change: "",
     } },
   }),
 })
@@ -275,7 +278,7 @@ export const receiveStock = Norn.action(business, {
     ],
     write: {
       slip: { status: "used", movement_code: ctx.input.code },
-      stock: { quantity: E.min(ctx.stock.quantity + ctx.slip.quantity, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + ctx.slip.total_cost, maxCost) },
+      stock: { quantity: E.min(ctx.stock.quantity + ctx.slip.quantity, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + ctx.slip.total_cost, maxCost), last_change: ctx.input.code },
       movement: {
         provider: ctx.provider, receiver: ctx.owner, resource: ctx.stock, code: ctx.input.code, action: E.if(ctx.slip.reason === "opening", "produce", "transfer_ownership"), reason: E.if(ctx.slip.reason === "opening", "opening", E.if(ctx.slip.reason === "purchase", "purchase", "customer_return")),
         incoming: true, occurred_at: ctx.slip.happened_at, quantity: ctx.slip.quantity, unit: ctx.stock.unit, currency: null,
@@ -305,7 +308,7 @@ export const issueStock = Norn.action(business, {
       ],
       write: {
         slip: { status: "used", movement_code: ctx.input.code },
-        stock: { quantity: E.max(ctx.stock.quantity - ctx.slip.quantity, zero), stock_cost: E.max(ctx.stock.stock_cost - taken, zero) },
+        stock: { quantity: E.max(ctx.stock.quantity - ctx.slip.quantity, zero), stock_cost: E.max(ctx.stock.stock_cost - taken, zero), last_change: ctx.input.code },
         movement: {
           provider: ctx.owner, receiver: ctx.receiver, resource: ctx.stock, code: ctx.input.code,
           action: E.if(ctx.slip.reason === "loss", "consume", "transfer_ownership"), reason: E.if(ctx.slip.reason === "loss", "loss", E.if(ctx.slip.reason === "sale", "sale", "supplier_return")),
@@ -412,8 +415,8 @@ export const transferStock = Norn.action(business, {
         Norn.refuseIf(Norn.declassify(ctx.to.stock_cost + taken > maxCost, "business.cost", "stock_cost_limit"), CostTooHigh),
       ],
       write: {
-        from: { quantity: E.max(ctx.from.quantity - ctx.input.quantity, zero), stock_cost: E.max(ctx.from.stock_cost - taken, zero) },
-        to: { quantity: E.min(ctx.to.quantity + ctx.input.quantity, maxQuantity), stock_cost: E.min(ctx.to.stock_cost + taken, maxCost) },
+        from: { quantity: E.max(ctx.from.quantity - ctx.input.quantity, zero), stock_cost: E.max(ctx.from.stock_cost - taken, zero), last_change: ctx.input.code },
+        to: { quantity: E.min(ctx.to.quantity + ctx.input.quantity, maxQuantity), stock_cost: E.min(ctx.to.stock_cost + taken, maxCost), last_change: ctx.input.code },
         sent: {
           provider: ctx.sender, receiver: ctx.receiver, resource: ctx.from, code: ctx.input.code, action: "transfer_custody", reason: "transfer",
           incoming: false, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.from.unit, currency: null,
@@ -474,8 +477,8 @@ export const convertStock = Norn.action(business, {
       ],
       write: {
         slip: { status: "used", movement_code: ctx.input.used_code },
-        material: { quantity: E.max(ctx.material.quantity - ctx.slip.quantity, zero), stock_cost: E.max(ctx.material.stock_cost - taken, zero) },
-        product: { quantity: E.min(ctx.product.quantity + ctx.slip.made, maxQuantity), stock_cost: E.min(ctx.product.stock_cost + made, maxCost) },
+        material: { quantity: E.max(ctx.material.quantity - ctx.slip.quantity, zero), stock_cost: E.max(ctx.material.stock_cost - taken, zero), last_change: ctx.input.used_code },
+        product: { quantity: E.min(ctx.product.quantity + ctx.slip.made, maxQuantity), stock_cost: E.min(ctx.product.stock_cost + made, maxCost), last_change: ctx.input.made_code },
         used: {
           provider: ctx.maker, receiver: ctx.maker, resource: ctx.material, code: ctx.input.used_code, action: "consume", reason: "conversion",
           incoming: false, occurred_at: ctx.slip.happened_at, quantity: ctx.slip.quantity, unit: ctx.material.unit, currency: null,
@@ -521,6 +524,7 @@ export const reverseMovement = Norn.action(business, {
       stock: {
         quantity: ctx.original.incoming ? E.max(ctx.stock.quantity - ctx.original.quantity, zero) : E.min(ctx.stock.quantity + ctx.original.quantity, maxQuantity),
         stock_cost: ctx.original.incoming ? E.max(ctx.stock.stock_cost - ctx.original.moved_cost, zero) : E.min(ctx.stock.stock_cost + ctx.original.moved_cost, maxCost),
+        last_change: ctx.input.code,
       },
       reversal: {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.stock, reverses: ctx.original, code: ctx.input.code,
@@ -542,7 +546,7 @@ export const countStock = Norn.action(business, {
   decide: ctx => ({
     refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue), Norn.refuseIf(ctx.stock.open_count !== "", CountOpen)],
     write: { stock: { open_count: ctx.input.code }, count: {
-      stock: ctx.stock, code: ctx.input.code, expected: ctx.stock.quantity, counted: ctx.input.counted,
+      stock: ctx.stock, code: ctx.input.code, expected: ctx.stock.quantity, counted: ctx.input.counted, as_of: ctx.stock.last_change,
       counted_by: ctx.actor.id, counted_at: ctx.now, accepted_by: null, status: "submitted",
     } },
   }),
@@ -571,7 +575,7 @@ export const acceptCount = Norn.action(business, {
         Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
         Norn.refuseIf(ctx.count.status !== "submitted", CountClosed),
         Norn.refuseIf(ctx.count.counted_by === ctx.actor.id, CountedByYou),
-        Norn.refuseIf(ctx.stock.quantity !== ctx.count.expected, StockMoved),
+        Norn.refuseIf(ctx.stock.last_change !== ctx.count.as_of, StockMoved),
         Norn.refuseIf(difference === zero, NothingToCorrect),
         Norn.refuseIf(ctx.owner.code !== ctx.stock.owner.code, ItemsDiffer),
         Norn.refuseIf(more && difference > ctx.stock.quantity * 1000, CountTooFar),
@@ -585,6 +589,7 @@ export const acceptCount = Norn.action(business, {
           open_count: "",
           quantity: more ? E.min(ctx.stock.quantity + difference, maxQuantity) : E.max(ctx.stock.quantity - difference, zero),
           stock_cost: more ? E.min(ctx.stock.stock_cost + value, maxCost) : E.max(ctx.stock.stock_cost - value, zero),
+          last_change: ctx.input.code,
         },
         movement: {
           provider: ctx.owner, receiver: ctx.owner, resource: ctx.stock, code: ctx.input.code, action: more ? "produce" : "consume", reason: "count",
@@ -606,7 +611,7 @@ export const confirmCount = Norn.action(business, {
     refuse: [
       Norn.refuseIf(ctx.count.status !== "submitted" || ctx.stock.open_count !== ctx.count.code, CountClosed),
       Norn.refuseIf(ctx.count.counted_by === ctx.actor.id, CountedByYou),
-      Norn.refuseIf(ctx.stock.quantity !== ctx.count.expected, StockMoved),
+      Norn.refuseIf(ctx.stock.last_change !== ctx.count.as_of, StockMoved),
       Norn.refuseIf(ctx.count.counted !== ctx.count.expected, CountDiffers),
     ],
     write: { count: { status: "accepted", accepted_by: ctx.actor.id }, stock: { open_count: "" } },

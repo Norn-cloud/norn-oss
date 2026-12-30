@@ -2487,6 +2487,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "tin",
@@ -2970,6 +2971,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "tin",
@@ -3235,6 +3237,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "tin",
@@ -5525,6 +5528,731 @@
      "code": "free",
      "lot": "",
      "cost_currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_account",
+   "idempotencyKey": "168-open_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "over",
+     "owner": "acme"
+    },
+    "input": {
+     "code": "over",
+     "display_name": "over",
+     "class": "income",
+     "currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.propose_rule",
+   "idempotencyKey": "169-propose_rule",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rule": "t_over",
+     "owner": "acme",
+     "debit": "bank",
+     "credit": "over"
+    },
+    "input": {
+     "code": "t_over",
+     "label": "t_over",
+     "event": "till_over",
+     "applies_to": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_rule",
+   "idempotencyKey": "170-approve_rule",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rule": "t_over"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_cash_account",
+   "idempotencyKey": "171-open_cash_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "desk",
+     "owner": "acme"
+    },
+    "input": {
+     "code": "desk",
+     "display_name": "Till",
+     "kind": "till",
+     "currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_shift",
+   "idempotencyKey": "172-open_shift",
+   "actor": {
+    "userId": "cashier",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "desk",
+     "shift": "sh"
+    },
+    "input": {
+     "code": "sh"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.state_till_difference",
+   "idempotencyKey": "173-state_till_difference",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "shift": "sh",
+     "account": "desk",
+     "owner": "acme",
+     "value": "vsh"
+    },
+    "input": {
+     "amount": "3",
+     "over": true,
+     "evidence": "e"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.till_not_decided"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.count_till",
+   "idempotencyKey": "174-count_till",
+   "actor": {
+    "userId": "cashier",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "shift": "sh"
+    },
+    "input": {
+     "counted": "3"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.accept_shift",
+   "idempotencyKey": "175-accept_shift",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "shift": "sh",
+     "account": "desk"
+    },
+    "input": {
+     "accepted": "3"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.state_till_difference",
+   "idempotencyKey": "176-state_till_difference",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "shift": "sh",
+     "account": "desk",
+     "owner": "acme",
+     "value": "vsh"
+    },
+    "input": {
+     "amount": "3",
+     "over": false,
+     "evidence": "e"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_the_cost"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.state_till_difference",
+   "idempotencyKey": "177-state_till_difference",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "shift": "sh",
+     "account": "desk",
+     "owner": "acme",
+     "value": "vsh"
+    },
+    "input": {
+     "amount": "3",
+     "over": true,
+     "evidence": "e"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.BookValue",
+   "id": "vsh",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "event": "till_over"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.record_payment",
+   "idempotencyKey": "178-record_payment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bk",
+     "provider": "client",
+     "receiver": "acme",
+     "payment": "x1"
+    },
+    "input": {
+     "occurred_at": null,
+     "code": "x1",
+     "amount": "7",
+     "is_refund": false,
+     "method": "transfer",
+     "source_ref": "x1"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.post_payment",
+   "idempotencyKey": "179-post_payment",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "debit": "bank",
+     "credit": "capital",
+     "period": "p1",
+     "rule": "in2",
+     "payment": "x1",
+     "provider": "client",
+     "receiver": "acme",
+     "entry": "x1e"
+    },
+    "input": {
+     "code": "x1e",
+     "booked_at": "2090-01-05T10:00:00Z",
+     "lines": [
+      {
+       "account_code": "bank",
+       "amount": "7",
+       "currency": "USD"
+      },
+      {
+       "account_code": "capital",
+       "amount": "-7",
+       "currency": "USD"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.reverse_payment",
+   "idempotencyKey": "180-reverse_payment",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "original": "x1",
+     "account": "bk",
+     "provider": "client",
+     "receiver": "acme",
+     "reversal": "x1r"
+    },
+    "input": {
+     "code": "x1r",
+     "source_ref": "x1r"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.post_payment_reversal",
+   "idempotencyKey": "181-post_payment_reversal",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "debit": "bank",
+     "credit": "capital",
+     "period": "p1",
+     "rule": "in2",
+     "payment": "x1r",
+     "provider": "acme",
+     "receiver": "client",
+     "original": "x1e",
+     "entry": "x2e"
+    },
+    "input": {
+     "code": "x2e",
+     "booked_at": "2090-01-05T10:00:00Z",
+     "lines": [
+      {
+       "account_code": "bank",
+       "amount": "7",
+       "currency": "USD"
+      },
+      {
+       "account_code": "capital",
+       "amount": "-7",
+       "currency": "USD"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "refusalCode": "business.lines_unbalanced"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.post_payment_reversal",
+   "idempotencyKey": "182-post_payment_reversal",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "debit": "bank",
+     "credit": "capital",
+     "period": "p1",
+     "rule": "in2",
+     "payment": "x1r",
+     "provider": "acme",
+     "receiver": "client",
+     "original": "x1e",
+     "entry": "x2e"
+    },
+    "input": {
+     "code": "x2e",
+     "booked_at": "2090-01-05T10:00:00Z",
+     "lines": [
+      {
+       "account_code": "bank",
+       "amount": "-7",
+       "currency": "USD"
+      },
+      {
+       "account_code": "capital",
+       "amount": "7",
+       "currency": "USD"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.post_payment_reversal",
+   "idempotencyKey": "183-post_payment_reversal",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "debit": "bank",
+     "credit": "capital",
+     "period": "p1",
+     "rule": "in2",
+     "payment": "x1r",
+     "provider": "acme",
+     "receiver": "client",
+     "original": "x1e",
+     "entry": "x3e"
+    },
+    "input": {
+     "code": "x3e",
+     "booked_at": "2090-01-05T10:00:00Z",
+     "lines": [
+      {
+       "account_code": "bank",
+       "amount": "-7",
+       "currency": "USD"
+      },
+      {
+       "account_code": "capital",
+       "amount": "7",
+       "currency": "USD"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_reversible"
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Account",
+   "id": "capital",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "balance": -500
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Entry",
+   "id": "x1e",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "reversed": true
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.record_payment",
+   "idempotencyKey": "184-record_payment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bk",
+     "provider": "client",
+     "receiver": "acme",
+     "payment": "late"
+    },
+    "input": {
+     "occurred_at": "2025-01-15T10:00:00Z",
+     "code": "late",
+     "amount": "9",
+     "is_refund": false,
+     "method": "transfer",
+     "source_ref": "late"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "185-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bk",
+     "provider": "acme",
+     "receiver": "client",
+     "payout": "o-late2"
+    },
+    "input": {
+     "code": "o-late2",
+     "reason": "refund",
+     "pays_code": "late",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "9"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "186-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-late2"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.money_back",
+   "idempotencyKey": "187-money_back",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bk",
+     "provider": "acme",
+     "receiver": "client",
+     "payment": "late2",
+     "original": "late",
+     "allocation": "late3",
+     "payout": "o-late2"
+    },
+    "input": {
+     "occurred_at": "2025-02-05T10:00:00Z",
+     "code": "late2",
+     "method": "transfer",
+     "source_ref": "late2"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.post_allocation",
+   "idempotencyKey": "188-post_allocation",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "debit": "advances",
+     "credit": "refunds",
+     "allocation": "late3",
+     "payment": "late",
+     "provider": "client",
+     "receiver": "acme",
+     "period": "p1",
+     "rule": "back_used",
+     "entry": "l1"
+    },
+    "input": {
+     "code": "l1",
+     "booked_at": "2025-01-20T10:00:00Z",
+     "lines": [
+      {
+       "account_code": "advances",
+       "amount": "9",
+       "currency": "USD"
+      },
+      {
+       "account_code": "refunds",
+       "amount": "-9",
+       "currency": "USD"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "refusalCode": "business.period_closed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.post_allocation",
+   "idempotencyKey": "189-post_allocation",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "debit": "advances",
+     "credit": "refunds",
+     "allocation": "late3",
+     "payment": "late",
+     "provider": "client",
+     "receiver": "acme",
+     "period": "p1",
+     "rule": "back_used",
+     "entry": "l1"
+    },
+    "input": {
+     "code": "l1",
+     "booked_at": "2025-02-05T10:00:00Z",
+     "lines": [
+      {
+       "account_code": "advances",
+       "amount": "9",
+       "currency": "USD"
+      },
+      {
+       "account_code": "refunds",
+       "amount": "-9",
+       "currency": "USD"
+      }
+     ]
     }
    },
    "expect": {

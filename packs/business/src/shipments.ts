@@ -149,11 +149,11 @@ export const matchCollection = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.shipment.status !== "delivered", ShipmentClosed),
-      Norn.refuseIf(ctx.shipment.collected_by !== "" || ctx.shipment.collect_amount === E.dec("0.00") || ctx.payment.shipment_code !== "", AlreadyCollected),
+      Norn.refuseIf(ctx.shipment.collected_by !== "" || ctx.shipment.collect_amount === E.dec("0.00") || ctx.payment.shipment_code !== "" || ctx.payment.allocated > E.dec("0.00"), AlreadyCollected),
       Norn.refuseIf(ctx.order.code !== ctx.shipment.order_code || !ctx.payment.incoming || ctx.payment.is_refund || ctx.payment.reversed || ctx.payment.is_reversal || ctx.payment.provider.code !== ctx.order.receiver.code ||
         ctx.payment.receiver.code !== ctx.order.provider.code || ctx.payment.quantity !== ctx.shipment.collect_amount || ctx.payment.currency_code !== ctx.shipment.currency, NotThisOrder),
     ],
-    write: { shipment: { collected_by: ctx.payment.code }, payment: { shipment_code: ctx.shipment.code } },
+    write: { shipment: { collected_by: ctx.payment.code }, payment: { shipment_code: ctx.shipment.code, order_code: ctx.order.code } },
   }),
 })
 
@@ -163,6 +163,6 @@ export const unmatchCollection = Norn.action(business, {
   refusal: [NotThisOrder],
   decide: ctx => ({
     refuse: [Norn.refuseIf(ctx.shipment.collected_by === "" || ctx.shipment.collected_by !== ctx.payment.code || ctx.payment.shipment_code !== ctx.shipment.code, NotThisOrder)],
-    write: { shipment: { collected_by: "" }, payment: { shipment_code: "" } },
+    write: { shipment: { collected_by: "" }, payment: { shipment_code: "", order_code: "" } },
   }),
 })

@@ -842,6 +842,7 @@
      "movement": "x1"
     },
     "input": {
+     "happened_at": null,
      "code": "x1",
      "quantity": "2"
     }
@@ -910,6 +911,7 @@
      "movement": "x1"
     },
     "input": {
+     "happened_at": null,
      "code": "x1",
      "quantity": "2"
     }
@@ -2103,6 +2105,7 @@
      "movement": "k1"
     },
     "input": {
+     "happened_at": null,
      "code": "k1",
      "quantity": "1",
      "condition": "good"
@@ -2133,6 +2136,7 @@
      "movement": "k1"
     },
     "input": {
+     "happened_at": null,
      "code": "k1",
      "quantity": "2",
      "condition": "good"
@@ -2163,6 +2167,7 @@
      "movement": "k1"
     },
     "input": {
+     "happened_at": null,
      "code": "k1",
      "quantity": "1",
      "condition": "damaged"
@@ -2193,6 +2198,7 @@
      "movement": "k1"
     },
     "input": {
+     "happened_at": null,
      "code": "k1",
      "quantity": "1",
      "condition": "good"
@@ -2385,6 +2391,7 @@
      "movement": "k2"
     },
     "input": {
+     "happened_at": null,
      "code": "k2",
      "quantity": "3",
      "condition": "damaged"
@@ -2525,6 +2532,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2610,6 +2618,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2696,6 +2705,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2760,6 +2770,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2824,6 +2835,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2888,6 +2900,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2956,7 +2969,8 @@
      "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t1",
      "invoice": "cn0",
-     "original": "inv"
+     "original": "inv",
+     "credit_tax": "0fb3c5359e6fdc1b1e98c89b92073b9b"
     },
     "input": {}
    },
@@ -2979,7 +2993,8 @@
      "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t1",
      "invoice": "cn4",
-     "original": "inv"
+     "original": "inv",
+     "credit_tax": "805220dfa92c4a0177a445df14851f31"
     },
     "input": {}
    },
@@ -3002,7 +3017,8 @@
      "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t2",
      "invoice": "cn4",
-     "original": "inv"
+     "original": "inv",
+     "credit_tax": "805220dfa92c4a0177a445df14851f31"
     },
     "input": {}
    },
@@ -3025,7 +3041,8 @@
      "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t1",
      "invoice": "cn1",
-     "original": "inv"
+     "original": "inv",
+     "credit_tax": "20a6acbbd0ebac51ea698cb2392fbdfa"
     },
     "input": {}
    },
@@ -3048,7 +3065,8 @@
      "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t1",
      "invoice": "cn1",
-     "original": "inv"
+     "original": "inv",
+     "credit_tax": "20a6acbbd0ebac51ea698cb2392fbdfa"
     },
     "input": {}
    },
@@ -3071,12 +3089,13 @@
      "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t1",
      "invoice": "cn3",
-     "original": "inv"
+     "original": "inv",
+     "credit_tax": "8ba24198f68eaeabfdf8e5c2069c1725"
     },
     "input": {}
    },
    "expect": {
-    "refusalCode": "business.already_settled"
+    "refusalCode": "business.not_returnable"
    }
   },
   {
@@ -3094,7 +3113,8 @@
      "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t1",
      "invoice": "cn1",
-     "original": "inv"
+     "original": "inv",
+     "credit_tax": "20a6acbbd0ebac51ea698cb2392fbdfa"
     },
     "input": {}
    },
@@ -3315,6 +3335,7 @@
      "movement": "k3"
     },
     "input": {
+     "happened_at": null,
      "code": "k3",
      "quantity": "1",
      "condition": "good"
@@ -3443,24 +3464,7 @@
     "input": {}
    },
    "expect": {
-    "assertReceipt": true
-   }
-  },
-  {
-   "op": "get_object",
-   "type": "business.Return",
-   "id": "t3",
-   "actor": {
-    "userId": "keeper",
-    "roles": [
-     "owner"
-    ]
-   },
-   "expect": {
-    "ok": true,
-    "fields": {
-     "settled_by": "so2"
-    }
+    "refusalCode": "business.more_than_agreed"
    }
   },
   {
@@ -3486,7 +3490,7 @@
      "quantity": "1",
      "reason": "unwanted",
      "wanted": "replacement",
-     "amount": "0",
+     "amount": "12.5",
      "due_at": "2089-01-01T00:00:00Z"
     }
    },
@@ -3535,6 +3539,7 @@
      "movement": "k4"
     },
     "input": {
+     "happened_at": null,
      "code": "k4",
      "quantity": "1",
      "condition": "good"
@@ -3548,6 +3553,45 @@
    "op": "action",
    "actionId": "business.settle_with_order",
    "idempotencyKey": "119-settle_with_order",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "t4",
+     "replacement": "so2"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Return",
+   "id": "t4",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "replaced_by": "so2",
+     "covered": 12.5
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.settle_with_order",
+   "idempotencyKey": "120-settle_with_order",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3578,14 +3622,14 @@
    "expect": {
     "ok": true,
     "fields": {
-     "settles_code": "t3"
+     "settles_code": "t4"
     }
    }
   },
   {
    "op": "action",
    "actionId": "business.unpack_goods",
-   "idempotencyKey": "120-unpack_goods",
+   "idempotencyKey": "121-unpack_goods",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3623,7 +3667,7 @@
   {
    "op": "action",
    "actionId": "business.open_shipment",
-   "idempotencyKey": "121-open_shipment",
+   "idempotencyKey": "122-open_shipment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3652,7 +3696,7 @@
   {
    "op": "action",
    "actionId": "business.reverse_payment",
-   "idempotencyKey": "122-reverse_payment",
+   "idempotencyKey": "123-reverse_payment",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -3676,7 +3720,7 @@
   {
    "op": "action",
    "actionId": "business.cancel_line",
-   "idempotencyKey": "123-cancel_line",
+   "idempotencyKey": "124-cancel_line",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -3718,7 +3762,7 @@
   {
    "op": "action",
    "actionId": "business.complete_order",
-   "idempotencyKey": "124-complete_order",
+   "idempotencyKey": "125-complete_order",
    "actor": {
     "userId": "keeper",
     "roles": [

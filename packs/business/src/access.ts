@@ -2,13 +2,13 @@ import { Norn } from "@norn/authoring/v2"
 import { blindCount, business, contact, cost, pay } from "./base.ts"
 import { Adjustment, approveRule, postAdjustment, PostingRule, rejectAdjustment, retireRule } from "./books.ts"
 import { acceptShift, Payment, recountTill, reversePayment, TillShift } from "./cash.ts"
-import { adoptRecord, chargeFee, Debt, forgiveDebt, OutsideRecord, setAsideRecord, voidDebt } from "./debts.ts"
+import { undoSpend, takeBackCredit, adoptRecord, chargeFee, Debt, forgiveDebt, OutsideRecord, releaseFee, returnCard, setAsideRecord, StoredValue, voidDebt } from "./debts.ts"
 import { disposeEquipment, Equipment } from "./equipment.ts"
 import { discardInvoice, Invoice, issueCreditNote, issueInvoice, issueOrderCredit, issueOrderInvoice } from "./invoices.ts"
 import { cancelProduction, finishProduction, Production, scrapProduction } from "./making.ts"
 import { breachOrder, cancelLine, cancelOrder, completeOrder, Order, promiseOrder, undoOrderMovement } from "./orders.ts"
-import { approvePayout, cancelPayout, moneyBack, moneyBackAtTill, payBill, payBillAtTill, payOutAtTill, Payout, sendPayout } from "./payouts.ts"
-import { approveLeave, approvePay, approveRun, cancelLeave, cancelRun, closeEmptySlip, endPay, finishRun, acceptTime, Leave, PayRate, PayRun, payRun, paySlip, refuseTime, rejectLeave, rejectPay, TimeEntry, withdrawLeave, withdrawRun } from "./people.ts"
+import { approvePayout, cancelPayout, moneyBack, moneyBackAtTill, payBill, payBillAtTill, payOutAtTill, Payout, sendPayout, undoRefund, undoRefundAtTill } from "./payouts.ts"
+import { approveLeave, approvePay, approveRun, cancelLeave, cancelRun, closeEmptySlip, endPay, finishRun, acceptTime, Leave, PayRate, PayRun, payRun, paySlip, paySlipAtTill, shortenPay, undoRunPayment, undoSlipPayment, undoSlipPaymentAtTill, refuseTime, rejectLeave, rejectPay, TimeEntry, withdrawLeave, withdrawRun } from "./people.ts"
 import { approveBudget, Budget, endBudget, rejectBudget } from "./planning.ts"
 import { approveReturn, cancelReturn, expireReturn, giveBackSale, issueReturnCredit, receiveReturn, Return, sendReturn } from "./returns.ts"
 import { cancelShipment, confirmDelivery, failDelivery, Shipment, shipOut } from "./shipments.ts"
@@ -112,5 +112,19 @@ export const operations = Norn.access(business, {
     { kind: "independentActor", action: retireRule, resource: PostingRule, binding: "rule", actorFields: ["proposed_by"] },
     { kind: "independentActor", action: postAdjustment, resource: Adjustment, binding: "adjustment", actorFields: ["prepared_by"] },
     { kind: "independentActor", action: rejectAdjustment, resource: Adjustment, binding: "adjustment", actorFields: ["prepared_by"] },
+    { kind: "independentActor", action: undoRefund, resource: Payment, binding: "refund", actorFields: ["recorded_by"] },
+    { kind: "independentActor", action: undoRefundAtTill, resource: Payment, binding: "refund", actorFields: ["recorded_by"] },
+    { kind: "independentActor", action: undoSpend, resource: Payment, binding: "original", actorFields: ["recorded_by"] },
+    { kind: "independentActor", action: takeBackCredit, resource: Payment, binding: "payment", actorFields: ["recorded_by"] },
+    { kind: "independentActor", action: releaseFee, resource: Payment, binding: "payment", actorFields: ["recorded_by"] },
+    { kind: "independentActor", action: undoSlipPayment, resource: Payment, binding: "payment", actorFields: ["recorded_by"] },
+    { kind: "independentActor", action: undoSlipPaymentAtTill, resource: Payment, binding: "payment", actorFields: ["recorded_by"] },
+    { kind: "independentActor", action: undoRunPayment, resource: Payment, binding: "payment", actorFields: ["recorded_by"] },
+    { kind: "independentActor", action: returnCard, resource: StoredValue, binding: "card", actorFields: ["issued_by"] },
+    { kind: "independentActor", action: shortenPay, resource: PayRate, binding: "rate", actorFields: ["proposed_by"] },
+    { kind: "priorApproval", action: payRun, resource: Payout, binding: "payout", approvalActions: [approvePayout, cancelPayout], immutableTerms: sent },
+    { kind: "priorApproval", action: paySlip, resource: Payout, binding: "payout", approvalActions: [approvePayout, cancelPayout], immutableTerms: sent },
+    { kind: "priorApproval", action: paySlipAtTill, resource: Payout, binding: "payout", approvalActions: [approvePayout, cancelPayout], immutableTerms: sent },
+    { kind: "priorApproval", action: paySlipAtTill, resource: PayRun, binding: "run", approvalActions: [approveRun, withdrawRun], immutableTerms: paid },
   ],
 })

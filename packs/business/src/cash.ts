@@ -69,6 +69,8 @@ export const Payment = Norn.object(business, {
     paired_code: Key,
     closed_code: Key,
     is_fee: T.bool(),
+    may_be_debt: T.bool(),
+    order_code: Key,
     shift_code: Key,
     confirmed_by: Key,
     is_reversal: T.bool(),
@@ -161,7 +163,7 @@ export const payAtTill = Norn.action(business, {
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: true,
         method: "cash", occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, is_refund: ctx.input.is_refund, allocated: noMoney,
-        source_ref: ctx.input.code, shift_code: ctx.shift.code, confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        source_ref: ctx.input.code, shift_code: ctx.shift.code, confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: true, order_code: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -189,7 +191,7 @@ export const recordPayment = Norn.action(business, {
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: true,
         method: ctx.input.method, occurred_at: E.orElse(ctx.input.occurred_at, ctx.now), quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, is_refund: ctx.input.is_refund, allocated: noMoney,
-        source_ref: ctx.input.source_ref, shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        source_ref: ctx.input.source_ref, shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: true, order_code: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -220,12 +222,12 @@ export const moveMoney = Norn.action(business, {
       sent: {
         provider: ctx.owner, receiver: ctx.owner, resource: ctx.from, code: ctx.input.code, action: "transfer_custody", incoming: false,
         method: "transfer", occurred_at: E.orElse(ctx.input.occurred_at, ctx.now), quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.from.currency, currency_code: ctx.from.currency_code, is_refund: false, allocated: noMoney,
-        account_code: ctx.from.resource_code, source_ref: ctx.input.source_ref, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, shift_code: "", confirmed_by: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        account_code: ctx.from.resource_code, source_ref: ctx.input.source_ref, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", shift_code: "", confirmed_by: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
       received: {
         provider: ctx.owner, receiver: ctx.owner, resource: ctx.to, code: ctx.input.received_code, action: "transfer_custody", incoming: true,
         method: "transfer", occurred_at: E.orElse(ctx.input.occurred_at, ctx.now), quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.to.currency, currency_code: ctx.to.currency_code, is_refund: false, allocated: noMoney,
-        account_code: ctx.to.resource_code, source_ref: ctx.input.source_ref, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, shift_code: "", confirmed_by: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        account_code: ctx.to.resource_code, source_ref: ctx.input.source_ref, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", shift_code: "", confirmed_by: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -284,9 +286,10 @@ export const reversePayment = Norn.action(business, {
   pins: { original: Payment, account: CashAccount, provider: Party, receiver: Party },
   produces: { reversal: Payment },
   input: { code: Key, source_ref: T.text({ maxBytes: 160 }) },
-  refusal: [MissingValue, PaymentUsed, ShiftOpen, CardAccount, NotEnoughMoney, TooMuchMoney],
+  refusal: [MissingValue, Inactive, PaymentUsed, ShiftOpen, CardAccount, NotEnoughMoney, TooMuchMoney],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(!ctx.account.active, Inactive),
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
       Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.source_ref)), 0), E.or(E.eq(E.len(ctx.provider.code), 0), E.eq(E.len(ctx.receiver.code), 0))), MissingValue),
       Norn.refuseIf(ctx.original.reversed || ctx.original.is_reversal || ctx.original.allocated > noMoney || ctx.original.confirmed_by !== "" || ctx.original.shipment_code !== "" || ctx.original.paired_code !== "" || ctx.original.action !== "transfer_ownership", PaymentUsed),
@@ -301,7 +304,7 @@ export const reversePayment = Norn.action(business, {
       reversal: {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.account, reverses: ctx.original, code: ctx.input.code, action: "transfer_ownership",
         incoming: !ctx.original.incoming, method: ctx.original.method, occurred_at: ctx.now, quantity: ctx.original.quantity, unit: null, currency: ctx.original.currency, currency_code: ctx.original.currency_code,
-        is_refund: ctx.original.is_refund, allocated: noMoney, source_ref: ctx.input.source_ref, shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, is_reversal: true, reverses_code: ctx.original.code, reversed: false, recorded_by: ctx.actor.id,
+        is_refund: ctx.original.is_refund, allocated: noMoney, source_ref: ctx.input.source_ref, shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", is_reversal: true, reverses_code: ctx.original.code, reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),

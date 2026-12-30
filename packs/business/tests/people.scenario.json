@@ -175,8 +175,36 @@
   },
   {
    "op": "action",
+   "actionId": "business.open_first_period",
+   "idempotencyKey": "8-open_first_period",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "period": "p1",
+     "owner": "firm"
+    },
+    "input": {
+     "code": "p1",
+     "starts_at": "2020-01-01T00:00:00Z",
+     "ends_at": "2100-01-01T00:00:00Z",
+     "first_day": "2020-01-01",
+     "last_day": "2099-12-31",
+     "timezone": "Africa/Cairo"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.hire",
-   "idempotencyKey": "8-hire",
+   "idempotencyKey": "9-hire",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -206,7 +234,7 @@
   {
    "op": "action",
    "actionId": "business.hire",
-   "idempotencyKey": "9-hire",
+   "idempotencyKey": "10-hire",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -236,7 +264,7 @@
   {
    "op": "action",
    "actionId": "business.hire",
-   "idempotencyKey": "10-hire",
+   "idempotencyKey": "11-hire",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -266,7 +294,7 @@
   {
    "op": "action",
    "actionId": "business.hire",
-   "idempotencyKey": "11-hire",
+   "idempotencyKey": "12-hire",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -296,7 +324,7 @@
   {
    "op": "action",
    "actionId": "business.change_post",
-   "idempotencyKey": "12-change_post",
+   "idempotencyKey": "13-change_post",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -338,7 +366,7 @@
   {
    "op": "action",
    "actionId": "business.propose_pay",
-   "idempotencyKey": "13-propose_pay",
+   "idempotencyKey": "14-propose_pay",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -365,7 +393,7 @@
   {
    "op": "action",
    "actionId": "business.approve_pay",
-   "idempotencyKey": "14-approve_pay",
+   "idempotencyKey": "15-approve_pay",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -386,7 +414,7 @@
   {
    "op": "action",
    "actionId": "business.approve_pay",
-   "idempotencyKey": "15-approve_pay",
+   "idempotencyKey": "16-approve_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -407,7 +435,7 @@
   {
    "op": "action",
    "actionId": "business.propose_pay",
-   "idempotencyKey": "16-propose_pay",
+   "idempotencyKey": "17-propose_pay",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -434,7 +462,7 @@
   {
    "op": "action",
    "actionId": "business.approve_pay",
-   "idempotencyKey": "17-approve_pay",
+   "idempotencyKey": "18-approve_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -455,7 +483,7 @@
   {
    "op": "action",
    "actionId": "business.propose_pay",
-   "idempotencyKey": "18-propose_pay",
+   "idempotencyKey": "19-propose_pay",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -482,7 +510,7 @@
   {
    "op": "action",
    "actionId": "business.approve_pay",
-   "idempotencyKey": "19-approve_pay",
+   "idempotencyKey": "20-approve_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -503,7 +531,7 @@
   {
    "op": "action",
    "actionId": "business.reject_pay",
-   "idempotencyKey": "20-reject_pay",
+   "idempotencyKey": "21-reject_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -523,7 +551,7 @@
   {
    "op": "action",
    "actionId": "business.end_pay",
-   "idempotencyKey": "21-end_pay",
+   "idempotencyKey": "22-end_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -546,7 +574,7 @@
   {
    "op": "action",
    "actionId": "business.request_leave",
-   "idempotencyKey": "22-request_leave",
+   "idempotencyKey": "23-request_leave",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -575,7 +603,7 @@
   {
    "op": "action",
    "actionId": "business.request_leave",
-   "idempotencyKey": "23-request_leave",
+   "idempotencyKey": "24-request_leave",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -604,7 +632,7 @@
   {
    "op": "action",
    "actionId": "business.request_leave",
-   "idempotencyKey": "24-request_leave",
+   "idempotencyKey": "25-request_leave",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -633,7 +661,7 @@
   {
    "op": "action",
    "actionId": "business.approve_leave",
-   "idempotencyKey": "25-approve_leave",
+   "idempotencyKey": "26-approve_leave",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -654,7 +682,7 @@
   {
    "op": "action",
    "actionId": "business.approve_leave",
-   "idempotencyKey": "26-approve_leave",
+   "idempotencyKey": "27-approve_leave",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -692,7 +720,7 @@
   {
    "op": "action",
    "actionId": "business.approve_leave",
-   "idempotencyKey": "27-approve_leave",
+   "idempotencyKey": "28-approve_leave",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -713,7 +741,7 @@
   {
    "op": "action",
    "actionId": "business.reject_leave",
-   "idempotencyKey": "28-reject_leave",
+   "idempotencyKey": "29-reject_leave",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -733,7 +761,7 @@
   {
    "op": "action",
    "actionId": "business.request_leave",
-   "idempotencyKey": "29-request_leave",
+   "idempotencyKey": "30-request_leave",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -762,7 +790,7 @@
   {
    "op": "action",
    "actionId": "business.withdraw_leave",
-   "idempotencyKey": "30-withdraw_leave",
+   "idempotencyKey": "31-withdraw_leave",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -782,7 +810,7 @@
   {
    "op": "action",
    "actionId": "business.approve_leave",
-   "idempotencyKey": "31-approve_leave",
+   "idempotencyKey": "32-approve_leave",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -803,7 +831,7 @@
   {
    "op": "action",
    "actionId": "business.grant_leave",
-   "idempotencyKey": "32-grant_leave",
+   "idempotencyKey": "33-grant_leave",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -842,7 +870,7 @@
   {
    "op": "action",
    "actionId": "business.enter_time",
-   "idempotencyKey": "33-enter_time",
+   "idempotencyKey": "34-enter_time",
    "actor": {
     "userId": "lee",
     "roles": [
@@ -872,7 +900,7 @@
   {
    "op": "action",
    "actionId": "business.enter_time",
-   "idempotencyKey": "34-enter_time",
+   "idempotencyKey": "35-enter_time",
    "actor": {
     "userId": "lee",
     "roles": [
@@ -902,7 +930,7 @@
   {
    "op": "action",
    "actionId": "business.enter_time",
-   "idempotencyKey": "35-enter_time",
+   "idempotencyKey": "36-enter_time",
    "actor": {
     "userId": "lee",
     "roles": [
@@ -932,7 +960,7 @@
   {
    "op": "action",
    "actionId": "business.enter_time",
-   "idempotencyKey": "36-enter_time",
+   "idempotencyKey": "37-enter_time",
    "actor": {
     "userId": "lee",
     "roles": [
@@ -962,7 +990,7 @@
   {
    "op": "action",
    "actionId": "business.enter_time",
-   "idempotencyKey": "37-enter_time",
+   "idempotencyKey": "38-enter_time",
    "actor": {
     "userId": "lee",
     "roles": [
@@ -991,8 +1019,33 @@
   },
   {
    "op": "action",
+   "actionId": "business.open_timesheet",
+   "idempotencyKey": "39-open_timesheet",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rate": "q2",
+     "employment": "e2",
+     "period": "p1",
+     "sheet": "q2-p1"
+    },
+    "input": {
+     "code": "q2-p1"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.accept_time",
-   "idempotencyKey": "38-accept_time",
+   "idempotencyKey": "40-accept_time",
    "actor": {
     "userId": "lee",
     "roles": [
@@ -1002,7 +1055,8 @@
    "input": {
     "ids": {
      "entry": "t1",
-     "rate": "q2"
+     "rate": "q2",
+     "sheet": "q2-p1"
     },
     "input": {}
    },
@@ -1013,7 +1067,7 @@
   {
    "op": "action",
    "actionId": "business.refuse_time",
-   "idempotencyKey": "39-refuse_time",
+   "idempotencyKey": "41-refuse_time",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1034,7 +1088,7 @@
   {
    "op": "action",
    "actionId": "business.enter_time",
-   "idempotencyKey": "40-enter_time",
+   "idempotencyKey": "42-enter_time",
    "actor": {
     "userId": "lee",
     "roles": [
@@ -1064,7 +1118,7 @@
   {
    "op": "action",
    "actionId": "business.accept_time",
-   "idempotencyKey": "41-accept_time",
+   "idempotencyKey": "43-accept_time",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1074,7 +1128,8 @@
    "input": {
     "ids": {
      "entry": "t3",
-     "rate": "q2"
+     "rate": "q2",
+     "sheet": "q2-p1"
     },
     "input": {}
    },
@@ -1085,7 +1140,7 @@
   {
    "op": "action",
    "actionId": "business.accept_time",
-   "idempotencyKey": "42-accept_time",
+   "idempotencyKey": "44-accept_time",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1095,7 +1150,8 @@
    "input": {
     "ids": {
      "entry": "t3",
-     "rate": "q2"
+     "rate": "q2",
+     "sheet": "q2-p1"
     },
     "input": {}
    },
@@ -1105,8 +1161,8 @@
   },
   {
    "op": "get_object",
-   "type": "business.PayRate",
-   "id": "q2",
+   "type": "business.Timesheet",
+   "id": "q2-p1",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1116,42 +1172,14 @@
    "expect": {
     "ok": true,
     "fields": {
-     "unpaid_minutes": 480
+     "open_minutes": 480
     }
-   }
-  },
-  {
-   "op": "action",
-   "actionId": "business.open_first_period",
-   "idempotencyKey": "43-open_first_period",
-   "actor": {
-    "userId": "keeper",
-    "roles": [
-     "owner"
-    ]
-   },
-   "input": {
-    "ids": {
-     "period": "p1",
-     "owner": "firm"
-    },
-    "input": {
-     "code": "p1",
-     "starts_at": "2020-01-01T00:00:00Z",
-     "ends_at": "2100-01-01T00:00:00Z",
-     "first_day": "2020-01-01",
-     "last_day": "2099-12-31",
-     "timezone": "Africa/Cairo"
-    }
-   },
-   "expect": {
-    "assertReceipt": true
    }
   },
   {
    "op": "action",
    "actionId": "business.open_run",
-   "idempotencyKey": "44-open_run",
+   "idempotencyKey": "45-open_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1178,7 +1206,7 @@
   {
    "op": "action",
    "actionId": "business.open_run",
-   "idempotencyKey": "45-open_run",
+   "idempotencyKey": "46-open_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1205,7 +1233,7 @@
   {
    "op": "action",
    "actionId": "business.open_run",
-   "idempotencyKey": "46-open_run",
+   "idempotencyKey": "47-open_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1232,7 +1260,7 @@
   {
    "op": "action",
    "actionId": "business.open_run",
-   "idempotencyKey": "47-open_run",
+   "idempotencyKey": "48-open_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1258,8 +1286,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.add_slip",
-   "idempotencyKey": "48-add_slip",
+   "actionId": "business.open_timesheet",
+   "idempotencyKey": "49-open_timesheet",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1270,58 +1298,15 @@
     "ids": {
      "rate": "q1",
      "employment": "e1",
-     "run": "r1",
-     "slip": "s1"
+     "period": "p1",
+     "sheet": "q1-p1"
     },
     "input": {
-     "code": "s1",
-     "units": "1",
-     "base": "3001",
-     "extras": "200",
-     "tax": "220",
-     "insurance": "100",
-     "other_withheld": "0",
-     "employer_insurance": "0",
-     "net": "2881",
-     "note": "bonus"
+     "code": "q1-p1"
     }
    },
    "expect": {
-    "refusalCode": "business.pay_wrong"
-   }
-  },
-  {
-   "op": "action",
-   "actionId": "business.add_slip",
-   "idempotencyKey": "49-add_slip",
-   "actor": {
-    "userId": "clerk",
-    "roles": [
-     "owner"
-    ]
-   },
-   "input": {
-    "ids": {
-     "rate": "q1",
-     "employment": "e1",
-     "run": "r1",
-     "slip": "s1"
-    },
-    "input": {
-     "code": "s1",
-     "units": "1",
-     "base": "3000",
-     "extras": "200",
-     "tax": "220",
-     "insurance": "100",
-     "other_withheld": "0",
-     "employer_insurance": "0",
-     "net": "2881",
-     "note": "bonus"
-    }
-   },
-   "expect": {
-    "refusalCode": "business.pay_wrong"
+    "assertReceipt": true
    }
   },
   {
@@ -1339,19 +1324,21 @@
      "rate": "q1",
      "employment": "e1",
      "run": "r1",
-     "slip": "s1"
+     "slip": "s1",
+     "sheet": "q1-p1"
     },
     "input": {
      "code": "s1",
      "units": "1",
-     "base": "3000",
+     "base": "3001",
      "extras": "200",
      "tax": "220",
      "insurance": "100",
      "other_withheld": "0",
      "employer_insurance": "0",
-     "net": "2880",
-     "note": ""
+     "net": "2881",
+     "note": "bonus",
+     "minutes": 0
     }
    },
    "expect": {
@@ -1373,19 +1360,21 @@
      "rate": "q1",
      "employment": "e1",
      "run": "r1",
-     "slip": "s1"
+     "slip": "s1",
+     "sheet": "q1-p1"
     },
     "input": {
      "code": "s1",
-     "units": "1.5",
-     "base": "4500",
+     "units": "1",
+     "base": "3000",
      "extras": "200",
      "tax": "220",
      "insurance": "100",
      "other_withheld": "0",
      "employer_insurance": "0",
-     "net": "4380",
-     "note": "bonus"
+     "net": "2881",
+     "note": "bonus",
+     "minutes": 0
     }
    },
    "expect": {
@@ -1404,26 +1393,28 @@
    },
    "input": {
     "ids": {
-     "rate": "q2",
+     "rate": "q1",
      "employment": "e1",
      "run": "r1",
-     "slip": "s1"
+     "slip": "s1",
+     "sheet": "q1-p1"
     },
     "input": {
      "code": "s1",
      "units": "1",
-     "base": "20",
-     "extras": "0",
-     "tax": "0",
-     "insurance": "0",
+     "base": "3000",
+     "extras": "200",
+     "tax": "220",
+     "insurance": "100",
      "other_withheld": "0",
      "employer_insurance": "0",
-     "net": "20",
-     "note": "bonus"
+     "net": "2880",
+     "note": "",
+     "minutes": 0
     }
    },
    "expect": {
-    "refusalCode": "action.target_not_found"
+    "refusalCode": "business.pay_wrong"
    }
   },
   {
@@ -1441,23 +1432,25 @@
      "rate": "q1",
      "employment": "e1",
      "run": "r1",
-     "slip": "s1"
+     "slip": "s1",
+     "sheet": "q1-p1"
     },
     "input": {
      "code": "s1",
-     "units": "1",
-     "base": "3000",
+     "units": "1.5",
+     "base": "4500",
      "extras": "200",
      "tax": "220",
      "insurance": "100",
      "other_withheld": "0",
-     "employer_insurance": "180",
-     "net": "2880",
-     "note": "bonus"
+     "employer_insurance": "0",
+     "net": "4380",
+     "note": "bonus",
+     "minutes": 0
     }
    },
    "expect": {
-    "assertReceipt": true
+    "refusalCode": "business.pay_wrong"
    }
   },
   {
@@ -1472,26 +1465,28 @@
    },
    "input": {
     "ids": {
-     "rate": "q1",
+     "rate": "q2",
      "employment": "e1",
      "run": "r1",
-     "slip": "s1b"
+     "slip": "s1",
+     "sheet": "q2-p1"
     },
     "input": {
-     "code": "s1b",
-     "units": "1",
-     "base": "3000",
+     "code": "s1",
+     "units": "0",
+     "base": "20",
      "extras": "0",
      "tax": "0",
      "insurance": "0",
      "other_withheld": "0",
      "employer_insurance": "0",
-     "net": "3000",
-     "note": "bonus"
+     "net": "20",
+     "note": "bonus",
+     "minutes": 60
     }
    },
    "expect": {
-    "refusalCode": "action.write.unique_conflict"
+    "refusalCode": "action.target_not_found"
    }
   },
   {
@@ -1506,26 +1501,28 @@
    },
    "input": {
     "ids": {
-     "rate": "q2",
-     "employment": "e2",
+     "rate": "q1",
+     "employment": "e1",
      "run": "r1",
-     "slip": "s2"
+     "slip": "s1",
+     "sheet": "q1-p1"
     },
     "input": {
-     "code": "s2",
-     "units": "8.5",
-     "base": "170",
-     "extras": "0",
-     "tax": "0",
-     "insurance": "0",
+     "code": "s1",
+     "units": "1",
+     "base": "3000",
+     "extras": "200",
+     "tax": "220",
+     "insurance": "100",
      "other_withheld": "0",
-     "employer_insurance": "0",
-     "net": "170",
-     "note": "bonus"
+     "employer_insurance": "180",
+     "net": "2880",
+     "note": "bonus",
+     "minutes": 0
     }
    },
    "expect": {
-    "refusalCode": "business.no_accepted_hours"
+    "assertReceipt": true
    }
   },
   {
@@ -1533,33 +1530,35 @@
    "actionId": "business.add_slip",
    "idempotencyKey": "56-add_slip",
    "actor": {
-    "userId": "boss",
+    "userId": "clerk",
     "roles": [
      "owner"
     ]
    },
    "input": {
     "ids": {
-     "rate": "q2",
-     "employment": "e2",
+     "rate": "q1",
+     "employment": "e1",
      "run": "r1",
-     "slip": "s2"
+     "slip": "s1b",
+     "sheet": "q1-p1"
     },
     "input": {
-     "code": "s2",
-     "units": "7.5",
-     "base": "150",
-     "extras": "0",
+     "code": "s1b",
+     "units": "0",
+     "base": "0",
+     "extras": "10",
      "tax": "0",
      "insurance": "0",
      "other_withheld": "0",
      "employer_insurance": "0",
-     "net": "150",
-     "note": "bonus"
+     "net": "10",
+     "note": "bonus",
+     "minutes": 0
     }
    },
    "expect": {
-    "refusalCode": "business.not_the_preparer"
+    "refusalCode": "action.write.unique_conflict"
    }
   },
   {
@@ -1574,14 +1573,123 @@
    },
    "input": {
     "ids": {
+     "rate": "q1",
+     "employment": "e1",
+     "run": "r1",
+     "slip": "s1b",
+     "sheet": "q1-p1"
+    },
+    "input": {
+     "code": "s1b",
+     "units": "1",
+     "base": "3000",
+     "extras": "0",
+     "tax": "0",
+     "insurance": "0",
+     "other_withheld": "0",
+     "employer_insurance": "0",
+     "net": "3000",
+     "note": "bonus",
+     "minutes": 0
+    }
+   },
+   "expect": {
+    "refusalCode": "business.pay_wrong"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_slip",
+   "idempotencyKey": "58-add_slip",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
      "rate": "q2",
      "employment": "e2",
      "run": "r1",
-     "slip": "s2"
+     "slip": "s2",
+     "sheet": "q2-p1"
     },
     "input": {
      "code": "s2",
-     "units": "8",
+     "units": "0",
+     "base": "170",
+     "extras": "0",
+     "tax": "0",
+     "insurance": "0",
+     "other_withheld": "0",
+     "employer_insurance": "0",
+     "net": "170",
+     "note": "bonus",
+     "minutes": 510
+    }
+   },
+   "expect": {
+    "refusalCode": "business.no_accepted_hours"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_slip",
+   "idempotencyKey": "59-add_slip",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rate": "q2",
+     "employment": "e2",
+     "run": "r1",
+     "slip": "s2",
+     "sheet": "q2-p1"
+    },
+    "input": {
+     "code": "s2",
+     "units": "0",
+     "base": "150",
+     "extras": "0",
+     "tax": "0",
+     "insurance": "0",
+     "other_withheld": "0",
+     "employer_insurance": "0",
+     "net": "150",
+     "note": "bonus",
+     "minutes": 450
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_the_preparer"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_slip",
+   "idempotencyKey": "60-add_slip",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rate": "q2",
+     "employment": "e2",
+     "run": "r1",
+     "slip": "s2",
+     "sheet": "q2-p1"
+    },
+    "input": {
+     "code": "s2",
+     "units": "0",
      "base": "160",
      "extras": "0",
      "tax": "0",
@@ -1589,7 +1697,8 @@
      "other_withheld": "0",
      "employer_insurance": "0",
      "net": "160",
-     "note": "bonus"
+     "note": "bonus",
+     "minutes": 480
     }
    },
    "expect": {
@@ -1599,7 +1708,7 @@
   {
    "op": "action",
    "actionId": "business.drop_slip",
-   "idempotencyKey": "58-drop_slip",
+   "idempotencyKey": "61-drop_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1610,7 +1719,7 @@
     "ids": {
      "slip": "s2",
      "run": "r1",
-     "rate": "q2"
+     "sheet": "q2-p1"
     },
     "input": {}
    },
@@ -1620,8 +1729,8 @@
   },
   {
    "op": "get_object",
-   "type": "business.PayRate",
-   "id": "q2",
+   "type": "business.Timesheet",
+   "id": "q2-p1",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1631,7 +1740,7 @@
    "expect": {
     "ok": true,
     "fields": {
-     "unpaid_minutes": 480
+     "open_minutes": 480
     }
    }
   },
@@ -1655,7 +1764,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "59-add_slip",
+   "idempotencyKey": "62-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1667,11 +1776,12 @@
      "rate": "q2",
      "employment": "e2",
      "run": "r1",
-     "slip": "s2x"
+     "slip": "s2x",
+     "sheet": "q2-p1"
     },
     "input": {
      "code": "s2x",
-     "units": "7.5",
+     "units": "0",
      "base": "150",
      "extras": "0",
      "tax": "0",
@@ -1679,7 +1789,8 @@
      "other_withheld": "0",
      "employer_insurance": "0",
      "net": "150",
-     "note": "bonus"
+     "note": "bonus",
+     "minutes": 450
     }
    },
    "expect": {
@@ -1688,8 +1799,8 @@
   },
   {
    "op": "get_object",
-   "type": "business.PayRate",
-   "id": "q2",
+   "type": "business.Timesheet",
+   "id": "q2-p1",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1699,14 +1810,14 @@
    "expect": {
     "ok": true,
     "fields": {
-     "unpaid_minutes": 30
+     "open_minutes": 30
     }
    }
   },
   {
    "op": "action",
    "actionId": "business.open_cash_account",
-   "idempotencyKey": "60-open_cash_account",
+   "idempotencyKey": "63-open_cash_account",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1732,7 +1843,7 @@
   {
    "op": "action",
    "actionId": "business.record_payment",
-   "idempotencyKey": "61-record_payment",
+   "idempotencyKey": "64-record_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1762,7 +1873,7 @@
   {
    "op": "action",
    "actionId": "business.request_payout",
-   "idempotencyKey": "62-request_payout",
+   "idempotencyKey": "65-request_payout",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1778,7 +1889,7 @@
     },
     "input": {
      "code": "o-y1",
-     "reason": "other",
+     "reason": "loan",
      "pays_code": "y1",
      "note": "n",
      "due_at": "2089-01-01T00:00:00Z",
@@ -1792,7 +1903,7 @@
   {
    "op": "action",
    "actionId": "business.approve_payout",
-   "idempotencyKey": "63-approve_payout",
+   "idempotencyKey": "66-approve_payout",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1812,7 +1923,7 @@
   {
    "op": "action",
    "actionId": "business.send_payout",
-   "idempotencyKey": "64-send_payout",
+   "idempotencyKey": "67-send_payout",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1841,7 +1952,7 @@
   {
    "op": "action",
    "actionId": "business.record_debt",
-   "idempotencyKey": "65-record_debt",
+   "idempotencyKey": "68-record_debt",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1872,7 +1983,7 @@
   {
    "op": "action",
    "actionId": "business.take_back_advance",
-   "idempotencyKey": "66-take_back_advance",
+   "idempotencyKey": "69-take_back_advance",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1884,10 +1995,10 @@
      "slip": "s2x",
      "run": "r1",
      "debt": "d1",
-     "deduction": "k65"
+     "deduction": "k68"
     },
     "input": {
-     "code": "k65",
+     "code": "k68",
      "amount": "100"
     }
    },
@@ -1898,7 +2009,7 @@
   {
    "op": "action",
    "actionId": "business.take_back_advance",
-   "idempotencyKey": "67-take_back_advance",
+   "idempotencyKey": "70-take_back_advance",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1910,10 +2021,10 @@
      "slip": "s1",
      "run": "r1",
      "debt": "d1",
-     "deduction": "k66"
+     "deduction": "k69"
     },
     "input": {
-     "code": "k66",
+     "code": "k69",
      "amount": "10"
     }
    },
@@ -1924,7 +2035,7 @@
   {
    "op": "action",
    "actionId": "business.take_back_advance",
-   "idempotencyKey": "68-take_back_advance",
+   "idempotencyKey": "71-take_back_advance",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1936,10 +2047,10 @@
      "slip": "s1",
      "run": "r1",
      "debt": "d1",
-     "deduction": "k67"
+     "deduction": "k70"
     },
     "input": {
-     "code": "k67",
+     "code": "k70",
      "amount": "301"
     }
    },
@@ -1950,7 +2061,7 @@
   {
    "op": "action",
    "actionId": "business.take_back_advance",
-   "idempotencyKey": "69-take_back_advance",
+   "idempotencyKey": "72-take_back_advance",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1994,7 +2105,7 @@
   {
    "op": "action",
    "actionId": "business.drop_slip",
-   "idempotencyKey": "70-drop_slip",
+   "idempotencyKey": "73-drop_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2005,7 +2116,7 @@
     "ids": {
      "slip": "s1",
      "run": "r1",
-     "rate": "q1"
+     "sheet": "q1-p1"
     },
     "input": {}
    },
@@ -2016,7 +2127,7 @@
   {
    "op": "action",
    "actionId": "business.undo_advance",
-   "idempotencyKey": "71-undo_advance",
+   "idempotencyKey": "74-undo_advance",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2058,7 +2169,7 @@
   {
    "op": "action",
    "actionId": "business.take_back_advance",
-   "idempotencyKey": "72-take_back_advance",
+   "idempotencyKey": "75-take_back_advance",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2084,7 +2195,7 @@
   {
    "op": "action",
    "actionId": "business.settle_advance",
-   "idempotencyKey": "73-settle_advance",
+   "idempotencyKey": "76-settle_advance",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2108,7 +2219,7 @@
   {
    "op": "action",
    "actionId": "business.forgive_debt",
-   "idempotencyKey": "74-forgive_debt",
+   "idempotencyKey": "77-forgive_debt",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2132,7 +2243,7 @@
   {
    "op": "action",
    "actionId": "business.approve_run",
-   "idempotencyKey": "75-approve_run",
+   "idempotencyKey": "78-approve_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2152,7 +2263,7 @@
   {
    "op": "action",
    "actionId": "business.cancel_run",
-   "idempotencyKey": "76-cancel_run",
+   "idempotencyKey": "79-cancel_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2172,7 +2283,7 @@
   {
    "op": "action",
    "actionId": "business.cancel_run",
-   "idempotencyKey": "77-cancel_run",
+   "idempotencyKey": "80-cancel_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2192,7 +2303,7 @@
   {
    "op": "action",
    "actionId": "business.approve_run",
-   "idempotencyKey": "78-approve_run",
+   "idempotencyKey": "81-approve_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2212,7 +2323,7 @@
   {
    "op": "action",
    "actionId": "business.approve_run",
-   "idempotencyKey": "79-approve_run",
+   "idempotencyKey": "82-approve_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2232,7 +2343,7 @@
   {
    "op": "action",
    "actionId": "business.open_run",
-   "idempotencyKey": "80-open_run",
+   "idempotencyKey": "83-open_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2259,7 +2370,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "81-add_slip",
+   "idempotencyKey": "84-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2271,11 +2382,12 @@
      "rate": "q2",
      "employment": "e2",
      "run": "r1x",
-     "slip": "s9"
+     "slip": "s9",
+     "sheet": "q2-p1"
     },
     "input": {
      "code": "s9",
-     "units": "0.5",
+     "units": "0",
      "base": "10",
      "extras": "0",
      "tax": "0",
@@ -2283,7 +2395,8 @@
      "other_withheld": "0",
      "employer_insurance": "0",
      "net": "10",
-     "note": "bonus"
+     "note": "bonus",
+     "minutes": 30
     }
    },
    "expect": {
@@ -2293,7 +2406,7 @@
   {
    "op": "action",
    "actionId": "business.approve_run",
-   "idempotencyKey": "82-approve_run",
+   "idempotencyKey": "85-approve_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2313,7 +2426,7 @@
   {
    "op": "action",
    "actionId": "business.drop_slip",
-   "idempotencyKey": "83-drop_slip",
+   "idempotencyKey": "86-drop_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2324,7 +2437,7 @@
     "ids": {
      "slip": "s9",
      "run": "r1x",
-     "rate": "q2"
+     "sheet": "q2-p1"
     },
     "input": {}
    },
@@ -2335,7 +2448,7 @@
   {
    "op": "action",
    "actionId": "business.cancel_run",
-   "idempotencyKey": "84-cancel_run",
+   "idempotencyKey": "87-cancel_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2355,7 +2468,7 @@
   {
    "op": "action",
    "actionId": "business.settle_advance",
-   "idempotencyKey": "85-settle_advance",
+   "idempotencyKey": "88-settle_advance",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2379,7 +2492,7 @@
   {
    "op": "action",
    "actionId": "business.settle_advance",
-   "idempotencyKey": "86-settle_advance",
+   "idempotencyKey": "89-settle_advance",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2403,7 +2516,7 @@
   {
    "op": "action",
    "actionId": "business.settle_advance",
-   "idempotencyKey": "87-settle_advance",
+   "idempotencyKey": "90-settle_advance",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2445,7 +2558,7 @@
   {
    "op": "action",
    "actionId": "business.take_back_advance",
-   "idempotencyKey": "88-take_back_advance",
+   "idempotencyKey": "91-take_back_advance",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2457,94 +2570,15 @@
      "slip": "s1",
      "run": "r1",
      "debt": "d1",
-     "deduction": "k87"
+     "deduction": "k90"
     },
     "input": {
-     "code": "k87",
+     "code": "k90",
      "amount": "1"
     }
    },
    "expect": {
     "refusalCode": "business.run_not_open"
-   }
-  },
-  {
-   "op": "action",
-   "actionId": "business.request_payout",
-   "idempotencyKey": "89-request_payout",
-   "actor": {
-    "userId": "clerk",
-    "roles": [
-     "owner"
-    ]
-   },
-   "input": {
-    "ids": {
-     "account": "bank",
-     "provider": "firm",
-     "receiver": "agent",
-     "payout": "o-y2"
-    },
-    "input": {
-     "code": "o-y2",
-     "reason": "other",
-     "pays_code": "y2",
-     "note": "n",
-     "due_at": "2089-01-01T00:00:00Z",
-     "amount": "2931"
-    }
-   },
-   "expect": {
-    "assertReceipt": true
-   }
-  },
-  {
-   "op": "action",
-   "actionId": "business.approve_payout",
-   "idempotencyKey": "90-approve_payout",
-   "actor": {
-    "userId": "boss",
-    "roles": [
-     "owner"
-    ]
-   },
-   "input": {
-    "ids": {
-     "payout": "o-y2"
-    },
-    "input": {}
-   },
-   "expect": {
-    "assertReceipt": true
-   }
-  },
-  {
-   "op": "action",
-   "actionId": "business.send_payout",
-   "idempotencyKey": "91-send_payout",
-   "actor": {
-    "userId": "keeper",
-    "roles": [
-     "owner"
-    ]
-   },
-   "input": {
-    "ids": {
-     "account": "bank",
-     "provider": "firm",
-     "receiver": "agent",
-     "payout": "o-y2",
-     "payment": "y2"
-    },
-    "input": {
-     "occurred_at": null,
-     "code": "y2",
-     "method": "transfer",
-     "source_ref": "y2"
-    }
-   },
-   "expect": {
-    "assertReceipt": true
    }
   },
   {
@@ -2562,15 +2596,15 @@
      "account": "bank",
      "provider": "firm",
      "receiver": "agent",
-     "payout": "o-y3"
+     "payout": "o-y2"
     },
     "input": {
-     "code": "o-y3",
-     "reason": "other",
-     "pays_code": "y3",
-     "note": "n",
+     "code": "o-y2",
+     "reason": "wages",
+     "pays_code": "r1",
+     "note": "",
      "due_at": "2089-01-01T00:00:00Z",
-     "amount": "2930"
+     "amount": "2931"
     }
    },
    "expect": {
@@ -2589,7 +2623,7 @@
    },
    "input": {
     "ids": {
-     "payout": "o-y3"
+     "payout": "o-y2"
     },
     "input": {}
    },
@@ -2599,8 +2633,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.send_payout",
-   "idempotencyKey": "94-send_payout",
+   "actionId": "business.pay_run",
+   "idempotencyKey": "94-pay_run",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2612,18 +2646,19 @@
      "account": "bank",
      "provider": "firm",
      "receiver": "agent",
-     "payout": "o-y3",
-     "payment": "y3"
+     "payment": "y2",
+     "run": "r1",
+     "payout": "o-y2",
+     "allocation": "a-y2"
     },
     "input": {
-     "occurred_at": null,
-     "code": "y3",
+     "code": "y2",
      "method": "transfer",
-     "source_ref": "y3"
+     "source_ref": "y2"
     }
    },
    "expect": {
-    "assertReceipt": true
+    "refusalCode": "business.not_the_total"
    }
   },
   {
@@ -2645,9 +2680,9 @@
     },
     "input": {
      "code": "o-y4",
-     "reason": "other",
-     "pays_code": "y4",
-     "note": "n",
+     "reason": "wages",
+     "pays_code": "r1",
+     "note": "",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "2930"
     }
@@ -2678,8 +2713,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.send_payout",
-   "idempotencyKey": "97-send_payout",
+   "actionId": "business.pay_run",
+   "idempotencyKey": "97-pay_run",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2691,14 +2726,45 @@
      "account": "bank",
      "provider": "firm",
      "receiver": "other",
+     "payment": "y4",
+     "run": "r1",
      "payout": "o-y4",
-     "payment": "y4"
+     "allocation": "a-y4"
     },
     "input": {
-     "occurred_at": null,
      "code": "y4",
      "method": "transfer",
      "source_ref": "y4"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_the_total"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "98-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payout": "o-y5"
+    },
+    "input": {
+     "code": "o-y5",
+     "reason": "loan",
+     "pays_code": "r1",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "2930"
     }
    },
    "expect": {
@@ -2707,50 +2773,22 @@
   },
   {
    "op": "action",
-   "actionId": "business.pay_run",
-   "idempotencyKey": "98-pay_run",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "99-approve_payout",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
    },
    "input": {
     "ids": {
-     "run": "r1",
-     "payment": "y2",
-     "allocation": "w1"
+     "payout": "o-y5"
     },
-    "input": {
-     "code": "w1"
-    }
+    "input": {}
    },
    "expect": {
-    "refusalCode": "business.not_the_total"
-   }
-  },
-  {
-   "op": "action",
-   "actionId": "business.pay_run",
-   "idempotencyKey": "99-pay_run",
-   "actor": {
-    "userId": "keeper",
-    "roles": [
-     "owner"
-    ]
-   },
-   "input": {
-    "ids": {
-     "run": "r1",
-     "payment": "y4",
-     "allocation": "w1"
-    },
-    "input": {
-     "code": "w1"
-    }
-   },
-   "expect": {
-    "refusalCode": "business.not_the_total"
+    "assertReceipt": true
    }
   },
   {
@@ -2765,13 +2803,69 @@
    },
    "input": {
     "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payment": "y5",
      "run": "r1",
-     "payment": "y3",
-     "allocation": "w1"
+     "payout": "o-y5",
+     "allocation": "a-y5"
     },
     "input": {
-     "code": "w1"
+     "code": "y5",
+     "method": "transfer",
+     "source_ref": "y5"
     }
+   },
+   "expect": {
+    "refusalCode": "business.not_the_total"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "101-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payout": "o-y6"
+    },
+    "input": {
+     "code": "o-y6",
+     "reason": "wages",
+     "pays_code": "r2",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "2930"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "102-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-y6"
+    },
+    "input": {}
    },
    "expect": {
     "assertReceipt": true
@@ -2780,7 +2874,7 @@
   {
    "op": "action",
    "actionId": "business.pay_run",
-   "idempotencyKey": "101-pay_run",
+   "idempotencyKey": "103-pay_run",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2789,63 +2883,449 @@
    },
    "input": {
     "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payment": "y6",
      "run": "r1",
-     "payment": "y3",
-     "allocation": "w1"
+     "payout": "o-y6",
+     "allocation": "a-y6"
     },
     "input": {
-     "code": "w1"
+     "code": "y6",
+     "method": "transfer",
+     "source_ref": "y6"
     }
    },
    "expect": {
-    "refusalCode": "business.run_not_open"
+    "refusalCode": "business.not_the_total"
    }
   },
   {
    "op": "action",
-   "actionId": "business.pay_slip",
-   "idempotencyKey": "102-pay_slip",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "104-request_payout",
    "actor": {
-    "userId": "keeper",
+    "userId": "clerk",
     "roles": [
      "owner"
     ]
    },
    "input": {
     "ids": {
-     "slip": "s2",
-     "run": "r1",
-     "payment": "y4",
-     "allocation": "w9"
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payout": "raw"
     },
     "input": {
-     "code": "w9"
+     "code": "raw",
+     "reason": "wages",
+     "pays_code": "r1",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "2930"
     }
    },
    "expect": {
-    "refusalCode": "business.run_not_open"
+    "assertReceipt": true
    }
   },
   {
    "op": "action",
-   "actionId": "business.release_run",
-   "idempotencyKey": "103-release_run",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "105-approve_payout",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
    },
    "input": {
     "ids": {
-     "allocation": "w1",
-     "payment": "y3",
-     "run": "r1"
+     "payout": "raw"
     },
     "input": {}
    },
    "expect": {
     "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.send_payout",
+   "idempotencyKey": "106-send_payout",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payout": "raw",
+     "payment": "y9"
+    },
+    "input": {
+     "occurred_at": null,
+     "code": "y9",
+     "method": "transfer",
+     "source_ref": "y9"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.names_a_claim"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "107-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payout": "o-y3"
+    },
+    "input": {
+     "code": "o-y3",
+     "reason": "wages",
+     "pays_code": "r1",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "2930"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "108-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-y3"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.pay_run",
+   "idempotencyKey": "109-pay_run",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payment": "y3",
+     "run": "r1",
+     "payout": "o-y3",
+     "allocation": "a-y3"
+    },
+    "input": {
+     "code": "y3",
+     "method": "transfer",
+     "source_ref": "y3"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "110-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payout": "o-y7"
+    },
+    "input": {
+     "code": "o-y7",
+     "reason": "wages",
+     "pays_code": "r1",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "2930"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "111-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-y7"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.pay_run",
+   "idempotencyKey": "112-pay_run",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payment": "y7",
+     "run": "r1",
+     "payout": "o-y7",
+     "allocation": "a-y7"
+    },
+    "input": {
+     "code": "y7",
+     "method": "transfer",
+     "source_ref": "y7"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.run_not_open"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "113-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "lee",
+     "payout": "o-y8"
+    },
+    "input": {
+     "code": "o-y8",
+     "reason": "wages",
+     "pays_code": "s2x",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "150"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "114-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-y8"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.pay_slip",
+   "idempotencyKey": "115-pay_slip",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "lee",
+     "payment": "y8",
+     "slip": "s2x",
+     "run": "r1",
+     "payout": "o-y8",
+     "allocation": "a-y8"
+    },
+    "input": {
+     "code": "y8",
+     "method": "transfer",
+     "source_ref": "y8"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.run_not_open"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.withdraw_run",
+   "idempotencyKey": "116-withdraw_run",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "run": "r1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.run_moved_on"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.undo_run_payment",
+   "idempotencyKey": "117-undo_run_payment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "allocation": "a-y3",
+     "payment": "y3",
+     "run": "r1",
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "reversal": "y3r"
+    },
+    "input": {
+     "code": "y3r",
+     "source_ref": "y3r"
+    }
+   },
+   "expect": {
+    "refusalCode": "action.permission_denied"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.undo_run_payment",
+   "idempotencyKey": "118-undo_run_payment",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "allocation": "a-y3",
+     "payment": "y3",
+     "run": "r1",
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "reversal": "y3r"
+    },
+    "input": {
+     "code": "y3r",
+     "source_ref": "y3r"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.undo_run_payment",
+   "idempotencyKey": "119-undo_run_payment",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "allocation": "a-y3",
+     "payment": "y3",
+     "run": "r1",
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "reversal": "y3s"
+    },
+    "input": {
+     "code": "y3s",
+     "source_ref": "y3s"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_the_total"
    }
   },
   {
@@ -2861,7 +3341,25 @@
    "expect": {
     "ok": true,
     "fields": {
-     "allocated": 0
+     "allocated": 0,
+     "reversed": true
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.CashAccount",
+   "id": "bank",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 19700
     }
    }
   },
@@ -2885,8 +3383,58 @@
   },
   {
    "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "120-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payout": "o-y10"
+    },
+    "input": {
+     "code": "o-y10",
+     "reason": "wages",
+     "pays_code": "r1",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "2930"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "121-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-y10"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.pay_run",
-   "idempotencyKey": "104-pay_run",
+   "idempotencyKey": "122-pay_run",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2895,12 +3443,18 @@
    },
    "input": {
     "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payment": "y10",
      "run": "r1",
-     "payment": "y3",
-     "allocation": "w1b"
+     "payout": "o-y10",
+     "allocation": "a-y10"
     },
     "input": {
-     "code": "w1b"
+     "code": "y10",
+     "method": "transfer",
+     "source_ref": "y10"
     }
    },
    "expect": {
@@ -2910,7 +3464,7 @@
   {
    "op": "action",
    "actionId": "business.finish_run",
-   "idempotencyKey": "105-finish_run",
+   "idempotencyKey": "123-finish_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2928,25 +3482,51 @@
    }
   },
   {
-   "op": "action",
-   "actionId": "business.release_run",
-   "idempotencyKey": "106-release_run",
+   "op": "get_object",
+   "type": "business.PayRun",
+   "id": "r1",
    "actor": {
     "userId": "keeper",
     "roles": [
      "owner"
     ]
    },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "status": "paid",
+     "payment_code": "y10",
+     "slips": 2
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.undo_run_payment",
+   "idempotencyKey": "124-undo_run_payment",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
    "input": {
     "ids": {
-     "allocation": "w1b",
-     "payment": "y3",
-     "run": "r1"
+     "allocation": "a-y10",
+     "payment": "y10",
+     "run": "r1",
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "reversal": "y10r"
     },
-    "input": {}
+    "input": {
+     "code": "y10r",
+     "source_ref": "y10r"
+    }
    },
    "expect": {
-    "refusalCode": "business.run_not_open"
+    "assertReceipt": true
    }
   },
   {
@@ -2963,15 +3543,94 @@
     "ok": true,
     "fields": {
      "status": "paid",
-     "payment_code": "y3",
-     "slips": 2
+     "open_slips": 2
     }
    }
   },
   {
+   "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "125-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payout": "o-y11"
+    },
+    "input": {
+     "code": "o-y11",
+     "reason": "wages",
+     "pays_code": "r1",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "2930"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "126-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-y11"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.pay_run",
+   "idempotencyKey": "127-pay_run",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payment": "y11",
+     "run": "r1",
+     "payout": "o-y11",
+     "allocation": "a-y11"
+    },
+    "input": {
+     "code": "y11",
+     "method": "transfer",
+     "source_ref": "y11"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
    "op": "get_object",
-   "type": "business.Payment",
-   "id": "y3",
+   "type": "business.PayRun",
+   "id": "r1",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2981,14 +3640,15 @@
    "expect": {
     "ok": true,
     "fields": {
-     "allocated": 2930
+     "open_slips": 0,
+     "payment_code": "y11"
     }
    }
   },
   {
    "op": "action",
    "actionId": "business.state_pay",
-   "idempotencyKey": "107-state_pay",
+   "idempotencyKey": "128-state_pay",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3013,7 +3673,7 @@
   {
    "op": "action",
    "actionId": "business.state_pay",
-   "idempotencyKey": "108-state_pay",
+   "idempotencyKey": "129-state_pay",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3038,7 +3698,7 @@
   {
    "op": "action",
    "actionId": "business.state_pay",
-   "idempotencyKey": "109-state_pay",
+   "idempotencyKey": "130-state_pay",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3063,7 +3723,7 @@
   {
    "op": "action",
    "actionId": "business.state_pay",
-   "idempotencyKey": "110-state_pay",
+   "idempotencyKey": "131-state_pay",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3088,7 +3748,7 @@
   {
    "op": "action",
    "actionId": "business.state_pay",
-   "idempotencyKey": "111-state_pay",
+   "idempotencyKey": "132-state_pay",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3113,7 +3773,7 @@
   {
    "op": "action",
    "actionId": "business.state_pay",
-   "idempotencyKey": "112-state_pay",
+   "idempotencyKey": "133-state_pay",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3138,7 +3798,7 @@
   {
    "op": "action",
    "actionId": "business.state_pay",
-   "idempotencyKey": "113-state_pay",
+   "idempotencyKey": "134-state_pay",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3232,7 +3892,7 @@
   {
    "op": "action",
    "actionId": "business.end_employment",
-   "idempotencyKey": "114-end_employment",
+   "idempotencyKey": "135-end_employment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3255,7 +3915,7 @@
   {
    "op": "action",
    "actionId": "business.end_employment",
-   "idempotencyKey": "115-end_employment",
+   "idempotencyKey": "136-end_employment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3278,7 +3938,7 @@
   {
    "op": "action",
    "actionId": "business.hire",
-   "idempotencyKey": "116-hire",
+   "idempotencyKey": "137-hire",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3308,7 +3968,7 @@
   {
    "op": "action",
    "actionId": "business.rehire",
-   "idempotencyKey": "117-rehire",
+   "idempotencyKey": "138-rehire",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3339,7 +3999,7 @@
   {
    "op": "action",
    "actionId": "business.rehire",
-   "idempotencyKey": "118-rehire",
+   "idempotencyKey": "139-rehire",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3370,7 +4030,7 @@
   {
    "op": "action",
    "actionId": "business.rehire",
-   "idempotencyKey": "119-rehire",
+   "idempotencyKey": "140-rehire",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3401,7 +4061,7 @@
   {
    "op": "action",
    "actionId": "business.rehire",
-   "idempotencyKey": "120-rehire",
+   "idempotencyKey": "141-rehire",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3449,7 +4109,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "121-add_slip",
+   "idempotencyKey": "142-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3461,7 +4121,8 @@
      "rate": "q1",
      "employment": "e3",
      "run": "r1",
-     "slip": "x9"
+     "slip": "x9",
+     "sheet": "q1-p1"
     },
     "input": {
      "code": "x9",
@@ -3473,7 +4134,8 @@
      "other_withheld": "0",
      "employer_insurance": "0",
      "net": "3000",
-     "note": "bonus"
+     "note": "bonus",
+     "minutes": 0
     }
    },
    "expect": {
@@ -3483,7 +4145,7 @@
   {
    "op": "action",
    "actionId": "business.propose_pay",
-   "idempotencyKey": "122-propose_pay",
+   "idempotencyKey": "143-propose_pay",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3510,7 +4172,7 @@
   {
    "op": "action",
    "actionId": "business.propose_pay",
-   "idempotencyKey": "123-propose_pay",
+   "idempotencyKey": "144-propose_pay",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3537,7 +4199,7 @@
   {
    "op": "action",
    "actionId": "business.approve_pay",
-   "idempotencyKey": "124-approve_pay",
+   "idempotencyKey": "145-approve_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -3558,7 +4220,7 @@
   {
    "op": "action",
    "actionId": "business.open_run",
-   "idempotencyKey": "125-open_run",
+   "idempotencyKey": "146-open_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3585,7 +4247,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "126-add_slip",
+   "idempotencyKey": "147-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3597,11 +4259,12 @@
      "rate": "q2",
      "employment": "e2",
      "run": "r3",
-     "slip": "x1"
+     "slip": "x1",
+     "sheet": "q2-p1"
     },
     "input": {
      "code": "x1",
-     "units": "0.5",
+     "units": "0",
      "base": "10",
      "extras": "0",
      "tax": "0",
@@ -3609,7 +4272,33 @@
      "other_withheld": "0",
      "employer_insurance": "0",
      "net": "10",
-     "note": "bonus"
+     "note": "bonus",
+     "minutes": 30
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_timesheet",
+   "idempotencyKey": "148-open_timesheet",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "rate": "q5",
+     "employment": "e3",
+     "period": "p1",
+     "sheet": "q5-p1"
+    },
+    "input": {
+     "code": "q5-p1"
     }
    },
    "expect": {
@@ -3619,7 +4308,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "127-add_slip",
+   "idempotencyKey": "149-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3631,7 +4320,8 @@
      "rate": "q5",
      "employment": "e3",
      "run": "r3",
-     "slip": "x2"
+     "slip": "x2",
+     "sheet": "q5-p1"
     },
     "input": {
      "code": "x2",
@@ -3643,7 +4333,8 @@
      "other_withheld": "0",
      "employer_insurance": "0",
      "net": "100",
-     "note": "bonus"
+     "note": "bonus",
+     "minutes": 0
     }
    },
    "expect": {
@@ -3653,7 +4344,7 @@
   {
    "op": "action",
    "actionId": "business.take_back_advance",
-   "idempotencyKey": "128-take_back_advance",
+   "idempotencyKey": "150-take_back_advance",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3679,7 +4370,7 @@
   {
    "op": "action",
    "actionId": "business.approve_run",
-   "idempotencyKey": "129-approve_run",
+   "idempotencyKey": "151-approve_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -3699,7 +4390,7 @@
   {
    "op": "action",
    "actionId": "business.settle_advance",
-   "idempotencyKey": "130-settle_advance",
+   "idempotencyKey": "152-settle_advance",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3723,7 +4414,87 @@
   {
    "op": "action",
    "actionId": "business.request_payout",
-   "idempotencyKey": "131-request_payout",
+   "idempotencyKey": "153-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payout": "o-z0"
+    },
+    "input": {
+     "code": "o-z0",
+     "reason": "wages",
+     "pays_code": "r3",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "10"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "154-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-z0"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.pay_run",
+   "idempotencyKey": "155-pay_run",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "agent",
+     "payment": "z0",
+     "run": "r3",
+     "payout": "o-z0",
+     "allocation": "a-z0"
+    },
+    "input": {
+     "code": "z0",
+     "method": "transfer",
+     "source_ref": "z0"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_the_total"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "156-request_payout",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3739,9 +4510,9 @@
     },
     "input": {
      "code": "o-z1",
-     "reason": "other",
-     "pays_code": "z1",
-     "note": "n",
+     "reason": "wages",
+     "pays_code": "x1",
+     "note": "",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "10"
     }
@@ -3753,7 +4524,7 @@
   {
    "op": "action",
    "actionId": "business.approve_payout",
-   "idempotencyKey": "132-approve_payout",
+   "idempotencyKey": "157-approve_payout",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -3772,8 +4543,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.send_payout",
-   "idempotencyKey": "133-send_payout",
+   "actionId": "business.pay_slip",
+   "idempotencyKey": "158-pay_slip",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3785,103 +4556,26 @@
      "account": "bank",
      "provider": "firm",
      "receiver": "agent",
+     "payment": "z1",
+     "slip": "x1",
+     "run": "r3",
      "payout": "o-z1",
-     "payment": "z1"
+     "allocation": "a-z1"
     },
     "input": {
-     "occurred_at": null,
      "code": "z1",
      "method": "transfer",
      "source_ref": "z1"
     }
    },
    "expect": {
-    "assertReceipt": true
+    "refusalCode": "business.not_the_total"
    }
   },
   {
    "op": "action",
    "actionId": "business.request_payout",
-   "idempotencyKey": "134-request_payout",
-   "actor": {
-    "userId": "clerk",
-    "roles": [
-     "owner"
-    ]
-   },
-   "input": {
-    "ids": {
-     "account": "bank",
-     "provider": "firm",
-     "receiver": "lee",
-     "payout": "o-z2"
-    },
-    "input": {
-     "code": "o-z2",
-     "reason": "other",
-     "pays_code": "z2",
-     "note": "n",
-     "due_at": "2089-01-01T00:00:00Z",
-     "amount": "10"
-    }
-   },
-   "expect": {
-    "assertReceipt": true
-   }
-  },
-  {
-   "op": "action",
-   "actionId": "business.approve_payout",
-   "idempotencyKey": "135-approve_payout",
-   "actor": {
-    "userId": "boss",
-    "roles": [
-     "owner"
-    ]
-   },
-   "input": {
-    "ids": {
-     "payout": "o-z2"
-    },
-    "input": {}
-   },
-   "expect": {
-    "assertReceipt": true
-   }
-  },
-  {
-   "op": "action",
-   "actionId": "business.send_payout",
-   "idempotencyKey": "136-send_payout",
-   "actor": {
-    "userId": "keeper",
-    "roles": [
-     "owner"
-    ]
-   },
-   "input": {
-    "ids": {
-     "account": "bank",
-     "provider": "firm",
-     "receiver": "lee",
-     "payout": "o-z2",
-     "payment": "z2"
-    },
-    "input": {
-     "occurred_at": null,
-     "code": "z2",
-     "method": "transfer",
-     "source_ref": "z2"
-    }
-   },
-   "expect": {
-    "assertReceipt": true
-   }
-  },
-  {
-   "op": "action",
-   "actionId": "business.request_payout",
-   "idempotencyKey": "137-request_payout",
+   "idempotencyKey": "159-request_payout",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3897,9 +4591,9 @@
     },
     "input": {
      "code": "o-z3",
-     "reason": "other",
-     "pays_code": "z3",
-     "note": "n",
+     "reason": "wages",
+     "pays_code": "x1",
+     "note": "",
      "due_at": "2089-01-01T00:00:00Z",
      "amount": "11"
     }
@@ -3911,7 +4605,7 @@
   {
    "op": "action",
    "actionId": "business.approve_payout",
-   "idempotencyKey": "138-approve_payout",
+   "idempotencyKey": "160-approve_payout",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -3930,8 +4624,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.send_payout",
-   "idempotencyKey": "139-send_payout",
+   "actionId": "business.pay_slip",
+   "idempotencyKey": "161-pay_slip",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3943,14 +4637,46 @@
      "account": "bank",
      "provider": "firm",
      "receiver": "lee",
+     "payment": "z3",
+     "slip": "x1",
+     "run": "r3",
      "payout": "o-z3",
-     "payment": "z3"
+     "allocation": "a-z3"
     },
     "input": {
-     "occurred_at": null,
      "code": "z3",
      "method": "transfer",
      "source_ref": "z3"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_the_total"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "162-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "lee",
+     "payout": "o-z4"
+    },
+    "input": {
+     "code": "o-z4",
+     "reason": "wages",
+     "pays_code": "x2",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "10"
     }
    },
    "expect": {
@@ -3959,32 +4685,28 @@
   },
   {
    "op": "action",
-   "actionId": "business.pay_run",
-   "idempotencyKey": "140-pay_run",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "163-approve_payout",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
    },
    "input": {
     "ids": {
-     "run": "r3",
-     "payment": "z1",
-     "allocation": "w3"
+     "payout": "o-z4"
     },
-    "input": {
-     "code": "w3"
-    }
+    "input": {}
    },
    "expect": {
-    "refusalCode": "business.not_the_total"
+    "assertReceipt": true
    }
   },
   {
    "op": "action",
    "actionId": "business.pay_slip",
-   "idempotencyKey": "141-pay_slip",
+   "idempotencyKey": "164-pay_slip",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3993,38 +4715,19 @@
    },
    "input": {
     "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "lee",
+     "payment": "z4",
      "slip": "x1",
      "run": "r3",
-     "payment": "z1",
-     "allocation": "w3"
+     "payout": "o-z4",
+     "allocation": "a-z4"
     },
     "input": {
-     "code": "w3"
-    }
-   },
-   "expect": {
-    "refusalCode": "business.not_the_total"
-   }
-  },
-  {
-   "op": "action",
-   "actionId": "business.pay_slip",
-   "idempotencyKey": "142-pay_slip",
-   "actor": {
-    "userId": "keeper",
-    "roles": [
-     "owner"
-    ]
-   },
-   "input": {
-    "ids": {
-     "slip": "x1",
-     "run": "r3",
-     "payment": "z3",
-     "allocation": "w3"
-    },
-    "input": {
-     "code": "w3"
+     "code": "z4",
+     "method": "transfer",
+     "source_ref": "z4"
     }
    },
    "expect": {
@@ -4034,7 +4737,7 @@
   {
    "op": "action",
    "actionId": "business.finish_run",
-   "idempotencyKey": "143-finish_run",
+   "idempotencyKey": "165-finish_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -4053,23 +4756,28 @@
   },
   {
    "op": "action",
-   "actionId": "business.pay_slip",
-   "idempotencyKey": "144-pay_slip",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "166-request_payout",
    "actor": {
-    "userId": "keeper",
+    "userId": "clerk",
     "roles": [
      "owner"
     ]
    },
    "input": {
     "ids": {
-     "slip": "x1",
-     "run": "r3",
-     "payment": "z2",
-     "allocation": "w3"
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "lee",
+     "payout": "o-z2"
     },
     "input": {
-     "code": "w3"
+     "code": "o-z2",
+     "reason": "wages",
+     "pays_code": "x1",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "10"
     }
    },
    "expect": {
@@ -4078,8 +4786,28 @@
   },
   {
    "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "167-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-z2"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.pay_slip",
-   "idempotencyKey": "145-pay_slip",
+   "idempotencyKey": "168-pay_slip",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -4088,13 +4816,100 @@
    },
    "input": {
     "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "lee",
+     "payment": "z2",
      "slip": "x1",
      "run": "r3",
-     "payment": "z2",
-     "allocation": "w4"
+     "payout": "o-z2",
+     "allocation": "a-z2"
     },
     "input": {
-     "code": "w4"
+     "code": "z2",
+     "method": "transfer",
+     "source_ref": "z2"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "169-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "lee",
+     "payout": "o-z5"
+    },
+    "input": {
+     "code": "o-z5",
+     "reason": "wages",
+     "pays_code": "x1",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "10"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "170-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-z5"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.pay_slip",
+   "idempotencyKey": "171-pay_slip",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "lee",
+     "payment": "z5",
+     "slip": "x1",
+     "run": "r3",
+     "payout": "o-z5",
+     "allocation": "a-z5"
+    },
+    "input": {
+     "code": "z5",
+     "method": "transfer",
+     "source_ref": "z5"
     }
    },
    "expect": {
@@ -4103,25 +4918,62 @@
   },
   {
    "op": "action",
-   "actionId": "business.release_slip",
-   "idempotencyKey": "146-release_slip",
+   "actionId": "business.undo_slip_payment",
+   "idempotencyKey": "172-undo_slip_payment",
    "actor": {
-    "userId": "keeper",
+    "userId": "boss",
     "roles": [
      "owner"
     ]
    },
    "input": {
     "ids": {
-     "allocation": "w3",
+     "allocation": "a-z2",
      "payment": "z2",
      "slip": "x1",
-     "run": "r3"
+     "run": "r3",
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "lee",
+     "reversal": "z2r"
     },
-    "input": {}
+    "input": {
+     "code": "z2r",
+     "source_ref": "z2r"
+    }
    },
    "expect": {
     "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.undo_slip_payment",
+   "idempotencyKey": "173-undo_slip_payment",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "allocation": "a-z2",
+     "payment": "z2",
+     "slip": "x1",
+     "run": "r3",
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "lee",
+     "reversal": "z2s"
+    },
+    "input": {
+     "code": "z2s",
+     "source_ref": "z2s"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_the_total"
    }
   },
   {
@@ -4137,14 +4989,82 @@
    "expect": {
     "ok": true,
     "fields": {
-     "allocated": 0
+     "allocated": 0,
+     "reversed": true
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.PaySlip",
+   "id": "x1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "settled_by": ""
     }
    }
   },
   {
    "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "174-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "lee",
+     "payout": "o-z6"
+    },
+    "input": {
+     "code": "o-z6",
+     "reason": "wages",
+     "pays_code": "x1",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "10"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "175-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-z6"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.pay_slip",
-   "idempotencyKey": "147-pay_slip",
+   "idempotencyKey": "176-pay_slip",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -4153,13 +5073,19 @@
    },
    "input": {
     "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "lee",
+     "payment": "z6",
      "slip": "x1",
      "run": "r3",
-     "payment": "z2",
-     "allocation": "w4"
+     "payout": "o-z6",
+     "allocation": "a-z6"
     },
     "input": {
-     "code": "w4"
+     "code": "z6",
+     "method": "transfer",
+     "source_ref": "z6"
     }
    },
    "expect": {
@@ -4169,7 +5095,7 @@
   {
    "op": "action",
    "actionId": "business.close_empty_slip",
-   "idempotencyKey": "148-close_empty_slip",
+   "idempotencyKey": "177-close_empty_slip",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -4190,7 +5116,7 @@
   {
    "op": "action",
    "actionId": "business.close_empty_slip",
-   "idempotencyKey": "149-close_empty_slip",
+   "idempotencyKey": "178-close_empty_slip",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -4209,9 +5135,26 @@
    }
   },
   {
+   "op": "get_object",
+   "type": "business.PayRun",
+   "id": "r3",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "empty_slips": 1
+    }
+   }
+  },
+  {
    "op": "action",
    "actionId": "business.finish_run",
-   "idempotencyKey": "150-finish_run",
+   "idempotencyKey": "179-finish_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -4266,7 +5209,7 @@
   {
    "op": "action",
    "actionId": "business.grant_leave",
-   "idempotencyKey": "151-grant_leave",
+   "idempotencyKey": "180-grant_leave",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -4288,7 +5231,7 @@
   {
    "op": "action",
    "actionId": "business.request_leave",
-   "idempotencyKey": "152-request_leave",
+   "idempotencyKey": "181-request_leave",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -4317,7 +5260,7 @@
   {
    "op": "action",
    "actionId": "business.request_leave",
-   "idempotencyKey": "153-request_leave",
+   "idempotencyKey": "182-request_leave",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -4346,7 +5289,7 @@
   {
    "op": "action",
    "actionId": "business.request_leave",
-   "idempotencyKey": "154-request_leave",
+   "idempotencyKey": "183-request_leave",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -4375,7 +5318,7 @@
   {
    "op": "action",
    "actionId": "business.approve_leave",
-   "idempotencyKey": "155-approve_leave",
+   "idempotencyKey": "184-approve_leave",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -4396,7 +5339,7 @@
   {
    "op": "action",
    "actionId": "business.approve_leave",
-   "idempotencyKey": "156-approve_leave",
+   "idempotencyKey": "185-approve_leave",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -4417,7 +5360,7 @@
   {
    "op": "action",
    "actionId": "business.approve_leave",
-   "idempotencyKey": "157-approve_leave",
+   "idempotencyKey": "186-approve_leave",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -4438,7 +5381,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "158-draft_invoice",
+   "idempotencyKey": "187-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -4467,6 +5410,7 @@
      "lines": [
       {
        "returned": "0",
+       "credited": "0",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -4502,7 +5446,7 @@
   {
    "op": "action",
    "actionId": "business.bill_time",
-   "idempotencyKey": "159-bill_time",
+   "idempotencyKey": "188-bill_time",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -4524,7 +5468,7 @@
   {
    "op": "action",
    "actionId": "business.issue_invoice",
-   "idempotencyKey": "160-issue_invoice",
+   "idempotencyKey": "189-issue_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -4544,7 +5488,7 @@
   {
    "op": "action",
    "actionId": "business.bill_time",
-   "idempotencyKey": "161-bill_time",
+   "idempotencyKey": "190-bill_time",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -4566,7 +5510,7 @@
   {
    "op": "action",
    "actionId": "business.bill_time",
-   "idempotencyKey": "162-bill_time",
+   "idempotencyKey": "191-bill_time",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -4588,7 +5532,7 @@
   {
    "op": "action",
    "actionId": "business.bill_time",
-   "idempotencyKey": "163-bill_time",
+   "idempotencyKey": "192-bill_time",
    "actor": {
     "userId": "keeper",
     "roles": [
