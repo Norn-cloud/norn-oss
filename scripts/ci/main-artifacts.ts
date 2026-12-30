@@ -29,8 +29,10 @@ import {
 export const MAX_COMPRESSED_BYTES = 16 * 1024 * 1024
 export const MAX_VERDICT_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
 export const MAX_GATE_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
+export const MAX_LEAN_UNCOMPRESSED_BYTES = 4 * 1024 * 1024
 export const MAX_VERDICT_ENTRIES = 256
 export const MAX_GATE_ENTRIES = 2
+export const MAX_LEAN_ENTRIES = 2
 export const MAX_QUALIFYING_RUNS = 5
 export const MAX_SCANNED_MAIN_RUNS = 20
 export const MAX_CHECK_CACHES_ATTEMPTS = 3
@@ -38,6 +40,29 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 export const DEFAULT_RETRY_DELAY_MS = 1_000
 export const DEFAULT_API_BASE = "https://api.github.com"
 export const GATE_KEY_VERSION = "norn-gate-key/v1"
+export const LEAN_KEY_VERSION = "norn-lean-key/v1"
+export const LEAN_KEY_FILES: readonly string[] = [
+  "crates/norn-checker/src/proof_policy.json",
+  "verification/assurance/Adaptive.lean",
+  "verification/assurance/Assurance.lean",
+  "verification/assurance/Audit.lean",
+  "verification/assurance/Composition.lean",
+  "verification/assurance/Counterexamples.lean",
+  "verification/assurance/Domains.lean",
+  "verification/assurance/Interfaces.lean",
+  "verification/assurance/ProofUses.lean",
+  "verification/assurance/Rules.lean",
+  "verification/assurance/Semantics.lean",
+  "verification/assurance/Specification.lean",
+  "verification/assurance/Trace.lean",
+  "verification/assurance/audit.py",
+  "verification/assurance/check.sh",
+  "verification/assurance/libraries.py",
+  "verification/assurance/modules.py",
+  "verification/assurance/snapshot.py",
+  "verification/assurance/upstream.py",
+  "verification/kernel-l1/lean-toolchain",
+]
 
 const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/
 const SHA40_PATTERN = /^[0-9a-f]{40}$/
@@ -61,7 +86,7 @@ const CRC32_TABLE = (() => {
 })()
 
 export type VerdictKind = "verus" | "spock" | "controls"
-export type ArtifactKind = VerdictKind | "gate"
+export type ArtifactKind = VerdictKind | "gate" | "lean"
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>
 
 export interface ZipEntry {
@@ -91,6 +116,7 @@ export interface FetchOptions {
   readonly dest: string
   readonly headRepo?: string
   readonly gateKey?: string
+  readonly leanKey?: string
   readonly output?: string
   readonly summary?: string
   readonly token?: string
@@ -602,6 +628,116 @@ export function stageGate(options: {
   })
 }
 
+export function computeLeanKey(options: {
+  readonly root: string
+  readonly version: string
+  readonly digest: string
+}): Effect.Effect<string, ScriptError> {
+  return Effect.gen(function* () {
+    const root = resolve(options.root)
+    if (!options.version || /[\s\0/]/.test(options.version)) {
+      return yield* failScript("Invalid version value for lean-key")
+    }
+    if (!SHA64_PATTERN.test(options.digest)) {
+      return yield* failScript("Invalid digest value for lean-key")
+    }
+
+    const hash = createHash("sha256")
+    hash.update(`${LEAN_KEY_VERSION}\0`)
+    hash.update(options.version)
+    hash.update("\0")
+    hash.update(options.digest)
+    hash.update("\0")
+
+    for (const relPath of LEAN_KEY_FILES) {
+      const fullPath = join(root, relPath)
+      if (!existsSync(fullPath)) {
+        return yield* failScript(`Missing lean-key input: ${relPath}`)
+      }
+      const st = yield* Effect.try({
+        try: () => lstatSync(fullPath),
+        catch: cause => new ScriptError({ message: formatCause(cause), exitCode: 1 }),
+      })
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return yield* failScript(`Lean input is not a regular file: ${relPath}`)
+      }
+      const content = yield* Effect.try({
+        try: () => readFileSync(fullPath),
+        catch: cause => new ScriptError({ message: formatCause(cause), exitCode: 1 }),
+      })
+      hash.update("F\0")
+      hash.update(relPath)
+      hash.update("\0")
+      hash.update(String(content.length))
+      hash.update("\0")
+      hash.update(content)
+      hash.update("\0")
+    }
+
+    return `${options.version}-${hash.digest("hex")}`
+  })
+}
+
+function validateLeanReport(rawBytes: Uint8Array): Effect.Effect<void, ScriptError> {
+  return Effect.gen(function* () {
+    const text = yield* decodeUtf8Strict(rawBytes)
+    const parsed = yield* parseJsonUnknown(text)
+    if (!isPlainObject(parsed)) {
+      return yield* failScript("Lean report is not a JSON object")
+    }
+    if (parsed.status !== "passed") {
+      return yield* failScript("Lean report did not pass")
+    }
+    if (!isNonEmptyString(parsed.lean)) {
+      return yield* failScript("Lean report is missing toolchain version")
+    }
+    if (!isPlainObject(parsed.input_sha256) || !isPlainObject(parsed.source_sha256)) {
+      return yield* failScript("Lean report is missing input digests")
+    }
+  })
+}
+
+export function stageLean(options: {
+  readonly report: string
+  readonly key: string
+  readonly outDir: string
+}): Effect.Effect<{ readonly key: string; readonly sha256: string }, ScriptError> {
+  return Effect.gen(function* () {
+    const reportPath = resolve(options.report)
+    const st = yield* Effect.try({
+      try: () => lstatSync(reportPath),
+      catch: cause => new ScriptError({ message: formatCause(cause), exitCode: 1 }),
+    })
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return yield* failScript(`Lean report is not a regular file: ${options.report}`)
+    }
+    if (!options.key || /[\s\0/]/.test(options.key)) {
+      return yield* failScript("Invalid lean key")
+    }
+    const bytes = yield* Effect.try({
+      try: () => readFileSync(reportPath),
+      catch: cause => new ScriptError({ message: formatCause(cause), exitCode: 1 }),
+    })
+    yield* validateLeanReport(bytes)
+    const digest = sha256Hex(bytes)
+    const outDir = resolve(options.outDir)
+    yield* Effect.try({
+      try: () => {
+        rmSync(outDir, { recursive: true, force: true })
+        mkdirSync(outDir, { recursive: true })
+        writeFileSync(join(outDir, "lean.json"), bytes)
+        writeFileSync(
+          join(outDir, "manifest.json"),
+          `${JSON.stringify({ schema: 1, key: options.key, sha256: digest })}\n`,
+          "utf8",
+        )
+      },
+      catch: cause => new ScriptError({ message: formatCause(cause), exitCode: 1 }),
+    })
+    return { key: options.key, sha256: digest }
+  })
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0
 }
@@ -1051,6 +1187,7 @@ function artifactPrefix(kind: ArtifactKind): string {
   if (kind === "verus") return "proof-verdicts-verus"
   if (kind === "spock") return "proof-verdicts-spock"
   if (kind === "controls") return "proof-verdicts-controls"
+  if (kind === "lean") return "proof-verdicts-lean"
   return "main-norn-gate"
 }
 
@@ -1298,6 +1435,60 @@ function validateAndCommitGate(
   })
 }
 
+function validateAndCommitLean(
+  entries: readonly ZipEntry[],
+  expectedLeanKey: string,
+  destPath: string,
+): Effect.Effect<number, ScriptError> {
+  return Effect.gen(function* () {
+    if (entries.length !== 2) {
+      return yield* failScript(`Lean archive must contain exactly 2 files, found ${entries.length}`)
+    }
+    const byName = new Map<string, Uint8Array>()
+    for (const entry of entries) {
+      byName.set(entry.name, entry.data)
+    }
+    const manifestBytes = byName.get("manifest.json")
+    const reportBytes = byName.get("lean.json")
+    if (!manifestBytes || !reportBytes) {
+      return yield* failScript("Lean archive must contain manifest.json and lean.json")
+    }
+    const manifestText = yield* decodeUtf8Strict(manifestBytes)
+    const manifest = yield* parseJsonUnknown(manifestText)
+    if (!isPlainObject(manifest)) {
+      return yield* failScript("Lean manifest is not a JSON object")
+    }
+    if (manifest.schema !== 1) {
+      return yield* failScript("Unsupported lean manifest schema")
+    }
+    if (typeof manifest.key !== "string" || manifest.key !== expectedLeanKey) {
+      return yield* failScript("Lean key does not match current sources")
+    }
+    if (typeof manifest.sha256 !== "string" || !SHA64_PATTERN.test(manifest.sha256)) {
+      return yield* failScript("Invalid lean manifest digest")
+    }
+    const actualReportDigest = sha256Hex(reportBytes)
+    if (!hexEqualConstantTime(actualReportDigest, manifest.sha256)) {
+      return yield* failScript("Lean report digest does not match manifest")
+    }
+    yield* validateLeanReport(reportBytes)
+
+    const resolvedDest = resolve(destPath)
+    const parentDir = dirname(resolvedDest)
+    yield* withStagingDir(parentDir, stagingDir =>
+      Effect.try({
+        try: () => {
+          const stagedReport = join(stagingDir, "lean.json")
+          writeFileSync(stagedReport, reportBytes)
+          renameSync(stagedReport, resolvedDest)
+        },
+        catch: cause => new ScriptError({ message: formatCause(cause), exitCode: 1 }),
+      }),
+    )
+    return 1
+  })
+}
+
 function appendLineSafe(path: string | undefined, line: string): void {
   if (!path) return
   writeFileSync(path, `${line}\n`, { encoding: "utf8", flag: "a" })
@@ -1324,6 +1515,9 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
     if (!isPr && !isMainPush) {
       return cold(`event ${options.event} on ${options.ref} runs cold`)
     }
+    if (options.kind === "lean" && !isPr) {
+      return cold(`lean only reuses on pull_request (event ${options.event} on ${options.ref} runs cold)`)
+    }
     if (isPr && (!options.headRepo || options.headRepo !== options.repo)) {
       return cold("pull request head repository differs from base repository")
     }
@@ -1335,6 +1529,9 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
     }
     if (options.kind === "gate" && !options.gateKey) {
       return cold("missing gate key")
+    }
+    if (options.kind === "lean" && !options.leanKey) {
+      return cold("missing lean key")
     }
     if (!options.token) {
       return cold("missing GH_TOKEN")
@@ -1455,15 +1652,26 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
       }
 
       const entries = yield* parseZipStrict(zipBytes, {
-        maxEntries: options.kind === "gate" ? MAX_GATE_ENTRIES : MAX_VERDICT_ENTRIES,
+        maxEntries:
+          options.kind === "gate"
+            ? MAX_GATE_ENTRIES
+            : options.kind === "lean"
+              ? MAX_LEAN_ENTRIES
+              : MAX_VERDICT_ENTRIES,
         maxUncompressedBytes:
-          options.kind === "gate" ? MAX_GATE_UNCOMPRESSED_BYTES : MAX_VERDICT_UNCOMPRESSED_BYTES,
+          options.kind === "gate"
+            ? MAX_GATE_UNCOMPRESSED_BYTES
+            : options.kind === "lean"
+              ? MAX_LEAN_UNCOMPRESSED_BYTES
+              : MAX_VERDICT_UNCOMPRESSED_BYTES,
       })
 
       const fileCount =
         options.kind === "gate"
           ? yield* validateAndCommitGate(entries, options.gateKey!, options.dest)
-          : yield* validateAndCommitVerdicts(entries, options.dest, options.kind)
+          : options.kind === "lean"
+            ? yield* validateAndCommitLean(entries, options.leanKey!, options.dest)
+            : yield* validateAndCommitVerdicts(entries, options.dest, options.kind)
 
       appendLineSafe(options.output, "hit=true")
       const summaryLine = `Reused ${options.kind} from main run #${candidate.id} (commit \`${candidate.head_sha.slice(0, 12)}\`, attempt ${selection.artifact.attempt}, artifact ${selection.artifact.id}, ${fileCount} ${fileCount === 1 ? "file" : "files"}).`
@@ -1717,7 +1925,7 @@ export function runCli(
   return Effect.gen(function* () {
     const subcommand = argv[0]
     if (!subcommand) {
-      yield* writeStderr("Usage: main-artifacts.ts <gate-key|stage-gate|prune-verdicts|fetch|check-caches> [...]\n")
+      yield* writeStderr("Usage: main-artifacts.ts <gate-key|stage-gate|lean-key|stage-lean|prune-verdicts|fetch|check-caches> [...]\n")
       return 1
     }
     const flags = yield* parseFlags(argv.slice(1))
@@ -1742,6 +1950,25 @@ export function runCli(
       return 0
     }
 
+    if (subcommand === "lean-key") {
+      const key = yield* computeLeanKey({
+        root: yield* requireFlag(flags, "root"),
+        version: yield* requireFlag(flags, "version"),
+        digest: yield* requireFlag(flags, "digest"),
+      })
+      yield* writeLine(key)
+      return 0
+    }
+
+    if (subcommand === "stage-lean") {
+      yield* stageLean({
+        report: yield* requireFlag(flags, "report"),
+        key: yield* requireFlag(flags, "key"),
+        outDir: yield* requireFlag(flags, "out-dir"),
+      })
+      return 0
+    }
+
     if (subcommand === "prune-verdicts") {
       const rawKind = flags.get("kind") ?? "verus"
       if (rawKind !== "verus" && rawKind !== "spock" && rawKind !== "controls") {
@@ -1758,7 +1985,7 @@ export function runCli(
 
     if (subcommand === "fetch") {
       const kind = yield* requireFlag(flags, "kind")
-      if (kind !== "verus" && kind !== "spock" && kind !== "controls" && kind !== "gate") {
+      if (kind !== "verus" && kind !== "spock" && kind !== "controls" && kind !== "gate" && kind !== "lean") {
         return yield* failScript(`Invalid --kind: ${kind}`)
       }
       yield* fetchFromMain({
@@ -1771,6 +1998,7 @@ export function runCli(
         dest: yield* requireFlag(flags, "dest"),
         headRepo: flags.get("head-repo"),
         gateKey: flags.get("gate-key"),
+        leanKey: flags.get("lean-key"),
         output: flags.get("output"),
         summary: flags.get("summary"),
         token: env.GH_TOKEN,

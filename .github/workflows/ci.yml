@@ -1055,6 +1055,7 @@ jobs:
           EVOLUTION_ENGINE_RUNTIME_CONTROLS_SHA: ${{ needs.evolution_engine_runtime_controls.outputs.controls }}
           EVOLUTION_CLI_RUNTIME_CONTROLS_SHA: ${{ needs.evolution_cli_runtime_controls.outputs.controls }}
           SPOCK_SHA: ${{ needs.spock.outputs.report }}
+          LEAN_OUTCOME: ${{ needs.lean.outputs.outcome }}
         run: |
           set -euo pipefail
           cp "$RUNNER_TEMP/engine.json" "$RUNNER_TEMP/lean.json" "$RUNNER_TEMP/replay/"
@@ -1066,7 +1067,7 @@ jobs:
               "$VERUS_SHA" "$SPOCK_SHA" "$CONTROLS_SHA" "$RUNTIME_CONTROLS_SHA" \
               "$MATCH_RUNTIME_CONTROLS_SHA" "$BATCH_RUNTIME_CONTROLS_SHA" \
               "$EVOLUTION_ENGINE_RUNTIME_CONTROLS_SHA" "$EVOLUTION_CLI_RUNTIME_CONTROLS_SHA" \
-              "$CONTROLS_REPORT_SHA" > "$RUNNER_TEMP/assessment.json"
+              "$CONTROLS_REPORT_SHA" "$LEAN_OUTCOME" > "$RUNNER_TEMP/assessment.json"
           jq -e '(.local_compositions.noninterference.queries | length) == 7 and
                  (.local_compositions.noninterference.rejected_mutants | length) == 2 and
                  (.partial_handoff_checks.evolution_source.queries | length) == 10 and
@@ -1115,42 +1116,111 @@ jobs:
     outputs:
       attempt: ${{ steps.digests.outputs.attempt }}
       report: ${{ steps.digests.outputs.report }}
+      outcome: ${{ steps.digests.outputs.outcome }}
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read # Check out this commit.
+      actions: read # Reuse the Lean report from passing main runs.
+    env:
+      LEAN_VERSION: 4.34.1
+      LEAN_DIGEST: 47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install checksum-pinned Lean
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Key the Lean proofs by their sources
+        id: lean-key
         run: |
           set -euo pipefail
-          version=4.34.1
-          digest=47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4
-          asset="lean-$version-linux.tar.zst"
-          test "$(cat verification/kernel-l1/lean-toolchain)" = "leanprover/lean4:v$version"
-          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/$asset" -o "$RUNNER_TEMP/$asset"
-          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check --status
+          key=$(bun scripts/ci/main-artifacts.ts lean-key \
+            --root "$PWD" \
+            --version "$LEAN_VERSION" \
+            --digest "$LEAN_DIGEST")
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Fetch Lean verdict from main
+        id: reuse-lean
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          LEAN_KEY: ${{ steps.lean-key.outputs.key }}
+        run: |
+          bun scripts/ci/main-artifacts.ts fetch \
+            --kind lean \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --head-sha "$GITHUB_SHA" \
+            --base-sha "$BASE_SHA" \
+            --head-repo "$HEAD_REPO" \
+            --lean-key "$LEAN_KEY" \
+            --dest "$RUNNER_TEMP/lean.json" \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - name: Install checksum-pinned Lean
+        if: steps.reuse-lean.outputs.hit != 'true'
+        run: |
+          set -euo pipefail
+          asset="lean-$LEAN_VERSION-linux.tar.zst"
+          test "$(cat verification/kernel-l1/lean-toolchain)" = "leanprover/lean4:v$LEAN_VERSION"
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$LEAN_VERSION/$asset" -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$LEAN_DIGEST" "$RUNNER_TEMP/$asset" | sha256sum --check --status
           mkdir -p "$RUNNER_TEMP/lean"
           tar --zstd -xf "$RUNNER_TEMP/$asset" --strip-components=1 -C "$RUNNER_TEMP/lean"
       - name: Prepare the locked Lean proof libraries
+        if: steps.reuse-lean.outputs.hit != 'true'
         run: PATH="$RUNNER_TEMP/lean/bin:$PATH" python3 -B verification/assurance/libraries.py prepare "$RUNNER_TEMP/assurance-libs"
       - name: Check composition theorems and their axioms
+        if: steps.reuse-lean.outputs.hit != 'true'
         run: |
           set -euo pipefail
           PATH="$RUNNER_TEMP/lean/bin:$PATH" verification/assurance/check.sh "$RUNNER_TEMP/assurance-libs" | tee "$RUNNER_TEMP/lean.json"
       - id: digests
+        env:
+          REUSE_HIT: ${{ steps.reuse-lean.outputs.hit }}
         run: |
           set -euo pipefail
+          outcome=proved
+          if [[ "$REUSE_HIT" == "true" ]]; then
+            outcome=cached
+          fi
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "report=$(sha256sum "$RUNNER_TEMP/lean.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-lean-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/lean.json
           retention-days: 7
+          if-no-files-found: error
+      - name: Stage Lean verdict from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          LEAN_KEY: ${{ steps.lean-key.outputs.key }}
+        run: |
+          bun scripts/ci/main-artifacts.ts stage-lean \
+            --report "$RUNNER_TEMP/lean.json" \
+            --key "$LEAN_KEY" \
+            --out-dir "$RUNNER_TEMP/proof-verdicts-lean"
+      - name: Upload Lean verdict from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proof-verdicts-lean-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof-verdicts-lean
+          retention-days: 30
           if-no-files-found: error
 
   verus:

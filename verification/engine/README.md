@@ -34,7 +34,7 @@ python3 -BS verification/engine/report.py "$evidence" "$revision" "$base" \
   "$verus_sha256" "$spock_sha256" "$controls_sha256" "$runtime_controls_sha256" \
   "$match_runtime_controls_sha256" "$batch_runtime_controls_sha256" \
   "$evolution_engine_runtime_controls_sha256" "$evolution_cli_runtime_controls_sha256" \
-  "$controls_report_sha256" | cmp - "$evidence/assessment.json"
+  "$controls_report_sha256" "$lean_outcome" | cmp - "$evidence/assessment.json"
 ```
 
 This checks the binding to source, the required evidence and its interpretation. It relies on the provenance of the artifacts. Rechecking the mathematical proofs requires the [pinned proof tools](../assurance/README.md).

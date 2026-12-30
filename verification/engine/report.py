@@ -1304,7 +1304,25 @@ def merge_runtime_controls(
     return merged
 
 
-def combine(folder, revision, base, expected):
+def lean_evidence(outcome):
+    require(outcome in {"proved", "cached"}, "invalid lean outcome")
+    return "cached-verdict" if outcome == "cached" else "checked-proof"
+
+
+def build_claims(policy, controls, lean_outcome):
+    model_evidence = lean_evidence(lean_outcome)
+    return {law: {
+        "domain": definition["domain"],
+        "conditional_model": model_evidence,
+        "theorem": definition["theorem"],
+        "implementation": "unknown",
+        "rejected_mutations": [k for k, v in controls["controls"].items() if v["law"] == law],
+        "requires": definition["requires"],
+    } for law, definition in policy["laws"].items()}
+
+
+def combine(folder, revision, base, expected, lean_outcome):
+    lean_evidence(lean_outcome)
     names = ("engine", "lean", "verus", "spock", "controls")
     require("controls_report" in expected, "missing controls report digest")
     require("runtime_controls" in expected, "missing runtime controls digest")
@@ -1342,8 +1360,9 @@ def combine(folder, revision, base, expected):
            "missing formal control unit")
     reject(lambda: check_controls_report({**controls_report, "controls": {}}, controls, verus),
            "mismatched controls payload")
-    check_binding(engine, revision)
     policy = read(POLICY)
+    check_lean(lean, policy)
+    check_binding(engine, revision)
     require(policy == engine["review"]["policy"], "policy differs across tools")
     layers, interfaces = check_journeys(engine)
     surfaces = engine["review"]["surfaces"]
@@ -1469,7 +1488,6 @@ def combine(folder, revision, base, expected):
     }
     reject(lambda: check_units(engine["binding"], bad_spock_scopes, {"verus": verus, "spock": cached_bad_spock}),
            "cached Spock verdict with stale admission")
-    check_lean(lean, policy)
     check_controls(controls, units)
     handoffs = partial_handoffs(controls, units, interfaces, network)
     source_versions = source_version_decision(handoffs["versions"], units)
@@ -1610,14 +1628,7 @@ def combine(folder, revision, base, expected):
     reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
     reject(lambda: check_binding({**engine, "release_composition": "checked-proof"}, revision),
            "invented journey proof composition")
-    claims = {law: {
-        "domain": definition["domain"],
-        "conditional_model": "checked-proof",
-        "theorem": definition["theorem"],
-        "implementation": "unknown",
-        "rejected_mutations": [k for k, v in controls["controls"].items() if v["law"] == law],
-        "requires": definition["requires"],
-    } for law, definition in policy["laws"].items()}
+    claims = build_claims(policy, controls, lean_outcome)
     return {
         "format": "norn/assurance-replay@1", "binding": engine["binding"], "inputs_sha256": digests,
         "proof_minimum": policy["minimum"], "claims": claims, "units": units,
@@ -1811,15 +1822,15 @@ class ReportTest(unittest.TestCase):
                     "evolution_cli_runtime_controls": digest(folder / "evolution-cli-runtime-controls.json"),
                 }
                 with self.assertRaisesRegex(ValueError, missing_msg):
-                    combine(folder, "deadbeef", "base", {k: v for k, v in expected.items() if k != key})
+                    combine(folder, "deadbeef", "base", {k: v for k, v in expected.items() if k != key}, "proved")
                 with self.assertRaisesRegex(ValueError, f"wrong job output for {key}"):
-                    combine(folder, "deadbeef", "base", {**expected, key: "0" * 64})
+                    combine(folder, "deadbeef", "base", {**expected, key: "0" * 64}, "proved")
                 (folder / filename).write_text("{corrupt")
                 with self.assertRaises(json.JSONDecodeError):
-                    combine(folder, "deadbeef", "base", {**expected, key: digest(folder / filename)})
+                    combine(folder, "deadbeef", "base", {**expected, key: digest(folder / filename)}, "proved")
                 (folder / filename).unlink()
                 with self.assertRaises(FileNotFoundError):
-                    combine(folder, "deadbeef", "base", expected)
+                    combine(folder, "deadbeef", "base", expected, "proved")
 
     def test_progress_separates_fresh_and_cached_controls(self):
         engine = {"journeys": [], "review": {"network": {"links": {}}}}
@@ -2005,17 +2016,54 @@ class ReportTest(unittest.TestCase):
             ):
                 (folder / "controls-report.json").write_text(json.dumps(mutated_report))
                 with self.assertRaisesRegex(ValueError, expected_error):
-                    combine(folder, "deadbeef", "base", expected_digests())
+                    combine(folder, "deadbeef", "base", expected_digests(), "proved")
 
             (folder / "controls-report.json").write_text(json.dumps(cold_report))
             expected = expected_digests()
+            policy_data = read(POLICY)
+            tampered_inputs = dict(snapshot.capture(ROOT))
+            first_input = next(iter(tampered_inputs))
+            tampered_inputs[first_input] = "0" * 64
+            tampered_lean = {
+                "status": "passed",
+                "implementation_correspondence": "unknown",
+                "axiom_parser_fixtures": "passed",
+                "errors": [],
+                "warnings": [],
+                "proof_holes": False,
+                "unexpected_axioms": {},
+                "missing_declarations": [],
+                "custom_axiom_declarations": [],
+                "required_laws": {law: {} for law in policy_data["laws"]},
+                "policy_sha256": digest(POLICY),
+                "input_sha256": tampered_inputs,
+            }
+            (folder / "lean.json").write_text(json.dumps(tampered_lean))
+            with self.assertRaisesRegex(ValueError, "stale proof inputs"):
+                combine(folder, "deadbeef", "base", expected, "proved")
+            (folder / "lean.json").write_text("{}")
+            for bad_outcome in ("", "reused", "checked-proof", None, True):
+                with self.assertRaisesRegex(ValueError, "invalid lean outcome"):
+                    combine(folder, "deadbeef", "base", expected, bad_outcome)
+            self.assertEqual(lean_evidence("proved"), "checked-proof")
+            self.assertEqual(lean_evidence("cached"), "cached-verdict")
+            sample_policy = {"laws": {"admission-soundness": {"domain": "admission", "theorem": "admission_soundness", "requires": []}}}
+            sample_controls = {"controls": {"c1": {"law": "admission-soundness"}}}
+            self.assertEqual(
+                build_claims(sample_policy, sample_controls, "proved")["admission-soundness"]["conditional_model"],
+                "checked-proof",
+            )
+            self.assertEqual(
+                build_claims(sample_policy, sample_controls, "cached")["admission-soundness"]["conditional_model"],
+                "cached-verdict",
+            )
             with self.assertRaisesRegex(ValueError, "missing controls report digest"):
-                combine(folder, "deadbeef", "base", {k: v for k, v in expected.items() if k != "controls_report"})
+                combine(folder, "deadbeef", "base", {k: v for k, v in expected.items() if k != "controls_report"}, "proved")
             with self.assertRaisesRegex(ValueError, "wrong job output for controls_report"):
-                combine(folder, "deadbeef", "base", {**expected, "controls_report": "0" * 64})
+                combine(folder, "deadbeef", "base", {**expected, "controls_report": "0" * 64}, "proved")
             (folder / "controls-report.json").unlink()
             with self.assertRaises(FileNotFoundError):
-                combine(folder, "deadbeef", "base", expected)
+                combine(folder, "deadbeef", "base", expected, "proved")
 
 
 class TestSpockPins(unittest.TestCase):
@@ -2090,12 +2138,12 @@ class TestSpockPins(unittest.TestCase):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if len(args) != 12:
+    if len(args) != 13:
         raise SystemExit(
             "usage: report.py FOLDER REVISION BASE VERUS SPOCK CONTROLS "
             "RUNTIME_CONTROLS MATCH_RUNTIME_CONTROLS BATCH_RUNTIME_CONTROLS "
             "EVOLUTION_ENGINE_RUNTIME_CONTROLS EVOLUTION_CLI_RUNTIME_CONTROLS "
-            "CONTROLS_REPORT"
+            "CONTROLS_REPORT LEAN_OUTCOME"
         )
     (
         folder,
@@ -2110,6 +2158,7 @@ if __name__ == "__main__":
         evolution_engine_runtime_controls,
         evolution_cli_runtime_controls,
         controls_report,
+        lean_outcome,
     ) = args
     expected = {
         "verus": verus,
@@ -2122,5 +2171,5 @@ if __name__ == "__main__":
         "evolution_engine_runtime_controls": evolution_engine_runtime_controls,
         "evolution_cli_runtime_controls": evolution_cli_runtime_controls,
     }
-    report = combine(Path(folder), revision, base, expected)
+    report = combine(Path(folder), revision, base, expected, lean_outcome)
     print(json.dumps(report, indent=2, sort_keys=True))

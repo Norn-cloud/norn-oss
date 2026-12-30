@@ -17,12 +17,15 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  runCapture,
   statSync,
   withTempDir,
   writeFileSync,
 } from "./lib/runtime.ts"
 import {
   GATE_KEY_VERSION,
+  LEAN_KEY_FILES,
+  LEAN_KEY_VERSION,
   MAX_CHECK_CACHES_ATTEMPTS,
   MAX_COMPRESSED_BYTES,
   MAX_QUALIFYING_RUNS,
@@ -31,6 +34,7 @@ import {
   MAX_VERDICT_UNCOMPRESSED_BYTES,
   checkCaches,
   computeGateKey,
+  computeLeanKey,
   crc32,
   fetchFromMain,
   isAllowedDownloadUrl,
@@ -41,6 +45,7 @@ import {
   resolveCacheCheckRefs,
   runCli,
   stageGate,
+  stageLean,
   type FetchFn,
 } from "./main-artifacts.ts"
 
@@ -2376,6 +2381,348 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
           for (const flag of ['--root "$PWD"', '--os "$GATE_OS"', '--arch "$GATE_ARCH"', '--toolchain "$RUSTUP_TOOLCHAIN"']) {
             assert.ok(keyRun.includes(flag), `gate-key step must pass ${flag}`)
           }
+        }),
+      ),
+    ))
+
+  test("lean-key matches snapshot.SOURCES, golden vector under LEAN_KEY_VERSION, and reacts to every input", () =>
+    Effect.runPromise(
+      checkProperty("lean-key-and-staging-laws", [1], () =>
+        Effect.gen(function* () {
+          const snapRes = yield* runCapture(
+            [
+              "python3",
+              "-B",
+              "-c",
+              "import json, sys; sys.path.insert(0, 'verification/assurance'); import snapshot; print(json.dumps(sorted(str(p) for p in snapshot.SOURCES)))",
+            ],
+            { cwd: REPO_ROOT },
+          )
+          assert.equal(snapRes.exitCode, 0, snapRes.stderr)
+          const snapshotSources = JSON.parse(snapRes.stdout) as string[]
+          assert.deepEqual(
+            [...LEAN_KEY_FILES],
+            snapshotSources,
+            "LEAN_KEY_FILES must exactly match verification/assurance/snapshot.py SOURCES",
+          )
+
+          const digest = "47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4"
+          const key1 = yield* computeLeanKey({ root: REPO_ROOT, version: "4.34.1", digest })
+          const key2 = yield* computeLeanKey({ root: REPO_ROOT, version: "4.34.1", digest })
+          assert.equal(key1, key2)
+
+          const expectedHash = createHash("sha256")
+          expectedHash.update(`${LEAN_KEY_VERSION}\0`)
+          expectedHash.update("4.34.1\0")
+          expectedHash.update(`${digest}\0`)
+          for (const relPath of LEAN_KEY_FILES) {
+            const content = readFileSync(join(REPO_ROOT, relPath))
+            expectedHash.update(`F\0${relPath}\0${content.length}\0`)
+            expectedHash.update(content)
+            expectedHash.update("\0")
+          }
+          assert.equal(key1, `4.34.1-${expectedHash.digest("hex")}`)
+
+          const diffVersion = yield* computeLeanKey({ root: REPO_ROOT, version: "4.34.2", digest })
+          assert.notEqual(diffVersion, key1)
+          const diffDigest = yield* computeLeanKey({ root: REPO_ROOT, version: "4.34.1", digest: KEY_A })
+          assert.notEqual(diffDigest, key1)
+
+          const badVersion = yield* Effect.result(computeLeanKey({ root: REPO_ROOT, version: "4.34/1", digest }))
+          assert.equal(Result.isFailure(badVersion), true)
+          const badDigest = yield* Effect.result(computeLeanKey({ root: REPO_ROOT, version: "4.34.1", digest: "not-hex" }))
+          assert.equal(Result.isFailure(badDigest), true)
+
+          yield* withTempDir("norn-lean-key-", dir =>
+            Effect.gen(function* () {
+              for (const relPath of LEAN_KEY_FILES) {
+                const full = join(dir, relPath)
+                mkdirSync(dirname(full), { recursive: true })
+                writeFileSync(full, `content:${relPath}\n`, "utf8")
+              }
+              const baseKey = yield* computeLeanKey({ root: dir, version: "4.34.1", digest })
+              for (const relPath of LEAN_KEY_FILES) {
+                const full = join(dir, relPath)
+                writeFileSync(full, `mutated:${relPath}\n`, "utf8")
+                const mutatedKey = yield* computeLeanKey({ root: dir, version: "4.34.1", digest })
+                assert.notEqual(mutatedKey, baseKey, `mutating ${relPath} must change lean-key`)
+                writeFileSync(full, `content:${relPath}\n`, "utf8")
+              }
+
+              const reportPath = join(dir, "lean.json")
+              const validReport = JSON.stringify({
+                status: "passed",
+                lean: "4.34.1",
+                input_sha256: { "verification/assurance/Audit.lean": KEY_A },
+                source_sha256: { "Audit.lean": KEY_A },
+              })
+              writeFileSync(reportPath, validReport, "utf8")
+              const stagedDir = join(dir, "staged-lean")
+              const staged = yield* stageLean({ report: reportPath, key: baseKey, outDir: stagedDir })
+              assert.equal(staged.key, baseKey)
+              assert.equal(staged.sha256, sha256(new TextEncoder().encode(validReport)))
+              const manifest = JSON.parse(readFileSync(join(stagedDir, "manifest.json"), "utf8")) as Record<string, unknown>
+              assert.deepEqual(manifest, { schema: 1, key: baseKey, sha256: staged.sha256 })
+
+              const failedReportPath = join(dir, "failed-lean.json")
+              writeFileSync(failedReportPath, JSON.stringify({ status: "failed", lean: "4.34.1", input_sha256: {}, source_sha256: {} }), "utf8")
+              const failedStage = yield* Effect.result(stageLean({ report: failedReportPath, key: baseKey, outDir: stagedDir }))
+              assert.equal(Result.isFailure(failedStage), true)
+
+              const cliKeyCode = yield* runCli(["lean-key", "--root", dir, "--version", "4.34.1", "--digest", digest], {})
+              assert.equal(cliKeyCode, 0)
+              const cliStageDir = join(dir, "cli-staged-lean")
+              const cliStageCode = yield* runCli(
+                ["stage-lean", "--report", reportPath, "--key", baseKey, "--out-dir", cliStageDir],
+                {},
+              )
+              assert.equal(cliStageCode, 0)
+              assert.equal(existsSync(join(cliStageDir, "manifest.json")), true)
+              assert.equal(existsSync(join(cliStageDir, "lean.json")), true)
+            }),
+          )
+        }),
+      ),
+    ))
+
+  test("fetchFromMain --kind lean accepts valid archive and refuses key/digest/status/entry mismatches without touching existing dest", () =>
+    Effect.runPromise(
+      checkProperty("fetch-lean-happy-and-refusals", [1], () =>
+        withTempDir("norn-lean-fetch-", dir =>
+          Effect.gen(function* () {
+            const leanKey = `4.34.1-${KEY_A}`
+            const validReport = new TextEncoder().encode(
+              JSON.stringify({
+                status: "passed",
+                lean: "4.34.1",
+                input_sha256: { "verification/assurance/Audit.lean": KEY_A },
+                source_sha256: { "Audit.lean": KEY_A },
+              }),
+            )
+            const goodZip = buildZip([
+              { name: "manifest.json", data: JSON.stringify({ schema: 1, key: leanKey, sha256: sha256(validReport) }) },
+              { name: "lean.json", data: validReport },
+            ])
+            const art = makeArtifact(goodZip, { id: 901, name: "proof-verdicts-lean-1" })
+            const blobUrl = "https://blob.example.test/lean.zip?sig=ok"
+            const { fetchFn } = createMockFetch({
+              runs: [makeRun({ id: 500 })],
+              artifactsByRun: { 500: { artifacts: [art] } },
+              redirects: { [String(art.archive_download_url)]: { status: 302, location: blobUrl } },
+              blobs: { [blobUrl]: goodZip },
+            })
+            const dest = join(dir, "out/lean.json")
+            const outPath = join(dir, "lean.out")
+            const res = yield* fetchFromMain({
+              kind: "lean",
+              repo: REPO,
+              event: "pull_request",
+              ref: "refs/pull/9/merge",
+              headSha: HEAD_SHA,
+              baseSha: BASE_SHA,
+              headRepo: REPO,
+              leanKey,
+              dest,
+              output: outPath,
+              token: "tok",
+              fetchFn,
+              log: () => {},
+            })
+            assert.equal(res.hit, true)
+            assert.equal(readFileSync(outPath, "utf8"), "hit=true\n")
+            assert.deepEqual(new Uint8Array(readFileSync(dest)), validReport)
+
+            const { fetchFn: mainPushFetch, requests: mainPushRequests } = createMockFetch({
+              runs: [makeRun({ id: 500 })],
+              artifactsByRun: { 500: { artifacts: [art] } },
+              redirects: { [String(art.archive_download_url)]: { status: 302, location: blobUrl } },
+              blobs: { [blobUrl]: goodZip },
+            })
+            const mainPushRes = yield* fetchFromMain({
+              kind: "lean",
+              repo: REPO,
+              event: "push",
+              ref: "refs/heads/main",
+              headSha: HEAD_SHA,
+              baseSha: BASE_SHA,
+              leanKey,
+              dest: join(dir, "main-push-lean.json"),
+              token: "tok",
+              fetchFn: mainPushFetch,
+              log: () => {},
+            })
+            assert.equal(mainPushRes.hit, false)
+            assert.equal(mainPushRequests.length, 0)
+
+            const failedReport = new TextEncoder().encode(
+              JSON.stringify({ status: "failed", lean: "4.34.1", input_sha256: {}, source_sha256: {} }),
+            )
+            const badZips: readonly (readonly [string, Uint8Array])[] = [
+              [
+                "wrong-key",
+                buildZip([
+                  { name: "manifest.json", data: JSON.stringify({ schema: 1, key: `4.34.1-${KEY_B}`, sha256: sha256(validReport) }) },
+                  { name: "lean.json", data: validReport },
+                ]),
+              ],
+              [
+                "wrong-digest",
+                buildZip([
+                  { name: "manifest.json", data: JSON.stringify({ schema: 1, key: leanKey, sha256: KEY_B }) },
+                  { name: "lean.json", data: validReport },
+                ]),
+              ],
+              [
+                "failed-status",
+                buildZip([
+                  { name: "manifest.json", data: JSON.stringify({ schema: 1, key: leanKey, sha256: sha256(failedReport) }) },
+                  { name: "lean.json", data: failedReport },
+                ]),
+              ],
+              [
+                "extra-file",
+                buildZip([
+                  { name: "manifest.json", data: JSON.stringify({ schema: 1, key: leanKey, sha256: sha256(validReport) }) },
+                  { name: "lean.json", data: validReport },
+                  { name: "extra.txt", data: "x" },
+                ]),
+              ],
+            ]
+
+            for (const [label, badZip] of badZips) {
+              const preserved = join(dir, `preserved-${label}.json`)
+              writeFileSync(preserved, "{\"keep\":true}", "utf8")
+              const badArt = makeArtifact(badZip, { id: 910, name: "proof-verdicts-lean-1" })
+              const badBlob = `https://blob.example.test/lean-${label}.zip`
+              const { fetchFn: badFetch } = createMockFetch({
+                runs: [makeRun({ id: 500 })],
+                artifactsByRun: { 500: { artifacts: [badArt] } },
+                redirects: { [String(badArt.archive_download_url)]: { status: 302, location: badBlob } },
+                blobs: { [badBlob]: badZip },
+              })
+              const badRes = yield* fetchFromMain({
+                kind: "lean",
+                repo: REPO,
+                event: "pull_request",
+                ref: "refs/pull/9/merge",
+                headSha: HEAD_SHA,
+                baseSha: BASE_SHA,
+                headRepo: REPO,
+                leanKey,
+                dest: preserved,
+                token: "tok",
+                fetchFn: badFetch,
+                log: () => {},
+              })
+              assert.equal(badRes.hit, false, `expected lean refusal for ${label}`)
+              assert.equal(readFileSync(preserved, "utf8"), "{\"keep\":true}", `${label} must not disturb existing dest`)
+            }
+          }),
+        ),
+      ),
+    ))
+
+  test("locks ci.yml lean build command and env to LEAN_KEY_VERSION", () =>
+    Effect.runPromise(
+      checkProperty("lean-build-command-key-version-lock", [1], () =>
+        Effect.sync(() => {
+          assert.equal(
+            LEAN_KEY_VERSION,
+            "norn-lean-key/v1",
+            "LEAN_KEY_VERSION changed; update this lock alongside the ci.yml lean build command",
+          )
+
+          const ciRaw = readFileSync(join(REPO_ROOT, ".github/workflows/ci.yml"), "utf8")
+          const ci = Bun.YAML.parse(ciRaw) as {
+            readonly env?: Record<string, unknown>
+            readonly defaults?: Record<string, unknown>
+            readonly jobs: Record<
+              string,
+              {
+                readonly name?: string
+                readonly "runs-on"?: string
+                readonly permissions?: Record<string, unknown>
+                readonly outputs?: Record<string, unknown>
+                readonly env?: Record<string, unknown>
+                readonly defaults?: Record<string, unknown>
+                readonly steps?: readonly Record<string, unknown>[]
+              }
+            >
+          }
+
+          assert.equal(ci.env, undefined)
+          assert.equal(ci.defaults, undefined)
+
+          const leanJob = ci.jobs.lean
+          assert.ok(leanJob, "ci.yml must define jobs.lean")
+          assert.equal(leanJob.name, "lean")
+          assert.equal(leanJob["runs-on"], "ubuntu-24.04")
+          assert.equal(leanJob.defaults, undefined)
+          assert.deepEqual(leanJob.permissions, { contents: "read", actions: "read" })
+          assert.deepEqual(leanJob.env, {
+            LEAN_VERSION: "4.34.1",
+            LEAN_DIGEST: "47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4",
+          })
+          assert.equal(leanJob.outputs?.outcome, "${{ steps.digests.outputs.outcome }}")
+
+          const steps = leanJob.steps ?? []
+          const keyStep = steps.find(step => step.id === "lean-key")
+          assert.ok(keyStep, "lean job must define lean-key step")
+          const keyRun = String(keyStep.run ?? "")
+          for (const flag of ['--root "$PWD"', '--version "$LEAN_VERSION"', '--digest "$LEAN_DIGEST"']) {
+            assert.ok(keyRun.includes(flag), `lean-key step must pass ${flag}`)
+          }
+
+          const fetchStep = steps.find(step => step.id === "reuse-lean")
+          assert.ok(fetchStep, "lean job must define reuse-lean step")
+          assert.equal(fetchStep.if, "${{ github.event_name == 'pull_request' }}")
+          assert.equal(String(fetchStep.run ?? "").includes("--kind lean"), true)
+          assert.equal(String(fetchStep.run ?? "").includes('--lean-key "$LEAN_KEY"'), true)
+
+          for (const stepName of [
+            "Install checksum-pinned Lean",
+            "Prepare the locked Lean proof libraries",
+            "Check composition theorems and their axioms",
+          ]) {
+            const step = steps.find(s => s.name === stepName)
+            assert.ok(step, `lean job must define ${stepName}`)
+            assert.equal(step.if, "steps.reuse-lean.outputs.hit != 'true'")
+            assert.equal(step.env, undefined, `${stepName} must not add unhashed env overrides under ${LEAN_KEY_VERSION}`)
+          }
+
+          const checkStep = steps.find(s => s.name === "Check composition theorems and their axioms")
+          assert.equal(
+            String(checkStep?.run ?? "").includes('verification/assurance/check.sh "$RUNNER_TEMP/assurance-libs"'),
+            true,
+          )
+
+          const digestsStep = steps.find(step => step.id === "digests")
+          assert.ok(digestsStep, "lean job must define digests step")
+          assert.deepEqual(digestsStep.env, {
+            REUSE_HIT: "${{ steps.reuse-lean.outputs.hit }}",
+          })
+          const digestsLines = String(digestsStep.run ?? "")
+            .split("\n")
+            .map(line => line.trim())
+            .filter(line => line.length > 0)
+          assert.deepEqual(digestsLines, [
+            "set -euo pipefail",
+            "outcome=proved",
+            'if [[ "$REUSE_HIT" == "true" ]]; then',
+            "outcome=cached",
+            "fi",
+            'echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"',
+            'echo "report=$(sha256sum "$RUNNER_TEMP/lean.json" | cut -d \' \' -f1)" >> "$GITHUB_OUTPUT"',
+            'echo "outcome=$outcome" >> "$GITHUB_OUTPUT"',
+          ])
+
+          const assuranceSteps = ci.jobs.assurance?.steps ?? []
+          const reportStep = assuranceSteps.find(
+            s => typeof s.run === "string" && s.run.includes("verification/engine/report.py"),
+          )
+          assert.ok(reportStep, "assurance job must invoke verification/engine/report.py")
+          assert.equal((reportStep.env as Record<string, unknown> | undefined)?.LEAN_OUTCOME, "${{ needs.lean.outputs.outcome }}")
+          assert.equal(String(reportStep.run ?? "").includes('"$LEAN_OUTCOME"'), true)
         }),
       ),
     ))
