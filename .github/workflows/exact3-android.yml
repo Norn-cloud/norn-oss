@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [release]
+        profile: [release, host-dev]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -54,7 +54,7 @@ jobs:
                  '-p', 'exact-android', '--target', 'aarch64-linux-android']
           for feature in recipe['features']: cmd += ['--features', feature]
           subprocess.run(cmd, env=env, check=True)
-          subprocess.run([ndk + 'llvm-strip', '--strip-unneeded', '-o', str(out / 'libexact_android.so'),
+          subprocess.run([ndk + 'llvm-strip', '--strip-debug', '-o', str(out / 'libexact_android.so'),
                           f'target/aarch64-linux-android/{profile}/libexact_android.so'], check=True)
           PY
           python3 "$RUNNER_TEMP/host.py" ${{ matrix.profile }}
