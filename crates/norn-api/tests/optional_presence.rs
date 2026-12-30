@@ -305,9 +305,8 @@ fn check(olds: &[Option<i64>]) -> Result<(), Failure> {
                         } else if seen {
                             assert_eq!(told, BTreeSet::from([None]), "{label} {cleared}");
                         } else {
-                            assert_eq!(told.len(), 1, "{label} {cleared} {told:?}");
-                            assert!(!told.contains(&None), "{label} {cleared}");
-                            assert_ne!(told, refused(), "{label} {cleared}");
+                            let broken = BTreeSet::from([Some("law.violated".to_owned())]);
+                            assert_eq!(told, broken, "{label} {cleared}");
                         }
                     }
                 }

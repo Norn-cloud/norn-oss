@@ -271,11 +271,13 @@ impl World {
                 object_type,
                 law,
                 decides,
-                ..
+                presence,
             } = governing;
             let mut paths = BTreeSet::new();
             each_op(&law.payload.program, &mut |op| {
-                if let Op::Read { path } | Op::Exists { path } = op {
+                if let Op::Read { path } | Op::Exists { path } = op
+                    && !presence.contains(path)
+                {
                     paths.insert(path.clone());
                 }
             });

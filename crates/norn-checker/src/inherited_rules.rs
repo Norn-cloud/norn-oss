@@ -392,6 +392,15 @@ impl RuleContracts {
     }
 
     #[must_use]
+    pub fn unread_of(&self, name: &ObjectTypeName) -> Vec<UnreadRule> {
+        let mut own = AddedRules::default();
+        for invariant in self.invariants.get(name).into_iter().flatten() {
+            own.hold(name.as_str(), invariant, name);
+        }
+        own.unread
+    }
+
+    #[must_use]
     pub fn invariants_above(&self, child: &ObjectTypeName) -> AddedRules {
         let mut added = AddedRules::default();
         for ancestor in self.ancestors(child).into_iter().rev() {
