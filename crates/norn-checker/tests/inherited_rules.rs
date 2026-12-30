@@ -71,7 +71,7 @@ fn invariant(tc: &TestCase) -> Option<Declared> {
 fn tree(tc: &TestCase) -> Tree {
     let types = (0..TYPES.len())
         .map(|at| {
-            let parents = (0..at).map(Some).chain([None]).collect();
+            let parents: Vec<_> = (0..at).map(Some).chain([None]).collect();
             Type {
                 parent: tc.draw(gs::sampled_from(parents)),
                 implements: some_below(tc, INTERFACES.len()),
