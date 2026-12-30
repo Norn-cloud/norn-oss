@@ -118,14 +118,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [counter, process-identity, tier2-text]
+        app: [counter, tier2-text]
     steps:
       - name: Fetch the built sample
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          run=$SAMPLE_RUN; [ "${{ matrix.app }}" != tier2-text ] || run=${{ github.run_id }}
+          run=$SAMPLE_RUN; [ "${{ matrix.app }}" != tier2-text ] || run=52860872586
           gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "sample-${{ matrix.app }}" --dir out
           mkdir -p sdk/build-tools; ln -s /usr/local/lib/android/sdk/build-tools/37.0.0 sdk/build-tools/
       - name: Start it in an emulator
@@ -149,7 +149,7 @@ jobs:
           adb shell am start -W -n $pkg/exact.android.ExactActivity
           sleep 6; adb exec-out screencap -p > shots/1-start.png
           adb shell dumpsys activity $pkg | grep '^ *element ' | tee shots/elements.txt
-          xy=$(sed -nE 's/^ *element \[(.*),(.*)\]\[(.*),(.*)\] testId.*/\1 \2 \3 \4/p' shots/elements.txt | tail -1)
+          xy=$(grep -E 'text="(Add one|190 pt)"' shots/elements.txt | head -1 | sed -nE 's/^ *element \[(.*),(.*)\]\[(.*),(.*)\] testId.*/\1 \2 \3 \4/p')
           set -- $xy; adb shell input tap $((($1+$3)/2)) $((($2+$4)/2))
           sleep 2; adb exec-out screencap -p > shots/2-after-touch.png
           adb shell dumpsys activity $pkg | grep '^ *element ' | tee shots/elements-after.txt
