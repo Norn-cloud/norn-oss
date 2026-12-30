@@ -274,7 +274,7 @@ export const cancelLine = Norn.action(business, {
   id: "cancel_line",
   pins: { line: OrderLine, order: Order },
   input: { quantity: Moved, reason: T.text({ maxBytes: 240 }) },
-  refusal: [MissingValue, OrderNotOpen, OwnOrder, LineMismatch, MoreThanOrdered, AlreadyBilled, SettlesReturn],
+  refusal: [MissingValue, OrderNotOpen, OwnOrder, LineMismatch, MoreThanOrdered, AlreadyBilled],
   decide: ctx => {
     const value = E.max(E.round(ctx.line.unit_price * E.max(ctx.line.quantity - ctx.line.cancelled, zero), 2, "half_even") - E.round(ctx.line.unit_price * E.max(ctx.line.quantity - ctx.line.cancelled - ctx.input.quantity, zero), 2, "half_even"), E.dec("0.00"))
     return {
@@ -285,7 +285,6 @@ export const cancelLine = Norn.action(business, {
         Norn.refuseIf(ctx.line.document.code !== ctx.order.code, LineMismatch),
         Norn.refuseIf(ctx.line.delivered + ctx.line.cancelled + ctx.input.quantity > ctx.line.quantity, MoreThanOrdered),
         Norn.refuseIf(ctx.order.billed + E.div((ctx.order.total - ctx.order.cancelled_amount - value) * ctx.order.discount_bps, 10000, { scale: 2, rounding: "half_even" }) > ctx.order.total - ctx.order.cancelled_amount - value, AlreadyBilled),
-        Norn.refuseIf(ctx.order.covered > E.dec("0.00") && ctx.order.billed + ctx.order.covered + E.div((ctx.order.total - ctx.order.cancelled_amount - value) * ctx.order.discount_bps, 10000, { scale: 2, rounding: "half_even" }) > ctx.order.total - ctx.order.cancelled_amount - value, SettlesReturn),
       ],
       write: {
         line: { cancelled: ctx.line.cancelled + ctx.input.quantity },
@@ -302,11 +301,12 @@ export const NotAllDelivered = Norn.refusal(business, { code: "not_all_delivered
 export const completeOrder = Norn.action(business, {
   id: "complete_order",
   pins: { order: Order },
-  refusal: [OrderNotOpen, NotAllDelivered],
+  refusal: [OrderNotOpen, NotAllDelivered, SettlesReturn],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.order.status !== "promised", OrderNotOpen),
       Norn.refuseIf(ctx.order.open_lines > 0 || ctx.order.deliveries === 0, NotAllDelivered),
+      Norn.refuseIf(ctx.order.covered > E.dec("0.00") && ctx.order.billed + ctx.order.covered + E.div((ctx.order.total - ctx.order.cancelled_amount) * ctx.order.discount_bps, 10000, { scale: 2, rounding: "half_even" }) > ctx.order.total - ctx.order.cancelled_amount, SettlesReturn),
     ],
     write: { order: { status: "fulfilled" } },
   }),

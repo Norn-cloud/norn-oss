@@ -569,7 +569,8 @@ export const acceptCount = Norn.action(business, {
     const more = ctx.count.counted > ctx.count.expected
     const difference = E.max(E.max(ctx.count.counted, ctx.count.expected) - E.min(ctx.count.counted, ctx.count.expected), zero)
     const value = E.if(!more && difference >= ctx.stock.quantity, ctx.stock.stock_cost,
-      E.min(maxCost, E.round(ctx.stock.stock_cost * E.min(E.div(difference, E.max(ctx.stock.quantity, smallest), { scale: 9, rounding: "half_even" }), farthest), 6, "half_even")))
+      E.min(maxCost, E.if(more, E.round(ctx.stock.stock_cost * E.min(E.div(difference, E.max(ctx.stock.quantity, smallest), { scale: 9, rounding: "half_even" }), farthest), 6, "half_even"),
+        E.round(ctx.stock.stock_cost * E.min(E.div(difference, E.max(ctx.stock.quantity, smallest), { scale: 12, rounding: "half_even" }), whole), 6, "half_even"))))
     return {
       refuse: [
         Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),

@@ -1,5 +1,5 @@
 import { E, Norn, T } from "@norn/authoring/v2"
-import { Actor, business, Code, Cost, cost, Inactive, Key, MissingValue, Moved, NotYet, When } from "./base.ts"
+import { Actor, business, Code, Cost, cost, Inactive, Key, MissingValue, Moment, Moved, NotYet, When } from "./base.ts"
 import { BookValue } from "./books.ts"
 import { Party } from "./parties.ts"
 import { AlreadyReversed, CostTooHigh, Item, maxCost, maxQuantity, Movement, NotEnoughStock, smallest, Stock, StockBlocked, StockFull, whole, zero } from "./stock.ts"
@@ -74,6 +74,7 @@ export const Production = Norn.object(business, {
     materials: T.int({ lo: 0, hi: 100000 }),
     recipe_version: T.int({ lo: 0, hi: 1000000000 }),
     works: T.int({ lo: 0, hi: 100000 }),
+    works_open: T.int({ lo: 0, hi: 100000 }),
     parts_needed: T.int({ lo: 0, hi: 1000 }),
     parts_planned: T.int({ lo: 0, hi: 1000 }),
     parts_open: T.int({ lo: 0, hi: 1000 }),
@@ -84,6 +85,7 @@ export const Production = Norn.object(business, {
   invariants: { weight_adds_up: row => row.weight_out + row.weight_lost <= row.weight_in },
   lifecycle: { states: ["open", "finished", "scrapped", "cancelled"], initial: "open", endings: { finished: "completed", scrapped: "breached_visible", cancelled: "cancelled" } },
 })
+export const WorkOpen = Norn.refusal(business, { code: "work_open", status: "precondition", message: "Confirm or drop the stated work costs first." })
 export const ProductionClosed = Norn.refusal(business, { code: "production_closed", status: "conflict", message: "This production is not in a state that allows this." })
 export const NotThisProduct = Norn.refusal(business, { code: "not_this_product", status: "precondition", message: "This stock has another item, owner or currency." })
 export const WeightGained = Norn.refusal(business, { code: "weight_gained", status: "precondition", message: "The weights do not fit the quantities, more weight came out than went in, or a loss or another amount than planned has no reason." })
@@ -101,7 +103,7 @@ export const openProduction = Norn.action(business, {
     refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue), Norn.refuseIf(!ctx.product.active || !ctx.maker.active || ctx.product.kind === "service", Inactive)],
     write: { production: {
       product: ctx.product, maker: ctx.maker, code: ctx.input.code, product_code: ctx.product.code, product_unit: ctx.product.unit, maker_code: ctx.maker.code, planned: ctx.input.planned, made: zero, cost_so_far: zero,
-      cost_currency: ctx.input.cost_currency, weight_unit: ctx.input.weight_unit, weight_in: zero, weight_out: zero, weight_lost: zero, loss_reason: "", materials: 0, recipe_version: ctx.product.recipe_version, works: 0, parts_needed: ctx.product.recipe_parts, parts_planned: 0, parts_open: 0, opened_by: ctx.actor.id, status: "open",
+      cost_currency: ctx.input.cost_currency, weight_unit: ctx.input.weight_unit, weight_in: zero, weight_out: zero, weight_lost: zero, loss_reason: "", materials: 0, works_open: 0, recipe_version: ctx.product.recipe_version, works: 0, parts_needed: ctx.product.recipe_parts, parts_planned: 0, parts_open: 0, opened_by: ctx.actor.id, status: "open",
     } },
   }),
 })
@@ -192,12 +194,13 @@ export const finishProduction = Norn.action(business, {
   pins: { production: Production, stock: Stock, maker: Party },
   produces: { movement: Movement },
   input: { code: Key, made: Moved, weight_out: Weight, loss_reason: Production.properties.loss_reason, happened_at: When },
-  refusal: [MissingValue, NotYet, ProductionClosed, NotThisProduct, NotTheRecipe, WeightGained, StockBlocked, StockFull, CostTooHigh],
+  refusal: [MissingValue, NotYet, ProductionClosed, WorkOpen, NotThisProduct, NotTheRecipe, WeightGained, StockBlocked, StockFull, CostTooHigh],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
       Norn.refuseIf(E.orElse(ctx.input.happened_at, ctx.now) > ctx.now, NotYet),
       Norn.refuseIf(ctx.production.status !== "open", ProductionClosed),
+      Norn.refuseIf(ctx.production.works_open > 0, WorkOpen),
       Norn.refuseIf(ctx.production.materials === 0, ProductionClosed),
       Norn.refuseIf(ctx.maker.code !== ctx.production.maker_code || ctx.stock.owner.code !== ctx.maker.code || ctx.stock.item.code !== ctx.production.product_code || ctx.stock.cost_currency !== ctx.production.cost_currency, NotThisProduct),
       Norn.refuseIf((ctx.production.parts_planned < ctx.production.parts_needed || ctx.production.parts_open > 0) && E.len(E.trim(ctx.input.loss_reason)) === 0, NotTheRecipe),
@@ -264,11 +267,12 @@ export const scrapProduction = Norn.action(business, {
   pins: { production: Production },
   produces: { value: BookValue },
   input: { amount: T.decimal({ scale: 6, lo: "0.000000", hi: "10000000000.000000" }), reason: Production.properties.loss_reason },
-  refusal: [MissingValue, ProductionClosed, NotTheSpent],
+  refusal: [MissingValue, ProductionClosed, WorkOpen, NotTheSpent],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.reason)) === 0, MissingValue),
       Norn.refuseIf(ctx.production.status !== "open", ProductionClosed),
+      Norn.refuseIf(ctx.production.works_open > 0, WorkOpen),
       Norn.refuseIf(ctx.production.materials === 0 && ctx.production.works === 0, ProductionClosed),
       Norn.refuseIf(Norn.declassify(ctx.input.amount !== ctx.production.cost_so_far, "business.cost", "stated_is_spent"), NotTheSpent),
     ],
@@ -293,36 +297,66 @@ export const WorkCost = Norn.object(business, {
     amount: T.protected(cost, Cost),
     cost_currency: T.currency(),
     evidence: Key,
-    reversed: T.bool(),
+    happened_at: Moment,
     recorded_by: Actor,
+    confirmed_by: T.option(Actor),
   },
   links: { production: T.link(Production, "one") },
   unique: [["code"]],
+  lifecycle: { states: ["stated", "confirmed", "undone", "dropped"], initial: "stated", endings: { undone: "breached_visible", dropped: "cancelled" } },
 })
 const WorkPaid = T.decimal({ scale: 6, lo: "0.000001", hi: "10000000000.000000" })
+export const WorkDecided = Norn.refusal(business, { code: "work_decided", status: "conflict", message: "This work cost is not in a state that allows this." })
 export const addWorkCost = Norn.action(business, {
   id: "add_work_cost",
   pins: { production: Production },
-  produces: { work: WorkCost, value: BookValue },
+  produces: { work: WorkCost },
   input: { code: Key, amount: WorkPaid, evidence: Key, happened_at: When },
-  refusal: [MissingValue, NotYet, ProductionClosed, NotTheMaker, CostTooHigh],
+  refusal: [MissingValue, NotYet, ProductionClosed, NotTheMaker],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.evidence)) === 0, MissingValue),
       Norn.refuseIf(E.orElse(ctx.input.happened_at, ctx.now) > ctx.now, NotYet),
       Norn.refuseIf(ctx.production.status !== "open" || ctx.production.works >= 100000, ProductionClosed),
       Norn.refuseIf(ctx.production.opened_by !== ctx.actor.id, NotTheMaker),
+    ],
+    write: {
+      production: { works: E.min(ctx.production.works + 1, 100000), works_open: E.min(ctx.production.works_open + 1, 100000) },
+      work: { production: ctx.production, code: ctx.input.code, production_code: ctx.production.code, amount: ctx.input.amount, cost_currency: ctx.production.cost_currency, evidence: ctx.input.evidence, happened_at: E.orElse(ctx.input.happened_at, ctx.now), recorded_by: ctx.actor.id, confirmed_by: null, status: "stated" },
+    },
+  }),
+})
+export const confirmWorkCost = Norn.action(business, {
+  id: "confirm_work_cost",
+  pins: { work: WorkCost, production: Production },
+  produces: { value: BookValue },
+  input: { amount: WorkPaid },
+  refusal: [ProductionClosed, WorkDecided, NotTheSpent, CostTooHigh],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(ctx.production.status !== "open", ProductionClosed),
+      Norn.refuseIf(ctx.work.status !== "stated" || ctx.work.production_code !== ctx.production.code, WorkDecided),
+      Norn.refuseIf(Norn.declassify(ctx.input.amount !== ctx.work.amount, "business.cost", "stated_is_spent"), NotTheSpent),
       Norn.refuseIf(Norn.declassify(ctx.production.cost_so_far + ctx.input.amount > maxCost, "business.cost", "stock_cost_limit"), CostTooHigh),
     ],
     write: {
-      production: { works: E.min(ctx.production.works + 1, 100000), cost_so_far: E.min(ctx.production.cost_so_far + ctx.input.amount, maxCost) },
-      work: { production: ctx.production, code: ctx.input.code, production_code: ctx.production.code, amount: ctx.input.amount, cost_currency: ctx.production.cost_currency, evidence: ctx.input.evidence, reversed: false, recorded_by: ctx.actor.id },
+      work: { status: "confirmed", confirmed_by: ctx.actor.id },
+      production: { works_open: E.max(ctx.production.works_open - 1, 0), cost_so_far: E.min(ctx.production.cost_so_far + ctx.input.amount, maxCost) },
       value: {
-        observation_id: ctx.input.code, source_system: "making", source_record: ctx.input.code, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), observed_at: ctx.now, observable_property: "work_cost", payload_digest: ctx.input.evidence,
+        observation_id: ctx.work.code, source_system: "making", source_record: ctx.work.code, occurred_at: ctx.work.happened_at, observed_at: ctx.now, observable_property: "work_cost", payload_digest: ctx.work.evidence,
         amount: ctx.input.amount, currency_code: ctx.production.cost_currency, stated_by: ctx.actor.id, owner_code: ctx.production.maker_code, item_code: ctx.production.product_code,
         provider_code: ctx.production.maker_code, receiver_code: ctx.production.maker_code, action: "consume", is_reversal: false, reverses_code: "", event: "production_work",
       },
     },
+  }),
+})
+export const dropWorkCost = Norn.action(business, {
+  id: "drop_work_cost",
+  pins: { work: WorkCost, production: Production },
+  refusal: [ProductionClosed, WorkDecided],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.production.status !== "open", ProductionClosed), Norn.refuseIf(ctx.work.status !== "stated" || ctx.work.production_code !== ctx.production.code, WorkDecided)],
+    write: { work: { status: "dropped" }, production: { works: E.max(ctx.production.works - 1, 0), works_open: E.max(ctx.production.works_open - 1, 0) } },
   }),
 })
 export const undoWorkCost = Norn.action(business, {
@@ -330,17 +364,16 @@ export const undoWorkCost = Norn.action(business, {
   pins: { work: WorkCost, production: Production },
   produces: { value: BookValue },
   input: { code: Key, amount: WorkPaid },
-  refusal: [MissingValue, ProductionClosed, NotTheMaker, AlreadyReversed, NotTheSpent],
+  refusal: [MissingValue, ProductionClosed, WorkDecided, NotTheSpent],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
       Norn.refuseIf(ctx.production.status !== "open", ProductionClosed),
-      Norn.refuseIf(ctx.production.opened_by !== ctx.actor.id, NotTheMaker),
-      Norn.refuseIf(ctx.work.reversed || ctx.work.production_code !== ctx.production.code, AlreadyReversed),
+      Norn.refuseIf(ctx.work.status !== "confirmed" || ctx.work.production_code !== ctx.production.code, WorkDecided),
       Norn.refuseIf(Norn.declassify(ctx.input.amount !== ctx.work.amount, "business.cost", "stated_is_spent"), NotTheSpent),
     ],
     write: {
-      work: { reversed: true },
+      work: { status: "undone" },
       production: { works: E.max(ctx.production.works - 1, 0), cost_so_far: E.max(ctx.production.cost_so_far - ctx.input.amount, zero) },
       value: {
         observation_id: ctx.input.code, source_system: "making", source_record: ctx.input.code, occurred_at: ctx.now, observed_at: ctx.now, observable_property: "work_cost", payload_digest: ctx.work.evidence,

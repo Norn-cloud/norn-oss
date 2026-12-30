@@ -134,26 +134,33 @@
   {
    "operation": "mantle.account.FinancialAccountServices.disburse#FinancialAccount",
    "says": "${responseMessage}",
-   "state": "impossible",
-   "why": "The engine refuses an action whose record does not exist."
+   "state": "handled",
+   "in": [
+    "send_payout",
+    "pay_bill",
+    "money_back"
+   ],
+   "why": "A payout needs enough money in the account."
   },
   {
    "operation": "mantle.account.FinancialAccountServices.checkCreate#InvoiceItemTrans",
    "says": "Financial Account organization ${organizationPartyId} is not a party to invoice ${invoiceId}",
    "state": "handled",
    "in": [
-    "record_payment",
-    "pay_at_till"
-   ]
+    "pay_bill",
+    "apply_payment"
+   ],
+   "why": "The payment and the invoice must have the same two parties."
   },
   {
    "operation": "mantle.account.FinancialAccountServices.checkCreate#InvoiceItemTrans",
    "says": "Financial Account owner ${ownerPartyId} is not a party to invoice ${invoiceId}",
    "state": "handled",
    "in": [
-    "record_payment",
-    "pay_at_till"
-   ]
+    "pay_bill",
+    "apply_payment"
+   ],
+   "why": "The payment and the invoice must have the same two parties."
   },
   {
    "operation": "mantle.account.FinancialAccountServices.checkCreate#PaymentTrans",
@@ -293,11 +300,8 @@
   {
    "operation": "mantle.account.InvoiceServices.adjust#Invoice",
    "says": "Cannot adjust invoice ${invoiceId}, adjustment total ${adjustTotal} is greater than unpaid total ${invTotal.unpaidTotal}",
-   "state": "handled",
-   "in": [
-    "issue_credit_note"
-   ],
-   "why": "An issued invoice never changes. A later charge is a new invoice and a reduction is a credit note."
+   "state": "out",
+   "why": "A paid invoice can still be credited. What was paid too much is then owed back."
   },
   {
    "operation": "mantle.account.InvoiceServices.create#SalesShipmentInvoices",
@@ -341,11 +345,8 @@
   {
    "operation": "mantle.account.InvoiceServices.reverse#Invoice",
    "says": "Cannot reverse invoice ${invoiceId} because it is already applied",
-   "state": "handled",
-   "in": [
-    "discard_invoice",
-    "issue_credit_note"
-   ]
+   "state": "out",
+   "why": "A paid invoice can still be credited. What was paid too much is then owed back."
   },
   {
    "operation": "mantle.account.InvoiceServices.create#InvoiceItemDetail",
@@ -2011,10 +2012,10 @@
    "says": "Tried to return total more than is returnable for non-product item; total billed ${ec.l10n.format(invoiceTotal, '#,##0.00')}, already returned ${ec.l10n.format(returnedTotal, '#,##0.00')} for Order It",
    "state": "handled",
    "in": [
-    "request_return",
-    "issue_return_credit"
+    "issue_credit_note",
+    "issue_order_credit"
    ],
-   "why": "The return is limited by what was delivered, the credit by the billed line."
+   "why": "Only goods are returned. A service or charge is credited, up to what was billed."
   },
   {
    "operation": "mantle.order.ReturnServices.cancel#ReturnItem",
@@ -2878,10 +2879,8 @@
   {
    "operation": "mantle.shipment.ShipmentServices.add#OrderPartToShipment",
    "says": "Cannot add Order Part to Shipment in status ${shipment.statusId}",
-   "state": "handled",
-   "in": [
-    "open_shipment"
-   ]
+   "state": "impossible",
+   "why": "A shipment names its order when it is opened."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.add#OrderPartToShipment",
@@ -2900,18 +2899,14 @@
   {
    "operation": "mantle.shipment.ShipmentServices.pickMove#ProductToContainer",
    "says": "No unpicked Shipment (Input or Scheduled) found assigned to Container ${toContainerId}",
-   "state": "handled",
-   "in": [
-    "deliver_sale"
-   ]
+   "state": "out",
+   "why": "Containers and picking belong to a warehouse add-on."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pickMove#ProductToContainer",
    "says": "Only ${(quantity - quantityToPick).toPlainString()} found to pick out of the ${quantity.toPlainString()} requested, ${quantityToPick.toPlainString()} should be returned to the shelf",
-   "state": "handled",
-   "in": [
-    "deliver_sale"
-   ]
+   "state": "out",
+   "why": "Containers and picking belong to a warehouse add-on."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pickMove#ShipmentProduct",
@@ -2946,10 +2941,8 @@
   {
    "operation": "mantle.shipment.ShipmentServices.pickMove#ShipmentProduct",
    "says": "Only ${quantityPicked?.toPlainString()} found to pick out of the ${quantity?.toPlainString()} requested, ${(quantity - quantityPicked)?.toPlainString()} should be returned to the shelf",
-   "state": "handled",
-   "in": [
-    "deliver_sale"
-   ]
+   "state": "out",
+   "why": "Containers and picking belong to a warehouse add-on."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.get#ShipmentProductByScan",

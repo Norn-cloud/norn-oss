@@ -2388,6 +2388,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "b90373bea701c3afc545936c529097fb",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -2405,6 +2407,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "b90373bea701c3afc545936c529097fb",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -2422,6 +2426,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
        "tax_position": 1,
        "kind": "allowance",
        "item_code": "",
@@ -2439,6 +2445,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "b90373bea701c3afc545936c529097fb",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -2456,6 +2464,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
        "tax_position": 1,
        "kind": "allowance",
        "item_code": "",
@@ -2473,6 +2483,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "b90373bea701c3afc545936c529097fb",
        "tax_position": 2,
        "kind": "item",
        "item_code": "",
@@ -2490,6 +2502,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
        "tax_position": 2,
        "kind": "charge",
        "item_code": "",
@@ -3064,8 +3078,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.post_allocation",
-   "idempotencyKey": "103-post_allocation",
+   "actionId": "business.post_settlement",
+   "idempotencyKey": "103-post_settlement",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3509,6 +3523,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "bf4f07f3b26c16a100c9093094298b4b",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3526,6 +3542,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "bf4f07f3b26c16a100c9093094298b4b",
        "tax_position": 1,
        "kind": "item",
        "item_code": "",
@@ -3715,6 +3733,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
        "tax_position": 1,
        "kind": "charge",
        "item_code": "",
@@ -4029,8 +4049,8 @@
   },
   {
    "op": "action",
-   "actionId": "business.post_allocation",
-   "idempotencyKey": "128-post_allocation",
+   "actionId": "business.post_settlement",
+   "idempotencyKey": "128-post_settlement",
    "actor": {
     "userId": "clerk",
     "roles": [

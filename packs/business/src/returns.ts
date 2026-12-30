@@ -35,6 +35,7 @@ export const Return = Norn.object(business, {
     amount: ReturnMoney,
     buyer_holds: T.bool(),
     settled_by: Key,
+    billed_line: Key,
     credited: ReturnMoney,
     replaced_by: Key,
     covered: ReturnMoney,
@@ -79,7 +80,7 @@ export const requestReturn = Norn.action(business, {
         provider: ctx.provider, receiver: ctx.receiver, order: ctx.order, line: ctx.line, code: ctx.input.code, kind: ctx.order.kind, order_code: ctx.order.code,
         line_code: ctx.line.row_id, item_code: ctx.line.item_code, reason: ctx.input.reason, wanted: ctx.input.wanted, condition: "unseen", due_at: ctx.input.due_at,
         quantity: ctx.input.quantity, accepted: zero, unit: ctx.line.unit, currency: null, currency_code: ctx.order.currency_code, amount: ctx.input.amount,
-        buyer_holds: ctx.line.arrived > zero && ctx.line.returned + ctx.input.quantity > ctx.line.delivered - ctx.line.arrived, settled_by: "", credited: E.dec("0.00"), replaced_by: "", covered: E.dec("0.00"), sent: false, requested_by: ctx.actor.id, approved_by: null, closing_reason: "", status: "requested",
+        buyer_holds: ctx.line.arrived > zero && ctx.line.returned + ctx.input.quantity > ctx.line.delivered - ctx.line.arrived, settled_by: "", billed_line: "", credited: E.dec("0.00"), replaced_by: "", covered: E.dec("0.00"), sent: false, requested_by: ctx.actor.id, approved_by: null, closing_reason: "", status: "requested",
       },
     },
   }),
@@ -100,6 +101,7 @@ export const approveReturn = Norn.action(business, {
 
 export const AlreadySent = Norn.refusal(business, { code: "already_sent", status: "conflict", message: "The buyer already sent these goods back. Receive all of them, and book what is missing as a loss." })
 
+export const NotAPart = Norn.refusal(business, { code: "not_a_part", status: "precondition", message: "Only goods the buyer has sent back arrive in parts. Record the last part as the receipt." })
 export const receiveReturn = Norn.action(business, {
   id: "receive_return",
   pins: { goods_return: Return, line: OrderLine, original: Movement, stock: Stock, provider: Party, receiver: Party },
@@ -114,19 +116,56 @@ export const receiveReturn = Norn.action(business, {
         Norn.refuseIf(E.orElse(ctx.input.happened_at, ctx.now) > ctx.now, NotYet),
         Norn.refuseIf(ctx.goods_return.status !== "promised" || ctx.goods_return.kind !== "sale", ReturnNotOpen),
         Norn.refuseIf(ctx.goods_return.buyer_holds, BuyerHolds),
-        Norn.refuseIf(ctx.goods_return.sent && ctx.input.quantity !== ctx.goods_return.quantity, AlreadySent),
+        Norn.refuseIf(ctx.goods_return.sent && ctx.goods_return.accepted + ctx.input.quantity !== ctx.goods_return.quantity, AlreadySent),
         Norn.refuseIf(ctx.line.row_id !== ctx.goods_return.line_code || ctx.original.line_code !== ctx.line.row_id || ctx.original.order_code !== ctx.goods_return.order_code || ctx.original.is_reversal || ctx.original.reason !== "sale" || ctx.original.owner_code !== ctx.receiver.code || ctx.original.item_code !== ctx.goods_return.item_code ||
           ctx.original.incoming || ctx.original.reversed || ctx.stock.item.code !== ctx.goods_return.item_code || ctx.stock.owner.code !== ctx.receiver.code ||
           ctx.stock.cost_currency !== ctx.original.cost_currency || ctx.provider.code !== ctx.goods_return.provider.code || ctx.receiver.code !== ctx.goods_return.receiver.code, LineMismatch),
-        Norn.refuseIf(ctx.input.quantity > ctx.goods_return.quantity || ctx.original.returned + ctx.input.quantity > ctx.original.quantity, NotReturnable),
+        Norn.refuseIf(ctx.goods_return.accepted + ctx.input.quantity > ctx.goods_return.quantity || ctx.original.returned + ctx.input.quantity > ctx.original.quantity, NotReturnable),
         Norn.refuseIf(ctx.stock.blocked !== (ctx.input.condition === "damaged"), WrongShelf),
         Norn.refuseIf(ctx.stock.quantity + ctx.input.quantity > maxQuantity, StockFull),
         Norn.refuseIf(Norn.declassify(ctx.stock.stock_cost + back > maxCost, "business.cost", "stock_cost_limit"), CostTooHigh),
       ],
       write: {
-        goods_return: { status: "fulfilled", accepted: ctx.input.quantity, condition: ctx.input.condition },
+        goods_return: { status: "fulfilled", accepted: E.min(ctx.goods_return.accepted + ctx.input.quantity, maxQuantity), condition: ctx.input.condition },
         original: { returned: E.min(ctx.original.returned + ctx.input.quantity, ctx.original.quantity), returned_cost: E.min(ctx.original.returned_cost + back, maxCost) },
-        line: { returned: E.max(ctx.line.returned - (ctx.goods_return.quantity - ctx.input.quantity), zero) },
+        line: { returned: E.max(ctx.line.returned - (ctx.goods_return.quantity - ctx.goods_return.accepted - ctx.input.quantity), zero) },
+        stock: { quantity: E.min(ctx.stock.quantity + ctx.input.quantity, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + back, maxCost), last_change: ctx.input.code },
+        movement: {
+          provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, code: ctx.input.code, action: "transfer_ownership", reason: "customer_return",
+          incoming: true, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null, moved_cost: back, cost_currency: ctx.stock.cost_currency,
+          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: "", weight: zero, order_code: ctx.goods_return.order_code, line_code: ctx.goods_return.line_code, shipment_code: "", recorded_by: ctx.actor.id,
+        },
+      },
+    }
+  },
+})
+
+export const receiveReturnPart = Norn.action(business, {
+  id: "receive_return_part",
+  pins: { goods_return: Return, line: OrderLine, original: Movement, stock: Stock, provider: Party, receiver: Party },
+  produces: { movement: Movement },
+  input: { code: Key, quantity: Moved, condition: T.enum(["good", "damaged"]), happened_at: When },
+  refusal: [MissingValue, NotYet, ReturnNotOpen, BuyerHolds, NotAPart, LineMismatch, NotReturnable, WrongShelf, StockFull, CostTooHigh],
+  decide: ctx => {
+    const back = E.if(ctx.original.returned + ctx.input.quantity === ctx.original.quantity, E.max(ctx.original.moved_cost - ctx.original.returned_cost, zero), E.min(E.max(ctx.original.moved_cost - ctx.original.returned_cost, zero), E.round(ctx.original.moved_cost * E.min(E.div(ctx.input.quantity, E.max(ctx.original.quantity, smallest), { scale: 12, rounding: "half_even" }), whole), 6, "half_even")))
+    return {
+      refuse: [
+        Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
+        Norn.refuseIf(E.orElse(ctx.input.happened_at, ctx.now) > ctx.now, NotYet),
+        Norn.refuseIf(ctx.goods_return.status !== "promised" || ctx.goods_return.kind !== "sale", ReturnNotOpen),
+        Norn.refuseIf(ctx.goods_return.buyer_holds, BuyerHolds),
+        Norn.refuseIf(!ctx.goods_return.sent || ctx.goods_return.accepted + ctx.input.quantity >= ctx.goods_return.quantity, NotAPart),
+        Norn.refuseIf(ctx.line.row_id !== ctx.goods_return.line_code || ctx.original.line_code !== ctx.line.row_id || ctx.original.order_code !== ctx.goods_return.order_code || ctx.original.is_reversal || ctx.original.reason !== "sale" || ctx.original.owner_code !== ctx.receiver.code || ctx.original.item_code !== ctx.goods_return.item_code ||
+          ctx.original.incoming || ctx.original.reversed || ctx.stock.item.code !== ctx.goods_return.item_code || ctx.stock.owner.code !== ctx.receiver.code ||
+          ctx.stock.cost_currency !== ctx.original.cost_currency || ctx.provider.code !== ctx.goods_return.provider.code || ctx.receiver.code !== ctx.goods_return.receiver.code, LineMismatch),
+        Norn.refuseIf(ctx.goods_return.accepted + ctx.input.quantity > ctx.goods_return.quantity || ctx.original.returned + ctx.input.quantity > ctx.original.quantity, NotReturnable),
+        Norn.refuseIf(ctx.stock.blocked !== (ctx.input.condition === "damaged"), WrongShelf),
+        Norn.refuseIf(ctx.stock.quantity + ctx.input.quantity > maxQuantity, StockFull),
+        Norn.refuseIf(Norn.declassify(ctx.stock.stock_cost + back > maxCost, "business.cost", "stock_cost_limit"), CostTooHigh),
+      ],
+      write: {
+        goods_return: { accepted: E.min(ctx.goods_return.accepted + ctx.input.quantity, maxQuantity) },
+        original: { returned: E.min(ctx.original.returned + ctx.input.quantity, ctx.original.quantity), returned_cost: E.min(ctx.original.returned_cost + back, maxCost) },
         stock: { quantity: E.min(ctx.stock.quantity + ctx.input.quantity, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + back, maxCost), last_change: ctx.input.code },
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, code: ctx.input.code, action: "transfer_ownership", reason: "customer_return",
@@ -259,28 +298,28 @@ export const issueReturnCredit = Norn.action(business, {
       Norn.refuseIf(ctx.goods_return.status !== "fulfilled", AlreadySettled),
       Norn.refuseIf(ctx.invoice.creditor.code !== ctx.goods_return.provider.code || ctx.invoice.debtor.code !== ctx.goods_return.receiver.code || ctx.invoice.currency_code !== ctx.goods_return.currency_code ||
         ctx.invoice.returns_code !== ctx.goods_return.code || ctx.original.order_code !== ctx.goods_return.order_code || ctx.billed_line.document.code !== ctx.original.code || ctx.billed_line.document.issuer_code !== ctx.original.issuer_code ||
-        ctx.billed_line.kind !== "item" || ctx.billed_line.item_code !== ctx.goods_return.item_code || ctx.billed_line.document.draft_code !== ctx.original.draft_code, LineMismatch),
+        ctx.billed_line.kind !== "item" || ctx.billed_line.item_code !== ctx.goods_return.item_code || ctx.billed_line.order_line !== ctx.goods_return.line_code || (ctx.goods_return.billed_line !== "" && ctx.goods_return.billed_line !== ctx.billed_line.row_id) || ctx.billed_line.document.draft_code !== ctx.original.draft_code, LineMismatch),
       Norn.refuseIf(ctx.credit_tax.document.code !== ctx.invoice.code || ctx.credit_tax.document.issuer_code !== ctx.invoice.issuer_code || ctx.credit_tax.document.draft_code !== ctx.invoice.draft_code || ctx.credit_tax.category !== ctx.billed_line.tax_category ||
         ctx.credit_tax.rate_bps !== ctx.billed_line.tax_rate_bps || ctx.credit_tax.base !== ctx.invoice.net_total || ctx.credit_tax.amount !== ctx.invoice.tax_total ||
-        (ctx.invoice.tax_total !== E.div(ctx.invoice.net_total * ctx.billed_line.tax_rate_bps, 10000, { scale: 2, rounding: "half_even" }) && ctx.invoice.tax_total !== ctx.original.tax_total - ctx.original.credited_tax), LineMismatch),
-      Norn.refuseIf((ctx.goods_return.credited + ctx.goods_return.covered + ctx.invoice.net_total) * ctx.goods_return.quantity > ctx.goods_return.amount * ctx.goods_return.accepted || ctx.billed_line.credited + ctx.invoice.net_total > ctx.billed_line.amount || (ctx.goods_return.settled_by === "" && ctx.billed_line.returned + ctx.goods_return.accepted > ctx.billed_line.quantity), NotReturnable),
+        ctx.invoice.tax_total !== (ctx.original.credited_amount - ctx.original.credited_tax + ctx.invoice.net_total === ctx.original.net_total ? ctx.original.tax_total - ctx.original.credited_tax : E.min(E.div(ctx.invoice.net_total * ctx.billed_line.tax_rate_bps, 10000, { scale: 2, rounding: "half_even" }), ctx.original.tax_total - ctx.original.credited_tax)), LineMismatch),
+      Norn.refuseIf((ctx.goods_return.credited + ctx.goods_return.covered + ctx.invoice.net_total) * ctx.goods_return.quantity > ctx.goods_return.amount * ctx.goods_return.accepted || ctx.billed_line.credited + ctx.billed_line.exchanged + ctx.invoice.net_total > ctx.billed_line.amount || (ctx.goods_return.billed_line === "" && ctx.billed_line.returned + ctx.goods_return.accepted > ctx.billed_line.quantity), NotReturnable),
       Norn.refuseIf(ctx.original.credited_amount + ctx.original.cards_value + ctx.invoice.amount > ctx.original.amount || ctx.original.credited_tax + ctx.invoice.tax_total > ctx.original.tax_total || ctx.original.credited_amount + ctx.invoice.net_total > ctx.original.net_total + ctx.original.credited_tax, MoreThanAgreed),
     ],
     write: {
-      billed_line: { credited: ctx.billed_line.credited + ctx.invoice.net_total, returned: ctx.goods_return.settled_by === "" ? E.min(ctx.billed_line.returned + ctx.goods_return.accepted, maxQuantity) : ctx.billed_line.returned },
+      billed_line: { credited: ctx.billed_line.credited + ctx.invoice.net_total, returned: ctx.goods_return.billed_line === "" ? E.min(ctx.billed_line.returned + ctx.goods_return.accepted, maxQuantity) : ctx.billed_line.returned },
       invoice: { status: "issued", draft_code: "", issued_by: ctx.actor.id, corrects: ctx.original, tax_date: ctx.original.tax_date },
       original: { credited_amount: E.round(ctx.original.credited_amount + ctx.invoice.amount, 2, "half_even"), credited_tax: ctx.original.credited_tax + ctx.invoice.tax_total },
-      goods_return: { settled_by: ctx.invoice.code, credited: ctx.goods_return.credited + ctx.invoice.net_total },
+      goods_return: { billed_line: ctx.billed_line.row_id, settled_by: ctx.invoice.code, credited: ctx.goods_return.credited + ctx.invoice.net_total },
     },
   }),
 })
 
 export const settleWithOrder = Norn.action(business, {
   id: "settle_with_order",
-  pins: { replacement: Order, goods_return: Return },
-  refusal: [AlreadySettled, LineMismatch, MoreThanAgreed],
+  pins: { replacement: Order, goods_return: Return, billed_line: InvoiceLine },
+  refusal: [NotReturnable, AlreadySettled, LineMismatch, MoreThanAgreed],
   decide: ctx => {
-    const value = E.div(ctx.goods_return.amount * ctx.goods_return.accepted, E.max(ctx.goods_return.quantity, smallest), { scale: 2, rounding: "half_even" }) - ctx.goods_return.credited
+    const value = E.min(ctx.billed_line.amount - ctx.billed_line.credited - ctx.billed_line.exchanged, E.div(ctx.goods_return.amount * ctx.goods_return.accepted, E.max(ctx.goods_return.quantity, smallest), { scale: 2, rounding: "half_even" }) - ctx.goods_return.credited)
     const room = ctx.replacement.total - ctx.replacement.cancelled_amount - ctx.replacement.billed - E.div((ctx.replacement.total - ctx.replacement.cancelled_amount) * ctx.replacement.discount_bps, 10000, { scale: 2, rounding: "half_even" })
     const covers = E.max(E.min(value, room), E.dec("0.00"))
     return {
@@ -288,24 +327,29 @@ export const settleWithOrder = Norn.action(business, {
         Norn.refuseIf(ctx.goods_return.status !== "fulfilled" || ctx.goods_return.replaced_by !== "" || ctx.goods_return.wanted !== "replacement" || ctx.replacement.settles_code !== "", AlreadySettled),
         Norn.refuseIf(ctx.replacement.kind !== ctx.goods_return.kind || ctx.replacement.code === ctx.goods_return.order_code || ctx.replacement.provider.code !== ctx.goods_return.receiver.code ||
           ctx.replacement.receiver.code !== ctx.goods_return.provider.code || ctx.replacement.currency_code !== ctx.goods_return.currency_code || (ctx.replacement.status !== "promised" && ctx.replacement.status !== "fulfilled"), LineMismatch),
+        Norn.refuseIf(ctx.billed_line.document.status !== "issued" || ctx.billed_line.document.kind !== "invoice" || ctx.billed_line.document.order_code !== ctx.goods_return.order_code || ctx.billed_line.order_line !== ctx.goods_return.line_code ||
+          (ctx.goods_return.billed_line !== "" && ctx.goods_return.billed_line !== ctx.billed_line.row_id), LineMismatch),
+        Norn.refuseIf(ctx.goods_return.billed_line === "" && ctx.billed_line.returned + ctx.goods_return.accepted > ctx.billed_line.quantity, NotReturnable),
         Norn.refuseIf(covers === E.dec("0.00"), MoreThanAgreed),
       ],
-      write: { goods_return: { replaced_by: ctx.replacement.code, covered: covers }, replacement: { settles_code: ctx.goods_return.code, covered: covers } },
+      write: { billed_line: { exchanged: ctx.billed_line.exchanged + covers, returned: ctx.goods_return.billed_line === "" ? E.min(ctx.billed_line.returned + ctx.goods_return.accepted, maxQuantity) : ctx.billed_line.returned }, goods_return: { billed_line: ctx.billed_line.row_id, replaced_by: ctx.replacement.code, covered: covers }, replacement: { settles_code: ctx.goods_return.code, covered: covers } },
     }
   },
 })
 
 export const releaseReplacement = Norn.action(business, {
   id: "release_replacement",
-  pins: { replacement: Order, goods_return: Return },
+  pins: { replacement: Order, goods_return: Return, billed_line: InvoiceLine },
   input: { amount: T.decimal({ scale: 2, lo: "0.01", hi: "10000000000.00" }) },
   refusal: [LineMismatch, MoreThanAgreed],
   decide: ctx => ({
     refuse: [
-      Norn.refuseIf(ctx.replacement.settles_code !== ctx.goods_return.code || ctx.goods_return.replaced_by !== ctx.replacement.code, LineMismatch),
-      Norn.refuseIf(ctx.input.amount > ctx.replacement.covered || ctx.input.amount > ctx.goods_return.covered, MoreThanAgreed),
+      Norn.refuseIf(ctx.replacement.settles_code !== ctx.goods_return.code || ctx.goods_return.replaced_by !== ctx.replacement.code || ctx.goods_return.billed_line !== ctx.billed_line.row_id, LineMismatch),
+      Norn.refuseIf(ctx.input.amount > ctx.replacement.covered || ctx.input.amount > ctx.goods_return.covered ||
+        (ctx.replacement.deliveries > 0 && ctx.replacement.covered - ctx.input.amount + ctx.replacement.billed + E.div((ctx.replacement.total - ctx.replacement.cancelled_amount) * ctx.replacement.discount_bps, 10000, { scale: 2, rounding: "half_even" }) < ctx.replacement.total - ctx.replacement.cancelled_amount), MoreThanAgreed),
     ],
     write: {
+      billed_line: { exchanged: E.max(ctx.billed_line.exchanged - ctx.input.amount, E.dec("0.00")) },
       goods_return: { replaced_by: ctx.input.amount === ctx.goods_return.covered ? "" : ctx.goods_return.replaced_by, covered: E.max(ctx.goods_return.covered - ctx.input.amount, E.dec("0.00")) },
       replacement: { settles_code: ctx.input.amount === ctx.replacement.covered ? "" : ctx.replacement.settles_code, covered: E.max(ctx.replacement.covered - ctx.input.amount, E.dec("0.00")) },
     },

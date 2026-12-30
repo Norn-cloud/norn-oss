@@ -1,6 +1,6 @@
 import { E, Norn, T } from "@norn/authoring/v2"
 import { Actor, business, Code, contact, Inactive, Key, MissingValue } from "./base.ts"
-import { Payment } from "./cash.ts"
+import { Payment, PaymentUsed } from "./cash.ts"
 import { Order } from "./orders.ts"
 import { Party } from "./parties.ts"
 import { Movement } from "./stock.ts"
@@ -160,9 +160,9 @@ export const matchCollection = Norn.action(business, {
 export const unmatchCollection = Norn.action(business, {
   id: "unmatch_collection",
   pins: { shipment: Shipment, payment: Payment },
-  refusal: [NotThisOrder],
+  refusal: [NotThisOrder, PaymentUsed],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(ctx.shipment.collected_by === "" || ctx.shipment.collected_by !== ctx.payment.code || ctx.payment.shipment_code !== ctx.shipment.code, NotThisOrder)],
+    refuse: [Norn.refuseIf(ctx.shipment.collected_by === "" || ctx.shipment.collected_by !== ctx.payment.code || ctx.payment.shipment_code !== ctx.shipment.code, NotThisOrder), Norn.refuseIf(ctx.payment.allocated > E.dec("0.00"), PaymentUsed)],
     write: { shipment: { collected_by: "" }, payment: { shipment_code: "", order_code: "" } },
   }),
 })

@@ -2533,6 +2533,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "ddca22110c57db6a1a109fc79a4f1894",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2619,6 +2621,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2706,6 +2710,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2771,6 +2777,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2836,6 +2844,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -2901,6 +2911,8 @@
       {
        "returned": "0",
        "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
        "tax_position": 1,
        "kind": "item",
        "item_code": "cup",
@@ -3437,6 +3449,7 @@
    },
    "input": {
     "ids": {
+     "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t3",
      "replacement": "so"
     },
@@ -3458,6 +3471,7 @@
    },
    "input": {
     "ids": {
+     "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t3",
      "replacement": "so2"
     },
@@ -3561,6 +3575,7 @@
    },
    "input": {
     "ids": {
+     "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t4",
      "replacement": "so2"
     },
@@ -3600,6 +3615,7 @@
    },
    "input": {
     "ids": {
+     "billed_line": "6c207a8c7c5e8ff139c8e7300b07cef7",
      "goods_return": "t4",
      "replacement": "so2"
     },

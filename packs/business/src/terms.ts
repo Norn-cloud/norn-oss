@@ -168,13 +168,13 @@ export const billAgreement = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.agreement.status !== "promised", AgreementNotOpen),
-      Norn.refuseIf(ctx.invoice.status !== "issued", NotDueYet),
+      Norn.refuseIf(ctx.invoice.status !== "issued" || ctx.invoice.credited_amount > E.dec("0.00"), NotDueYet),
       Norn.refuseIf(ctx.agreement.bill_every === "never" || ctx.invoice.kind !== "invoice" || ctx.invoice.creditor.code !== ctx.agreement.provider.code || ctx.invoice.debtor.code !== ctx.agreement.receiver.code ||
         ctx.invoice.currency_code !== ctx.agreement.currency_code || ctx.invoice.net_total !== ctx.agreement.bill_amount || ctx.invoice.invoice_date < ctx.agreement.next_bill_on, NotDueYet),
       Norn.refuseIf(ctx.invoice.agreement_code !== "" || ctx.invoice.order_code !== "" || ctx.agreement.next_bill_on > ctx.agreement.ends_on || ctx.agreement.bills >= 10000, NotDueYet),
     ],
     write: {
-      invoice: { agreement_code: ctx.agreement.code },
+      invoice: { agreement_code: ctx.agreement.code, previous_bill: ctx.agreement.last_bill },
       agreement: {
         bills: E.min(ctx.agreement.bills + 1, 10000), last_bill: ctx.invoice.code,
         next_bill_on: E.if(ctx.agreement.bill_every === "week", E.addDays(ctx.agreement.first_bill_on, (ctx.agreement.bills + 1) * 7),
@@ -197,7 +197,7 @@ export const unbillAgreement = Norn.action(business, {
     write: {
       invoice: { agreement_code: "" },
       agreement: {
-        bills: E.max(ctx.agreement.bills - 1, 0), last_bill: "",
+        bills: E.max(ctx.agreement.bills - 1, 0), last_bill: ctx.invoice.previous_bill,
         next_bill_on: E.if(ctx.agreement.bill_every === "week", E.addDays(ctx.agreement.first_bill_on, (ctx.agreement.bills - 1) * 7),
           E.dateAddMonths(ctx.agreement.first_bill_on, (ctx.agreement.bills - 1) * E.if(ctx.agreement.bill_every === "month", 1, E.if(ctx.agreement.bill_every === "quarter", 3, 12)), "clamp")),
       },

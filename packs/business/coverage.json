@@ -54,8 +54,9 @@
    "why": "Every payment changes its account. Fees and interest come from bank lines."
   },
   "mantle.account.financial.FinancialAccountType": {
-   "state": "done",
-   "to": "CashAccount"
+   "state": "partial",
+   "to": "CashAccount",
+   "why": "An account has a kind from a fixed list."
   },
   "mantle.account.invoice.Invoice": {
    "state": "done",
@@ -153,8 +154,9 @@
    "why": "Lines from the bank or provider are kept. Requests to a provider are not."
   },
   "mantle.account.method.PaymentMethod": {
-   "state": "done",
-   "to": "CashAccount"
+   "state": "partial",
+   "to": "CashAccount",
+   "why": "Only accounts of companies that keep books here. Saved cards or accounts of others are not kept."
   },
   "mantle.account.method.PaymentMethodContent": {
    "state": "out",
@@ -377,7 +379,7 @@
   "mantle.humanres.employment.WorkTypeGlOverride": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.humanres.employment.WorkTypeRiskClass": {
    "state": "out",
@@ -483,42 +485,42 @@
   "mantle.ledger.config.AssetTypeGlAccount": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.CreditCardTypeGlAccount": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.FinancialAccountReasonGlAccount": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.FinancialAccountTypeGlAccount": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.GlAccountTypeDefault": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.GlAccountTypePartyDefault": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.InvoiceTypeTransType": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.ItemTypeGlAccount": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.PartyAcctgPreference": {
    "state": "partial",
@@ -528,32 +530,32 @@
   "mantle.ledger.config.PaymentInstrumentGlAccount": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.PaymentTypeGlAccount": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.ProductCategoryGlAccount": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.ProductGlAccount": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.TaxAuthorityGlAccount": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.config.VarianceReasonGlAccount": {
    "state": "partial",
    "to": "PostingRule",
-   "why": "A posting rule picks two accounts by event, what it applies to, and dates. It has no rule for every type here."
+   "why": "A posting rule picks two accounts by what happened and by one kind of goods, tax or cost."
   },
   "mantle.ledger.reconciliation.GlReconciliation": {
    "state": "partial",
@@ -692,7 +694,7 @@
   "mantle.order.OrderItemBilling": {
    "state": "partial",
    "to": "Order",
-   "why": "A line adds up what was billed. The invoice line is not named."
+   "why": "An invoice line names its order line. What was billed is added up on the order, not per line."
   },
   "mantle.order.OrderItemFormResponse": {
    "state": "out",
@@ -765,7 +767,7 @@
   "mantle.order.return.ReturnItemBilling": {
    "state": "partial",
    "to": "Return",
-   "why": "A credit names the return and the billed line, and both add up what was credited. The pair is not kept as a record."
+   "why": "A return keeps the one billed line it was credited or exchanged from. Several billed lines need several returns."
   },
   "mantle.order.return.ReturnSystemMessage": {
    "state": "out",
@@ -818,8 +820,9 @@
    "to": "Budget"
   },
   "mantle.other.tax.TaxAuthority": {
-   "state": "done",
-   "to": "TaxRate"
+   "state": "partial",
+   "to": "TaxRate",
+   "why": "A rate names its authority as a party. Number formats and areas are not kept."
   },
   "mantle.other.tax.TaxAuthorityAssoc": {
    "state": "todo",
@@ -996,8 +999,9 @@
    "why": "An agreement has one set of terms and no lines yet."
   },
   "mantle.party.agreement.AgreementParty": {
-   "state": "done",
-   "to": "Agreement"
+   "state": "partial",
+   "to": "Agreement",
+   "why": "An agreement has two sides, and no other people."
   },
   "mantle.party.agreement.AgreementTerm": {
    "state": "partial",
@@ -1057,8 +1061,9 @@
    "why": "An address is one text and a country, without city, region or postcode."
   },
   "mantle.party.contact.TelecomNumber": {
-   "state": "done",
-   "to": "ContactPoint"
+   "state": "partial",
+   "to": "ContactPoint",
+   "why": "A phone number is one text."
   },
   "mantle.party.time.TimePeriod": {
    "state": "partial",
@@ -1219,8 +1224,9 @@
    "why": "Stock keeps one lot code and equipment one serial number."
   },
   "mantle.product.asset.AssetPartyAssignment": {
-   "state": "done",
-   "to": "Equipment"
+   "state": "partial",
+   "to": "Equipment",
+   "why": "A piece names who has it now. Earlier holders are in the log only."
   },
   "mantle.product.asset.AssetPaymentMethod": {
    "state": "out",
@@ -1317,8 +1323,9 @@
    "to": "Movement"
   },
   "mantle.product.issuance.AssetIssuanceParty": {
-   "state": "done",
-   "to": "Movement"
+   "state": "partial",
+   "to": "Movement",
+   "why": "A movement has a giver and a receiver, and no other people."
   },
   "mantle.product.issuance.AssetReservation": {
    "state": "partial",
@@ -1538,8 +1545,9 @@
    "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
   },
   "mantle.request.RequestParty": {
-   "state": "done",
-   "to": "Request"
+   "state": "partial",
+   "to": "Request",
+   "why": "A request names one party and one person who handles it."
   },
   "mantle.request.RequestWorkEffort": {
    "state": "todo",
