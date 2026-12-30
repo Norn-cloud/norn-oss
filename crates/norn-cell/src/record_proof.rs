@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use norn_ir::RuntimeValue as Value;
 
+use crate::codec::canonical_json;
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::history::FactSnapshot;
@@ -14,8 +15,9 @@ use crate::{HostStore, MAIN_WORLD, Receipt};
 const PROVEN_RECORDS: usize = 131_072;
 const RELEASES: usize = 256;
 const SHAPES: usize = 1_024;
-const PROVE_RECORDS: usize = 32;
-const PROVE_WINDOW: i64 = 1_024;
+const PROVE_RECORDS: usize = 16;
+const PROVE_PORTION: usize = 64;
+const PROVE_ROWS: usize = 256;
 const PROVE_AGAIN_MS: u64 = 86_400_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,10 +28,33 @@ pub enum ProofStep {
     Rested,
 }
 
-struct Receipted {
-    id: String,
-    stored: String,
-    commit: i64,
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Receipted {
+    pub(crate) id: String,
+    pub(crate) stored: Option<String>,
+    pub(crate) commit: i64,
+}
+
+pub(crate) fn older_records() -> String {
+    format!(
+        r#"SELECT v.id, v.version, (
+            SELECT f.commit_seq FROM "{FACT_VALUES}" AS f INDEXED BY "{FACT_VALUES}/key_frontier"
+            WHERE f.world = v.world AND f.id = v.id AND f.root_type = v.root_type
+                AND f.version = v.version ORDER BY f.commit_seq DESC LIMIT 1), (
+            SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
+            JOIN "{DEFINITION_VERSION}" AS d ON d.version = a.version WHERE a.id = 1)
+        FROM "{VERSIONS}" AS v
+        WHERE v.world = ?1 AND v.root_type = ?2 AND v.id > ?3 ORDER BY v.id LIMIT ?4"#
+    )
+}
+
+pub(crate) fn older_hashes() -> String {
+    format!(
+        r#"SELECT f.id, f.hash FROM json_each(?3) AS q
+        CROSS JOIN "{FACT_VALUES}" AS f ON f.world = ?1 AND f.root_type = ?2
+            AND f.id = json_extract(q.value, '$[0]')
+            AND f.version = json_extract(q.value, '$[1]')"#
+    )
 }
 
 fn commitment(text: &str) -> Option<Commitment> {
@@ -225,7 +250,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .map(str::to_owned)
     }
 
-    fn records_before_release(
+    pub(crate) fn records_before_release(
         &self,
         root: &str,
         after: &str,
@@ -233,52 +258,94 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if crate::history_selection::storage_root(root, self.model.chain(root)?) != Some(root) {
             return Err(CellError::UnknownObjectType(root.to_owned()));
         }
-        let rows = self.conn.query(
-            &format!(
-                r#"SELECT v.id, fv.hash, fv.commit_seq, fv.commit_seq < (
-                    SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
-                    JOIN "{DEFINITION_VERSION}" AS d ON d.version = a.version WHERE a.id = 1)
-                FROM "{VERSIONS}" AS v LEFT JOIN "{FACT_VALUES}" AS fv
-                    ON fv.world = v.world AND fv.root_type = v.root_type
-                    AND fv.id = v.id AND fv.version = v.version
-                WHERE v.world = ?1 AND v.root_type = ?2 AND v.id > ?3 ORDER BY v.id LIMIT ?4"#
-            ),
-            params![MAIN_WORLD, root, after, PROVE_WINDOW],
-        )?;
-        let mut last = None;
-        let mut found = Vec::new();
-        let full = i64::try_from(rows.len()).is_ok_and(|rows| rows == PROVE_WINDOW);
-        for row in rows.into_iter().map(SqlRow) {
-            let id: String = row.get(0)?;
-            last = Some(id.clone());
-            if row.get::<Option<i64>>(3)? == Some(1) {
-                found.push(Receipted {
-                    id,
-                    stored: row.get(1)?,
-                    commit: row.get(2)?,
-                });
+        let search = older_records();
+        let mut older: Vec<(String, i64, i64)> = Vec::new();
+        let mut last = after.to_owned();
+        let mut left = PROVE_ROWS;
+        let mut ended = false;
+        while left > 0 && !ended && older.len() < PROVE_RECORDS {
+            let portion = left.min(PROVE_PORTION);
+            let limit =
+                i64::try_from(portion).map_err(|_error| CellError::OutOfRange("proof portion"))?;
+            let rows = self
+                .conn
+                .query(&search, params![MAIN_WORLD, root, last.as_str(), limit])?;
+            ended = rows.len() < portion;
+            for row in rows.into_iter().map(SqlRow) {
+                last = row.get(0)?;
+                let written: Option<i64> = row.get(2)?;
+                let installed: Option<i64> = row.get(3)?;
+                if let Some(commit) = written
+                    && installed.is_some_and(|installed| commit < installed)
+                {
+                    older.push((last.clone(), row.get(1)?, commit));
+                }
+                if older.len() >= PROVE_RECORDS {
+                    ended = false;
+                    break;
+                }
             }
-            if found.len() == PROVE_RECORDS {
-                return Ok((found, last));
-            }
+            left = left.saturating_sub(portion);
         }
-        Ok((found, last.filter(|_| full)))
+        Ok((self.with_hashes(root, older)?, (!ended).then_some(last)))
     }
 
-    fn prove_afresh(&self, root: &str, rows: &[Receipted]) -> Result<Vec<i64>, CellError> {
+    pub(crate) fn with_hashes(
+        &self,
+        root: &str,
+        older: Vec<(String, i64, i64)>,
+    ) -> Result<Vec<Receipted>, CellError> {
+        if crate::history_selection::storage_root(root, self.model.chain(root)?) != Some(root) {
+            return Err(CellError::UnknownObjectType(root.to_owned()));
+        }
+        if older.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut hashes = self
+            .conn
+            .query(
+                &older_hashes(),
+                params![MAIN_WORLD, root, canonical_json(&older)?],
+            )?
+            .into_iter()
+            .map(SqlRow)
+            .map(|row| Ok((row.get(0)?, row.get(1)?)))
+            .collect::<Result<BTreeMap<String, String>, CellError>>()?;
+        Ok(older
+            .into_iter()
+            .map(|(id, _, commit)| Receipted {
+                stored: hashes.remove(&id),
+                id,
+                commit,
+            })
+            .collect())
+    }
+
+    pub(crate) fn prove_afresh(
+        &self,
+        root: &str,
+        rows: &[Receipted],
+    ) -> Result<Vec<i64>, CellError> {
         let by_id: BTreeMap<&str, &Receipted> =
             rows.iter().map(|row| (row.id.as_str(), row)).collect();
         let ids: Vec<&str> = by_id.keys().copied().collect();
-        let mut unproven = Vec::new();
+        let mut unproven: Vec<i64> = rows
+            .iter()
+            .filter(|row| row.stored.is_none())
+            .map(|row| row.commit)
+            .collect();
         for record in self.governed_objects(MAIN_WORLD, root, &ids)? {
-            let Some(row) = by_id.get(record.id.as_str()) else {
+            let Some((row, stored)) = by_id
+                .get(record.id.as_str())
+                .and_then(|row| Some((row, row.stored.as_deref()?)))
+            else {
                 continue;
             };
-            if let (Some(proofs), Some(stored)) = (self.record_proofs, commitment(&row.stored)) {
+            if let (Some(proofs), Some(stored)) = (self.record_proofs, commitment(stored)) {
                 proofs.borrow_mut().proven.remove(&stored.words.0);
             }
             if !self
-                .current_record_matches(MAIN_WORLD, &record, &row.stored)
+                .current_record_matches(MAIN_WORLD, &record, stored)
                 .unwrap_or(false)
             {
                 unproven.push(row.commit);

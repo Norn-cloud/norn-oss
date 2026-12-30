@@ -5,8 +5,11 @@
 )]
 
 use crate::hegel_support::{TestCase, assert_hegel, draw};
-use crate::read::{CurrentRecord, HEADER_COLUMNS};
-use crate::system::{FACT_VALUES, MARKING_SNAPSHOT, VERSIONS};
+use crate::read::{CurrentRecord, HEADER_COLUMNS, HostReader};
+use crate::record_proof::{Receipted, older_hashes, older_records};
+use crate::system::{
+    DEFINITION_ACTIVE, DEFINITION_VERSION, FACT_VALUES, MARKING_SNAPSHOT, VERSIONS,
+};
 use crate::test_door::{BatchBudgets, RECORD_READ_EVIDENCE_BYTES, with_batch_budgets_charged};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -25,6 +28,7 @@ use norn_cell::{
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{ArtifactEnvelope, InterfaceDef, MarkingIr, ObjectTypeDef, RuntimeValue};
 use norn_kernel::{FactExpectation, FactKey, FactVersion};
+use norn_projections::sqlite_ddl::{ID_COLUMN, quote_identifier};
 use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, install_input, put_row, writes_batch};
@@ -824,5 +828,261 @@ fn a_type_with_an_unreadable_marking_has_no_kept_total() {
     assert_hegel(24, |tc| {
         an_unreadable_marking_ends_the_count_of_its_own_type(&tc)
             .unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
+fn every_older_record_is_checked_once(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"))?;
+    let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+    desk.change_definitions(*change)?;
+    let (from, until, every) = if draw(tc, 0..2_u8) == 0 {
+        (draw(tc, 0..8_usize), draw(tc, 288..296_usize), 1)
+    } else {
+        (
+            draw(tc, 0..SEEDED),
+            draw(tc, 0..RECORDS),
+            draw(tc, 1..4_usize),
+        )
+    };
+    let renewed = (from.min(until)..until)
+        .step_by(every)
+        .collect::<BTreeSet<_>>();
+    if !renewed.is_empty() {
+        let rows = renewed.iter().map(|record| Desk::record(*record, "new"));
+        let batch = desk.batch(rows.collect());
+        let _written = desk.store()?.commit(&batch)?;
+    }
+    let altered = (0..draw(tc, 1..40_usize))
+        .map(|_| draw(tc, 0..RECORDS))
+        .chain([SEEDED.saturating_sub(1)])
+        .collect::<BTreeSet<_>>();
+    let model = model(desk.edition)?;
+    let papers = model.schema().object_table(PAPER).ok_or("the papers")?;
+    let body = papers
+        .columns
+        .iter()
+        .find(|column| column.property.as_str() == "body")
+        .and_then(|column| column.column.as_deref())
+        .ok_or("the body")?;
+    let alter = format!(
+        "UPDATE {} SET {} = 'altered' WHERE {} = ?1",
+        quote_identifier(&papers.table),
+        quote_identifier(body),
+        quote_identifier(ID_COLUMN)
+    );
+    let other = NativeEngine::open(&desk.path, Desk::options())?;
+    for record in &altered {
+        other.execute(&alter, &[SqlValue::from(format!("r{record:04}"))])?;
+    }
+    let older = |record: &&usize| **record < SEEDED && !renewed.contains(*record);
+    let mut reported = 0_usize;
+    let mut rested = false;
+    for _ in 0..STEPS_TO_FINISH {
+        let now = desk.clock;
+        match desk.store()?.prove_next_records(now) {
+            Ok(ProofStep::Rested) => {
+                rested = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(CellError::InvariantViolation {
+                id: "CELL-RECORD-PROOF-1",
+                detail,
+            }) => {
+                let count = detail.split(' ').next().ok_or("reported records")?;
+                reported = reported.saturating_add(count.parse()?);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    assert!(rested, "the check did not finish");
+    assert_eq!(reported, altered.iter().filter(older).count());
+    Ok(())
+}
+
+#[test]
+fn every_record_from_before_an_install_is_checked_against_its_receipt() {
+    assert_hegel(24, |tc| {
+        every_older_record_is_checked_once(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
+fn every_older_record(other: &NativeEngine, root: &str) -> Outcome<Vec<Vec<SqlValue>>> {
+    let sql = format!(
+        r#"SELECT v.id, fv.hash, fv.commit_seq FROM "{VERSIONS}" AS v
+        JOIN "{FACT_VALUES}" AS fv ON fv.world = v.world AND fv.root_type = v.root_type
+            AND fv.id = v.id AND fv.version = v.version
+        WHERE v.world = ?1 AND v.root_type = ?2 AND fv.commit_seq < (
+            SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
+            JOIN "{DEFINITION_VERSION}" AS d ON d.version = a.version WHERE a.id = 1)
+        ORDER BY v.id"#
+    );
+    Ok(other.query(&sql, &[MAIN_WORLD, root].map(SqlValue::from))?)
+}
+
+fn plan(other: &NativeEngine, sql: &str, asked: &[SqlValue]) -> Outcome<Vec<String>> {
+    Ok(other
+        .query(&format!("EXPLAIN QUERY PLAN {sql}"), asked)?
+        .into_iter()
+        .filter_map(|mut row| match row.pop() {
+            Some(SqlValue::Text(step)) => Some(step),
+            _ => None,
+        })
+        .filter(|step| step.contains("TEMP") || step.split(' ').nth(1) == Some("f"))
+        .collect())
+}
+
+fn each_fact_is_found_by_its_own_key(other: &NativeEngine, root: &str) -> Outcome<()> {
+    let [world, root, start] = [MAIN_WORLD, root, ""].map(SqlValue::from);
+    let search = [world.clone(), root.clone(), start, SqlValue::Integer(64)];
+    let index = format!("COVERING INDEX {FACT_VALUES}/key_frontier (world=? AND id=?)");
+    assert_eq!(
+        plan(other, &older_records(), &search)?,
+        [format!("SEARCH f USING {index}")]
+    );
+    let index = format!(
+        "INDEX sqlite_autoindex_{FACT_VALUES}_1 (world=? AND root_type=? AND id=? AND version=?)"
+    );
+    let asked = SqlValue::from(r#"[["r0001",1,1],["r0002",1,1]]"#);
+    assert_eq!(
+        plan(other, &older_hashes(), &[world, root, asked])?,
+        [format!("SEARCH f USING {index}")]
+    );
+    Ok(())
+}
+
+fn a_record_without_a_hash_stays_in_the_answer(
+    other: &NativeEngine,
+    reader: &HostReader<'_>,
+    root: &str,
+    start: usize,
+) -> Outcome<()> {
+    let sql = format!(
+        r#"SELECT id, hash, version, commit_seq FROM "{FACT_VALUES}"
+        WHERE world = ?1 AND root_type = ?2 ORDER BY id < ?3, id, version LIMIT 1"#
+    );
+    let start = format!("r{start:04}");
+    let rows = other.query(&sql, &[MAIN_WORLD, root, &start].map(SqlValue::from))?;
+    let Some(
+        [
+            SqlValue::Text(id),
+            SqlValue::Text(hash),
+            SqlValue::Integer(version),
+            SqlValue::Integer(commit),
+        ],
+    ) = rows.first().map(Vec::as_slice)
+    else {
+        return Err("no stored fact".into());
+    };
+    let missing = if id == "r0000" { "r0001" } else { "r0000" };
+    let asked = vec![
+        (missing.to_owned(), 1_000, 7),
+        (id.clone(), *version, *commit),
+    ];
+    let expected = [
+        Receipted {
+            id: missing.to_owned(),
+            stored: None,
+            commit: 7,
+        },
+        Receipted {
+            id: id.clone(),
+            stored: Some(hash.clone()),
+            commit: *commit,
+        },
+    ];
+    assert_eq!(reader.with_hashes(root, asked)?, expected);
+    Ok(())
+}
+
+fn older_records_are_those_of_a_full_query(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"))?;
+    for _ in 0..draw(tc, 1..6_usize) {
+        let records = (draw(tc, 0..RECORDS)..RECORDS).step_by(draw(tc, 1..5_usize));
+        let rows = match draw(tc, 0..4_u8) {
+            0 => {
+                let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+                desk.change_definitions(*change)?;
+                continue;
+            }
+            1 => records
+                .map(|record| {
+                    let fields = ["first", "second"]
+                        .map(|name| (name.to_owned(), RuntimeValue::from("again")));
+                    put_row(SOURCE, format!("r{record:04}"), BTreeMap::from(fields))
+                })
+                .collect(),
+            _ => records
+                .map(|record| Desk::record(record, "again"))
+                .collect(),
+        };
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+    }
+    if draw(tc, 0..2_u8) == 0 {
+        let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+        desk.change_definitions(*change)?;
+    }
+    let other = NativeEngine::open(&desk.path, Desk::options())?;
+    let remove = format!(
+        r#"DELETE FROM "{FACT_VALUES}" WHERE id = ?1 AND version = (
+            SELECT MAX(version) FROM "{VERSIONS}" WHERE id = ?1)"#
+    );
+    let shift = format!(
+        r#"UPDATE "{FACT_VALUES}" SET commit_seq = ?3 + (
+            SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
+            JOIN "{DEFINITION_VERSION}" AS d ON d.version = a.version WHERE a.id = 1)
+        WHERE id = ?1 AND version = ?2"#
+    );
+    for _ in 0..draw(tc, 0..40_usize) {
+        let key = SqlValue::from(format!("r{:04}", draw(tc, 0..RECORDS)));
+        if draw(tc, 0..4_u8) == 0 {
+            other.execute(&remove, &[key])?;
+        } else {
+            let version = SqlValue::Integer(draw(tc, 1..4_i64));
+            let distance = SqlValue::Integer(draw(tc, -1..2_i64));
+            other.execute(&shift, &[key, version, distance])?;
+        }
+    }
+    let reader = desk.store()?.read();
+    for root in [PAPER, SOURCE] {
+        each_fact_is_found_by_its_own_key(&other, root)?;
+        a_record_without_a_hash_stays_in_the_answer(&other, &reader, root, draw(tc, 0..RECORDS))?;
+        let expected = every_older_record(&other, root)?;
+        let mut found = Vec::new();
+        let mut after = Some(String::new());
+        for _ in 0..STEPS_TO_FINISH {
+            let Some(from) = after.take() else {
+                break;
+            };
+            let (rows, next) = reader.records_before_release(root, &from)?;
+            found.extend(rows.into_iter().map(|row| {
+                vec![
+                    SqlValue::Text(row.id),
+                    SqlValue::from(row.stored),
+                    SqlValue::Integer(row.commit),
+                ]
+            }));
+            after = next;
+        }
+        assert_eq!(after, None, "the search did not finish");
+        assert_eq!(found, expected);
+        let commit = draw(tc, 1..1_000_i64);
+        let without_hash = Receipted {
+            id: format!("r{:04}", draw(tc, 0..RECORDS)),
+            stored: None,
+            commit,
+        };
+        assert_eq!(reader.prove_afresh(root, &[without_hash])?, [commit]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_record_check_finds_every_record_a_full_query_finds() {
+    assert_hegel(24, |tc| {
+        older_records_are_those_of_a_full_query(&tc).unwrap_or_else(|error| panic!("{error}"));
     });
 }
