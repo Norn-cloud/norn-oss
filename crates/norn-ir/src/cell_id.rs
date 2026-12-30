@@ -22,7 +22,7 @@ impl TryFrom<String> for CellId {
         if value.len() == 32
             && value
                 .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
             Ok(Self(value))
         } else {
