@@ -1,0 +1,3655 @@
+{
+ "source": "mantle-usl b917f78",
+ "states": {
+  "handled": "The named action or record refuses or prevents this.",
+  "impossible": "It cannot happen in this design. The reason says why.",
+  "later": "Not covered yet. The reason says what is missing.",
+  "out": "Left out on purpose, with the reason."
+ },
+ "rules": [
+  {
+   "operation": "mantle.account.BaiServices.upload#BaiVersion2",
+   "says": "No BAI file content uploaded",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.BaiServices.consume#Bai2SystemMessage",
+   "says": "Could not find paymentMethodId from PaymentMethodFileType record for file type PmftBai2 message type ${systemMessage.systemMessageTypeId} remote ${systemMessage.systemMessageRemoteId}",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.calculate#FinancialAccountTotals",
+   "says": "Cannot calculate Financial Account totals, no finAccountId passed",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.adjust#FinancialAccount",
+   "says": "Error adjusting financial account ${ec.resource.expand('FinancialAccountNameTemplate','',financialAccount)}, pre balance ${preBalance} and post balance ${postBalance} differ by ${differAmount} and not",
+   "state": "impossible",
+   "why": "A balance and its event are written together or not at all."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.deposit#FinancialAccount",
+   "says": "Cannot deposit negative amount ${amount}, do a withdraw instead",
+   "state": "handled",
+   "in": [
+    "record_payment",
+    "move_money",
+    "pay_at_till"
+   ]
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.deposit#FinancialAccount",
+   "says": "Error adjusting financial account ${ec.resource.expand('FinancialAccountNameTemplate','',financialAccount)}, pre balance ${preBalance} and post balance ${postBalance} differ by ${differAmount} and not",
+   "state": "impossible",
+   "why": "A balance and its event are written together or not at all."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.withdraw#FinancialAccount",
+   "says": "Cannot withdraw negative amount ${amount}, do a deposit instead",
+   "state": "handled",
+   "in": [
+    "record_payment",
+    "move_money",
+    "pay_at_till"
+   ]
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.withdraw#FinancialAccount",
+   "says": "Error withdrawing from financial account ${ec.resource.expand('FinancialAccountNameTemplate','',financialAccount)}, pre balance ${preBalance} and post balance ${postBalance} differ by ${differAmount} ",
+   "state": "impossible",
+   "why": "A balance and its event are written together or not at all."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.transfer#FinancialAccount",
+   "says": "Could not find transfer from account ${fromFinAccountId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.transfer#FinancialAccount",
+   "says": "Could not find transfer to account ${toFinAccountId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.transfer#FinancialAccount",
+   "says": "Organization parties must match between the two accounts to do a transfer",
+   "state": "handled",
+   "in": [
+    "move_money"
+   ]
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.transfer#FinancialAccount",
+   "says": "${withdrawOut.responseMessage}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.reverse#FinancialAccountTrans",
+   "says": "Not reversing transaction ${finAccountTransId}, already reversed by transaction ${faTrans.reversedByTransId}",
+   "state": "handled",
+   "in": [
+    "reverse_payment"
+   ]
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.reverse#FinancialAccountTrans",
+   "says": "Error withdrawing from financial account ${ec.resource.expand('FinancialAccountNameTemplate','',financialAccount)}, pre balance ${preBalance} and post balance ${postBalance} differ by ${differAmount} ",
+   "state": "impossible",
+   "why": "A balance and its event are written together or not at all."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.authorize#FinancialAccount",
+   "says": "Error in authorization for financial account ${ec.resource.expand('FinancialAccountNameTemplate','',financialAccount)}, pre balance ${preAvailableBalance} and post balance ${postAvailableBalance} diff",
+   "state": "later",
+   "why": "Holding part of an account for a card authorisation comes with a payment provider connector."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.disburse#FinancialAccount",
+   "says": "${responseMessage}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.checkCreate#InvoiceItemTrans",
+   "says": "Financial Account organization ${organizationPartyId} is not a party to invoice ${invoiceId}",
+   "state": "handled",
+   "in": [
+    "record_payment",
+    "pay_at_till"
+   ]
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.checkCreate#InvoiceItemTrans",
+   "says": "Financial Account owner ${ownerPartyId} is not a party to invoice ${invoiceId}",
+   "state": "handled",
+   "in": [
+    "record_payment",
+    "pay_at_till"
+   ]
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.checkCreate#PaymentTrans",
+   "says": "Financial Account organization ${organizationPartyId} is not a party to payment ${paymentId}",
+   "state": "handled",
+   "in": [
+    "record_payment",
+    "pay_at_till"
+   ]
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.checkCreate#PaymentTrans",
+   "says": "Financial Account owner ${ownerPartyId} is not a party to payment ${paymentId}",
+   "state": "handled",
+   "in": [
+    "record_payment",
+    "pay_at_till"
+   ]
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.authorize#FinancialAccountPayment",
+   "says": "No Financial Account associated with Payment ${payment.paymentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.capture#FinancialAccountPayment",
+   "says": "No Financial Account associated with Payment ${payment.paymentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.release#FinancialAccountPayment",
+   "says": "No authorization associated with Payment ${payment.paymentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.FinancialAccountServices.refund#FinancialAccountPayment",
+   "says": "No Financial Account associated with Payment ${payment.paymentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.get#InvoiceBasicInfo",
+   "says": "Invoice not found with ID ${invoiceId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.update#Invoice",
+   "says": "Invoice ${invoiceId} is not in a status that allows change",
+   "state": "handled",
+   "in": [
+    "draft_invoice",
+    "issue_invoice",
+    "discard_invoice"
+   ]
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.create#InvoiceItem",
+   "says": "Invoice ${invoiceId} is not in a status that allows change (In Process for receivables, Incoming or Received for payables)",
+   "state": "handled",
+   "in": [
+    "draft_invoice",
+    "issue_invoice",
+    "discard_invoice"
+   ]
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.update#InvoiceItem",
+   "says": "Could not find Invoice Item with ID ${invoiceId}:${invoiceItemSeqId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.update#InvoiceItemAdjustment",
+   "says": "Could not find Invoice Item with ID ${invoiceId}:${invoiceItemSeqId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.update#InvoiceItemAdjustment",
+   "says": "Invoice Item with ID ${invoiceId}:${invoiceItemSeqId} is not an Adjustment item",
+   "state": "handled",
+   "in": [
+    "issue_credit_note"
+   ],
+   "why": "An issued invoice never changes. A later charge is a new invoice and a reduction is a credit note."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.update#InvoiceItemAdjustment",
+   "says": "Adjustment item ${invoiceId}:${invoiceItemSeqId} amount difference of ${amountDiff} would make Unpaid Total less than zero",
+   "state": "handled",
+   "in": [
+    "issue_credit_note"
+   ],
+   "why": "An issued invoice never changes. A later charge is a new invoice and a reduction is a credit note."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.delete#InvoiceItem",
+   "says": "Invoice ${invoiceId} is not in a status that allows change",
+   "state": "handled",
+   "in": [
+    "draft_invoice",
+    "issue_invoice",
+    "discard_invoice"
+   ]
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.delete#InvoiceItem",
+   "says": "Invoice Item ${invoiceId}:${invoiceItemSeqId} is from a Shipment, cannot delete",
+   "state": "impossible",
+   "why": "Lines cannot be removed from an invoice. A wrong draft is discarded."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.delete#InvoiceItem",
+   "says": "Invoice Item ${invoiceId}:${invoiceItemSeqId} has child items, cannot delete",
+   "state": "impossible",
+   "why": "Lines cannot be removed from an invoice. A wrong draft is discarded."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.delete#InvoiceItem",
+   "says": "Deleting Invoice Item ${invoiceId}:${invoiceItemSeqId} associations with Order ${itemBillingList*.orderId.join(', ')}",
+   "state": "impossible",
+   "why": "Lines cannot be removed from an invoice. A wrong draft is discarded."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.adjust#Invoice",
+   "says": "Invoices may only be adjusted in the Finalized, Sent, or Acknowledged statuses for receivables, and the Approved status for payables; invoice ${invoiceId} is in status ${invoice.status?.description}",
+   "state": "handled",
+   "in": [
+    "issue_credit_note"
+   ],
+   "why": "An issued invoice never changes. A later charge is a new invoice and a reduction is a credit note."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.adjust#Invoice",
+   "says": "Cannot adjust invoice ${invoiceId}, adjustment total ${adjustTotal} is greater than unpaid total ${invTotal.unpaidTotal}",
+   "state": "handled",
+   "in": [
+    "issue_credit_note"
+   ],
+   "why": "An issued invoice never changes. A later charge is a new invoice and a reduction is a credit note."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.create#SalesShipmentInvoices",
+   "says": "Shipment not found with ID ${shipmentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.create#PurchaseShipmentInvoices",
+   "says": "Shipment not found with ID ${shipmentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.create#ProjectExpenseInvoice",
+   "says": "Must specify either Project (workEffortId) or To Party (toPartyId)",
+   "state": "later",
+   "why": "Turning hours and expenses into invoice lines is still a manual step."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.create#ProjectInvoiceItems",
+   "says": "No time entries or expenses found for Project ${ec.resource.expand('WorkEffortNameTemplate','',workEffort)}, not creating invoice or adding items to existing invoice.",
+   "state": "later",
+   "why": "Turning hours and expenses into invoice lines is still a manual step."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.create#WorkerInvoiceItems",
+   "says": "No time entries found for worker ${ec.resource.expand('PartyNameTemplate','',workerParty)}, not creating invoice or adding items to existing invoice.",
+   "state": "later",
+   "why": "Turning hours and expenses into invoice lines is still a manual step."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.reverse#Invoice",
+   "says": "Cannot reverse invoice ${invoiceId} in status ${invoice.status?.description}, must be In Process, Incoming, or Received",
+   "state": "handled",
+   "in": [
+    "discard_invoice",
+    "issue_credit_note"
+   ]
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.reverse#Invoice",
+   "says": "Cannot reverse invoice ${invoiceId} because it is already applied",
+   "state": "handled",
+   "in": [
+    "discard_invoice",
+    "issue_credit_note"
+   ]
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.create#InvoiceItemDetail",
+   "says": "Must specify one of facility, asset, or party",
+   "state": "later",
+   "why": "Splitting one invoice line over places, equipment or people is not there yet."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.create#InvoiceItemDetail",
+   "says": "Both asset and facility specified, choose only one",
+   "state": "later",
+   "why": "Splitting one invoice line over places, equipment or people is not there yet."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.create#InvoiceItemDetail",
+   "says": "Both asset and party specified, choose only one",
+   "state": "later",
+   "why": "Splitting one invoice line over places, equipment or people is not there yet."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.create#InvoiceItemDetail",
+   "says": "Both facility and party specified, choose only one",
+   "state": "later",
+   "why": "Splitting one invoice line over places, equipment or people is not there yet."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.distribute#InvoiceItemDetail",
+   "says": "Facility ${detailFacility.pseudoId}: ${detailFacility.facilityName} has a size UOM that is not an area",
+   "state": "later",
+   "why": "Splitting one invoice line over places, equipment or people is not there yet."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.apply#InvoiceItemToOrder",
+   "says": "Order customer ${orderPart.customerPartyId} does not match invoice to party ${invoice.toPartyId}",
+   "state": "handled",
+   "in": [
+    "issue_order_invoice"
+   ]
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.apply#InvoiceItemToOrder",
+   "says": "Order vendor ${orderPart.vendorPartyId} does not match invoice from party ${invoice.fromPartyId}",
+   "state": "handled",
+   "in": [
+    "issue_order_invoice"
+   ]
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.unapply#InvoiceItemFromOrder",
+   "says": "Invoice ID did not match, not unapplying",
+   "state": "handled",
+   "in": [
+    "issue_order_invoice"
+   ]
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.apply#InvoiceItemToShipment",
+   "says": "Shipment to party ${shipment.toPartyId} does not match invoice to party ${invoice.toPartyId}",
+   "state": "later",
+   "why": "An invoice names its order, not the shipment."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.apply#InvoiceItemToShipment",
+   "says": "Shipment from party ${shipment.fromPartyId} does not match invoice from party ${invoice.fromPartyId}",
+   "state": "later",
+   "why": "An invoice names its order, not the shipment."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.unapply#InvoiceItemFromShipment",
+   "says": "Invoice ID did not match, not unapplying",
+   "state": "later",
+   "why": "An invoice names its order, not the shipment."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.send#InvoiceStoreEmail",
+   "says": "No email addresses specified or found",
+   "state": "out",
+   "why": "Sending mail, printing and carrier labels belong to the platform or a connector."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.send#CustomerPastDueEmail",
+   "says": "No billing email address found for customer party ${toPartyId}, not sending invoices past due email",
+   "state": "out",
+   "why": "Sending mail, printing and carrier labels belong to the platform or a connector."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.send#CustomerPastDueEmail",
+   "says": "No past due invoices found for customer ${toPartyId} and org ${fromPartyId} with due before ${dueLookBack} or invoice before ${invoiceLookBack}, not sending past due invoices email",
+   "state": "out",
+   "why": "Sending mail, printing and carrier labels belong to the platform or a connector."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.send#CustomerPastDueEmail",
+   "says": "Unapplied payments total ${unappliedPaymentTotal} plus credit invoice total ${creditInvoiceTotal} covers past due invoices total ${unpaidInvoiceTotal} for customer ${toPartyId} and org ${fromPartyId},",
+   "state": "out",
+   "why": "Sending mail, printing and carrier labels belong to the platform or a connector."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.send#CustomerPastDueEmail",
+   "says": "Found ${recentEmailCount} past due emails sent in last ${daysLastEmail} days for one or more of current past due invoices, not sending past due email for customer ${toPartyId} and org ${fromPartyId}",
+   "state": "out",
+   "why": "Sending mail, printing and carrier labels belong to the platform or a connector."
+  },
+  {
+   "operation": "mantle.account.InvoiceServices.send#CustomerPastDueEmail",
+   "says": "Not sending past due email for invoice ${invoice.invoiceId}, no Product Store found for email configuration",
+   "state": "out",
+   "why": "Sending mail, printing and carrier labels belong to the platform or a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "Payment method ${paymentMethodId} is not a bank account",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "Account Number is missing on internal Bank Account (ID ${paymentMethodId})",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "Routing Number is not 9 characters on internal Bank Account (ID ${paymentMethodId})",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "More than 35 files not allowed in one day due to NACHA File ID Modifier limits (payment method [${paymentMethodId}]), found ${fileCount}",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "NACHA Immediate Destination field (${bankAccount.nachaImmedDest}) on Bank Account must be 9 or 10 characters",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "NACHA Immediate Origin field (${bankAccount.nachaImmedOrig}) on Bank Account must be 9 or 10 characters",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "NACHA Immediate Destination Name field (${nachaImmedDestName}) on Bank Account must be specified and not more than 23 characters",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "NACHA Immediate Origin Name field (${nachaImmedOrigName}) on Bank Account must be specified and not more than 23 characters",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "NACHA Company Name field (${nachaCompanyName}) on Bank Account must be specified and not more than 16 characters",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "NACHA Discretionary Data field (${nachaDiscrData}) on Bank Account must not be more than 20 characters",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "NACHA Company ID field (${bankAccount.nachaCompanyId}) on Bank Account must be specified and not more than 10 characters",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "NACHA Entry Description field (${nachaEntryDescription}) on Bank Account or service parameter must be specified and not more than 10 characters",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "NACHA Originating DFI ID (${nachaOdfiId}) on Bank Account must not be more than 8 digits",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "No valid payments found for NACHA file, not generating",
+   "state": "out",
+   "why": "Sending mail, printing and carrier labels belong to the platform or a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.generate#NachaFile",
+   "says": "Not sending file ${paymentMethodFileId}, no message type or remote system configured for payment method ${paymentMethodId} and file type ${fileTypeEnumId}",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.NachaServices.consume#NachaReturnSystemMessage",
+   "says": "Could not find paymentMethodId from PaymentMethodFileType record for file type PmftNacha message type ${systemMessage.systemMessageTypeId} remote ${systemMessage.systemMessageRemoteId}",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.OfxServices.upload#OfxVersion1",
+   "says": "No OFX file content uploaded",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.OfxServices.consume#OfxV1SystemMessage",
+   "says": "Could not find paymentMethodId from PaymentMethodFileType record for file type PmftOfx message type ${systemMessage.systemMessageTypeId} remote ${systemMessage.systemMessageRemoteId}",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.OfxServices.import#OfxVersion1",
+   "says": "Invalid OFX file, could not find STMTRS element",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.OfxServices.import#OfxVersion1",
+   "says": "OFX BANKID [${BANKID}] does not match routing number [${bankAccount.routingNumber}] on Bank Account [${paymentMethodId}]",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.OfxServices.import#OfxVersion1",
+   "says": "OFX ACCTID [${ACCTID}] does not match (or contain) account number [${bankAccount.accountNumber}] on Bank Account [${paymentMethodId}]",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.OfxServices.import#OfxVersion1",
+   "says": "OFX currency (CURDEF) [${CURDEF}] does not match account currency [${paymentMethod.currencyUomId}] on Bank Account [${paymentMethodId}]",
+   "state": "handled",
+   "in": [
+    "record_outside"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentMethodServices.delete#PaymentMethod",
+   "says": "Payment method ${paymentMethodId} has active payments and will be deleted once completed",
+   "state": "out",
+   "why": "Accounts are switched off, never deleted."
+  },
+  {
+   "operation": "mantle.account.PaymentMethodServices.check#PartyPaymentMethod",
+   "says": "Payment method ${paymentMethodId} not found for party ${partyId ?: ''}",
+   "state": "handled",
+   "in": [
+    "request_payout",
+    "record_payment"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentMethodServices.check#PartyPaymentMethod",
+   "says": "Financial account ${finAccountId} not found for party ${partyId ?: ''}",
+   "state": "handled",
+   "in": [
+    "request_payout",
+    "record_payment"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentMethodServices.cancel#PaymentMethodFile",
+   "says": "File ${paymentMethodFileId} already cancelled",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PaymentMethodServices.cancel#PaymentMethodFile",
+   "says": "File ${paymentMethodFileId} already sent in SystemMessage ${systemMessageList*.systemMessageId}",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PaymentMethodServices.produce#PaymentMethodFileSystemMessage",
+   "says": "File with ID ${paymentMethodFileId} not found",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PaymentMethodServices.produce#PaymentMethodFileSystemMessage",
+   "says": "Not sending file ${paymentMethodFileId}, no message type or remote specified or configured for payment method ${paymentMethodFile.paymentMethodId} and file type ${paymentMethodFile.fileTypeEnumId}",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PaymentMethodServices.produce#PaymentMethodFileSystemMessage",
+   "says": "File ${paymentMethodFileId} already sent in SystemMessage ${systemMessageList*.systemMessageId}",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PaymentServices.get#PaymentDisplayInfo",
+   "says": "Payment ${paymentId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.PaymentServices.set#PaymentRefundFor",
+   "says": "From Party ${refundForPayment.fromPartyId} on original (refund for) payment ${refundForPaymentId} does not match To Party ${payment.toPartyId} on refund payment ${paymentId}",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.set#PaymentRefundFor",
+   "says": "To Party ${refundForPayment.toPartyId} on original (refund for) payment ${refundForPaymentId} does not match From Party ${payment.fromPartyId} on refund payment ${paymentId}",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.set#PaymentRefundFor",
+   "says": "Refund amount ${payment.amount} is greater than refundable amount ${refundRemaining} for original payment ${refundForPaymentId} (original amount ${refundForPayment.amount}, other refunds ${otherRefund",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.check#InvoiceStatusForPayment",
+   "says": "Invoice is in ${statusEnum.description} status, payment not allowed.",
+   "state": "handled",
+   "in": [
+    "apply_payment"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.apply#InvoicePayment",
+   "says": "Cannot apply payment ${paymentId} to invoice ${invoiceId}, payment has a different currency (${payment.amountUomId}) than invoice (${invoice.currencyUomId})",
+   "state": "handled",
+   "in": [
+    "apply_payment"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.apply#InvoicePayment",
+   "says": "Cannot apply payment ${paymentId} to invoice ${invoiceId}, payment is from a different party (${payment.fromPartyId}) than invoice is to (${invoice.toPartyId})",
+   "state": "handled",
+   "in": [
+    "apply_payment"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.apply#InvoicePayment",
+   "says": "Cannot apply payment ${paymentId} to invoice ${invoiceId}, payment is to a different party (${payment.toPartyId}) than invoice is from (${invoice.fromPartyId})",
+   "state": "handled",
+   "in": [
+    "apply_payment"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.apply#InvoicePayment",
+   "says": "Not applying payment ${paymentId} in status ${payment.statusId} to invoice ${invoiceId}, payment must be Delivered or Confirmed to be applied",
+   "state": "impossible",
+   "why": "Only money that moved is a payment. Planned money is a payout."
+  },
+  {
+   "operation": "mantle.account.PaymentServices.apply#InvoiceForPayments",
+   "says": "Cannot apply payment ${paymentId} to invoice ${invoiceId}, payment is from a different party (${payment.fromPartyId}) than invoice is to (${invoice.toPartyId})",
+   "state": "handled",
+   "in": [
+    "apply_payment"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.apply#InvoiceForPayments",
+   "says": "Cannot apply payment ${paymentId} to invoice ${invoiceId}, payment is to a different party (${payment.toPartyId}) than invoice is from (${invoice.fromPartyId})",
+   "state": "handled",
+   "in": [
+    "apply_payment"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.apply#PaymentToPayment",
+   "says": "Cannot apply payment ${paymentId} to payment ${toPaymentId}, from payment has a different currency (${payment.amountUomId}) than to payment (${toPayment.amountUomId})",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.apply#PaymentToPayment",
+   "says": "Cannot apply payment ${paymentId} to payment ${toPaymentId}, from payment is from a different party (${payment.fromPartyId}) than to payment is to (${toPayment.toPartyId})",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.apply#PaymentToPayment",
+   "says": "Cannot apply payment ${paymentId} to payment ${toPaymentId}, from payment is to a different party (${payment.toPartyId}) than to payment is from (${toPayment.fromPartyId})",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.apply#InvoiceToInvoice",
+   "says": "Cannot apply invoice ${invoiceId} to invoice ${toInvoiceId}, from invoice has a different currency (${invoice.currencyUomId}) than to invoice (${toInvoice.currencyUomId})",
+   "state": "handled",
+   "in": [
+    "apply_credit"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.apply#InvoiceToInvoice",
+   "says": "Cannot apply invoice ${invoiceId} to invoice ${toInvoiceId}, from invoice is from a different party (${invoice.fromPartyId}) than to invoice is to (${toInvoice.toPartyId})",
+   "state": "handled",
+   "in": [
+    "apply_credit"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.apply#InvoiceToInvoice",
+   "says": "Cannot apply invoice ${invoiceId} to invoice ${toInvoiceId}, from invoice is to a different party (${invoice.toPartyId}) than to invoice is from (${toInvoice.fromPartyId})",
+   "state": "handled",
+   "in": [
+    "apply_credit"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.cancel#PaymentAndInvoices",
+   "says": "Payment ${paymentId} must be in Proposed or Promised status to be cancelled, or Authorized or Delivered status to be voided",
+   "state": "handled",
+   "in": [
+    "cancel_payout"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.authorize#OrderPayments",
+   "says": "Order ${orderId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.account.PaymentServices.capture#SinglePayment",
+   "says": "Not capturing Payment ${paymentId}, could not find PaymentGatewayConfig",
+   "state": "out",
+   "why": "Talking to a card provider belongs to its connector."
+  },
+  {
+   "operation": "mantle.account.PaymentServices.release#SinglePayment",
+   "says": "Cannot release payment ${paymentId}, because it is not in the authorized status. The payment is delivered (captured), so try a refund instead.",
+   "state": "out",
+   "why": "Talking to a card provider belongs to its connector."
+  },
+  {
+   "operation": "mantle.account.PaymentServices.release#SinglePayment",
+   "says": "Cannot release payment ${paymentId}, must be in the authorized status.",
+   "state": "out",
+   "why": "Talking to a card provider belongs to its connector."
+  },
+  {
+   "operation": "mantle.account.PaymentServices.release#SinglePayment",
+   "says": "Not releasing (voiding) Payment ${paymentId}, could not find PaymentGatewayConfig",
+   "state": "out",
+   "why": "Talking to a card provider belongs to its connector."
+  },
+  {
+   "operation": "mantle.account.PaymentServices.refund#SinglePayment",
+   "says": "Cannot process refund payment ${paymentId} with status ${refundPayment.status?.description}, must be Promised or Authorized",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.refund#SinglePayment",
+   "says": "From Party ${refundPayment.fromPartyId} on refund payment ${refundPaymentId} does not match To Party ${payment.toPartyId} on original payment ${paymentId}",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.refund#SinglePayment",
+   "says": "To Party ${refundPayment.toPartyId} on refund payment ${refundPaymentId} does not match From Party ${payment.fromPartyId} on original payment ${paymentId}",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.refund#SinglePayment",
+   "says": "Cannot refund payment ${paymentId}, because it is not delivered (captured). The payment is authorized, so try a release (void) instead of a refund.",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.refund#SinglePayment",
+   "says": "Cannot refund payment ${paymentId}, must be delivered (captured) or confirmed paid",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.refund#SinglePayment",
+   "says": "Refund amount cannot be zero",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.refund#SinglePayment",
+   "says": "Refund amount ${amount} is greater than refundable amount ${refundRemaining} for payment ${paymentId} (original amount ${payment.amount}, other refunds ${otherRefundTotal})",
+   "state": "handled",
+   "in": [
+    "apply_refund"
+   ]
+  },
+  {
+   "operation": "mantle.account.PaymentServices.refund#SinglePayment",
+   "says": "Not refunding Payment ${paymentId}, could not find PaymentGatewayConfig",
+   "state": "out",
+   "why": "Talking to a card provider belongs to its connector."
+  },
+  {
+   "operation": "mantle.account.PaymentServices.get#SinglePaymentGatewayDetails",
+   "says": "Not getting transaction details for Payment ${paymentId}, no detailsServiceName in PaymentGatewayConfig ${paymentGatewayConfigId}",
+   "state": "out",
+   "why": "Talking to a card provider belongs to its connector."
+  },
+  {
+   "operation": "mantle.account.PositivePayServices.generate#PositivePayFile",
+   "says": "Payment method ${paymentMethodId} is not a bank account",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PositivePayServices.generate#PositivePayFile",
+   "says": "No Pos. Pay File Format set for bank account ${paymentMethodId}",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PositivePayServices.generate#PositivePayFile",
+   "says": "Positive Pay File Format ${bankAccount.posPayFormatEnumId} not supported and no format service specified",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PositivePayServices.generate#PositivePayFile",
+   "says": "No pending payments found for payment method ${paymentMethodId}",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PositivePayServices.generate#PmftBankOfAmericaAr",
+   "says": "Pos. Pay Bank Number must be set and 3 characters long (for bank account [${bankAccount.paymentMethodId}])",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PositivePayServices.generate#PmftCityBankCnb",
+   "says": "Pos. Pay Bank Number must be set and be 3 digits (for bank account [${bankAccount.paymentMethodId}])",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PositivePayServices.generate#PmftSunTrustCpr",
+   "says": "Pos. Pay Bank Number must be set and 3 characters long (for bank account [${bankAccount.paymentMethodId}])",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PositivePayServices.generate#PmftWachoviaAr",
+   "says": "Pos. Pay Bank Number must be set and 4 digits or less (for bank account [${bankAccount.paymentMethodId}])",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.PositivePayServices.generate#PmftWellsFargoArp",
+   "says": "Pos. Pay Bank Number must be set and 5 digits or less (for bank account [${bankAccount.paymentMethodId}])",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.account.ReconciliationServices.noReconcile#PaymentMethodTrans",
+   "says": "Bank account ${paymentMethodId} transaction ${fitId} is already reconciled, not setting no reconcile",
+   "state": "handled",
+   "in": [
+    "match_record"
+   ]
+  },
+  {
+   "operation": "mantle.facility.ContactServices.update#FacilityPostalAddress",
+   "says": "Postal Address with ID [${contactMechId}] is not associated with Facility ID [${facilityId}] and purpose [${contactMechPurposeId?:'N/A'}], not updating.",
+   "state": "later",
+   "why": "A contact is replaced by a new one. Editing with history is not there yet."
+  },
+  {
+   "operation": "mantle.facility.ContactServices.update#FacilityTelecomNumber",
+   "says": "Telecom Number with ID [${contactMechId}] is not associated with Facility ID [${facilityId}] and purpose [${contactMechPurposeId?:'N/A'}], not updating.",
+   "state": "later",
+   "why": "A contact is replaced by a new one. Editing with history is not there yet."
+  },
+  {
+   "operation": "mantle.facility.FacilityServices.create#FacilityLocation",
+   "says": "No location ID specified, and no area, aisle, section, level, or position to generate it",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.facility.FacilityServices.create#FacilityLocation",
+   "says": "Location with ID ${locationSeqId} already exists in facility ${facilityId}",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.humanres.EmploymentServices.create#Employment",
+   "says": "Cannot have overlapping employments.",
+   "state": "handled",
+   "in": [
+    "hire"
+   ]
+  },
+  {
+   "operation": "mantle.humanres.EmploymentServices.create#Employment",
+   "says": "Position ${emplPosition.description} is not valid for ${orgName}",
+   "state": "handled",
+   "in": [
+    "hire"
+   ]
+  },
+  {
+   "operation": "mantle.humanres.EmploymentServices.update#Employment",
+   "says": "Cannot have overlapping employments.",
+   "state": "handled",
+   "in": [
+    "hire"
+   ]
+  },
+  {
+   "operation": "mantle.humanres.EmploymentServices.update#Employment",
+   "says": "Position ${emplPosition.description} is not valid for ${orgName}",
+   "state": "handled",
+   "in": [
+    "change_post"
+   ]
+  },
+  {
+   "operation": "mantle.humanres.EmploymentServices.delete#Employment",
+   "says": "Found ${relatedValue.getEntityNamePretty()}. Cannot delete employment.",
+   "state": "handled",
+   "in": [
+    "end_employment"
+   ],
+   "why": "Employment ends with a date and a reason. It is never deleted."
+  },
+  {
+   "operation": "mantle.humanres.EmploymentServices.delete#Employment",
+   "says": "Cannot find employment relationship",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.humanres.PayrollDocumentServices.create#PeriodWageAndTaxRecords",
+   "says": "Not creating wage and text records for period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}, already closed.",
+   "state": "handled",
+   "in": [
+    "open_run"
+   ]
+  },
+  {
+   "operation": "mantle.humanres.PayrollDocumentServices.generate#Efw2File",
+   "says": "Submitter is required.",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.humanres.PayrollDocumentServices.generate#Efw2File",
+   "says": "Time period is invalid",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.humanres.PayrollDocumentServices.generate#Efw2File",
+   "says": "No employements found for time period",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.humanres.PayrollServices.process#TimePeriodPay",
+   "says": "Not processing pay for period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}, already closed.",
+   "state": "handled",
+   "in": [
+    "open_run"
+   ]
+  },
+  {
+   "operation": "mantle.humanres.PayrollServices.process#TimePeriodPay",
+   "says": "Not closing period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}, period has not ended (ends on ${timePeriod.thruDate}).",
+   "state": "later",
+   "why": "A pay run can be opened before the period has ended."
+  },
+  {
+   "operation": "mantle.humanres.PayrollServices.reopen#PayrollPeriod",
+   "says": "Found ${approvedCount} invoices in Approved or later status, cannot re-open period",
+   "state": "handled",
+   "in": [
+    "approve_run"
+   ]
+  },
+  {
+   "operation": "mantle.humanres.PayrollServices.process#EmploymentPay",
+   "says": "For employment [${partyRelationshipId}] invoice total [${totalOut.invoiceTotal}] did not match net pay [${netPayAmount}]",
+   "state": "handled",
+   "in": [
+    "add_slip",
+    "pay_run"
+   ]
+  },
+  {
+   "operation": "mantle.humanres.PayrollServices.get#EmploymentPayAmount",
+   "says": "partyRelationshipId or employment is required.",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.humanres.PayrollServices.get#EmploymentPayAmount",
+   "says": "No salary found for salaried employee ${ec.resource.expand('PartyNameTemplate', '', fromDetail)}",
+   "state": "handled",
+   "in": [
+    "add_slip",
+    "pay_run"
+   ]
+  },
+  {
+   "operation": "mantle.humanres.PayrollServices.create#WorkersCompRate",
+   "says": "Workers' comp rates must be negative adjustments.",
+   "state": "impossible",
+   "why": "What is withheld is a positive amount in its own field."
+  },
+  {
+   "operation": "mantle.humanres.PayrollServices.update#WorkersCompRate",
+   "says": "Workers' comp rates must be negative adjustments.",
+   "state": "impossible",
+   "why": "What is withheld is a positive amount in its own field."
+  },
+  {
+   "operation": "mantle.humanres.PayrollServices.create#GarnishmentDetail",
+   "says": "Garnishment rates/amounts must be negative adjustments.",
+   "state": "impossible",
+   "why": "What is withheld is a positive amount in its own field."
+  },
+  {
+   "operation": "mantle.humanres.PayrollServices.update#GarnishmentDetail",
+   "says": "Garnishment rates/amounts must be negative adjustments.",
+   "state": "impossible",
+   "why": "What is withheld is a positive amount in its own field."
+  },
+  {
+   "operation": "mantle.humanres.PayrollServices.create#PayrollAdjustmentAndDetail",
+   "says": "Rates/amounts must be negative adjustments.",
+   "state": "impossible",
+   "why": "What is withheld is a positive amount in its own field."
+  },
+  {
+   "operation": "mantle.humanres.PayrollServices.update#PayrollAdjustmentAndDetail",
+   "says": "Rates/amounts must be negative adjustments.",
+   "state": "impossible",
+   "why": "What is withheld is a positive amount in its own field."
+  },
+  {
+   "operation": "mantle.ledger.AssetAutoPostServices.post#AssetReceipt",
+   "says": "Not posting inventory transaction, could not find Asset Receipt with ID ${assetReceiptId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.AssetAutoPostServices.repost#AssetReceipt",
+   "says": "Could not find Asset Receipt with ID ${assetReceiptId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.AssetAutoPostServices.post#AssetIssuance",
+   "says": "Not posting inventory transaction, could not find Asset Issuance with ID ${assetIssuanceId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.AssetAutoPostServices.revert#AssetIssuanceOnCancel",
+   "says": "Found more than one accounting transaction for Asset Issuance ${assetIssuanceId}, may already be reversed, not posting reverse transaction.",
+   "state": "handled",
+   "in": [
+    "post_movement",
+    "post_payment",
+    "post_allocation"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.AssetAutoPostServices.repost#AssetIssuance",
+   "says": "In repost could not find Asset Issuance with ID ${assetIssuanceId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.AssetAutoPostServices.calculate#FixedAssetDepreciation",
+   "says": "Asset [${assetId}] has no Acquire Cost, not calculating depreciation",
+   "state": "handled",
+   "in": [
+    "register_equipment"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.AssetAutoPostServices.calculate#FixedAssetDepreciation",
+   "says": "Asset [${assetId}] has no Acquired Date, not calculating depreciation",
+   "state": "handled",
+   "in": [
+    "register_equipment"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.AssetAutoPostServices.calculate#FixedAssetDepreciation",
+   "says": "Asset [${assetId}] has no Expected End of Life, not calculating depreciation",
+   "state": "handled",
+   "in": [
+    "register_equipment"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.AssetAutoPostServices.calculate#FixedAssetDepreciation",
+   "says": "Not calculating depreciation for Asset [${assetId}], depreciation type [${asset.depreciationTypeEnumId}] not supported",
+   "state": "later",
+   "why": "Only equal monthly amounts are supported."
+  },
+  {
+   "operation": "mantle.ledger.AssetAutoPostServices.calculateAndPost#FixedAssetDepreciation",
+   "says": "Can only post fixed asset depreciation to Fiscal Month periods",
+   "state": "handled",
+   "in": [
+    "write_down_month"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.AssetAutoPostServices.calculateAndPost#AllFixedAssetDepreciations",
+   "says": "Can only post fixed asset depreciation to Fiscal Month periods",
+   "state": "handled",
+   "in": [
+    "write_down_month"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.InvoiceAutoPostServices.post#Invoice",
+   "says": "Could not find Invoice with ID ${invoiceId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.InvoiceAutoPostServices.post#Invoice",
+   "says": "Cannot post invoice [${invoiceId}], no accounting transaction type for invoice type ${invoice.invoiceTypeEnumId}",
+   "state": "handled",
+   "in": [
+    "post_invoice_line",
+    "post_invoice_tax"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.InvoiceAutoPostServices.post#Invoice",
+   "says": "Cannot post invoice [${invoiceId}], no accounting transaction type for invoice type ${invoice.invoiceTypeEnumId}",
+   "state": "handled",
+   "in": [
+    "post_invoice_line",
+    "post_invoice_tax"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.InvoiceAutoPostServices.post#InvoiceAdjustment",
+   "says": "Could not find Invoice with ID ${invoiceId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.InvoiceAutoPostServices.post#InvoiceAdjustment",
+   "says": "Could not find Invoice Item with ID ${invoiceId}:${invoiceItemSeqId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.InvoiceAutoPostServices.post#InvoiceAdjustment",
+   "says": "Invoice Item with ID ${invoiceId}:${invoiceItemSeqId} is not an Adjustment item, cannot post separately to GL",
+   "state": "impossible",
+   "why": "A posted invoice is never posted again after a change, because it cannot change."
+  },
+  {
+   "operation": "mantle.ledger.InvoiceAutoPostServices.repost#Invoice",
+   "says": "Could not find Invoice with ID ${invoiceId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.InvoiceAutoPostServices.repost#Invoice",
+   "says": "Invoice ${invoiceId} cannot be posted in status ${invoice.statusId}",
+   "state": "handled",
+   "in": [
+    "post_invoice_line",
+    "post_invoice_tax"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.InvoiceAutoPostServices.repost#InvoiceAdjustment",
+   "says": "Could not find Invoice with ID ${invoiceId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.InvoiceAutoPostServices.repost#InvoiceAdjustment",
+   "says": "Invoice ${invoiceId} cannot be posted in status ${invoice.statusId}",
+   "state": "impossible",
+   "why": "A posted invoice is never posted again after a change, because it cannot change."
+  },
+  {
+   "operation": "mantle.ledger.InvoiceAutoPostServices.repost#InvoiceAdjustment",
+   "says": "Could not find Invoice Item with ID ${invoiceId}:${invoiceItemSeqId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.InvoiceAutoPostServices.repost#InvoiceAdjustment",
+   "says": "Invoice Item with ID ${invoiceId}:${invoiceItemSeqId} is not an Adjustment item, cannot post separately to GL",
+   "state": "impossible",
+   "why": "A posted invoice is never posted again after a change, because it cannot change."
+  },
+  {
+   "operation": "mantle.ledger.LedgerReportServices.get#ReportBasicInfo",
+   "says": "Time Period not found with ID ${timePeriodId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.LedgerReportServices.get#GlAccountClassReportInfo",
+   "says": "Enumeration not found for ${glAccountClassEnumId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.init#PartyAccountingConfiguration",
+   "says": "Could not find PartyAcctgPreference for source party [${sourcePartyId}]",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.update#AcctgTrans",
+   "says": "Cannot update transaction ${acctgTransId}, already posted.",
+   "state": "impossible",
+   "why": "Entries are written once, complete and balanced. There are no unposted drafts or error journals."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.delete#AcctgTrans",
+   "says": "Not deleting transaction ${acctgTransId}, transaction is posted",
+   "state": "impossible",
+   "why": "Entries are written once, complete and balanced. There are no unposted drafts or error journals."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.create#AcctgTransEntry",
+   "says": "Cannot create entry for transaction [${acctgTransId}], already posted.",
+   "state": "impossible",
+   "why": "Entries are written once, complete and balanced. There are no unposted drafts or error journals."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.update#AcctgTransEntry",
+   "says": "Cannot update entry for transaction [${acctgTransId}], already posted.",
+   "state": "impossible",
+   "why": "Entries are written once, complete and balanced. There are no unposted drafts or error journals."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.delete#AcctgTransEntry",
+   "says": "Cannot delete entry for transaction [${acctgTransId}], already posted.",
+   "state": "impossible",
+   "why": "Entries are written once, complete and balanced. There are no unposted drafts or error journals."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
+   "says": "Not posting transaction ${acctgTransId}, before scheduled posting date.",
+   "state": "out",
+   "why": "Entries are posted when they happen."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
+   "says": "Not posting transaction ${acctgTransId}, credit total ${creditTotal} and debit total ${debitTotal} not equal.",
+   "state": "handled",
+   "in": [
+    "post_adjustment",
+    "post_movement"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
+   "says": "GL Account ${glAccount.glAccountId} does not allow posting",
+   "state": "handled",
+   "in": [
+    "close_account",
+    "post_movement"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
+   "says": "Accounting transaction ${acctgTransId} has been saved in Error Journal ${partyAcctgPreference.errorGlJournalId}.",
+   "state": "impossible",
+   "why": "Entries are written once, complete and balanced. There are no unposted drafts or error journals."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
+   "says": "No error journal, returning error instead",
+   "state": "impossible",
+   "why": "Entries are written once, complete and balanced. There are no unposted drafts or error journals."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
+   "says": "Not posting transaction ${acctgTransId}, time period closed ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}.",
+   "state": "impossible",
+   "why": "Nobody can post into a closed period, not even with a special right."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
+   "says": "Ignoring force post because user does not have permission.",
+   "state": "impossible",
+   "why": "Nobody can post into a closed period, not even with a special right."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
+   "says": "Not posting transaction ${acctgTransId}, time period closed ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}.",
+   "state": "handled",
+   "in": [
+    "post_movement",
+    "post_invoice_line",
+    "post_payment"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
+   "says": "Accounting transaction entry ${acctgTransId}:${acctgTransEntry.acctgTransEntrySeqId} has no glAccountId.",
+   "state": "handled",
+   "in": [
+    "post_adjustment",
+    "post_movement"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
+   "says": "Accounting transaction entry ${acctgTransId}:${acctgTransEntry.acctgTransEntrySeqId} has no amount.",
+   "state": "handled",
+   "in": [
+    "post_adjustment",
+    "post_movement"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
+   "says": "Accounting transaction ${acctgTransId} has issues and may not be posted.",
+   "state": "impossible",
+   "why": "Entries are written once, complete and balanced. There are no unposted drafts or error journals."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
+   "says": "Accounting transaction ${acctgTransId} has been saved in Error Journal ${partyAcctgPreference.errorGlJournalId}.",
+   "state": "impossible",
+   "why": "Entries are written once, complete and balanced. There are no unposted drafts or error journals."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.unpost#AcctgTrans",
+   "says": "Not un-posting transaction ${acctgTransId}, could not find time period for organization ${acctgTrans.organizationPartyId} at ${ec.l10n.format(acctgTrans.transactionDate, null)}.",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.unpost#AcctgTrans",
+   "says": "Not un-posting transaction ${acctgTransId}, time period closed ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}.",
+   "state": "handled",
+   "in": [
+    "post_release",
+    "reopen_period"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#ReverseAcctgTrans",
+   "says": "Not reversing transaction ${acctgTransId}, transaction is not posted",
+   "state": "impossible",
+   "why": "Entries are written once, complete and balanced. There are no unposted drafts or error journals."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#ReverseAcctgTrans",
+   "says": "Not reversing transaction ${acctgTransId}, already reversed by transaction ${acctgTrans.reversedByAcctgTransId}",
+   "state": "handled",
+   "in": [
+    "post_release",
+    "reopen_period"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.move#AcctgTransEntry",
+   "says": "Not moving transaction entry [${acctgTransId}:${acctgTransEntrySeqId}], transaction is not posted",
+   "state": "impossible",
+   "why": "Entries are written once, complete and balanced. There are no unposted drafts or error journals."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.get#OrganizationFiscalTimePeriods",
+   "says": "Get or create TimePeriod returned null value for partyId ${partyId}, timePeriodTypeId ${parentOrgPeriod.timePeriodTypeId}, fromDate ${parentOrgPeriod.fromDate}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.close#FinancialTimePeriod",
+   "says": "Not closing period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}, already closed.",
+   "state": "handled",
+   "in": [
+    "close_first_period",
+    "close_next_period"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.close#FinancialTimePeriod",
+   "says": "Not closing period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}, period has not ended (ends on ${timePeriod.thruDate}).",
+   "state": "handled",
+   "in": [
+    "close_first_period",
+    "close_next_period"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.close#FinancialTimePeriod",
+   "says": "Not closing period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}, previous period ${ec.resource.expand('TimePeriodNameTemplate','',previousTimePeriod)} not closed.",
+   "state": "handled",
+   "in": [
+    "close_first_period",
+    "close_next_period"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.close#FinancialTimePeriod",
+   "says": "Not closing period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}, child period ${ec.resource.expand('TimePeriodNameTemplate','',childTimePeriod)} not closed.",
+   "state": "later",
+   "why": "Closing does not warn about events that are not posted yet. Periods inside periods are not there yet."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.close#FinancialTimePeriod",
+   "says": "Not closing period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}, found ${unpostedTransCount} unposted transactions in period.",
+   "state": "later",
+   "why": "Closing does not warn about events that are not posted yet. Periods inside periods are not there yet."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.reopen#FinancialTimePeriod",
+   "says": "Fiscal Period Reopen permission required",
+   "state": "handled",
+   "in": [
+    "reopen_period"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.reopen#FinancialTimePeriod",
+   "says": "Period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)} is not closed, not reopening.",
+   "state": "handled",
+   "in": [
+    "reopen_period"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.reopen#FinancialTimePeriod",
+   "says": "Not reopening period ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}, next period ${ec.resource.expand('TimePeriodNameTemplate','',nextPeriod)} is closed.",
+   "state": "handled",
+   "in": [
+    "reopen_period"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.create#PeriodCloseAcctgTrans",
+   "says": "No Net Income account specified or found by class",
+   "state": "later",
+   "why": "The result of a year moves to equity by hand with an adjustment."
+  },
+  {
+   "operation": "mantle.ledger.LedgerServices.post#GlJournal",
+   "says": "",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.OtherAutoPostServices.post#FinancialAccountTrans",
+   "says": "Not posting, could not find Financial Account with ID [${financialAccountTrans.finAccountId}] for financial account transaction with ID [${finAccountTransId}]",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.PaymentAutoPostServices.post#Payment",
+   "says": "Could not find Payment with ID ${paymentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.PaymentAutoPostServices.post#PaymentApplication",
+   "says": "PaymentApplication ${paymentApplicationId} not valid, has toPaymentId but no paymentId",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.PaymentAutoPostServices.post#PaymentApplication",
+   "says": "PaymentApplication ${paymentApplicationId} not valid, has toInvoiceId but no invoiceId",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.PaymentAutoPostServices.post#PaymentApplication",
+   "says": "PaymentApplication ${paymentApplicationId} not valid, has no paymentId and no invoiceId",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.PaymentAutoPostServices.post#PaymentApplication",
+   "says": "Could not find from Payment with ID ${paymentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.PaymentAutoPostServices.post#PaymentApplication",
+   "says": "Could not find to Payment with ID ${toPaymentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.PaymentAutoPostServices.post#PaymentApplication",
+   "says": "Could not find Invoice with ID ${invoiceId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.PaymentAutoPostServices.post#PaymentApplication",
+   "says": "Could not find to Invoice with ID ${toInvoiceId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.PaymentAutoPostServices.revert#PaymentApplicationPost",
+   "says": "Found more than one accounting transaction for Payment Application ${paymentApplicationId}, may already be reversed, not posting reverse transaction.",
+   "state": "handled",
+   "in": [
+    "post_movement",
+    "post_payment",
+    "post_allocation"
+   ]
+  },
+  {
+   "operation": "mantle.ledger.PaymentAutoPostServices.repost#PaymentAndApplications",
+   "says": "Could not find Payment with ID ${paymentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.ledger.PaymentAutoPostServices.repost#PaymentAndApplications",
+   "says": "Payment ${paymentId} cannot be posted in status ${payment.statusId}",
+   "state": "handled",
+   "in": [
+    "post_payment"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderBulkServices.store#Order",
+   "says": "Newer or same revision (${existingOrder.externalRevision}) order ${orderId} found for customer ID ${header.customerPartyId}, other party order ID ${header.otherPartyOrderId}, external order ID ${heade",
+   "state": "out",
+   "why": "Versions of an outside order belong to the connector that reads it."
+  },
+  {
+   "operation": "mantle.order.OrderBulkServices.store#Order",
+   "says": "Found order [${orderId}] in status ${statusItem.description}, cannot be updated",
+   "state": "out",
+   "why": "Versions of an outside order belong to the connector that reads it."
+  },
+  {
+   "operation": "mantle.order.OrderBulkServices.change#OrderPartsStatus",
+   "says": "No status transitions found going to status ${toStatusId}",
+   "state": "impossible",
+   "why": "States and their changes are declared and checked before the model is accepted."
+  },
+  {
+   "operation": "mantle.order.OrderInfoServices.get#OrderDisplayInfo",
+   "says": "Order not found with ID ${orderId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderInfoServices.get#OrderPartBillingAddress",
+   "says": "Could not find Order Part ${orderId}:${orderPartSeqId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderInfoServices.send#OrderStoreEmail",
+   "says": "Not sending ${emailTypeEnumId} email for order ${orderId}, found messages: ${existingMessages*.emailMessageId}",
+   "state": "out",
+   "why": "Sending mail, printing and carrier labels belong to the platform or a connector."
+  },
+  {
+   "operation": "mantle.order.OrderServices.create#OrderItem",
+   "says": "Product ${productId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderServices.create#OrderItem",
+   "says": "Product ${productId} is a Virtual product and may not be used on an Order",
+   "state": "later",
+   "why": "Variants and items sold by weight need their own rules on an item."
+  },
+  {
+   "operation": "mantle.order.OrderServices.create#OrderItem",
+   "says": "Product ${productId} requires a selected amount",
+   "state": "later",
+   "why": "Variants and items sold by weight need their own rules on an item."
+  },
+  {
+   "operation": "mantle.order.OrderServices.update#OrderItem",
+   "says": "Product ${productId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderServices.update#OrderItem",
+   "says": "Product ${productId} is a Virtual product and may not be used on an Order",
+   "state": "later",
+   "why": "Variants and items sold by weight need their own rules on an item."
+  },
+  {
+   "operation": "mantle.order.OrderServices.update#OrderItem",
+   "says": "Quantity requested ${quantity} is less than quantity already shipped ${itemQuantityIssued}, setting to quantity shipped",
+   "state": "handled",
+   "in": [
+    "cancel_line",
+    "receive_purchase",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.recalc#OrderItemAmount",
+   "says": "No price found for Product ${orderItem.productId} on Order Item ${orderId}:${orderItemSeqId}, not resetting",
+   "state": "later",
+   "why": "An order line does not check the price list yet."
+  },
+  {
+   "operation": "mantle.order.OrderServices.check#AvailableInventory",
+   "says": "OrderInventoryNotAvailable",
+   "state": "handled",
+   "in": [
+    "hold_stock",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.check#AvailableInventory",
+   "says": "Inventory not available, not updating order ${orderId}:${orderPartSeqId} product ${productId} for quantity ${quantity}",
+   "state": "handled",
+   "in": [
+    "hold_stock",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.check#AvailableInventory",
+   "says": "OrderInventoryInsufficient",
+   "state": "handled",
+   "in": [
+    "hold_stock",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.check#AvailableInventory",
+   "says": "Inventory insufficient, not updating order ${orderId}:${orderPartSeqId} product ${productId} for quantity ${quantity}",
+   "state": "handled",
+   "in": [
+    "hold_stock",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.set#OrderBillingShippingInfo",
+   "says": "Not updating shipping info, Shipment ${shipmentId} is ${shipment.status?.description}",
+   "state": "later",
+   "why": "Changing the delivery details or the payment plan of an order is not there yet."
+  },
+  {
+   "operation": "mantle.order.OrderServices.add#OrderPartPayment",
+   "says": "Selected Term has no Auto Payments Service, creating a single Payment",
+   "state": "later",
+   "why": "Changing the delivery details or the payment plan of an order is not there yet."
+  },
+  {
+   "operation": "mantle.order.OrderServices.place#Order",
+   "says": "OrderInventoryNotAvailable",
+   "state": "handled",
+   "in": [
+    "hold_stock",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.place#Order",
+   "says": "OrderInventoryInsufficient",
+   "state": "handled",
+   "in": [
+    "hold_stock",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.place#Order",
+   "says": "Inventory required but not all available, not placing order ${orderId}",
+   "state": "handled",
+   "in": [
+    "hold_stock",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.approve#Order",
+   "says": "Order Approve permission required",
+   "state": "handled",
+   "in": [
+    "promise_order"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.autoApprove#Order",
+   "says": "Order ${orderId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderServices.checkComplete#OrderPart",
+   "says": "Order Part ${orderId}:${orderPartSeqId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderServices.checkStillComplete#Order",
+   "says": "Order ${orderId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderServices.cancel#Order",
+   "says": "Order ${orderId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderServices.cancel#Order",
+   "says": "Cannot cancel order ${orderId}, already Completed",
+   "state": "handled",
+   "in": [
+    "cancel_order"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.cancel#OrderPart",
+   "says": "Order Part ${orderId}:${orderPartSeqId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderServices.cancel#OrderPart",
+   "says": "Cannot cancel Order Part ${orderId}:${orderPartSeqId}, already Completed",
+   "state": "handled",
+   "in": [
+    "cancel_order"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.cancel#OrderItem",
+   "says": "Order Item ${orderId}:${orderItemSeqId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderServices.cancel#OrderItem",
+   "says": "Item ${orderItemSeqId} is not a product type item, not closing",
+   "state": "handled",
+   "in": [
+    "confirm_service"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.cancel#OrderItem",
+   "says": "Cannot cancel quantity ${cancelQuantity}, only ${notIssuedQuantity} not yet shipped for Order Item ${orderId}:${orderItemSeqId}",
+   "state": "handled",
+   "in": [
+    "cancel_line",
+    "receive_purchase",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.reject#Order",
+   "says": "Order ${orderId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderServices.reject#Order",
+   "says": "Cannot reject order ${orderId}, already Completed",
+   "state": "handled",
+   "in": [
+    "cancel_order"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.reject#OrderPart",
+   "says": "Order Part ${orderId}:${orderPartSeqId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderServices.reject#OrderPart",
+   "says": "Cannot reject Order Part ${orderId}:${orderPartSeqId}, already Completed",
+   "state": "handled",
+   "in": [
+    "cancel_order"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.reject#OrderItem",
+   "says": "Order Item ${orderId}:${orderItemSeqId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.OrderServices.reject#OrderItem",
+   "says": "Item ${orderItemSeqId} is not a product type item, not rejecting",
+   "state": "handled",
+   "in": [
+    "confirm_service"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.reject#OrderItem",
+   "says": "Cannot reject quantity ${cancelQuantity}, only ${notIssuedQuantity} not yet shipped for Order Item ${orderId}:${orderItemSeqId}",
+   "state": "handled",
+   "in": [
+    "cancel_line",
+    "receive_purchase",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.update#OrderRecur",
+   "says": "Order ${orderId} has been invoiced (billed), cannot make recurring",
+   "state": "later",
+   "why": "Only bills repeat by themselves, not deliveries."
+  },
+  {
+   "operation": "mantle.order.OrderServices.update#OrderRecur",
+   "says": "Order ${orderId} has been shipped, cannot make recurring",
+   "state": "later",
+   "why": "Only bills repeat by themselves, not deliveries."
+  },
+  {
+   "operation": "mantle.order.OrderServices.create#RecurringOrder",
+   "says": "Order ${baseOrderId} is not a recurring order (has no recur cron expression)",
+   "state": "later",
+   "why": "Only bills repeat by themselves, not deliveries."
+  },
+  {
+   "operation": "mantle.order.OrderServices.create#RecurringOrder",
+   "says": "Order ${baseOrderId} is not in the Approved status",
+   "state": "later",
+   "why": "Only bills repeat by themselves, not deliveries."
+  },
+  {
+   "operation": "mantle.order.OrderServices.create#RecurringOrder",
+   "says": "Order ${baseOrderHeader.orderId} is not yet scheduled to reorder since last order time ${baseOrderHeader.lastOrderedDate}",
+   "state": "later",
+   "why": "Only bills repeat by themselves, not deliveries."
+  },
+  {
+   "operation": "mantle.order.OrderServices.handle#OrderMajorChange",
+   "says": "Not updating promotions, shipping, or tax for order ${orderId} in status ${orderHeader.status?.description}",
+   "state": "handled",
+   "in": [
+    "use_promotion"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.handle#OrderMajorChange",
+   "says": "Not updating promotions, shipping, or tax for order part ${orderId}:${orderPartSeqId} in status ${orderPart.status?.description}",
+   "state": "handled",
+   "in": [
+    "use_promotion"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.handle#OrderMajorChange",
+   "says": "Not updating promotions, shipping, or tax for order part ${orderId}:${orderPartSeqId} with ${partBillingCount} OrderItemBilling records",
+   "state": "handled",
+   "in": [
+    "use_promotion"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.create#PurchaseRequestOrder",
+   "says": "Request ${requestId} has no Facility set.",
+   "state": "handled",
+   "in": [
+    "resolve_request"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderServices.create#PurchaseRequestOrder",
+   "says": "No Supplier set on item ${requestItem.requestItemSeqId} for Request ${requestId}",
+   "state": "handled",
+   "in": [
+    "resolve_request"
+   ]
+  },
+  {
+   "operation": "mantle.order.OrderTestServices.generate#TestOrders",
+   "says": "You didn't say you were sure you want to generate a bunch of orders",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.order.ReturnServices.get#ReturnDisplayInfo",
+   "says": "Return not found with ID ${returnId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.ReturnServices.create#ReturnFromOrder",
+   "says": "Could not find Order Part [${orderId}:${orderPartSeqId}]",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.ReturnServices.create#ReturnFromOrder",
+   "says": "Order in status ${orderPart.statusId} cannot be returned",
+   "state": "handled",
+   "in": [
+    "request_return"
+   ]
+  },
+  {
+   "operation": "mantle.order.ReturnServices.calculate#OrderItemReturnable",
+   "says": "Could not find Order Item ${orderId}:${orderItemSeqId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.ReturnServices.add#OrderItemToReturn",
+   "says": "Cannot add items to return in status ${returnHeader.status?.description}",
+   "state": "handled",
+   "in": [
+    "request_return"
+   ]
+  },
+  {
+   "operation": "mantle.order.ReturnServices.add#OrderItemToReturn",
+   "says": "Could not find Order Item ${orderId}:${orderItemSeqId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.ReturnServices.add#OrderItemToReturn",
+   "says": "Tried to return more than is returnable; quantity billed ${invoiceQuantity}, already returned ${returnedQuantity}, tried to return ${returnQuantity}",
+   "state": "handled",
+   "in": [
+    "request_return"
+   ]
+  },
+  {
+   "operation": "mantle.order.ReturnServices.add#OrderItemToReturn",
+   "says": "Tried to return total more than is returnable for non-product item; total billed ${ec.l10n.format(invoiceTotal, '#,##0.00')}, already returned ${ec.l10n.format(returnedTotal, '#,##0.00')} for Order It",
+   "state": "handled",
+   "in": [
+    "request_return"
+   ]
+  },
+  {
+   "operation": "mantle.order.ReturnServices.cancel#ReturnItem",
+   "says": "Return item ${returnId}:${returnItemSeqId} in status ${returnItem.status?.description} cannot be cancelled",
+   "state": "handled",
+   "in": [
+    "cancel_return"
+   ]
+  },
+  {
+   "operation": "mantle.order.ReturnServices.delete#ReturnItem",
+   "says": "Return item ${returnId}:${returnItemSeqId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.order.ReturnServices.delete#ReturnItem",
+   "says": "Items may be deleted only when item is in Created, Requested, and Cancelled statuses",
+   "state": "impossible",
+   "why": "Returns are cancelled with a reason, never deleted."
+  },
+  {
+   "operation": "mantle.order.ReturnServices.delete#ReturnItem",
+   "says": "Items may be deleted only when return is in Created, Requested, and Cancelled statuses",
+   "state": "impossible",
+   "why": "Returns are cancelled with a reason, never deleted."
+  },
+  {
+   "operation": "mantle.order.ReturnServices.return#Shipment",
+   "says": "Shipment ${shipmentId} is not a Sales or Purchase shipment",
+   "state": "handled",
+   "in": [
+    "request_return",
+    "fail_delivery"
+   ]
+  },
+  {
+   "operation": "mantle.order.ReturnServices.return#Shipment",
+   "says": "Shipment ${shipmentId} is not in the Packed or Shipped status",
+   "state": "handled",
+   "in": [
+    "request_return",
+    "fail_delivery"
+   ]
+  },
+  {
+   "operation": "mantle.order.ReturnServices.resell#Shipment",
+   "says": "Shipment ${shipmentId} is not a Sales shipment",
+   "state": "handled",
+   "in": [
+    "request_return",
+    "fail_delivery"
+   ]
+  },
+  {
+   "operation": "mantle.order.ReturnServices.resell#Shipment",
+   "says": "Shipment ${shipmentId} is not in the Packed or Shipped status",
+   "state": "handled",
+   "in": [
+    "request_return",
+    "fail_delivery"
+   ]
+  },
+  {
+   "operation": "mantle.other.BudgetReportServices.run#BudgetExpenseDetailReport",
+   "says": "Budget ${budgetId} has no Time Period",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.other.BudgetServices.store#BudgetItemsSubPeriods",
+   "says": "Budget must have a Time Period and a Sub-Period Type",
+   "state": "handled",
+   "in": [
+    "propose_budget"
+   ]
+  },
+  {
+   "operation": "mantle.other.BudgetServices.store#BudgetItemDetailsSubPeriods",
+   "says": "Budget must have a Time Period and a Sub-Period Type",
+   "state": "handled",
+   "in": [
+    "propose_budget"
+   ]
+  },
+  {
+   "operation": "mantle.party.ContactServices.update#PartyPostalAddress",
+   "says": "Postal Address ${contactMechId} is not associated with party ${partyId}, not updating.",
+   "state": "later",
+   "why": "A contact is replaced by a new one. Editing with history is not there yet."
+  },
+  {
+   "operation": "mantle.party.ContactServices.update#PartyTelecomNumber",
+   "says": "Telecom Number with ID ${contactMechId} is not associated with party ${partyId}, not updating.",
+   "state": "later",
+   "why": "A contact is replaced by a new one. Editing with history is not there yet."
+  },
+  {
+   "operation": "mantle.party.ContactServices.update#PartyContactOther",
+   "says": "Contact Info with ID ${contactMechId} is not associated with party ${partyId}, not updating.",
+   "state": "later",
+   "why": "A contact is replaced by a new one. Editing with history is not there yet."
+  },
+  {
+   "operation": "mantle.party.ContactServices.undelete#PartyContactMech",
+   "says": "Contact info ${contactMechId} for party ${partyId} not found",
+   "state": "later",
+   "why": "A contact is replaced by a new one. Editing with history is not there yet."
+  },
+  {
+   "operation": "mantle.party.PartyServices.create#Account",
+   "says": "Username [${username}] is already in use. Please choose another.",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.party.PartyServices.create#Account",
+   "says": "Email ${emailAddress} is already in use. Login with username ${existingUaList[0].username}",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.party.PartyServices.update#Account",
+   "says": "User is not authorized to update the account of another user",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.party.PartyServices.update#Account",
+   "says": "To update account must specify either userId or partyId",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.party.PartyServices.create#PartyUserAccount",
+   "says": "Username [${username}] is already in use. Please choose another.",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.party.PartyServices.create#PartyUserAccount",
+   "says": "Email ${emailAddress} is already in use. Login with username ${existingUaList[0].username}",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.party.PartyServices.create#PartyUserAccount",
+   "says": "Party [${partyId}] is not a person, not creating user account.",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.party.PartyServices.scan#PartyBadge",
+   "says": "No badge found for scan value [${scanValue}]",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.party.PartyServices.scan#PartyBadge",
+   "says": "Badge not yet valid",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.party.PartyServices.scan#PartyBadge",
+   "says": "Badge expired",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.party.PartyServices.validate#PartySetting",
+   "says": "Selected value ${valEnum.description?:''} is not valid",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.party.PartyServices.validate#PartySetting",
+   "says": "Value ${settingValue} is not valid",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.party.TimeServices.get#DescendantPeriods",
+   "says": "Tried to create missing children but could not find parent period type for target type ${targetPeriodType.description}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.party.TimeServices.create#TimePeriod",
+   "says": "With no previousPeriodId or nextPeriodId must specify partyId",
+   "state": "handled",
+   "in": [
+    "open_first_period",
+    "open_next_period"
+   ]
+  },
+  {
+   "operation": "mantle.party.TimeServices.create#TimePeriod",
+   "says": "With no previousPeriodId or nextPeriodId must specify timePeriodTypeId",
+   "state": "handled",
+   "in": [
+    "open_first_period",
+    "open_next_period"
+   ]
+  },
+  {
+   "operation": "mantle.party.TimeServices.create#TimePeriod",
+   "says": "With no previousPeriodId or nextPeriodId must specify fromDate or thruDate",
+   "state": "handled",
+   "in": [
+    "open_first_period",
+    "open_next_period"
+   ]
+  },
+  {
+   "operation": "mantle.party.TimeServices.delete#TimePeriod",
+   "says": "Period ${timePeriod.periodName} is closed, cannot delete",
+   "state": "impossible",
+   "why": "Periods are never deleted."
+  },
+  {
+   "operation": "mantle.party.TimeServices.delete#TimePeriod",
+   "says": "Period ${timePeriod.periodName} has a next period, cannot delete",
+   "state": "impossible",
+   "why": "Periods are never deleted."
+  },
+  {
+   "operation": "mantle.party.TimeServices.delete#TimePeriod",
+   "says": "Period ${timePeriod.periodName} has child periods, cannot delete",
+   "state": "impossible",
+   "why": "Periods are never deleted."
+  },
+  {
+   "operation": "mantle.party.TimeServices.delete#TimePeriod",
+   "says": "Payroll Period ${timePeriod.periodName} has time entries, cannot delete",
+   "state": "impossible",
+   "why": "Periods are never deleted."
+  },
+  {
+   "operation": "mantle.party.TimeServices.getOrCreate#TimePeriod",
+   "says": "Must specify fromDate or thruDate",
+   "state": "handled",
+   "in": [
+    "open_first_period",
+    "open_next_period"
+   ]
+  },
+  {
+   "operation": "mantle.party.TimeServices.get#TimePeriodInfo",
+   "says": "Time Period or ID required",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.party.TimeServices.get#TimePeriodInfo",
+   "says": "Time Period ${timePeriodId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.party.TimeServices.get#TimePeriodInfo",
+   "says": "Time Period ${timePeriodId} has no fromDate",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.party.TimeServices.get#TimePeriodInfo",
+   "says": "Time Period ${timePeriodId} has no thruDate",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.get#AssetDisplayInfo",
+   "says": "Asset not found with ID ${assetId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.get#AvailableForOrder",
+   "says": "Cannot get available inventory for order ${orderId} part ${orderPartSeqId}, no facility on order part and no store on header",
+   "state": "handled",
+   "in": [
+    "hold_stock",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.checkReserve#AssetForOrderItem",
+   "says": "Order Item ${orderId}:${orderItemSeqId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.checkReserve#AssetForOrderItem",
+   "says": "Order ${orderId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.reserve#AssetForOrderItem",
+   "says": "Order Item ${orderId}:${orderItemSeqId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.reserve#AssetForOrderItem",
+   "says": "Unable to remove reservations for ${quantityToDeduct} out of ${-quantityRemaining} attempted, not enough quantity reserved and not issued",
+   "state": "handled",
+   "in": [
+    "hold_stock",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.reserve#AssetForOrderItem",
+   "says": "Quantity to reserve ${quantityRemaining} is less than zero",
+   "state": "handled",
+   "in": [
+    "hold_stock",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.reserve#AssetForOrderItem",
+   "says": "Not reserving specified asset ${checkAsset.assetId} in pool ${checkAsset.assetPoolId} which is not available to this order",
+   "state": "out",
+   "why": "Stock has an owner and a place. There are no pools."
+  },
+  {
+   "operation": "mantle.product.AssetServices.reserve#AssetForOrderItem",
+   "says": "In reserve#AssetForOrderItem (with assets found) got negative quantityToReserve ${quantityToReserve}",
+   "state": "impossible",
+   "why": "Quantities cannot be negative by type."
+  },
+  {
+   "operation": "mantle.product.AssetServices.reserve#AssetForOrderItem",
+   "says": "Pick Assembly Product ${assoc.productId} has itself for a component product, remove the Manufacturing BOM Association",
+   "state": "handled",
+   "in": [
+    "add_recipe_part"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.reduce#AssetReservation",
+   "says": "In reduce#AssetReservation got negative quantity ${existingRes.quantity}, quantity deducted ${curQuantityToDeduct}",
+   "state": "impossible",
+   "why": "Quantities cannot be negative by type."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#AssetReservation",
+   "says": "Quantity to move (${quantity}) is greater than reservation [${assetReservationId}] quantity not yet issued (${assetReservation.quantityNotIssued}), not moving reservation",
+   "state": "later",
+   "why": "A hold is released and made again. It cannot move in one step."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#AssetReservation",
+   "says": "In move#AssetReservation got negative quantity ${assetReservation.quantity}, quantity to move ${quantityToMove}",
+   "state": "impossible",
+   "why": "Quantities cannot be negative by type."
+  },
+  {
+   "operation": "mantle.product.AssetServices.change#AssetQuantity",
+   "says": "Not changing quantity for Asset ${assetId}, quantityDiff is zero",
+   "state": "impossible",
+   "why": "Zero is refused by type."
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#AssetReservation",
+   "says": "Not issuing zero quantity against AssetReservation ${assetReservation?.assetReservationId}",
+   "state": "impossible",
+   "why": "Zero is refused by type."
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#AssetReservation",
+   "says": "For reservation ${assetReservation.assetReservationId} tried to issue quantity ${quantity} which is greater than quantity not issued ${assetReservation.quantityNotIssued} for the reservation",
+   "state": "handled",
+   "in": [
+    "release_hold",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#AssetReservation",
+   "says": "For reservation ${assetReservation.assetReservationId} tried to issue quantity ${quantity} which is greater than quantity on hand ${asset.quantityOnHandTotal} for asset ${asset.assetId}",
+   "state": "handled",
+   "in": [
+    "release_hold",
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#Asset",
+   "says": "Could not find inventory facility for shipment ${shipmentId} and order item ${ec.resource.expand('OrderItemNameTemplate','')}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#Asset",
+   "says": "Cannot issue asset for Shipment ${shipmentId} without either assetId or orderId and orderItemSeqId",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#Asset",
+   "says": "Could not find product for shipment ${shipmentId} asset ${assetId} order item ${orderId}:${orderItemSeqId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#Asset",
+   "says": "Could not find facility to issue asset from for shipment ${shipmentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#Asset",
+   "says": "Unable to issue ${quantityRemaining} out of quantity requested ${quantity}, insufficient inventory on hand for shipment ${shipmentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#Asset",
+   "says": "No assets found to issue to shipment ${shipmentId} with product ${productId} facility ${facilityId} and owner ${ownerPartyId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#AssetToWorkEffort",
+   "says": "Asset not found with ID ${assetId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#AssetToWorkEffort",
+   "says": "Quantity specified (${ec.l10n.format(quantity, '#,##0.00')}${uomDescription}) is greater than the quantity available (${ec.l10n.format(asset.availableToPromiseTotal, '#,##0.00')}${uomDescription})",
+   "state": "handled",
+   "in": [
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#AssetToWorkEffort",
+   "says": "For work effort ${workEffortId} tried to issue quantity ${quantity} which is greater than quantity on hand ${asset.quantityOnHandTotal} for asset ${asset.assetId}",
+   "state": "handled",
+   "in": [
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#AssetToWorkEffort",
+   "says": "Not issuing Asset [${assetId}], Product ${ec.resource.expand('ProductNameTemplate','',product)} is not a product to consume",
+   "state": "later",
+   "why": "A recipe does not limit what a production may use."
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#AssetToWorkEffort",
+   "says": "Not issuing Asset [${assetId}], Origin Facility ${ec.resource.expand('FacilityNameTemplate','',facility)} is not an origin facility",
+   "state": "later",
+   "why": "A recipe does not limit what a production may use."
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#AnyAssetForShipmentItemSource",
+   "says": "Could not find ShipmentItemSource with ID ${shipmentItemSourceId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.issue#AnyAssetForShipmentItemSource",
+   "says": "No origin Facility found for Shipment ${shipmentId}, ShipmentItemSource ${shipmentItemSourceId}, not trying to issue other inventory",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#IssuancesToNewShipment",
+   "says": "In move issuance to new shipment no Order Item found on order ${newOrderId} for product ${issuance.productId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.cancel#AssetIssuance",
+   "says": "Quantity to cancel ${quantityToCancel} is greater than quantity ${assetIssuance.quantity} for asset issuance ${assetIssuanceId}",
+   "state": "handled",
+   "in": [
+    "reverse_movement",
+    "receive_return"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.cancel#AssetIssuance",
+   "says": "Cannot cancel issuance ${assetIssuanceId}, already on invoice ${assetIssuance.invoiceId}",
+   "state": "handled",
+   "in": [
+    "reverse_movement",
+    "receive_return"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.cancel#AssetIssuance",
+   "says": "No prior Owner Party for Asset ${asset.assetId} while canceling issuance ${assetIssuanceId}, leaving current owner",
+   "state": "handled",
+   "in": [
+    "reverse_movement",
+    "receive_return"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.cancel#AssetIssuance",
+   "says": "No prior Status for Asset ${asset.assetId} while canceling issuance ${assetIssuanceId}, leaving current status",
+   "state": "handled",
+   "in": [
+    "reverse_movement",
+    "receive_return"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.receive#Asset",
+   "says": "Not receiving zero quantity for Product ${productId}",
+   "state": "impossible",
+   "why": "Zero is refused by type."
+  },
+  {
+   "operation": "mantle.product.AssetServices.receive#Asset",
+   "says": "Location [${locationSeqId}] is not valid in facility ${ec.resource.expand('FacilityNameTemplate', '', asset.facility)}",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.product.AssetServices.receive#Asset",
+   "says": "No location specified, Facility ${facilityId} requires a location for inventory",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.product.AssetServices.receive#Asset",
+   "says": "Not issuing Asset [${assetId}], Product ${ec.resource.expand('ProductNameTemplate','',product)} is not a product to produce",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.product.AssetServices.update#AssetAndReceipt",
+   "says": "Quantity Accepted may not be negative",
+   "state": "handled",
+   "in": [
+    "refuse_delivery",
+    "receive_purchase"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.update#AssetAndReceipt",
+   "says": "Quantity Rejected may not be negative",
+   "state": "handled",
+   "in": [
+    "refuse_delivery",
+    "receive_purchase"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.update#AssetAndReceipt",
+   "says": "Cannot update Asset and Receipt, could not find AssetReceipt record for assetId [${assetId}], shipmentId [${shipmentId}]",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Product",
+   "says": "Not moving, no valid location or container found to move to",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Product",
+   "says": "Create Container ID and to Container ID both specified, not creating container or moving assets",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Product",
+   "says": "Create Container ID specified but scanned location ${toScanLocation} not a known location",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Product",
+   "says": "Create Container ID specified but no location specified, must specify location to create a container and move to",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Product",
+   "says": "Container not found with ID or serial number ${containerId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Product",
+   "says": "Location [${locationSeqId}] is not valid in facility ${ec.resource.expand('FacilityNameTemplate', '', asset.facility)}",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Product",
+   "says": "No assets found for given parameters",
+   "state": "handled",
+   "in": [
+    "transfer_stock"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Product",
+   "says": "No product specified and found more than one in the location, not moving",
+   "state": "handled",
+   "in": [
+    "transfer_stock"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.moveVerify#Product",
+   "says": "Verify Location did not match move From Location",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.product.AssetServices.check#ScanLocation",
+   "says": "Container not found with ID or serial number ${containerId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.check#ScanLocation",
+   "says": "Location [${locationSeqId}] is not valid in facility ${ec.resource.expand('FacilityNameTemplate', '', facility)}",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Asset",
+   "says": "No asset found for ID ${assetId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Asset",
+   "says": "No location specified, facility ${ec.resource.expand('FacilityNameTemplate', '', facility)} requires a location for inventory",
+   "state": "out",
+   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Asset",
+   "says": "Move quantity ${quantity?.toPlainString()} is greater than on hand quantity ${asset.quantityOnHandTotal?.toPlainString()}",
+   "state": "handled",
+   "in": [
+    "transfer_stock"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Asset",
+   "says": "Move quantity ${quantity?.toPlainString()} is greater than available quantity ${asset.availableToPromiseTotal?.toPlainString()}",
+   "state": "handled",
+   "in": [
+    "transfer_stock"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.move#Asset",
+   "says": "Cannot move asset ${assetId} with status ${asset.statusId} to target location ${locationSeqId} of type ${checkFacLoc?.locationTypeEnumId} with auto status ${autoStatusId}",
+   "state": "handled",
+   "in": [
+    "block_stock",
+    "transfer_stock"
+   ]
+  },
+  {
+   "operation": "mantle.product.AssetServices.record#PhysicalInventoryChange",
+   "says": "Could not reduce quantity by ${quantityRemaining}, insufficient quantity on hand.",
+   "state": "handled",
+   "in": [
+    "accept_count",
+    "confirm_count"
+   ]
+  },
+  {
+   "operation": "mantle.product.ProductServices.find#ProductByIdValue",
+   "says": "Found multiple products with ID ${idValue}: ${prodIdentList*.productId.join(', ')}",
+   "state": "impossible",
+   "why": "Codes are unique."
+  },
+  {
+   "operation": "mantle.product.ProductServices.create#ProductFeature",
+   "says": "Feature ${existingList[0].description} of type ${typeEnum?.description ?: productFeatureTypeEnumId} already exists",
+   "state": "impossible",
+   "why": "Codes are unique."
+  },
+  {
+   "operation": "mantle.product.ProductServices.apply#ProductFeatures",
+   "says": "Feature ${ec.resource.expand('ProductFeatureNameTemplate','',productFeature)} already applied",
+   "state": "impossible",
+   "why": "Codes are unique."
+  },
+  {
+   "operation": "mantle.product.ProductServices.add#ProductsToCategory",
+   "says": "No products specified",
+   "state": "out",
+   "why": "Changing many products at once is a job, not a rule."
+  },
+  {
+   "operation": "mantle.product.ProductServices.remove#ProductsFromCategory",
+   "says": "No products specified",
+   "state": "out",
+   "why": "Changing many products at once is a job, not a rule."
+  },
+  {
+   "operation": "mantle.product.ProductServices.add#FeatureToProducts",
+   "says": "No products specified",
+   "state": "out",
+   "why": "Changing many products at once is a job, not a rule."
+  },
+  {
+   "operation": "mantle.product.ProductServices.remove#FeatureFromProducts",
+   "says": "No products specified",
+   "state": "out",
+   "why": "Changing many products at once is a job, not a rule."
+  },
+  {
+   "operation": "mantle.product.ProductServices.create#ProductContent",
+   "says": "File name ${filename} not allowed",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.product.ProductServices.save#ContentText",
+   "says": "Content location ${contentLocation} not allowed",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.product.ProductServices.create#ProductCategoryContent",
+   "says": "File name ${filename} not allowed",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.product.StoreServices.get#StoreShippingOptions",
+   "says": "No matching Carrier Shipment Method found for Carrier ${shipOption.carrierPartyId} and Shipment Method ${shipOption.shipmentMethodEnumId}",
+   "state": "later",
+   "why": "Delivery methods and their prices are not there yet."
+  },
+  {
+   "operation": "mantle.product.TenantSubscriptionServices.init#Tenant",
+   "says": "Subscription already associated with tenant ${subscription.resourceInstanceId}, cannot initialize",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.product.TenantSubscriptionServices.revoke#TenantAccess",
+   "says": "Cannot revoke tenant access, no Tenant ID set in resourceInstanceId",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.product.TenantSubscriptionServices.restore#TenantAccess",
+   "says": "Cannot restore tenant access, no Tenant ID set in resourceInstanceId",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.request.RequestServices.create#ContactRequest",
+   "says": "Please enter your first name, last name, and email address",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.request.RequestServices.create#ContactRequest",
+   "says": "Name or email missing",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.request.RequestServices.create#ContactRequest",
+   "says": "Please enter your email address",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.request.RequestServices.create#ContactRequest",
+   "says": "Email record missing",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.request.RequestServices.delete#RequestComment",
+   "says": "Comment ${communicationEventId} not found in request ${requestId}",
+   "state": "out",
+   "why": "Accounts, badges, settings, files and tenants belong to the platform."
+  },
+  {
+   "operation": "mantle.shipment.CarrierServices.calculate#OrderPartShipping",
+   "says": "Could not get order shipping rate, no order rate service on gateway ${shippingGatewayConfig.shippingGatewayConfigId}",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.shipment.CarrierServices.get#ShipmentGatewayDetails",
+   "says": "No shipping gateway set on shipment and no default preference set",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentInfoServices.get#ShipmentContactInfo",
+   "says": "Shipment not found with ID ${shipmentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.update#ShipmentAndRouteSegment",
+   "says": "Shipment not found for ID ${shipmentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.update#ShipmentItem",
+   "says": "Quantity cannot be less than zero for shipment ${shipmentId} product ${productId} (${quantity})",
+   "state": "handled",
+   "in": [
+    "pack_goods",
+    "unpack_goods",
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.update#ShipmentItem",
+   "says": "Quantity cannot be reduced below packed/issued quantity ${issuanceSummaryList[0].quantity}",
+   "state": "handled",
+   "in": [
+    "pack_goods",
+    "unpack_goods",
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.update#ShipmentItem",
+   "says": "Quantity cannot be reduced below received quantity ${receiptTotal}",
+   "state": "handled",
+   "in": [
+    "pack_goods",
+    "unpack_goods",
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.update#ShipmentItem",
+   "says": "For outgoing shipments cannot increase quantity above what is on related order items (${increaseRemaining} too many)",
+   "state": "handled",
+   "in": [
+    "pack_goods",
+    "unpack_goods",
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.update#ShipmentPackageAndRouteSeg",
+   "says": "No route segment found on Shipment ${shipmentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.delete#ShipmentPackage",
+   "says": "Cannot delete package ${shipmentPackageSeqId}, has items in it",
+   "state": "handled",
+   "in": [
+    "pack_goods",
+    "unpack_goods",
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.create#OrderPartShipment",
+   "says": "Cannot create Shipment for Order Part in status ${orderPart.statusId}",
+   "state": "handled",
+   "in": [
+    "open_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.create#OrderPartShipment",
+   "says": "Order ${orderId} part ${orderPartSeqId} has no shippable product items (type asset or asset use)",
+   "state": "handled",
+   "in": [
+    "open_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.create#OrderPartShipment",
+   "says": "Order ${orderId} part ${orderPartSeqId} is already on shipments ${activeShipmentIds}",
+   "state": "handled",
+   "in": [
+    "open_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.add#OrderPartToShipment",
+   "says": "Cannot add Order Part to Shipment in status ${shipment.statusId}",
+   "state": "handled",
+   "in": [
+    "open_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.add#OrderPartToShipment",
+   "says": "Cannot add Order Part in status ${orderPart.statusId} to Shipment",
+   "state": "handled",
+   "in": [
+    "open_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pickMove#ProductToContainer",
+   "says": "Container not found with ID or Serial Number ${toContainerId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pickMove#ProductToContainer",
+   "says": "No unpicked Shipment (Input or Scheduled) found assigned to Container ${toContainerId}",
+   "state": "handled",
+   "in": [
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pickMove#ProductToContainer",
+   "says": "Only ${(quantity - quantityToPick).toPlainString()} found to pick out of the ${quantity.toPlainString()} requested, ${quantityToPick.toPlainString()} should be returned to the shelf",
+   "state": "handled",
+   "in": [
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pickMove#ShipmentProduct",
+   "says": "No Shipment ID specified",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pickMove#ShipmentProduct",
+   "says": "Shipment not found with ID ${shipmentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pickMove#ShipmentProduct",
+   "says": "Container not found with ID or Serial Number ${toContainerId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pickMove#ShipmentProduct",
+   "says": "Could not find Product with ID ${scanProduct}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pickMove#ShipmentProduct",
+   "says": "No Origin Facility found on Shipment ${shipmentId}${toContainer != null ? ' or To Container ' + toContainer.containerId : ''}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pickMove#ShipmentProduct",
+   "says": "Only ${quantityPicked?.toPlainString()} found to pick out of the ${quantity?.toPlainString()} requested, ${(quantity - quantityPicked)?.toPlainString()} should be returned to the shelf",
+   "state": "handled",
+   "in": [
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.get#ShipmentProductByScan",
+   "says": "Found more than one product on shipment ${shipmentId} with Serial Number ${scanInput}, scan internal product or asset ID or manually select the product to pack",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.get#ShipmentProductByScan",
+   "says": "Found more than one product on shipment ${shipmentId} with other ID ${scanInput}, scan internal product or asset ID or manually select the product to pack",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentProductScan",
+   "says": "Found more than one product on shipment ${shipmentId} with Serial Number ${scanInput}, scan internal product or asset ID or manually select the product to pack",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentProductScan",
+   "says": "Found more than one product on shipment ${shipmentId} with other ID ${scanInput}, scan internal product or asset ID or manually select the product to pack",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentProductScan",
+   "says": "Could not find product on shipment ${shipmentId} with scanned ID ${scanInput}",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
+   "says": "Could not find ShipmentItemSource with ID ${shipmentItemSourceId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
+   "says": "Cannot pack Shipment ${shipmentId} in status ${shipment.status?.description ?: shipment.statusId}",
+   "state": "handled",
+   "in": [
+    "open_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
+   "says": "Reservation [${assetReservationId}] not found, not packing",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
+   "says": "Reservation order item [${assetReservation.orderId}:${assetReservation.orderItemSeqId}] does not match shipment item source order item [${shipmentItemSource.orderId}:${shipmentItemSource.orderItemSeqI",
+   "state": "handled",
+   "in": [
+    "pack_goods",
+    "unpack_goods",
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
+   "says": "Quantity specified (${quantity}) is greater than quantity not issued (${assetReservation.quantityNotIssued}) on reservation [${assetReservationId}], not packing",
+   "state": "handled",
+   "in": [
+    "pack_goods",
+    "unpack_goods",
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
+   "says": "Asset ${assetId} not found, not packing",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
+   "says": "Asset product ${asset.productId} is not the same as shipment item product ${shipmentItemSource.productId}, not packing",
+   "state": "handled",
+   "in": [
+    "pack_goods",
+    "unpack_goods",
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
+   "says": "Quantity specified (${quantity}) is greater than asset [${assetId}] quantity on hand (${asset.quantityOnHandTotal}), not packing",
+   "state": "handled",
+   "in": [
+    "pack_goods",
+    "unpack_goods",
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
+   "says": "For reservation ${assetReservation.assetReservationId} tried to issue quantity ${assetReservation.quantity} which is greater than quantity on hand ${curAsset.quantityOnHandTotal} for asset ${curAsset.",
+   "state": "handled",
+   "in": [
+    "deliver_sale"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
+   "says": "In pack ShipmentItemSource found AssetReservation ${assetReservation.assetReservationId} with invalid (negative) quantityNotIssued ${assetReservation.quantityNotIssued}",
+   "state": "impossible",
+   "why": "Quantities cannot be negative by type."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
+   "says": "Unable to issue ${ec.l10n.format(quantityRemaining, '0.00')} out of quantity specified (${ec.l10n.format(quantity, '0.00')}) for Shipment Item Source ${shipmentItemSourceId}, not packing",
+   "state": "handled",
+   "in": [
+    "pack_goods",
+    "unpack_goods",
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
+   "says": "Cannot pack Shipment ${shipmentId} in status ${shipment.status?.description ?: shipment.statusId}",
+   "state": "handled",
+   "in": [
+    "finish_production",
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
+   "says": "No assembly product found for component ${ec.resource.expand('ProductNameTemplate', null, componentProduct)} on Shipment ${shipmentId}",
+   "state": "handled",
+   "in": [
+    "finish_production",
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
+   "says": "Assembly product ${ec.resource.expand('ProductNameTemplate', null, assemblyProduct)} not found on Shipment ${shipmentId}",
+   "state": "handled",
+   "in": [
+    "finish_production",
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
+   "says": "Product ${ec.resource.expand('ProductNameTemplate', null, componentProduct)} is not a component of assembly product ${ec.resource.expand('ProductNameTemplate', null, assemblyProduct)}",
+   "state": "handled",
+   "in": [
+    "finish_production",
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
+   "says": "Asset ${assetId} not found, not packing",
+   "state": "handled",
+   "in": [
+    "finish_production",
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
+   "says": "Asset product ${asset.productId} is not the same as shipment assembly component ${ec.resource.expand('ProductNameTemplate', null, componentProduct)}, not packing",
+   "state": "handled",
+   "in": [
+    "finish_production",
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
+   "says": "Quantity specified ${ec.l10n.format(quantity, null)} is greater than asset ${assetId} quantity on hand ${ec.l10n.format(asset.quantityOnHandTotal, null)}, not packing",
+   "state": "handled",
+   "in": [
+    "finish_production",
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
+   "says": "Already packed, assembly has ${ec.l10n.format(assemblyQuantity, null)} out of ${ec.l10n.format(shipmentTotalQuantity, null)} of component ${ec.resource.expand('ProductNameTemplate', null, componentPro",
+   "state": "handled",
+   "in": [
+    "finish_production",
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
+   "says": "Could not pack and issue ${quantityRemaining} of ${quantity}, inventory not available, not packing (component ${productId} assemblies ${allAssemblyProductIds})",
+   "state": "handled",
+   "in": [
+    "finish_production",
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.unpack#ShipmentItemIssuance",
+   "says": "Cannot unpack issuance ${assetIssuanceId}, not on a shipment",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.unpack#ShipmentItemIssuance",
+   "says": "Cannot unpack issuance ${assetIssuanceId}, has no shipment item source",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.unpack#ShipmentItemIssuance",
+   "says": "Cannot unpack issuance ${assetIssuanceId}, item source ${assetIssuance.shipmentItemSourceId} already on invoice ${shipmentItemSource.invoiceId}",
+   "state": "impossible",
+   "why": "Goods that were handed over come back as a return."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.receive#ShipmentProduct",
+   "says": "Quantity Accepted may not be negative",
+   "state": "handled",
+   "in": [
+    "receive_purchase"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.receive#ShipmentProduct",
+   "says": "Quantity Rejected may not be negative",
+   "state": "handled",
+   "in": [
+    "receive_purchase"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.receive#ShipmentProduct",
+   "says": "Cannot receive Product ${productId} on Shipment ${shipmentId}, no facilityId specified.",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.convert#ProductBoxQuantity",
+   "says": "Cannot convert quantity for product [${productId}], no amountUomId found.",
+   "state": "out",
+   "why": "File formats of banks and carriers belong to a connector."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.get#ShipmentPackageWeight",
+   "says": "Package ${shipmentPackageSeqId} not found for shipment ${shipmentId}, not calculating weight",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.get#ShipmentPackageWeight",
+   "says": "No box type specified or set on package, not calculating weight",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.get#ShipmentPackageWeight",
+   "says": "Box type not found with ID ${shipmentBoxTypeId}",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.get#ShipmentPackageWeight",
+   "says": "Box type ${shipmentBoxTypeId} has no weight",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.get#ShipmentPackageWeight",
+   "says": "Box type ${shipmentBoxTypeId} has no weight unit (UOM)",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.get#ShipmentPackageWeight",
+   "says": "No contents found for package ${shipmentPackageSeqId} of shipment ${shipmentId}, no calculating weight",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.get#ShipmentPackageWeight",
+   "says": "Product ${pkgContent.productId} has no Shipping Weight dimension value",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.get#ShipmentPackageWeight",
+   "says": "Product ${pkgContent.productId} has no Shipping Weight dimension unit (UOM)",
+   "state": "out",
+   "why": "Scanning, box sizes and weighing belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.print#ShipmentLabels",
+   "says": "No networkPrinterId specified and no Shipment.networkPrinterId.default preference found",
+   "state": "out",
+   "why": "Sending mail, printing and carrier labels belong to the platform or a connector."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.complete#ShipmentPack",
+   "says": "No route segment found for shipment ${shipmentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.complete#ShipmentPack",
+   "says": "Shipment ${shipmentId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.complete#ShipmentPack",
+   "says": "Captured credit card and other payments total ${paymentTotal} is less than shipment invoice total ${invoiceTotal} so not automatically getting labels",
+   "state": "later",
+   "why": "A shipment can leave before it is paid."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.complete#ShipmentPack",
+   "says": "Could not get labels, not printing or getting return labels",
+   "state": "out",
+   "why": "Sending mail, printing and carrier labels belong to the platform or a connector."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.pack#Shipment",
+   "says": "Shipment not found with ID ${shipmentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.deliver#Shipment",
+   "says": "Shipment not found with ID ${shipmentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.cancel#Shipment",
+   "says": "Shipment not found with ID ${shipmentId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.cancel#Shipment",
+   "says": "Shipment ${shipmentId} has items already handled, cannot cancel.",
+   "state": "handled",
+   "in": [
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.cancel#Shipment",
+   "says": "Incoming shipment ${shipmentId} has items already received, cannot cancel.",
+   "state": "handled",
+   "in": [
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.cancel#Shipment",
+   "says": "Outgoing shipment ${shipmentId} has items already issued/packed, cannot cancel.",
+   "state": "handled",
+   "in": [
+    "cancel_shipment"
+   ]
+  },
+  {
+   "operation": "mantle.shipment.ShipmentServices.send#ShipmentStoreEmail",
+   "says": "Not sending ${emailTypeEnumId} email for shipment ${shipmentId}, found messages: ${existingMessages*.emailMessageId}",
+   "state": "out",
+   "why": "Sending mail, printing and carrier labels belong to the platform or a connector."
+  },
+  {
+   "operation": "mantle.work.ManufacturingServices.create#ShipmentAssemblyWorkEffort",
+   "says": "Assembly Task ${shipment.assemblyWorkEffortId} already exists for Shipment ${shipmentId}",
+   "state": "handled",
+   "in": [
+    "finish_production",
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.work.ManufacturingServices.create#ShipmentAssemblyWorkEffort",
+   "says": "Not creating Assembly Task for Shipment ${shipmentId} with no Pick Assembly products",
+   "state": "handled",
+   "in": [
+    "finish_production",
+    "use_material"
+   ]
+  },
+  {
+   "operation": "mantle.work.ManufacturingServices.breakDown#Assembly",
+   "says": "Quantity to break down ${quantityToBreakDown} is more than Asset ${assetId} on hand ${asset.quantityOnHandTotal}",
+   "state": "later",
+   "why": "Taking a product apart into several materials is not there yet."
+  },
+  {
+   "operation": "mantle.work.ProjectServices.create#Project",
+   "says": "Project date range is not valid.",
+   "state": "handled",
+   "in": [
+    "plan_work",
+    "move_work",
+    "plan_part"
+   ]
+  },
+  {
+   "operation": "mantle.work.ProjectServices.update#Project",
+   "says": "Project date range is not valid.",
+   "state": "handled",
+   "in": [
+    "plan_work",
+    "move_work",
+    "plan_part"
+   ]
+  },
+  {
+   "operation": "mantle.work.ProjectServices.update#Project",
+   "says": "Project's new start date puts one or more tasks out of date range.",
+   "state": "handled",
+   "in": [
+    "plan_work",
+    "move_work",
+    "plan_part"
+   ]
+  },
+  {
+   "operation": "mantle.work.ProjectServices.update#Project",
+   "says": "Project's new end date puts one or more tasks out of date range.",
+   "state": "handled",
+   "in": [
+    "plan_work",
+    "move_work",
+    "plan_part"
+   ]
+  },
+  {
+   "operation": "mantle.work.ProjectServices.update#Project",
+   "says": "Project's new start date puts one or more time entries out of date range.",
+   "state": "later",
+   "why": "Hours do not check the dates of the work they belong to."
+  },
+  {
+   "operation": "mantle.work.ProjectServices.update#Project",
+   "says": "Project's new end date puts one or more time entries out of date range.",
+   "state": "later",
+   "why": "Hours do not check the dates of the work they belong to."
+  },
+  {
+   "operation": "mantle.work.ProjectServices.get#WorkEffortChildStats",
+   "says": "Could not find WorkEffort with ID ${workEffortId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.work.ShipmentWorkServices.add#ShipmentToShipmentLoad",
+   "says": "Cannot add Shipment to Picklist ${workEffortId} in status ${workEffort.status?.description ?: workEffort.statusId}",
+   "state": "out",
+   "why": "Pick lists and loading plans belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.work.ShipmentWorkServices.add#ShipmentToShipmentLoad",
+   "says": "Cannot add Shipment ${shipmentId} in status ${shipment.status?.description ?: shipment.statusId}",
+   "state": "out",
+   "why": "Pick lists and loading plans belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.work.ShipmentWorkServices.add#OrderPartToShipmentLoad",
+   "says": "Cannot add Order to Picklist ${workEffortId} in status ${workEffort.status?.description ?: workEffort.statusId}",
+   "state": "out",
+   "why": "Pick lists and loading plans belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.work.ShipmentWorkServices.add#OrderPartToShipmentLoad",
+   "says": "Order ${orderId} part ${orderPartSeqId} is not in Approved status, not shipping",
+   "state": "out",
+   "why": "Pick lists and loading plans belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.work.ShipmentWorkServices.make#ShipmentLoadOrderConditions",
+   "says": "Invalid Category ID ${categoryId}",
+   "state": "out",
+   "why": "Pick lists and loading plans belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.work.ShipmentWorkServices.make#ShipmentLoadOrderConditions",
+   "says": "Invalid Category ID ${categoryId}",
+   "state": "out",
+   "why": "Pick lists and loading plans belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.work.ShipmentWorkServices.check#ShipmentLoadStatusChange",
+   "says": "Status change to ${workEffortStatus?.description ?: statusId} not allowed, picklist ${workEffortId} has Shipments in statuses ${statusListSb.toString()}",
+   "state": "out",
+   "why": "Pick lists and loading plans belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.work.ShipmentWorkServices.set#ShipmentLoadStatusFromShipments",
+   "says": "Could not change status for picklist ${workEffortId}, transition not valid from ${weStatusId} to ${targetStatusId}",
+   "state": "out",
+   "why": "Pick lists and loading plans belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.work.ShipmentWorkServices.complete#ShipmentLoadShip",
+   "says": "Work Effort ${workEffortId} is not a Picklist (Shipment Load/Ship)",
+   "state": "out",
+   "why": "Pick lists and loading plans belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.work.ShipmentWorkServices.complete#ShipmentLoadShip",
+   "says": "Cannot Complete Picklist ${workEffortId} in status ${workEffort.status?.description ?: workEffort.statusId}",
+   "state": "out",
+   "why": "Pick lists and loading plans belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.work.ShipmentWorkServices.close#ShipmentLoadShip",
+   "says": "Work Effort ${workEffortId} is not a Picklist (Shipment Load/Ship)",
+   "state": "out",
+   "why": "Pick lists and loading plans belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.work.ShipmentWorkServices.close#ShipmentLoadShip",
+   "says": "Cannot Close Picklist ${workEffortId} in status ${workEffort.status?.description ?: workEffort.statusId}",
+   "state": "out",
+   "why": "Pick lists and loading plans belong to a warehouse add-on."
+  },
+  {
+   "operation": "mantle.work.TimeServices.store#TimeEntry",
+   "says": "Time Entry not created, ${party.pseudoId} is not active.",
+   "state": "handled",
+   "in": [
+    "enter_time"
+   ]
+  },
+  {
+   "operation": "mantle.work.TimeServices.store#TimeEntry",
+   "says": "Team ${teamPartyId} not found or is not in the Team role",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.work.TimeServices.store#TimeEntry",
+   "says": "Team ${ec.resource.expand('PartyNameTemplate', '', teamPartyDetail)} is disabled.",
+   "state": "impossible",
+   "why": "Teams do not enter hours."
+  },
+  {
+   "operation": "mantle.work.TimeServices.store#TimeEntry",
+   "says": "From date ${fromDate} is after thru date ${thruDate}",
+   "state": "handled",
+   "in": [
+    "enter_time"
+   ]
+  },
+  {
+   "operation": "mantle.work.TimeServices.delete#TimeEntry",
+   "says": "Cannot delete time entry ${timeEntryId}. It has already been invoiced.",
+   "state": "handled",
+   "in": [
+    "refuse_time"
+   ]
+  },
+  {
+   "operation": "mantle.work.TimeServices.delete#TimeEntry",
+   "says": "Cannot delete time entry ${timeEntryId}. Found child Time Entry.",
+   "state": "handled",
+   "in": [
+    "refuse_time"
+   ]
+  },
+  {
+   "operation": "mantle.work.TimeServices.store#TimeEntryWorkEffort",
+   "says": "Task start date outside of project's start date.",
+   "state": "later",
+   "why": "Hours do not check the dates of the work they belong to."
+  },
+  {
+   "operation": "mantle.work.TimeServices.store#TimeEntryWorkEffort",
+   "says": "Task end date out side of project's end date.",
+   "state": "later",
+   "why": "Hours do not check the dates of the work they belong to."
+  },
+  {
+   "operation": "mantle.work.TimeServices.store#WorkEffortPartyTime",
+   "says": "Time Entry not created, ${party.pseudoId} is not active.",
+   "state": "handled",
+   "in": [
+    "enter_time"
+   ]
+  },
+  {
+   "operation": "mantle.work.TimeServices.store#WorkEffortPartyTime",
+   "says": "Task start date outside of project's start date.",
+   "state": "later",
+   "why": "Hours do not check the dates of the work they belong to."
+  },
+  {
+   "operation": "mantle.work.TimeServices.store#WorkEffortPartyTime",
+   "says": "Task end date out side of project's end date.",
+   "state": "later",
+   "why": "Hours do not check the dates of the work they belong to."
+  },
+  {
+   "operation": "mantle.work.TimeServices.get#TimeEntryAmount",
+   "says": "No hourly ${purposeDesc} rate amount found for time entry ${timeEntryId} for worker ${ec.resource.expand('PartyNameTemplate','',workerParty)}",
+   "state": "later",
+   "why": "Hours are not valued until the pay run."
+  },
+  {
+   "operation": "mantle.work.TimeServices.get#TimeEntryFacility",
+   "says": "Time Entry or ID required",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.work.TimeServices.get#TimeEntryFacility",
+   "says": "Time Entry ${timeEntryId} not found",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.work.TimeServices.import#TimeSummaryRecord",
+   "says": "Could not find employee with ID ${employeeId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.work.TimeServices.import#TimeDetailRecord",
+   "says": "Could not find employee with ID ${employeeId}",
+   "state": "impossible",
+   "why": "The engine refuses an action whose record does not exist."
+  },
+  {
+   "operation": "mantle.work.WorkEffortServices.delete#WorkEffort",
+   "says": "Cannot delete work effort ${workEffortId}. Found child Work Efforts.",
+   "state": "handled",
+   "in": [
+    "close_work",
+    "close_part"
+   ]
+  },
+  {
+   "operation": "mantle.work.WorkEffortServices.delete#WorkEffort",
+   "says": "Cannot delete work effort ${workEffortId}. Found Time Entries.",
+   "state": "handled",
+   "in": [
+    "close_work",
+    "close_part"
+   ]
+  },
+  {
+   "operation": "mantle.work.WorkEffortServices.delete#WorkEffort",
+   "says": "Cannot delete work effort ${workEffortId}. Found Work Efforty Parties.",
+   "state": "handled",
+   "in": [
+    "close_work",
+    "close_part"
+   ]
+  },
+  {
+   "operation": "mantle.work.WorkEffortServices.delete#WorkEffort",
+   "says": "Cannot delete work effort ${workEffortId}. Found ${relatedValue.getEntityNamePretty()}.",
+   "state": "handled",
+   "in": [
+    "close_work",
+    "close_part"
+   ]
+  }
+ ]
+}

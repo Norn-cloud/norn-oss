@@ -4164,6 +4164,92 @@
      "reopened_because": "late bill"
     }
    }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_account",
+   "idempotencyKey": "125-open_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "spare",
+     "owner": "acme"
+    },
+    "input": {
+     "code": "spare",
+     "display_name": "spare",
+     "class": "asset",
+     "currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_account",
+   "idempotencyKey": "126-close_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "ar"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.account_in_use"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_account",
+   "idempotencyKey": "127-close_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "spare"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_account",
+   "idempotencyKey": "128-close_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "spare"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.account_in_use"
+   }
   }
  ]
 }

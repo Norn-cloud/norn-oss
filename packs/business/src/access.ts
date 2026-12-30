@@ -7,6 +7,7 @@ import { disposeEquipment, Equipment } from "./equipment.ts"
 import { discardInvoice, Invoice, issueCreditNote, issueInvoice, issueOrderInvoice } from "./invoices.ts"
 import { cancelProduction, finishProduction, Production } from "./making.ts"
 import { breachOrder, cancelLine, cancelOrder, completeOrder, Order, promiseOrder } from "./orders.ts"
+import { approvePayout, cancelPayout, Payout, sendPayout } from "./payouts.ts"
 import { approveLeave, approvePay, approveRun, cancelRun, endPay, Leave, PayRate, PayRun, payRun, rejectLeave, rejectPay, withdrawLeave } from "./people.ts"
 import { approveBudget, Budget, endBudget, rejectBudget } from "./planning.ts"
 import { approveReturn, cancelReturn, expireReturn, receiveReturn, Return, sendReturn } from "./returns.ts"
@@ -20,6 +21,7 @@ const returned = ["code", "kind", "order_code", "line_code", "item_code", "due_a
 
 const signed = ["code", "title", "kind", "starts_on", "ends_on", "due_at", "quantity", "unit", "currency", "currency_code", "payment_days", "credit_limit", "discount_bps", "commission_bps", "notice_days", "bill_every", "bill_amount", "requested_by"]
 
+const sent = ["code", "account_code", "reason", "pays_code", "due_at", "quantity", "unit", "currency", "currency_code", "requested_by"]
 const paid = ["code", "employer_code", "period_code", "kind", "slips", "currency_code", "prepared_by"]
 
 export const operations = Norn.access(business, {
@@ -49,6 +51,9 @@ export const operations = Norn.access(business, {
     { kind: "priorApproval", action: payRun, resource: PayRun, binding: "run", approvalActions: [approveRun], immutableTerms: paid },
     { kind: "emergencyStop", action: withdrawLeave, resource: Leave, binding: "leave" },
     { kind: "emergencyStop", action: cancelRun, resource: PayRun, binding: "run" },
+    { kind: "independentActor", action: approvePayout, resource: Payout, binding: "payout", actorFields: ["requested_by"] },
+    { kind: "independentActor", action: cancelPayout, resource: Payout, binding: "payout", actorFields: ["requested_by"] },
+    { kind: "priorApproval", action: sendPayout, resource: Payout, binding: "payout", approvalActions: [approvePayout, cancelPayout], immutableTerms: sent },
     { kind: "independentActor", action: approveBudget, resource: Budget, binding: "budget", actorFields: ["proposed_by"] },
     { kind: "independentActor", action: endBudget, resource: Budget, binding: "budget", actorFields: ["proposed_by"] },
     { kind: "independentActor", action: rejectBudget, resource: Budget, binding: "budget", actorFields: ["proposed_by"] },
