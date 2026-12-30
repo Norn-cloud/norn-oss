@@ -41,7 +41,7 @@ fn vault(stored: &Path) -> Result<(), Failure> {
 }
 
 fn altered(stored: &Path, change: &str) -> Result<(), Failure> {
-    let engine = NativeEngine::open(stored, StoreOptions::default())?;
+    let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
     Ok(engine.execute_batch(change)?)
 }
 
@@ -208,7 +208,7 @@ impl SqlEngine for Faulty {
 pub(crate) fn faulty(stored: &Path) -> Result<(CellRuntime<Faulty>, Faults), Failure> {
     let faults = Faults::default();
     let engine = Faulty {
-        inner: NativeEngine::open(stored, StoreOptions::default())?,
+        inner: NativeEngine::open_unsynced(stored, StoreOptions::default())?,
         stored: stored.to_owned(),
         faults: faults.clone(),
     };

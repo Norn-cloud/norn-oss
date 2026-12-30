@@ -494,7 +494,7 @@ pub(crate) fn opened(
 ) -> Result<CellRuntime<NativeEngine>, Failure> {
     let app_artifacts: Vec<Box<RawValue>> = serde_json::from_value(json!(documents))?;
     CellRuntime::open_engine(
-        NativeEngine::open(stored, StoreOptions::default())?,
+        NativeEngine::open_unsynced(stored, StoreOptions::default())?,
         demo_scope(),
         DEFAULT_LOCAL_CLOCK_MS,
         &LocalCellPacks {
@@ -504,6 +504,21 @@ pub(crate) fn opened(
         None,
     )
     .map_err(|error| format!("{error:?}").into())
+}
+
+pub(crate) fn template_db(
+    setup: impl FnOnce(&Path) -> Result<CellRuntime<NativeEngine>, Failure>,
+) -> Result<Vec<u8>, Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("template.sqlite");
+    let runtime = setup(&stored)?;
+    drop(
+        runtime
+            .checkpoint_wal_truncate()
+            .map_err(|error| error.explanation)?,
+    );
+    drop(runtime);
+    Ok(std::fs::read(&stored)?)
 }
 
 pub(crate) fn filled(
@@ -517,7 +532,7 @@ pub(crate) fn filled(
 }
 
 pub(crate) fn kept(stored: &Path) -> Result<HostStore<NativeEngine>, Failure> {
-    let store = NativeEngine::open(stored, StoreOptions::default())?;
+    let store = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
     let active = HostStore::read_active_definitions(&store)?.ok_or("no definitions")?;
     let retained = norn_api::kernel_set::retained_artifacts(&active.canonical_set)?;
     let model = norn_api::kernel_set::serving_model_installed(&retained, &active.model_hash)?;

@@ -79,7 +79,7 @@ impl<E: SqlEngine> CellRuntime<E> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, OnceLock};
 
     use norn_cell::engine::{NativeEngine, SqlEngine as _};
     use norn_cell::{ObjectRecord, StoreOptions};
@@ -113,10 +113,18 @@ mod tests {
     type Written = (u64, usize, u64, bool);
     type Answered = (Option<BTreeSet<String>>, BTreeSet<(String, u64)>);
 
+    #[derive(Clone, Copy, Debug)]
+    enum AfterInstall {
+        Keep,
+        ReopenEmpty,
+        ReopenSame,
+    }
+
     struct Case {
         writes: Vec<Written>,
         unseen: BTreeSet<String>,
         released: Option<usize>,
+        after: AfterInstall,
         limit: usize,
     }
 
@@ -166,12 +174,30 @@ mod tests {
             org_id: "org_demo".into(),
             environment_id: "dev".into(),
         };
-        said(CellRuntime::open_file(
-            stored,
+        let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
+        said(CellRuntime::open_engine(
+            engine,
             scope,
             DEFAULT_LOCAL_CLOCK_MS,
             &packs,
+            None,
         ))
+    }
+
+    fn base_cards_db() -> Test<&'static [u8]> {
+        static DB: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+        let build = || -> Test<Vec<u8>> {
+            let directory = tempfile::tempdir()?;
+            let stored = directory.path().join("cards.sqlite");
+            let runtime = opened(&stored, &documents(false)?)?;
+            drop(said(runtime.checkpoint_wal_truncate())?);
+            drop(runtime);
+            Ok(std::fs::read(&stored)?)
+        };
+        match DB.get_or_init(|| build().map_err(|error| error.to_string())) {
+            Ok(bytes) => Ok(bytes.as_slice()),
+            Err(error) => Err(error.as_str().into()),
+        }
     }
 
     fn documents(marked: bool) -> Test<Vec<Value>> {
@@ -225,7 +251,7 @@ mod tests {
     }
 
     fn release(stored: &Path, id: &str, version: u64, field: &str) -> Test {
-        let engine = NativeEngine::open(stored, StoreOptions::default())?;
+        let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
         let version = i64::try_from(version)?;
         for lifted in include_str!("../../tests/fixtures/release_marking.sql").split(';') {
             let held = r#"["sample.first"]"#;
@@ -247,7 +273,8 @@ mod tests {
         stored: &Path,
         case: &Case,
     ) -> Test<(CellRuntime<NativeEngine>, BTreeMap<String, u64>)> {
-        let runtime = opened(stored, &documents(false)?)?;
+        std::fs::write(stored, base_cards_db()?)?;
+        let runtime = opened(stored, &[])?;
         let mut versions = BTreeMap::<String, u64>::new();
         let mut time = DEFAULT_LOCAL_CLOCK_MS;
         let mut cell = said(runtime.host.cell())?;
@@ -289,8 +316,9 @@ mod tests {
         drop(cell);
         drop(runtime);
         let marked = documents(true)?;
-        drop(opened(stored, &marked)?);
+        let runtime = opened(stored, &marked)?;
         if let Some(record) = case.released {
+            drop(runtime);
             let id = format!("c{record}");
             release(
                 stored,
@@ -298,8 +326,24 @@ mod tests {
                 *versions.get(&id).ok_or("never saved")?,
                 "note",
             )?;
+            let reload = match case.after {
+                AfterInstall::ReopenSame => marked.as_slice(),
+                AfterInstall::Keep | AfterInstall::ReopenEmpty => &[],
+            };
+            return Ok((opened(stored, reload)?, versions));
         }
-        Ok((opened(stored, &marked)?, versions))
+        let runtime = match case.after {
+            AfterInstall::Keep => runtime,
+            AfterInstall::ReopenEmpty => {
+                drop(runtime);
+                opened(stored, &[])?
+            }
+            AfterInstall::ReopenSame => {
+                drop(runtime);
+                opened(stored, &marked)?
+            }
+        };
+        Ok((runtime, versions))
     }
 
     fn answered(
@@ -417,6 +461,11 @@ mod tests {
         };
         let case = Case {
             released: pushed.then_some(PUSHED),
+            after: match tc.draw(crate::ints(0_u8, 2)) {
+                0 => AfterInstall::Keep,
+                1 => AfterInstall::ReopenEmpty,
+                _ => AfterInstall::ReopenSame,
+            },
             unseen: (0..tc.draw(crate::ints(0_usize, 2)))
                 .map(|_| format!("c{}", tc.draw(crate::ints(0_usize, last))))
                 .collect(),
@@ -426,7 +475,8 @@ mod tests {
         assert_eq!(
             charged_for_each_walked_version(&case).map_err(|error| error.to_string()),
             Ok(()),
-            "{:?} {:?} {}",
+            "{:?} {:?} {:?} {}",
+            case.after,
             case.writes,
             case.unseen,
             case.limit

@@ -307,7 +307,7 @@ fn now(yard: &Yard, asked: &Asked, listed: &ResultSources) -> Result<BTreeSet<St
 }
 
 fn link_marked(stored: &Path, source: &str) -> Result<(), Failure> {
-    let engine = NativeEngine::open(stored, StoreOptions::default())?;
+    let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
     let marks = json!([OTHER]).to_string();
     engine.execute(
         "INSERT INTO _norn_link_markings (world, link_table, source, target, markings) \

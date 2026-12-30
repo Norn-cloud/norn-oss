@@ -1,8 +1,8 @@
 use super::{
-    ActivityParams, BTreeMap, CARD, CellCommit, CellRuntime, DEFAULT_LOCAL_CLOCK_MS, FactKey,
-    FactMutation, FactVersion, FactWrite, GOLD, HALF_DAY_MS, LocalActor, LogicalTime, NativeEngine,
-    Path, PolicyObjectAccess, READER, Rule, RuntimeValue, SLIP, ScopeQuery, Test, Value,
-    activity_within, opened, release, said, stated, with_actor,
+    ActivityParams, AfterInstall, BTreeMap, CARD, CellCommit, CellRuntime, DEFAULT_LOCAL_CLOCK_MS,
+    FactKey, FactMutation, FactVersion, FactWrite, GOLD, HALF_DAY_MS, LocalActor, LogicalTime,
+    NativeEngine, Path, PolicyObjectAccess, READER, Rule, RuntimeValue, SLIP, ScopeQuery, Test,
+    Value, activity_within, opened, release, said, stated, with_actor,
 };
 use crate::object_routes::activity::Answers;
 use hegel::{Hegel, TestCase, generators as gs};
@@ -27,6 +27,7 @@ type Met = BTreeMap<&'static str, u64>;
 struct Written {
     rules: [Rule; 3],
     marked_later: bool,
+    after: AfterInstall,
     saves: Vec<(u64, Records)>,
     released: Vec<u8>,
 }
@@ -80,17 +81,37 @@ fn stored(stored: &Path, written: &Written) -> Test<CellRuntime<NativeEngine>> {
         drop(commit.map_err(|error| format!("{error:?}"))?);
     }
     drop(cell);
-    drop(runtime);
-    let documents = stated(written.rules, None, true)?;
-    drop(opened(stored, &documents)?);
-    for id in &written.released {
-        if let Some(version) = versions.get(&(CARD, *id)) {
-            for field in ["cost", "note"] {
-                release(stored, &format!("r{id}"), *version, field)?;
+    let runtime = if written.marked_later {
+        drop(runtime);
+        opened(stored, &stated(written.rules, None, true)?)?
+    } else {
+        runtime
+    };
+    if !written.released.is_empty() {
+        drop(runtime);
+        for id in &written.released {
+            if let Some(version) = versions.get(&(CARD, *id)) {
+                for field in ["cost", "note"] {
+                    release(stored, &format!("r{id}"), *version, field)?;
+                }
             }
         }
+        return match written.after {
+            AfterInstall::ReopenSame => opened(stored, &stated(written.rules, None, true)?),
+            AfterInstall::Keep | AfterInstall::ReopenEmpty => opened(stored, &[]),
+        };
     }
-    opened(stored, &documents)
+    match written.after {
+        AfterInstall::Keep => Ok(runtime),
+        AfterInstall::ReopenEmpty => {
+            drop(runtime);
+            opened(stored, &[])
+        }
+        AfterInstall::ReopenSame => {
+            drop(runtime);
+            opened(stored, &stated(written.rules, None, true)?)
+        }
+    }
 }
 
 fn answer(
@@ -225,6 +246,11 @@ fn written(tc: &TestCase) -> Written {
     Written {
         rules: [card, any(), any()],
         marked_later: tc.draw(gs::booleans()),
+        after: match tc.draw(crate::ints(0_u8, 2)) {
+            0 => AfterInstall::Keep,
+            1 => AfterInstall::ReopenEmpty,
+            _ => AfterInstall::ReopenSame,
+        },
         saves: all,
         released: (0..3)
             .filter(|id| tc.draw(crate::ints(0_u8, 3)) > u8::from(*id > 0).saturating_mul(2))

@@ -268,7 +268,7 @@ const TABLE: &str = "\"o:treasury.Vault\"";
 const BALANCE: &str = "\"p:balance\"";
 
 fn altered(stored: &Path, change: &str) -> Result<(), Failure> {
-    let engine = NativeEngine::open(stored, StoreOptions::default())?;
+    let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
     Ok(engine.execute_batch(change)?)
 }
 

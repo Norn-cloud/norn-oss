@@ -314,7 +314,7 @@ impl Yard {
         held: Held,
         (plain, marked): (&[Value], Option<&[Value]>),
     ) -> Result<Self, Failure> {
-        let open = || NativeEngine::open(stored, StoreOptions::default());
+        let open = || NativeEngine::open_unsynced(stored, StoreOptions::default());
         let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(json!(plain))?;
         let next = moves::Next::default();
         let engine = moves::Moving::new(open()?, &next);

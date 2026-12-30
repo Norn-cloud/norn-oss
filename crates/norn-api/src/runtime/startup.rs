@@ -236,6 +236,7 @@ mod tests {
     use norn_kernel::{ActionDenial, ActionReadTypeAuthzRequest};
     use serde_json::{Value, json, value::RawValue};
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::OnceLock;
 
     type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -956,12 +957,76 @@ mod tests {
             environment_id: "dev".into(),
         };
         let path = directory.path().join("cell.db");
-        Ok(CellRuntime::open_file(
+        let engine = norn_cell::engine::NativeEngine::open_unsynced(
             &path,
-            scope,
-            DEFAULT_LOCAL_CLOCK_MS,
-            &packs,
-        ))
+            norn_cell::StoreOptions::default(),
+        )
+        .map_err(|error| super::Refusal::from_open_error(&error));
+        Ok(engine.and_then(|engine| {
+            CellRuntime::open_engine(engine, scope, DEFAULT_LOCAL_CLOCK_MS, &packs, None)
+        }))
+    }
+
+    fn snapshot_dir(
+        setup: impl FnOnce(&tempfile::TempDir) -> Test<CellRuntime<norn_cell::engine::NativeEngine>>,
+    ) -> Test<Vec<u8>> {
+        let directory = tempfile::tempdir()?;
+        let runtime = setup(&directory)?;
+        drop(said(runtime.checkpoint_wal_truncate())?);
+        drop(runtime);
+        Ok(std::fs::read(directory.path().join("cell.db"))?)
+    }
+
+    fn restore_db(directory: &tempfile::TempDir, bytes: &[u8]) -> Test {
+        Ok(std::fs::write(directory.path().join("cell.db"), bytes)?)
+    }
+
+    fn linked_base_db() -> Test<&'static [u8]> {
+        static DB: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+        match DB.get_or_init(|| {
+            snapshot_dir(|directory| said(opened(directory, &linked("1.0.0")?)?))
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(bytes) => Ok(bytes.as_slice()),
+            Err(error) => Err(error.as_str().into()),
+        }
+    }
+
+    fn depot_accepted(copied: bool) -> Vec<(&'static str, (String, Value))> {
+        let issued = json!({"amount": 900, "due": "2030-01-02"});
+        let none = json!({});
+        let mut accepted = vec![
+            ("clerk", call("clerk", "one", "issue", &issued, "issue")),
+            ("clerk", call("clerk", "two", "issue", &issued, "second")),
+            ("clerk", call("clerk", "three", "issue", &issued, "third")),
+            ("clerk", call("clerk", "two", "grant", &none, "grant")),
+            ("auditor", call("auditor", "two", "grant", &none, "own")),
+            ("clerk", call("clerk", "two", "close", &none, "early")),
+        ];
+        if copied {
+            accepted.push(("clerk", call("clerk", "two", "copy", &none, "early")));
+        }
+        accepted
+    }
+
+    fn depot_base_db(copied: bool) -> Test<&'static [u8]> {
+        static PLAIN: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+        static COPIED: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+        let slot = if copied { &COPIED } else { &PLAIN };
+        let build = || {
+            snapshot_dir(|directory| {
+                let runtime = said(opened(directory, &depot("1.0.0", OPEN)?)?)?;
+                for (role, (path, body)) in depot_accepted(copied) {
+                    let (status, told) = asked(&runtime, role, &path, &body)?;
+                    assert_eq!(status, 200, "{path} {told}");
+                }
+                Ok(runtime)
+            })
+        };
+        match slot.get_or_init(|| build().map_err(|error| error.to_string())) {
+            Ok(bytes) => Ok(bytes.as_slice()),
+            Err(error) => Err(error.as_str().into()),
+        }
     }
 
     fn stored_as_installed(directory: &tempfile::TempDir, pack: &[Value]) -> Test {
@@ -1202,25 +1267,9 @@ mod tests {
     fn starts_and_refuses(marked: [bool; 4], copied: bool) -> Test {
         let any = marked.contains(&true);
         let directory = tempfile::tempdir()?;
-        let runtime = said(opened(&directory, &depot("1.0.0", OPEN)?)?)?;
-        let issued = json!({"amount": 900, "due": "2030-01-02"});
+        restore_db(&directory, depot_base_db(copied)?)?;
+        let accepted = depot_accepted(copied);
         let none = json!({});
-        let mut accepted = vec![
-            ("clerk", call("clerk", "one", "issue", &issued, "issue")),
-            ("clerk", call("clerk", "two", "issue", &issued, "second")),
-            ("clerk", call("clerk", "three", "issue", &issued, "third")),
-            ("clerk", call("clerk", "two", "grant", &none, "grant")),
-            ("auditor", call("auditor", "two", "grant", &none, "own")),
-            ("clerk", call("clerk", "two", "close", &none, "early")),
-        ];
-        if copied {
-            accepted.push(("clerk", call("clerk", "two", "copy", &none, "early")));
-        }
-        for (role, (path, body)) in &accepted {
-            let (status, told) = asked(&runtime, role, path, body)?;
-            assert_eq!(status, 200, "{path} {told}");
-        }
-        drop(runtime);
         let stored = depot("1.0.1", marked)?;
         stored_as_installed(&directory, &stored)?;
         let count = marked.iter().filter(|marked| **marked).count();
@@ -1447,10 +1496,10 @@ mod tests {
         }
     }
 
-    fn other_types_still_change(stored: &[Value], broken: &str) -> Test {
+    fn other_types_still_change(stored: InstalledDefinitionInput, broken: &str) -> Test {
         let directory = tempfile::tempdir()?;
-        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
-        stored_as_installed(&directory, stored)?;
+        restore_db(&directory, linked_base_db()?)?;
+        stored_in(&directory, stored)?;
         let named = |artifact: Value, after: &[&str], gone: &[&str]| -> Test {
             let told = said(opened(&directory, &[artifact])?)?.marked_parts();
             assert_eq!(told.len(), 1, "{told:?}");
@@ -1481,7 +1530,7 @@ mod tests {
 
     fn a_shared_type_gains_no_marking(mut stored: Vec<Value>) -> Test {
         let directory = tempfile::tempdir()?;
-        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
+        restore_db(&directory, linked_base_db()?)?;
         let mut held = BTreeSet::from(["depot.private", "depot.sealed"]);
         let marked = "/payload/propertyTypes/0/markings";
         *found(&mut stored, "depot.stamps.entity", marked)? = json!(held);
@@ -1564,9 +1613,10 @@ mod tests {
             assert!(!refusal.explanation.contains(STILL_STARTS));
         }
         let directory = tempfile::tempdir()?;
-        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
+        restore_db(&directory, linked_base_db()?)?;
         let stored = stating("1.0.1", stated)?;
-        stored_as_installed(&directory, &stored)?;
+        let stored_input = stored_as_admitted(&stored)?;
+        stored_in(&directory, stored_input.clone())?;
         let governed = matches!(
             stated,
             Stated::Interface(_) | Stated::Extends(..) | Stated::Law(..)
@@ -1636,7 +1686,7 @@ mod tests {
             matches!(stated, Stated::Law(..)).then_some("depot.Boxed.entity")
         };
         if let Some(broken) = broken {
-            other_types_still_change(&stored, broken)?;
+            other_types_still_change(stored_input, broken)?;
         }
         if matches!(stated, Stated::SharedLinkField) {
             a_shared_type_gains_no_marking(stored)?;

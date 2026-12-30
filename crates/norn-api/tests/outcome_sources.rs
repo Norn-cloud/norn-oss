@@ -175,7 +175,7 @@ fn changed(stored: &Path, later: Later, keys: &[String]) -> Result<(), Failure> 
 }
 
 fn knows_sources(stored: &Path) -> Result<bool, Failure> {
-    let engine = NativeEngine::open(stored, StoreOptions::default())?;
+    let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
     let stamp = engine_release::stored_version(&engine)?;
     engine_release::admit(&stamp, THIS_ENGINE)?;
     Ok(engine_release::admit(&stamp, WITHOUT_SOURCES).is_err())
