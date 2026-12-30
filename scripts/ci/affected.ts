@@ -4,6 +4,7 @@ import {
   type AppError,
   Effect,
   type EnvMap,
+  Result,
   ScriptError,
   closeSync,
   constants,
@@ -602,11 +603,13 @@ export function workspacePackages(root: string = REPO): Effect.Effect<readonly s
 
 export function parseCargoTreeFeatures(
   stdout: string,
+  opts?: { readonly allowSectionHeaders?: boolean },
 ): Effect.Effect<ReadonlyMap<string, readonly string[]>, ScriptError> {
   const byPkg = new Map<string, Set<string>>()
   for (const rawLine of stdout.split(/\r?\n/)) {
     const stripped = rawLine.trim().replace(/\s+\(\*\)$/, "")
     if (stripped.length === 0) continue
+    if (opts?.allowSectionHeaders && /^\[(?:dev|build)-dependencies\]$/.test(stripped)) continue
     const sep = stripped.lastIndexOf("|")
     if (sep <= 0) {
       return Effect.fail(new ScriptError({ message: `unexpected cargo tree line: ${stripped}`, exitCode: 1 }))
@@ -638,19 +641,11 @@ export function parseCargoTreeFeatures(
 function buildCargoTreeCommand(opts?: {
   readonly includeDev?: boolean
   readonly scopeArgs?: readonly string[]
+  readonly transitive?: boolean
 }): [string, ...string[]] {
-  const cmd: [string, ...string[]] = [
-    "cargo",
-    "tree",
-    "--locked",
-    "--no-dedupe",
-    "--depth",
-    "0",
-    "--prefix",
-    "none",
-    "-f",
-    "{p}|{f}",
-  ]
+  const cmd: [string, ...string[]] = opts?.transitive
+    ? ["cargo", "tree", "--locked", "--prefix", "none", "-f", "{p}|{f}"]
+    : ["cargo", "tree", "--locked", "--no-dedupe", "--depth", "0", "--prefix", "none", "-f", "{p}|{f}"]
   if (opts?.includeDev === false) cmd.push("-e", "no-dev")
   if (opts?.scopeArgs) {
     cmd.push(...opts.scopeArgs)
@@ -662,7 +657,12 @@ function buildCargoTreeCommand(opts?: {
 
 export function cargoTreeFeatures(
   root: string = REPO,
-  opts?: { readonly includeDev?: boolean; readonly scopeArgs?: readonly string[]; readonly async?: boolean },
+  opts?: {
+    readonly includeDev?: boolean
+    readonly scopeArgs?: readonly string[]
+    readonly async?: boolean
+    readonly transitive?: boolean
+  },
 ): Effect.Effect<ReadonlyMap<string, readonly string[]>, AppError> {
   return Effect.gen(function* () {
     const cmd = buildCargoTreeCommand(opts)
@@ -673,8 +673,68 @@ export function cargoTreeFeatures(
         new ScriptError({ message: `cargo tree failed (exit ${res.exitCode}): ${detail}`, exitCode: 1 }),
       )
     }
-    return yield* parseCargoTreeFeatures(res.stdout)
+    return yield* parseCargoTreeFeatures(res.stdout, { allowSectionHeaders: opts?.transitive === true })
   })
+}
+
+export function isExpectedNarrowedParityFailure(message: string): boolean {
+  return (
+    message.includes("transitive workspace feature mismatch") &&
+    (message.includes("norn-canonical:") || message.includes("norn-ir:"))
+  )
+}
+
+export function assertTransitiveWorkspaceFeatureParity(
+  expectedBaseline: ReadonlyMap<string, readonly string[]>,
+  actual: ReadonlyMap<string, readonly string[]>,
+  workspaceSet: ReadonlySet<string>,
+  context: string,
+  opts?: { readonly ignoreDefaultFeature?: boolean },
+): Effect.Effect<readonly string[], ScriptError> {
+  const normalize = (feats: readonly string[]) =>
+    opts?.ignoreDefaultFeature ? feats.filter(f => f !== "default") : feats
+  const actualWs = [...actual.keys()].filter(pkg => workspaceSet.has(pkg)).sort()
+  if (actualWs.length === 0) {
+    return Effect.fail(
+      new ScriptError({
+        message: `transitive cargo tree output contained no workspace crates (${context})`,
+        exitCode: 1,
+      }),
+    )
+  }
+  const mismatches: string[] = []
+  const ignoredDefaultCrates: string[] = []
+  for (const pkg of actualWs) {
+    const wantRaw = expectedBaseline.get(pkg)
+    if (wantRaw === undefined) {
+      return Effect.fail(
+        new ScriptError({
+          message: `baseline transitive feature map missing workspace crate ${pkg} (${context})`,
+          exitCode: 1,
+        }),
+      )
+    }
+    const gotRaw = actual.get(pkg)!
+    const want = normalize(wantRaw)
+    const got = normalize(gotRaw)
+    if (got.length !== want.length || got.some((f, idx) => want[idx] !== f)) {
+      mismatches.push(`${pkg}: got [${got.join(",")}], expected [${want.join(",")}]`)
+    } else if (
+      opts?.ignoreDefaultFeature &&
+      (gotRaw.length !== wantRaw.length || gotRaw.some((f, idx) => wantRaw[idx] !== f))
+    ) {
+      ignoredDefaultCrates.push(pkg)
+    }
+  }
+  if (mismatches.length > 0) {
+    return Effect.fail(
+      new ScriptError({
+        message: `transitive workspace feature mismatch (${context}): ${mismatches.join("; ")}`,
+        exitCode: 1,
+      }),
+    )
+  }
+  return Effect.succeed(ignoredDefaultCrates)
 }
 
 export function assertCargoTreeFeatureParity(
@@ -880,7 +940,72 @@ export function verifyCargoFeatureParity(root: string = REPO): Effect.Effect<voi
         }),
       { concurrency: 4 },
     )
-    yield* writeLine(`cargo feature parity passed across ${cases.length} selections in ${Date.now() - verifyStart}ms`)
+    const wsSet = new Set(packages)
+    const fullDevTransitive = yield* cargoTreeFeatures(root, { includeDev: true, transitive: true })
+    let shard2Transitive: ReadonlyMap<string, readonly string[]> | null = null
+    for (const shard of ["shard-1", "shard-2"] as const) {
+      const shardScope = yield* cargoArgs("", root, shard, {
+        includeDev: true,
+        resolveFeatures: () => Effect.succeed(fullDev),
+      })
+      const shardTransitive = yield* cargoTreeFeatures(root, {
+        includeDev: true,
+        scopeArgs: shardScope,
+        transitive: true,
+        async: true,
+      })
+      const ignoredDefaultCrates = yield* assertTransitiveWorkspaceFeatureParity(
+        fullDevTransitive,
+        shardTransitive,
+        wsSet,
+        `dev transitive ${shard} vs full workspace`,
+        shard === "shard-1" ? { ignoreDefaultFeature: true } : undefined,
+      )
+      if (shard === "shard-1") {
+        yield* writeLine(
+          `shard-1 ignores default for: ${ignoredDefaultCrates.length > 0 ? ignoredDefaultCrates.join(", ") : "none"}`,
+        )
+      }
+      if (shard === "shard-2") shard2Transitive = shardTransitive
+    }
+    const narrowedShard2Scope = yield* cargoArgs("norn-api norn-cli", root, "shard-2", {
+      includeDev: true,
+      resolveFeatures: () => Effect.succeed(fullDev),
+    })
+    const narrowedShard2Transitive = yield* cargoTreeFeatures(root, {
+      includeDev: true,
+      scopeArgs: narrowedShard2Scope,
+      transitive: true,
+      async: true,
+    })
+    const narrowedCheck = yield* Effect.result(
+      assertTransitiveWorkspaceFeatureParity(
+        shard2Transitive!,
+        narrowedShard2Transitive,
+        wsSet,
+        "negative self-check narrowed shard-2 (norn-api norn-cli)",
+      ),
+    )
+    if (Result.isSuccess(narrowedCheck)) {
+      return yield* Effect.fail(
+        new ScriptError({
+          message:
+            "verifyCargoFeatureParity negative self-check failed: narrowed shard-2 cargoArgs (norn-api norn-cli) unexpectedly passed transitive workspace feature parity",
+          exitCode: 1,
+        }),
+      )
+    }
+    if (!isExpectedNarrowedParityFailure(narrowedCheck.failure.message)) {
+      return yield* Effect.fail(
+        new ScriptError({
+          message: `verifyCargoFeatureParity negative self-check failed for an unexpected reason: ${narrowedCheck.failure.message}`,
+          exitCode: 1,
+        }),
+      )
+    }
+    yield* writeLine(
+      `cargo feature parity passed across ${cases.length} selections + 2 transitive shard checks + 1 negative self-check in ${Date.now() - verifyStart}ms`,
+    )
   })
 }
 
