@@ -290,8 +290,9 @@
    "to": "PaySlip"
   },
   "mantle.humanres.employment.EmploymentPayHistory": {
-   "state": "done",
-   "to": "PayRate"
+   "state": "partial",
+   "to": "PayRate",
+   "why": "Rates are dated and approved. The reason for a change is not kept."
   },
   "mantle.humanres.employment.EmploymentSalary": {
    "state": "done",
@@ -508,8 +509,9 @@
    "to": "OutsideRecord"
   },
   "mantle.ledger.reconciliation.GlReconciliationEntry": {
-   "state": "done",
-   "to": "OutsideRecord"
+   "state": "partial",
+   "to": "OutsideRecord",
+   "why": "Bank lines are matched one by one. A closing balance is not signed off."
   },
   "mantle.ledger.transaction.AcctgTrans": {
    "state": "done",
@@ -1517,8 +1519,9 @@
    "to": "Shipment"
   },
   "mantle.shipment.ShipmentPackageContent": {
-   "state": "done",
-   "to": "Shipment"
+   "state": "partial",
+   "to": "Shipment",
+   "why": "Goods are packed per line. The box they are in is not kept."
   },
   "mantle.shipment.ShipmentPackageRouteSeg": {
    "state": "partial",

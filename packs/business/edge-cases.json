@@ -950,7 +950,8 @@
    "says": "Cannot have overlapping employments.",
    "state": "handled",
    "in": [
-    "hire"
+    "hire",
+    "rehire"
    ]
   },
   {
@@ -966,7 +967,8 @@
    "says": "Cannot have overlapping employments.",
    "state": "handled",
    "in": [
-    "hire"
+    "hire",
+    "rehire"
    ]
   },
   {
@@ -1631,8 +1633,8 @@
   {
    "operation": "mantle.order.OrderServices.create#OrderItem",
    "says": "Product ${productId} not found",
-   "state": "impossible",
-   "why": "The engine refuses an action whose record does not exist."
+   "state": "later",
+   "why": "An order line can name an item that does not exist. Delivery refuses it, ordering does not yet."
   },
   {
    "operation": "mantle.order.OrderServices.create#OrderItem",
@@ -1649,8 +1651,8 @@
   {
    "operation": "mantle.order.OrderServices.update#OrderItem",
    "says": "Product ${productId} not found",
-   "state": "impossible",
-   "why": "The engine refuses an action whose record does not exist."
+   "state": "later",
+   "why": "An order line can name an item that does not exist. Delivery refuses it, ordering does not yet."
   },
   {
    "operation": "mantle.order.OrderServices.update#OrderItem",
@@ -2000,16 +2002,20 @@
    "says": "Tried to return more than is returnable; quantity billed ${invoiceQuantity}, already returned ${returnedQuantity}, tried to return ${returnQuantity}",
    "state": "handled",
    "in": [
-    "request_return"
-   ]
+    "request_return",
+    "issue_return_credit"
+   ],
+   "why": "The return is limited by what was delivered, the credit by what was billed."
   },
   {
    "operation": "mantle.order.ReturnServices.add#OrderItemToReturn",
    "says": "Tried to return total more than is returnable for non-product item; total billed ${ec.l10n.format(invoiceTotal, '#,##0.00')}, already returned ${ec.l10n.format(returnedTotal, '#,##0.00')} for Order It",
    "state": "handled",
    "in": [
-    "request_return"
-   ]
+    "request_return",
+    "issue_return_credit"
+   ],
+   "why": "The return is limited by what was delivered, the credit by what was billed."
   },
   {
    "operation": "mantle.order.ReturnServices.cancel#ReturnItem",

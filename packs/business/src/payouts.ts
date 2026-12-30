@@ -95,7 +95,7 @@ export const sendPayout = Norn.action(business, {
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: ctx.input.method, occurred_at: ctx.now,
         quantity: ctx.payout.quantity, unit: null, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: ctx.payout.reason === "refund", allocated: E.dec("0.00"), source_ref: ctx.input.source_ref,
-        shift_code: "", confirmed_by: "", is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
+        shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),

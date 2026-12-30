@@ -1005,8 +1005,32 @@
   },
   {
    "op": "action",
+   "actionId": "business.count_stock",
+   "idempotencyKey": "36-count_stock",
+   "actor": {
+    "userId": "counter",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-store",
+     "count": "n2"
+    },
+    "input": {
+     "code": "n2",
+     "counted": "18"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.count_open"
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.accept_count",
-   "idempotencyKey": "36-accept_count",
+   "idempotencyKey": "37-accept_count",
    "actor": {
     "userId": "counter",
     "roles": [
@@ -1031,7 +1055,7 @@
   {
    "op": "action",
    "actionId": "business.confirm_count",
-   "idempotencyKey": "37-confirm_count",
+   "idempotencyKey": "38-confirm_count",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1040,7 +1064,8 @@
    },
    "input": {
     "ids": {
-     "count": "n1"
+     "count": "n1",
+     "stock": "wax-store"
     },
     "input": {}
    },
@@ -1051,7 +1076,7 @@
   {
    "op": "action",
    "actionId": "business.accept_count",
-   "idempotencyKey": "38-accept_count",
+   "idempotencyKey": "39-accept_count",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1079,7 +1104,7 @@
    "id": "wax-store",
    "property": "stock_cost",
    "purpose": "check the cost",
-   "idempotencyKey": "r39",
+   "idempotencyKey": "r40",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1108,7 +1133,7 @@
   {
    "op": "action",
    "actionId": "business.accept_count",
-   "idempotencyKey": "40-accept_count",
+   "idempotencyKey": "41-accept_count",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1133,7 +1158,7 @@
   {
    "op": "action",
    "actionId": "business.issue_stock",
-   "idempotencyKey": "41-issue_stock",
+   "idempotencyKey": "42-issue_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1163,7 +1188,7 @@
    "id": "wax-store",
    "property": "stock_cost",
    "purpose": "check the cost",
-   "idempotencyKey": "r42",
+   "idempotencyKey": "r43",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1187,6 +1212,237 @@
     "fields": {
      "quantity": 0
     }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.count_stock",
+   "idempotencyKey": "44-count_stock",
+   "actor": {
+    "userId": "counter",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-shop",
+     "count": "n3"
+    },
+    "input": {
+     "code": "n3",
+     "counted": "30"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.confirm_count",
+   "idempotencyKey": "45-confirm_count",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "count": "n3",
+     "stock": "wax-shop"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.count_stock",
+   "idempotencyKey": "46-count_stock",
+   "actor": {
+    "userId": "counter",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-shop",
+     "count": "n4"
+    },
+    "input": {
+     "code": "n4",
+     "counted": "29"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.reject_count",
+   "idempotencyKey": "47-reject_count",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "count": "n4",
+     "stock": "wax-shop"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "wax-shop",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "open_count": ""
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_stock",
+   "idempotencyKey": "48-receive_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-store",
+     "provider": "supplier",
+     "movement": "q1",
+     "owner": "maker-co"
+    },
+    "input": {
+     "code": "q1",
+     "quantity": "1",
+     "total_cost": "10",
+     "reason": "purchase"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_stock",
+   "idempotencyKey": "49-receive_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-store",
+     "provider": "supplier",
+     "movement": "q2",
+     "owner": "maker-co"
+    },
+    "input": {
+     "code": "q2",
+     "quantity": "1",
+     "total_cost": "30",
+     "reason": "purchase"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_stock",
+   "idempotencyKey": "50-issue_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-store",
+     "receiver": "buyer",
+     "movement": "q3",
+     "owner": "maker-co"
+    },
+    "input": {
+     "code": "q3",
+     "quantity": "1",
+     "reason": "sale"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Movement",
+   "id": "q3",
+   "property": "moved_cost",
+   "purpose": "check the cost",
+   "idempotencyKey": "r51",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 20
+  },
+  {
+   "op": "action",
+   "actionId": "business.reverse_movement",
+   "idempotencyKey": "52-reverse_movement",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "original": "q1",
+     "stock": "wax-store",
+     "provider": "supplier",
+     "receiver": "maker-co",
+     "reversal": "q4"
+    },
+    "input": {
+     "code": "q4"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.cost_would_remain"
    }
   }
  ]

@@ -2568,7 +2568,6 @@
     "input": {
      "code": "capital",
      "amount": "30000",
-     "incoming": true,
      "is_refund": false,
      "method": "transfer",
      "source_ref": "capital"
@@ -2580,8 +2579,58 @@
   },
   {
    "op": "action",
-   "actionId": "business.record_payment",
-   "idempotencyKey": "81-record_payment",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "81-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bk",
+     "provider": "org",
+     "receiver": "supplier",
+     "payout": "o-p1"
+    },
+    "input": {
+     "code": "o-p1",
+     "reason": "bill",
+     "pays_code": "p1",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "24000"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "82-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-p1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.send_payout",
+   "idempotencyKey": "83-send_payout",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2593,13 +2642,11 @@
      "account": "bk",
      "provider": "org",
      "receiver": "supplier",
+     "payout": "o-p1",
      "payment": "p1"
     },
     "input": {
      "code": "p1",
-     "amount": "24000",
-     "incoming": false,
-     "is_refund": false,
      "method": "transfer",
      "source_ref": "p1"
     }
@@ -2611,7 +2658,7 @@
   {
    "op": "action",
    "actionId": "business.post_payment",
-   "idempotencyKey": "82-post_payment",
+   "idempotencyKey": "84-post_payment",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2653,7 +2700,7 @@
   {
    "op": "action",
    "actionId": "business.apply_credit",
-   "idempotencyKey": "83-apply_credit",
+   "idempotencyKey": "85-apply_credit",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2678,7 +2725,7 @@
   {
    "op": "action",
    "actionId": "business.apply_payment",
-   "idempotencyKey": "84-apply_payment",
+   "idempotencyKey": "86-apply_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2703,7 +2750,7 @@
   {
    "op": "action",
    "actionId": "business.post_allocation",
-   "idempotencyKey": "85-post_allocation",
+   "idempotencyKey": "87-post_allocation",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2746,7 +2793,7 @@
   {
    "op": "action",
    "actionId": "business.apply_payment",
-   "idempotencyKey": "86-apply_payment",
+   "idempotencyKey": "88-apply_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2771,7 +2818,7 @@
   {
    "op": "action",
    "actionId": "business.post_allocation",
-   "idempotencyKey": "87-post_allocation",
+   "idempotencyKey": "89-post_allocation",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2882,7 +2929,7 @@
   {
    "op": "action",
    "actionId": "business.record_payment",
-   "idempotencyKey": "88-record_payment",
+   "idempotencyKey": "90-record_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2899,7 +2946,6 @@
     "input": {
      "code": "p2",
      "amount": "170",
-     "incoming": true,
      "is_refund": true,
      "method": "transfer",
      "source_ref": "p2"
@@ -2912,7 +2958,7 @@
   {
    "op": "action",
    "actionId": "business.post_payment",
-   "idempotencyKey": "89-post_payment",
+   "idempotencyKey": "91-post_payment",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2954,7 +3000,7 @@
   {
    "op": "action",
    "actionId": "business.apply_refund",
-   "idempotencyKey": "90-apply_refund",
+   "idempotencyKey": "92-apply_refund",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2980,7 +3026,7 @@
   {
    "op": "action",
    "actionId": "business.post_allocation",
-   "idempotencyKey": "91-post_allocation",
+   "idempotencyKey": "93-post_allocation",
    "actor": {
     "userId": "clerk",
     "roles": [

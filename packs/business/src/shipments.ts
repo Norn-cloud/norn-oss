@@ -1,5 +1,5 @@
 import { E, Norn, T } from "@norn/authoring/v2"
-import { Actor, business, Code, Inactive, Key, MissingValue } from "./base.ts"
+import { Actor, business, Code, contact, Inactive, Key, MissingValue } from "./base.ts"
 import { Payment } from "./cash.ts"
 import { Order } from "./orders.ts"
 import { Party } from "./parties.ts"
@@ -17,7 +17,7 @@ export const Shipment = Norn.object(business, {
     code: Code,
     order_code: Key,
     carrier_code: Key,
-    ship_to: T.text({ maxBytes: 480 }),
+    ship_to: T.protected(contact, T.text({ maxBytes: 480 })),
     tracking_code: Key,
     packages: T.int({ lo: 1, hi: 1000 }),
     weight_grams: T.int({ lo: 0, hi: 1000000000 }),
@@ -49,7 +49,7 @@ export const openShipment = Norn.action(business, {
   id: "open_shipment",
   pins: { order: Order, carrier: Party },
   produces: { shipment: Shipment },
-  input: { code: Key, ship_to: Shipment.properties.ship_to, packages: Shipment.properties.packages, weight_grams: Shipment.properties.weight_grams, collect_amount: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00" }) },
+  input: { code: Key, ship_to: T.text({ maxBytes: 480 }), packages: Shipment.properties.packages, weight_grams: Shipment.properties.weight_grams, collect_amount: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00" }) },
   refusal: [MissingValue, Inactive, NotThisOrder],
   decide: ctx => ({
     refuse: [
@@ -65,14 +65,16 @@ export const openShipment = Norn.action(business, {
   }),
 })
 
+export const NotThePacker = Norn.refusal(business, { code: "not_the_packer", status: "permission", message: "Only the person who opened this shipment packs it." })
 export const packGoods = Norn.action(business, {
   id: "pack_goods",
   pins: { shipment: Shipment, movement: Movement },
-  refusal: [ShipmentClosed, NotThisOrder, AlreadyPacked],
+  refusal: [ShipmentClosed, NotThePacker, NotThisOrder, AlreadyPacked],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.shipment.status !== "packing", ShipmentClosed),
       Norn.refuseIf(ctx.shipment.contents >= 10000, ShipmentClosed),
+      Norn.refuseIf(ctx.shipment.packed_by !== ctx.actor.id, NotThePacker),
       Norn.refuseIf(ctx.movement.order_code !== ctx.shipment.order_code || ctx.movement.reason !== "sale" || ctx.movement.reversed, NotThisOrder),
       Norn.refuseIf(ctx.movement.shipment_code !== "", AlreadyPacked),
     ],
@@ -83,10 +85,11 @@ export const packGoods = Norn.action(business, {
 export const unpackGoods = Norn.action(business, {
   id: "unpack_goods",
   pins: { shipment: Shipment, movement: Movement },
-  refusal: [ShipmentClosed, NotThisOrder],
+  refusal: [ShipmentClosed, NotThePacker, NotThisOrder],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.shipment.status !== "packing", ShipmentClosed),
+      Norn.refuseIf(ctx.shipment.packed_by !== ctx.actor.id, NotThePacker),
       Norn.refuseIf(ctx.movement.shipment_code !== ctx.shipment.code, NotThisOrder),
     ],
     write: { shipment: { contents: E.max(ctx.shipment.contents - 1, 0) }, movement: { shipment_code: "" } },
@@ -145,10 +148,10 @@ export const matchCollection = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.shipment.status !== "delivered", ShipmentClosed),
-      Norn.refuseIf(ctx.shipment.collected_by !== "" || ctx.shipment.collect_amount === E.dec("0.00"), AlreadyCollected),
+      Norn.refuseIf(ctx.shipment.collected_by !== "" || ctx.shipment.collect_amount === E.dec("0.00") || ctx.payment.shipment_code !== "", AlreadyCollected),
       Norn.refuseIf(ctx.order.code !== ctx.shipment.order_code || !ctx.payment.incoming || ctx.payment.is_refund || ctx.payment.reversed || ctx.payment.is_reversal || ctx.payment.provider.code !== ctx.order.receiver.code ||
         ctx.payment.receiver.code !== ctx.order.provider.code || ctx.payment.quantity !== ctx.shipment.collect_amount || ctx.payment.currency_code !== ctx.shipment.currency, NotThisOrder),
     ],
-    write: { shipment: { collected_by: ctx.payment.code } },
+    write: { shipment: { collected_by: ctx.payment.code }, payment: { shipment_code: ctx.shipment.code } },
   }),
 })

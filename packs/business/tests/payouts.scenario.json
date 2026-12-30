@@ -147,7 +147,6 @@
     "input": {
      "code": "y0",
      "amount": "100",
-     "incoming": true,
      "is_refund": false,
      "method": "transfer",
      "source_ref": "x"
@@ -328,7 +327,7 @@
     "input": {
      "code": "p1",
      "method": "transfer",
-     "source_ref": "t"
+     "source_ref": "p1"
     }
    },
    "expect": {
@@ -396,7 +395,7 @@
     "input": {
      "code": "p1",
      "method": "transfer",
-     "source_ref": "t"
+     "source_ref": "p1"
     }
    },
    "expect": {
@@ -424,7 +423,7 @@
     "input": {
      "code": "p2",
      "method": "transfer",
-     "source_ref": "t"
+     "source_ref": "p2"
     }
    },
    "expect": {
@@ -555,7 +554,7 @@
     "input": {
      "code": "p2",
      "method": "transfer",
-     "source_ref": "t"
+     "source_ref": "p2"
     }
    },
    "expect": {
@@ -603,7 +602,7 @@
     "input": {
      "code": "p2",
      "method": "transfer",
-     "source_ref": "t"
+     "source_ref": "p2"
     }
    },
    "expect": {
@@ -681,7 +680,35 @@
     "input": {
      "code": "p3",
      "method": "transfer",
-     "source_ref": "t"
+     "source_ref": "p1"
+    }
+   },
+   "expect": {
+    "refusalCode": "action.write.unique_conflict"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.send_payout",
+   "idempotencyKey": "25-send_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o3",
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "maker",
+     "payment": "p3"
+    },
+    "input": {
+     "code": "p3",
+     "method": "transfer",
+     "source_ref": "p3"
     }
    },
    "expect": {

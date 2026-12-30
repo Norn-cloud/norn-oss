@@ -30,6 +30,7 @@ export const Equipment = Norn.object(business, {
     life_months: T.int({ lo: 1, hi: 1200 }),
     months_done: T.int({ lo: 0, hi: 1200 }),
     last_period: Key,
+    worn_until: T.date(),
     acquired_on: T.date(),
     insured_until: T.option(T.date()),
     meter: Meter,
@@ -45,7 +46,7 @@ export const Equipment = Norn.object(business, {
 
 export const EquipmentGone = Norn.refusal(business, { code: "equipment_gone", status: "conflict", message: "This equipment was already disposed of." })
 export const ValuesWrong = Norn.refusal(business, { code: "values_wrong", status: "invalid", message: "What it is worth at the end cannot be more than its price." })
-export const FullyWorn = Norn.refusal(business, { code: "fully_worn", status: "precondition", message: "There is nothing left to write down, or this period is done, closed or has not started." })
+export const FullyWorn = Norn.refusal(business, { code: "fully_worn", status: "precondition", message: "There is nothing left to write down, or this period is not one month, is done, closed or has not started." })
 
 export const registerEquipment = Norn.action(business, {
   id: "register_equipment",
@@ -65,7 +66,7 @@ export const registerEquipment = Norn.action(business, {
     write: { equipment: {
       owner: ctx.owner, custodian: ctx.custodian, place: ctx.place, resource_code: ctx.input.code, display_name: ctx.input.display_name, serial_code: ctx.input.serial_code,
       quantity: E.round(ctx.input.price, 6, "half_even"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, valuation_method: null, price: ctx.input.price, worn: E.dec("0.00"),
-      end_worth: ctx.input.end_worth, life_months: ctx.input.life_months, months_done: 0, last_period: "", acquired_on: ctx.input.acquired_on, insured_until: null, meter: ctx.input.meter,
+      end_worth: ctx.input.end_worth, life_months: ctx.input.life_months, months_done: 0, last_period: "", worn_until: ctx.input.acquired_on, acquired_on: ctx.input.acquired_on, insured_until: null, meter: ctx.input.meter,
       meter_unit: ctx.input.meter_unit, owner_code: ctx.owner.code, registered_by: ctx.actor.id, status: "in_use",
     } },
   }),
@@ -106,15 +107,15 @@ export const writeDownMonth = Norn.action(business, {
     return {
       refuse: [
         Norn.refuseIf(ctx.equipment.status !== "in_use", EquipmentGone),
-        Norn.refuseIf(left === E.dec("0.00") || ctx.equipment.months_done >= 1200 || ctx.period.closed || ctx.period.owner_code !== ctx.equipment.owner_code || ctx.period.code === ctx.equipment.last_period ||
+        Norn.refuseIf(left === E.dec("0.00") || ctx.equipment.months_done >= 1200 || ctx.period.closed || ctx.period.owner_code !== ctx.equipment.owner_code || E.dateAddMonths(ctx.period.first_day, 1, "clamp") !== E.addDays(ctx.period.last_day, 1) || (ctx.equipment.months_done > 0 && ctx.period.first_day <= ctx.equipment.worn_until) ||
           ctx.period.starts_at > ctx.now || ctx.period.last_day < ctx.equipment.acquired_on, FullyWorn),
       ],
       write: {
-        equipment: { worn: ctx.equipment.worn + share, quantity: E.max(ctx.equipment.quantity - share, noWorth), months_done: E.min(ctx.equipment.months_done + 1, 1200), last_period: ctx.period.code },
+        equipment: { worn: ctx.equipment.worn + share, quantity: E.max(ctx.equipment.quantity - share, noWorth), months_done: E.min(ctx.equipment.months_done + 1, 1200), last_period: ctx.period.code, worn_until: ctx.period.last_day },
         value: {
           observation_id: ctx.input.code, source_system: "equipment", source_record: ctx.input.code, occurred_at: ctx.period.starts_at, observed_at: ctx.now, observable_property: "worn", payload_digest: ctx.period.code,
           amount: E.round(share, 6, "half_even"), currency_code: ctx.equipment.currency_code, stated_by: ctx.actor.id, owner_code: ctx.equipment.owner_code, item_code: ctx.equipment.resource_code,
-          provider_code: ctx.equipment.owner_code, receiver_code: ctx.equipment.owner_code, action: "consume", is_reversal: false, event: "equipment_worn",
+          provider_code: ctx.equipment.owner_code, receiver_code: ctx.equipment.owner_code, action: "consume", is_reversal: false, reverses_code: "", event: "equipment_worn",
         },
       },
     }
@@ -134,12 +135,12 @@ export const disposeEquipment = Norn.action(business, {
       worn_part: {
         observation_id: ctx.input.code, source_system: "equipment", source_record: ctx.input.code, occurred_at: ctx.now, observed_at: ctx.now, observable_property: "worn", payload_digest: ctx.equipment.resource_code,
         amount: E.round(ctx.equipment.worn, 6, "half_even"), currency_code: ctx.equipment.currency_code, stated_by: ctx.actor.id, owner_code: ctx.equipment.owner_code, item_code: ctx.equipment.resource_code,
-        provider_code: ctx.equipment.owner_code, receiver_code: ctx.equipment.owner_code, action: "consume", is_reversal: false, event: "equipment_written_down",
+        provider_code: ctx.equipment.owner_code, receiver_code: ctx.equipment.owner_code, action: "consume", is_reversal: false, reverses_code: "", event: "equipment_written_down",
       },
       left_part: {
         observation_id: ctx.input.code, source_system: "equipment", source_record: ctx.input.code, occurred_at: ctx.now, observed_at: ctx.now, observable_property: "left", payload_digest: ctx.equipment.resource_code,
         amount: E.max(E.round(ctx.equipment.price - ctx.equipment.worn, 6, "half_even"), noWorth), currency_code: ctx.equipment.currency_code, stated_by: ctx.actor.id, owner_code: ctx.equipment.owner_code, item_code: ctx.equipment.resource_code,
-        provider_code: ctx.equipment.owner_code, receiver_code: ctx.equipment.owner_code, action: "consume", is_reversal: false, event: "equipment_disposed",
+        provider_code: ctx.equipment.owner_code, receiver_code: ctx.equipment.owner_code, action: "consume", is_reversal: false, reverses_code: "", event: "equipment_disposed",
       },
     },
   }),
