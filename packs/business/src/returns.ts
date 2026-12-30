@@ -363,8 +363,7 @@ export const releaseReplacement = Norn.action(business, {
       Norn.refuseIf(ctx.original.status !== "issued", LineMismatch),
       Norn.refuseIf(ctx.replacement.settles_code !== ctx.goods_return.code || ctx.goods_return.replaced_by !== ctx.replacement.code || ctx.goods_return.exchange_line !== ctx.billed_line.row_id ||
         ctx.billed_line.document.code !== ctx.original.code || ctx.billed_line.document.issuer_code !== ctx.original.issuer_code || ctx.billed_line.document.draft_code !== ctx.original.draft_code, LineMismatch),
-      Norn.refuseIf(ctx.input.amount > ctx.replacement.covered || ctx.input.amount > ctx.goods_return.covered ||
-        (ctx.replacement.deliveries > 0 && ctx.replacement.covered - ctx.input.amount + ctx.replacement.billed + E.div((ctx.replacement.total - ctx.replacement.cancelled_amount) * ctx.replacement.discount_bps, 10000, { scale: 2, rounding: "half_even" }) < ctx.replacement.total - ctx.replacement.cancelled_amount), MoreThanAgreed),
+      Norn.refuseIf(ctx.input.amount > ctx.replacement.covered || ctx.input.amount > ctx.goods_return.covered, MoreThanAgreed),
     ],
     write: {
       original: { exchanged: E.max(ctx.original.exchanged - ctx.input.amount, E.dec("0.00")) },

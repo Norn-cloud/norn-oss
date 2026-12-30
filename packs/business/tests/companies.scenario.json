@@ -1733,7 +1733,7 @@
      "code": "n1",
      "label": "n1",
      "event": "money_in_used",
-     "applies_to": ""
+     "applies_to": "north-due"
     }
    },
    "expect": {
@@ -1781,7 +1781,7 @@
      "code": "s_1",
      "label": "s_1",
      "event": "money_out_used",
-     "applies_to": ""
+     "applies_to": "south-owed"
     }
    },
    "expect": {

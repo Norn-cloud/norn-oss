@@ -10,6 +10,7 @@ export const Party = Norn.object(business, {
     kind: T.enum(["person", "organization", "system"]),
     active: T.bool(),
     keeps_books: T.bool(),
+    keeps_ledger: T.bool(),
   },
   unique: [["code"]],
 })
@@ -50,7 +51,7 @@ export const addParty = Norn.action(business, {
   refusal: [MissingValue],
   decide: ctx => ({
     refuse: [Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.code)), 0), E.eq(E.len(E.trim(ctx.input.display_name)), 0)), MissingValue)],
-    write: { party: { code: ctx.input.code, display_name: ctx.input.display_name, kind: ctx.input.kind, active: true, keeps_books: false } },
+    write: { party: { code: ctx.input.code, display_name: ctx.input.display_name, kind: ctx.input.kind, active: true, keeps_books: false, keeps_ledger: false } },
   }),
 })
 

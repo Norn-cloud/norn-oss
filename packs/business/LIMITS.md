@@ -22,7 +22,7 @@ What this model does not check.
 
 **Money**
 - A payment cannot settle an invoice in another currency.
-- A credit only closes an invoice on the same account. If neither is booked yet, that is not checked.
+- A credit only closes an invoice on the same account.
 - One credit note covers one tax rate, and for a return one billed line. A price credit is checked against the whole invoice, not each line.
 
 **People and roles**
@@ -40,4 +40,3 @@ What this model does not check.
 
 **Sales between your own companies**
 - A bill between them is settled when paid. The receipt is paired with it by hand.
-- Its settlement is booked with a rule for all accounts, not for one bank account.

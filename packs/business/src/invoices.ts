@@ -397,7 +397,7 @@ export const applyPayment = Norn.action(business, {
   }),
 })
 
-export const NotOneAccount = Norn.refusal(business, { code: "not_one_account", status: "precondition", message: "The invoice and the credit note are booked on different accounts. Use the credit on an invoice of the same account, or pay it back." })
+export const NotOneAccount = Norn.refusal(business, { code: "not_one_account", status: "precondition", message: "The invoice and the credit note have to be on the same account. Book one of them first, use another invoice, or pay the credit back." })
 export const applyCredit = Norn.action(business, {
   id: "apply_credit",
   pins: { credit: Invoice, invoice: Invoice },
@@ -410,7 +410,8 @@ export const applyCredit = Norn.action(business, {
       Norn.refuseIf(ctx.invoice.status !== "issued" || ctx.credit.status !== "issued" || ctx.invoice.kind !== "invoice" || ctx.credit.kind !== "credit_note", NotUsable),
       Norn.refuseIf(ctx.credit.debtor.code !== ctx.invoice.creditor.code || ctx.credit.creditor.code !== ctx.invoice.debtor.code ||
         ctx.credit.currency_code !== ctx.invoice.currency_code, PartiesDiffer),
-      Norn.refuseIf((ctx.credit.seller_account !== "" && ctx.invoice.seller_account !== "" && ctx.credit.seller_account !== ctx.invoice.seller_account) ||
+      Norn.refuseIf((ctx.invoice.creditor.keeps_ledger && ctx.credit.seller_account === "" && ctx.invoice.seller_account === "") || (ctx.invoice.debtor.keeps_ledger && ctx.credit.buyer_account === "" && ctx.invoice.buyer_account === "") ||
+        (ctx.credit.seller_account !== "" && ctx.invoice.seller_account !== "" && ctx.credit.seller_account !== ctx.invoice.seller_account) ||
         (ctx.credit.buyer_account !== "" && ctx.invoice.buyer_account !== "" && ctx.credit.buyer_account !== ctx.invoice.buyer_account), NotOneAccount),
       Norn.refuseIf(ctx.credit.settled_amount + ctx.input.amount > ctx.credit.amount || ctx.invoice.settled_amount + ctx.input.amount > ctx.invoice.amount, MoreThanOpen),
     ],
@@ -456,7 +457,7 @@ export const releasePayment = Norn.action(business, {
     refuse: [Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "settle" || (!ctx.payment.incoming && ((ctx.payment.is_refund && ctx.payment.claim_code !== "") || ctx.payment.paired_code !== "")) || (ctx.payment.method === "stored_value" && !ctx.payment.incoming), NotUsable), Norn.refuseIf(ctx.invoice.settled_amount - ctx.allocation.amount < ctx.invoice.cards_value, CardsOut)],
     write: {
       allocation: { released: true, released_by: ctx.actor.id, released_at: ctx.now },
-      payment: { claim_code: "", allocated: E.max(E.round(ctx.payment.allocated - ctx.allocation.amount, 2, "half_even"), nothing) },
+      payment: { claim_code: "", order_code: ctx.payment.shipment_code === "" ? "" : ctx.payment.order_code, allocated: E.max(E.round(ctx.payment.allocated - ctx.allocation.amount, 2, "half_even"), nothing) },
       invoice: { settled_amount: E.max(E.round(ctx.invoice.settled_amount - ctx.allocation.amount, 2, "half_even"), nothing) },
     },
   }),

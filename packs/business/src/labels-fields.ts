@@ -643,6 +643,7 @@ export const fieldLabels = Norn.lexicon(business, {
     { target: { kind: "enumValue", objectType: "business.Party", property: "kind", value: "system" }, label: { en: "System", "ar-EG": "نظام" } },
     { target: { kind: "property", objectType: "business.Party", property: "active" }, label: { en: "Active", "ar-EG": "مستخدم" } },
     { target: { kind: "property", objectType: "business.Party", property: "keeps_books" }, label: { en: "Keeps books", "ar-EG": "لها دفاتر هنا" } },
+    { target: { kind: "property", objectType: "business.Party", property: "keeps_ledger" }, label: { en: "Keeps ledger", "ar-EG": "لها قيود محاسبية هنا" } },
     { target: { kind: "property", objectType: "business.Role", property: "code" }, label: { en: "Code", "ar-EG": "الرمز" } },
     { target: { kind: "property", objectType: "business.Role", property: "role" }, label: { en: "Role", "ar-EG": "الدور" } },
     { target: { kind: "enumValue", objectType: "business.Role", property: "role", value: "customer" }, label: { en: "Customer", "ar-EG": "عميل" } },

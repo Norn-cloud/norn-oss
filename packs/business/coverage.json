@@ -85,7 +85,7 @@
   "mantle.account.invoice.InvoiceItemAssoc": {
    "state": "partial",
    "to": "Invoice",
-   "why": "A credit note names its invoice, not the single line."
+   "why": "A credit for a return adds up on the billed line. Any other credit note names its invoice and tax rate, not the line."
   },
   "mantle.account.invoice.InvoiceItemDetail": {
    "state": "todo",
@@ -770,7 +770,7 @@
   "mantle.order.return.ReturnItemBilling": {
    "state": "partial",
    "to": "Return",
-   "why": "A return keeps the one billed line it was credited or exchanged from. Several billed lines need several returns."
+   "why": "A credit names the return and the billed line, and both add up what was credited. One return can be credited over several billed lines. The pair is not kept as a record."
   },
   "mantle.order.return.ReturnSystemMessage": {
    "state": "out",
@@ -1462,7 +1462,7 @@
   "mantle.product.store.ProductStorePromotion": {
    "state": "partial",
    "to": "Promotion",
-   "why": "A promotion has a rate, a minimum and a limit on uses. It does not change the order price by itself."
+   "why": "A promotion has a rate, a minimum and a limit on uses. It lowers what an order may be billed, not the price on the line."
   },
   "mantle.product.store.ProductStoreSetting": {
    "state": "out",

@@ -230,7 +230,7 @@ export const openFirstPeriod = Norn.action(business, {
       Norn.refuseIf(!ctx.owner.active || E.eq(E.len(E.trim(ctx.input.code)), 0), MissingValue),
       Norn.refuseIf(ctx.input.starts_at >= ctx.input.ends_at || ctx.input.first_day > ctx.input.last_day, PeriodOrder),
     ],
-    write: { owner: { keeps_books: true }, period: {
+    write: { owner: { keeps_books: true, keeps_ledger: true }, period: {
       code: ctx.input.code, owner_code: ctx.owner.code, previous_code: "", starts_at: ctx.input.starts_at, ends_at: ctx.input.ends_at,
       first_day: ctx.input.first_day, last_day: ctx.input.last_day, timezone: ctx.input.timezone, closed: false, next_closed: false, pay_open: 0, closed_by: null,
       reopened_because: "", owner: ctx.owner,
@@ -669,7 +669,7 @@ export const postSettlement = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
-      Norn.refuseIf(ctx.allocation.purpose !== "settle" || ctx.allocation.payment_code !== ctx.payment.code || ctx.allocation.released || ctx.rule.status !== "in_use" || (ctx.rule.applies_to !== "" && ctx.rule.applies_to !== ctx.payment.account_code) ||
+      Norn.refuseIf(ctx.allocation.purpose !== "settle" || ctx.allocation.payment_code !== ctx.payment.code || ctx.allocation.released || ctx.rule.status !== "in_use" || (ctx.rule.applies_to !== "" && ctx.rule.applies_to !== ctx.payment.account_code && ctx.rule.applies_to !== (ctx.allocation.invoice.issuer_code === ctx.rule.owner_code ? ctx.allocation.invoice.seller_account : ctx.allocation.invoice.buyer_account)) ||
         ctx.rule.event !== E.if(ctx.payment.is_refund, E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "credit_refunded_to_us", "credit_refunded_by_us"),
             E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "money_in_used", "money_out_used")), RuleNotUsable),
       Norn.refuseIf(ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||

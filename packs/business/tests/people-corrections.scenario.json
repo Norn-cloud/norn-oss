@@ -6,7 +6,7 @@
   {
    "op": "action",
    "actionId": "business.add_party",
-   "idempotencyKey": "216-add_party",
+   "idempotencyKey": "218-add_party",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -30,7 +30,7 @@
   {
    "op": "action",
    "actionId": "business.add_party",
-   "idempotencyKey": "217-add_party",
+   "idempotencyKey": "219-add_party",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -54,7 +54,7 @@
   {
    "op": "action",
    "actionId": "business.add_party",
-   "idempotencyKey": "218-add_party",
+   "idempotencyKey": "220-add_party",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -78,7 +78,7 @@
   {
    "op": "action",
    "actionId": "business.add_party",
-   "idempotencyKey": "219-add_party",
+   "idempotencyKey": "221-add_party",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -102,7 +102,7 @@
   {
    "op": "action",
    "actionId": "business.add_place",
-   "idempotencyKey": "220-add_place",
+   "idempotencyKey": "222-add_place",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -127,7 +127,7 @@
   {
    "op": "action",
    "actionId": "business.add_item",
-   "idempotencyKey": "221-add_item",
+   "idempotencyKey": "223-add_item",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -152,7 +152,7 @@
   {
    "op": "action",
    "actionId": "business.add_item",
-   "idempotencyKey": "222-add_item",
+   "idempotencyKey": "224-add_item",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -177,7 +177,7 @@
   {
    "op": "action",
    "actionId": "business.open_cash_account",
-   "idempotencyKey": "223-open_cash_account",
+   "idempotencyKey": "225-open_cash_account",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -203,7 +203,7 @@
   {
    "op": "action",
    "actionId": "business.open_cash_account",
-   "idempotencyKey": "224-open_cash_account",
+   "idempotencyKey": "226-open_cash_account",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -229,7 +229,7 @@
   {
    "op": "action",
    "actionId": "business.open_stock",
-   "idempotencyKey": "225-open_stock",
+   "idempotencyKey": "227-open_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -257,7 +257,7 @@
   {
    "op": "action",
    "actionId": "business.open_stock",
-   "idempotencyKey": "226-open_stock",
+   "idempotencyKey": "228-open_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -285,7 +285,7 @@
   {
    "op": "action",
    "actionId": "business.open_stock",
-   "idempotencyKey": "227-open_stock",
+   "idempotencyKey": "229-open_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -313,7 +313,7 @@
   {
    "op": "action",
    "actionId": "business.add_party",
-   "idempotencyKey": "228-add_party",
+   "idempotencyKey": "230-add_party",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -337,7 +337,7 @@
   {
    "op": "action",
    "actionId": "business.add_party",
-   "idempotencyKey": "229-add_party",
+   "idempotencyKey": "231-add_party",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -361,7 +361,7 @@
   {
    "op": "action",
    "actionId": "business.open_first_period",
-   "idempotencyKey": "230-open_first_period",
+   "idempotencyKey": "232-open_first_period",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -389,7 +389,7 @@
   {
    "op": "action",
    "actionId": "business.hire",
-   "idempotencyKey": "231-hire",
+   "idempotencyKey": "233-hire",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -419,7 +419,7 @@
   {
    "op": "action",
    "actionId": "business.hire",
-   "idempotencyKey": "232-hire",
+   "idempotencyKey": "234-hire",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -449,7 +449,7 @@
   {
    "op": "action",
    "actionId": "business.propose_pay",
-   "idempotencyKey": "233-propose_pay",
+   "idempotencyKey": "235-propose_pay",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -476,7 +476,7 @@
   {
    "op": "action",
    "actionId": "business.approve_pay",
-   "idempotencyKey": "234-approve_pay",
+   "idempotencyKey": "236-approve_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -497,7 +497,7 @@
   {
    "op": "action",
    "actionId": "business.enter_time",
-   "idempotencyKey": "235-enter_time",
+   "idempotencyKey": "237-enter_time",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -527,7 +527,7 @@
   {
    "op": "action",
    "actionId": "business.enter_time",
-   "idempotencyKey": "236-enter_time",
+   "idempotencyKey": "238-enter_time",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -557,7 +557,7 @@
   {
    "op": "action",
    "actionId": "business.refuse_time",
-   "idempotencyKey": "237-refuse_time",
+   "idempotencyKey": "239-refuse_time",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -578,7 +578,7 @@
   {
    "op": "action",
    "actionId": "business.correct_time",
-   "idempotencyKey": "238-correct_time",
+   "idempotencyKey": "240-correct_time",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -606,7 +606,7 @@
   {
    "op": "action",
    "actionId": "business.correct_time",
-   "idempotencyKey": "239-correct_time",
+   "idempotencyKey": "241-correct_time",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -634,7 +634,7 @@
   {
    "op": "action",
    "actionId": "business.correct_time",
-   "idempotencyKey": "240-correct_time",
+   "idempotencyKey": "242-correct_time",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -679,7 +679,7 @@
   {
    "op": "action",
    "actionId": "business.open_timesheet",
-   "idempotencyKey": "241-open_timesheet",
+   "idempotencyKey": "243-open_timesheet",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -704,7 +704,7 @@
   {
    "op": "action",
    "actionId": "business.accept_time",
-   "idempotencyKey": "242-accept_time",
+   "idempotencyKey": "244-accept_time",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -760,7 +760,7 @@
   {
    "op": "action",
    "actionId": "business.end_pay",
-   "idempotencyKey": "243-end_pay",
+   "idempotencyKey": "245-end_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -783,7 +783,7 @@
   {
    "op": "action",
    "actionId": "business.end_pay",
-   "idempotencyKey": "244-end_pay",
+   "idempotencyKey": "246-end_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -806,7 +806,7 @@
   {
    "op": "action",
    "actionId": "business.propose_pay",
-   "idempotencyKey": "245-propose_pay",
+   "idempotencyKey": "247-propose_pay",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -833,7 +833,7 @@
   {
    "op": "action",
    "actionId": "business.approve_pay",
-   "idempotencyKey": "246-approve_pay",
+   "idempotencyKey": "248-approve_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -854,7 +854,7 @@
   {
    "op": "action",
    "actionId": "business.reject_pay",
-   "idempotencyKey": "247-reject_pay",
+   "idempotencyKey": "249-reject_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -874,7 +874,7 @@
   {
    "op": "action",
    "actionId": "business.propose_pay",
-   "idempotencyKey": "248-propose_pay",
+   "idempotencyKey": "250-propose_pay",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -901,7 +901,7 @@
   {
    "op": "action",
    "actionId": "business.approve_pay",
-   "idempotencyKey": "249-approve_pay",
+   "idempotencyKey": "251-approve_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -922,7 +922,7 @@
   {
    "op": "action",
    "actionId": "business.accept_time",
-   "idempotencyKey": "250-accept_time",
+   "idempotencyKey": "252-accept_time",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -944,7 +944,7 @@
   {
    "op": "action",
    "actionId": "business.open_timesheet",
-   "idempotencyKey": "251-open_timesheet",
+   "idempotencyKey": "253-open_timesheet",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -969,7 +969,7 @@
   {
    "op": "action",
    "actionId": "business.accept_time",
-   "idempotencyKey": "252-accept_time",
+   "idempotencyKey": "254-accept_time",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1008,7 +1008,7 @@
   {
    "op": "action",
    "actionId": "business.propose_pay",
-   "idempotencyKey": "253-propose_pay",
+   "idempotencyKey": "255-propose_pay",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1035,7 +1035,7 @@
   {
    "op": "action",
    "actionId": "business.approve_pay",
-   "idempotencyKey": "254-approve_pay",
+   "idempotencyKey": "256-approve_pay",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1056,7 +1056,7 @@
   {
    "op": "action",
    "actionId": "business.open_run",
-   "idempotencyKey": "255-open_run",
+   "idempotencyKey": "257-open_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1083,7 +1083,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "256-add_slip",
+   "idempotencyKey": "258-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1120,7 +1120,7 @@
   {
    "op": "action",
    "actionId": "business.open_timesheet",
-   "idempotencyKey": "257-open_timesheet",
+   "idempotencyKey": "259-open_timesheet",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1145,7 +1145,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "258-add_slip",
+   "idempotencyKey": "260-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1182,7 +1182,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "259-add_slip",
+   "idempotencyKey": "261-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1219,7 +1219,7 @@
   {
    "op": "action",
    "actionId": "business.open_run",
-   "idempotencyKey": "260-open_run",
+   "idempotencyKey": "262-open_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1246,7 +1246,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "261-add_slip",
+   "idempotencyKey": "263-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1283,7 +1283,7 @@
   {
    "op": "action",
    "actionId": "business.open_run",
-   "idempotencyKey": "262-open_run",
+   "idempotencyKey": "264-open_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1310,7 +1310,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "263-add_slip",
+   "idempotencyKey": "265-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1347,7 +1347,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "264-add_slip",
+   "idempotencyKey": "266-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1384,7 +1384,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "265-add_slip",
+   "idempotencyKey": "267-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1421,7 +1421,7 @@
   {
    "op": "action",
    "actionId": "business.withdraw_run",
-   "idempotencyKey": "266-withdraw_run",
+   "idempotencyKey": "268-withdraw_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1441,7 +1441,7 @@
   {
    "op": "action",
    "actionId": "business.approve_run",
-   "idempotencyKey": "267-approve_run",
+   "idempotencyKey": "269-approve_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1461,7 +1461,7 @@
   {
    "op": "action",
    "actionId": "business.withdraw_run",
-   "idempotencyKey": "268-withdraw_run",
+   "idempotencyKey": "270-withdraw_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1481,7 +1481,7 @@
   {
    "op": "action",
    "actionId": "business.withdraw_run",
-   "idempotencyKey": "269-withdraw_run",
+   "idempotencyKey": "271-withdraw_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1518,7 +1518,7 @@
   {
    "op": "action",
    "actionId": "business.finish_run",
-   "idempotencyKey": "270-finish_run",
+   "idempotencyKey": "272-finish_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1538,7 +1538,7 @@
   {
    "op": "action",
    "actionId": "business.free_slip",
-   "idempotencyKey": "271-free_slip",
+   "idempotencyKey": "273-free_slip",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1561,7 +1561,7 @@
   {
    "op": "action",
    "actionId": "business.free_slip",
-   "idempotencyKey": "272-free_slip",
+   "idempotencyKey": "274-free_slip",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1584,7 +1584,7 @@
   {
    "op": "action",
    "actionId": "business.free_slip",
-   "idempotencyKey": "273-free_slip",
+   "idempotencyKey": "275-free_slip",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1624,7 +1624,7 @@
   {
    "op": "action",
    "actionId": "business.free_slip",
-   "idempotencyKey": "274-free_slip",
+   "idempotencyKey": "276-free_slip",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1647,7 +1647,7 @@
   {
    "op": "action",
    "actionId": "business.open_run",
-   "idempotencyKey": "275-open_run",
+   "idempotencyKey": "277-open_run",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1674,7 +1674,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "276-add_slip",
+   "idempotencyKey": "278-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1711,7 +1711,7 @@
   {
    "op": "action",
    "actionId": "business.approve_run",
-   "idempotencyKey": "277-approve_run",
+   "idempotencyKey": "279-approve_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1731,7 +1731,7 @@
   {
    "op": "action",
    "actionId": "business.state_pay",
-   "idempotencyKey": "278-state_pay",
+   "idempotencyKey": "280-state_pay",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1756,7 +1756,7 @@
   {
    "op": "action",
    "actionId": "business.withdraw_run",
-   "idempotencyKey": "279-withdraw_run",
+   "idempotencyKey": "281-withdraw_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1776,7 +1776,7 @@
   {
    "op": "action",
    "actionId": "business.close_first_period",
-   "idempotencyKey": "280-close_first_period",
+   "idempotencyKey": "282-close_first_period",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1796,7 +1796,7 @@
   {
    "op": "action",
    "actionId": "business.approve_run",
-   "idempotencyKey": "281-approve_run",
+   "idempotencyKey": "283-approve_run",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1816,7 +1816,7 @@
   {
    "op": "action",
    "actionId": "business.add_slip",
-   "idempotencyKey": "282-add_slip",
+   "idempotencyKey": "284-add_slip",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1853,7 +1853,7 @@
   {
    "op": "action",
    "actionId": "business.state_pay",
-   "idempotencyKey": "283-state_pay",
+   "idempotencyKey": "285-state_pay",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1878,7 +1878,7 @@
   {
    "op": "action",
    "actionId": "business.request_leave",
-   "idempotencyKey": "284-request_leave",
+   "idempotencyKey": "286-request_leave",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -1907,7 +1907,7 @@
   {
    "op": "action",
    "actionId": "business.approve_leave",
-   "idempotencyKey": "285-approve_leave",
+   "idempotencyKey": "287-approve_leave",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1945,7 +1945,7 @@
   {
    "op": "action",
    "actionId": "business.cancel_leave",
-   "idempotencyKey": "286-cancel_leave",
+   "idempotencyKey": "288-cancel_leave",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1968,7 +1968,7 @@
   {
    "op": "action",
    "actionId": "business.cancel_leave",
-   "idempotencyKey": "287-cancel_leave",
+   "idempotencyKey": "289-cancel_leave",
    "actor": {
     "userId": "sam",
     "roles": [
@@ -1991,7 +1991,7 @@
   {
    "op": "action",
    "actionId": "business.cancel_leave",
-   "idempotencyKey": "288-cancel_leave",
+   "idempotencyKey": "290-cancel_leave",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2014,7 +2014,7 @@
   {
    "op": "action",
    "actionId": "business.cancel_leave",
-   "idempotencyKey": "289-cancel_leave",
+   "idempotencyKey": "291-cancel_leave",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2071,7 +2071,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "290-draft_invoice",
+   "idempotencyKey": "292-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2140,7 +2140,7 @@
   {
    "op": "action",
    "actionId": "business.issue_invoice",
-   "idempotencyKey": "291-issue_invoice",
+   "idempotencyKey": "293-issue_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2160,7 +2160,7 @@
   {
    "op": "action",
    "actionId": "business.bill_time",
-   "idempotencyKey": "292-bill_time",
+   "idempotencyKey": "294-bill_time",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2182,7 +2182,7 @@
   {
    "op": "action",
    "actionId": "business.unbill_time",
-   "idempotencyKey": "293-unbill_time",
+   "idempotencyKey": "295-unbill_time",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2204,7 +2204,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "294-draft_invoice",
+   "idempotencyKey": "296-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2273,7 +2273,7 @@
   {
    "op": "action",
    "actionId": "business.issue_credit_note",
-   "idempotencyKey": "295-issue_credit_note",
+   "idempotencyKey": "297-issue_credit_note",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2282,8 +2282,8 @@
    },
    "input": {
     "ids": {
-     "credit_tax": "5adb02bdc430458d4434af41a09de82c",
-     "original_tax": "bb8a2fdcf913c16336139601420390f0",
+     "credit_tax": "cd92ce6890c4f31a8cd3de69467f37b8",
+     "original_tax": "1f421b7b57beb2367db919fb7c51f1d2",
      "invoice": "h1n",
      "original": "h1"
     },
@@ -2296,7 +2296,7 @@
   {
    "op": "action",
    "actionId": "business.unbill_time",
-   "idempotencyKey": "296-unbill_time",
+   "idempotencyKey": "298-unbill_time",
    "actor": {
     "userId": "keeper",
     "roles": [
