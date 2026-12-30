@@ -109,7 +109,7 @@ fn diverges_block(block: &syn::Block) -> bool {
 }
 
 impl AdmissionReturns {
-    fn check_exit_expr(&mut self, expr: &syn::Expr) {
+    fn exit_expr(&mut self, expr: &syn::Expr) {
         let expr = unwrap_expr(expr);
         if let syn::Expr::Call(call) = expr {
             if is_result_ctor(call, "Ok") {
@@ -124,24 +124,24 @@ impl AdmissionReturns {
         } else if let syn::Expr::Block(block) = expr
             && block.label.is_none()
         {
-            self.check_tail_block(&block.block);
+            self.tail_block(&block.block);
         } else if let syn::Expr::If(branch) = expr
             && let Some((_, other)) = &branch.else_branch
         {
-            self.check_tail_block(&branch.then_branch);
-            self.check_exit_expr(other);
+            self.tail_block(&branch.then_branch);
+            self.exit_expr(other);
         } else if let syn::Expr::Match(branch) = expr {
             for arm in &branch.arms {
-                self.check_exit_expr(&arm.body);
+                self.exit_expr(&arm.body);
             }
         } else if !matches!(expr, syn::Expr::Return(_)) {
             self.invalid = true;
         }
     }
 
-    fn check_tail_block(&mut self, block: &syn::Block) {
+    fn tail_block(&mut self, block: &syn::Block) {
         match block.stmts.last() {
-            Some(syn::Stmt::Expr(expr, None)) => self.check_exit_expr(expr),
+            Some(syn::Stmt::Expr(expr, None)) => self.exit_expr(expr),
             Some(syn::Stmt::Expr(expr, Some(_))) if diverges_expr(expr) => {}
             _ => self.invalid = true,
         }
@@ -157,7 +157,7 @@ impl<'ast> Visit<'ast> for AdmissionReturns {
 
     fn visit_expr_return(&mut self, node: &'ast syn::ExprReturn) {
         match node.expr.as_deref() {
-            Some(expr) => self.check_exit_expr(expr),
+            Some(expr) => self.exit_expr(expr),
             None => self.invalid = true,
         }
         visit::visit_expr_return(self, node);
@@ -170,7 +170,7 @@ fn admits_only_checked_legacy_sparse(block: &syn::Block) -> bool {
         invalid: false,
     };
     returns.visit_block(block);
-    returns.check_tail_block(block);
+    returns.tail_block(block);
     returns.admitted && !returns.invalid
 }
 

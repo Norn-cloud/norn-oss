@@ -70,8 +70,9 @@ Listed tests and suppressions can move between files. The set of test names and
 the total per lint cannot grow. Python files and matchers are fixed to their
 path. The test guard recognizes runners by name (`Hegel::new`,
 `#[hegel::test]`, `assert_hegel`, `check_property`, `check_oracle`,
-`DporExplorer`), and only in the test's own body: a call in a nested item does not
-count. It does not judge the strength of the property. This crate's own
+`DporExplorer`), and only in the test's own body: a call in a nested item, in a
+macro or in a `cfg_attr` does not count. A test written inside a macro is always
+an example test, listed under the macro's name. It does not judge the strength of the property. This crate's own
 tests are exempt.
 
 For TypeScript, `tools/norn-ts/test-policy.ts` requires `checkProperty`,

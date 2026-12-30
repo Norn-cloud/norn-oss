@@ -3,10 +3,11 @@ use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read as _};
 use std::path::Path;
 
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
-use syn::{Expr, ExprCall, Item, ItemFn, ItemImpl, ItemMod, Meta, Token};
+use syn::{Expr, ExprCall, Item, ItemFn, ItemImpl, ItemMod, Macro, Meta, Signature, Token};
 
 use crate::ci::cache::Summaries;
 use crate::production_ast::{has_cfg_test, name, parse_cfg_attr_metas};
@@ -37,7 +38,7 @@ const ORACLE_RUNNERS: [&str; 7] = [
 const PYTHON_EXT: [&str; 4] = ["ipynb", "py", "pyi", "pyw"];
 const MARKERS: [&str; 3] = ["allow", "expect", "test"];
 const SNAPSHOT_CRATES: [&str; 2] = ["expect-test", "insta"];
-const SAFETY_LINTS: [&str; 28] = [
+const SAFETY_LINTS: [&str; 29] = [
     "clippy::all",
     "clippy::arithmetic_side_effects",
     "clippy::as_conversions",
@@ -58,6 +59,7 @@ const SAFETY_LINTS: [&str; 28] = [
     "clippy::restriction",
     "clippy::string_slice",
     "clippy::style",
+    "clippy::suspicious",
     "clippy::todo",
     "clippy::undocumented_unsafe_blocks",
     "clippy::unimplemented",
@@ -127,17 +129,47 @@ fn each_meta(meta: &Meta, inspect: &mut dyn FnMut(&Meta)) {
     }
 }
 
+fn is_test(meta: &Meta) -> bool {
+    let mut test = false;
+    each_meta(meta, &mut |meta| {
+        let path = joined(meta.path());
+        let leaf = path.rsplit("::").next().unwrap_or_default();
+        test |= matches!(leaf, "test" | "rstest" | "test_case") || leaf.ends_with("_test");
+    });
+    test
+}
+
 fn is_example_test(attrs: &[syn::Attribute]) -> bool {
     let (mut test, mut property) = (false, false);
     for attr in attrs {
+        let always = !attr.path().is_ident("cfg_attr");
+        test |= is_test(&attr.meta);
         each_meta(&attr.meta, &mut |meta| {
             let path = joined(meta.path());
-            let leaf = path.rsplit("::").next().unwrap_or_default();
-            test |= matches!(leaf, "test" | "rstest" | "test_case") || leaf.ends_with("_test");
-            property |= path == "hegel::test" || path.ends_with("::hegel::test");
+            property |= always && (path == "hegel::test" || path.ends_with("::hegel::test"));
         });
     }
     test && !property
+}
+
+fn tests_in_macro(tokens: TokenStream) -> usize {
+    let (mut found, mut attribute) = (0_usize, false);
+    for token in tokens {
+        match token {
+            TokenTree::Punct(mark) => attribute = mark.as_char() == '#',
+            TokenTree::Group(group) => {
+                let test = attribute
+                    && group.delimiter() == Delimiter::Bracket
+                    && syn::parse2::<Meta>(group.stream()).is_ok_and(|meta| is_test(&meta));
+                found = found
+                    .saturating_add(usize::from(test))
+                    .saturating_add(tests_in_macro(group.stream()));
+                attribute = false;
+            }
+            TokenTree::Ident(_) | TokenTree::Literal(_) => attribute = false,
+        }
+    }
+    found
 }
 
 #[derive(Default)]
@@ -183,14 +215,23 @@ impl<'ast> Visit<'ast> for StyleScan {
     }
 
     fn visit_item_fn(&mut self, item: &'ast ItemFn) {
-        let ident = name(&item.sig.ident);
-        if ident.starts_with("check") {
-            self.facts.checks = self.facts.checks.saturating_add(1);
-        }
         visit::visit_item_fn(self, item);
         if !self.oracle && is_example_test(&item.attrs) {
-            self.facts.example_tests.push(ident);
+            self.facts.example_tests.push(name(&item.sig.ident));
         }
+    }
+
+    fn visit_signature(&mut self, signature: &'ast Signature) {
+        if name(&signature.ident).starts_with("check") {
+            self.facts.checks = self.facts.checks.saturating_add(1);
+        }
+        visit::visit_signature(self, signature);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        let test = format!("{}!", joined(&mac.path));
+        let tests = std::iter::repeat_n(test, tests_in_macro(mac.tokens.clone()));
+        self.facts.example_tests.extend(tests);
     }
 
     fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
@@ -523,18 +564,32 @@ mod tests {
                 impl Law { fn run() { check_property(0..3, |_| {}); } }
             }
             #[test] fn beside() { fn plain() {} check_property(0..3, |_| {}); }
+            #[cfg_attr(any(), hegel::test)] fn never_a_property() {}
+            #[test] #[cfg_attr(any(), hegel::test)] fn property_if_never() {}
+            macro_rules! cases {
+                ($name:ident, $(#[$meta:meta])*) => {
+                    #[test] fn $name() {}
+                    mod nested { #[cfg_attr(all(), tokio::test)] async fn hosted() {} }
+                };
+            }
+            generate! { #[hegel::test] fn law() {} #[derive(Debug)] struct Test; }
             fn helper() {}
         "#;
         let facts = scan(&syn::parse_file(source).unwrap());
         assert_eq!(
             facts.example_tests,
             [
+                "generate!",
                 "hidden",
                 "hosted",
+                "macro_rules!",
+                "macro_rules!",
                 "named",
                 "nested_fn",
                 "nested_method",
-                "plain"
+                "never_a_property",
+                "plain",
+                "property_if_never"
             ]
             .map(str::to_owned)
         );
@@ -551,7 +606,7 @@ mod tests {
             }
             #[cfg_attr(test, allow(clippy::restriction, clippy::string_slice))]
             struct Target;
-            #[allow(clippy::pedantic, clippy::missing_safety_doc)]
+            #[allow(clippy::pedantic, clippy::missing_safety_doc, clippy::suspicious)]
             #[expect(clippy::multiple_unsafe_ops_per_block)]
             fn raw() {}
             #[allow(clippy::await_holding_lock, clippy::let_underscore_future, clippy::map_err_ignore, clippy::match_wildcard_for_single_variants)]
@@ -572,6 +627,7 @@ mod tests {
             ("clippy::pedantic", 1),
             ("clippy::restriction", 1),
             ("clippy::string_slice", 1),
+            ("clippy::suspicious", 1),
             ("clippy::unwrap_used", 1),
             ("warnings", 1),
         ];
@@ -613,6 +669,16 @@ mod tests {
                 frozen,
                 "#[cfg(test)] mod tests { fn run() {} }\n".to_owned(),
                 vec![],
+            ),
+            (
+                frozen,
+                "impl Scan { fn check_exit(&self) {} fn exit(&self) {} }\n".to_owned(),
+                vec![MATCHER_GUARD],
+            ),
+            (
+                frozen,
+                "trait Scan { fn check_exit(&self); }\n".to_owned(),
+                vec![MATCHER_GUARD],
             ),
             (
                 STYLE_SCANNER,

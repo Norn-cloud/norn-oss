@@ -166,11 +166,12 @@ const attributionArb = oneOf(sentenceFooter, Arbitrary.map(
         ({ lead, key, gap, who }) => `${lead}${key}${gap}: ${who} <${who}@example.invalid>`,
       ),
       Arbitrary.map(
-        Arbitrary.all({ lead: footerLead, verb: footerVerb, tool: toolName, wrap: literals(["plain", "bold", "code", "link", "html"]) }),
+        Arbitrary.all({ lead: footerLead, verb: footerVerb, tool: toolName, wrap: literals(["plain", "bold", "code", "link", "html", "comment", "after-text"]) }),
         ({ lead, verb, tool, wrap }) => {
           const forms: Readonly<Record<string, string>> = {
             plain: `${verb} ${tool}`, bold: `**${verb} ${tool}**`, code: `${verb} ${tool} Code.`,
             link: `${verb} [${tool} Code](https://example.invalid)`, html: `<sub>${verb} ${tool}</sub>`,
+            comment: `<!-- ${verb} ${tool} -->`, "after-text": `see above <!-- ${verb} ${tool} Code -->`,
           }
           return `${lead}${forms[wrap] ?? ""}`
         },
