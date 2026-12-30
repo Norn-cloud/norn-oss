@@ -59,6 +59,7 @@ export const Payment = Norn.object(business, {
     unit: T.option(Unit),
     currency: T.option(CurrencyCode),
     currency_code: T.currency(),
+    is_refund: T.bool(),
     allocated: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00" }),
     source_ref: T.text({ maxBytes: 160 }),
     shift_code: Key,
@@ -131,7 +132,7 @@ export const payAtTill = Norn.action(business, {
   id: "pay_at_till",
   pins: { shift: TillShift, account: CashAccount, provider: Party, receiver: Party },
   produces: { payment: Payment },
-  input: { code: Key, amount: Paid, incoming: T.bool() },
+  input: { code: Key, amount: Paid, incoming: T.bool(), is_refund: T.bool() },
   refusal: [Inactive, ShiftNotOpen, NotTheCashier, WrongParties, NotEnoughMoney, TooMuchMoney],
   decide: ctx => ({
     refuse: [
@@ -146,7 +147,7 @@ export const payAtTill = Norn.action(business, {
       shift: { expected: ctx.input.incoming ? E.min(ctx.shift.expected + ctx.input.amount, most) : E.max(ctx.shift.expected - ctx.input.amount, noMoney) },
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: ctx.input.incoming,
-        method: "cash", occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, allocated: noMoney,
+        method: "cash", occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, is_refund: ctx.input.is_refund, allocated: noMoney,
         source_ref: "", shift_code: ctx.shift.code, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
       },
     },
@@ -157,7 +158,7 @@ export const recordPayment = Norn.action(business, {
   id: "record_payment",
   pins: { account: CashAccount, provider: Party, receiver: Party },
   produces: { payment: Payment },
-  input: { code: Key, amount: Paid, incoming: T.bool(), method: T.enum(["cash", "card", "transfer", "wallet", "cheque"]), source_ref: T.text({ maxBytes: 160 }) },
+  input: { code: Key, amount: Paid, incoming: T.bool(), is_refund: T.bool(), method: T.enum(["cash", "card", "transfer", "wallet", "cheque"]), source_ref: T.text({ maxBytes: 160 }) },
   refusal: [Inactive, MissingValue, ShiftOpen, WrongParties, NotEnoughMoney, TooMuchMoney],
   decide: ctx => ({
     refuse: [
@@ -172,7 +173,7 @@ export const recordPayment = Norn.action(business, {
       account: { quantity: ctx.input.incoming ? ctx.account.quantity + ctx.input.amount : ctx.account.quantity - ctx.input.amount },
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: ctx.input.incoming,
-        method: ctx.input.method, occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, allocated: noMoney,
+        method: ctx.input.method, occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, is_refund: ctx.input.is_refund, allocated: noMoney,
         source_ref: ctx.input.source_ref, shift_code: "", is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
       },
     },
@@ -258,7 +259,7 @@ export const reversePayment = Norn.action(business, {
       reversal: {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.account, reverses: ctx.original, code: ctx.input.code, action: "transfer_ownership",
         incoming: !ctx.original.incoming, method: ctx.original.method, occurred_at: ctx.now, quantity: ctx.original.quantity, unit: null, currency: ctx.original.currency, currency_code: ctx.original.currency_code,
-        allocated: noMoney, source_ref: ctx.input.source_ref, shift_code: "", is_reversal: true, reversed: false, recorded_by: ctx.actor.id,
+        is_refund: ctx.original.is_refund, allocated: noMoney, source_ref: ctx.input.source_ref, shift_code: "", is_reversal: true, reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),

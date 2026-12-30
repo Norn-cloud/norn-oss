@@ -318,7 +318,8 @@
     "input": {
      "code": "p1",
      "amount": "250.50",
-     "incoming": true
+     "incoming": true,
+     "is_refund": false
     }
    },
    "expect": {
@@ -345,7 +346,8 @@
     "input": {
      "code": "p2",
      "amount": "10",
-     "incoming": true
+     "incoming": true,
+     "is_refund": false
     }
    },
    "expect": {
@@ -372,7 +374,8 @@
     "input": {
      "code": "p3",
      "amount": "50.50",
-     "incoming": false
+     "incoming": false,
+     "is_refund": false
     }
    },
    "expect": {
@@ -399,7 +402,8 @@
     "input": {
      "code": "p4",
      "amount": "200.01",
-     "incoming": false
+     "incoming": false,
+     "is_refund": false
     }
    },
    "expect": {
@@ -426,7 +430,8 @@
     "input": {
      "code": "p5",
      "amount": "1",
-     "incoming": true
+     "incoming": true,
+     "is_refund": false
     }
    },
    "expect": {
@@ -487,6 +492,7 @@
      "code": "p6",
      "amount": "1",
      "incoming": true,
+     "is_refund": false,
      "method": "cash",
      "source_ref": "x"
     }
@@ -928,6 +934,7 @@
      "code": "b1",
      "amount": "1000",
      "incoming": true,
+     "is_refund": false,
      "method": "transfer",
      "source_ref": ""
     }
@@ -957,6 +964,7 @@
      "code": "b1",
      "amount": "1000",
      "incoming": true,
+     "is_refund": false,
      "method": "transfer",
      "source_ref": "line 1"
     }
@@ -986,6 +994,7 @@
      "code": "b2",
      "amount": "1000.01",
      "incoming": false,
+     "is_refund": false,
      "method": "transfer",
      "source_ref": "line 2"
     }
@@ -1015,6 +1024,7 @@
      "code": "b3",
      "amount": "400",
      "incoming": false,
+     "is_refund": false,
      "method": "transfer",
      "source_ref": "line 3"
     }

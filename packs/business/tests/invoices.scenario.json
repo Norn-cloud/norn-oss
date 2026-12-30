@@ -100,7 +100,6 @@
      "order_code": "",
      "corrects_code": "",
      "currency": "USD",
-     "rounding": "0",
      "net_total": "110.00",
      "tax_total": "9.00",
      "lines": [
@@ -115,7 +114,8 @@
        "currency": "USD",
        "amount": "100.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       },
       {
        "kind": "item",
@@ -128,7 +128,8 @@
        "currency": "USD",
        "amount": "20.00",
        "tax_category": "Z",
-       "tax_rate_bps": 0
+       "tax_rate_bps": 0,
+       "books_as": "goods"
       },
       {
        "kind": "allowance",
@@ -141,7 +142,8 @@
        "currency": "USD",
        "amount": "10.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       }
      ],
      "taxes": [
@@ -193,7 +195,6 @@
      "order_code": "",
      "corrects_code": "",
      "currency": "USD",
-     "rounding": "0",
      "net_total": "110.00",
      "tax_total": "10.00",
      "lines": [
@@ -208,7 +209,8 @@
        "currency": "USD",
        "amount": "100.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       },
       {
        "kind": "item",
@@ -221,7 +223,8 @@
        "currency": "USD",
        "amount": "20.00",
        "tax_category": "Z",
-       "tax_rate_bps": 0
+       "tax_rate_bps": 0,
+       "books_as": "goods"
       },
       {
        "kind": "allowance",
@@ -234,7 +237,8 @@
        "currency": "USD",
        "amount": "10.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       }
      ],
      "taxes": [
@@ -286,7 +290,6 @@
      "order_code": "",
      "corrects_code": "",
      "currency": "USD",
-     "rounding": "0",
      "net_total": "90.00",
      "tax_total": "9.00",
      "lines": [
@@ -301,7 +304,8 @@
        "currency": "USD",
        "amount": "100.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       },
       {
        "kind": "item",
@@ -314,7 +318,8 @@
        "currency": "USD",
        "amount": "20.00",
        "tax_category": "Z",
-       "tax_rate_bps": 0
+       "tax_rate_bps": 0,
+       "books_as": "goods"
       },
       {
        "kind": "allowance",
@@ -327,7 +332,8 @@
        "currency": "USD",
        "amount": "10.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       }
      ],
      "taxes": [
@@ -371,7 +377,6 @@
      "order_code": "",
      "corrects_code": "",
      "currency": "USD",
-     "rounding": "0",
      "net_total": "110.00",
      "tax_total": "9.00",
      "lines": [],
@@ -407,7 +412,6 @@
      "order_code": "",
      "corrects_code": "",
      "currency": "USD",
-     "rounding": "0",
      "net_total": "110.00",
      "tax_total": "9.00",
      "lines": [
@@ -422,7 +426,8 @@
        "currency": "USD",
        "amount": "100.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       },
       {
        "kind": "item",
@@ -435,7 +440,8 @@
        "currency": "USD",
        "amount": "20.00",
        "tax_category": "Z",
-       "tax_rate_bps": 0
+       "tax_rate_bps": 0,
+       "books_as": "goods"
       },
       {
        "kind": "allowance",
@@ -448,7 +454,8 @@
        "currency": "USD",
        "amount": "10.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       }
      ],
      "taxes": [
@@ -579,7 +586,6 @@
      "order_code": "",
      "corrects_code": "",
      "currency": "USD",
-     "rounding": "0",
      "net_total": "110.00",
      "tax_total": "9.00",
      "lines": [
@@ -594,7 +600,8 @@
        "currency": "USD",
        "amount": "100.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       },
       {
        "kind": "item",
@@ -607,7 +614,8 @@
        "currency": "USD",
        "amount": "20.00",
        "tax_category": "Z",
-       "tax_rate_bps": 0
+       "tax_rate_bps": 0,
+       "books_as": "goods"
       },
       {
        "kind": "allowance",
@@ -620,7 +628,8 @@
        "currency": "USD",
        "amount": "10.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       }
      ],
      "taxes": [
@@ -734,6 +743,7 @@
      "code": "p1",
      "amount": "130",
      "incoming": true,
+     "is_refund": false,
      "method": "transfer",
      "source_ref": "st-p1"
     }
@@ -763,6 +773,7 @@
      "code": "p2",
      "amount": "50",
      "incoming": true,
+     "is_refund": false,
      "method": "transfer",
      "source_ref": "st-p2"
     }
@@ -922,12 +933,69 @@
      "account": "bank",
      "provider": "shop-co",
      "receiver": "client",
+     "payment": "f0"
+    },
+    "input": {
+     "code": "f0",
+     "amount": "11",
+     "incoming": false,
+     "is_refund": false,
+     "method": "transfer",
+     "source_ref": "st-f0"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.apply_refund",
+   "idempotencyKey": "67-apply_refund",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payment": "p1",
+     "refund": "f0",
+     "allocation": "a3"
+    },
+    "input": {
+     "code": "a3",
+     "amount": "11",
+     "currency": "USD"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_usable"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.record_payment",
+   "idempotencyKey": "68-record_payment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "shop-co",
+     "receiver": "client",
      "payment": "f1"
     },
     "input": {
      "code": "f1",
      "amount": "11",
      "incoming": false,
+     "is_refund": true,
      "method": "transfer",
      "source_ref": "st-f1"
     }
@@ -939,7 +1007,7 @@
   {
    "op": "action",
    "actionId": "business.apply_refund",
-   "idempotencyKey": "67-apply_refund",
+   "idempotencyKey": "69-apply_refund",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -965,7 +1033,7 @@
   {
    "op": "action",
    "actionId": "business.apply_refund",
-   "idempotencyKey": "68-apply_refund",
+   "idempotencyKey": "70-apply_refund",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -991,7 +1059,7 @@
   {
    "op": "action",
    "actionId": "business.release_payment",
-   "idempotencyKey": "69-release_payment",
+   "idempotencyKey": "71-release_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1047,7 +1115,7 @@
   {
    "op": "action",
    "actionId": "business.release_payment",
-   "idempotencyKey": "70-release_payment",
+   "idempotencyKey": "72-release_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1069,7 +1137,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "71-draft_invoice",
+   "idempotencyKey": "73-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1091,7 +1159,6 @@
      "order_code": "",
      "corrects_code": "",
      "currency": "USD",
-     "rounding": "0",
      "net_total": "50.00",
      "tax_total": "5.00",
      "lines": [
@@ -1106,7 +1173,8 @@
        "currency": "USD",
        "amount": "50.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       }
      ],
      "taxes": [
@@ -1128,7 +1196,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "72-draft_invoice",
+   "idempotencyKey": "74-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1150,7 +1218,6 @@
      "order_code": "",
      "corrects_code": "i1",
      "currency": "USD",
-     "rounding": "0",
      "net_total": "50.00",
      "tax_total": "5.00",
      "lines": [
@@ -1165,7 +1232,8 @@
        "currency": "USD",
        "amount": "50.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       }
      ],
      "taxes": [
@@ -1204,7 +1272,7 @@
   {
    "op": "action",
    "actionId": "business.issue_invoice",
-   "idempotencyKey": "73-issue_invoice",
+   "idempotencyKey": "75-issue_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1224,7 +1292,7 @@
   {
    "op": "action",
    "actionId": "business.issue_credit_note",
-   "idempotencyKey": "74-issue_credit_note",
+   "idempotencyKey": "76-issue_credit_note",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1262,7 +1330,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "75-draft_invoice",
+   "idempotencyKey": "77-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1284,7 +1352,6 @@
      "order_code": "",
      "corrects_code": "i1",
      "currency": "USD",
-     "rounding": "0",
      "net_total": "100.00",
      "tax_total": "10.00",
      "lines": [
@@ -1299,7 +1366,8 @@
        "currency": "USD",
        "amount": "100.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       }
      ],
      "taxes": [
@@ -1321,7 +1389,7 @@
   {
    "op": "action",
    "actionId": "business.issue_credit_note",
-   "idempotencyKey": "76-issue_credit_note",
+   "idempotencyKey": "78-issue_credit_note",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1342,7 +1410,7 @@
   {
    "op": "action",
    "actionId": "business.apply_credit",
-   "idempotencyKey": "77-apply_credit",
+   "idempotencyKey": "79-apply_credit",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1400,8 +1468,136 @@
   },
   {
    "op": "action",
+   "actionId": "business.release_refund",
+   "idempotencyKey": "80-release_refund",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "allocation": "a4",
+     "payment": "p1",
+     "refund": "f1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Payment",
+   "id": "p1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "allocated": 0
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Payment",
+   "id": "f1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "allocated": 0
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.release_refund",
+   "idempotencyKey": "81-release_refund",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "allocation": "a4",
+     "payment": "p1",
+     "refund": "f1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.not_usable"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.apply_credit",
+   "idempotencyKey": "82-apply_credit",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "credit": "i1",
+     "invoice": "c1",
+     "allocation": "a7"
+    },
+    "input": {
+     "code": "a7",
+     "amount": "1"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_usable"
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.apply_payment",
-   "idempotencyKey": "78-apply_payment",
+   "idempotencyKey": "83-apply_payment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payment": "f1",
+     "invoice": "i1",
+     "allocation": "a8"
+    },
+    "input": {
+     "code": "a8",
+     "amount": "1"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_usable"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.apply_payment",
+   "idempotencyKey": "84-apply_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1443,7 +1639,7 @@
   {
    "op": "action",
    "actionId": "business.request_order",
-   "idempotencyKey": "79-request_order",
+   "idempotencyKey": "85-request_order",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1482,7 +1678,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "80-draft_invoice",
+   "idempotencyKey": "86-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1504,7 +1700,6 @@
      "order_code": "o1",
      "corrects_code": "",
      "currency": "USD",
-     "rounding": "0",
      "net_total": "100.00",
      "tax_total": "10.00",
      "lines": [
@@ -1519,7 +1714,8 @@
        "currency": "USD",
        "amount": "100.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       }
      ],
      "taxes": [
@@ -1541,7 +1737,7 @@
   {
    "op": "action",
    "actionId": "business.issue_order_invoice",
-   "idempotencyKey": "81-issue_order_invoice",
+   "idempotencyKey": "87-issue_order_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1562,7 +1758,7 @@
   {
    "op": "action",
    "actionId": "business.promise_order",
-   "idempotencyKey": "82-promise_order",
+   "idempotencyKey": "88-promise_order",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1582,7 +1778,7 @@
   {
    "op": "action",
    "actionId": "business.issue_invoice",
-   "idempotencyKey": "83-issue_invoice",
+   "idempotencyKey": "89-issue_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1602,7 +1798,7 @@
   {
    "op": "action",
    "actionId": "business.issue_order_invoice",
-   "idempotencyKey": "84-issue_order_invoice",
+   "idempotencyKey": "90-issue_order_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1640,7 +1836,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "85-draft_invoice",
+   "idempotencyKey": "91-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1662,7 +1858,6 @@
      "order_code": "o1",
      "corrects_code": "",
      "currency": "USD",
-     "rounding": "0",
      "net_total": "50.00",
      "tax_total": "5.00",
      "lines": [
@@ -1677,7 +1872,8 @@
        "currency": "USD",
        "amount": "50.00",
        "tax_category": "S",
-       "tax_rate_bps": 1000
+       "tax_rate_bps": 1000,
+       "books_as": "goods"
       }
      ],
      "taxes": [
@@ -1699,7 +1895,7 @@
   {
    "op": "action",
    "actionId": "business.issue_order_invoice",
-   "idempotencyKey": "86-issue_order_invoice",
+   "idempotencyKey": "92-issue_order_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
