@@ -138,7 +138,7 @@ export const deliverSale = Norn.action(business, {
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, fulfils: ctx.order, code: ctx.input.code, action: "transfer_ownership", reason: "sale",
           incoming: false, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null, moved_cost: taken,
-          cost_currency: ctx.stock.cost_currency, is_reversal: false, reversed: false, order_code: ctx.order.code, recorded_by: ctx.actor.id,
+          cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, order_code: ctx.order.code, recorded_by: ctx.actor.id,
         },
       },
     }
@@ -171,7 +171,7 @@ export const receivePurchase = Norn.action(business, {
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, fulfils: ctx.order, code: ctx.input.code, action: "transfer_ownership", reason: "purchase",
           incoming: true, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null, moved_cost: added,
-          cost_currency: ctx.stock.cost_currency, is_reversal: false, reversed: false, order_code: ctx.order.code, recorded_by: ctx.actor.id,
+          cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, order_code: ctx.order.code, recorded_by: ctx.actor.id,
         },
       },
     }

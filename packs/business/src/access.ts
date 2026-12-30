@@ -1,5 +1,6 @@
 import { Norn } from "@norn/authoring/v2"
 import { blindCount, business, cost } from "./base.ts"
+import { Adjustment, approveRule, postAdjustment, PostingRule, rejectAdjustment, retireRule } from "./books.ts"
 import { acceptShift, TillShift } from "./cash.ts"
 import { discardInvoice, Invoice, issueCreditNote, issueInvoice, issueOrderInvoice } from "./invoices.ts"
 import { breachOrder, cancelOrder, completeOrder, Order, promiseOrder } from "./orders.ts"
@@ -25,5 +26,9 @@ export const operations = Norn.access(business, {
     { kind: "independentActor", action: issueOrderInvoice, resource: Invoice, binding: "invoice", actorFields: ["prepared_by"] },
     { kind: "independentActor", action: issueCreditNote, resource: Invoice, binding: "invoice", actorFields: ["prepared_by"] },
     { kind: "emergencyStop", action: discardInvoice, resource: Invoice, binding: "invoice" },
+    { kind: "independentActor", action: approveRule, resource: PostingRule, binding: "rule", actorFields: ["proposed_by"] },
+    { kind: "independentActor", action: retireRule, resource: PostingRule, binding: "rule", actorFields: ["proposed_by"] },
+    { kind: "independentActor", action: postAdjustment, resource: Adjustment, binding: "adjustment", actorFields: ["prepared_by"] },
+    { kind: "independentActor", action: rejectAdjustment, resource: Adjustment, binding: "adjustment", actorFields: ["prepared_by"] },
   ],
 })

@@ -64,6 +64,8 @@ export const Movement = Norn.object(business, {
     is_reversal: T.bool(),
     reversed: T.bool(),
     order_code: Key,
+    owner_code: Key,
+    item_code: Key,
     recorded_by: Actor,
   },
   links: {
@@ -182,7 +184,7 @@ export const receiveStock = Norn.action(business, {
       movement: {
         provider: ctx.provider, receiver: ctx.owner, resource: ctx.stock, code: ctx.input.code, action: "transfer_ownership", reason: ctx.input.reason,
         incoming: true, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null,
-        moved_cost: ctx.input.total_cost, cost_currency: ctx.stock.cost_currency, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
+        moved_cost: ctx.input.total_cost, cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -209,7 +211,7 @@ export const issueStock = Norn.action(business, {
           provider: ctx.owner, receiver: ctx.receiver, resource: ctx.stock, code: ctx.input.code,
           action: E.if(ctx.input.reason === "loss", "consume", "transfer_ownership"), reason: ctx.input.reason,
           incoming: false, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null,
-          moved_cost: taken, cost_currency: ctx.stock.cost_currency, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
+          moved_cost: taken, cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
         },
       },
     }
@@ -291,12 +293,12 @@ export const transferStock = Norn.action(business, {
         sent: {
           provider: ctx.sender, receiver: ctx.receiver, resource: ctx.from, code: ctx.input.code, action: "transfer_custody", reason: "transfer",
           incoming: false, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.from.unit, currency: null,
-          moved_cost: taken, cost_currency: ctx.from.cost_currency, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
+          moved_cost: taken, cost_currency: ctx.from.cost_currency, owner_code: ctx.from.owner.code, item_code: ctx.from.item.code, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
         },
         received: {
           provider: ctx.sender, receiver: ctx.receiver, resource: ctx.to, code: ctx.input.received_code, action: "transfer_custody", reason: "transfer",
           incoming: true, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.to.unit, currency: null,
-          moved_cost: taken, cost_currency: ctx.to.cost_currency, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
+          moved_cost: taken, cost_currency: ctx.to.cost_currency, owner_code: ctx.to.owner.code, item_code: ctx.to.item.code, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
         },
       },
     }
@@ -330,12 +332,12 @@ export const convertStock = Norn.action(business, {
         used: {
           provider: ctx.maker, receiver: ctx.maker, resource: ctx.material, code: ctx.input.used_code, action: "consume", reason: "conversion",
           incoming: false, occurred_at: ctx.now, quantity: ctx.input.input_quantity, unit: ctx.material.unit, currency: null,
-          moved_cost: taken, cost_currency: ctx.material.cost_currency, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
+          moved_cost: taken, cost_currency: ctx.material.cost_currency, owner_code: ctx.material.owner.code, item_code: ctx.material.item.code, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
         },
         made: {
           provider: ctx.maker, receiver: ctx.maker, resource: ctx.product, code: ctx.input.made_code, action: "produce", reason: "conversion",
           incoming: true, occurred_at: ctx.now, quantity: ctx.input.output_quantity, unit: ctx.product.unit, currency: null,
-          moved_cost: made, cost_currency: ctx.product.cost_currency, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
+          moved_cost: made, cost_currency: ctx.product.cost_currency, owner_code: ctx.product.owner.code, item_code: ctx.product.item.code, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
         },
         conversion: {
           input_event: ctx.used, output_event: ctx.made, code: ctx.input.code, unit: ctx.material.item.unit,
@@ -373,7 +375,7 @@ export const reverseMovement = Norn.action(business, {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.stock, reverses: ctx.original, code: ctx.input.code,
         action: ctx.original.action, reason: ctx.original.reason, incoming: !ctx.original.incoming, occurred_at: ctx.now,
         quantity: ctx.original.quantity, unit: ctx.original.unit, currency: null, moved_cost: ctx.original.moved_cost,
-        cost_currency: ctx.original.cost_currency, is_reversal: true, reversed: false, order_code: "", recorded_by: ctx.actor.id,
+        cost_currency: ctx.original.cost_currency, owner_code: ctx.original.owner_code, item_code: ctx.original.item_code, is_reversal: true, reversed: false, order_code: "", recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -428,7 +430,7 @@ export const acceptCount = Norn.action(business, {
         movement: {
           provider: ctx.owner, receiver: ctx.owner, resource: ctx.stock, code: ctx.input.code, action: more ? "produce" : "consume", reason: "count",
           incoming: more, occurred_at: ctx.now, quantity: E.max(difference, smallest), unit: ctx.stock.unit, currency: null,
-          moved_cost: value, cost_currency: ctx.stock.cost_currency, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
+          moved_cost: value, cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, order_code: "", recorded_by: ctx.actor.id,
         },
       },
     }

@@ -1,0 +1,1698 @@
+{
+ "sources": [
+  {
+   "name": "mantle-udm",
+   "url": "https://github.com/moqui/mantle-udm",
+   "commit": "f53aba9",
+   "licence": "CC0-1.0"
+  },
+  {
+   "name": "mantle-usl",
+   "url": "https://github.com/moqui/mantle-usl",
+   "commit": "b917f78",
+   "licence": "CC0-1.0"
+  }
+ ],
+ "states": {
+  "done": "Its business meaning is in the named object.",
+  "partial": "Part of it is in the named object.",
+  "todo": "Will go into the named object.",
+  "out": "Left out, with the reason."
+ },
+ "records": {
+  "mantle.account.billing.BillingAccount": {
+   "state": "todo",
+   "to": "StoredValue"
+  },
+  "mantle.account.billing.BillingAccountParty": {
+   "state": "todo",
+   "to": "StoredValue"
+  },
+  "mantle.account.billing.BillingAccountTerm": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.account.financial.FinancialAccount": {
+   "state": "done",
+   "to": "CashAccount"
+  },
+  "mantle.account.financial.FinancialAccountAuth": {
+   "state": "todo",
+   "to": "OutsideRecord"
+  },
+  "mantle.account.financial.FinancialAccountParty": {
+   "state": "done",
+   "to": "CashAccount"
+  },
+  "mantle.account.financial.FinancialAccountTrans": {
+   "state": "partial",
+   "to": "Payment"
+  },
+  "mantle.account.financial.FinancialAccountType": {
+   "state": "done",
+   "to": "CashAccount"
+  },
+  "mantle.account.invoice.Invoice": {
+   "state": "done",
+   "to": "Invoice"
+  },
+  "mantle.account.invoice.InvoiceContactMech": {
+   "state": "todo",
+   "to": "ContactPoint"
+  },
+  "mantle.account.invoice.InvoiceContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.account.invoice.InvoiceEmailMessage": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.account.invoice.InvoiceItem": {
+   "state": "done",
+   "to": "Invoice"
+  },
+  "mantle.account.invoice.InvoiceItemAssoc": {
+   "state": "done",
+   "to": "Invoice"
+  },
+  "mantle.account.invoice.InvoiceItemDetail": {
+   "state": "todo",
+   "to": "Invoice"
+  },
+  "mantle.account.invoice.InvoiceParty": {
+   "state": "todo",
+   "to": "Invoice"
+  },
+  "mantle.account.invoice.InvoiceSystemMessage": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.account.invoice.InvoiceTerm": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.account.invoice.SettlementTerm": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.account.method.BankAccount": {
+   "state": "done",
+   "to": "CashAccount"
+  },
+  "mantle.account.method.BankAccountCheck": {
+   "state": "partial",
+   "to": "Payment"
+  },
+  "mantle.account.method.BitcoinWallet": {
+   "state": "out",
+   "to": null,
+   "why": "Card and payment secrets are never stored. The provider keeps them."
+  },
+  "mantle.account.method.CreditCard": {
+   "state": "out",
+   "to": null,
+   "why": "Card and payment secrets are never stored. The provider keeps them."
+  },
+  "mantle.account.method.GiftCard": {
+   "state": "todo",
+   "to": "StoredValue"
+  },
+  "mantle.account.method.GiftCardFulfillment": {
+   "state": "todo",
+   "to": "StoredValue"
+  },
+  "mantle.account.method.PayPalAccount": {
+   "state": "out",
+   "to": null,
+   "why": "Card and payment secrets are never stored. The provider keeps them."
+  },
+  "mantle.account.method.PaymentGatewayConfig": {
+   "state": "out",
+   "to": null,
+   "why": "Settings of an outside service belong to its connector."
+  },
+  "mantle.account.method.PaymentGatewayResponse": {
+   "state": "todo",
+   "to": "OutsideRecord"
+  },
+  "mantle.account.method.PaymentMethod": {
+   "state": "done",
+   "to": "CashAccount"
+  },
+  "mantle.account.method.PaymentMethodContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.account.method.PaymentMethodFile": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.account.method.PaymentMethodFileType": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.account.method.PaymentMethodTrans": {
+   "state": "todo",
+   "to": "OutsideRecord"
+  },
+  "mantle.account.payment.Deduction": {
+   "state": "out",
+   "to": null,
+   "why": "Replaced by payroll lines."
+  },
+  "mantle.account.payment.Payment": {
+   "state": "done",
+   "to": "Payment"
+  },
+  "mantle.account.payment.PaymentApplication": {
+   "state": "done",
+   "to": "Allocation"
+  },
+  "mantle.account.payment.PaymentBudgetAllocation": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.account.payment.PaymentContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.account.payment.PaymentFraudEvidence": {
+   "state": "out",
+   "to": null,
+   "why": "Card and payment secrets are never stored. The provider keeps them."
+  },
+  "mantle.facility.Facility": {
+   "state": "partial",
+   "to": "Place"
+  },
+  "mantle.facility.FacilityBoxType": {
+   "state": "todo",
+   "to": "Place"
+  },
+  "mantle.facility.FacilityCertification": {
+   "state": "todo",
+   "to": "Place"
+  },
+  "mantle.facility.FacilityContactMech": {
+   "state": "todo",
+   "to": "ContactPoint"
+  },
+  "mantle.facility.FacilityContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.facility.FacilityGlAppl": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.facility.FacilityGroup": {
+   "state": "partial",
+   "to": "Place"
+  },
+  "mantle.facility.FacilityGroupMember": {
+   "state": "partial",
+   "to": "Place"
+  },
+  "mantle.facility.FacilityGroupParty": {
+   "state": "todo",
+   "to": "Place"
+  },
+  "mantle.facility.FacilityLocation": {
+   "state": "partial",
+   "to": "Place"
+  },
+  "mantle.facility.FacilityLocationType": {
+   "state": "partial",
+   "to": "Place"
+  },
+  "mantle.facility.FacilityNote": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.facility.FacilityParty": {
+   "state": "partial",
+   "to": "Place"
+  },
+  "mantle.facility.FacilityPrinter": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.facility.ProductFacility": {
+   "state": "todo",
+   "to": "Place"
+  },
+  "mantle.facility.ProductFacilityLocation": {
+   "state": "todo",
+   "to": "Place"
+  },
+  "mantle.humanres.ability.PartySkill": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.employment.BenefitType": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.employment.Employee": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.employment.Employment": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.employment.EmploymentApplication": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.employment.EmploymentBenefit": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.employment.EmploymentLeave": {
+   "state": "todo",
+   "to": "Leave"
+  },
+  "mantle.humanres.employment.EmploymentPayDetail": {
+   "state": "todo",
+   "to": "PayLine"
+  },
+  "mantle.humanres.employment.EmploymentPayHistory": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.employment.EmploymentSalary": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.employment.PayrollAdjCalcParameter": {
+   "state": "todo",
+   "to": "PayLine"
+  },
+  "mantle.humanres.employment.PayrollAdjCalcService": {
+   "state": "todo",
+   "to": "PayLine"
+  },
+  "mantle.humanres.employment.PayrollAdjustment": {
+   "state": "todo",
+   "to": "PayLine"
+  },
+  "mantle.humanres.employment.PayrollAdjustmentDetail": {
+   "state": "todo",
+   "to": "PayLine"
+  },
+  "mantle.humanres.employment.PayrollAdjustmentExempt": {
+   "state": "todo",
+   "to": "PayLine"
+  },
+  "mantle.humanres.employment.PayrollAdjustmentFedStts": {
+   "state": "out",
+   "to": null,
+   "why": "Rules or forms of one country. Belongs in a country pack."
+  },
+  "mantle.humanres.employment.PayrollAdjustmentStateStts": {
+   "state": "out",
+   "to": null,
+   "why": "Rules or forms of one country. Belongs in a country pack."
+  },
+  "mantle.humanres.employment.PayrollAllowance": {
+   "state": "todo",
+   "to": "PayLine"
+  },
+  "mantle.humanres.employment.PayrollGarnishMinWage": {
+   "state": "out",
+   "to": null,
+   "why": "Rules or forms of one country. Belongs in a country pack."
+  },
+  "mantle.humanres.employment.PayrollStdDeduction": {
+   "state": "todo",
+   "to": "PayLine"
+  },
+  "mantle.humanres.employment.UnemploymentClaim": {
+   "state": "out",
+   "to": null,
+   "why": "Rules or forms of one country. Belongs in a country pack."
+  },
+  "mantle.humanres.employment.WorkTypeGlOverride": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.humanres.employment.WorkTypeRiskClass": {
+   "state": "out",
+   "to": null,
+   "why": "Rules or forms of one country. Belongs in a country pack."
+  },
+  "mantle.humanres.position.EmplClassResponsibility": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.position.EmplPosition": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.position.EmplPositionClass": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.position.EmplPositionClassDimension": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.position.EmplPositionClassParty": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.position.EmplPositionClassSkill": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.position.EmplPositionClassWorkType": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.position.EmplPositionParty": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.position.EmplPositionResponsibility": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.rate.PayGrade": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.rate.PayGradeSalary": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.humanres.rate.RateAmount": {
+   "state": "todo",
+   "to": "Employment"
+  },
+  "mantle.ledger.account.GlAccount": {
+   "state": "done",
+   "to": "Account"
+  },
+  "mantle.ledger.account.GlAccountCategory": {
+   "state": "todo",
+   "to": "Account"
+  },
+  "mantle.ledger.account.GlAccountCategoryMember": {
+   "state": "todo",
+   "to": "Account"
+  },
+  "mantle.ledger.account.GlAccountEnumAppl": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.ledger.account.GlAccountGroup": {
+   "state": "todo",
+   "to": "Account"
+  },
+  "mantle.ledger.account.GlAccountGroupMember": {
+   "state": "todo",
+   "to": "Account"
+  },
+  "mantle.ledger.account.GlAccountOrgTimePeriod": {
+   "state": "todo",
+   "to": "Account"
+  },
+  "mantle.ledger.account.GlAccountOrganization": {
+   "state": "done",
+   "to": "Account"
+  },
+  "mantle.ledger.account.GlAccountParty": {
+   "state": "todo",
+   "to": "Account"
+  },
+  "mantle.ledger.account.GlBudgetXref": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.ledger.config.AssetTypeGlAccount": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.CreditCardTypeGlAccount": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.FinancialAccountReasonGlAccount": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.FinancialAccountTypeGlAccount": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.GlAccountTypeDefault": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.GlAccountTypePartyDefault": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.InvoiceTypeTransType": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.ItemTypeGlAccount": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.PartyAcctgPreference": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.PaymentInstrumentGlAccount": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.PaymentTypeGlAccount": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.ProductCategoryGlAccount": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.ProductGlAccount": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.TaxAuthorityGlAccount": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.config.VarianceReasonGlAccount": {
+   "state": "partial",
+   "to": "PostingRule"
+  },
+  "mantle.ledger.reconciliation.GlReconciliation": {
+   "state": "todo",
+   "to": "Reconciliation"
+  },
+  "mantle.ledger.reconciliation.GlReconciliationEntry": {
+   "state": "todo",
+   "to": "Reconciliation"
+  },
+  "mantle.ledger.transaction.AcctgTrans": {
+   "state": "done",
+   "to": "Entry"
+  },
+  "mantle.ledger.transaction.AcctgTransEntry": {
+   "state": "done",
+   "to": "Entry"
+  },
+  "mantle.ledger.transaction.GlJournal": {
+   "state": "done",
+   "to": "Adjustment"
+  },
+  "mantle.marketing.campaign.MarketingCampaign": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.marketing.campaign.MarketingCampaignNote": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.marketing.campaign.MarketingCampaignParty": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.marketing.contact.ContactList": {
+   "state": "todo",
+   "to": "Consent"
+  },
+  "mantle.marketing.contact.ContactListCommStatus": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.marketing.contact.ContactListEmail": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.marketing.contact.ContactListParty": {
+   "state": "todo",
+   "to": "Consent"
+  },
+  "mantle.marketing.segment.MarketInterest": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.marketing.segment.MarketSegment": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.marketing.segment.MarketSegmentClassification": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.marketing.segment.MarketSegmentDimension": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.marketing.segment.MarketSegmentGeo": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.marketing.segment.MarketSegmentParty": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.marketing.tracking.TrackingCode": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.marketing.tracking.TrackingCodeOrder": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.marketing.tracking.TrackingCodeOrderReturn": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.marketing.tracking.TrackingCodeVisit": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.order.OrderCommunicationEvent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.order.OrderContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.order.OrderDecision": {
+   "state": "partial",
+   "to": "Order"
+  },
+  "mantle.order.OrderDecisionReason": {
+   "state": "partial",
+   "to": "Order"
+  },
+  "mantle.order.OrderEmailMessage": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.order.OrderHeader": {
+   "state": "partial",
+   "to": "Order"
+  },
+  "mantle.order.OrderItem": {
+   "state": "partial",
+   "to": "Order"
+  },
+  "mantle.order.OrderItemBilling": {
+   "state": "partial",
+   "to": "Order"
+  },
+  "mantle.order.OrderItemFormResponse": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.order.OrderItemParty": {
+   "state": "partial",
+   "to": "Order"
+  },
+  "mantle.order.OrderItemWorkEffort": {
+   "state": "partial",
+   "to": "Order"
+  },
+  "mantle.order.OrderNote": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.order.OrderPart": {
+   "state": "partial",
+   "to": "Order"
+  },
+  "mantle.order.OrderPartContactMech": {
+   "state": "todo",
+   "to": "ContactPoint"
+  },
+  "mantle.order.OrderPartParty": {
+   "state": "partial",
+   "to": "Order"
+  },
+  "mantle.order.OrderPartTerm": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.order.OrderPromoCode": {
+   "state": "todo",
+   "to": "Price"
+  },
+  "mantle.order.OrderServiceJobRun": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.order.OrderSystemMessage": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.order.return.ReturnContactMech": {
+   "state": "todo",
+   "to": "ContactPoint"
+  },
+  "mantle.order.return.ReturnHeader": {
+   "state": "todo",
+   "to": "Return"
+  },
+  "mantle.order.return.ReturnItem": {
+   "state": "todo",
+   "to": "Return"
+  },
+  "mantle.order.return.ReturnItemBilling": {
+   "state": "todo",
+   "to": "Return"
+  },
+  "mantle.order.return.ReturnSystemMessage": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.other.budget.Budget": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.other.budget.BudgetItem": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.other.budget.BudgetItemDetail": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.other.budget.BudgetParty": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.other.budget.BudgetReview": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.other.budget.BudgetRevision": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.other.budget.BudgetRevisionImpact": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.other.budget.BudgetScenario": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.other.budget.BudgetScenarioApplication": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.other.budget.BudgetScenarioRule": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.other.tax.TaxAuthority": {
+   "state": "todo",
+   "to": "TaxRate"
+  },
+  "mantle.other.tax.TaxAuthorityAssoc": {
+   "state": "todo",
+   "to": "TaxRate"
+  },
+  "mantle.other.tax.TaxAuthorityCategory": {
+   "state": "todo",
+   "to": "TaxRate"
+  },
+  "mantle.other.tax.TaxAuthorityParty": {
+   "state": "todo",
+   "to": "TaxRate"
+  },
+  "mantle.other.tax.TaxGatewayConfig": {
+   "state": "out",
+   "to": null,
+   "why": "Settings of an outside service belong to its connector."
+  },
+  "mantle.other.tax.TaxStatement": {
+   "state": "out",
+   "to": null,
+   "why": "Rules or forms of one country. Belongs in a country pack."
+  },
+  "mantle.party.EmplPositionClassPtyClsTp": {
+   "state": "out",
+   "to": null,
+   "why": "Settings are typed fields or policies, not free key and value rows."
+  },
+  "mantle.party.Organization": {
+   "state": "partial",
+   "to": "Party"
+  },
+  "mantle.party.Party": {
+   "state": "partial",
+   "to": "Party"
+  },
+  "mantle.party.PartyBadge": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.PartyBadgeScan": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.PartyClassification": {
+   "state": "partial",
+   "to": "Party"
+  },
+  "mantle.party.PartyClassificationAppl": {
+   "state": "partial",
+   "to": "Party"
+  },
+  "mantle.party.PartyContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.PartyDimension": {
+   "state": "partial",
+   "to": "Party"
+  },
+  "mantle.party.PartyGeoPoint": {
+   "state": "todo",
+   "to": "ContactPoint"
+  },
+  "mantle.party.PartyIdentification": {
+   "state": "partial",
+   "to": "Party"
+  },
+  "mantle.party.PartyNote": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.PartyRelationship": {
+   "state": "done",
+   "to": "Role"
+  },
+  "mantle.party.PartyRelationshipSetting": {
+   "state": "out",
+   "to": null,
+   "why": "Settings are typed fields or policies, not free key and value rows."
+  },
+  "mantle.party.PartyRole": {
+   "state": "done",
+   "to": "Role"
+  },
+  "mantle.party.PartySetting": {
+   "state": "out",
+   "to": null,
+   "why": "Settings are typed fields or policies, not free key and value rows."
+  },
+  "mantle.party.PartySettingType": {
+   "state": "out",
+   "to": null,
+   "why": "Settings are typed fields or policies, not free key and value rows."
+  },
+  "mantle.party.PartySettingTypeRole": {
+   "state": "out",
+   "to": null,
+   "why": "Settings are typed fields or policies, not free key and value rows."
+  },
+  "mantle.party.PartySystemMessage": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.Person": {
+   "state": "partial",
+   "to": "Party"
+  },
+  "mantle.party.RoleGroupMember": {
+   "state": "out",
+   "to": null,
+   "why": "Settings are typed fields or policies, not free key and value rows."
+  },
+  "mantle.party.RoleType": {
+   "state": "done",
+   "to": "Role"
+  },
+  "mantle.party.agreement.Agreement": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.party.agreement.AgreementAddendum": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.party.agreement.AgreementAssoc": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.party.agreement.AgreementContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.agreement.AgreementItem": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.party.agreement.AgreementItemEmployment": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.party.agreement.AgreementItemGeo": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.party.agreement.AgreementItemParty": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.party.agreement.AgreementItemWorkEffort": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.party.agreement.AgreementParty": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.party.agreement.AgreementTerm": {
+   "state": "todo",
+   "to": "Agreement"
+  },
+  "mantle.party.communication.CommunicationEvent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.communication.CommunicationEventContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.communication.CommunicationEventParty": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.communication.CommunicationEventProduct": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.communication.CommunicationEventPurpose": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.communication.CommunicationEventType": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.communication.WikiPageCommunicationEvent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.party.contact.ContactMech": {
+   "state": "todo",
+   "to": "ContactPoint"
+  },
+  "mantle.party.contact.ContactMechPurpose": {
+   "state": "todo",
+   "to": "ContactPoint"
+  },
+  "mantle.party.contact.PartyContactMech": {
+   "state": "todo",
+   "to": "ContactPoint"
+  },
+  "mantle.party.contact.PostalAddress": {
+   "state": "todo",
+   "to": "ContactPoint"
+  },
+  "mantle.party.contact.TelecomNumber": {
+   "state": "todo",
+   "to": "ContactPoint"
+  },
+  "mantle.party.time.TimePeriod": {
+   "state": "partial",
+   "to": "Period"
+  },
+  "mantle.party.time.TimePeriodType": {
+   "state": "partial",
+   "to": "Period"
+  },
+  "mantle.product.Product": {
+   "state": "partial",
+   "to": "Item"
+  },
+  "mantle.product.ProductAssoc": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.ProductCalculatedInfo": {
+   "state": "out",
+   "to": null,
+   "why": "Calculated values are views. Files, forms and reviews belong to the platform or a shop connector."
+  },
+  "mantle.product.ProductClassContent": {
+   "state": "out",
+   "to": null,
+   "why": "Calculated values are views. Files, forms and reviews belong to the platform or a shop connector."
+  },
+  "mantle.product.ProductClassDimension": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.ProductClassFeature": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.ProductClassFeatureGroup": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.ProductClassUomDimension": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.ProductContent": {
+   "state": "out",
+   "to": null,
+   "why": "Calculated values are views. Files, forms and reviews belong to the platform or a shop connector."
+  },
+  "mantle.product.ProductDbForm": {
+   "state": "out",
+   "to": null,
+   "why": "Calculated values are views. Files, forms and reviews belong to the platform or a shop connector."
+  },
+  "mantle.product.ProductDimension": {
+   "state": "partial",
+   "to": "Item"
+  },
+  "mantle.product.ProductDimensionType": {
+   "state": "partial",
+   "to": "Item"
+  },
+  "mantle.product.ProductGeo": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.ProductGlAppl": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.product.ProductIdentification": {
+   "state": "partial",
+   "to": "Item"
+  },
+  "mantle.product.ProductOtherIdentification": {
+   "state": "partial",
+   "to": "Item"
+  },
+  "mantle.product.ProductParameter": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.ProductParameterOption": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.ProductParameterProduct": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.ProductParameterSet": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.ProductParameterValue": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.ProductParty": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.ProductPrice": {
+   "state": "todo",
+   "to": "Price"
+  },
+  "mantle.product.ProductPriceModify": {
+   "state": "todo",
+   "to": "Price"
+  },
+  "mantle.product.ProductPriceModifyParameter": {
+   "state": "todo",
+   "to": "Price"
+  },
+  "mantle.product.ProductReview": {
+   "state": "out",
+   "to": null,
+   "why": "Calculated values are views. Files, forms and reviews belong to the platform or a shop connector."
+  },
+  "mantle.product.ProductUomDimension": {
+   "state": "partial",
+   "to": "Item"
+  },
+  "mantle.product.ProductWorkEffort": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.asset.Asset": {
+   "state": "done",
+   "to": "Stock"
+  },
+  "mantle.product.asset.AssetDepreciation": {
+   "state": "todo",
+   "to": "Equipment"
+  },
+  "mantle.product.asset.AssetDetail": {
+   "state": "done",
+   "to": "Movement"
+  },
+  "mantle.product.asset.AssetGlAppl": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.product.asset.AssetIdentification": {
+   "state": "done",
+   "to": "Stock"
+  },
+  "mantle.product.asset.AssetPartyAssignment": {
+   "state": "todo",
+   "to": "Equipment"
+  },
+  "mantle.product.asset.AssetPaymentMethod": {
+   "state": "out",
+   "to": null,
+   "why": "No use found outside its own table."
+  },
+  "mantle.product.asset.AssetPool": {
+   "state": "todo",
+   "to": "Stock"
+  },
+  "mantle.product.asset.AssetPoolParty": {
+   "state": "todo",
+   "to": "Stock"
+  },
+  "mantle.product.asset.AssetPoolStore": {
+   "state": "todo",
+   "to": "Stock"
+  },
+  "mantle.product.asset.AssetStandardCost": {
+   "state": "todo",
+   "to": "Stock"
+  },
+  "mantle.product.asset.Container": {
+   "state": "todo",
+   "to": "Stock"
+  },
+  "mantle.product.asset.Lot": {
+   "state": "done",
+   "to": "Stock"
+  },
+  "mantle.product.asset.PhysicalInventory": {
+   "state": "done",
+   "to": "StockCount"
+  },
+  "mantle.product.asset.PhysicalInventoryCount": {
+   "state": "done",
+   "to": "StockCount"
+  },
+  "mantle.product.category.ProductCategory": {
+   "state": "partial",
+   "to": "Item"
+  },
+  "mantle.product.category.ProductCategoryContent": {
+   "state": "out",
+   "to": null,
+   "why": "Calculated values are views. Files, forms and reviews belong to the platform or a shop connector."
+  },
+  "mantle.product.category.ProductCategoryIdent": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.category.ProductCategoryMember": {
+   "state": "partial",
+   "to": "Item"
+  },
+  "mantle.product.category.ProductCategoryParty": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.category.ProductCategoryRollup": {
+   "state": "partial",
+   "to": "Item"
+  },
+  "mantle.product.feature.ProductCategoryFeatGrpAppl": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.feature.ProductFeature": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.feature.ProductFeatureAppl": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.feature.ProductFeatureGroup": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.feature.ProductFeatureGroupAppl": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.feature.ProductFeatureIactn": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.issuance.AssetIssuance": {
+   "state": "done",
+   "to": "Movement"
+  },
+  "mantle.product.issuance.AssetIssuanceParty": {
+   "state": "done",
+   "to": "Movement"
+  },
+  "mantle.product.issuance.AssetReservation": {
+   "state": "done",
+   "to": "StockHold"
+  },
+  "mantle.product.maintenance.AssetMaintenance": {
+   "state": "todo",
+   "to": "Equipment"
+  },
+  "mantle.product.maintenance.AssetMaintenanceContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.product.maintenance.AssetMaintenanceOrderItem": {
+   "state": "todo",
+   "to": "Equipment"
+  },
+  "mantle.product.maintenance.AssetMeter": {
+   "state": "todo",
+   "to": "Equipment"
+  },
+  "mantle.product.maintenance.AssetRegistration": {
+   "state": "todo",
+   "to": "Equipment"
+  },
+  "mantle.product.maintenance.ProductMaintenance": {
+   "state": "todo",
+   "to": "Equipment"
+  },
+  "mantle.product.maintenance.ProductMeter": {
+   "state": "todo",
+   "to": "Equipment"
+  },
+  "mantle.product.maintenance.ProductMeterType": {
+   "state": "todo",
+   "to": "Equipment"
+  },
+  "mantle.product.receipt.AssetReceipt": {
+   "state": "done",
+   "to": "Movement"
+  },
+  "mantle.product.store.ProductStore": {
+   "state": "partial",
+   "to": "Place"
+  },
+  "mantle.product.store.ProductStoreApprove": {
+   "state": "partial",
+   "to": "Order"
+  },
+  "mantle.product.store.ProductStoreApproveParam": {
+   "state": "partial",
+   "to": "Order"
+  },
+  "mantle.product.store.ProductStoreCategory": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.store.ProductStoreDataDocument": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.product.store.ProductStoreEmail": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.product.store.ProductStoreFacility": {
+   "state": "partial",
+   "to": "Place"
+  },
+  "mantle.product.store.ProductStoreGroup": {
+   "state": "todo",
+   "to": "Place"
+  },
+  "mantle.product.store.ProductStoreGroupMember": {
+   "state": "todo",
+   "to": "Place"
+  },
+  "mantle.product.store.ProductStoreGroupParty": {
+   "state": "todo",
+   "to": "Place"
+  },
+  "mantle.product.store.ProductStoreParty": {
+   "state": "partial",
+   "to": "Place"
+  },
+  "mantle.product.store.ProductStorePaymentGateway": {
+   "state": "out",
+   "to": null,
+   "why": "Settings of an outside service belong to its connector."
+  },
+  "mantle.product.store.ProductStoreProduct": {
+   "state": "todo",
+   "to": "Item"
+  },
+  "mantle.product.store.ProductStorePromoCode": {
+   "state": "todo",
+   "to": "Price"
+  },
+  "mantle.product.store.ProductStorePromoCodeParty": {
+   "state": "todo",
+   "to": "Price"
+  },
+  "mantle.product.store.ProductStorePromoParameter": {
+   "state": "todo",
+   "to": "Price"
+  },
+  "mantle.product.store.ProductStorePromoProduct": {
+   "state": "todo",
+   "to": "Price"
+  },
+  "mantle.product.store.ProductStorePromotion": {
+   "state": "todo",
+   "to": "Price"
+  },
+  "mantle.product.store.ProductStoreSetting": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.product.store.ProductStoreShipOption": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.product.store.ProductStoreShippingGateway": {
+   "state": "out",
+   "to": null,
+   "why": "Settings of an outside service belong to its connector."
+  },
+  "mantle.product.store.ProductStoreWikiContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.product.store.ProductStoreWikiSpace": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.product.subscription.ProductSubscriptionResource": {
+   "state": "todo",
+   "to": "Subscription"
+  },
+  "mantle.product.subscription.Subscription": {
+   "state": "todo",
+   "to": "Subscription"
+  },
+  "mantle.product.subscription.SubscriptionDelivery": {
+   "state": "todo",
+   "to": "Subscription"
+  },
+  "mantle.product.subscription.SubscriptionResource": {
+   "state": "todo",
+   "to": "Subscription"
+  },
+  "mantle.request.Request": {
+   "state": "todo",
+   "to": "Request"
+  },
+  "mantle.request.RequestCategory": {
+   "state": "todo",
+   "to": "Request"
+  },
+  "mantle.request.RequestCommEvent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.request.RequestContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.request.RequestEmailMessage": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.request.RequestItem": {
+   "state": "todo",
+   "to": "Request"
+  },
+  "mantle.request.RequestItemAssoc": {
+   "state": "todo",
+   "to": "Request"
+  },
+  "mantle.request.RequestItemOrder": {
+   "state": "todo",
+   "to": "Request"
+  },
+  "mantle.request.RequestNote": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.request.RequestParty": {
+   "state": "todo",
+   "to": "Request"
+  },
+  "mantle.request.RequestWorkEffort": {
+   "state": "todo",
+   "to": "Request"
+  },
+  "mantle.request.WikiPageRequest": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.request.requirement.Requirement": {
+   "state": "todo",
+   "to": "Request"
+  },
+  "mantle.request.requirement.RequirementBudgetAllocation": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.request.requirement.RequirementOrderItem": {
+   "state": "todo",
+   "to": "Request"
+  },
+  "mantle.request.requirement.RequirementParty": {
+   "state": "todo",
+   "to": "Request"
+  },
+  "mantle.request.requirement.RequirementRequestItem": {
+   "state": "todo",
+   "to": "Request"
+  },
+  "mantle.request.requirement.WorkRequirementFulfillment": {
+   "state": "todo",
+   "to": "Request"
+  },
+  "mantle.sales.forecast.SalesForecast": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.sales.forecast.SalesForecastDetail": {
+   "state": "todo",
+   "to": "Budget"
+  },
+  "mantle.sales.need.PartyNeed": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.sales.opportunity.SalesOpportunity": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.sales.opportunity.SalesOpportunityCompetitor": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.sales.opportunity.SalesOpportunityOrder": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.sales.opportunity.SalesOpportunityParty": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.sales.opportunity.SalesOpportunityStage": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.sales.opportunity.SalesOpportunityTracking": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.sales.opportunity.SalesOpportunityWorkEffort": {
+   "state": "todo",
+   "to": "Lead"
+  },
+  "mantle.shipment.Shipment": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.ShipmentBoxType": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.ShipmentContactMech": {
+   "state": "todo",
+   "to": "ContactPoint"
+  },
+  "mantle.shipment.ShipmentContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.shipment.ShipmentEmailMessage": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.shipment.ShipmentItem": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.ShipmentItemSource": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.ShipmentPackage": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.ShipmentPackageContent": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.ShipmentPackageRouteSeg": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.ShipmentParty": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.ShipmentRouteSegment": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.ShipmentSystemMessage": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.shipment.carrier.CarrierShipmentBoxType": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.carrier.CarrierShipmentMethod": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.carrier.Delivery": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.carrier.PartyCarrierAccount": {
+   "state": "todo",
+   "to": "Shipment"
+  },
+  "mantle.shipment.carrier.ShippingGatewayBoxType": {
+   "state": "out",
+   "to": null,
+   "why": "Settings of an outside service belong to its connector."
+  },
+  "mantle.shipment.carrier.ShippingGatewayCarrier": {
+   "state": "out",
+   "to": null,
+   "why": "Settings of an outside service belong to its connector."
+  },
+  "mantle.shipment.carrier.ShippingGatewayConfig": {
+   "state": "out",
+   "to": null,
+   "why": "Settings of an outside service belong to its connector."
+  },
+  "mantle.shipment.carrier.ShippingGatewayMethod": {
+   "state": "out",
+   "to": null,
+   "why": "Settings of an outside service belong to its connector."
+  },
+  "mantle.shipment.carrier.ShippingGatewayOption": {
+   "state": "out",
+   "to": null,
+   "why": "Settings of an outside service belong to its connector."
+  },
+  "mantle.work.effort.Deliverable": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WikiPageWorkEffort": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.work.effort.WorkEffort": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortAssetAssign": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortAssetNeeded": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortAssoc": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortBilling": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortCategory": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortCategoryAppl": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortCommEvent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.work.effort.WorkEffortContactMech": {
+   "state": "todo",
+   "to": "ContactPoint"
+  },
+  "mantle.work.effort.WorkEffortContent": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.work.effort.WorkEffortDeliverableProd": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortEmplPosition": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortFacility": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortInvoice": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortNote": {
+   "state": "out",
+   "to": null,
+   "why": "The platform already does this: files, messages, mail, notes, users, wiki pages and visits."
+  },
+  "mantle.work.effort.WorkEffortParty": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortProduct": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.effort.WorkEffortSkillStandard": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.estimate.ProductionEstimate": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.estimate.ProductionEstimateAsset": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.estimate.ProductionEstimateWorkEff": {
+   "state": "todo",
+   "to": "Work"
+  },
+  "mantle.work.measurement.Measurement": {
+   "state": "todo",
+   "to": "Reading"
+  },
+  "mantle.work.measurement.MeasurementType": {
+   "state": "todo",
+   "to": "Reading"
+  },
+  "mantle.work.time.TimeEntry": {
+   "state": "todo",
+   "to": "TimeEntry"
+  },
+  "mantle.work.time.Timesheet": {
+   "state": "todo",
+   "to": "TimeEntry"
+  },
+  "mantle.work.time.TimesheetParty": {
+   "state": "todo",
+   "to": "TimeEntry"
+  }
+ }
+}
