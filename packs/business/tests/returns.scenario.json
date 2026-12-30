@@ -366,6 +366,7 @@
      "total": "120.00",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "cup",
        "quantity": "20",
        "unit": "{piece}",
@@ -424,6 +425,8 @@
      "movement": "r1"
     },
     "input": {
+     "happened_at": null,
+     "exchange_rate": "1",
      "code": "r1",
      "quantity": "12",
      "landed_cost": "0"
@@ -543,6 +546,8 @@
      "movement": "r2"
     },
     "input": {
+     "happened_at": null,
+     "exchange_rate": "1",
      "code": "r2",
      "quantity": "3",
      "landed_cost": "0"
@@ -662,6 +667,8 @@
      "movement": "r3"
     },
     "input": {
+     "happened_at": null,
+     "exchange_rate": "1",
      "code": "r3",
      "quantity": "1",
      "landed_cost": "0"
@@ -1003,6 +1010,7 @@
      "total": "210.00",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "cup",
        "quantity": "8",
        "unit": "{piece}",
@@ -1015,6 +1023,7 @@
        "returned": "0"
       },
       {
+       "arrived": "0",
        "item_code": "fitting",
        "quantity": "2",
        "unit": "h",
@@ -1027,6 +1036,7 @@
        "returned": "0"
       },
       {
+       "arrived": "0",
        "item_code": "cup",
        "quantity": "4",
        "unit": "{piece}",
@@ -1174,6 +1184,7 @@
      "movement": "d1"
     },
     "input": {
+     "happened_at": null,
      "code": "d1",
      "quantity": "5"
     }
@@ -1202,6 +1213,7 @@
      "movement": "d2"
     },
     "input": {
+     "happened_at": null,
      "code": "d2",
      "quantity": "3"
     }
@@ -1230,6 +1242,7 @@
      "movement": "d3"
     },
     "input": {
+     "happened_at": null,
      "code": "d3",
      "quantity": "1"
     }
@@ -1258,8 +1271,9 @@
      "code": "s1",
      "ship_to": "1 Main St",
      "packages": 1,
-     "weight_grams": 900,
-     "collect_amount": "0"
+     "collect_amount": "0",
+     "weight": "900",
+     "weight_unit": "g"
     }
    },
    "expect": {
@@ -1286,8 +1300,9 @@
      "code": "s1",
      "ship_to": "1 Main St",
      "packages": 1,
-     "weight_grams": 900,
-     "collect_amount": "160.00"
+     "collect_amount": "160.00",
+     "weight": "900",
+     "weight_unit": "g"
     }
    },
    "expect": {
@@ -1630,6 +1645,7 @@
      "payment": "c1"
     },
     "input": {
+     "occurred_at": null,
      "code": "c1",
      "amount": "160",
      "is_refund": false,
@@ -1659,6 +1675,7 @@
      "payment": "c2"
     },
     "input": {
+     "occurred_at": null,
      "code": "c2",
      "amount": "159",
      "is_refund": false,
@@ -1833,8 +1850,9 @@
      "code": "s2",
      "ship_to": "1 Main St",
      "packages": 1,
-     "weight_grams": 0,
-     "collect_amount": "0"
+     "collect_amount": "0",
+     "weight": "0",
+     "weight_unit": "g"
     }
    },
    "expect": {
@@ -1963,8 +1981,9 @@
      "code": "s3",
      "ship_to": "x",
      "packages": 1,
-     "weight_grams": 0,
-     "collect_amount": "0"
+     "collect_amount": "0",
+     "weight": "0",
+     "weight_unit": "g"
     }
    },
    "expect": {
@@ -2520,6 +2539,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "100.00",
@@ -2600,6 +2620,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "1.00",
@@ -2681,6 +2702,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "37.51",
@@ -2741,6 +2763,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "37.50",
@@ -2801,6 +2824,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "1.00",
@@ -2861,6 +2885,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 1,
        "category": "Z",
        "rate_bps": 0,
        "base": "1.00",
@@ -3313,6 +3338,7 @@
      "total": "0.01",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "cup",
        "quantity": "1",
        "unit": "{piece}",
@@ -3412,8 +3438,218 @@
   },
   {
    "op": "action",
+   "actionId": "business.request_return",
+   "idempotencyKey": "116-request_return",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "ddca22110c57db6a1a109fc79a4f1894",
+     "order": "so",
+     "provider": "client",
+     "receiver": "shop",
+     "goods_return": "t4"
+    },
+    "input": {
+     "code": "t4",
+     "quantity": "1",
+     "reason": "unwanted",
+     "wanted": "replacement",
+     "amount": "0",
+     "due_at": "2089-01-01T00:00:00Z"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_return",
+   "idempotencyKey": "117-approve_return",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "t4"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_return",
+   "idempotencyKey": "118-receive_return",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "t4",
+     "line": "ddca22110c57db6a1a109fc79a4f1894",
+     "original": "d2",
+     "stock": "cups",
+     "provider": "client",
+     "receiver": "shop",
+     "movement": "k4"
+    },
+    "input": {
+     "code": "k4",
+     "quantity": "1",
+     "condition": "good"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.settle_with_order",
+   "idempotencyKey": "119-settle_with_order",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "t4",
+     "replacement": "so2"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.already_settled"
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Order",
+   "id": "so2",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "settles_code": "t3"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.unpack_goods",
+   "idempotencyKey": "120-unpack_goods",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "shipment": "s2",
+     "movement": "d3"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Movement",
+   "id": "d3",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "shipment_code": ""
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_shipment",
+   "idempotencyKey": "121-open_shipment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "shipment": "s4",
+     "order": "so",
+     "carrier": "courier"
+    },
+    "input": {
+     "code": "s4",
+     "ship_to": "x",
+     "packages": 1,
+     "weight": "2",
+     "weight_unit": "",
+     "collect_amount": "0"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.missing_value"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.reverse_payment",
+   "idempotencyKey": "122-reverse_payment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "original": "c1",
+     "reversal": "c9"
+    },
+    "input": {
+     "code": "c9",
+     "source_ref": "c9"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.payment_used"
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.cancel_line",
-   "idempotencyKey": "116-cancel_line",
+   "idempotencyKey": "123-cancel_line",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -3455,7 +3691,7 @@
   {
    "op": "action",
    "actionId": "business.complete_order",
-   "idempotencyKey": "117-complete_order",
+   "idempotencyKey": "124-complete_order",
    "actor": {
     "userId": "keeper",
     "roles": [

@@ -208,6 +208,23 @@ export const moveWork = Norn.action(business, {
   }),
 })
 
+export const movePart = Norn.action(business, {
+  id: "move_part",
+  pins: { work: Work, parent: Work },
+  input: { starts_on: T.date(), due_on: T.date(), assigned_to: Key },
+  refusal: [WorkClosed, PartsOpen, HasParent, OutsideParent, MissingValue],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(ctx.input.due_on < ctx.input.starts_on, MissingValue),
+      Norn.refuseIf(ctx.work.phase === "done" || ctx.work.phase === "dropped", WorkClosed),
+      Norn.refuseIf(ctx.work.parent_code !== ctx.parent.code, HasParent),
+      Norn.refuseIf(ctx.input.starts_on < ctx.parent.starts_on || ctx.input.due_on > ctx.parent.due_on, OutsideParent),
+      Norn.refuseIf(ctx.work.open_parts > 0 && (ctx.input.starts_on > ctx.work.starts_on || ctx.input.due_on < ctx.work.due_on), PartsOpen),
+    ],
+    write: { work: { starts_on: ctx.input.starts_on, due_on: ctx.input.due_on, assigned_to: ctx.input.assigned_to } },
+  }),
+})
+
 export const Budget = Norn.object(business, {
   name: "Budget",
   implements: ["canon.Catalog"],
@@ -239,7 +256,7 @@ export const proposeBudget = Norn.action(business, {
   input: { code: Key, label: Name, kind: Budget.properties.kind, amount: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00" }), replaces: Key },
   refusal: [MissingValue, BudgetMismatch],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.label)) === 0, MissingValue), Norn.refuseIf(ctx.period.closed || ctx.account.owner.code !== ctx.period.owner_code, BudgetMismatch)],
+    refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.label)) === 0, MissingValue), Norn.refuseIf(!ctx.account.active || ctx.period.closed || ctx.account.owner.code !== ctx.period.owner_code, BudgetMismatch)],
     write: { budget: {
       account: ctx.account, period: ctx.period, id: ctx.input.code, code: ctx.input.code, label: ctx.input.label, owner_code: ctx.period.owner_code, account_code: ctx.account.resource_code, period_code: ctx.period.code,
       kind: ctx.input.kind, amount: ctx.input.amount, currency_code: ctx.account.currency_code, replaces: ctx.input.replaces, closed_code: ctx.input.code, proposed_by: ctx.actor.id, approved_by: null, status: "proposed",
@@ -248,10 +265,10 @@ export const proposeBudget = Norn.action(business, {
 })
 export const approveBudget = Norn.action(business, {
   id: "approve_budget",
-  pins: { budget: Budget },
-  refusal: [BudgetDecided],
+  pins: { budget: Budget, period: Period },
+  refusal: [BudgetDecided, BudgetMismatch],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(ctx.budget.status !== "proposed", BudgetDecided)],
+    refuse: [Norn.refuseIf(ctx.budget.status !== "proposed", BudgetDecided), Norn.refuseIf(ctx.period.code !== ctx.budget.period_code || ctx.period.closed, BudgetMismatch)],
     write: { budget: { status: "in_use", closed_code: "", approved_by: ctx.actor.id } },
   }),
 })

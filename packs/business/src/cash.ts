@@ -1,5 +1,5 @@
 import { E, Norn, T } from "@norn/authoring/v2"
-import { Actor, blindCount, business, Code, Inactive, Key, Label, MissingValue, Moment, Money, Name, Quantity, Unit, Valuation } from "./base.ts"
+import { Actor, blindCount, business, Code, Inactive, Key, Label, MissingValue, Moment, Money, Name, NotYet, Quantity, Unit, Valuation, When } from "./base.ts"
 import { maxQuantity } from "./stock.ts"
 import { Party, Place } from "./parties.ts"
 
@@ -65,6 +65,7 @@ export const Payment = Norn.object(business, {
     source_ref: T.text({ maxBytes: 160 }),
     card_code: Key,
     shipment_code: Key,
+    paired_code: Key,
     shift_code: Key,
     confirmed_by: Key,
     is_reversal: T.bool(),
@@ -91,7 +92,10 @@ export const TooMuchMoney = Norn.refusal(business, { code: "too_much_money", sta
 export const AccountsDiffer = Norn.refusal(business, { code: "accounts_differ", status: "precondition", message: "Both accounts need the same owner and currency, and cannot be the same account." })
 export const WrongParties = Norn.refusal(business, { code: "wrong_parties", status: "precondition", message: "One side of the payment has to own the account, and the other side has to be someone else." })
 export const CardAccount = Norn.refusal(business, { code: "card_account", status: "precondition", message: "This account only tracks gift cards and store credit. No other money goes in or out." })
-export const PaymentUsed = Norn.refusal(business, { code: "payment_used", status: "conflict", message: "This payment was reversed or still settles a claim." })
+export const PaymentUsed = Norn.refusal(business, { code: "payment_used", status: "conflict", message: "This payment was reversed, still settles a claim, or is matched to a bank line, a shipment or the other company's payment." })
+
+export const NotAPair = Norn.refusal(business, { code: "not_a_pair", status: "precondition", message: "These are not the two sides of one payment between two companies." })
+export const NotPaired = Norn.refusal(business, { code: "not_paired", status: "precondition", message: "Both companies keep their books here. Pair the payment sent with the payment received, and use the received one." })
 
 export const openCashAccount = Norn.action(business, {
   id: "open_cash_account",
@@ -138,23 +142,22 @@ export const payAtTill = Norn.action(business, {
   id: "pay_at_till",
   pins: { shift: TillShift, account: CashAccount, provider: Party, receiver: Party },
   produces: { payment: Payment },
-  input: { code: Key, amount: Paid, incoming: T.bool(), is_refund: T.bool() },
-  refusal: [Inactive, ShiftNotOpen, NotTheCashier, WrongParties, NotEnoughMoney, TooMuchMoney],
+  input: { code: Key, amount: Paid, is_refund: T.bool() },
+  refusal: [Inactive, ShiftNotOpen, NotTheCashier, WrongParties, TooMuchMoney],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(!ctx.provider.active || !ctx.receiver.active, Inactive),
       Norn.refuseIf(ctx.shift.status !== "open", ShiftNotOpen),
       Norn.refuseIf(ctx.shift.cashier !== ctx.actor.id, NotTheCashier),
-      Norn.refuseIf(ctx.provider.code === ctx.receiver.code || (ctx.input.incoming ? ctx.receiver.code : ctx.provider.code) !== ctx.account.owner.code, WrongParties),
-      Norn.refuseIf(Norn.declassify(!ctx.input.incoming && ctx.shift.expected < ctx.input.amount, "business.blind_count", "till_has_enough"), NotEnoughMoney),
-      Norn.refuseIf(Norn.declassify(ctx.input.incoming && ctx.shift.expected + ctx.input.amount > most, "business.blind_count", "till_limit"), TooMuchMoney),
+      Norn.refuseIf(ctx.provider.code === ctx.receiver.code || ctx.receiver.code !== ctx.account.owner.code, WrongParties),
+      Norn.refuseIf(Norn.declassify(ctx.shift.expected + ctx.input.amount > most, "business.blind_count", "till_limit"), TooMuchMoney),
     ],
     write: {
-      shift: { expected: ctx.input.incoming ? E.min(ctx.shift.expected + ctx.input.amount, most) : E.max(ctx.shift.expected - ctx.input.amount, noMoney) },
+      shift: { expected: E.min(ctx.shift.expected + ctx.input.amount, most) },
       payment: {
-        provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: ctx.input.incoming,
+        provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: true,
         method: "cash", occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, is_refund: ctx.input.is_refund, allocated: noMoney,
-        source_ref: ctx.input.code, shift_code: ctx.shift.code, confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        source_ref: ctx.input.code, shift_code: ctx.shift.code, confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -164,10 +167,11 @@ export const recordPayment = Norn.action(business, {
   id: "record_payment",
   pins: { account: CashAccount, provider: Party, receiver: Party },
   produces: { payment: Payment },
-  input: { code: Key, amount: Paid, is_refund: T.bool(), method: T.enum(["cash", "card", "transfer", "wallet", "cheque"]), source_ref: T.text({ maxBytes: 160 }) },
-  refusal: [Inactive, MissingValue, ShiftOpen, CardAccount, WrongParties, TooMuchMoney],
+  input: { code: Key, amount: Paid, is_refund: T.bool(), method: T.enum(["cash", "card", "transfer", "wallet", "cheque"]), source_ref: T.text({ maxBytes: 160 }), occurred_at: When },
+  refusal: [NotYet, Inactive, MissingValue, ShiftOpen, CardAccount, WrongParties, TooMuchMoney],
   decide: ctx => ({
     refuse: [
+      Norn.refuseIf(E.orElse(ctx.input.occurred_at, ctx.now) > ctx.now, NotYet),
       Norn.refuseIf(!ctx.account.active || !ctx.provider.active || !ctx.receiver.active, Inactive),
       Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.source_ref)), 0), MissingValue),
       Norn.refuseIf(ctx.account.kind === "till", ShiftOpen),
@@ -179,8 +183,8 @@ export const recordPayment = Norn.action(business, {
       account: { quantity: E.min(ctx.account.quantity + ctx.input.amount, maxQuantity) },
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: true,
-        method: ctx.input.method, occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, is_refund: ctx.input.is_refund, allocated: noMoney,
-        source_ref: ctx.input.source_ref, shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        method: ctx.input.method, occurred_at: E.orElse(ctx.input.occurred_at, ctx.now), quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, is_refund: ctx.input.is_refund, allocated: noMoney,
+        source_ref: ctx.input.source_ref, shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -209,12 +213,12 @@ export const moveMoney = Norn.action(business, {
       sent: {
         provider: ctx.owner, receiver: ctx.owner, resource: ctx.from, code: ctx.input.code, action: "transfer_custody", incoming: false,
         method: "transfer", occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.from.currency, currency_code: ctx.from.currency_code, is_refund: false, allocated: noMoney,
-        account_code: ctx.from.resource_code, source_ref: ctx.input.source_ref, card_code: "", shipment_code: "", shift_code: "", confirmed_by: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        account_code: ctx.from.resource_code, source_ref: ctx.input.source_ref, card_code: "", shipment_code: "", paired_code: "", shift_code: "", confirmed_by: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
       received: {
         provider: ctx.owner, receiver: ctx.owner, resource: ctx.to, code: ctx.input.received_code, action: "transfer_custody", incoming: true,
         method: "transfer", occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.to.currency, currency_code: ctx.to.currency_code, is_refund: false, allocated: noMoney,
-        account_code: ctx.to.resource_code, source_ref: ctx.input.source_ref, card_code: "", shipment_code: "", shift_code: "", confirmed_by: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        account_code: ctx.to.resource_code, source_ref: ctx.input.source_ref, card_code: "", shipment_code: "", paired_code: "", shift_code: "", confirmed_by: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -267,7 +271,7 @@ export const reversePayment = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.source_ref)), 0), E.or(E.eq(E.len(ctx.provider.code), 0), E.eq(E.len(ctx.receiver.code), 0))), MissingValue),
-      Norn.refuseIf(ctx.original.reversed || ctx.original.is_reversal || ctx.original.allocated > noMoney || ctx.original.action !== "transfer_ownership", PaymentUsed),
+      Norn.refuseIf(ctx.original.reversed || ctx.original.is_reversal || ctx.original.allocated > noMoney || ctx.original.confirmed_by !== "" || ctx.original.shipment_code !== "" || ctx.original.paired_code !== "" || ctx.original.action !== "transfer_ownership", PaymentUsed),
       Norn.refuseIf(ctx.account.kind === "till", ShiftOpen),
       Norn.refuseIf(ctx.account.kind === "stored_value", CardAccount),
       Norn.refuseIf(ctx.original.incoming && ctx.account.quantity < ctx.original.quantity, NotEnoughMoney),
@@ -279,8 +283,53 @@ export const reversePayment = Norn.action(business, {
       reversal: {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.account, reverses: ctx.original, code: ctx.input.code, action: "transfer_ownership",
         incoming: !ctx.original.incoming, method: ctx.original.method, occurred_at: ctx.now, quantity: ctx.original.quantity, unit: null, currency: ctx.original.currency, currency_code: ctx.original.currency_code,
-        is_refund: ctx.original.is_refund, allocated: noMoney, source_ref: ctx.input.source_ref, shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", is_reversal: true, reverses_code: ctx.original.code, reversed: false, recorded_by: ctx.actor.id,
+        is_refund: ctx.original.is_refund, allocated: noMoney, source_ref: ctx.input.source_ref, shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", is_reversal: true, reverses_code: ctx.original.code, reversed: false, recorded_by: ctx.actor.id,
       },
     },
+  }),
+})
+
+export const MoneyLeft = Norn.refusal(business, { code: "money_left", status: "precondition", message: "Only an empty account without an open shift can be closed." })
+export const closeCashAccount = Norn.action(business, {
+  id: "close_cash_account",
+  pins: { account: CashAccount },
+  refusal: [Inactive, MoneyLeft],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(!ctx.account.active, Inactive), Norn.refuseIf(ctx.account.quantity > E.dec("0.000000") || ctx.account.current_shift !== "", MoneyLeft)],
+    write: { account: { active: false } },
+  }),
+})
+
+export const placeAccount = Norn.action(business, {
+  id: "place_account",
+  pins: { located_at: Place, account: CashAccount },
+  refusal: [Inactive],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(!ctx.account.active || !ctx.located_at.active, Inactive)],
+    write: { account: { place: ctx.located_at } },
+  }),
+})
+
+export const pairPayments = Norn.action(business, {
+  id: "pair_payments",
+  pins: { sent: Payment, received: Payment },
+  refusal: [PaymentUsed, NotAPair],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(ctx.sent.reversed || ctx.sent.is_reversal || ctx.received.reversed || ctx.received.is_reversal || ctx.sent.allocated > noMoney || ctx.received.allocated > noMoney || ctx.sent.paired_code !== "" || ctx.received.paired_code !== "", PaymentUsed),
+      Norn.refuseIf(ctx.sent.incoming || !ctx.received.incoming || ctx.sent.action !== "transfer_ownership" || ctx.received.action !== "transfer_ownership" || ctx.sent.provider.code !== ctx.received.provider.code || ctx.sent.receiver.code !== ctx.received.receiver.code ||
+        ctx.sent.currency_code !== ctx.received.currency_code || ctx.sent.quantity !== ctx.received.quantity || ctx.sent.is_refund !== ctx.received.is_refund || ctx.sent.method === "stored_value" || ctx.received.method === "stored_value", NotAPair),
+    ],
+    write: { sent: { paired_code: ctx.received.code, allocated: E.round(ctx.sent.quantity, 2, "half_even") }, received: { paired_code: ctx.sent.code } },
+  }),
+})
+
+export const unpairPayments = Norn.action(business, {
+  id: "unpair_payments",
+  pins: { sent: Payment, received: Payment },
+  refusal: [PaymentUsed, NotAPair],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.sent.incoming || ctx.sent.paired_code !== ctx.received.code || ctx.received.paired_code !== ctx.sent.code, NotAPair), Norn.refuseIf(ctx.received.allocated > noMoney, PaymentUsed)],
+    write: { sent: { paired_code: "", allocated: noMoney }, received: { paired_code: "" } },
   }),
 })

@@ -1,8 +1,8 @@
 # Business
 
-One model for how a business runs. It has no separate CRM, ERP, HR or finance parts: an order, its goods, its invoice, its money and its bookkeeping are linked records.
+One model for how a business runs, without separate CRM, ERP, HR or finance parts. An order, its goods, invoice, money and bookkeeping are linked records.
 
-Copy it, change it, and take later versions when you want them. It follows the record coverage and error rules of Mantle, uses UBL ideas for invoices, and anchors every record to the core and canon interfaces.
+Copy it and change it. It follows Mantle's records and error rules, uses UBL ideas for invoices, and anchors every record to the core and canon interfaces.
 
 | File | Holds |
 | --- | --- |
@@ -15,15 +15,20 @@ Copy it, change it, and take later versions when you want them. It follows the r
 | `people` | employment, pay, leave, hours |
 | `equipment`, `planning` | wear and upkeep, requests, work, budgets, readings |
 | `access` | roles, private values, and which steps need a second person |
-| `labels`, `labels-fields` | English and Arabic names. The Arabic still needs a native review |
+| `labels`, `labels-fields` | English and Arabic names. The Arabic needs a native review |
 
-Costs, pay, contact details and blind counts are private values. The books are the exception: a cost or a pay total that someone states for posting is open to everyone who can read the books.
+Costs, pay, contact details and the expected cash in a till are private. Stock counts show what is expected. Everyone who reads the books sees the costs and pay totals stated for posting.
 
-`coverage.json` lists every Mantle record type and where it went. `edge-cases.json` lists every Mantle error rule and what stops it here. Both also name what is still missing.
+`coverage.json` lists every Mantle record type, `edge-cases.json` every Mantle error rule. Both name what is still missing.
 
-Rename things in your own `tenant` lexicon, not in the model. Add your own fields to a record with an object type extension, not a copy of the record.
+- An invoice holds up to 95 lines and 5 tax groups. Money has two decimals.
+- Goods that move without an order need an approved stock slip.
+- Between your own companies, use one sale order. The buyer takes in what arrived.
+- Hours are entered in order.
 
-Country rules for tax, pay and insurance belong in a country pack. Bank files, card providers and carriers belong in connectors.
+Rename things in your own `tenant` lexicon, not in the model. Add fields with an object type extension, not a copy of the record.
+
+Country rules for tax and pay belong in a country pack. Banks, card providers and carriers belong in connectors.
 
 ```sh
 norn check

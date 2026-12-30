@@ -20,7 +20,8 @@ export const Shipment = Norn.object(business, {
     ship_to: T.protected(contact, T.text({ maxBytes: 480 })),
     tracking_code: Key,
     packages: T.int({ lo: 1, hi: 1000 }),
-    weight_grams: T.int({ lo: 0, hi: 1000000000 }),
+    weight: T.decimal({ scale: 6, lo: "0.000000", hi: "1000000000.000000" }),
+    weight_unit: T.text({ maxBytes: 32 }),
     contents: T.int({ lo: 0, hi: 10000 }),
     collect_amount: Collected,
     currency: T.currency(),
@@ -49,17 +50,17 @@ export const openShipment = Norn.action(business, {
   id: "open_shipment",
   pins: { order: Order, carrier: Party },
   produces: { shipment: Shipment },
-  input: { code: Key, ship_to: T.text({ maxBytes: 480 }), packages: Shipment.properties.packages, weight_grams: Shipment.properties.weight_grams, collect_amount: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00" }) },
+  input: { code: Key, ship_to: T.text({ maxBytes: 480 }), packages: Shipment.properties.packages, weight: Shipment.properties.weight, weight_unit: Shipment.properties.weight_unit, collect_amount: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00" }) },
   refusal: [MissingValue, Inactive, NotThisOrder],
   decide: ctx => ({
     refuse: [
-      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.code)), 0) || E.eq(E.len(E.trim(ctx.input.ship_to)), 0), MissingValue),
+      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.code)), 0) || E.eq(E.len(E.trim(ctx.input.ship_to)), 0) || (ctx.input.weight > E.dec("0.000000") && E.len(E.trim(ctx.input.weight_unit)) === 0), MissingValue),
       Norn.refuseIf(!ctx.carrier.active, Inactive),
       Norn.refuseIf(ctx.order.kind !== "sale" || (ctx.order.status !== "promised" && ctx.order.status !== "fulfilled"), NotThisOrder),
     ],
     write: { shipment: {
       order: ctx.order, carrier: ctx.carrier, code: ctx.input.code, order_code: ctx.order.code, carrier_code: ctx.carrier.code, ship_to: ctx.input.ship_to, tracking_code: "",
-      packages: ctx.input.packages, weight_grams: ctx.input.weight_grams, contents: 0, collect_amount: ctx.input.collect_amount, currency: ctx.order.currency_code, collected_by: "",
+      packages: ctx.input.packages, weight: ctx.input.weight, weight_unit: ctx.input.weight_unit, contents: 0, collect_amount: ctx.input.collect_amount, currency: ctx.order.currency_code, collected_by: "",
       shipped_at: null, ended_at: null, closing_reason: "", packed_by: ctx.actor.id, status: "packing",
     } },
   }),
@@ -88,8 +89,8 @@ export const unpackGoods = Norn.action(business, {
   refusal: [ShipmentClosed, NotThePacker, NotThisOrder],
   decide: ctx => ({
     refuse: [
-      Norn.refuseIf(ctx.shipment.status !== "packing", ShipmentClosed),
-      Norn.refuseIf(ctx.shipment.packed_by !== ctx.actor.id, NotThePacker),
+      Norn.refuseIf(ctx.shipment.status !== "packing" && ctx.shipment.status !== "failed", ShipmentClosed),
+      Norn.refuseIf(ctx.shipment.status === "packing" && ctx.shipment.packed_by !== ctx.actor.id, NotThePacker),
       Norn.refuseIf(ctx.movement.shipment_code !== ctx.shipment.code, NotThisOrder),
     ],
     write: { shipment: { contents: E.max(ctx.shipment.contents - 1, 0) }, movement: { shipment_code: "" } },

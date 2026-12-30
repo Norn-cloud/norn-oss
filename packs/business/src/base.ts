@@ -28,5 +28,8 @@ export const Actor = T.text({ maxBytes: 256 })
 export const Moment = T.named("iso8601.timestamp", T.instant())
 export const Valuation = T.option(T.enum(["fifo", "moving_average"]))
 
+export const When = T.option(T.instant())
+
+export const NotYet = Norn.refusal(business, { code: "not_yet", status: "invalid", message: "This has not happened yet." })
 export const MissingValue = Norn.refusal(business, { code: "missing_value", status: "invalid", message: "A required value is empty." })
 export const Inactive = Norn.refusal(business, { code: "inactive", status: "conflict", message: "This record is no longer in use." })

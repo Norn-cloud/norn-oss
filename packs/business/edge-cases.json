@@ -570,8 +570,11 @@
   {
    "operation": "mantle.account.PaymentMethodServices.delete#PaymentMethod",
    "says": "Payment method ${paymentMethodId} has active payments and will be deleted once completed",
-   "state": "out",
-   "why": "Accounts are switched off, never deleted."
+   "state": "handled",
+   "in": [
+    "close_cash_account"
+   ],
+   "why": "An account is closed when it is empty. It is never deleted."
   },
   {
    "operation": "mantle.account.PaymentMethodServices.check#PartyPaymentMethod",
@@ -957,10 +960,8 @@
   {
    "operation": "mantle.humanres.EmploymentServices.create#Employment",
    "says": "Position ${emplPosition.description} is not valid for ${orgName}",
-   "state": "handled",
-   "in": [
-    "hire"
-   ]
+   "state": "later",
+   "why": "A position is free text. There is no list of positions per company."
   },
   {
    "operation": "mantle.humanres.EmploymentServices.update#Employment",
@@ -974,10 +975,8 @@
   {
    "operation": "mantle.humanres.EmploymentServices.update#Employment",
    "says": "Position ${emplPosition.description} is not valid for ${orgName}",
-   "state": "handled",
-   "in": [
-    "change_post"
-   ]
+   "state": "later",
+   "why": "A position is free text. There is no list of positions per company."
   },
   {
    "operation": "mantle.humanres.EmploymentServices.delete#Employment",
@@ -1037,10 +1036,8 @@
   {
    "operation": "mantle.humanres.PayrollServices.reopen#PayrollPeriod",
    "says": "Found ${approvedCount} invoices in Approved or later status, cannot re-open period",
-   "state": "handled",
-   "in": [
-    "approve_run"
-   ]
+   "state": "impossible",
+   "why": "An approved pay run never goes back to open."
   },
   {
    "operation": "mantle.humanres.PayrollServices.process#EmploymentPay",
@@ -1350,8 +1347,14 @@
   {
    "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
    "says": "Not posting transaction ${acctgTransId}, time period closed ${ec.resource.expand('TimePeriodNameTemplate','',timePeriod)}.",
-   "state": "impossible",
-   "why": "Nobody can post into a closed period, not even with a special right."
+   "state": "handled",
+   "in": [
+    "post_movement",
+    "post_payment",
+    "post_invoice_line",
+    "post_allocation"
+   ],
+   "why": "Every posting action checks the period."
   },
   {
    "operation": "mantle.ledger.LedgerServices.post#AcctgTrans",
@@ -1425,8 +1428,7 @@
    "says": "Not reversing transaction ${acctgTransId}, already reversed by transaction ${acctgTrans.reversedByAcctgTransId}",
    "state": "handled",
    "in": [
-    "post_release",
-    "reopen_period"
+    "post_release"
    ]
   },
   {
@@ -1485,8 +1487,10 @@
    "says": "Fiscal Period Reopen permission required",
    "state": "handled",
    "in": [
-    "reopen_period"
-   ]
+    "reopen_period",
+    "reopen_first_period"
+   ],
+   "why": "The person who closed a period cannot reopen it."
   },
   {
    "operation": "mantle.ledger.LedgerServices.reopen#FinancialTimePeriod",
@@ -1679,38 +1683,26 @@
   {
    "operation": "mantle.order.OrderServices.check#AvailableInventory",
    "says": "OrderInventoryNotAvailable",
-   "state": "handled",
-   "in": [
-    "hold_stock",
-    "deliver_sale"
-   ]
+   "state": "later",
+   "why": "Delivery refuses goods that are not there. Ordering does not check stock yet."
   },
   {
    "operation": "mantle.order.OrderServices.check#AvailableInventory",
    "says": "Inventory not available, not updating order ${orderId}:${orderPartSeqId} product ${productId} for quantity ${quantity}",
-   "state": "handled",
-   "in": [
-    "hold_stock",
-    "deliver_sale"
-   ]
+   "state": "later",
+   "why": "Delivery refuses goods that are not there. Ordering does not check stock yet."
   },
   {
    "operation": "mantle.order.OrderServices.check#AvailableInventory",
    "says": "OrderInventoryInsufficient",
-   "state": "handled",
-   "in": [
-    "hold_stock",
-    "deliver_sale"
-   ]
+   "state": "later",
+   "why": "Delivery refuses goods that are not there. Ordering does not check stock yet."
   },
   {
    "operation": "mantle.order.OrderServices.check#AvailableInventory",
    "says": "Inventory insufficient, not updating order ${orderId}:${orderPartSeqId} product ${productId} for quantity ${quantity}",
-   "state": "handled",
-   "in": [
-    "hold_stock",
-    "deliver_sale"
-   ]
+   "state": "later",
+   "why": "Delivery refuses goods that are not there. Ordering does not check stock yet."
   },
   {
    "operation": "mantle.order.OrderServices.set#OrderBillingShippingInfo",
@@ -1727,29 +1719,20 @@
   {
    "operation": "mantle.order.OrderServices.place#Order",
    "says": "OrderInventoryNotAvailable",
-   "state": "handled",
-   "in": [
-    "hold_stock",
-    "deliver_sale"
-   ]
+   "state": "later",
+   "why": "Delivery refuses goods that are not there. Ordering does not check stock yet."
   },
   {
    "operation": "mantle.order.OrderServices.place#Order",
    "says": "OrderInventoryInsufficient",
-   "state": "handled",
-   "in": [
-    "hold_stock",
-    "deliver_sale"
-   ]
+   "state": "later",
+   "why": "Delivery refuses goods that are not there. Ordering does not check stock yet."
   },
   {
    "operation": "mantle.order.OrderServices.place#Order",
    "says": "Inventory required but not all available, not placing order ${orderId}",
-   "state": "handled",
-   "in": [
-    "hold_stock",
-    "deliver_sale"
-   ]
+   "state": "later",
+   "why": "Delivery refuses goods that are not there. Ordering does not check stock yet."
   },
   {
    "operation": "mantle.order.OrderServices.approve#Order",
@@ -1938,18 +1921,14 @@
   {
    "operation": "mantle.order.OrderServices.create#PurchaseRequestOrder",
    "says": "Request ${requestId} has no Facility set.",
-   "state": "handled",
-   "in": [
-    "resolve_request"
-   ]
+   "state": "later",
+   "why": "A request names one item. It has no place and no supplier."
   },
   {
    "operation": "mantle.order.OrderServices.create#PurchaseRequestOrder",
    "says": "No Supplier set on item ${requestItem.requestItemSeqId} for Request ${requestId}",
-   "state": "handled",
-   "in": [
-    "resolve_request"
-   ]
+   "state": "later",
+   "why": "A request names one item. It has no place and no supplier."
   },
   {
    "operation": "mantle.order.OrderTestServices.generate#TestOrders",
@@ -2088,18 +2067,14 @@
   {
    "operation": "mantle.other.BudgetServices.store#BudgetItemsSubPeriods",
    "says": "Budget must have a Time Period and a Sub-Period Type",
-   "state": "handled",
-   "in": [
-    "propose_budget"
-   ]
+   "state": "later",
+   "why": "A budget covers one period. It is not split into shorter ones."
   },
   {
    "operation": "mantle.other.BudgetServices.store#BudgetItemDetailsSubPeriods",
    "says": "Budget must have a Time Period and a Sub-Period Type",
-   "state": "handled",
-   "in": [
-    "propose_budget"
-   ]
+   "state": "later",
+   "why": "A budget covers one period. It is not split into shorter ones."
   },
   {
    "operation": "mantle.party.ContactServices.update#PartyPostalAddress",
@@ -2393,8 +2368,8 @@
    "says": "For reservation ${assetReservation.assetReservationId} tried to issue quantity ${quantity} which is greater than quantity not issued ${assetReservation.quantityNotIssued} for the reservation",
    "state": "handled",
    "in": [
-    "release_hold",
-    "deliver_sale"
+    "deliver_held",
+    "release_hold"
    ]
   },
   {
@@ -2402,8 +2377,8 @@
    "says": "For reservation ${assetReservation.assetReservationId} tried to issue quantity ${quantity} which is greater than quantity on hand ${asset.quantityOnHandTotal} for asset ${asset.assetId}",
    "state": "handled",
    "in": [
-    "release_hold",
-    "deliver_sale"
+    "deliver_held",
+    "release_hold"
    ]
   },
   {
@@ -2433,8 +2408,12 @@
   {
    "operation": "mantle.product.AssetServices.issue#Asset",
    "says": "Unable to issue ${quantityRemaining} out of quantity requested ${quantity}, insufficient inventory on hand for shipment ${shipmentId}",
-   "state": "impossible",
-   "why": "The engine refuses an action whose record does not exist."
+   "state": "handled",
+   "in": [
+    "deliver_sale",
+    "deliver_held",
+    "issue_stock"
+   ]
   },
   {
    "operation": "mantle.product.AssetServices.issue#Asset",
@@ -2703,14 +2682,14 @@
   {
    "operation": "mantle.product.ProductServices.create#ProductFeature",
    "says": "Feature ${existingList[0].description} of type ${typeEnum?.description ?: productFeatureTypeEnumId} already exists",
-   "state": "impossible",
-   "why": "Codes are unique."
+   "state": "later",
+   "why": "Features of an item are not there yet."
   },
   {
    "operation": "mantle.product.ProductServices.apply#ProductFeatures",
    "says": "Feature ${ec.resource.expand('ProductFeatureNameTemplate','',productFeature)} already applied",
-   "state": "impossible",
-   "why": "Codes are unique."
+   "state": "later",
+   "why": "Features of an item are not there yet."
   },
   {
    "operation": "mantle.product.ProductServices.add#ProductsToCategory",
@@ -2901,16 +2880,19 @@
    "says": "Order ${orderId} part ${orderPartSeqId} has no shippable product items (type asset or asset use)",
    "state": "handled",
    "in": [
-    "open_shipment"
-   ]
+    "pack_goods",
+    "ship_out"
+   ],
+   "why": "Only delivered goods can be packed, and an empty shipment cannot leave."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.create#OrderPartShipment",
    "says": "Order ${orderId} part ${orderPartSeqId} is already on shipments ${activeShipmentIds}",
    "state": "handled",
    "in": [
-    "open_shipment"
-   ]
+    "pack_goods"
+   ],
+   "why": "One order can have several shipments. Each delivery is packed once."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.add#OrderPartToShipment",
@@ -3041,21 +3023,16 @@
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
    "says": "Reservation order item [${assetReservation.orderId}:${assetReservation.orderItemSeqId}] does not match shipment item source order item [${shipmentItemSource.orderId}:${shipmentItemSource.orderItemSeqI",
-   "state": "handled",
-   "in": [
-    "pack_goods",
-    "unpack_goods",
-    "cancel_shipment"
-   ]
+   "state": "later",
+   "why": "A hold names the customer, not the order line."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentItemSource",
    "says": "Quantity specified (${quantity}) is greater than quantity not issued (${assetReservation.quantityNotIssued}) on reservation [${assetReservationId}], not packing",
    "state": "handled",
    "in": [
-    "pack_goods",
-    "unpack_goods",
-    "cancel_shipment"
+    "deliver_held",
+    "pack_goods"
    ]
   },
   {
@@ -3122,27 +3099,27 @@
    "says": "No assembly product found for component ${ec.resource.expand('ProductNameTemplate', null, componentProduct)} on Shipment ${shipmentId}",
    "state": "handled",
    "in": [
-    "finish_production",
     "use_material"
-   ]
+   ],
+   "why": "A material must be in the recipe of the product."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
    "says": "Assembly product ${ec.resource.expand('ProductNameTemplate', null, assemblyProduct)} not found on Shipment ${shipmentId}",
    "state": "handled",
    "in": [
-    "finish_production",
     "use_material"
-   ]
+   ],
+   "why": "A material must be in the recipe of the product."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
    "says": "Product ${ec.resource.expand('ProductNameTemplate', null, componentProduct)} is not a component of assembly product ${ec.resource.expand('ProductNameTemplate', null, assemblyProduct)}",
    "state": "handled",
    "in": [
-    "finish_production",
     "use_material"
-   ]
+   ],
+   "why": "A material must be in the recipe of the product."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.pack#ShipmentAssemblyComponent",
@@ -3342,10 +3319,8 @@
   {
    "operation": "mantle.shipment.ShipmentServices.cancel#Shipment",
    "says": "Incoming shipment ${shipmentId} has items already received, cannot cancel.",
-   "state": "handled",
-   "in": [
-    "cancel_shipment"
-   ]
+   "state": "impossible",
+   "why": "Shipments only go out. Goods that come in are receipts."
   },
   {
    "operation": "mantle.shipment.ShipmentServices.cancel#Shipment",
@@ -3521,7 +3496,8 @@
    "state": "handled",
    "in": [
     "enter_time"
-   ]
+   ],
+   "why": "The day must be inside the employment. The person record itself is not checked."
   },
   {
    "operation": "mantle.work.TimeServices.store#TimeEntry",
@@ -3548,8 +3524,10 @@
    "says": "Cannot delete time entry ${timeEntryId}. It has already been invoiced.",
    "state": "handled",
    "in": [
+    "bill_time",
     "refuse_time"
-   ]
+   ],
+   "why": "Billed hours are already accepted, and accepted hours cannot be refused."
   },
   {
    "operation": "mantle.work.TimeServices.delete#TimeEntry",
@@ -3633,29 +3611,20 @@
   {
    "operation": "mantle.work.WorkEffortServices.delete#WorkEffort",
    "says": "Cannot delete work effort ${workEffortId}. Found Time Entries.",
-   "state": "handled",
-   "in": [
-    "close_work",
-    "close_part"
-   ]
+   "state": "impossible",
+   "why": "Work is closed with an outcome. It is never deleted."
   },
   {
    "operation": "mantle.work.WorkEffortServices.delete#WorkEffort",
    "says": "Cannot delete work effort ${workEffortId}. Found Work Efforty Parties.",
-   "state": "handled",
-   "in": [
-    "close_work",
-    "close_part"
-   ]
+   "state": "impossible",
+   "why": "Work is closed with an outcome. It is never deleted."
   },
   {
    "operation": "mantle.work.WorkEffortServices.delete#WorkEffort",
    "says": "Cannot delete work effort ${workEffortId}. Found ${relatedValue.getEntityNamePretty()}.",
-   "state": "handled",
-   "in": [
-    "close_work",
-    "close_part"
-   ]
+   "state": "impossible",
+   "why": "Work is closed with an outcome. It is never deleted."
   }
  ]
 }

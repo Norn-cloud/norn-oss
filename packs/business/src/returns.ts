@@ -120,7 +120,7 @@ export const receiveReturn = Norn.action(business, {
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, code: ctx.input.code, action: "transfer_ownership", reason: "customer_return",
           incoming: true, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null, moved_cost: back, cost_currency: ctx.stock.cost_currency,
-          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, order_code: ctx.goods_return.order_code, shipment_code: "", recorded_by: ctx.actor.id,
+          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: "", weight: zero, order_code: ctx.goods_return.order_code, shipment_code: "", recorded_by: ctx.actor.id,
         },
       },
     }
@@ -151,7 +151,7 @@ export const sendReturn = Norn.action(business, {
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, code: ctx.input.code, action: "transfer_ownership", reason: "supplier_return",
           incoming: false, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null, moved_cost: taken, cost_currency: ctx.stock.cost_currency,
-          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, order_code: ctx.goods_return.order_code, shipment_code: "", recorded_by: ctx.actor.id,
+          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: "", weight: zero, order_code: ctx.goods_return.order_code, shipment_code: "", recorded_by: ctx.actor.id,
         },
       },
     }
@@ -212,11 +212,11 @@ export const issueReturnCredit = Norn.action(business, {
       Norn.refuseIf(ctx.invoice.creditor.code !== ctx.goods_return.provider.code || ctx.invoice.debtor.code !== ctx.goods_return.receiver.code || ctx.invoice.currency_code !== ctx.goods_return.currency_code ||
         ctx.invoice.returns_code !== ctx.goods_return.code || (ctx.original.order_code !== "" && ctx.original.order_code !== ctx.goods_return.order_code), LineMismatch),
       Norn.refuseIf(ctx.invoice.net_total * ctx.goods_return.quantity > ctx.goods_return.amount * ctx.goods_return.accepted, NotReturnable),
-      Norn.refuseIf(ctx.original.credited_amount + ctx.invoice.amount > ctx.original.amount, MoreThanAgreed),
+      Norn.refuseIf(ctx.original.credited_amount + ctx.invoice.amount > ctx.original.amount || ctx.original.credited_tax + ctx.invoice.tax_total > ctx.original.tax_total || ctx.original.credited_amount + ctx.invoice.net_total > ctx.original.net_total + ctx.original.credited_tax, MoreThanAgreed),
     ],
     write: {
       invoice: { status: "issued", issued_by: ctx.actor.id, corrects: ctx.original },
-      original: { credited_amount: E.round(ctx.original.credited_amount + ctx.invoice.amount, 2, "half_even") },
+      original: { credited_amount: E.round(ctx.original.credited_amount + ctx.invoice.amount, 2, "half_even"), credited_tax: ctx.original.credited_tax + ctx.invoice.tax_total },
       goods_return: { settled_by: ctx.invoice.code },
     },
   }),
@@ -228,10 +228,10 @@ export const settleWithOrder = Norn.action(business, {
   refusal: [AlreadySettled, LineMismatch],
   decide: ctx => ({
     refuse: [
-      Norn.refuseIf(ctx.goods_return.status !== "fulfilled" || ctx.goods_return.settled_by !== "" || ctx.goods_return.wanted !== "replacement", AlreadySettled),
+      Norn.refuseIf(ctx.goods_return.status !== "fulfilled" || ctx.goods_return.settled_by !== "" || ctx.goods_return.wanted !== "replacement" || ctx.replacement.settles_code !== "", AlreadySettled),
       Norn.refuseIf(ctx.replacement.kind !== ctx.goods_return.kind || ctx.replacement.code === ctx.goods_return.order_code || ctx.replacement.provider.code !== ctx.goods_return.receiver.code ||
         ctx.replacement.receiver.code !== ctx.goods_return.provider.code || (ctx.replacement.status !== "promised" && ctx.replacement.status !== "fulfilled"), LineMismatch),
     ],
-    write: { goods_return: { settled_by: ctx.replacement.code } },
+    write: { goods_return: { settled_by: ctx.replacement.code }, replacement: { settles_code: ctx.goods_return.code } },
   }),
 })

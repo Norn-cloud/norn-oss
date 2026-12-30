@@ -19,6 +19,7 @@ export const Equipment = Norn.object(business, {
     resource_code: Code,
     display_name: Name,
     serial_code: Key,
+    serial_slot: Key,
     quantity: Quantity,
     unit: T.option(Unit),
     currency: T.option(T.named("core.code", T.currency())),
@@ -39,13 +40,13 @@ export const Equipment = Norn.object(business, {
     registered_by: Actor,
   },
   links: { owner: T.link(Party, "one"), custodian: T.link(Party, "one"), place: T.link(Place, "one") },
-  unique: [["resource_code"], ["serial_code", "resource_code"]],
+  unique: [["resource_code"], ["owner_code", "serial_code", "serial_slot"]],
   invariants: { not_overworn: row => row.worn + row.end_worth <= row.price },
   lifecycle: { states: ["in_use", "disposed"], initial: "in_use", endings: { disposed: "completed" } },
 })
 
 export const EquipmentGone = Norn.refusal(business, { code: "equipment_gone", status: "conflict", message: "This equipment was already disposed of." })
-export const ValuesWrong = Norn.refusal(business, { code: "values_wrong", status: "invalid", message: "What it is worth at the end cannot be more than its price." })
+export const ValuesWrong = Norn.refusal(business, { code: "values_wrong", status: "invalid", message: "What it is worth at the end cannot be more than its price, and insurance cannot end before it was bought." })
 export const FullyWorn = Norn.refusal(business, { code: "fully_worn", status: "precondition", message: "There is nothing left to write down, or this period is not one month, is done, closed or has not started." })
 
 export const registerEquipment = Norn.action(business, {
@@ -64,7 +65,7 @@ export const registerEquipment = Norn.action(business, {
       Norn.refuseIf(ctx.input.end_worth > ctx.input.price, ValuesWrong),
     ],
     write: { equipment: {
-      owner: ctx.owner, custodian: ctx.custodian, place: ctx.place, resource_code: ctx.input.code, display_name: ctx.input.display_name, serial_code: ctx.input.serial_code,
+      owner: ctx.owner, custodian: ctx.custodian, place: ctx.place, resource_code: ctx.input.code, display_name: ctx.input.display_name, serial_code: ctx.input.serial_code, serial_slot: E.if(ctx.input.serial_code === "", ctx.input.code, ""),
       quantity: E.round(ctx.input.price, 6, "half_even"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, valuation_method: null, price: ctx.input.price, worn: E.dec("0.00"),
       end_worth: ctx.input.end_worth, life_months: ctx.input.life_months, months_done: 0, last_period: "", worn_until: ctx.input.acquired_on, acquired_on: ctx.input.acquired_on, insured_until: null, meter: ctx.input.meter,
       meter_unit: ctx.input.meter_unit, owner_code: ctx.owner.code, registered_by: ctx.actor.id, status: "in_use",
@@ -131,7 +132,7 @@ export const disposeEquipment = Norn.action(business, {
   decide: ctx => ({
     refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.reason)) === 0, MissingValue), Norn.refuseIf(ctx.equipment.status !== "in_use", EquipmentGone)],
     write: {
-      equipment: { status: "disposed" },
+      equipment: { status: "disposed", quantity: noWorth, serial_slot: ctx.equipment.resource_code },
       worn_part: {
         observation_id: ctx.input.code, source_system: "equipment", source_record: ctx.input.code, occurred_at: ctx.now, observed_at: ctx.now, observable_property: "worn", payload_digest: ctx.equipment.resource_code,
         amount: E.round(ctx.equipment.worn, 6, "half_even"), currency_code: ctx.equipment.currency_code, stated_by: ctx.actor.id, owner_code: ctx.equipment.owner_code, item_code: ctx.equipment.resource_code,
@@ -202,5 +203,16 @@ export const skipUpkeep = Norn.action(business, {
   decide: ctx => ({
     refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.note)) === 0, MissingValue), Norn.refuseIf(ctx.upkeep.phase !== "planned", UpkeepClosed)],
     write: { upkeep: { phase: "skipped", note: ctx.input.note } },
+  }),
+})
+
+export const insureEquipment = Norn.action(business, {
+  id: "insure_equipment",
+  pins: { equipment: Equipment },
+  input: { insured_until: T.date() },
+  refusal: [EquipmentGone, ValuesWrong],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.equipment.status !== "in_use", EquipmentGone), Norn.refuseIf(ctx.input.insured_until < ctx.equipment.acquired_on, ValuesWrong)],
+    write: { equipment: { insured_until: ctx.input.insured_until } },
   }),
 })

@@ -1,6 +1,6 @@
 import { E, Norn, T } from "@norn/authoring/v2"
-import { Actor, business, Code, Inactive, Key, MissingValue, Moment, Quantity, Unit } from "./base.ts"
-import { CashAccount, NotEnoughMoney, Payment } from "./cash.ts"
+import { Actor, business, Code, Inactive, Key, MissingValue, Moment, NotYet, Quantity, Unit, When } from "./base.ts"
+import { CashAccount, NotEnoughMoney, NotTheCashier, Payment, ShiftNotOpen, ShiftOpen, TillShift } from "./cash.ts"
 import { Party } from "./parties.ts"
 
 export const Payout = Norn.object(business, {
@@ -45,8 +45,8 @@ export const requestPayout = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || (ctx.input.reason === "other" ? E.len(E.trim(ctx.input.note)) === 0 : E.len(E.trim(ctx.input.pays_code)) === 0), MissingValue),
-      Norn.refuseIf(!ctx.receiver.active || !ctx.account.active, Inactive),
-      Norn.refuseIf(ctx.account.owner.code !== ctx.provider.code || ctx.provider.code === ctx.receiver.code || ctx.account.kind === "till" || ctx.account.kind === "stored_value", PayoutMismatch),
+      Norn.refuseIf(!ctx.provider.active || !ctx.receiver.active || !ctx.account.active, Inactive),
+      Norn.refuseIf(ctx.account.owner.code !== ctx.provider.code || ctx.provider.code === ctx.receiver.code || ctx.account.kind === "stored_value", PayoutMismatch),
     ],
     write: { payout: {
       provider: ctx.provider, receiver: ctx.receiver, account: ctx.account, code: ctx.input.code, account_code: ctx.account.resource_code, reason: ctx.input.reason, pays_code: ctx.input.pays_code,
@@ -80,11 +80,13 @@ export const sendPayout = Norn.action(business, {
   id: "send_payout",
   pins: { payout: Payout, account: CashAccount, provider: Party, receiver: Party },
   produces: { payment: Payment },
-  input: { code: Key, method: T.enum(["cash", "transfer", "wallet", "cheque"]), source_ref: T.text({ maxBytes: 160 }) },
-  refusal: [MissingValue, PayoutNotOpen, PayoutMismatch, NotEnoughMoney],
+  input: { code: Key, method: T.enum(["cash", "transfer", "wallet", "cheque"]), source_ref: T.text({ maxBytes: 160 }), occurred_at: When },
+  refusal: [NotYet, MissingValue, ShiftOpen, PayoutNotOpen, PayoutMismatch, NotEnoughMoney],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.source_ref)) === 0, MissingValue),
+      Norn.refuseIf(E.orElse(ctx.input.occurred_at, ctx.now) > ctx.now, NotYet),
+      Norn.refuseIf(ctx.account.kind === "till", ShiftOpen),
       Norn.refuseIf(ctx.payout.status !== "promised", PayoutNotOpen),
       Norn.refuseIf(ctx.account.resource_code !== ctx.payout.account_code || !ctx.account.active || !ctx.receiver.active || ctx.provider.code !== ctx.payout.provider.code || ctx.receiver.code !== ctx.payout.receiver.code, PayoutMismatch),
       Norn.refuseIf(ctx.account.quantity < ctx.payout.quantity, NotEnoughMoney),
@@ -93,9 +95,36 @@ export const sendPayout = Norn.action(business, {
       payout: { status: "fulfilled", payment_code: ctx.input.code },
       account: { quantity: E.max(ctx.account.quantity - ctx.payout.quantity, E.dec("0.000000")) },
       payment: {
-        provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: ctx.input.method, occurred_at: ctx.now,
+        provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: ctx.input.method, occurred_at: E.orElse(ctx.input.occurred_at, ctx.now),
         quantity: ctx.payout.quantity, unit: null, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: ctx.payout.reason === "refund", allocated: E.dec("0.00"), source_ref: ctx.input.source_ref,
-        shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+      },
+    },
+  }),
+})
+
+export const payOutAtTill = Norn.action(business, {
+  id: "pay_out_at_till",
+  pins: { payout: Payout, shift: TillShift, account: CashAccount, provider: Party, receiver: Party },
+  produces: { payment: Payment },
+  input: { code: Key },
+  refusal: [MissingValue, PayoutNotOpen, ShiftNotOpen, NotTheCashier, PayoutMismatch, NotEnoughMoney],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
+      Norn.refuseIf(ctx.payout.status !== "promised", PayoutNotOpen),
+      Norn.refuseIf(ctx.shift.status !== "open", ShiftNotOpen),
+      Norn.refuseIf(ctx.shift.cashier !== ctx.actor.id, NotTheCashier),
+      Norn.refuseIf(ctx.shift.account_code !== ctx.payout.account_code || ctx.account.resource_code !== ctx.payout.account_code || !ctx.receiver.active || ctx.provider.code !== ctx.payout.provider.code || ctx.receiver.code !== ctx.payout.receiver.code, PayoutMismatch),
+      Norn.refuseIf(Norn.declassify(ctx.shift.expected < ctx.payout.quantity, "business.blind_count", "till_has_enough"), NotEnoughMoney),
+    ],
+    write: {
+      payout: { status: "fulfilled", payment_code: ctx.input.code },
+      shift: { expected: E.max(E.round(ctx.shift.expected - ctx.payout.quantity, 2, "half_even"), E.dec("0.00")) },
+      payment: {
+        provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: "cash", occurred_at: ctx.now,
+        quantity: ctx.payout.quantity, unit: null, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: ctx.payout.reason === "refund", allocated: E.dec("0.00"), source_ref: ctx.input.code,
+        shift_code: ctx.shift.code, confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),

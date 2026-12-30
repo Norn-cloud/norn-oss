@@ -195,6 +195,7 @@
      "payment": "y0"
     },
     "input": {
+     "occurred_at": null,
      "code": "y0",
      "amount": "5000",
      "is_refund": false,
@@ -275,6 +276,7 @@
      "payment": "y1"
     },
     "input": {
+     "occurred_at": null,
      "code": "y1",
      "method": "transfer",
      "source_ref": "y1"
@@ -353,6 +355,7 @@
      "payment": "y2"
     },
     "input": {
+     "occurred_at": null,
      "code": "y2",
      "method": "transfer",
      "source_ref": "y2"
@@ -570,6 +573,7 @@
      "payment": "y3"
     },
     "input": {
+     "occurred_at": null,
      "code": "y3",
      "amount": "400",
      "is_refund": false,
@@ -599,6 +603,7 @@
      "payment": "y4"
     },
     "input": {
+     "occurred_at": null,
      "code": "y4",
      "amount": "700",
      "is_refund": false,
@@ -1443,6 +1448,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 1,
        "category": "O",
        "rate_bps": 0,
        "base": "100.00",
@@ -1523,6 +1529,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 1,
        "category": "O",
        "rate_bps": 0,
        "base": "80.00",
@@ -1905,6 +1912,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 1,
        "category": "O",
        "rate_bps": 0,
        "base": "20.00",
@@ -2751,6 +2759,453 @@
    },
    "expect": {
     "refusalCode": "business.card_not_usable"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "90-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "sister",
+     "payout": "o-v1"
+    },
+    "input": {
+     "code": "o-v1",
+     "reason": "bill",
+     "pays_code": "v1",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "50"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "91-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-v1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.send_payout",
+   "idempotencyKey": "92-send_payout",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "sister",
+     "payout": "o-v1",
+     "payment": "v1"
+    },
+    "input": {
+     "occurred_at": null,
+     "code": "v1",
+     "method": "transfer",
+     "source_ref": "v1"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.record_debt",
+   "idempotencyKey": "93-record_debt",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payment": "v1",
+     "creditor": "firm",
+     "debtor": "sister",
+     "debt": "vd",
+     "allocation": "vd"
+    },
+    "input": {
+     "code": "vd",
+     "kind": "between_companies",
+     "amount": "50",
+     "instalment": "0",
+     "due_date": "2027-06-01",
+     "note": ""
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.void_debt",
+   "idempotencyKey": "94-void_debt",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "allocation": "vd",
+     "payment": "v1",
+     "debt": "vd"
+    },
+    "input": {
+     "reason": "typed twice"
+    }
+   },
+   "expect": {
+    "refusalCode": "action.permission_denied"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.void_debt",
+   "idempotencyKey": "95-void_debt",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "allocation": "vd",
+     "payment": "v1",
+     "debt": "vd"
+    },
+    "input": {
+     "reason": " "
+    }
+   },
+   "expect": {
+    "refusalCode": "business.missing_value"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.void_debt",
+   "idempotencyKey": "96-void_debt",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "allocation": "vd",
+     "payment": "v1",
+     "debt": "vd"
+    },
+    "input": {
+     "reason": "typed twice"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.void_debt",
+   "idempotencyKey": "97-void_debt",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "allocation": "vd",
+     "payment": "v1",
+     "debt": "vd"
+    },
+    "input": {
+     "reason": "typed twice"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_usable"
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Debt",
+   "id": "vd",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "voided": true
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Payment",
+   "id": "v1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "allocated": 0
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.repay_debt",
+   "idempotencyKey": "98-repay_debt",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "debt": "vd",
+     "payment": "y4",
+     "allocation": "v2"
+    },
+    "input": {
+     "code": "v2",
+     "amount": "1"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_usable"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.record_outside",
+   "idempotencyKey": "99-record_outside",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "record": "fe"
+    },
+    "input": {
+     "source_system": "gateway",
+     "source_record": "fe",
+     "digest": "d",
+     "occurred_at": "2025-12-01T00:00:00Z",
+     "incoming": true,
+     "amount": "100",
+     "fee": "2.75",
+     "currency": "USD",
+     "description": "card day"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.charge_fee",
+   "idempotencyKey": "100-charge_fee",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "record": "fe",
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "client",
+     "payment": "fp"
+    },
+    "input": {
+     "code": "fp",
+     "source_ref": "fp"
+    }
+   },
+   "expect": {
+    "refusalCode": "action.permission_denied"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.charge_fee",
+   "idempotencyKey": "101-charge_fee",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "record": "l4",
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "client",
+     "payment": "fp"
+    },
+    "input": {
+     "code": "fp",
+     "source_ref": "fp"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.already_matched"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.charge_fee",
+   "idempotencyKey": "102-charge_fee",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "record": "fe",
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "client",
+     "payment": "fp"
+    },
+    "input": {
+     "code": "fp",
+     "source_ref": "fp"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.charge_fee",
+   "idempotencyKey": "103-charge_fee",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "record": "fe",
+     "account": "bank",
+     "provider": "firm",
+     "receiver": "client",
+     "payment": "fq"
+    },
+    "input": {
+     "code": "fq",
+     "source_ref": "fq"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.already_matched"
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Payment",
+   "id": "fp",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 2.75,
+     "incoming": false,
+     "confirmed_by": "fe"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.reverse_payment",
+   "idempotencyKey": "104-reverse_payment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "original": "fp",
+     "reversal": "fr"
+    },
+    "input": {
+     "code": "fr",
+     "source_ref": "fr"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.payment_used"
    }
   }
  ]

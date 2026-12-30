@@ -9,6 +9,7 @@ export const Party = Norn.object(business, {
     display_name: Label,
     kind: T.enum(["person", "organization", "system"]),
     active: T.bool(),
+    keeps_books: T.bool(),
   },
   unique: [["code"]],
 })
@@ -49,7 +50,7 @@ export const addParty = Norn.action(business, {
   refusal: [MissingValue],
   decide: ctx => ({
     refuse: [Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.code)), 0), E.eq(E.len(E.trim(ctx.input.display_name)), 0)), MissingValue)],
-    write: { party: { code: ctx.input.code, display_name: ctx.input.display_name, kind: ctx.input.kind, active: true } },
+    write: { party: { code: ctx.input.code, display_name: ctx.input.display_name, kind: ctx.input.kind, active: true, keeps_books: false } },
   }),
 })
 
@@ -76,9 +77,9 @@ export const addPlace = Norn.action(business, {
   pins: { operator: Party },
   produces: { place: Place },
   input: { code: Place.properties.code, label: Place.properties.label, kind: Place.properties.kind },
-  refusal: [MissingValue],
+  refusal: [MissingValue, Inactive],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.code)), 0), E.eq(E.len(E.trim(ctx.input.label)), 0)), MissingValue)],
+    refuse: [Norn.refuseIf(!ctx.operator.active, Inactive), Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.code)), 0), E.eq(E.len(E.trim(ctx.input.label)), 0)), MissingValue)],
     write: { place: { operator: ctx.operator, id: ctx.input.code, code: ctx.input.code, label: ctx.input.label, kind: ctx.input.kind, active: true } },
   }),
 })
@@ -198,5 +199,15 @@ export const withdrawConsent = Norn.action(business, {
   decide: ctx => ({
     refuse: [Norn.refuseIf(ctx.consent.status !== "given", AlreadyWithdrawn)],
     write: { consent: { status: "withdrawn", withdrawn_at: ctx.now, withdrawn_code: ctx.consent.code } },
+  }),
+})
+
+export const closePlace = Norn.action(business, {
+  id: "close_place",
+  pins: { place: Place },
+  refusal: [Inactive],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(!ctx.place.active, Inactive)],
+    write: { place: { active: false } },
   }),
 })

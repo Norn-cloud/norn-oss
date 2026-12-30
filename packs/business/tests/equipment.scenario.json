@@ -1337,6 +1337,158 @@
    "expect": {
     "refusalCode": "business.equipment_gone"
    }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Equipment",
+   "id": "x",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 0,
+     "status": "disposed"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.register_equipment",
+   "idempotencyKey": "49-register_equipment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "owner": "firm",
+     "custodian": "firm",
+     "place": "shop",
+     "equipment": "x2"
+    },
+    "input": {
+     "code": "x2",
+     "display_name": "Bot",
+     "serial_code": "sn-x",
+     "currency": "USD",
+     "price": "5",
+     "end_worth": "0",
+     "life_months": 1,
+     "acquired_on": "2025-01-01",
+     "meter": "0",
+     "meter_unit": "h"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.register_equipment",
+   "idempotencyKey": "50-register_equipment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "owner": "firm",
+     "custodian": "firm",
+     "place": "shop",
+     "equipment": "x3"
+    },
+    "input": {
+     "code": "x3",
+     "display_name": "Bot",
+     "serial_code": "sn-x",
+     "currency": "USD",
+     "price": "5",
+     "end_worth": "0",
+     "life_months": 1,
+     "acquired_on": "2025-01-01",
+     "meter": "0",
+     "meter_unit": "h"
+    }
+   },
+   "expect": {
+    "refusalCode": "action.write.unique_conflict"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.insure_equipment",
+   "idempotencyKey": "51-insure_equipment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x2"
+    },
+    "input": {
+     "insured_until": "2024-01-01"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.values_wrong"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.insure_equipment",
+   "idempotencyKey": "52-insure_equipment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x2"
+    },
+    "input": {
+     "insured_until": "2027-01-01"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.insure_equipment",
+   "idempotencyKey": "53-insure_equipment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "equipment": "x"
+    },
+    "input": {
+     "insured_until": "2027-01-01"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.equipment_gone"
+   }
   }
  ]
 }

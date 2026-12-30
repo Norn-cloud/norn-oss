@@ -344,7 +344,6 @@
     "input": {
      "code": "p1",
      "amount": "250.50",
-     "incoming": true,
      "is_refund": false
     }
    },
@@ -372,7 +371,6 @@
     "input": {
      "code": "p2",
      "amount": "10",
-     "incoming": true,
      "is_refund": false
     }
    },
@@ -382,26 +380,28 @@
   },
   {
    "op": "action",
-   "actionId": "business.pay_at_till",
-   "idempotencyKey": "16-pay_at_till",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "16-request_payout",
    "actor": {
-    "userId": "cashier",
+    "userId": "clerk",
     "roles": [
      "owner"
     ]
    },
    "input": {
     "ids": {
-     "shift": "s1",
      "provider": "seller-co",
      "receiver": "supplier",
-     "payment": "p3"
+     "account": "till",
+     "payout": "o-p3"
     },
     "input": {
-     "code": "p3",
-     "amount": "50.50",
-     "incoming": false,
-     "is_refund": false
+     "code": "o-p3",
+     "reason": "bill",
+     "pays_code": "p3",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "50.50"
     }
    },
    "expect": {
@@ -410,8 +410,28 @@
   },
   {
    "op": "action",
-   "actionId": "business.pay_at_till",
-   "idempotencyKey": "17-pay_at_till",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "17-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-p3"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.pay_out_at_till",
+   "idempotencyKey": "18-pay_out_at_till",
    "actor": {
     "userId": "cashier",
     "roles": [
@@ -423,13 +443,89 @@
      "shift": "s1",
      "provider": "seller-co",
      "receiver": "supplier",
-     "payment": "p4"
+     "payment": "p3",
+     "account": "till",
+     "payout": "o-p3"
     },
     "input": {
-     "code": "p4",
-     "amount": "200.01",
-     "incoming": false,
-     "is_refund": false
+     "code": "p3"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_payout",
+   "idempotencyKey": "19-request_payout",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "provider": "seller-co",
+     "receiver": "supplier",
+     "account": "till",
+     "payout": "o-p4"
+    },
+    "input": {
+     "code": "o-p4",
+     "reason": "bill",
+     "pays_code": "p4",
+     "note": "",
+     "due_at": "2089-01-01T00:00:00Z",
+     "amount": "200.01"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_payout",
+   "idempotencyKey": "20-approve_payout",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payout": "o-p4"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.pay_out_at_till",
+   "idempotencyKey": "21-pay_out_at_till",
+   "actor": {
+    "userId": "cashier",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "shift": "s1",
+     "provider": "seller-co",
+     "receiver": "supplier",
+     "payment": "p4",
+     "account": "till",
+     "payout": "o-p4"
+    },
+    "input": {
+     "code": "p4"
     }
    },
    "expect": {
@@ -439,7 +535,7 @@
   {
    "op": "action",
    "actionId": "business.pay_at_till",
-   "idempotencyKey": "18-pay_at_till",
+   "idempotencyKey": "22-pay_at_till",
    "actor": {
     "userId": "cashier",
     "roles": [
@@ -456,7 +552,6 @@
     "input": {
      "code": "p5",
      "amount": "1",
-     "incoming": true,
      "is_refund": false
     }
    },
@@ -470,7 +565,7 @@
    "id": "s1",
    "property": "expected",
    "purpose": "check",
-   "idempotencyKey": "r19",
+   "idempotencyKey": "r23",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -500,7 +595,7 @@
   {
    "op": "action",
    "actionId": "business.record_payment",
-   "idempotencyKey": "20-record_payment",
+   "idempotencyKey": "24-record_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -515,6 +610,7 @@
      "payment": "p6"
     },
     "input": {
+     "occurred_at": null,
      "code": "p6",
      "amount": "1",
      "is_refund": false,
@@ -529,7 +625,7 @@
   {
    "op": "action",
    "actionId": "business.accept_shift",
-   "idempotencyKey": "21-accept_shift",
+   "idempotencyKey": "25-accept_shift",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -551,7 +647,7 @@
   {
    "op": "action",
    "actionId": "business.count_till",
-   "idempotencyKey": "22-count_till",
+   "idempotencyKey": "26-count_till",
    "actor": {
     "userId": "another",
     "roles": [
@@ -573,7 +669,7 @@
   {
    "op": "action",
    "actionId": "business.count_till",
-   "idempotencyKey": "23-count_till",
+   "idempotencyKey": "27-count_till",
    "actor": {
     "userId": "cashier",
     "roles": [
@@ -598,7 +694,7 @@
    "id": "s1",
    "property": "counted",
    "purpose": "check",
-   "idempotencyKey": "r24",
+   "idempotencyKey": "r28",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -613,7 +709,7 @@
    "id": "s1",
    "property": "difference",
    "purpose": "check",
-   "idempotencyKey": "r25",
+   "idempotencyKey": "r29",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -625,7 +721,7 @@
   {
    "op": "action",
    "actionId": "business.accept_shift",
-   "idempotencyKey": "26-accept_shift",
+   "idempotencyKey": "30-accept_shift",
    "actor": {
     "userId": "cashier",
     "roles": [
@@ -647,7 +743,7 @@
   {
    "op": "action",
    "actionId": "business.accept_shift",
-   "idempotencyKey": "27-accept_shift",
+   "idempotencyKey": "31-accept_shift",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -669,7 +765,7 @@
   {
    "op": "action",
    "actionId": "business.accept_shift",
-   "idempotencyKey": "28-accept_shift",
+   "idempotencyKey": "32-accept_shift",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -709,7 +805,7 @@
   {
    "op": "action",
    "actionId": "business.accept_shift",
-   "idempotencyKey": "29-accept_shift",
+   "idempotencyKey": "33-accept_shift",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -731,7 +827,7 @@
   {
    "op": "action",
    "actionId": "business.move_money",
-   "idempotencyKey": "30-move_money",
+   "idempotencyKey": "34-move_money",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -743,14 +839,14 @@
      "from": "till",
      "to": "safe",
      "owner": "seller-co",
-     "sent": "mv29a",
-     "received": "mv29b"
+     "sent": "mv33a",
+     "received": "mv33b"
     },
     "input": {
-     "code": "mv29a",
-     "received_code": "mv29b",
+     "code": "mv33a",
+     "received_code": "mv33b",
      "amount": "150",
-     "source_ref": "mv29"
+     "source_ref": "mv33"
     }
    },
    "expect": {
@@ -760,7 +856,7 @@
   {
    "op": "action",
    "actionId": "business.move_money",
-   "idempotencyKey": "31-move_money",
+   "idempotencyKey": "35-move_money",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -772,14 +868,14 @@
      "from": "till",
      "to": "safe",
      "owner": "seller-co",
-     "sent": "mv30a",
-     "received": "mv30b"
+     "sent": "mv34a",
+     "received": "mv34b"
     },
     "input": {
-     "code": "mv30a",
-     "received_code": "mv30b",
+     "code": "mv34a",
+     "received_code": "mv34b",
      "amount": "41",
-     "source_ref": "mv30"
+     "source_ref": "mv34"
     }
    },
    "expect": {
@@ -789,7 +885,7 @@
   {
    "op": "action",
    "actionId": "business.move_money",
-   "idempotencyKey": "32-move_money",
+   "idempotencyKey": "36-move_money",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -801,14 +897,14 @@
      "from": "safe",
      "to": "bank-eur",
      "owner": "seller-co",
-     "sent": "mv31a",
-     "received": "mv31b"
+     "sent": "mv35a",
+     "received": "mv35b"
     },
     "input": {
-     "code": "mv31a",
-     "received_code": "mv31b",
+     "code": "mv35a",
+     "received_code": "mv35b",
      "amount": "1",
-     "source_ref": "mv31"
+     "source_ref": "mv35"
     }
    },
    "expect": {
@@ -818,7 +914,7 @@
   {
    "op": "action",
    "actionId": "business.move_money",
-   "idempotencyKey": "33-move_money",
+   "idempotencyKey": "37-move_money",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -830,14 +926,14 @@
      "from": "safe",
      "to": "foreign",
      "owner": "seller-co",
-     "sent": "mv32a",
-     "received": "mv32b"
+     "sent": "mv36a",
+     "received": "mv36b"
     },
     "input": {
-     "code": "mv32a",
-     "received_code": "mv32b",
+     "code": "mv36a",
+     "received_code": "mv36b",
      "amount": "1",
-     "source_ref": "mv32"
+     "source_ref": "mv36"
     }
    },
    "expect": {
@@ -847,7 +943,7 @@
   {
    "op": "action",
    "actionId": "business.move_money",
-   "idempotencyKey": "34-move_money",
+   "idempotencyKey": "38-move_money",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -859,14 +955,14 @@
      "from": "safe",
      "to": "safe",
      "owner": "seller-co",
-     "sent": "mv33a",
-     "received": "mv33b"
+     "sent": "mv37a",
+     "received": "mv37b"
     },
     "input": {
-     "code": "mv33a",
-     "received_code": "mv33b",
+     "code": "mv37a",
+     "received_code": "mv37b",
      "amount": "1",
-     "source_ref": "mv33"
+     "source_ref": "mv37"
     }
    },
    "expect": {
@@ -910,7 +1006,7 @@
   {
    "op": "action",
    "actionId": "business.open_shift",
-   "idempotencyKey": "35-open_shift",
+   "idempotencyKey": "39-open_shift",
    "actor": {
     "userId": "cashier",
     "roles": [
@@ -936,7 +1032,7 @@
    "id": "s3",
    "property": "expected",
    "purpose": "check",
-   "idempotencyKey": "r36",
+   "idempotencyKey": "r40",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -948,7 +1044,7 @@
   {
    "op": "action",
    "actionId": "business.move_money",
-   "idempotencyKey": "37-move_money",
+   "idempotencyKey": "41-move_money",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -960,14 +1056,14 @@
      "from": "safe",
      "to": "till",
      "owner": "seller-co",
-     "sent": "mv36a",
-     "received": "mv36b"
+     "sent": "mv40a",
+     "received": "mv40b"
     },
     "input": {
-     "code": "mv36a",
-     "received_code": "mv36b",
+     "code": "mv40a",
+     "received_code": "mv40b",
      "amount": "5",
-     "source_ref": "mv36"
+     "source_ref": "mv40"
     }
    },
    "expect": {
@@ -977,7 +1073,7 @@
   {
    "op": "action",
    "actionId": "business.record_payment",
-   "idempotencyKey": "38-record_payment",
+   "idempotencyKey": "42-record_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -992,6 +1088,7 @@
      "payment": "b1"
     },
     "input": {
+     "occurred_at": null,
      "code": "b1",
      "amount": "1000",
      "is_refund": false,
@@ -1006,7 +1103,7 @@
   {
    "op": "action",
    "actionId": "business.record_payment",
-   "idempotencyKey": "39-record_payment",
+   "idempotencyKey": "43-record_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1021,6 +1118,7 @@
      "payment": "b1"
     },
     "input": {
+     "occurred_at": null,
      "code": "b1",
      "amount": "1000",
      "is_refund": false,
@@ -1035,7 +1133,7 @@
   {
    "op": "action",
    "actionId": "business.request_payout",
-   "idempotencyKey": "40-request_payout",
+   "idempotencyKey": "44-request_payout",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1065,7 +1163,7 @@
   {
    "op": "action",
    "actionId": "business.approve_payout",
-   "idempotencyKey": "41-approve_payout",
+   "idempotencyKey": "45-approve_payout",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1085,7 +1183,7 @@
   {
    "op": "action",
    "actionId": "business.send_payout",
-   "idempotencyKey": "42-send_payout",
+   "idempotencyKey": "46-send_payout",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1101,6 +1199,7 @@
      "payment": "b2"
     },
     "input": {
+     "occurred_at": null,
      "code": "b2",
      "method": "transfer",
      "source_ref": "line 2"
@@ -1113,7 +1212,7 @@
   {
    "op": "action",
    "actionId": "business.request_payout",
-   "idempotencyKey": "43-request_payout",
+   "idempotencyKey": "47-request_payout",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1143,7 +1242,7 @@
   {
    "op": "action",
    "actionId": "business.approve_payout",
-   "idempotencyKey": "44-approve_payout",
+   "idempotencyKey": "48-approve_payout",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1163,7 +1262,7 @@
   {
    "op": "action",
    "actionId": "business.send_payout",
-   "idempotencyKey": "45-send_payout",
+   "idempotencyKey": "49-send_payout",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1179,6 +1278,7 @@
      "payment": "b3"
     },
     "input": {
+     "occurred_at": null,
      "code": "b3",
      "method": "transfer",
      "source_ref": "line 3"
@@ -1208,7 +1308,7 @@
   {
    "op": "action",
    "actionId": "business.reverse_payment",
-   "idempotencyKey": "46-reverse_payment",
+   "idempotencyKey": "50-reverse_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1284,7 +1384,7 @@
   {
    "op": "action",
    "actionId": "business.reverse_payment",
-   "idempotencyKey": "47-reverse_payment",
+   "idempotencyKey": "51-reverse_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1308,7 +1408,7 @@
   {
    "op": "action",
    "actionId": "business.reverse_payment",
-   "idempotencyKey": "48-reverse_payment",
+   "idempotencyKey": "52-reverse_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1332,7 +1432,7 @@
   {
    "op": "action",
    "actionId": "business.move_money",
-   "idempotencyKey": "49-move_money",
+   "idempotencyKey": "53-move_money",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1344,14 +1444,14 @@
      "from": "cards",
      "to": "bank",
      "owner": "seller-co",
-     "sent": "mv48a",
-     "received": "mv48b"
+     "sent": "mv52a",
+     "received": "mv52b"
     },
     "input": {
-     "code": "mv48a",
-     "received_code": "mv48b",
+     "code": "mv52a",
+     "received_code": "mv52b",
      "amount": "1",
-     "source_ref": "mv48"
+     "source_ref": "mv52"
     }
    },
    "expect": {
@@ -1361,7 +1461,7 @@
   {
    "op": "action",
    "actionId": "business.move_money",
-   "idempotencyKey": "50-move_money",
+   "idempotencyKey": "54-move_money",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1373,14 +1473,14 @@
      "from": "bank",
      "to": "cards",
      "owner": "seller-co",
-     "sent": "mv49a",
-     "received": "mv49b"
+     "sent": "mv53a",
+     "received": "mv53b"
     },
     "input": {
-     "code": "mv49a",
-     "received_code": "mv49b",
+     "code": "mv53a",
+     "received_code": "mv53b",
      "amount": "1",
-     "source_ref": "mv49"
+     "source_ref": "mv53"
     }
    },
    "expect": {
@@ -1390,7 +1490,7 @@
   {
    "op": "action",
    "actionId": "business.record_payment",
-   "idempotencyKey": "51-record_payment",
+   "idempotencyKey": "55-record_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1405,6 +1505,7 @@
      "payment": "k1"
     },
     "input": {
+     "occurred_at": null,
      "code": "k1",
      "amount": "5",
      "is_refund": false,
@@ -1419,7 +1520,7 @@
   {
    "op": "action",
    "actionId": "business.record_payment",
-   "idempotencyKey": "52-record_payment",
+   "idempotencyKey": "56-record_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1434,6 +1535,7 @@
      "payment": "b7"
     },
     "input": {
+     "occurred_at": null,
      "code": "b7",
      "amount": "1000",
      "is_refund": false,
@@ -1465,7 +1567,7 @@
   {
    "op": "action",
    "actionId": "business.record_payment",
-   "idempotencyKey": "53-record_payment",
+   "idempotencyKey": "57-record_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1480,6 +1582,7 @@
      "payment": "b8"
     },
     "input": {
+     "occurred_at": null,
      "code": "b8",
      "amount": "1",
      "is_refund": false,
@@ -1494,7 +1597,7 @@
   {
    "op": "get_object",
    "type": "business.Payment",
-   "id": "mv29a",
+   "id": "mv33a",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1513,7 +1616,7 @@
   {
    "op": "action",
    "actionId": "business.reverse_payment",
-   "idempotencyKey": "54-reverse_payment",
+   "idempotencyKey": "58-reverse_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1522,7 +1625,7 @@
    },
    "input": {
     "ids": {
-     "original": "mv29a",
+     "original": "mv33a",
      "reversal": "b9"
     },
     "input": {
@@ -1532,6 +1635,209 @@
    },
    "expect": {
     "refusalCode": "business.payment_used"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.record_payment",
+   "idempotencyKey": "59-record_payment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "safe",
+     "provider": "buyer",
+     "receiver": "seller-co",
+     "payment": "h1"
+    },
+    "input": {
+     "occurred_at": "2089-01-01T00:00:00Z",
+     "code": "h1",
+     "amount": "5",
+     "is_refund": false,
+     "method": "cash",
+     "source_ref": "h1"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_yet"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.record_payment",
+   "idempotencyKey": "60-record_payment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "safe",
+     "provider": "buyer",
+     "receiver": "seller-co",
+     "payment": "h1"
+    },
+    "input": {
+     "occurred_at": "2025-03-04T10:00:00Z",
+     "code": "h1",
+     "amount": "5",
+     "is_refund": false,
+     "method": "cash",
+     "source_ref": "h1"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Payment",
+   "id": "h1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "occurred_at": "2025-03-04T10:00:00Z"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_cash_account",
+   "idempotencyKey": "61-close_cash_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "safe"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.money_left"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_cash_account",
+   "idempotencyKey": "62-close_cash_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "till"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.money_left"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_place",
+   "idempotencyKey": "63-add_place",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "place": "shop",
+     "operator": "seller-co"
+    },
+    "input": {
+     "code": "shop",
+     "label": "Shop",
+     "kind": "shop"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.place_account",
+   "idempotencyKey": "64-place_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "cards",
+     "located_at": "shop"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_cash_account",
+   "idempotencyKey": "65-close_cash_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "cards"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_cash_account",
+   "idempotencyKey": "66-close_cash_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "cards"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.inactive"
    }
   }
  ]

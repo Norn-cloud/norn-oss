@@ -39,12 +39,13 @@ export const Agreement = Norn.object(business, {
     next_bill_on: T.date(),
     bills: T.int({ lo: 0, hi: 10000 }),
     renews: Key,
+    renewal_slot: Key,
     requested_by: Actor,
     promised_by: T.option(Actor),
     closing_reason: T.text({ maxBytes: 240 }),
   },
   links: { provider: T.link(Party, "one"), receiver: T.link(Party, "one") },
-  unique: [["code"], ["renews", "code"]],
+  unique: [["code"], ["renews", "renewal_slot"]],
   invariants: { same_currency: row => row.currency === row.currency_code, starts_before_end: row => row.starts_on <= row.ends_on },
   lifecycle: {
     states: ["requested", "promised", "fulfilled", "cancelled", "breached"], initial: "requested",
@@ -77,7 +78,7 @@ export const draftAgreement = Norn.action(business, {
     write: { agreement: {
       provider: ctx.provider, receiver: ctx.receiver, code: ctx.input.code, title: ctx.input.title, kind: ctx.input.kind, starts_on: ctx.input.starts_on, ends_on: ctx.input.ends_on,
       due_at: ctx.input.due_at, quantity: E.dec("1.000000"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, payment_days: ctx.input.payment_days,
-      credit_limit: ctx.input.credit_limit, discount_bps: ctx.input.discount_bps, commission_bps: ctx.input.commission_bps, notice_days: ctx.input.notice_days, bill_every: ctx.input.bill_every, bill_amount: ctx.input.bill_amount, first_bill_on: ctx.input.first_bill_on, next_bill_on: ctx.input.first_bill_on, bills: 0, renews: "",
+      credit_limit: ctx.input.credit_limit, discount_bps: ctx.input.discount_bps, commission_bps: ctx.input.commission_bps, notice_days: ctx.input.notice_days, bill_every: ctx.input.bill_every, bill_amount: ctx.input.bill_amount, first_bill_on: ctx.input.first_bill_on, next_bill_on: ctx.input.first_bill_on, bills: 0, renews: "", renewal_slot: ctx.input.code,
       requested_by: ctx.actor.id, promised_by: null, closing_reason: "", status: "requested",
     } },
   }),
@@ -88,10 +89,11 @@ export const renewAgreement = Norn.action(business, {
   pins: { old: Agreement, provider: Party, receiver: Party },
   produces: { agreement: Agreement },
   input: agreementTerms,
-  refusal: [MissingValue, AgreementNotOpen, DatesReversed, NotRenewable],
+  refusal: [MissingValue, Inactive, AgreementNotOpen, DatesReversed, NotRenewable],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.title)) === 0, MissingValue),
+      Norn.refuseIf(!ctx.provider.active || !ctx.receiver.active, Inactive),
       Norn.refuseIf(ctx.old.status !== "promised" && ctx.old.status !== "fulfilled", AgreementNotOpen),
       Norn.refuseIf(ctx.input.ends_on < ctx.input.starts_on, DatesReversed),
       Norn.refuseIf(ctx.provider.code !== ctx.old.provider.code || ctx.receiver.code !== ctx.old.receiver.code || ctx.input.starts_on <= ctx.old.ends_on || ctx.input.kind !== ctx.old.kind, NotRenewable),
@@ -99,7 +101,7 @@ export const renewAgreement = Norn.action(business, {
     write: { agreement: {
       provider: ctx.provider, receiver: ctx.receiver, code: ctx.input.code, title: ctx.input.title, kind: ctx.input.kind, starts_on: ctx.input.starts_on, ends_on: ctx.input.ends_on,
       due_at: ctx.input.due_at, quantity: E.dec("1.000000"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, payment_days: ctx.input.payment_days,
-      credit_limit: ctx.input.credit_limit, discount_bps: ctx.input.discount_bps, commission_bps: ctx.input.commission_bps, notice_days: ctx.input.notice_days, bill_every: ctx.input.bill_every, bill_amount: ctx.input.bill_amount, first_bill_on: ctx.input.first_bill_on, next_bill_on: ctx.input.first_bill_on, bills: 0, renews: ctx.old.code,
+      credit_limit: ctx.input.credit_limit, discount_bps: ctx.input.discount_bps, commission_bps: ctx.input.commission_bps, notice_days: ctx.input.notice_days, bill_every: ctx.input.bill_every, bill_amount: ctx.input.bill_amount, first_bill_on: ctx.input.first_bill_on, next_bill_on: ctx.input.first_bill_on, bills: 0, renews: ctx.old.code, renewal_slot: "",
       requested_by: ctx.actor.id, promised_by: null, closing_reason: "", status: "requested",
     } },
   }),
@@ -139,7 +141,7 @@ export const cancelAgreement = Norn.action(business, {
       Norn.refuseIf(E.len(E.trim(ctx.input.reason)) === 0, MissingValue),
       Norn.refuseIf(ctx.agreement.status !== "requested" && ctx.agreement.status !== "promised", AgreementNotOpen),
     ],
-    write: { agreement: { status: "cancelled", closing_reason: ctx.input.reason } },
+    write: { agreement: { status: "cancelled", closing_reason: ctx.input.reason, renewal_slot: ctx.agreement.code } },
   }),
 })
 
@@ -205,18 +207,19 @@ export const Price = Norn.object(business, {
     amount: PriceAmount,
     includes_tax: T.bool(),
     starts_at: T.instant(),
-    ends_at: T.option(T.instant()),
+    ends_at: T.instant(),
     closed_code: Key,
     proposed_by: Actor,
     approved_by: T.option(Actor),
   },
   links: { item: T.link(Item, "one") },
-  unique: [["code"], ["item_code", "kind", "party_code", "place_code", "currency", "from_quantity", "closed_code"]],
+  unique: [["code"]],
   lifecycle: { states: ["proposed", "in_use", "ended", "rejected"], initial: "proposed", endings: { ended: "completed", rejected: "cancelled" } },
 })
 
+export const onePrice = Norn.noOverlap(business, { id: "one_price", on: Price, partitionBy: ["item_code", "kind", "party_code", "place_code", "currency", "from_quantity", "closed_code"], start: "starts_at", end: "ends_at" })
 export const PriceDecided = Norn.refusal(business, { code: "price_decided", status: "conflict", message: "This price was already decided." })
-export const PriceStarted = Norn.refusal(business, { code: "price_started", status: "precondition", message: "A price cannot start or end in the past." })
+export const PriceStarted = Norn.refusal(business, { code: "price_started", status: "precondition", message: "A price cannot start in the past, end in the past, or last longer than agreed." })
 
 export const proposePrice = Norn.action(business, {
   id: "propose_price",
@@ -224,18 +227,19 @@ export const proposePrice = Norn.action(business, {
   produces: { price: Price },
   input: {
     code: Key, label: Name, kind: PriceKind, party_code: Key, place_code: Key, from_quantity: FromQuantity, currency: T.currency(),
-    amount: T.decimal({ scale: 6, lo: "0.000000", hi: "10000000.000000" }), includes_tax: T.bool(), starts_at: T.instant(),
+    amount: T.decimal({ scale: 6, lo: "0.000000", hi: "10000000.000000" }), includes_tax: T.bool(), starts_at: T.instant(), ends_at: T.instant(),
   },
-  refusal: [MissingValue, Inactive],
+  refusal: [MissingValue, DatesReversed, Inactive],
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.label)) === 0, MissingValue),
+      Norn.refuseIf(ctx.input.ends_at <= ctx.input.starts_at, DatesReversed),
       Norn.refuseIf(!ctx.item.active, Inactive),
     ],
     write: { price: {
       item: ctx.item, id: ctx.input.code, code: ctx.input.code, label: ctx.input.label, kind: ctx.input.kind, item_code: ctx.item.code, party_code: ctx.input.party_code, place_code: ctx.input.place_code,
       from_quantity: ctx.input.from_quantity, unit: ctx.item.unit, currency: ctx.input.currency, amount: ctx.input.amount, includes_tax: ctx.input.includes_tax,
-      starts_at: ctx.input.starts_at, ends_at: null, closed_code: ctx.input.code, proposed_by: ctx.actor.id, approved_by: null, status: "proposed",
+      starts_at: ctx.input.starts_at, ends_at: ctx.input.ends_at, closed_code: ctx.input.code, proposed_by: ctx.actor.id, approved_by: null, status: "proposed",
     } },
   }),
 })
@@ -268,9 +272,9 @@ export const endPrice = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.price.status !== "in_use", PriceDecided),
-      Norn.refuseIf(ctx.input.ends_at < ctx.now || ctx.input.ends_at < ctx.price.starts_at, PriceStarted),
+      Norn.refuseIf(ctx.input.ends_at > ctx.price.ends_at || ctx.input.ends_at <= ctx.price.starts_at || (ctx.input.ends_at < ctx.now && ctx.input.ends_at !== ctx.price.ends_at), PriceStarted),
     ],
-    write: { price: { status: "ended", ends_at: ctx.input.ends_at, closed_code: ctx.price.code } },
+    write: { price: { status: "ended", ends_at: ctx.input.ends_at, closed_code: E.if(ctx.input.ends_at <= ctx.now, ctx.price.code, "") } },
   }),
 })
 

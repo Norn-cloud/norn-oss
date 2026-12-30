@@ -1275,6 +1275,7 @@
      "total": "23650.00",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "demo_1_1",
        "quantity": "400",
        "unit": "{piece}",
@@ -1287,6 +1288,7 @@
        "returned": "0"
       },
       {
+       "arrived": "0",
        "item_code": "demo_3_1",
        "quantity": "100",
        "unit": "{piece}",
@@ -1299,6 +1301,7 @@
        "returned": "0"
       },
       {
+       "arrived": "0",
        "item_code": "equip_1",
        "quantity": "2",
        "unit": "{piece}",
@@ -1357,6 +1360,8 @@
      "movement": "m1"
     },
     "input": {
+     "happened_at": null,
+     "exchange_rate": "1",
      "code": "m1",
      "quantity": "400",
      "landed_cost": "0"
@@ -1452,6 +1457,8 @@
      "movement": "m2"
     },
     "input": {
+     "happened_at": null,
+     "exchange_rate": "1",
      "code": "m2",
      "quantity": "100",
      "landed_cost": "0"
@@ -1547,6 +1554,8 @@
      "movement": "m3"
     },
     "input": {
+     "happened_at": null,
+     "exchange_rate": "1",
      "code": "m3",
      "quantity": "1",
      "landed_cost": "0"
@@ -1642,6 +1651,8 @@
      "movement": "m4"
     },
     "input": {
+     "happened_at": null,
+     "exchange_rate": "1",
      "code": "m4",
      "quantity": "1",
      "landed_cost": "0"
@@ -1907,6 +1918,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 5,
        "category": "O",
        "rate_bps": 0,
        "base": "23795.00",
@@ -2270,6 +2282,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 1,
        "category": "O",
        "rate_bps": 0,
        "base": "50.00",
@@ -2393,6 +2406,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 1,
        "category": "O",
        "rate_bps": 0,
        "base": "15.00",
@@ -2566,6 +2580,7 @@
      "payment": "capital"
     },
     "input": {
+     "occurred_at": null,
      "code": "capital",
      "amount": "30000",
      "is_refund": false,
@@ -2646,6 +2661,7 @@
      "payment": "p1"
     },
     "input": {
+     "occurred_at": null,
      "code": "p1",
      "method": "transfer",
      "source_ref": "p1"
@@ -2944,6 +2960,7 @@
      "payment": "p2"
     },
     "input": {
+     "occurred_at": null,
      "code": "p2",
      "amount": "170",
      "is_refund": true,

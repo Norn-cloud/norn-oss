@@ -1024,8 +1024,58 @@
   },
   {
    "op": "action",
+   "actionId": "business.request_slip",
+   "idempotencyKey": "42-request_slip",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "demo_1_1",
+     "provider": "supplier",
+     "receiver": "org",
+     "slip": "s-in_demo_1_1"
+    },
+    "input": {
+     "code": "s-in_demo_1_1",
+     "reason": "purchase",
+     "quantity": "200",
+     "total_cost": "1600",
+     "happened_at": null,
+     "note": "n"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_slip",
+   "idempotencyKey": "43-approve_slip",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "slip": "s-in_demo_1_1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.receive_stock",
-   "idempotencyKey": "42-receive_stock",
+   "idempotencyKey": "44-receive_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1037,13 +1087,11 @@
      "stock": "demo_1_1",
      "provider": "supplier",
      "movement": "in_demo_1_1",
-     "owner": "org"
+     "owner": "org",
+     "slip": "s-in_demo_1_1"
     },
     "input": {
-     "code": "in_demo_1_1",
-     "quantity": "200",
-     "total_cost": "1600",
-     "reason": "purchase"
+     "code": "in_demo_1_1"
     }
    },
    "expect": {
@@ -1053,7 +1101,7 @@
   {
    "op": "action",
    "actionId": "business.add_item",
-   "idempotencyKey": "43-add_item",
+   "idempotencyKey": "45-add_item",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1078,7 +1126,7 @@
   {
    "op": "action",
    "actionId": "business.open_stock",
-   "idempotencyKey": "44-open_stock",
+   "idempotencyKey": "46-open_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1105,8 +1153,58 @@
   },
   {
    "op": "action",
+   "actionId": "business.request_slip",
+   "idempotencyKey": "47-request_slip",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "demo_3_1",
+     "provider": "supplier",
+     "receiver": "org",
+     "slip": "s-in_demo_3_1"
+    },
+    "input": {
+     "code": "s-in_demo_3_1",
+     "reason": "purchase",
+     "quantity": "200",
+     "total_cost": "800",
+     "happened_at": null,
+     "note": "n"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_slip",
+   "idempotencyKey": "48-approve_slip",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "slip": "s-in_demo_3_1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.receive_stock",
-   "idempotencyKey": "45-receive_stock",
+   "idempotencyKey": "49-receive_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1118,13 +1216,11 @@
      "stock": "demo_3_1",
      "provider": "supplier",
      "movement": "in_demo_3_1",
-     "owner": "org"
+     "owner": "org",
+     "slip": "s-in_demo_3_1"
     },
     "input": {
-     "code": "in_demo_3_1",
-     "quantity": "200",
-     "total_cost": "800",
-     "reason": "purchase"
+     "code": "in_demo_3_1"
     }
    },
    "expect": {
@@ -1134,7 +1230,7 @@
   {
    "op": "action",
    "actionId": "business.add_item",
-   "idempotencyKey": "46-add_item",
+   "idempotencyKey": "50-add_item",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1159,7 +1255,7 @@
   {
    "op": "action",
    "actionId": "business.open_stock",
-   "idempotencyKey": "47-open_stock",
+   "idempotencyKey": "51-open_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1186,8 +1282,58 @@
   },
   {
    "op": "action",
+   "actionId": "business.request_slip",
+   "idempotencyKey": "52-request_slip",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "demo_2_1",
+     "provider": "supplier",
+     "receiver": "org",
+     "slip": "s-in_demo_2_1"
+    },
+    "input": {
+     "code": "s-in_demo_2_1",
+     "reason": "purchase",
+     "quantity": "50",
+     "total_cost": "450",
+     "happened_at": null,
+     "note": "n"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_slip",
+   "idempotencyKey": "53-approve_slip",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "slip": "s-in_demo_2_1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
    "actionId": "business.receive_stock",
-   "idempotencyKey": "48-receive_stock",
+   "idempotencyKey": "54-receive_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1199,13 +1345,11 @@
      "stock": "demo_2_1",
      "provider": "supplier",
      "movement": "in_demo_2_1",
-     "owner": "org"
+     "owner": "org",
+     "slip": "s-in_demo_2_1"
     },
     "input": {
-     "code": "in_demo_2_1",
-     "quantity": "50",
-     "total_cost": "450",
-     "reason": "purchase"
+     "code": "in_demo_2_1"
     }
    },
    "expect": {
@@ -1215,7 +1359,7 @@
   {
    "op": "action",
    "actionId": "business.add_item",
-   "idempotencyKey": "49-add_item",
+   "idempotencyKey": "55-add_item",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1240,7 +1384,7 @@
   {
    "op": "action",
    "actionId": "business.open_stock",
-   "idempotencyKey": "50-open_stock",
+   "idempotencyKey": "56-open_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1268,7 +1412,7 @@
   {
    "op": "action",
    "actionId": "business.add_item",
-   "idempotencyKey": "51-add_item",
+   "idempotencyKey": "57-add_item",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1293,7 +1437,7 @@
   {
    "op": "action",
    "actionId": "business.add_recipe_part",
-   "idempotencyKey": "52-add_recipe_part",
+   "idempotencyKey": "58-add_recipe_part",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1319,7 +1463,7 @@
   {
    "op": "action",
    "actionId": "business.add_recipe_part",
-   "idempotencyKey": "53-add_recipe_part",
+   "idempotencyKey": "59-add_recipe_part",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1345,7 +1489,7 @@
   {
    "op": "action",
    "actionId": "business.open_production",
-   "idempotencyKey": "54-open_production",
+   "idempotencyKey": "60-open_production",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1372,7 +1516,7 @@
   {
    "op": "action",
    "actionId": "business.use_material",
-   "idempotencyKey": "55-use_material",
+   "idempotencyKey": "61-use_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1401,7 +1545,7 @@
   {
    "op": "action",
    "actionId": "business.use_material",
-   "idempotencyKey": "56-use_material",
+   "idempotencyKey": "62-use_material",
    "actor": {
     "userId": "smith",
     "roles": [
@@ -1430,7 +1574,7 @@
   {
    "op": "action",
    "actionId": "business.finish_production",
-   "idempotencyKey": "57-finish_production",
+   "idempotencyKey": "63-finish_production",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1461,7 +1605,7 @@
    "id": "demo_pa",
    "property": "stock_cost",
    "purpose": "check",
-   "idempotencyKey": "r58",
+   "idempotencyKey": "r64",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1490,7 +1634,7 @@
   {
    "op": "action",
    "actionId": "business.open_cash_account",
-   "idempotencyKey": "59-open_cash_account",
+   "idempotencyKey": "65-open_cash_account",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1516,7 +1660,7 @@
   {
    "op": "action",
    "actionId": "business.request_order",
-   "idempotencyKey": "60-request_order",
+   "idempotencyKey": "66-request_order",
    "actor": {
     "userId": "seller",
     "roles": [
@@ -1537,6 +1681,7 @@
      "total": "207.45",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "demo_1_1",
        "quantity": "1",
        "unit": "{piece}",
@@ -1549,6 +1694,7 @@
        "returned": "0"
       },
       {
+       "arrived": "0",
        "item_code": "demo_3_1",
        "quantity": "5",
        "unit": "{piece}",
@@ -1561,6 +1707,7 @@
        "returned": "0"
       },
       {
+       "arrived": "0",
        "item_code": "demo_2_1",
        "quantity": "7",
        "unit": "{piece}",
@@ -1573,6 +1720,7 @@
        "returned": "0"
       },
       {
+       "arrived": "0",
        "item_code": "demo_pa",
        "quantity": "2",
        "unit": "{piece}",
@@ -1585,6 +1733,7 @@
        "returned": "0"
       },
       {
+       "arrived": "0",
        "item_code": "ground",
        "quantity": "1",
        "unit": "{trip}",
@@ -1606,7 +1755,7 @@
   {
    "op": "action",
    "actionId": "business.promise_order",
-   "idempotencyKey": "61-promise_order",
+   "idempotencyKey": "67-promise_order",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -1626,7 +1775,7 @@
   {
    "op": "action",
    "actionId": "business.deliver_sale",
-   "idempotencyKey": "62-deliver_sale",
+   "idempotencyKey": "68-deliver_sale",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1635,7 +1784,7 @@
    },
    "input": {
     "ids": {
-     "line": "02cb42d18becf35853e3989b31997b29",
+     "line": "e3fc963cada014ba7df41ee60ed0017b",
      "order": "so",
      "stock": "demo_1_1",
      "provider": "org",
@@ -1643,6 +1792,7 @@
      "movement": "so_demo_1_1"
     },
     "input": {
+     "happened_at": null,
      "code": "so_demo_1_1",
      "quantity": "1"
     }
@@ -1657,7 +1807,7 @@
    "id": "so_demo_1_1",
    "property": "moved_cost",
    "purpose": "check",
-   "idempotencyKey": "r63",
+   "idempotencyKey": "r69",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1669,7 +1819,7 @@
   {
    "op": "action",
    "actionId": "business.state_book_value",
-   "idempotencyKey": "64-state_book_value",
+   "idempotencyKey": "70-state_book_value",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1693,7 +1843,7 @@
   {
    "op": "action",
    "actionId": "business.post_movement",
-   "idempotencyKey": "65-post_movement",
+   "idempotencyKey": "71-post_movement",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1735,7 +1885,7 @@
   {
    "op": "action",
    "actionId": "business.deliver_sale",
-   "idempotencyKey": "66-deliver_sale",
+   "idempotencyKey": "72-deliver_sale",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1744,7 +1894,7 @@
    },
    "input": {
     "ids": {
-     "line": "0ec33ce1cc00ff48129a431f8291a0e7",
+     "line": "3b56d3cd8193e460712824b5198eb36c",
      "order": "so",
      "stock": "demo_3_1",
      "provider": "org",
@@ -1752,6 +1902,7 @@
      "movement": "so_demo_3_1"
     },
     "input": {
+     "happened_at": null,
      "code": "so_demo_3_1",
      "quantity": "4"
     }
@@ -1766,7 +1917,7 @@
    "id": "so_demo_3_1",
    "property": "moved_cost",
    "purpose": "check",
-   "idempotencyKey": "r67",
+   "idempotencyKey": "r73",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1778,7 +1929,7 @@
   {
    "op": "action",
    "actionId": "business.state_book_value",
-   "idempotencyKey": "68-state_book_value",
+   "idempotencyKey": "74-state_book_value",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1802,7 +1953,7 @@
   {
    "op": "action",
    "actionId": "business.post_movement",
-   "idempotencyKey": "69-post_movement",
+   "idempotencyKey": "75-post_movement",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1844,7 +1995,7 @@
   {
    "op": "action",
    "actionId": "business.deliver_sale",
-   "idempotencyKey": "70-deliver_sale",
+   "idempotencyKey": "76-deliver_sale",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1853,7 +2004,7 @@
    },
    "input": {
     "ids": {
-     "line": "6187cb813247e68ed3750d65aaf3c764",
+     "line": "ed8be0256541f1f1c8cbc87233b97e54",
      "order": "so",
      "stock": "demo_2_1",
      "provider": "org",
@@ -1861,6 +2012,7 @@
      "movement": "so_demo_2_1"
     },
     "input": {
+     "happened_at": null,
      "code": "so_demo_2_1",
      "quantity": "5"
     }
@@ -1875,7 +2027,7 @@
    "id": "so_demo_2_1",
    "property": "moved_cost",
    "purpose": "check",
-   "idempotencyKey": "r71",
+   "idempotencyKey": "r77",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1887,7 +2039,7 @@
   {
    "op": "action",
    "actionId": "business.state_book_value",
-   "idempotencyKey": "72-state_book_value",
+   "idempotencyKey": "78-state_book_value",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1911,7 +2063,7 @@
   {
    "op": "action",
    "actionId": "business.post_movement",
-   "idempotencyKey": "73-post_movement",
+   "idempotencyKey": "79-post_movement",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -1953,7 +2105,7 @@
   {
    "op": "action",
    "actionId": "business.deliver_sale",
-   "idempotencyKey": "74-deliver_sale",
+   "idempotencyKey": "80-deliver_sale",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1962,7 +2114,7 @@
    },
    "input": {
     "ids": {
-     "line": "f952183efadededcfc6dbe500010d23b",
+     "line": "a7dd85c88d75200a351a5e6372fa6234",
      "order": "so",
      "stock": "demo_pa",
      "provider": "org",
@@ -1970,6 +2122,7 @@
      "movement": "so_demo_pa"
     },
     "input": {
+     "happened_at": null,
      "code": "so_demo_pa",
      "quantity": "2"
     }
@@ -1984,7 +2137,7 @@
    "id": "so_demo_pa",
    "property": "moved_cost",
    "purpose": "check",
-   "idempotencyKey": "r75",
+   "idempotencyKey": "r81",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -1996,7 +2149,7 @@
   {
    "op": "action",
    "actionId": "business.state_book_value",
-   "idempotencyKey": "76-state_book_value",
+   "idempotencyKey": "82-state_book_value",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2020,7 +2173,7 @@
   {
    "op": "action",
    "actionId": "business.post_movement",
-   "idempotencyKey": "77-post_movement",
+   "idempotencyKey": "83-post_movement",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2062,7 +2215,7 @@
   {
    "op": "action",
    "actionId": "business.confirm_service",
-   "idempotencyKey": "78-confirm_service",
+   "idempotencyKey": "84-confirm_service",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2071,7 +2224,7 @@
    },
    "input": {
     "ids": {
-     "line": "cdaf307124ac94adfc960393f87676af",
+     "line": "7e99c8280ed54a3264aa64b776eb095b",
      "order": "so",
      "item": "ground"
     },
@@ -2086,7 +2239,7 @@
   {
    "op": "action",
    "actionId": "business.complete_order",
-   "idempotencyKey": "79-complete_order",
+   "idempotencyKey": "85-complete_order",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2106,7 +2259,7 @@
   {
    "op": "action",
    "actionId": "business.cancel_line",
-   "idempotencyKey": "80-cancel_line",
+   "idempotencyKey": "86-cancel_line",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2115,7 +2268,7 @@
    },
    "input": {
     "ids": {
-     "line": "0ec33ce1cc00ff48129a431f8291a0e7",
+     "line": "3b56d3cd8193e460712824b5198eb36c",
      "order": "so"
     },
     "input": {
@@ -2130,7 +2283,7 @@
   {
    "op": "action",
    "actionId": "business.cancel_line",
-   "idempotencyKey": "81-cancel_line",
+   "idempotencyKey": "87-cancel_line",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2139,7 +2292,7 @@
    },
    "input": {
     "ids": {
-     "line": "6187cb813247e68ed3750d65aaf3c764",
+     "line": "ed8be0256541f1f1c8cbc87233b97e54",
      "order": "so"
     },
     "input": {
@@ -2154,7 +2307,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "82-draft_invoice",
+   "idempotencyKey": "88-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2281,6 +2434,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 5,
        "category": "S",
        "rate_bps": 700,
        "base": "97.05",
@@ -2289,6 +2443,7 @@
        "exemption_reason": ""
       },
       {
+       "lines_count": 2,
        "category": "O",
        "rate_bps": 0,
        "base": "66.77",
@@ -2306,7 +2461,7 @@
   {
    "op": "action",
    "actionId": "business.issue_order_invoice",
-   "idempotencyKey": "83-issue_order_invoice",
+   "idempotencyKey": "89-issue_order_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -2327,7 +2482,7 @@
   {
    "op": "action",
    "actionId": "business.post_invoice_line",
-   "idempotencyKey": "84-post_invoice_line",
+   "idempotencyKey": "90-post_invoice_line",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2339,7 +2494,7 @@
      "rule": "s_goods",
      "debit": "receivable",
      "credit": "sales",
-     "line": "8f14c9870defef58d0f4cba539b48b8f",
+     "line": "c90cb3475760f7624e612d5c561f8ae4",
      "invoice": "inv1",
      "provider": "org",
      "receiver": "joe",
@@ -2370,7 +2525,7 @@
   {
    "op": "action",
    "actionId": "business.post_invoice_line",
-   "idempotencyKey": "85-post_invoice_line",
+   "idempotencyKey": "91-post_invoice_line",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2382,7 +2537,7 @@
      "rule": "s_goods",
      "debit": "receivable",
      "credit": "sales",
-     "line": "8e093fd001a9aa08ac47214a70c16da9",
+     "line": "d0cf9e47362b7bd658540556ab9937d7",
      "invoice": "inv1",
      "provider": "org",
      "receiver": "joe",
@@ -2413,7 +2568,7 @@
   {
    "op": "action",
    "actionId": "business.post_invoice_line",
-   "idempotencyKey": "86-post_invoice_line",
+   "idempotencyKey": "92-post_invoice_line",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2425,7 +2580,7 @@
      "rule": "s_discount",
      "debit": "receivable",
      "credit": "discounts",
-     "line": "f2c8a2caa2a82baa210971b0e9823513",
+     "line": "327f72ced8a652e3640a0cf2e5d62c4a",
      "invoice": "inv1",
      "provider": "org",
      "receiver": "joe",
@@ -2456,7 +2611,7 @@
   {
    "op": "action",
    "actionId": "business.post_invoice_line",
-   "idempotencyKey": "87-post_invoice_line",
+   "idempotencyKey": "93-post_invoice_line",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2468,7 +2623,7 @@
      "rule": "s_goods",
      "debit": "receivable",
      "credit": "sales",
-     "line": "c7567e9cc9033017c8ee431d7ae5b91d",
+     "line": "cf8bd71834d2c16051956fc5113312b6",
      "invoice": "inv1",
      "provider": "org",
      "receiver": "joe",
@@ -2499,7 +2654,7 @@
   {
    "op": "action",
    "actionId": "business.post_invoice_line",
-   "idempotencyKey": "88-post_invoice_line",
+   "idempotencyKey": "94-post_invoice_line",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2511,7 +2666,7 @@
      "rule": "s_discount",
      "debit": "receivable",
      "credit": "discounts",
-     "line": "184d05942be8478735f95918110129f4",
+     "line": "d8098b1e443e217bf2c86c077fbcbc6c",
      "invoice": "inv1",
      "provider": "org",
      "receiver": "joe",
@@ -2542,7 +2697,7 @@
   {
    "op": "action",
    "actionId": "business.post_invoice_line",
-   "idempotencyKey": "89-post_invoice_line",
+   "idempotencyKey": "95-post_invoice_line",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2554,7 +2709,7 @@
      "rule": "s_goods",
      "debit": "receivable",
      "credit": "sales",
-     "line": "50291e1a178cec0a4317215b8a741dd8",
+     "line": "b4eae5e69b9458ac86433b6086b8731a",
      "invoice": "inv1",
      "provider": "org",
      "receiver": "joe",
@@ -2585,7 +2740,7 @@
   {
    "op": "action",
    "actionId": "business.post_invoice_line",
-   "idempotencyKey": "90-post_invoice_line",
+   "idempotencyKey": "96-post_invoice_line",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2597,7 +2752,7 @@
      "rule": "s_shipping",
      "debit": "receivable",
      "credit": "shipping",
-     "line": "9bfdc499f2da10ef900a95c3267f7ae8",
+     "line": "6bef128b492cb5ecc7dea81fc388fd36",
      "invoice": "inv1",
      "provider": "org",
      "receiver": "joe",
@@ -2628,7 +2783,7 @@
   {
    "op": "action",
    "actionId": "business.post_invoice_tax",
-   "idempotencyKey": "91-post_invoice_tax",
+   "idempotencyKey": "97-post_invoice_tax",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2641,7 +2796,7 @@
      "debit": "receivable",
      "credit": "tax_due",
      "tax_rate": "t7",
-     "tax": "42a3f3058e196cf4253502adb08d9c17",
+     "tax": "298713c8cf26879ce00115e08344e6ed",
      "invoice": "inv1",
      "provider": "org",
      "receiver": "joe",
@@ -2740,7 +2895,7 @@
   {
    "op": "action",
    "actionId": "business.record_payment",
-   "idempotencyKey": "92-record_payment",
+   "idempotencyKey": "98-record_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2755,6 +2910,7 @@
      "payment": "p1"
     },
     "input": {
+     "occurred_at": null,
      "code": "p1",
      "amount": "170.61",
      "is_refund": false,
@@ -2769,7 +2925,7 @@
   {
    "op": "action",
    "actionId": "business.post_payment",
-   "idempotencyKey": "93-post_payment",
+   "idempotencyKey": "99-post_payment",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2811,7 +2967,7 @@
   {
    "op": "action",
    "actionId": "business.apply_payment",
-   "idempotencyKey": "94-apply_payment",
+   "idempotencyKey": "100-apply_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2836,7 +2992,7 @@
   {
    "op": "action",
    "actionId": "business.post_allocation",
-   "idempotencyKey": "95-post_allocation",
+   "idempotencyKey": "101-post_allocation",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -2879,7 +3035,7 @@
   {
    "op": "action",
    "actionId": "business.complete_order",
-   "idempotencyKey": "96-complete_order",
+   "idempotencyKey": "102-complete_order",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -2934,7 +3090,7 @@
   {
    "op": "action",
    "actionId": "business.request_order",
-   "idempotencyKey": "97-request_order",
+   "idempotencyKey": "103-request_order",
    "actor": {
     "userId": "seller",
     "roles": [
@@ -2955,6 +3111,7 @@
      "total": "1610.00",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "demo_1_1",
        "quantity": "100",
        "unit": "{piece}",
@@ -2967,6 +3124,7 @@
        "returned": "0"
       },
       {
+       "arrived": "0",
        "item_code": "demo_3_1",
        "quantity": "20",
        "unit": "{piece}",
@@ -2988,7 +3146,7 @@
   {
    "op": "action",
    "actionId": "business.promise_order",
-   "idempotencyKey": "98-promise_order",
+   "idempotencyKey": "104-promise_order",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -3008,7 +3166,7 @@
   {
    "op": "action",
    "actionId": "business.deliver_sale",
-   "idempotencyKey": "99-deliver_sale",
+   "idempotencyKey": "105-deliver_sale",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3017,7 +3175,7 @@
    },
    "input": {
     "ids": {
-     "line": "c2f6ddc2dc9e1c47568cdd91a84e70e0",
+     "line": "c0b9df2b653f4887510a44262dc7c85c",
      "order": "b2b",
      "stock": "demo_1_1",
      "provider": "org",
@@ -3025,6 +3183,7 @@
      "movement": "b2b_demo_1_1"
     },
     "input": {
+     "happened_at": null,
      "code": "b2b_demo_1_1",
      "quantity": "100"
     }
@@ -3039,7 +3198,7 @@
    "id": "b2b_demo_1_1",
    "property": "moved_cost",
    "purpose": "check",
-   "idempotencyKey": "r100",
+   "idempotencyKey": "r106",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3051,7 +3210,7 @@
   {
    "op": "action",
    "actionId": "business.state_book_value",
-   "idempotencyKey": "101-state_book_value",
+   "idempotencyKey": "107-state_book_value",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3075,7 +3234,7 @@
   {
    "op": "action",
    "actionId": "business.post_movement",
-   "idempotencyKey": "102-post_movement",
+   "idempotencyKey": "108-post_movement",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3117,7 +3276,7 @@
   {
    "op": "action",
    "actionId": "business.deliver_sale",
-   "idempotencyKey": "103-deliver_sale",
+   "idempotencyKey": "109-deliver_sale",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3126,7 +3285,7 @@
    },
    "input": {
     "ids": {
-     "line": "3aa6990fa4d81524302a8b1013668abd",
+     "line": "c36256686494db879c5d3e967148ac85",
      "order": "b2b",
      "stock": "demo_3_1",
      "provider": "org",
@@ -3134,6 +3293,7 @@
      "movement": "b2b_demo_3_1"
     },
     "input": {
+     "happened_at": null,
      "code": "b2b_demo_3_1",
      "quantity": "20"
     }
@@ -3148,7 +3308,7 @@
    "id": "b2b_demo_3_1",
    "property": "moved_cost",
    "purpose": "check",
-   "idempotencyKey": "r104",
+   "idempotencyKey": "r110",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3160,7 +3320,7 @@
   {
    "op": "action",
    "actionId": "business.state_book_value",
-   "idempotencyKey": "105-state_book_value",
+   "idempotencyKey": "111-state_book_value",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3184,7 +3344,7 @@
   {
    "op": "action",
    "actionId": "business.post_movement",
-   "idempotencyKey": "106-post_movement",
+   "idempotencyKey": "112-post_movement",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3226,7 +3386,7 @@
   {
    "op": "action",
    "actionId": "business.complete_order",
-   "idempotencyKey": "107-complete_order",
+   "idempotencyKey": "113-complete_order",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3246,7 +3406,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "108-draft_invoice",
+   "idempotencyKey": "114-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3303,6 +3463,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 2,
        "category": "O",
        "rate_bps": 0,
        "base": "1610.00",
@@ -3320,7 +3481,7 @@
   {
    "op": "action",
    "actionId": "business.issue_order_invoice",
-   "idempotencyKey": "109-issue_order_invoice",
+   "idempotencyKey": "115-issue_order_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -3341,7 +3502,7 @@
   {
    "op": "action",
    "actionId": "business.post_invoice_line",
-   "idempotencyKey": "110-post_invoice_line",
+   "idempotencyKey": "116-post_invoice_line",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3353,7 +3514,7 @@
      "rule": "s_goods",
      "debit": "receivable",
      "credit": "sales",
-     "line": "f3eaf82360adc435e5a77383986299db",
+     "line": "b7d8de7a71aa66dcf13070698ab982d4",
      "invoice": "inv2",
      "provider": "org",
      "receiver": "dist",
@@ -3384,7 +3545,7 @@
   {
    "op": "action",
    "actionId": "business.post_invoice_line",
-   "idempotencyKey": "111-post_invoice_line",
+   "idempotencyKey": "117-post_invoice_line",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3396,7 +3557,7 @@
      "rule": "s_goods",
      "debit": "receivable",
      "credit": "sales",
-     "line": "baf051e193ac9394f96723c8a9cc6b89",
+     "line": "6c64a3d322c16b2572a516ef0c8c838c",
      "invoice": "inv2",
      "provider": "org",
      "receiver": "dist",
@@ -3444,7 +3605,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "112-draft_invoice",
+   "idempotencyKey": "118-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3487,6 +3648,7 @@
      ],
      "taxes": [
       {
+       "lines_count": 1,
        "category": "O",
        "rate_bps": 0,
        "base": "250.00",
@@ -3504,7 +3666,7 @@
   {
    "op": "action",
    "actionId": "business.issue_order_credit",
-   "idempotencyKey": "113-issue_order_credit",
+   "idempotencyKey": "119-issue_order_credit",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -3526,7 +3688,7 @@
   {
    "op": "action",
    "actionId": "business.post_invoice_line",
-   "idempotencyKey": "114-post_invoice_line",
+   "idempotencyKey": "120-post_invoice_line",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3538,7 +3700,7 @@
      "rule": "s_chargeback",
      "debit": "receivable",
      "credit": "chargeback",
-     "line": "6a6231165f28476009d0cce189844f7a",
+     "line": "da82bf6a7b4009c2d61d49345238beaa",
      "invoice": "memo",
      "provider": "dist",
      "receiver": "org",
@@ -3603,7 +3765,7 @@
   {
    "op": "action",
    "actionId": "business.apply_credit",
-   "idempotencyKey": "115-apply_credit",
+   "idempotencyKey": "121-apply_credit",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3662,7 +3824,7 @@
   {
    "op": "action",
    "actionId": "business.record_payment",
-   "idempotencyKey": "116-record_payment",
+   "idempotencyKey": "122-record_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3677,6 +3839,7 @@
      "payment": "p2"
     },
     "input": {
+     "occurred_at": null,
      "code": "p2",
      "amount": "1500",
      "is_refund": false,
@@ -3691,7 +3854,7 @@
   {
    "op": "action",
    "actionId": "business.post_payment",
-   "idempotencyKey": "117-post_payment",
+   "idempotencyKey": "123-post_payment",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3733,7 +3896,7 @@
   {
    "op": "action",
    "actionId": "business.apply_payment",
-   "idempotencyKey": "118-apply_payment",
+   "idempotencyKey": "124-apply_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3758,7 +3921,7 @@
   {
    "op": "action",
    "actionId": "business.apply_payment",
-   "idempotencyKey": "119-apply_payment",
+   "idempotencyKey": "125-apply_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3783,7 +3946,7 @@
   {
    "op": "action",
    "actionId": "business.post_allocation",
-   "idempotencyKey": "120-post_allocation",
+   "idempotencyKey": "126-post_allocation",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3877,7 +4040,7 @@
   {
    "op": "action",
    "actionId": "business.request_payout",
-   "idempotencyKey": "121-request_payout",
+   "idempotencyKey": "127-request_payout",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3907,7 +4070,7 @@
   {
    "op": "action",
    "actionId": "business.approve_payout",
-   "idempotencyKey": "122-approve_payout",
+   "idempotencyKey": "128-approve_payout",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -3927,7 +4090,7 @@
   {
    "op": "action",
    "actionId": "business.send_payout",
-   "idempotencyKey": "123-send_payout",
+   "idempotencyKey": "129-send_payout",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -3943,6 +4106,7 @@
      "payment": "p3"
     },
     "input": {
+     "occurred_at": null,
      "code": "p3",
      "method": "transfer",
      "source_ref": "p3"
@@ -3955,7 +4119,7 @@
   {
    "op": "action",
    "actionId": "business.post_payment",
-   "idempotencyKey": "124-post_payment",
+   "idempotencyKey": "130-post_payment",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -3997,7 +4161,7 @@
   {
    "op": "action",
    "actionId": "business.apply_refund",
-   "idempotencyKey": "125-apply_refund",
+   "idempotencyKey": "131-apply_refund",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -4023,7 +4187,7 @@
   {
    "op": "action",
    "actionId": "business.post_allocation",
-   "idempotencyKey": "126-post_allocation",
+   "idempotencyKey": "132-post_allocation",
    "actor": {
     "userId": "clerk",
     "roles": [

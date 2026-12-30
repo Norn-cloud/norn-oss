@@ -10,3 +10,8 @@ The source here is newly written. No code or data files were copied.
 | [UBL 2.1](https://docs.oasis-open.org/ubl/UBL-2.1.html) | | OASIS | invoice structure and tax categories |
 
 `edge-cases.json` quotes the messages of mantle-usl.
+
+Two anchors differ from what you might expect:
+
+- `Employment` is a catalogue entry, not `core.AgentRole`: that interface fixes member names that employment does not have.
+- `StoredValue` is not `core.Claim`: a claim needs a due date and a gift card has none.

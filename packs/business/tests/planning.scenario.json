@@ -1348,6 +1348,180 @@
    "expect": {
     "refusalCode": "action.write.unique_conflict"
    }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_work",
+   "idempotencyKey": "50-plan_work",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "owner": "firm",
+     "work": "g1"
+    },
+    "input": {
+     "code": "g1",
+     "title": "Refit",
+     "assigned_to": "",
+     "order_code": "so1",
+     "starts_on": "2026-01-01",
+     "due_on": "2026-06-30",
+     "planned_minutes": 60
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.plan_part",
+   "idempotencyKey": "51-plan_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "parent": "g1",
+     "owner": "firm",
+     "work": "g2"
+    },
+    "input": {
+     "code": "g2",
+     "title": "Paint",
+     "assigned_to": "",
+     "starts_on": "2026-01-10",
+     "due_on": "2026-02-01",
+     "planned_minutes": 30
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.move_part",
+   "idempotencyKey": "52-move_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "g2",
+     "parent": "g1"
+    },
+    "input": {
+     "starts_on": "2026-01-10",
+     "due_on": "2026-07-01",
+     "assigned_to": "kim"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.outside_parent"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.move_part",
+   "idempotencyKey": "53-move_part",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "work": "g2",
+     "parent": "g1"
+    },
+    "input": {
+     "starts_on": "2026-01-12",
+     "due_on": "2026-03-01",
+     "assigned_to": "kim"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Work",
+   "id": "g2",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "due_on": "2026-03-01",
+     "assigned_to": "kim"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.close_account",
+   "idempotencyKey": "54-close_account",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "rent"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.propose_budget",
+   "idempotencyKey": "55-propose_budget",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "rent",
+     "period": "p1",
+     "budget": "b9"
+    },
+    "input": {
+     "code": "b9",
+     "label": "Rent",
+     "kind": "plan",
+     "amount": "5",
+     "replaces": ""
+    }
+   },
+   "expect": {
+    "refusalCode": "business.budget_mismatch"
+   }
   }
  ]
 }

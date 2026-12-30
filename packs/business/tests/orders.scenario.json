@@ -201,6 +201,7 @@
      "total": "49.00",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "cup",
        "quantity": "10",
        "unit": "{piece}",
@@ -272,6 +273,7 @@
      "total": "50.00",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "cup",
        "quantity": "10",
        "unit": "{piece}",
@@ -314,6 +316,7 @@
      "total": "120.00",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "cup",
        "quantity": "10",
        "unit": "{piece}",
@@ -326,6 +329,7 @@
        "returned": "0"
       },
       {
+       "arrived": "0",
        "item_code": "cup",
        "quantity": "10",
        "unit": "{piece}",
@@ -364,6 +368,8 @@
      "movement": "r0"
     },
     "input": {
+     "happened_at": null,
+     "exchange_rate": "1",
      "code": "r0",
      "quantity": "1",
      "landed_cost": "0"
@@ -452,6 +458,8 @@
      "movement": "r1"
     },
     "input": {
+     "happened_at": null,
+     "exchange_rate": "1",
      "code": "r1",
      "quantity": "6",
      "landed_cost": "6"
@@ -513,6 +521,8 @@
      "movement": "r2"
     },
     "input": {
+     "happened_at": null,
+     "exchange_rate": "1",
      "code": "r2",
      "quantity": "5",
      "landed_cost": "0"
@@ -562,6 +572,8 @@
      "movement": "r3"
     },
     "input": {
+     "happened_at": null,
+     "exchange_rate": "1",
      "code": "r3",
      "quantity": "4",
      "landed_cost": "0"
@@ -640,6 +652,8 @@
      "movement": "r4"
     },
     "input": {
+     "happened_at": null,
+     "exchange_rate": "1",
      "code": "r4",
      "quantity": "10",
      "landed_cost": "0"
@@ -854,6 +868,7 @@
      "total": "100.00",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "cup",
        "quantity": "8",
        "unit": "{piece}",
@@ -912,6 +927,7 @@
      "movement": "d1"
     },
     "input": {
+     "happened_at": null,
      "code": "d1",
      "quantity": "8"
     }
@@ -1020,6 +1036,7 @@
      "movement": "d2"
     },
     "input": {
+     "happened_at": null,
      "code": "d2",
      "quantity": "8"
     }
@@ -1048,6 +1065,7 @@
      "movement": "d3"
     },
     "input": {
+     "happened_at": null,
      "code": "d3",
      "quantity": "8"
     }
@@ -1144,6 +1162,7 @@
      "total": "12.50",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "cup",
        "quantity": "1",
        "unit": "{piece}",
@@ -1269,6 +1288,7 @@
      "total": "12.50",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "cup",
        "quantity": "1",
        "unit": "{piece}",
@@ -1393,6 +1413,7 @@
      "total": "62.50",
      "lines": [
       {
+       "arrived": "0",
        "item_code": "cup",
        "quantity": "5",
        "unit": "{piece}",
@@ -1786,6 +1807,368 @@
      "cancelled_amount": 25,
      "started": true
     }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_stock",
+   "idempotencyKey": "59-open_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "dear",
+     "item": "cup",
+     "place": "store",
+     "owner": "shop-co",
+     "custodian": "shop-co"
+    },
+    "input": {
+     "code": "dear",
+     "lot": "",
+     "cost_currency": "EGP"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_order",
+   "idempotencyKey": "60-request_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "po2",
+     "provider": "maker",
+     "receiver": "shop-co"
+    },
+    "input": {
+     "code": "po2",
+     "kind": "purchase",
+     "due_at": "2027-03-01T10:00:00Z",
+     "currency": "USD",
+     "total": "20.00",
+     "lines": [
+      {
+       "arrived": "0",
+       "item_code": "cup",
+       "quantity": "4",
+       "unit": "{piece}",
+       "unit_price": "5",
+       "currency": "USD",
+       "amount": "20.00",
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.promise_order",
+   "idempotencyKey": "61-promise_order",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "po2"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_purchase",
+   "idempotencyKey": "62-receive_purchase",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "40d28209e6cdeecd0b32053b79a717aa",
+     "order": "po2",
+     "stock": "cups",
+     "provider": "maker",
+     "receiver": "shop-co",
+     "movement": "e1"
+    },
+    "input": {
+     "happened_at": null,
+     "exchange_rate": "2",
+     "code": "e1",
+     "quantity": "2",
+     "landed_cost": "1.5"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.line_mismatch"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_purchase",
+   "idempotencyKey": "63-receive_purchase",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "40d28209e6cdeecd0b32053b79a717aa",
+     "order": "po2",
+     "stock": "dear",
+     "provider": "maker",
+     "receiver": "shop-co",
+     "movement": "e1"
+    },
+    "input": {
+     "happened_at": "2089-01-01T00:00:00Z",
+     "exchange_rate": "50.5",
+     "code": "e1",
+     "quantity": "2",
+     "landed_cost": "1.5"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_yet"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_purchase",
+   "idempotencyKey": "64-receive_purchase",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "40d28209e6cdeecd0b32053b79a717aa",
+     "order": "po2",
+     "stock": "dear",
+     "provider": "maker",
+     "receiver": "shop-co",
+     "movement": "e1"
+    },
+    "input": {
+     "happened_at": "2025-05-05T00:00:00Z",
+     "exchange_rate": "50.5",
+     "code": "e1",
+     "quantity": "2",
+     "landed_cost": "1.5"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "dear",
+   "property": "stock_cost",
+   "purpose": "check",
+   "idempotencyKey": "r65",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 506.5
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "dear",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 2
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Movement",
+   "id": "e1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "occurred_at": "2025-05-05T00:00:00Z"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_order",
+   "idempotencyKey": "66-request_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so5",
+     "provider": "shop-co",
+     "receiver": "client"
+    },
+    "input": {
+     "code": "so5",
+     "kind": "sale",
+     "due_at": "2027-03-01T10:00:00Z",
+     "currency": "USD",
+     "total": "12.50",
+     "lines": [
+      {
+       "arrived": "0",
+       "item_code": "cup",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "12.5",
+       "currency": "USD",
+       "amount": "12.50",
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.promise_order",
+   "idempotencyKey": "67-promise_order",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so5"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.cancel_line",
+   "idempotencyKey": "68-cancel_line",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "e105ac3d47b16c949d48d745a898fdd2",
+     "order": "so5"
+    },
+    "input": {
+     "quantity": "1",
+     "reason": "x"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.complete_order",
+   "idempotencyKey": "69-complete_order",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so5"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.not_all_delivered"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.cancel_order",
+   "idempotencyKey": "70-cancel_order",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so5"
+    },
+    "input": {
+     "reason": "x"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
    }
   }
  ]
