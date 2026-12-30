@@ -43,7 +43,12 @@ fn unreadable_in(artifact: &ArtifactEnvelope) -> Vec<Unreadable<'_>> {
     .map(|(field, text)| Unreadable {
         artifact,
         field,
-        detail: format!("{} ({field} {:?})", root.setting_key, shortened(text)),
+        detail: format!(
+            "{} ({field} {:?}) in {}",
+            root.setting_key,
+            shortened(text),
+            artifact.artifact_id
+        ),
     })
     .collect()
 }
@@ -164,7 +169,8 @@ pub(crate) fn findings<A: Borrow<ArtifactEnvelope>>(pool: &[A]) -> Vec<Value> {
                 dated.scope,
                 "effectiveTo",
                 &format!(
-                    "setting {key}: effectiveTo {} is not after effectiveFrom {}. {CONSEQUENCE}",
+                    "setting {key}: in {}, effectiveTo {} is not after effectiveFrom {}. {CONSEQUENCE}",
+                    dated.artifact_id,
                     dated.root.effective_to.as_deref().unwrap_or_default(),
                     dated.root.effective_from
                 ),
@@ -291,6 +297,15 @@ mod tests {
                         .is_some_and(|message| message.starts_with(&format!("setting {key}:")))
                 };
                 assert_eq!(found.iter().any(named), refused(&dated));
+            }
+            let mut told = BTreeSet::new();
+            for row in &found {
+                let message = row["message"].as_str().unwrap();
+                assert!(
+                    message.contains(row["artifactId"].as_str().unwrap()),
+                    "{row}"
+                );
+                assert!(told.insert(message), "{row}");
             }
             let mut wrong = Vec::new();
             let mut even = Vec::new();
