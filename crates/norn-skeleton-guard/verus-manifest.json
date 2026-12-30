@@ -15,6 +15,8 @@
     "crates/norn-cell/src/count_groups.rs",
     "crates/norn-cell/src/history_selection.rs",
     "crates/norn-cell/src/marking_evidence.rs",
+    "crates/norn-cell/src/model_pool_core.rs",
+    "crates/norn-cell/src/packed_row_core.rs",
     "crates/norn-cell/src/record_vouch.rs",
     "crates/norn-cell/src/review_subjects.rs",
     "crates/norn-cell/src/search/revision_core.rs",

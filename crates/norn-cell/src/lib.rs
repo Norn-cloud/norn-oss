@@ -49,11 +49,15 @@ pub mod mapping_process;
 mod marking_evidence;
 mod migration;
 pub mod model;
+pub mod model_pool;
+mod model_pool_core;
 mod observation_quality;
 mod open_checkpoint;
 pub use open_checkpoint::CheckpointKey;
 mod outbox_generations;
 pub(crate) mod outbox_ledger;
+pub mod packed_row;
+mod packed_row_core;
 mod predicate_scan;
 pub(crate) mod quantity;
 pub mod reactive;
@@ -122,7 +126,11 @@ pub use migration::v2_laws::{
     CommitDecides, ListedRecords, MOST_RECORDS_NAMED, SavedRecordsUnderLaw, SavedRecordsUnderLaws,
 };
 pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapshot};
+pub use model_pool::{
+    ModelAcquireError, ModelLease, ModelPoolError, ModelPoolStats, SharedModelPool,
+};
 pub use observation_quality::AuthoritativePage;
+pub use packed_row::{PackedRow, PackedRowError, PackedValue, PropertyInterner};
 pub use read::{
     HostReader, LedgerEntry, LedgerHead, LinkRecord, ObjectRecord, PendingCommand,
     PendingObservation, PendingTimer, ReportedMarkings, RunRecord, day_in,
