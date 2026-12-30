@@ -100,7 +100,7 @@ impl Reading<'_> {
         match value.decode::<T>() {
             Ok(read) => Some(read),
             Err(error) => {
-                self.miss(place, &error.to_string());
+                self.miss(place, &error);
                 None
             }
         }

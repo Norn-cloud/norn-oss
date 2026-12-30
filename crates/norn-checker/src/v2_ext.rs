@@ -1069,7 +1069,8 @@ impl World {
         let in_base = |owner: &str| base.iter().any(|held| held.artifact_id == owner);
         let repeated = added.repeated.iter().filter(|held| in_base(&held.owner));
         let unread = added.unread.iter().chain(repeated);
-        for unread in unread.filter(|unread| unread.owner != site.artifact) {
+        let artifact = site.artifact;
+        for unread in unread.filter(|unread| unread.owner != artifact) {
             site.push(
                 codes::CORE_ADMIT,
                 "/payload/objectType",
