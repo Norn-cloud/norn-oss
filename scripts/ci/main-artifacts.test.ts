@@ -231,6 +231,68 @@ function verdictJson(key: string, id = "unit::proof", passed = true, schema = 1)
   return JSON.stringify({ schema, id, key, passed })
 }
 
+function controlModuleVerdictJson(
+  key: string,
+  module = "crates/norn-kernel/src/lib.rs",
+  overrides: Record<string, unknown> = {},
+): string {
+  return JSON.stringify({
+    schema: 1,
+    id: `verus-control:module:${module}`,
+    key,
+    passed: true,
+    payload: {
+      kind: "control-module",
+      module,
+      module_sha256: "d".repeat(64),
+      controls: {
+        sample_control: {
+          law: "sample_law",
+          module,
+          function: "check_invariant",
+          mutant_sha256: "e".repeat(64),
+          failure: "postcondition",
+        },
+      },
+    },
+    ...overrides,
+  })
+}
+
+function controlBridgeVerdictJson(
+  key: string,
+  group: "handoff" | "local_composition" = "handoff",
+  name = "evolution_source",
+  overrides: Record<string, unknown> = {},
+): string {
+  return JSON.stringify({
+    schema: 1,
+    id: `verus-control:${group}:${name}`,
+    key,
+    passed: true,
+    payload: {
+      kind: "control-bridge",
+      group,
+      name,
+      bridge: {
+        link: "source->check",
+        scope: "sampled bridge",
+        inputs_sha256: { "verification/engine/bridge.rs": "f".repeat(64) },
+        queries: {
+          lemma_a: { mode: "proof", statement_sha256: "1".repeat(64) },
+        },
+        rejected_mutants: {
+          mutant_a: { function: "lemma_a", mutant_sha256: "2".repeat(64) },
+        },
+        assumptions: ["trusted axioms"],
+        open_steps: ["none"],
+        implementation_correspondence: "structural",
+      },
+    },
+    ...overrides,
+  })
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -780,6 +842,49 @@ describe("main-artifacts gate-key, staging, and pruning", () => {
             )
             const missingRes = yield* Effect.result(pruneVerdicts({ report: reportPath, proofDir, outDir: prunedDir }))
             assert.equal(Result.isFailure(missingRes), true)
+
+            const ctrlProofDir = join(dir, "ctrl-proof")
+            const ctrlOutDir = join(dir, "ctrl-out")
+            const ctrlReportPath = join(dir, "controls-report.json")
+            const keyC = "c".repeat(64)
+            mkdirSync(ctrlProofDir, { recursive: true })
+            writeFileSync(join(ctrlProofDir, `${KEY_A}.json`), controlModuleVerdictJson(KEY_A))
+            writeFileSync(
+              join(ctrlProofDir, `${KEY_B}.json`),
+              controlBridgeVerdictJson(KEY_B, "handoff", "evolution_source"),
+            )
+            writeFileSync(
+              join(ctrlProofDir, `${keyC}.json`),
+              controlBridgeVerdictJson(keyC, "local_composition", "noninterference"),
+            )
+            writeFileSync(
+              ctrlReportPath,
+              JSON.stringify({
+                units: [
+                  { id: "verus-control:module:crates/norn-kernel/src/lib.rs", key: KEY_A },
+                  { id: "verus-control:handoff:evolution_source", key: KEY_B },
+                  { id: "verus-control:local_composition:noninterference", key: keyC },
+                ],
+              }),
+            )
+            const prunedCtrl = yield* pruneVerdicts({
+              kind: "controls",
+              report: ctrlReportPath,
+              proofDir: ctrlProofDir,
+              outDir: ctrlOutDir,
+            })
+            assert.deepEqual(prunedCtrl.keys, [KEY_A, KEY_B, keyC])
+            assert.deepEqual(readdirSync(ctrlOutDir).sort(), [`${KEY_A}.json`, `${KEY_B}.json`, `${keyC}.json`])
+
+            const badCtrlRes = yield* Effect.result(
+              pruneVerdicts({ kind: "controls", report: reportPath, proofDir, outDir: ctrlOutDir }),
+            )
+            assert.equal(Result.isFailure(badCtrlRes), true)
+
+            const unexpectedPayloadRes = yield* Effect.result(
+              pruneVerdicts({ kind: "verus", report: ctrlReportPath, proofDir: ctrlProofDir, outDir: prunedDir }),
+            )
+            assert.equal(Result.isFailure(unexpectedPayloadRes), true)
           }),
         ),
       ),
@@ -817,9 +922,9 @@ describe("main-artifacts strict ZIP rejections", () => {
 })
 
 describe("main-artifacts fetchFromMain", () => {
-  test("happy paths for verus, spock, and gate on same-repo PR", () =>
+  test("happy paths for verus, spock, controls, and gate on same-repo PR", () =>
     Effect.runPromise(
-      checkProperty("fetch-happy-paths", ["verus", "spock", "gate"] as const, kind =>
+      checkProperty("fetch-happy-paths", ["verus", "spock", "controls", "gate"] as const, kind =>
         withTempDir("norn-happy-", dir =>
           Effect.gen(function* () {
             const gateKey = `Linux-X64-1.100.0-${KEY_A}`
@@ -830,12 +935,27 @@ describe("main-artifacts fetchFromMain", () => {
                     { name: "manifest.json", data: JSON.stringify({ schema: 1, key: gateKey, sha256: sha256(binBytes) }) },
                     { name: "norn-gate", data: binBytes },
                   ])
-                : buildZip([
-                    { name: `${KEY_A}.json`, data: verdictJson(KEY_A, `${kind}::u1`), dataDescriptor: true },
-                    { name: `${KEY_B}.json`, data: verdictJson(KEY_B, `${kind}::u2`), dataDescriptor: true },
-                  ])
+                : kind === "controls"
+                  ? buildZip([
+                      { name: `${KEY_A}.json`, data: controlModuleVerdictJson(KEY_A), dataDescriptor: true },
+                      {
+                        name: `${KEY_B}.json`,
+                        data: controlBridgeVerdictJson(KEY_B, "local_composition", "noninterference"),
+                        dataDescriptor: true,
+                      },
+                    ])
+                  : buildZip([
+                      { name: `${KEY_A}.json`, data: verdictJson(KEY_A, `${kind}::u1`), dataDescriptor: true },
+                      { name: `${KEY_B}.json`, data: verdictJson(KEY_B, `${kind}::u2`), dataDescriptor: true },
+                    ])
             const prefix =
-              kind === "verus" ? "proof-verdicts-verus" : kind === "spock" ? "proof-verdicts-spock" : "main-norn-gate"
+              kind === "verus"
+                ? "proof-verdicts-verus"
+                : kind === "spock"
+                  ? "proof-verdicts-spock"
+                  : kind === "controls"
+                    ? "proof-verdicts-controls"
+                    : "main-norn-gate"
             const art = makeArtifact(zip, { id: 701, name: `${prefix}-1` })
             const blobUrl = `https://blob.example.test/${kind}.zip?sig=abc`
             const { fetchFn, requests } = createMockFetch({
@@ -1310,6 +1430,69 @@ describe("main-artifacts fetchFromMain", () => {
             })
             assert.equal(timeoutRes.hit, false)
             assert.ok(timeoutRes.reason.includes("timed out"))
+          }),
+        ),
+      ),
+    )
+  })
+
+  test("controls fetch rejects malformed payloads without disturbing existing verdicts", () => {
+    const invalidPayloads: readonly (readonly [string, string])[] = [
+      ["missing-payload", verdictJson(KEY_A, "verus-control:module:crates/a.rs")],
+      ["id-mismatch", controlModuleVerdictJson(KEY_A, "crates/a.rs", { id: "verus-control:module:crates/b.rs" })],
+      [
+        "bad-bridge-group",
+        controlBridgeVerdictJson(KEY_A, "handoff", "evolution_source", {
+          payload: { kind: "control-bridge", group: "other", name: "evolution_source", bridge: {} },
+        }),
+      ],
+      [
+        "bad-control-digest",
+        JSON.stringify({
+          schema: 1,
+          id: "verus-control:module:crates/a.rs",
+          key: KEY_A,
+          passed: true,
+          payload: {
+            kind: "control-module",
+            module: "crates/a.rs",
+            module_sha256: "not-hex",
+            controls: {},
+          },
+        }),
+      ],
+    ]
+    return Effect.runPromise(
+      checkProperty("controls-payload-rejections", invalidPayloads, ([, rawJson]) =>
+        withTempDir("norn-ctrl-reject-", dir =>
+          Effect.gen(function* () {
+            const dest = join(dir, "proof")
+            mkdirSync(dest, { recursive: true })
+            writeFileSync(join(dest, `${KEY_B}.json`), verdictJson(KEY_B, "crates/existing.rs"))
+            const badZip = buildZip([{ name: `${KEY_A}.json`, data: rawJson }])
+            const art = makeArtifact(badZip, { id: 940, name: "proof-verdicts-controls-1" })
+            const blobUrl = "https://blob.example.test/bad-controls.zip"
+            const { fetchFn } = createMockFetch({
+              runs: [makeRun()],
+              artifactsByRun: { 500: { artifacts: [art] } },
+              redirects: { [String(art.archive_download_url)]: { status: 302, location: blobUrl } },
+              blobs: { [blobUrl]: badZip },
+            })
+            const res = yield* fetchFromMain({
+              kind: "controls",
+              repo: REPO,
+              event: "pull_request",
+              ref: "refs/pull/4/merge",
+              headSha: HEAD_SHA,
+              baseSha: BASE_SHA,
+              headRepo: REPO,
+              dest,
+              token: "tok",
+              fetchFn,
+              log: () => {},
+            })
+            assert.equal(res.hit, false)
+            assert.deepEqual(readdirSync(dest), [`${KEY_B}.json`])
           }),
         ),
       ),
@@ -2048,7 +2231,42 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             }
           }
 
-          assert.ok(mainArtifactsSteps >= 7, `expected at least 7 main-artifacts.ts steps, found ${mainArtifactsSteps}`)
+          assert.ok(mainArtifactsSteps >= 9, `expected at least 9 main-artifacts.ts steps, found ${mainArtifactsSteps}`)
+
+          const verusSteps = ci.jobs.verus?.steps ?? []
+          assert.equal(
+            verusSteps.some(
+              step => typeof step.run === "string" && step.run.includes("main-artifacts.ts fetch") && step.run.includes("--kind controls"),
+            ),
+            true,
+            "ci.yml:verus must fetch controls verdicts via main-artifacts.ts --kind controls",
+          )
+          assert.equal(
+            verusSteps.some(
+              step =>
+                typeof step.run === "string" &&
+                step.run.includes("main-artifacts.ts prune-verdicts") &&
+                step.run.includes("--kind controls"),
+            ),
+            true,
+            "ci.yml:verus must prune controls verdicts via main-artifacts.ts prune-verdicts --kind controls",
+          )
+          assert.equal(
+            verusSteps.some(
+              step =>
+                typeof step.uses === "string" &&
+                step.uses.startsWith("actions/upload-artifact@") &&
+                String(((step.with ?? {}) as Record<string, unknown>).name ?? "") ===
+                  "proof-verdicts-controls-${{ github.run_attempt }}",
+            ),
+            true,
+            "ci.yml:verus must upload proof-verdicts-controls-${{ github.run_attempt }}",
+          )
+          assert.equal(
+            ciRaw.includes("norn-proofs-controls-"),
+            false,
+            "ci.yml must not use any norn-proofs-controls-* Actions cache",
+          )
 
           const ciCheckout = (ci.jobs.ci?.steps ?? []).find(
             step => typeof step.uses === "string" && step.uses.startsWith("actions/checkout@"),

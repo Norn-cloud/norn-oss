@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -6,13 +8,24 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import controls
 from controls import (
+    BRIDGES,
+    COMPOSITIONS,
+    CONTROLS,
     EVOLUTION_CLI_PROFILE,
     EVOLUTION_ENGINE_PROFILE,
+    FORMAL_MANIFEST,
+    LOCAL_COMPOSITIONS,
+    ROOT,
     RUNTIME_PROFILE,
     _cargo_test_command,
+    bridge_material,
+    main,
+    mutate,
     parse_mode,
     resolve_norn_cell_library,
+    run,
 )
 
 
@@ -80,7 +93,6 @@ class ResolveNornCellLibraryTests(unittest.TestCase):
 
 class ParseModeTests(unittest.TestCase):
     def test_accepts_known_modes_and_rejects_unknown_flags(self):
-        self.assertEqual(parse_mode(["--formal"]), "formal")
         self.assertEqual(parse_mode(["--engine-runtime"]), "engine-runtime")
         self.assertEqual(parse_mode(["--match-runtime"]), "match-runtime")
         self.assertEqual(parse_mode(["--batch-runtime"]), "batch-runtime")
@@ -89,6 +101,7 @@ class ParseModeTests(unittest.TestCase):
         for invalid in (
             [],
             ["--all"],
+            ["--formal"],
             ["--runtime"],
             ["--unknown"],
             ["--evolution-runtime"],
@@ -104,6 +117,14 @@ class ParseModeTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 parse_mode(invalid)
+        with self.assertRaisesRegex(ValueError, "unsupported controls mode: formal"):
+            run(Path("/tmp"), mode="formal")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(main(["--formal"]), 2)
+        self.assertNotIn("--formal", stderr.getvalue())
+        for removed in ("run_formal", "check_module", "check_bridge", "verify", "fails_postcondition", "require_rejection"):
+            self.assertFalse(hasattr(controls, removed), removed)
 
 
 class CargoTestCommandTests(unittest.TestCase):
@@ -131,6 +152,27 @@ class CargoTestCommandTests(unittest.TestCase):
             _cargo_test_command(("-p", "norn-cli", "--bin", "norn"), Path("/tmp/t"), profile=None, no_run=True),
             ["cargo", "test", "--no-run", "--locked", "-p", "norn-cli", "--bin", "norn", "--target-dir", "/tmp/t"],
         )
+
+
+class FormalManifestTests(unittest.TestCase):
+    def test_manifest_counts_and_every_control_and_bridge_mutates(self):
+        raw = json.loads(FORMAL_MANIFEST.read_text(encoding="utf-8"))
+        self.assertEqual(raw["schema"], 1)
+        self.assertEqual(len(CONTROLS), 254)
+        self.assertEqual(len({item[2] for item in CONTROLS}), 24)
+        self.assertEqual(len(BRIDGES), 6)
+        self.assertEqual(len(LOCAL_COMPOSITIONS), 5)
+        self.assertEqual(set(BRIDGES) & set(LOCAL_COMPOSITIONS), set())
+        self.assertEqual(len(COMPOSITIONS), 11)
+        for name, _law, module, function, before, after in CONTROLS:
+            source = (ROOT / module).read_text(encoding="utf-8")
+            mutated, lines = mutate(source, function, before, after)
+            self.assertNotEqual(mutated, source, name)
+            self.assertGreater(len(lines), 0, name)
+        for key in COMPOSITIONS:
+            material, mutants = bridge_material(key)
+            self.assertEqual(material["implementation_correspondence"], "structural", key)
+            self.assertEqual(len(material["rejected_mutants"]), len(mutants), key)
 
 
 if __name__ == "__main__":

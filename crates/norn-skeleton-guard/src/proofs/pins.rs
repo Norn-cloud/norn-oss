@@ -49,7 +49,7 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
     let mut findings = Vec::new();
     for (job, command) in [
         ("assurance", "verification/engine/report.py"),
-        ("verus", "verification/engine/controls.py"),
+        ("verus", "norn-gate prove --controls --json"),
         ("verus", "prove --verus --bind --json"),
         ("spock", "prove --spock --bind --json"),
     ] {

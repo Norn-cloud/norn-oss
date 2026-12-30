@@ -60,7 +60,8 @@ const CRC32_TABLE = (() => {
   return table
 })()
 
-export type ArtifactKind = "verus" | "spock" | "gate"
+export type VerdictKind = "verus" | "spock" | "controls"
+export type ArtifactKind = VerdictKind | "gate"
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>
 
 export interface ZipEntry {
@@ -601,9 +602,114 @@ export function stageGate(options: {
   })
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(item => typeof item === "string")
+}
+
+function validateControlPayload(
+  expectedKey: string,
+  expectedId: string,
+  payload: unknown,
+): Effect.Effect<void, ScriptError> {
+  if (!isPlainObject(payload)) {
+    return failScript(`Controls verdict ${expectedKey} is missing a payload object`)
+  }
+  if (payload.kind === "control-module") {
+    if (!isNonEmptyString(payload.module)) {
+      return failScript(`Controls verdict ${expectedKey} has invalid module name`)
+    }
+    if (expectedId !== `verus-control:module:${payload.module}`) {
+      return failScript(`Controls verdict ${expectedKey} id does not match module payload`)
+    }
+    if (typeof payload.module_sha256 !== "string" || !SHA64_PATTERN.test(payload.module_sha256)) {
+      return failScript(`Controls verdict ${expectedKey} has invalid module_sha256`)
+    }
+    if (!isPlainObject(payload.controls)) {
+      return failScript(`Controls verdict ${expectedKey} has invalid controls map`)
+    }
+    for (const [name, record] of Object.entries(payload.controls)) {
+      if (!isNonEmptyString(name) || !isPlainObject(record)) {
+        return failScript(`Controls verdict ${expectedKey} has invalid control record`)
+      }
+      if (
+        !isNonEmptyString(record.law) ||
+        record.module !== payload.module ||
+        !isNonEmptyString(record.function) ||
+        typeof record.mutant_sha256 !== "string" ||
+        !SHA64_PATTERN.test(record.mutant_sha256) ||
+        !isNonEmptyString(record.failure)
+      ) {
+        return failScript(`Controls verdict ${expectedKey} has invalid control record ${name}`)
+      }
+    }
+    return Effect.void
+  }
+  if (payload.kind === "control-bridge") {
+    if (payload.group !== "handoff" && payload.group !== "local_composition") {
+      return failScript(`Controls verdict ${expectedKey} has invalid bridge group`)
+    }
+    if (!isNonEmptyString(payload.name)) {
+      return failScript(`Controls verdict ${expectedKey} has invalid bridge name`)
+    }
+    if (expectedId !== `verus-control:${payload.group}:${payload.name}`) {
+      return failScript(`Controls verdict ${expectedKey} id does not match bridge payload`)
+    }
+    const bridge = payload.bridge
+    if (!isPlainObject(bridge)) {
+      return failScript(`Controls verdict ${expectedKey} is missing bridge record`)
+    }
+    if (
+      !isNonEmptyString(bridge.link) ||
+      !isNonEmptyString(bridge.scope) ||
+      !isNonEmptyString(bridge.implementation_correspondence) ||
+      !isPlainObject(bridge.inputs_sha256) ||
+      !isPlainObject(bridge.queries) ||
+      !isPlainObject(bridge.rejected_mutants) ||
+      !isStringArray(bridge.assumptions) ||
+      !isStringArray(bridge.open_steps)
+    ) {
+      return failScript(`Controls verdict ${expectedKey} has malformed bridge record`)
+    }
+    for (const [relPath, digest] of Object.entries(bridge.inputs_sha256)) {
+      if (!isNonEmptyString(relPath) || typeof digest !== "string" || !SHA64_PATTERN.test(digest)) {
+        return failScript(`Controls verdict ${expectedKey} has invalid bridge input digest`)
+      }
+    }
+    for (const [symbol, query] of Object.entries(bridge.queries)) {
+      if (
+        !isNonEmptyString(symbol) ||
+        !isPlainObject(query) ||
+        !isNonEmptyString(query.mode) ||
+        typeof query.statement_sha256 !== "string" ||
+        !SHA64_PATTERN.test(query.statement_sha256)
+      ) {
+        return failScript(`Controls verdict ${expectedKey} has invalid bridge query record`)
+      }
+    }
+    for (const [mutantName, mutant] of Object.entries(bridge.rejected_mutants)) {
+      if (
+        !isNonEmptyString(mutantName) ||
+        !isPlainObject(mutant) ||
+        !isNonEmptyString(mutant.function) ||
+        typeof mutant.mutant_sha256 !== "string" ||
+        !SHA64_PATTERN.test(mutant.mutant_sha256)
+      ) {
+        return failScript(`Controls verdict ${expectedKey} has invalid bridge mutant record`)
+      }
+    }
+    return Effect.void
+  }
+  return failScript(`Controls verdict ${expectedKey} has unsupported payload kind`)
+}
+
 function validateVerdictPayload(
   expectedKey: string,
   rawBytes: Uint8Array,
+  kind: VerdictKind = "verus",
 ): Effect.Effect<void, ScriptError> {
   return Effect.gen(function* () {
     const text = yield* decodeUtf8Strict(rawBytes)
@@ -623,15 +729,22 @@ function validateVerdictPayload(
     if (parsed.passed !== true) {
       return yield* failScript(`Verdict ${expectedKey} did not pass`)
     }
+    if (kind === "controls") {
+      yield* validateControlPayload(expectedKey, parsed.id, parsed.payload)
+    } else if (parsed.payload !== undefined) {
+      return yield* failScript(`Verdict ${expectedKey} has unexpected payload for ${kind}`)
+    }
   })
 }
 
 export function pruneVerdicts(options: {
+  readonly kind?: VerdictKind
   readonly report: string
   readonly proofDir: string
   readonly outDir: string
 }): Effect.Effect<{ readonly keys: readonly string[] }, ScriptError> {
   return Effect.gen(function* () {
+    const kind = options.kind ?? "verus"
     const rawReport = yield* Effect.try({
       try: () => readFileSync(resolve(options.report), "utf8"),
       catch: cause => new ScriptError({ message: formatCause(cause), exitCode: 1 }),
@@ -671,7 +784,7 @@ export function pruneVerdicts(options: {
         try: () => readFileSync(srcPath),
         catch: cause => new ScriptError({ message: formatCause(cause), exitCode: 1 }),
       })
-      yield* validateVerdictPayload(key, bytes)
+      yield* validateVerdictPayload(key, bytes, kind)
       validated.push({ key, bytes })
     }
 
@@ -937,6 +1050,7 @@ interface VerifiedArtifact {
 function artifactPrefix(kind: ArtifactKind): string {
   if (kind === "verus") return "proof-verdicts-verus"
   if (kind === "spock") return "proof-verdicts-spock"
+  if (kind === "controls") return "proof-verdicts-controls"
   return "main-norn-gate"
 }
 
@@ -1093,6 +1207,7 @@ function withStagingDir<A>(
 function validateAndCommitVerdicts(
   entries: readonly ZipEntry[],
   destDir: string,
+  kind: VerdictKind,
 ): Effect.Effect<number, ScriptError> {
   return Effect.gen(function* () {
     if (entries.length === 0) {
@@ -1103,7 +1218,7 @@ function validateAndCommitVerdicts(
       if (!match) {
         return yield* failScript(`Unexpected verdict filename: ${entry.name}`)
       }
-      yield* validateVerdictPayload(match[1]!, entry.data)
+      yield* validateVerdictPayload(match[1]!, entry.data, kind)
     }
 
     const resolvedDest = resolve(destDir)
@@ -1348,7 +1463,7 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
       const fileCount =
         options.kind === "gate"
           ? yield* validateAndCommitGate(entries, options.gateKey!, options.dest)
-          : yield* validateAndCommitVerdicts(entries, options.dest)
+          : yield* validateAndCommitVerdicts(entries, options.dest, options.kind)
 
       appendLineSafe(options.output, "hit=true")
       const summaryLine = `Reused ${options.kind} from main run #${candidate.id} (commit \`${candidate.head_sha.slice(0, 12)}\`, attempt ${selection.artifact.attempt}, artifact ${selection.artifact.id}, ${fileCount} ${fileCount === 1 ? "file" : "files"}).`
@@ -1628,7 +1743,12 @@ export function runCli(
     }
 
     if (subcommand === "prune-verdicts") {
+      const rawKind = flags.get("kind") ?? "verus"
+      if (rawKind !== "verus" && rawKind !== "spock" && rawKind !== "controls") {
+        return yield* failScript(`Invalid --kind for prune-verdicts: ${rawKind}`)
+      }
       yield* pruneVerdicts({
+        kind: rawKind,
         report: yield* requireFlag(flags, "report"),
         proofDir: yield* requireFlag(flags, "proof-dir"),
         outDir: yield* requireFlag(flags, "out-dir"),
@@ -1638,7 +1758,7 @@ export function runCli(
 
     if (subcommand === "fetch") {
       const kind = yield* requireFlag(flags, "kind")
-      if (kind !== "verus" && kind !== "spock" && kind !== "gate") {
+      if (kind !== "verus" && kind !== "spock" && kind !== "controls" && kind !== "gate") {
         return yield* failScript(`Invalid --kind: ${kind}`)
       }
       yield* fetchFromMain({

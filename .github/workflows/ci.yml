@@ -1039,6 +1039,7 @@ jobs:
         env:
           VERUS_SHA: ${{ needs.verus.outputs.report }}
           CONTROLS_SHA: ${{ needs.verus.outputs.controls }}
+          CONTROLS_REPORT_SHA: ${{ needs.verus.outputs.controls_report }}
           RUNTIME_CONTROLS_SHA: ${{ needs.runtime_controls.outputs.controls }}
           MATCH_RUNTIME_CONTROLS_SHA: ${{ needs.match_runtime_controls.outputs.controls }}
           BATCH_RUNTIME_CONTROLS_SHA: ${{ needs.batch_runtime_controls.outputs.controls }}
@@ -1055,7 +1056,8 @@ jobs:
             python3 -BS verification/engine/report.py "$RUNNER_TEMP/replay" "$GITHUB_SHA" "$NORN_CI_BASE" \
               "$VERUS_SHA" "$SPOCK_SHA" "$CONTROLS_SHA" "$RUNTIME_CONTROLS_SHA" \
               "$MATCH_RUNTIME_CONTROLS_SHA" "$BATCH_RUNTIME_CONTROLS_SHA" \
-              "$EVOLUTION_ENGINE_RUNTIME_CONTROLS_SHA" "$EVOLUTION_CLI_RUNTIME_CONTROLS_SHA" > "$RUNNER_TEMP/assessment.json"
+              "$EVOLUTION_ENGINE_RUNTIME_CONTROLS_SHA" "$EVOLUTION_CLI_RUNTIME_CONTROLS_SHA" \
+              "$CONTROLS_REPORT_SHA" > "$RUNNER_TEMP/assessment.json"
           jq -e '(.local_compositions.noninterference.queries | length) == 7 and
                  (.local_compositions.noninterference.rejected_mutants | length) == 2 and
                  (.partial_handoff_checks.evolution_source.queries | length) == 10 and
@@ -1078,7 +1080,7 @@ jobs:
             (["rust_modules", "executable_contracts", "named_theorems", "spock_models"][] as $name |
               "- \($name | gsub("_"; " ")) — \($p[$name].checked) freshly proved, \($p[$name].cached) cached, \($p[$name].required) required"),
             ($p.spock_traces_and_scripts | "- Spock traces and scripts — \(.sampled) sampled, \(.cached) cached, \(.required) required"),
-            "- Deliberate faults rejected \($p.faults.rejected)/\($p.faults.required) (sampled)",
+            ($p.faults | "- Deliberate faults rejected — \(.fresh) freshly run, \(.cached) cached, \(.required) required (sampled)"),
             (.local_compositions[] | "- Within \(.link), \(.scope). Still open — \(.open_steps | join(", "))."),
             (.partial_handoff_checks[] | "- \(.link) checks \(.scope). Still open — \(.open_steps | join(", "))."),
             (.claims | to_entries[] | "- **\(.key)** — model \(.value.conditional_model), implementation \(.value.implementation)")
@@ -1149,6 +1151,7 @@ jobs:
       attempt: ${{ steps.digests.outputs.attempt }}
       report: ${{ steps.digests.outputs.report }}
       controls: ${{ steps.digests.outputs.controls }}
+      controls_report: ${{ steps.digests.outputs.controls_report }}
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1217,20 +1220,46 @@ jobs:
             --dest .git/norn-guard-cache/v4/proof \
             --output "$GITHUB_OUTPUT" \
             --summary "$GITHUB_STEP_SUMMARY"
+      - name: Fetch controls verdicts from main
+        id: controls_verdicts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          bun scripts/ci/main-artifacts.ts fetch \
+            --kind controls \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --head-sha "$GITHUB_SHA" \
+            --base-sha "$BASE_SHA" \
+            --head-repo "$HEAD_REPO" \
+            --dest .git/norn-guard-cache/v4/proof \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
       - name: Check for cached Verus verdicts
         id: warm
         run: |
           if norn-gate prove --verus --cached-only --bind --json > "$RUNNER_TEMP/verus.json"; then echo "hit=true" >> "$GITHUB_OUTPUT"; fi
+          if norn-gate prove --controls --cached-only --json --controls-out "$RUNNER_TEMP/controls.json" > "$RUNNER_TEMP/controls-report.json"; then echo "controls_hit=true" >> "$GITHUB_OUTPUT"; fi
       - name: Install the pinned Rust toolchain for Verus
+        if: ${{ steps.warm.outputs.hit != 'true' || steps.warm.outputs.controls_hit != 'true' }}
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - name: Verify the Verus proof modules
         if: ${{ steps.warm.outputs.hit != 'true' }}
         run: norn-gate prove --verus --bind --json > "$RUNNER_TEMP/verus.json"
       - name: Reject incorrect implementations at their contracts
         if: ${{ !cancelled() }}
+        env:
+          CONTROLS_HIT: ${{ steps.warm.outputs.controls_hit }}
         run: |
           set -euo pipefail
-          python3 -B verification/engine/controls.py --formal > "$RUNNER_TEMP/controls.json"
+          if [ "$CONTROLS_HIT" != "true" ]; then
+            norn-gate prove --controls --json --controls-out "$RUNNER_TEMP/controls.json" > "$RUNNER_TEMP/controls-report.json"
+          fi
           jq -e '(.local_compositions.noninterference.queries | length) == 7 and
                  (.local_compositions.noninterference.rejected_mutants | length) == 2 and
                  (.handoffs.evolution_source.queries | length) == 10 and
@@ -1245,12 +1274,14 @@ jobs:
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "report=$(sha256sum "$RUNNER_TEMP/verus.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "controls=$(sha256sum "$RUNNER_TEMP/controls.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "controls_report=$(sha256sum "$RUNNER_TEMP/controls-report.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: engine-verus-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/verus.json
             ${{ runner.temp }}/controls.json
+            ${{ runner.temp }}/controls-report.json
           retention-days: 7
           if-no-files-found: error
       - name: Prune Verus verdicts from main
@@ -1266,6 +1297,22 @@ jobs:
         with:
           name: proof-verdicts-verus-${{ github.run_attempt }}
           path: ${{ runner.temp }}/proof-verdicts-verus
+          retention-days: 30
+          if-no-files-found: error
+      - name: Prune controls verdicts from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          bun scripts/ci/main-artifacts.ts prune-verdicts \
+            --kind controls \
+            --report "$RUNNER_TEMP/controls-report.json" \
+            --proof-dir .git/norn-guard-cache/v4/proof \
+            --out-dir "$RUNNER_TEMP/proof-verdicts-controls"
+      - name: Upload controls verdicts from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proof-verdicts-controls-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof-verdicts-controls
           retention-days: 30
           if-no-files-found: error
 

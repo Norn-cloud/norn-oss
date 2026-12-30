@@ -114,6 +114,59 @@ pub(super) fn verify(module: &str, output: &str, expected: &[Obligation]) -> Res
     Ok(())
 }
 
+pub(super) fn verify_queries(
+    module: &str,
+    output: &str,
+    expected: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let Response { result, times } = serde_json::from_str(output)
+        .map_err(|error| format!("{module}: missing or malformed Verus result: {error}"))?;
+    let expected_count =
+        u64::try_from(expected.len()).map_err(|err| format!("{module}: query count: {err}"))?;
+    if !result.success
+        || !result.is_verifying_entire_crate
+        || result.diagnostics.encountered_error
+        || result.diagnostics.encountered_vir_error
+        || result.diagnostics.errors != 0
+        || result.verified < expected_count
+        || expected.is_empty()
+    {
+        return Err(format!("{module}: incomplete handoff proof"));
+    }
+    let stem = Path::new(module)
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| format!("{module}: missing proof unit name"))?;
+    let mut verified = BTreeMap::new();
+    for query in times.smt.modules.into_iter().flat_map(|m| m.queries) {
+        if !query.success {
+            return Err(format!(
+                "{module}: failed verification for {}",
+                query.function
+            ));
+        }
+        let item = query
+            .function
+            .split_once("::")
+            .filter(|(root, _)| *root == stem)
+            .map_or(query.function.as_str(), |(_, rest)| rest);
+        if expected.contains_key(item) && verified.insert(item.to_owned(), query.mode).is_some() {
+            return Err(format!(
+                "{module}: ambiguous verification result for {item}"
+            ));
+        }
+    }
+    for (symbol, expected_mode) in expected {
+        let observed = verified.get(symbol).and_then(Option::as_deref);
+        if observed != Some(expected_mode.as_str()) {
+            return Err(format!(
+                "{module}: incorrect or missing handoff query {symbol} (expected {expected_mode}, got {observed:?})"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Obligation, QueryMode, verify};
@@ -171,5 +224,45 @@ mod tests {
         assert!(!check("other::sound", "proof", false));
         assert!(!check("sound", "exec", false));
         assert!(!check("sound", "proof", true));
+    }
+
+    #[test]
+    fn verify_queries_accepts_proof_only_and_rejects_mismatched_modes() {
+        let mut expected = super::BTreeMap::new();
+        expected.insert("lemma_a".to_owned(), "proof".to_owned());
+        expected.insert("exec_b".to_owned(), "exec".to_owned());
+        for (verified_count, mode_b, expect_ok) in [
+            (2_u64, "exec", true),
+            (3_u64, "exec", true),
+            (1_u64, "exec", false),
+            (2_u64, "proof", false),
+        ] {
+            let response = serde_json::json!({
+                "verification-results": {
+                    "success": true,
+                    "is-verifying-entire-crate": true,
+                    "encountered-error": false,
+                    "encountered-vir-error": false,
+                    "errors": 0,
+                    "verified": verified_count,
+                },
+                "times-ms": {
+                    "smt": {
+                        "smt-run-module-times": [{
+                            "function-breakdown": [
+                                {"function": "bridge::lemma_a", "mode:": "proof", "success": true},
+                                {"function": "bridge::exec_b", "mode:": mode_b, "success": true},
+                            ]
+                        }]
+                    }
+                }
+            })
+            .to_string();
+            assert_eq!(
+                super::verify_queries("verification/engine/bridge.rs", &response, &expected)
+                    .is_ok(),
+                expect_ok
+            );
+        }
     }
 }
