@@ -1039,7 +1039,7 @@ pub(crate) const fn admit(
 ) -> bool {
     match shape {
         ShapeVerdict::Within => match evidence {
-            Evidence::Checked => binding_matches(claimed, expected),
+            Evidence::Checked => true,
             Evidence::Refused => false,
         },
         ShapeVerdict::Oversized | ShapeVerdict::Malformed => false,

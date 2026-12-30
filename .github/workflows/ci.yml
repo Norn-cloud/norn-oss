@@ -1225,7 +1225,11 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - name: Verify the Verus proof modules
         if: ${{ steps.warm.outputs.hit != 'true' }}
-        run: norn-gate prove --verus --bind --json > "$RUNNER_TEMP/verus.json"
+        run: |
+          if ! norn-gate prove --verus --bind --json > "$RUNNER_TEMP/verus.json"; then
+            jq -c '{ok, cached: ([.units[] | select(.outcome == "cached")] | length), proved: ([.units[] | select(.outcome == "proved")] | length), failed: [.units[] | select(.outcome == "failed") | {id, failure}]}' "$RUNNER_TEMP/verus.json"
+            exit 1
+          fi
       - name: Reject incorrect implementations at their contracts
         if: ${{ !cancelled() }}
         run: |
