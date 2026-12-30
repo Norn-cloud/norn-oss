@@ -9,8 +9,6 @@ const Paid = T.decimal({ scale: 2, lo: "0.01", hi: "10000000000.00" })
 const Difference = T.decimal({ scale: 2, lo: "-10000000000.00", hi: "10000000000.00" })
 const CurrencyCode = T.named("core.code", T.currency())
 
-/** Where money is: a till, a safe, a bank account, a wallet or a payment provider that still owes a payout.
- *  A till holds the last balance somebody accepted. What an open shift should hold is on the shift, hidden from its cashier. */
 export const CashAccount = Norn.object(business, {
   name: "CashAccount",
   implements: ["core.Resource"],
@@ -21,6 +19,7 @@ export const CashAccount = Norn.object(business, {
     quantity: Quantity,
     unit: T.option(Unit),
     currency: T.option(CurrencyCode),
+    currency_code: T.currency(),
     valuation_method: Valuation,
     current_shift: Key,
     active: T.bool(),
@@ -29,7 +28,6 @@ export const CashAccount = Norn.object(business, {
   unique: [["resource_code"]],
 })
 
-/** One cashier at one till, from opening to an accepted count. */
 export const TillShift = Norn.object(business, {
   name: "TillShift",
   implements: ["core.Process"],
@@ -48,7 +46,6 @@ export const TillShift = Norn.object(business, {
   lifecycle: { states: ["open", "counted", "accepted"], initial: "open", endings: { accepted: "completed" } },
 })
 
-/** Money that changed hands. Which claims it settles is a separate record. */
 export const Payment = Norn.object(business, {
   name: "Payment",
   implements: ["core.ReversibleEvent"],
@@ -61,6 +58,7 @@ export const Payment = Norn.object(business, {
     quantity: Quantity,
     unit: T.option(Unit),
     currency: T.option(CurrencyCode),
+    currency_code: T.currency(),
     allocated: T.decimal({ scale: 2, lo: "0.00", hi: "10000000000.00" }),
     source_ref: T.text({ maxBytes: 160 }),
     shift_code: Key,
@@ -101,7 +99,7 @@ export const openCashAccount = Norn.action(business, {
     ],
     write: { account: {
       owner: ctx.owner, resource_code: ctx.input.code, display_name: ctx.input.display_name, kind: ctx.input.kind, quantity: E.dec("0.000000"),
-      unit: null, currency: ctx.input.currency, valuation_method: null, current_shift: "", active: true,
+      unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, valuation_method: null, current_shift: "", active: true,
     } },
   }),
 })
@@ -129,7 +127,6 @@ export const openShift = Norn.action(business, {
   }),
 })
 
-/** Money in or out at the till of an open shift. The cashier never learns what the till should hold. */
 export const payAtTill = Norn.action(business, {
   id: "pay_at_till",
   pins: { shift: TillShift, account: CashAccount, provider: Party, receiver: Party },
@@ -149,14 +146,13 @@ export const payAtTill = Norn.action(business, {
       shift: { expected: ctx.input.incoming ? E.min(ctx.shift.expected + ctx.input.amount, most) : E.max(ctx.shift.expected - ctx.input.amount, noMoney) },
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: ctx.input.incoming,
-        method: "cash", occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, allocated: noMoney,
+        method: "cash", occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, allocated: noMoney,
         source_ref: "", shift_code: ctx.shift.code, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
 })
 
-/** Money in or out of a bank, wallet, provider or safe, with the reference of its statement line or receipt. */
 export const recordPayment = Norn.action(business, {
   id: "record_payment",
   pins: { account: CashAccount, provider: Party, receiver: Party },
@@ -176,14 +172,13 @@ export const recordPayment = Norn.action(business, {
       account: { quantity: ctx.input.incoming ? ctx.account.quantity + ctx.input.amount : ctx.account.quantity - ctx.input.amount },
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: ctx.input.incoming,
-        method: ctx.input.method, occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, allocated: noMoney,
+        method: ctx.input.method, occurred_at: ctx.now, quantity: E.round(ctx.input.amount, 6, "half_even"), unit: null, currency: ctx.account.currency, currency_code: ctx.account.currency_code, allocated: noMoney,
         source_ref: ctx.input.source_ref, shift_code: "", is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
 })
 
-/** Moves money between two accounts of the same owner: till to safe, safe to bank, provider payout to bank. */
 export const moveMoney = Norn.action(business, {
   id: "move_money",
   pins: { from: CashAccount, to: CashAccount },
@@ -194,7 +189,7 @@ export const moveMoney = Norn.action(business, {
       Norn.refuseIf(!ctx.from.active || !ctx.to.active, Inactive),
       Norn.refuseIf(ctx.from.current_shift !== "" || ctx.to.current_shift !== "", ShiftOpen),
       Norn.refuseIf(ctx.from.resource_code === ctx.to.resource_code || ctx.from.owner.code !== ctx.to.owner.code ||
-        ctx.from.currency !== ctx.to.currency, AccountsDiffer),
+        ctx.from.currency_code !== ctx.to.currency_code, AccountsDiffer),
       Norn.refuseIf(ctx.from.quantity < ctx.input.amount, NotEnoughMoney),
       Norn.refuseIf(ctx.to.quantity + ctx.input.amount > maxQuantity, TooMuchMoney),
     ],
@@ -205,7 +200,6 @@ export const moveMoney = Norn.action(business, {
   }),
 })
 
-/** The cashier says what is in the till. Any amount is accepted here; the difference is for the person who reviews it. */
 export const countTill = Norn.action(business, {
   id: "count_till",
   pins: { shift: TillShift },
@@ -225,7 +219,6 @@ export const countTill = Norn.action(business, {
 
 export const NotWhatWasCounted = Norn.refusal(business, { code: "not_what_was_counted", status: "conflict", message: "This is not the amount the cashier counted." })
 
-/** Somebody other than the cashier accepts the counted amount by naming it. From then on the till holds it. */
 export const acceptShift = Norn.action(business, {
   id: "accept_shift",
   pins: { shift: TillShift, account: CashAccount },
@@ -245,7 +238,6 @@ export const acceptShift = Norn.action(business, {
   }),
 })
 
-/** Takes a payment back exactly. A till payment goes back through the open shift of the same till. */
 export const reversePayment = Norn.action(business, {
   id: "reverse_payment",
   pins: { original: Payment, account: CashAccount, provider: Party, receiver: Party },
@@ -265,7 +257,7 @@ export const reversePayment = Norn.action(business, {
       account: { quantity: ctx.original.incoming ? ctx.account.quantity - ctx.original.quantity : ctx.account.quantity + ctx.original.quantity },
       reversal: {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.account, reverses: ctx.original, code: ctx.input.code, action: "transfer_ownership",
-        incoming: !ctx.original.incoming, method: ctx.original.method, occurred_at: ctx.now, quantity: ctx.original.quantity, unit: null, currency: ctx.original.currency,
+        incoming: !ctx.original.incoming, method: ctx.original.method, occurred_at: ctx.now, quantity: ctx.original.quantity, unit: null, currency: ctx.original.currency, currency_code: ctx.original.currency_code,
         allocated: noMoney, source_ref: ctx.input.source_ref, shift_code: "", is_reversal: true, reversed: false, recorded_by: ctx.actor.id,
       },
     },

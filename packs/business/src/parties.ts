@@ -1,7 +1,6 @@
 import { E, Norn, T } from "@norn/authoring/v2"
 import { business, Code, Key, Label, MissingValue, Name } from "./base.ts"
 
-/** A person, company or system. What it is to someone else is a Role, never a second record. */
 export const Party = Norn.object(business, {
   name: "Party",
   implements: ["core.Agent"],
@@ -16,7 +15,6 @@ export const Party = Norn.object(business, {
 
 const RoleKind = T.enum(["customer", "supplier", "employee", "carrier", "landlord", "brand", "owner", "tax_authority", "bank"])
 
-/** What one party is to another over a period. */
 export const Role = Norn.object(business, {
   name: "Role",
   implements: ["core.AgentRole"],
@@ -30,7 +28,6 @@ export const Role = Norn.object(business, {
   unique: [["code"]],
 })
 
-/** A shop, warehouse, workshop or office run by one party. */
 export const Place = Norn.object(business, {
   name: "Place",
   implements: ["canon.Catalog"],

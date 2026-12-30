@@ -1,0 +1,1352 @@
+{
+ "name": "orders from request to delivery",
+ "org": "org_demo",
+ "env": "dev",
+ "steps": [
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "1-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "shop-co"
+    },
+    "input": {
+     "code": "shop-co",
+     "display_name": "shop-co",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "2-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "maker"
+    },
+    "input": {
+     "code": "maker",
+     "display_name": "maker",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "3-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "client"
+    },
+    "input": {
+     "code": "client",
+     "display_name": "client",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "4-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "courier"
+    },
+    "input": {
+     "code": "courier",
+     "display_name": "courier",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_place",
+   "idempotencyKey": "5-add_place",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "place": "store",
+     "operator": "shop-co"
+    },
+    "input": {
+     "code": "store",
+     "label": "Store",
+     "kind": "warehouse"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_item",
+   "idempotencyKey": "6-add_item",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "item": "cup"
+    },
+    "input": {
+     "code": "cup",
+     "label": "Cup",
+     "kind": "good",
+     "unit": "{piece}"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_stock",
+   "idempotencyKey": "7-open_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "cups",
+     "item": "cup",
+     "place": "store",
+     "owner": "shop-co",
+     "custodian": "shop-co"
+    },
+    "input": {
+     "code": "cups",
+     "lot": "",
+     "cost_currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_order",
+   "idempotencyKey": "8-request_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "bad",
+     "provider": "maker",
+     "receiver": "shop-co"
+    },
+    "input": {
+     "code": "bad",
+     "kind": "purchase",
+     "due_at": "2027-03-01T10:00:00Z",
+     "currency": "USD",
+     "total": "49.00",
+     "lines": [
+      {
+       "item_code": "cup",
+       "quantity": "10",
+       "unit": "{piece}",
+       "unit_price": "5",
+       "currency": "USD",
+       "amount": "50.00",
+       "delivered": "0"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "refusalCode": "business.lines_wrong"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_order",
+   "idempotencyKey": "9-request_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "none",
+     "provider": "maker",
+     "receiver": "shop-co"
+    },
+    "input": {
+     "code": "none",
+     "kind": "purchase",
+     "due_at": "2027-03-01T10:00:00Z",
+     "currency": "USD",
+     "total": "50.00",
+     "lines": []
+    }
+   },
+   "expect": {
+    "refusalCode": "business.lines_wrong"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_order",
+   "idempotencyKey": "10-request_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "early",
+     "provider": "maker",
+     "receiver": "shop-co"
+    },
+    "input": {
+     "code": "early",
+     "kind": "purchase",
+     "due_at": "2027-03-01T10:00:00Z",
+     "currency": "USD",
+     "total": "50.00",
+     "lines": [
+      {
+       "item_code": "cup",
+       "quantity": "10",
+       "unit": "{piece}",
+       "unit_price": "5",
+       "currency": "USD",
+       "amount": "50.00",
+       "delivered": "1"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "refusalCode": "business.lines_wrong"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_order",
+   "idempotencyKey": "11-request_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "po1",
+     "provider": "maker",
+     "receiver": "shop-co"
+    },
+    "input": {
+     "code": "po1",
+     "kind": "purchase",
+     "due_at": "2027-03-01T10:00:00Z",
+     "currency": "USD",
+     "total": "120.00",
+     "lines": [
+      {
+       "item_code": "cup",
+       "quantity": "10",
+       "unit": "{piece}",
+       "unit_price": "5",
+       "currency": "USD",
+       "amount": "50.00",
+       "delivered": "0"
+      },
+      {
+       "item_code": "cup",
+       "quantity": "10",
+       "unit": "{piece}",
+       "unit_price": "7",
+       "currency": "USD",
+       "amount": "70.00",
+       "delivered": "0"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_purchase",
+   "idempotencyKey": "12-receive_purchase",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "00a7d443105d4f91eba56239a0208477",
+     "order": "po1",
+     "stock": "cups",
+     "provider": "maker",
+     "receiver": "shop-co",
+     "movement": "r0"
+    },
+    "input": {
+     "code": "r0",
+     "quantity": "1",
+     "landed_cost": "0"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.order_not_open"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.promise_order",
+   "idempotencyKey": "13-promise_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "po1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "action.permission_denied"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.promise_order",
+   "idempotencyKey": "14-promise_order",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "po1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Order",
+   "id": "po1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "status": "promised",
+     "promised_by": "boss",
+     "open_lines": 2
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_purchase",
+   "idempotencyKey": "15-receive_purchase",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "00a7d443105d4f91eba56239a0208477",
+     "order": "po1",
+     "stock": "cups",
+     "provider": "maker",
+     "receiver": "shop-co",
+     "movement": "r1"
+    },
+    "input": {
+     "code": "r1",
+     "quantity": "6",
+     "landed_cost": "6"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "cups",
+   "property": "stock_cost",
+   "purpose": "check",
+   "idempotencyKey": "r16",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 36
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "cups",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 6
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_purchase",
+   "idempotencyKey": "17-receive_purchase",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "00a7d443105d4f91eba56239a0208477",
+     "order": "po1",
+     "stock": "cups",
+     "provider": "maker",
+     "receiver": "shop-co",
+     "movement": "r2"
+    },
+    "input": {
+     "code": "r2",
+     "quantity": "5",
+     "landed_cost": "0"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.more_than_ordered"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.complete_order",
+   "idempotencyKey": "18-complete_order",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "po1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.not_all_delivered"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_purchase",
+   "idempotencyKey": "19-receive_purchase",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "00a7d443105d4f91eba56239a0208477",
+     "order": "po1",
+     "stock": "cups",
+     "provider": "maker",
+     "receiver": "shop-co",
+     "movement": "r3"
+    },
+    "input": {
+     "code": "r3",
+     "quantity": "4",
+     "landed_cost": "0"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Order",
+   "id": "po1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "open_lines": 1
+    }
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "cups",
+   "property": "stock_cost",
+   "purpose": "check",
+   "idempotencyKey": "r20",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 56
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "cups",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 10
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_purchase",
+   "idempotencyKey": "21-receive_purchase",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "04bce0f01e2d674f3fe2900834390bbc",
+     "order": "po1",
+     "stock": "cups",
+     "provider": "maker",
+     "receiver": "shop-co",
+     "movement": "r4"
+    },
+    "input": {
+     "code": "r4",
+     "quantity": "10",
+     "landed_cost": "0"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Order",
+   "id": "po1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "open_lines": 0
+    }
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "cups",
+   "property": "stock_cost",
+   "purpose": "check",
+   "idempotencyKey": "r22",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 126
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "cups",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 20
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.complete_order",
+   "idempotencyKey": "23-complete_order",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "po1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Order",
+   "id": "po1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "status": "fulfilled"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.reverse_movement",
+   "idempotencyKey": "24-reverse_movement",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "original": "r4",
+     "stock": "cups",
+     "provider": "maker",
+     "receiver": "shop-co",
+     "reversal": "r5"
+    },
+    "input": {
+     "code": "r5"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.belongs_to_order"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.hold_stock",
+   "idempotencyKey": "25-hold_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "cups",
+     "holder": "client",
+     "hold": "h1"
+    },
+    "input": {
+     "code": "h1",
+     "quantity": "15",
+     "expires_at": "2027-03-01T10:00:00Z"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "cups",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "held": 15
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.hold_stock",
+   "idempotencyKey": "26-hold_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "cups",
+     "holder": "client",
+     "hold": "h2"
+    },
+    "input": {
+     "code": "h2",
+     "quantity": "6",
+     "expires_at": "2027-03-01T10:00:00Z"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.hold_too_much"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_order",
+   "idempotencyKey": "27-request_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so1",
+     "provider": "shop-co",
+     "receiver": "client"
+    },
+    "input": {
+     "code": "so1",
+     "kind": "sale",
+     "due_at": "2027-03-01T10:00:00Z",
+     "currency": "USD",
+     "total": "100.00",
+     "lines": [
+      {
+       "item_code": "cup",
+       "quantity": "8",
+       "unit": "{piece}",
+       "unit_price": "12.5",
+       "currency": "USD",
+       "amount": "100.00",
+       "delivered": "0"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.promise_order",
+   "idempotencyKey": "28-promise_order",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.deliver_sale",
+   "idempotencyKey": "29-deliver_sale",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "58c9fb9c1f463318687bd613b07d305a",
+     "order": "so1",
+     "stock": "cups",
+     "provider": "shop-co",
+     "receiver": "client",
+     "movement": "d1"
+    },
+    "input": {
+     "code": "d1",
+     "quantity": "8"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_enough_stock"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.expire_hold",
+   "idempotencyKey": "30-expire_hold",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "hold": "h1",
+     "stock": "cups"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.hold_closed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.release_hold",
+   "idempotencyKey": "31-release_hold",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "hold": "h1",
+     "stock": "cups"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "cups",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "held": 0
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.release_hold",
+   "idempotencyKey": "32-release_hold",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "hold": "h1",
+     "stock": "cups"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.hold_closed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.deliver_sale",
+   "idempotencyKey": "33-deliver_sale",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "58c9fb9c1f463318687bd613b07d305a",
+     "order": "so1",
+     "stock": "cups",
+     "provider": "maker",
+     "receiver": "client",
+     "movement": "d2"
+    },
+    "input": {
+     "code": "d2",
+     "quantity": "8"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.line_mismatch"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.deliver_sale",
+   "idempotencyKey": "34-deliver_sale",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "58c9fb9c1f463318687bd613b07d305a",
+     "order": "so1",
+     "stock": "cups",
+     "provider": "shop-co",
+     "receiver": "client",
+     "movement": "d3"
+    },
+    "input": {
+     "code": "d3",
+     "quantity": "8"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Movement",
+   "id": "d3",
+   "property": "moved_cost",
+   "purpose": "check",
+   "idempotencyKey": "r35",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 50.4
+  },
+  {
+   "op": "get_object",
+   "type": "business.Movement",
+   "id": "d3",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "order_code": "so1"
+    }
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "cups",
+   "property": "stock_cost",
+   "purpose": "check",
+   "idempotencyKey": "r36",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 75.6
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "cups",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 12
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_order",
+   "idempotencyKey": "37-request_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so2",
+     "provider": "shop-co",
+     "receiver": "client"
+    },
+    "input": {
+     "code": "so2",
+     "kind": "sale",
+     "due_at": "2027-03-01T10:00:00Z",
+     "currency": "USD",
+     "total": "12.50",
+     "lines": [
+      {
+       "item_code": "cup",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "12.5",
+       "currency": "USD",
+       "amount": "12.50",
+       "delivered": "0"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.cancel_order",
+   "idempotencyKey": "38-cancel_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so2"
+    },
+    "input": {
+     "reason": "typo"
+    }
+   },
+   "expect": {
+    "refusalCode": "action.permission_denied"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.cancel_order",
+   "idempotencyKey": "39-cancel_order",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so2"
+    },
+    "input": {
+     "reason": " "
+    }
+   },
+   "expect": {
+    "refusalCode": "business.missing_value"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.cancel_order",
+   "idempotencyKey": "40-cancel_order",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so2"
+    },
+    "input": {
+     "reason": "typo"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Order",
+   "id": "so2",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "status": "cancelled"
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_order",
+   "idempotencyKey": "41-request_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so3",
+     "provider": "shop-co",
+     "receiver": "client"
+    },
+    "input": {
+     "code": "so3",
+     "kind": "sale",
+     "due_at": "2027-03-01T10:00:00Z",
+     "currency": "USD",
+     "total": "12.50",
+     "lines": [
+      {
+       "item_code": "cup",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "12.5",
+       "currency": "USD",
+       "amount": "12.50",
+       "delivered": "0"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.breach_order",
+   "idempotencyKey": "42-breach_order",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so3"
+    },
+    "input": {
+     "reason": "late"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.order_not_open"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.promise_order",
+   "idempotencyKey": "43-promise_order",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so3"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.breach_order",
+   "idempotencyKey": "44-breach_order",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "so3"
+    },
+    "input": {
+     "reason": "late"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Order",
+   "id": "so3",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "status": "breached",
+     "closing_reason": "late"
+    }
+   }
+  }
+ ]
+}
