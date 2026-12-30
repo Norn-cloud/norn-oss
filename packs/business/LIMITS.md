@@ -6,7 +6,7 @@ What this model does not check.
 - An invoice or order has up to 95 lines, an invoice up to 5 tax groups.
 - Money has two decimals, not three.
 - An exchange rate goes up to 10,000.
-- The compiled model almost fills the 8 MiB one change may have.
+- The compiled model fills the 8 MiB one change may have.
 
 **Time**
 - Hours entered are not compared with start and end, nor leave days with their dates.
@@ -28,7 +28,7 @@ What this model does not check.
 
 **People and roles**
 - The only role is `owner`.
-- A cashier needs the right to release the expected cash. It covers every action, so a cashier can learn it.
+- A cashier needs the right to release the expected cash. So a cashier can learn it.
 - Wage payments and payouts show the net pay. Protect them before you add narrower roles.
 - Wages of a whole run are not paid through a sister company that keeps books here.
 - A payroll period can be reopened while it has approved pay runs.
