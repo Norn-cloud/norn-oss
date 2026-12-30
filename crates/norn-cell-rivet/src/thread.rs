@@ -12,6 +12,7 @@ use rivetkit::SqliteDb;
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 
+use crate::alarm::HandedOver;
 use crate::config::{DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR};
 use crate::engine::RivetEngine;
 
@@ -266,8 +267,8 @@ impl CellThread {
         .map_err(|_join| CellGone::Stopped)?
     }
 
-    #[doc = "`pub async fn evict_and_shrink(&self)`"]
-    pub async fn evict_and_shrink(&self) {
+    #[doc = "`pub async fn evict_and_shrink(&self, _handed: &HandedOver)`"]
+    pub async fn evict_and_shrink(&self, _handed: &HandedOver) {
         let owner = Arc::downgrade(&self.slot);
         let _ignored = self
             .call(move |slot| {

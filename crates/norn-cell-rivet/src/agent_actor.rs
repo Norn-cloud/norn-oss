@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::actor::{WakeNow, now_ms};
-use crate::alarm::Alarm;
+use crate::alarm::{Alarm, Arming};
 use crate::blob_store::{json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key};
 use crate::router::{RouteTarget, scope_part};
 
@@ -1953,7 +1953,7 @@ impl std::error::Error for AgentError {}
 pub struct AgentActor {
     scope: CellScope,
     key: rivetkit::ActorKey,
-    alarm: Alarm,
+    alarm: Arc<Alarm>,
     lock: Mutex<()>,
 }
 
@@ -2029,34 +2029,38 @@ impl AgentActor {
                 .map_err(|_err| AgentError::Unavailable)?;
             return answer(200, &status);
         }
-        let (response, at) = ctx
-            .sql()
-            .transaction(
-                |tx| async move {
-                    let store = Store {
-                        actor: self,
-                        tx: &tx,
-                    };
-                    let response = store.apply(&bridge, command, now_ms()).await?;
-                    let at = store.schedule().await?;
-                    Ok((response, at))
-                },
-                SqliteTransactionOptions::default(),
-            )
+        let save = Box::pin(ctx.sql().transaction(
+            |tx| async move {
+                let store = Store {
+                    actor: self,
+                    tx: &tx,
+                };
+                let response = store.apply(&bridge, command, now_ms()).await?;
+                let at = store.schedule().await?;
+                Ok((response, at))
+            },
+            SqliteTransactionOptions::default(),
+        ));
+        let refused = |err: &anyhow::Error| err.is::<AgentError>();
+        self.alarm
+            .saving(save, refused, |(response, at)| async move {
+                let armed = if at.is_some() {
+                    self.alarm
+                        .resync_after_write(ctx, alarm_time(now_ms()))
+                        .await
+                } else {
+                    self.alarm.delete(ctx).await
+                };
+                match armed {
+                    Ok(()) => (Ok(response), Arming::Settled),
+                    Err(_unarmed) => (Err(AgentError::Unavailable), Arming::Failed),
+                }
+            })
             .await
             .map_err(|err| {
                 err.downcast::<AgentError>()
                     .unwrap_or(AgentError::Unavailable)
-            })?;
-        if at.is_some() {
-            self.alarm
-                .resync_after_write(ctx, alarm_time(now_ms()))
-                .await
-        } else {
-            self.alarm.delete(ctx).await
-        }
-        .map_err(|_err| AgentError::Unavailable)?;
-        Ok(response)
+            })?
     }
 }
 
@@ -2090,7 +2094,7 @@ impl Actor for AgentActor {
         let actor = Self {
             scope,
             key: ctx.key().clone(),
-            alarm: Alarm::default(),
+            alarm: Arc::default(),
             lock: Mutex::new(()),
         };
         actor.open(ctx.sql()).await?;
@@ -2098,7 +2102,11 @@ impl Actor for AgentActor {
     }
 
     async fn on_start(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
-        self.alarm.resync(&ctx).await
+        self.alarm.start(&ctx, || async { Ok(None) }).await
+    }
+
+    async fn on_sleep(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
+        self.alarm.before_sleep(&ctx).await.told()
     }
 
     async fn on_fetch_response(
@@ -2127,11 +2135,12 @@ impl Actor for AgentActor {
 
 impl Handler<WakeNow> for AgentActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
+        let wake = self.alarm.enter();
         let _held = self.lock.lock().await;
         let now = now_ms();
         let actor = self.as_ref();
         self.alarm
-            .fire(&ctx, alarm_time(now), |_| async {
+            .fire(&ctx, wake, alarm_time(now), |_| async {
                 ctx.sql()
                     .transaction(
                         |tx| async move {
@@ -2178,7 +2187,7 @@ mod tests {
                 &scope,
             ))],
             scope,
-            alarm: Alarm::default(),
+            alarm: Arc::default(),
             lock: Mutex::new(()),
         }
     }
@@ -3153,7 +3162,7 @@ mod tests {
                 &scope,
             ))],
             scope,
-            alarm: Alarm::default(),
+            alarm: Arc::default(),
             lock: Mutex::new(()),
         }
     }
