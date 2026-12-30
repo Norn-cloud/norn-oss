@@ -235,10 +235,11 @@ fn told_as_refused(installed: &[ArtifactEnvelope], submitted: &[ArtifactEnvelope
     let reports = scope_reports(submitted, installed, &BTreeSet::new());
     let found = reports
         .iter()
-        .filter_map(|report| report["checks"]["settingDates"]["findings"].as_array())
+        .filter_map(|report| report.pointer("/checks/settingDates/findings"))
+        .filter_map(Value::as_array)
         .flatten()
         .inspect(|finding| placed(finding, &after))
-        .filter_map(|finding| finding["message"].as_str());
+        .filter_map(|finding| finding.get("message").and_then(Value::as_str));
     assert_eq!(
         warned(found),
         expected(&PLACES.map(|place| cell(place, &after)))
@@ -254,8 +255,9 @@ fn told_as_refused(installed: &[ArtifactEnvelope], submitted: &[ArtifactEnvelope
         .filter(|row| row.code.starts_with("setting.dates."))
         .inspect(|row| {
             let witness = row.witness.as_ref().unwrap();
-            placed(&witness["findings"][0], &after);
-            assert_eq!(witness["scope"], witness["findings"][0]["scope"]);
+            let finding = witness.pointer("/findings/0").unwrap();
+            placed(finding, &after);
+            assert_eq!(witness.get("scope"), finding.get("scope"));
         })
         .map(|row| row.message.as_str());
     assert_eq!(warned(found), expected(&[after]));
