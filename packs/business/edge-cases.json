@@ -254,11 +254,8 @@
   {
    "operation": "mantle.account.InvoiceServices.update#InvoiceItemAdjustment",
    "says": "Adjustment item ${invoiceId}:${invoiceItemSeqId} amount difference of ${amountDiff} would make Unpaid Total less than zero",
-   "state": "handled",
-   "in": [
-    "issue_credit_note"
-   ],
-   "why": "An issued invoice never changes. A later charge is a new invoice and a reduction is a credit note."
+   "state": "out",
+   "why": "A paid invoice can still be credited. What was paid too much is then owed back."
   },
   {
    "operation": "mantle.account.InvoiceServices.delete#InvoiceItem",
@@ -2531,8 +2528,11 @@
   {
    "operation": "mantle.product.AssetServices.receive#Asset",
    "says": "Not issuing Asset [${assetId}], Product ${ec.resource.expand('ProductNameTemplate','',product)} is not a product to produce",
-   "state": "out",
-   "why": "Shelves are separate stock records. Bin rules and scanners belong to a warehouse add-on."
+   "state": "handled",
+   "in": [
+    "finish_production"
+   ],
+   "why": "A production makes the product it was opened for. A service cannot be produced."
   },
   {
    "operation": "mantle.product.AssetServices.update#AssetAndReceipt",
@@ -3320,22 +3320,14 @@
   {
    "operation": "mantle.work.ProjectServices.update#Project",
    "says": "Project's new start date puts one or more tasks out of date range.",
-   "state": "handled",
-   "in": [
-    "plan_work",
-    "move_work",
-    "plan_part"
-   ]
+   "state": "later",
+   "why": "Open parts block moving the dates. Finished parts are not compared with them."
   },
   {
    "operation": "mantle.work.ProjectServices.update#Project",
    "says": "Project's new end date puts one or more tasks out of date range.",
-   "state": "handled",
-   "in": [
-    "plan_work",
-    "move_work",
-    "plan_part"
-   ]
+   "state": "later",
+   "why": "Open parts block moving the dates. Finished parts are not compared with them."
   },
   {
    "operation": "mantle.work.ProjectServices.update#Project",

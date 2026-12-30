@@ -693,7 +693,8 @@
      "order": "so",
      "provider": "south",
      "receiver": "north",
-     "goods_return": "g0"
+     "goods_return": "g0",
+     "item": "cup"
     },
     "input": {
      "code": "g0",
@@ -2193,7 +2194,8 @@
      "order": "so",
      "provider": "south",
      "receiver": "north",
-     "goods_return": "g1"
+     "goods_return": "g1",
+     "item": "cup"
     },
     "input": {
      "code": "g1",
@@ -2474,7 +2476,8 @@
      "order": "so",
      "provider": "south",
      "receiver": "north",
-     "goods_return": "g2"
+     "goods_return": "g2",
+     "item": "cup"
     },
     "input": {
      "code": "g2",

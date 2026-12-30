@@ -161,7 +161,7 @@ export const payBill = Norn.action(business, {
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: ctx.input.method, occurred_at: E.orElse(ctx.input.occurred_at, ctx.now),
         quantity: ctx.payout.quantity, unit: null, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: ctx.payout.reason === "refund", allocated: E.round(ctx.payout.quantity, 2, "half_even"), source_ref: ctx.input.source_ref,
-        shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: ctx.payout.pays_code, is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: ctx.invoice.order_code, claim_code: ctx.payout.pays_code, is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -228,7 +228,7 @@ export const payBillAtTill = Norn.action(business, {
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: "cash", occurred_at: ctx.now,
         quantity: ctx.payout.quantity, unit: null, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: ctx.payout.reason === "refund", allocated: E.round(ctx.payout.quantity, 2, "half_even"), source_ref: ctx.input.code,
-        shift_code: ctx.shift.code, confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: ctx.payout.pays_code, is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        shift_code: ctx.shift.code, confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: ctx.invoice.order_code, claim_code: ctx.payout.pays_code, is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),

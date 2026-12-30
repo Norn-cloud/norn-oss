@@ -436,7 +436,7 @@ export const postMovementReversal = Norn.action(business, {
         Norn.refuseIf(ctx.value.owner_code !== ctx.rule.owner_code || !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.value.currency_code ||
           ctx.credit.currency_code !== ctx.value.currency_code || ctx.provider.code !== ctx.value.provider_code || ctx.receiver.code !== ctx.value.receiver_code, AccountsMismatch),
         Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.rule.owner_code || ctx.input.booked_at < ctx.period.starts_at || ctx.input.booked_at >= ctx.period.ends_at ||
-          ctx.input.booked_at < ctx.value.occurred_at, PeriodClosed),
+          ctx.input.booked_at < ctx.original.occurred_at || ctx.input.booked_at < ctx.value.occurred_at, PeriodClosed),
         Norn.refuseIf(E.len(ctx.input.lines) !== 2 ||
           E.fold(ctx.input.lines, nil, (sum, line) => line.account_code === ctx.debit.resource_code ? sum + line.amount : sum) !== signed ||
           E.fold(ctx.input.lines, nil, (sum, line) => line.account_code === ctx.credit.resource_code ? sum - line.amount : sum) !== signed ||
@@ -601,7 +601,7 @@ export const postPaymentReversal = Norn.action(business, {
         Norn.refuseIf(ctx.rule.status === "proposed", RuleNotUsable),
         Norn.refuseIf(ctx.payment.resource.owner.code !== ctx.rule.owner_code || ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||
           !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.payment.currency_code || ctx.credit.currency_code !== ctx.payment.currency_code, AccountsMismatch),
-        Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.rule.owner_code || ctx.input.booked_at < ctx.period.starts_at || ctx.input.booked_at >= ctx.period.ends_at || ctx.input.booked_at < ctx.payment.occurred_at, PeriodClosed),
+        Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.rule.owner_code || ctx.input.booked_at < ctx.period.starts_at || ctx.input.booked_at >= ctx.period.ends_at || ctx.input.booked_at < ctx.original.occurred_at || ctx.input.booked_at < ctx.payment.occurred_at, PeriodClosed),
         Norn.refuseIf(E.len(ctx.input.lines) !== 2 ||
           E.fold(ctx.input.lines, nil, (sum, line) => line.account_code === ctx.debit.resource_code ? sum + line.amount : sum) !== signed ||
           E.fold(ctx.input.lines, nil, (sum, line) => line.account_code === ctx.credit.resource_code ? sum - line.amount : sum) !== signed ||
@@ -633,7 +633,7 @@ export const postAllocation = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
-      Norn.refuseIf(ctx.allocation.purpose === "credit" || ctx.allocation.purpose === "settle" || ctx.allocation.payment_code !== ctx.payment.code || ctx.allocation.released || ctx.rule.status !== "in_use" ||
+      Norn.refuseIf(ctx.allocation.purpose === "credit" || ctx.allocation.purpose === "settle" || ctx.allocation.payment_code !== ctx.payment.code || ctx.allocation.released || ctx.rule.status !== "in_use" || (ctx.rule.applies_to !== "" && ctx.rule.applies_to !== ctx.payment.account_code) ||
         ctx.rule.event !== E.if(ctx.allocation.purpose === "wages", "wages_paid", E.if(ctx.allocation.purpose === "debt", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "money_borrowed", "money_lent"),
           E.if(ctx.allocation.purpose === "repayment", E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "loan_returned_to_us", "loan_returned_by_us"), E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "refund_out_used", "refund_in_used")))), RuleNotUsable),
       Norn.refuseIf(ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||
@@ -669,7 +669,7 @@ export const postSettlement = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
-      Norn.refuseIf(ctx.allocation.purpose !== "settle" || ctx.allocation.payment_code !== ctx.payment.code || ctx.allocation.released || ctx.rule.status !== "in_use" ||
+      Norn.refuseIf(ctx.allocation.purpose !== "settle" || ctx.allocation.payment_code !== ctx.payment.code || ctx.allocation.released || ctx.rule.status !== "in_use" || (ctx.rule.applies_to !== "" && ctx.rule.applies_to !== ctx.payment.account_code) ||
         ctx.rule.event !== E.if(ctx.payment.is_refund, E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "credit_refunded_to_us", "credit_refunded_by_us"),
             E.if(ctx.payment.receiver.code === ctx.rule.owner_code, "money_in_used", "money_out_used")), RuleNotUsable),
       Norn.refuseIf(ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||
@@ -712,7 +712,7 @@ export const postRelease = Norn.action(business, {
       Norn.refuseIf(ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code ||
         (ctx.provider.code !== ctx.rule.owner_code && ctx.receiver.code !== ctx.rule.owner_code) ||
         !ctx.debit.active || !ctx.credit.active || ctx.debit.currency_code !== ctx.allocation.currency || ctx.credit.currency_code !== ctx.allocation.currency, AccountsMismatch),
-      Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.rule.owner_code || ctx.input.booked_at < ctx.period.starts_at || ctx.input.booked_at >= ctx.period.ends_at || ctx.input.booked_at < E.orElse(ctx.allocation.released_at, ctx.payment.occurred_at), PeriodClosed),
+      Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.rule.owner_code || ctx.input.booked_at < ctx.period.starts_at || ctx.input.booked_at >= ctx.period.ends_at || ctx.input.booked_at < ctx.original.occurred_at || ctx.input.booked_at < E.orElse(ctx.allocation.released_at, ctx.payment.occurred_at), PeriodClosed),
       Norn.refuseIf(E.len(ctx.input.lines) !== 2 ||
         E.fold(ctx.input.lines, nil, (sum, line) => line.account_code === ctx.debit.resource_code ? sum + line.amount : sum) !== nil - ctx.allocation.amount ||
         E.fold(ctx.input.lines, nil, (sum, line) => line.account_code === ctx.credit.resource_code ? sum - line.amount : sum) !== nil - ctx.allocation.amount ||

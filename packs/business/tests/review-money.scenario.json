@@ -673,7 +673,8 @@
      "order": "so",
      "provider": "client",
      "receiver": "shop",
-     "goods_return": "r1"
+     "goods_return": "r1",
+     "item": "cup"
     },
     "input": {
      "code": "r1",
@@ -824,7 +825,9 @@
      "original": "i1",
      "credit_tax": "35b37cfd24f6945964b73c4c59de6299"
     },
-    "input": {}
+    "input": {
+     "quantity": "1"
+    }
    },
    "expect": {
     "assertReceipt": true
@@ -846,7 +849,8 @@
      "order": "so",
      "provider": "client",
      "receiver": "shop",
-     "goods_return": "r2"
+     "goods_return": "r2",
+     "item": "cup"
     },
     "input": {
      "code": "r2",
@@ -997,7 +1001,9 @@
      "original": "i1",
      "credit_tax": "f036e8e7cd6f05968350d8d850a15e05"
     },
-    "input": {}
+    "input": {
+     "quantity": "1"
+    }
    },
    "expect": {
     "refusalCode": "business.not_returnable"
@@ -1217,7 +1223,8 @@
      "order": "o3",
      "provider": "client",
      "receiver": "shop",
-     "goods_return": "ta"
+     "goods_return": "ta",
+     "item": "cup"
     },
     "input": {
      "code": "ta",
@@ -1368,7 +1375,9 @@
      "original": "i3",
      "credit_tax": "cec32374b22502c92e63a60b6256ec79"
     },
-    "input": {}
+    "input": {
+     "quantity": "1"
+    }
    },
    "expect": {
     "refusalCode": "business.line_mismatch"
@@ -1459,7 +1468,9 @@
      "original": "i3",
      "credit_tax": "a91815e715bd196a50fd167c87d7c1d3"
     },
-    "input": {}
+    "input": {
+     "quantity": "1"
+    }
    },
    "expect": {
     "assertReceipt": true
@@ -1481,7 +1492,8 @@
      "order": "o3",
      "provider": "client",
      "receiver": "shop",
-     "goods_return": "tb"
+     "goods_return": "tb",
+     "item": "cup"
     },
     "input": {
      "code": "tb",
@@ -1632,7 +1644,9 @@
      "original": "i3",
      "credit_tax": "7009eba550624565aedffe6bc9a272e2"
     },
-    "input": {}
+    "input": {
+     "quantity": "1"
+    }
    },
    "expect": {
     "refusalCode": "business.line_mismatch"
@@ -1723,7 +1737,9 @@
      "original": "i3",
      "credit_tax": "8ef09298b3cfbdcedad08cb93c41eff8"
     },
-    "input": {}
+    "input": {
+     "quantity": "1"
+    }
    },
    "expect": {
     "assertReceipt": true
@@ -1745,7 +1761,8 @@
      "order": "o3",
      "provider": "client",
      "receiver": "shop",
-     "goods_return": "tc"
+     "goods_return": "tc",
+     "item": "cup"
     },
     "input": {
      "code": "tc",
@@ -1896,7 +1913,9 @@
      "original": "i3",
      "credit_tax": "4a1364f63bcfd882cebaaf3d6d146656"
     },
-    "input": {}
+    "input": {
+     "quantity": "1"
+    }
    },
    "expect": {
     "assertReceipt": true

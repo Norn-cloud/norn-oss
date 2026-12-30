@@ -582,7 +582,8 @@
      "order": "so",
      "provider": "client",
      "receiver": "shop",
-     "goods_return": "r1"
+     "goods_return": "r1",
+     "item": "cup"
     },
     "input": {
      "code": "r1",
@@ -733,7 +734,9 @@
      "original": "i1",
      "credit_tax": "65b26f4dd58b401d15feb02a7803c57a"
     },
-    "input": {}
+    "input": {
+     "quantity": "2"
+    }
    },
    "expect": {
     "refusalCode": "business.line_mismatch"
@@ -824,7 +827,9 @@
      "original": "i1",
      "credit_tax": "4171bb3263205e7195a377e1395985a4"
     },
-    "input": {}
+    "input": {
+     "quantity": "2"
+    }
    },
    "expect": {
     "assertReceipt": true
@@ -897,7 +902,8 @@
      "order": "so",
      "provider": "client",
      "receiver": "shop",
-     "goods_return": "r2"
+     "goods_return": "r2",
+     "item": "cup"
     },
     "input": {
      "code": "r2",
@@ -1040,9 +1046,12 @@
     "ids": {
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r2",
-     "replacement": "s3"
+     "replacement": "s3",
+     "original": "i1"
     },
-    "input": {}
+    "input": {
+     "quantity": "2"
+    }
    },
    "expect": {
     "assertReceipt": true
@@ -1300,7 +1309,8 @@
     "ids": {
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "replacement": "s3",
-     "goods_return": "r1"
+     "goods_return": "r1",
+     "original": "i1"
     },
     "input": {
      "amount": "1"
@@ -1324,7 +1334,8 @@
     "ids": {
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "replacement": "s3",
-     "goods_return": "r2"
+     "goods_return": "r2",
+     "original": "i1"
     },
     "input": {
      "amount": "20.01"
@@ -1348,7 +1359,8 @@
     "ids": {
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "replacement": "s3",
-     "goods_return": "r2"
+     "goods_return": "r2",
+     "original": "i1"
     },
     "input": {
      "amount": "10"
@@ -1416,7 +1428,8 @@
     "ids": {
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "replacement": "s3",
-     "goods_return": "r2"
+     "goods_return": "r2",
+     "original": "i1"
     },
     "input": {
      "amount": "10"
@@ -1567,7 +1580,9 @@
      "original": "i1",
      "credit_tax": "fe9383561f7e8577eecfab1fb68063a6"
     },
-    "input": {}
+    "input": {
+     "quantity": "0"
+    }
    },
    "expect": {
     "refusalCode": "business.not_returnable"
@@ -1658,7 +1673,9 @@
      "original": "i1",
      "credit_tax": "fe7eaca9d323b0c7303c4e32d9c835a2"
     },
-    "input": {}
+    "input": {
+     "quantity": "0"
+    }
    },
    "expect": {
     "assertReceipt": true
@@ -1767,7 +1784,9 @@
      "original": "i1",
      "credit_tax": "72861e656d16314a0b0c0501968cc0ab"
     },
-    "input": {}
+    "input": {
+     "quantity": "0"
+    }
    },
    "expect": {
     "refusalCode": "business.not_returnable"
@@ -1787,7 +1806,8 @@
     "ids": {
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "replacement": "s3",
-     "goods_return": "r2"
+     "goods_return": "r2",
+     "original": "i1"
     },
     "input": {
      "amount": "10"
@@ -1900,7 +1920,9 @@
      "original": "i1",
      "credit_tax": "4c48b3509610e170caacde94979ca39b"
     },
-    "input": {}
+    "input": {
+     "quantity": "0"
+    }
    },
    "expect": {
     "refusalCode": "business.not_returnable"

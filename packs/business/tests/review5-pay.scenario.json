@@ -564,6 +564,7 @@
      "slip": "s1"
     },
     "input": {
+     "paid_to": "2025-01-31",
      "code": "s1",
      "units": "31",
      "minutes": 0,
@@ -595,7 +596,7 @@
     "ok": true,
     "fields": {
      "slips": 1,
-     "paid_through": "2025-01-31"
+     "paid_until": "2025-01-31"
     }
    }
   },
@@ -777,6 +778,7 @@
      "slip": "s2"
     },
     "input": {
+     "paid_to": "2025-01-15",
      "code": "s2",
      "units": "31",
      "minutes": 0,
@@ -813,6 +815,7 @@
      "slip": "s2"
     },
     "input": {
+     "paid_to": "2025-01-15",
      "code": "s2",
      "units": "15",
      "minutes": 0,
@@ -849,6 +852,7 @@
      "slip": "s3"
     },
     "input": {
+     "paid_to": "2025-01-31",
      "code": "s3",
      "units": "16",
      "minutes": 0,
@@ -912,6 +916,7 @@
      "slip": "s3"
     },
     "input": {
+     "paid_to": "2025-01-31",
      "code": "s3",
      "units": "16",
      "minutes": 0,
@@ -1246,6 +1251,7 @@
      "slip": "z1"
     },
     "input": {
+     "paid_to": "2025-01-31",
      "code": "z1",
      "units": "1",
      "minutes": 0,
@@ -1282,6 +1288,7 @@
      "slip": "z2"
     },
     "input": {
+     "paid_to": "2025-01-31",
      "code": "z2",
      "units": "2",
      "minutes": 0,
@@ -1855,6 +1862,7 @@
      "slip": "k9"
     },
     "input": {
+     "paid_to": "2025-01-10",
      "code": "k9",
      "units": "31",
      "minutes": 0,
@@ -1891,6 +1899,7 @@
      "slip": "k9"
     },
     "input": {
+     "paid_to": "2025-01-10",
      "code": "k9",
      "units": "10",
      "minutes": 0,
@@ -1927,6 +1936,7 @@
      "slip": "k9"
     },
     "input": {
+     "paid_to": "2025-01-10",
      "code": "k9",
      "units": "10",
      "minutes": 0,

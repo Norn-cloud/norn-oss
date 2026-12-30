@@ -340,7 +340,8 @@ export const pairPayments = Norn.action(business, {
     refuse: [
       Norn.refuseIf(ctx.sent.reversed || ctx.sent.is_reversal || ctx.received.reversed || ctx.received.is_reversal || (ctx.sent.claim_code === "" ? ctx.sent.allocated > noMoney : ctx.sent.allocated !== ctx.sent.quantity) || ctx.received.allocated > noMoney || ctx.sent.paired_code !== "" || ctx.received.paired_code !== "", PaymentUsed),
       Norn.refuseIf(ctx.sent.incoming || !ctx.received.incoming || ctx.sent.action !== "transfer_ownership" || ctx.received.action !== "transfer_ownership" || ctx.sent.provider.code !== ctx.received.provider.code || ctx.sent.receiver.code !== ctx.received.receiver.code ||
-        ctx.sent.currency_code !== ctx.received.currency_code || ctx.sent.quantity !== ctx.received.quantity || ctx.sent.is_refund !== ctx.received.is_refund || ctx.sent.method === "stored_value" || ctx.received.method === "stored_value", NotAPair),
+        ctx.sent.currency_code !== ctx.received.currency_code || ctx.sent.quantity !== ctx.received.quantity || ctx.sent.is_refund !== ctx.received.is_refund || ctx.sent.method === "stored_value" || ctx.received.method === "stored_value" ||
+        (ctx.sent.claim_code !== "" && ctx.received.order_code !== "" && ctx.received.order_code !== ctx.sent.order_code), NotAPair),
     ],
     write: { sent: { paired_code: ctx.received.code, allocated: E.round(ctx.sent.quantity, 2, "half_even") }, received: { paired_code: ctx.sent.code, claim_code: ctx.sent.claim_code, may_be_debt: ctx.sent.may_be_debt, allocated: ctx.sent.claim_code === "" ? noMoney : E.round(ctx.sent.quantity, 2, "half_even") } },
   }),

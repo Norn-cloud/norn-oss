@@ -36,8 +36,9 @@
    "why": "An agreement keeps the days to pay and the limit."
   },
   "mantle.account.financial.FinancialAccount": {
-   "state": "done",
-   "to": "CashAccount"
+   "state": "partial",
+   "to": "CashAccount",
+   "why": "Accounts of companies that keep books here, and cards for what customers hold. Holds and accounts below zero are not there."
   },
   "mantle.account.financial.FinancialAccountAuth": {
    "state": "todo",
@@ -757,12 +758,14 @@
    "why": "Contact points belong to a party. A document or a place has none of its own yet."
   },
   "mantle.order.return.ReturnHeader": {
-   "state": "done",
-   "to": "Return"
+   "state": "partial",
+   "to": "Return",
+   "why": "A return has one item. Several items need several returns."
   },
   "mantle.order.return.ReturnItem": {
-   "state": "done",
-   "to": "Return"
+   "state": "partial",
+   "to": "Return",
+   "why": "A return has one item. Several items need several returns."
   },
   "mantle.order.return.ReturnItemBilling": {
    "state": "partial",
@@ -951,8 +954,9 @@
    "why": "Settings are typed fields or policies, not free key and value rows."
   },
   "mantle.party.RoleType": {
-   "state": "done",
-   "to": "Role"
+   "state": "partial",
+   "to": "Role",
+   "why": "The kinds are a fixed list."
   },
   "mantle.party.agreement.Agreement": {
    "state": "done",
@@ -1048,8 +1052,9 @@
    "to": "ContactPoint"
   },
   "mantle.party.contact.ContactMechPurpose": {
-   "state": "done",
-   "to": "ContactPoint"
+   "state": "partial",
+   "to": "ContactPoint",
+   "why": "The kinds are a fixed list."
   },
   "mantle.party.contact.PartyContactMech": {
    "state": "done",
@@ -1206,8 +1211,9 @@
    "to": "Stock"
   },
   "mantle.product.asset.AssetDepreciation": {
-   "state": "done",
-   "to": "Equipment"
+   "state": "partial",
+   "to": "Equipment",
+   "why": "Equipment is written down in equal months. Other methods are not there yet, and each month is a movement of value."
   },
   "mantle.product.asset.AssetDetail": {
    "state": "done",
@@ -1860,9 +1866,9 @@
    "why": "Hours name the person and the work, not a rate for the customer."
   },
   "mantle.work.time.Timesheet": {
-   "state": "todo",
-   "to": "TimeEntry",
-   "why": "Hours are entered one by one, without a sheet."
+   "state": "partial",
+   "to": "Timesheet",
+   "why": "One sheet per pay rate and period adds up the hours and days paid. Signing a sheet as a whole is not there yet."
   },
   "mantle.work.time.TimesheetParty": {
    "state": "todo",

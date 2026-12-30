@@ -634,7 +634,7 @@
      "code": "used2",
      "label": "used2",
      "event": "money_in_used",
-     "applies_to": "other"
+     "applies_to": "b"
     }
    },
    "expect": {

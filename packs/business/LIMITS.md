@@ -6,6 +6,7 @@ What this model does not check.
 - An invoice or order has up to 95 lines, an invoice up to 5 tax groups.
 - Money has two decimals. Currencies with three are not supported.
 - An exchange rate goes up to 10,000.
+- The compiled model almost fills the 8 MiB one change may have. There is little room to add to it.
 
 **Time**
 - The engine cannot subtract two times. So the hours entered are not compared with start and end, and leave days are not compared with their dates.
@@ -13,16 +14,17 @@ What this model does not check.
 - Hours are entered in order.
 
 **Orders and prices**
-- Ordering does not check stock, the price list, a credit limit or whether the item exists. Delivery does check stock and item.
+- Ordering does not check stock, the price list, a credit limit or whether the item exists. Delivery does.
 - Cancelling does not check a promotion again or give its use back.
 - A returned item stays counted as billed on its order.
 - Undoing a delivery does not look at its invoice.
 
 **Money**
-- A payment and an invoice in different currencies cannot be settled with each other.
-- A credit cannot move between two receivable accounts in the books.
+- A payment cannot settle an invoice in another currency.
+- A credit only closes an invoice on the same account.
+- Undoing a payment the bank confirmed keeps that match. The money back waits for its own bank line.
 - One credit note covers one return and one billed line. A price credit is checked against the whole invoice, not each line.
-- Tax left to credit is counted per invoice, not per rate. With several rates it can be a few cents off for one of them.
+- Tax left to credit is counted per invoice. With several rates one can be a few cents off.
 
 **People and roles**
 - There is one role, `owner`. Narrower roles are yours to add.
@@ -37,4 +39,4 @@ What this model does not check.
 - Goods cannot come out heavier than what went in.
 
 **Sales between your own companies**
-- Both sides keep books. A bill or refund is settled when it is paid. The receipt is then paired with it, by hand.
+- A bill between them is settled when paid. The receipt is paired with it by hand.

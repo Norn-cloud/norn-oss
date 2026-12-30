@@ -3,8 +3,8 @@ import { Actor, business, Code, Cost, cost, Inactive, Key, MissingValue, Moment,
 import { Party, Place } from "./parties.ts"
 
 export const whole = E.dec("1.000000000000")
-const farthest = E.dec("1000.000000000")
 export const zero = E.dec("0.000000")
+const farthest = E.dec("1000.000000000")
 export const smallest = E.dec("0.000001")
 export const maxQuantity = E.dec("1000000000.000000")
 export const maxCost = E.dec("10000000000.000000")
@@ -568,9 +568,11 @@ export const acceptCount = Norn.action(business, {
   decide: ctx => {
     const more = ctx.count.counted > ctx.count.expected
     const difference = E.max(E.max(ctx.count.counted, ctx.count.expected) - E.min(ctx.count.counted, ctx.count.expected), zero)
+    const share = E.min(E.div(difference, E.max(ctx.stock.quantity, smallest), { scale: 9, rounding: "half_even" }), farthest)
+    const rest = E.max(E.min(difference - share * ctx.stock.quantity, whole), E.dec("-1.000000000000"))
+    const finer = E.max(E.min(E.div(rest, E.max(ctx.stock.quantity, smallest), { scale: 18, rounding: "half_even" }), E.dec("0.000000001")), E.dec("-0.000000001"))
     const value = E.if(!more && difference >= ctx.stock.quantity, ctx.stock.stock_cost,
-      E.min(maxCost, E.if(more, E.round(ctx.stock.stock_cost * E.min(E.div(difference, E.max(ctx.stock.quantity, smallest), { scale: 9, rounding: "half_even" }), farthest), 6, "half_even"),
-        E.round(ctx.stock.stock_cost * E.min(E.div(difference, E.max(ctx.stock.quantity, smallest), { scale: 12, rounding: "half_even" }), whole), 6, "half_even"))))
+      E.max(E.min(E.round(E.round(ctx.stock.stock_cost * share, 9, "half_even") + E.round(ctx.stock.stock_cost * finer, 9, "half_even"), 6, "half_even"), more ? maxCost : ctx.stock.stock_cost), zero))
     return {
       refuse: [
         Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),

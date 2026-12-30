@@ -533,7 +533,8 @@
      "order": "so",
      "provider": "south",
      "receiver": "north",
-     "goods_return": "g1"
+     "goods_return": "g1",
+     "item": "cup"
     },
     "input": {
      "code": "g1",
