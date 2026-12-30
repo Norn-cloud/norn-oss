@@ -49,7 +49,7 @@ use crate::entity_scopes::ScopedViews;
 use crate::ifc::v2::admission::{ActionFlows, AdmissionRefusal, ProgramFacts};
 use crate::ifc::v2::lattice::LabelCatalog;
 use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
-use crate::inherited_rules::{AddedRules, RuleContracts};
+use crate::inherited_rules::{AddedRules, RuleContracts, UnreadRule};
 use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, RemediationHint, Span};
 
 pub const EXTENSION_KEY: &str = "norn.v2/1.0.0";
@@ -139,6 +139,52 @@ fn is_v2_candidate(artifact: &ArtifactEnvelope, payload: &Value) -> bool {
             && !array(at(payload, "/objectType/invariants")).is_empty())
 }
 
+fn unread_rules(
+    rules: &RuleContracts,
+    submitted: &[(&ArtifactEnvelope, Value)],
+    base: &[ArtifactEnvelope],
+) -> Vec<Diagnostic> {
+    let named: Vec<(&str, ObjectTypeName)> = submitted
+        .iter()
+        .filter_map(|(artifact, payload)| {
+            let object_type = at(payload, "/objectType/name").as_str()?;
+            let name = ObjectTypeName(object_type.to_owned());
+            Some((artifact.artifact_id.as_str(), name))
+        })
+        .collect();
+    let own: BTreeSet<UnreadRule> = named
+        .iter()
+        .flat_map(|(_, name)| rules.unread_of(name))
+        .collect();
+    let in_base = |owner: &str| base.iter().any(|held| held.artifact_id == owner);
+    let mut out = Vec::new();
+    for (artifact, name) in named {
+        let added = rules.added_to(&name);
+        let repeated = added.repeated.into_iter();
+        let repeated = repeated.filter(|held| in_base(&held.owner));
+        let above = added.unread.into_iter().chain(repeated);
+        let above = above.filter(|unread| unread.owner != artifact && !own.contains(unread));
+        let mut site = Site {
+            artifact,
+            out: &mut out,
+        };
+        for unread in rules.unread_of(&name).into_iter().chain(above) {
+            site.push(
+                codes::CORE_ADMIT,
+                "/payload/objectType",
+                format!(
+                    "{}: the rule at {} of {} could not be checked: {}",
+                    name.as_str(),
+                    unread.place,
+                    unread.owner,
+                    unread.reason
+                ),
+            );
+        }
+    }
+    out
+}
+
 #[must_use]
 pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     let views = ScopedViews::new(artifacts, base, &BTreeSet::new());
@@ -161,7 +207,15 @@ pub(crate) fn check_scoped(
         .iter()
         .any(|(artifact, payload)| is_v2_candidate(artifact, payload));
     if !has_v2 && !has_connector {
-        return Vec::new();
+        let states = |(_, payload): &(_, Value)| {
+            let mut above = ["/objectType/extends", "/objectType/implements"].into_iter();
+            above.any(|part| payload.pointer(part).is_some())
+        };
+        if !candidate_payloads.iter().any(states) {
+            return Vec::new();
+        }
+        let rules = RuleContracts::readable(base.iter().chain(artifacts));
+        return unread_rules(&rules, &candidate_payloads, base);
     }
     let mut declared: Vec<(&ArtifactEnvelope, Value)> =
         Vec::with_capacity(base.len().saturating_add(candidate_payloads.len()));
@@ -172,7 +226,8 @@ pub(crate) fn check_scoped(
     declared.extend(candidate_payloads);
 
     let world = World::from_declared(&declared);
-    let mut out = Vec::new();
+    let submitted = declared.get(candidate_start..).unwrap_or(&[]);
+    let mut out = unread_rules(&world.rules, submitted, base);
     let mut named: BTreeSet<&str> = BTreeSet::new();
     let mut refusal_owners = BTreeMap::new();
     for (artifact, payload) in declared.iter().take(candidate_start) {
@@ -185,14 +240,7 @@ pub(crate) fn check_scoped(
             }
         }
     }
-    for (artifact, payload) in declared.get(candidate_start..).unwrap_or(&[]) {
-        if let Some(object_type) = at(payload, "/objectType/name").as_str() {
-            let mut site = Site {
-                artifact: &artifact.artifact_id,
-                out: &mut out,
-            };
-            world.unread_rules(&mut site, object_type, base);
-        }
+    for (artifact, payload) in submitted {
         if !is_v2_candidate(artifact, payload) {
             continue;
         }
@@ -239,9 +287,7 @@ pub(crate) fn check_scoped(
     goal::check(&declared, &world, views, &mut out);
     if has_connector {
         let pool: Vec<&ArtifactEnvelope> = declared.iter().map(|(a, _)| *a).collect();
-        let candidates: Vec<(&ArtifactEnvelope, Value)> = declared
-            .get(candidate_start..)
-            .unwrap_or(&[])
+        let candidates: Vec<(&ArtifactEnvelope, Value)> = submitted
             .iter()
             .filter(|(a, p)| is_v2_candidate(a, p))
             .map(|(a, p)| (*a, p.clone()))
@@ -1067,26 +1113,6 @@ impl World {
         self.added
             .get(object_type)
             .is_none_or(AddedRules::is_complete)
-    }
-
-    fn unread_rules(&self, site: &mut Site<'_>, object_type: &str, base: &[ArtifactEnvelope]) {
-        let Some(added) = self.added.get(object_type) else {
-            return;
-        };
-        let in_base = |owner: &str| base.iter().any(|held| held.artifact_id == owner);
-        let repeated = added.repeated.iter().filter(|held| in_base(&held.owner));
-        let unread = added.unread.iter().chain(repeated);
-        let artifact = site.artifact;
-        for unread in unread.filter(|unread| unread.owner != artifact) {
-            site.push(
-                codes::CORE_ADMIT,
-                "/payload/objectType",
-                format!(
-                    "{object_type}: the rule at {} of {} could not be checked: {}",
-                    unread.place, unread.owner, unread.reason
-                ),
-            );
-        }
     }
 
     fn undeclared_markings(&self, site: &mut Site<'_>) {

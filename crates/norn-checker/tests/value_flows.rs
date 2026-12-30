@@ -35,6 +35,7 @@ type Rules = BTreeMap<usize, Rule>;
 type Laws = [Option<&'static str>; 2];
 
 const LAWLESS: Laws = [None, None];
+const PRESENT: &str = "present";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Listed {
@@ -242,15 +243,44 @@ fn invariants(laws: Laws) -> Vec<Value> {
         let [left, right] = COMPARED[index];
         let id = format!("ordered{index}");
         let own = |property: &str| json!({"alias": "self", "property": property});
-        let within = json!({
-            "id": 2, "ty": {"kind": "bool"},
-            "op": {"kind": "bin", "fun": law, "lhs": 0, "rhs": 1}
-        });
-        let lets = json!([read(0, &own(left)), read(1, &own(right)), within]);
+        let both = |id: usize, fun: &str, lhs: usize, rhs: usize| {
+            json!({
+                "id": id, "ty": {"kind": "bool"},
+                "op": {"kind": "bin", "fun": fun, "lhs": lhs, "rhs": rhs}
+            })
+        };
+        let (lets, result) = if law == PRESENT {
+            let mut held = read(0, &own(left));
+            held["ty"] = json!({"kind": "option", "inner": number()});
+            let present = json!({
+                "id": 2, "ty": {"kind": "bool"}, "op": {"kind": "un", "fun": "is-some", "arg": 0}
+            });
+            let five = json!({
+                "id": 3, "ty": {"kind": "int", "lo": 5, "hi": 5},
+                "op": {"kind": "const", "value": {"kind": "int", "value": 5}}
+            });
+            let within = both(4, "le", 1, 3);
+            let lets = json!([
+                held,
+                read(1, &own(right)),
+                present,
+                five,
+                within,
+                both(5, "and", 2, 4)
+            ]);
+            (lets, 5)
+        } else {
+            let lets = json!([
+                read(0, &own(left)),
+                read(1, &own(right)),
+                both(2, law, 0, 1)
+            ]);
+            (lets, 2)
+        };
         let own = slice(&[("self", TAG)]);
         invariants.push(json!({
             "id": id, "classification": "integrity", "message": "ordered failed",
-            "rule": program(&id, &json!({"kind": "bool"}), &own, &lets, 2)
+            "rule": program(&id, &json!({"kind": "bool"}), &own, &lets, result)
         }));
     }
     invariants
@@ -426,8 +456,10 @@ fn written(target: usize) -> MarkedPlace {
     MarkedPlace::field(object, property)
 }
 
-fn compared(rules: &Rules, law: usize) -> BTreeSet<usize> {
-    let read = COMPARED[law].map(|field| MarkedPlace::field(TAG, field));
+fn compared(rules: &Rules, laws: Laws, law: usize) -> BTreeSet<usize> {
+    let from = usize::from(laws[law] == Some(PRESENT));
+    let fields = COMPARED[law].iter().skip(from);
+    let read: Places = fields.map(|field| MarkedPlace::field(TAG, field)).collect();
     let targets = rules.keys().copied();
     targets
         .filter(|target| read.contains(&written(*target)))
@@ -437,7 +469,7 @@ fn compared(rules: &Rules, law: usize) -> BTreeSet<usize> {
 fn passed_on(rules: &Rules, laws: Laws, decided: &mut BTreeSet<usize>) -> bool {
     let known = decided.len();
     for index in (0..laws.len()).filter(|index| laws[*index].is_some()) {
-        let fields = compared(rules, index);
+        let fields = compared(rules, laws, index);
         if !fields.is_disjoint(decided) {
             decided.extend(fields);
         }
@@ -456,7 +488,10 @@ fn passed_on(rules: &Rules, laws: Laws, decided: &mut BTreeSet<usize>) -> bool {
 
 fn the_list_agrees_with_the_flow_check(tc: &TestCase) {
     let stated = rules(tc);
-    let law = || tc.draw(gs::sampled_from(vec![None, Some("le"), Some("eq")]));
+    let law = || {
+        let drawn = vec![None, Some("le"), Some("eq"), Some(PRESENT)];
+        tc.draw(gs::sampled_from(drawn))
+    };
     let laws: Laws = [law(), law()];
     let kept = tc.draw(gs::booleans());
     let seed = tc.draw(gs::sampled_from(vec![
@@ -485,7 +520,7 @@ fn the_list_agrees_with_the_flow_check(tc: &TestCase) {
             let mut one = LAWLESS;
             one[index] = laws[index];
             if refused(mode, &rules, one, marked) != more {
-                decided.extend(compared(&rules, index));
+                decided.extend(compared(&rules, laws, index));
             }
         }
         while passed_on(&rules, laws, &mut decided) {}

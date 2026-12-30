@@ -408,3 +408,80 @@ fn a_missing_interface_is_named_where_it_is_stated() {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    Itself,
+    OtherName,
+    OtherId,
+    Unknown,
+}
+
+fn an_unread_rule_is_named_once(bound: Bound, in_base: bool, below: Option<bool>) {
+    let properties = json!([{"id": "count", "type": {"kind": "integer"}}]);
+    let mut rule = json!({"output": {"kind": "bool"}, "params": {}, "ruleId": "floor",
+    "ruleVersion": "3",
+    "slice": [{"key": "triggerObject", "name": "self", "objectType": TYPES[0]}],
+    "program": {"params": [], "body": {"result": 0, "lets": [{
+        "id": 0, "ty": {"kind": "bool"},
+        "op": {"kind": "const", "value": {"kind": "bool", "value": true}}
+    }]}}});
+    match bound {
+        Bound::Itself => {}
+        Bound::OtherName => rule["slice"][0]["name"] = json!("other"),
+        Bound::OtherId => rule["ruleId"] = json!("other"),
+        Bound::Unknown => rule["program"]["body"]["lets"][0]["op"] = json!({"kind": "other"}),
+    }
+    let above = json!({"entityVersion": "2.0", "objectType": {
+        "name": TYPES[0], "properties": properties,
+        "invariants": [{"id": "floor", "classification": "integrity",
+            "message": "the rule failed", "rule": rule}]
+    }});
+    let above = vec![placed(0, &above, None)];
+    let part = below.map(|formed| {
+        let mut part = json!({"entityVersion": "2.0", "objectType": {
+            "name": TYPES[1], "extends": TYPES[0], "properties": []
+        }});
+        if formed {
+            part["extensions"] = json!({(EXTENSION_KEY): {"laws": []}});
+        }
+        placed(1, &part, None)
+    });
+    let (set, base): (Vec<_>, Vec<_>) = if in_base {
+        (part.into_iter().collect(), above)
+    } else {
+        (above.into_iter().chain(part).collect(), Vec::new())
+    };
+    let named: Vec<Option<String>> = check_set(&set, &base)
+        .into_iter()
+        .filter(|finding| {
+            finding.code == "v2.core.admit" && finding.message.contains("could not be checked")
+        })
+        .map(|finding| finding.artifact_id)
+        .collect();
+    let expected = match (bound, in_base, below) {
+        (Bound::Itself, ..) | (_, true, None) | (Bound::Unknown, _, None) => Vec::new(),
+        (Bound::OtherName | Bound::OtherId, false, _) => vec![Some("sample.D0".to_owned())],
+        (_, true, Some(_)) | (Bound::Unknown, false, Some(_)) => vec![Some("sample.D1".to_owned())],
+    };
+    assert_eq!(named, expected, "{bound:?} {in_base} {below:?}");
+}
+
+#[test]
+fn a_rule_that_cannot_be_read_is_named_at_the_type_or_the_one_below() {
+    let kinds = [
+        Bound::Itself,
+        Bound::OtherName,
+        Bound::OtherId,
+        Bound::Unknown,
+    ];
+    let below = [None, Some(false), Some(true)];
+    let domain = kinds.into_iter().flat_map(|bound| {
+        [false, true]
+            .into_iter()
+            .flat_map(move |in_base| below.into_iter().map(move |part| (bound, in_base, part)))
+    });
+    norn_testkit::finite::check_property(domain, |(bound, in_base, part)| {
+        an_unread_rule_is_named_once(bound, in_base, part);
+    });
+}
