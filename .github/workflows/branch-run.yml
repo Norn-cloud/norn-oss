@@ -19,7 +19,7 @@ on:
         type: string
         required: true
       args:
-        description: Test files for bun-test, build mode for studio-build, check names for studio-verify
+        description: Test files for bun-test, build mode for studio-build, check names for studio-verify, package and example for binaries
         type: string
         default: ""
       port:
@@ -353,6 +353,11 @@ jobs:
           (cd crates/norn-cell-rivet && cargo build --locked --release --bin norn-cell-rivet)
           cp target/release/norn crates/norn-cell-rivet/target/release/norn-cell-rivet LICENSE NOTICE "$OUT/files/"
           cp -R registry "$OUT/files/registry"
+          if [[ -n $ARGS ]]; then
+            [[ $ARGS =~ ^([a-z0-9-]+)\ ([a-z0-9_]+)$ ]]
+            cargo build --locked --release -p "${BASH_REMATCH[1]}" --example "${BASH_REMATCH[2]}"
+            cp "target/release/examples/${BASH_REMATCH[2]}" "$OUT/files/"
+          fi
           printf '%s\n' "$SHA" > "$OUT/files/commit.txt"
 
       - name: Check example projects
