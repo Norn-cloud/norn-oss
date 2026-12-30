@@ -2309,6 +2309,7 @@ dependencies = [
  "norn-ir",
  "norn-mc",
  "regex-lite",
+ "serde",
  "serde_json",
  "serde_path_to_error",
  "sha2 0.10.9",
