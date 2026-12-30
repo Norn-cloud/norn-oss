@@ -1,7 +1,7 @@
 import { E, Norn, T } from "@norn/authoring/v2"
 import { Actor, blindCount, business, Code, Inactive, Key, Label, MissingValue, Moment, Money, Name, NotYet, Quantity, Unit, Valuation, When } from "./base.ts"
-import { maxQuantity } from "./stock.ts"
 import { Party, Place } from "./parties.ts"
+import { maxQuantity } from "./stock.ts"
 
 const noMoney = E.dec("0.00")
 const most = E.dec("10000000000.00")

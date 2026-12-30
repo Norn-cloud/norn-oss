@@ -1,5 +1,5 @@
 import { E, Norn, T } from "@norn/authoring/v2"
-import { Actor, business, Code, cost, Cost, Inactive, Key, MissingValue, Moved, NotYet, When } from "./base.ts"
+import { Actor, business, Code, Cost, cost, Inactive, Key, MissingValue, Moved, NotYet, When } from "./base.ts"
 import { BookValue } from "./books.ts"
 import { Party } from "./parties.ts"
 import { AlreadyReversed, CostTooHigh, Item, maxCost, maxQuantity, Movement, NotEnoughStock, smallest, Stock, StockBlocked, StockFull, whole, zero } from "./stock.ts"

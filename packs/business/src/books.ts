@@ -1,7 +1,7 @@
 import { E, Norn, T } from "@norn/authoring/v2"
 import { Actor, business, Code, Inactive, Key, Label, MissingValue, Moment, Name, Quantity, Unit, Valuation } from "./base.ts"
-import { Allocation, Invoice, InvoiceLine, InvoiceTax, TaxRate } from "./invoices.ts"
 import { CashAccount, Payment, TillShift } from "./cash.ts"
+import { Allocation, Invoice, InvoiceLine, InvoiceTax, TaxRate } from "./invoices.ts"
 import { Party } from "./parties.ts"
 import { Conversion, Movement } from "./stock.ts"
 

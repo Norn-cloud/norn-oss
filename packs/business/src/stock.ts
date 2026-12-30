@@ -1,5 +1,5 @@
 import { E, Norn, T } from "@norn/authoring/v2"
-import { Actor, business, Code, cost, Cost, Inactive, Key, MissingValue, Moment, Moved, Name, NotYet, Quantity, Unit, Valuation, When } from "./base.ts"
+import { Actor, business, Code, Cost, cost, Inactive, Key, MissingValue, Moment, Moved, Name, NotYet, Quantity, Unit, Valuation, When } from "./base.ts"
 import { Party, Place } from "./parties.ts"
 
 export const whole = E.dec("1.000000000000")
