@@ -1,0 +1,400 @@
+import { E, Norn, T } from "@norn/authoring/v2"
+import { Actor, business, Code, cost, Cost, Inactive, Key, MissingValue, Moment, Moved, Name, Quantity, Unit, Valuation } from "./base.ts"
+import { Party, Place } from "./parties.ts"
+
+const whole = E.dec("1.000000000000")
+const farthest = E.dec("1000.000000000")
+const zero = E.dec("0.000000")
+const smallest = E.dec("0.000001")
+const maxQuantity = E.dec("1000000000.000000")
+const maxCost = E.dec("10000000000.000000")
+const Amount = T.decimal({ scale: 6, lo: "0.000000", hi: "1000000000.000000" })
+const PlainCost = T.decimal({ scale: 6, lo: "0.000000", hi: "10000000000.000000" })
+const UnitCode = T.text({ maxBytes: 32 })
+
+/** Something bought, made, sold or used, with the one unit it is counted in. */
+export const Item = Norn.object(business, {
+  name: "Item",
+  implements: ["canon.Catalog"],
+  properties: {
+    id: T.text({ maxBytes: 64 }),
+    code: T.text({ maxBytes: 64 }),
+    label: T.text({ maxBytes: 160 }),
+    kind: T.enum(["good", "material", "service"]),
+    unit: Unit,
+    active: T.bool(),
+  },
+  links: { brand: T.link(Party, "optional") },
+  unique: [["code"]],
+})
+
+/** One item, in one lot, at one place, for one owner. Quantity and what it cost always move together. */
+export const Stock = Norn.object(business, {
+  name: "Stock",
+  implements: ["core.Resource"],
+  properties: {
+    resource_code: Code,
+    lot: T.text({ maxBytes: 64 }),
+    quantity: Quantity,
+    unit: T.option(Unit),
+    currency: T.option(T.named("core.code", T.text({ maxBytes: 3 }))),
+    valuation_method: Valuation,
+    stock_cost: T.protected(cost, Cost),
+    cost_currency: T.currency(),
+    blocked: T.bool(),
+  },
+  links: { item: T.link(Item, "one"), place: T.link(Place, "one"), owner: T.link(Party, "one"), custodian: T.link(Party, "one") },
+  unique: [["resource_code"]],
+})
+
+/** A posted change of one stock. Its amounts are never edited; a correction is a second movement that reverses it. */
+export const Movement = Norn.object(business, {
+  name: "Movement",
+  implements: ["core.ReversibleEvent"],
+  properties: {
+    code: Code,
+    action: T.enum(["transfer_ownership", "transfer_custody", "consume", "produce"]),
+    reason: T.enum(["purchase", "sale", "customer_return", "supplier_return", "transfer", "conversion", "count", "loss"]),
+    incoming: T.bool(),
+    occurred_at: Moment,
+    quantity: Quantity,
+    unit: T.option(Unit),
+    currency: T.option(T.named("core.code", T.text({ maxBytes: 3 }))),
+    moved_cost: T.protected(cost, Cost),
+    cost_currency: T.currency(),
+    is_reversal: T.bool(),
+    reversed: T.bool(),
+    recorded_by: Actor,
+  },
+  links: {
+    provider: T.link(Party, "one"), receiver: T.link(Party, "one"), resource: T.link(Stock, "one"),
+    reverses: T.link("business.Movement", "optional"),
+  },
+  unique: [["code"]],
+})
+
+/** Material used, what came out of it and what was lost, all in the unit of the material. */
+export const Conversion = Norn.object(business, {
+  name: "Conversion",
+  implements: ["core.BalancedConversion"],
+  properties: {
+    code: Code,
+    unit: Unit,
+    input_quantity: Moved,
+    output_content: Moved,
+    loss_quantity: Amount,
+    recorded_by: Actor,
+    occurred_at: T.instant(),
+  },
+  links: { input_event: T.link(Movement, "one"), output_event: T.link(Movement, "one") },
+  unique: [["code"]],
+  invariants: { nothing_disappears: row => row.input_quantity === row.output_content + row.loss_quantity },
+})
+
+/** What someone counted. Stock changes only when somebody else accepts the count. */
+export const StockCount = Norn.object(business, {
+  name: "StockCount",
+  implements: ["core.Process"],
+  properties: {
+    code: Code,
+    expected: Amount,
+    counted: Amount,
+    counted_by: Actor,
+    counted_at: T.instant(),
+    accepted_by: T.option(Actor),
+  },
+  links: { stock: T.link(Stock, "one") },
+  unique: [["code"]],
+  lifecycle: { states: ["submitted", "accepted", "rejected"], initial: "submitted", endings: { accepted: "completed", rejected: "cancelled" } },
+})
+
+export const NotEnoughStock = Norn.refusal(business, { code: "not_enough_stock", status: "precondition", message: "There is less in stock than this takes out." })
+export const StockBlocked = Norn.refusal(business, { code: "stock_blocked", status: "conflict", message: "This stock is blocked." })
+export const StockFull = Norn.refusal(business, { code: "stock_full", status: "precondition", message: "This is more than one stock record can hold." })
+export const CostTooHigh = Norn.refusal(business, { code: "cost_too_high", status: "precondition", message: "The cost is more than one stock record can hold." })
+export const ItemsDiffer = Norn.refusal(business, { code: "items_differ", status: "precondition", message: "Both sides must be the same item, unit, owner and currency." })
+export const ConversionUnbalanced = Norn.refusal(business, { code: "conversion_unbalanced", status: "precondition", message: "What came out is more than what went in." })
+export const AlreadyReversed = Norn.refusal(business, { code: "already_reversed", status: "conflict", message: "This movement was already reversed or is itself a reversal." })
+export const CountClosed = Norn.refusal(business, { code: "count_closed", status: "conflict", message: "This count was already decided." })
+export const CountedByYou = Norn.refusal(business, { code: "counted_by_you", status: "permission", message: "Someone else has to accept your count." })
+
+export const addItem = Norn.action(business, {
+  id: "add_item",
+  produces: { item: Item },
+  input: { code: Key, label: Name, kind: Item.properties.kind, unit: UnitCode },
+  refusal: [MissingValue],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.code)), 0), E.or(E.eq(E.len(E.trim(ctx.input.label)), 0), E.eq(E.len(ctx.input.unit), 0))), MissingValue)],
+    write: { item: { id: ctx.input.code, code: ctx.input.code, label: ctx.input.label, kind: ctx.input.kind, unit: ctx.input.unit, active: true } },
+  }),
+})
+
+export const openStock = Norn.action(business, {
+  id: "open_stock",
+  pins: { item: Item, place: Place, owner: Party, custodian: Party },
+  produces: { stock: Stock },
+  input: { code: Key, lot: Key, cost_currency: T.currency() },
+  refusal: [MissingValue, Inactive],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.code)), 0), MissingValue),
+      Norn.refuseIf(!ctx.item.active || !ctx.place.active || !ctx.owner.active || !ctx.custodian.active || ctx.item.kind === "service", Inactive),
+    ],
+    write: { stock: {
+      item: ctx.item, place: ctx.place, owner: ctx.owner, custodian: ctx.custodian, resource_code: ctx.input.code, lot: ctx.input.lot,
+      quantity: E.dec("0.000000"), unit: ctx.item.unit, currency: null, valuation_method: "moving_average",
+      stock_cost: E.dec("0.000000"), cost_currency: ctx.input.cost_currency, blocked: false,
+    } },
+  }),
+})
+
+export const receiveStock = Norn.action(business, {
+  id: "receive_stock",
+  pins: { stock: Stock, provider: Party, owner: Party },
+  produces: { movement: Movement },
+  input: { code: Key, quantity: Moved, total_cost: PlainCost, reason: T.enum(["purchase", "customer_return"]) },
+  refusal: [Inactive, StockBlocked, StockFull, CostTooHigh],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(!ctx.owner.active || !ctx.provider.active, Inactive),
+      Norn.refuseIf(ctx.stock.blocked, StockBlocked),
+      Norn.refuseIf(ctx.stock.quantity + ctx.input.quantity > maxQuantity, StockFull),
+      Norn.refuseIf(Norn.declassify(ctx.stock.stock_cost + ctx.input.total_cost > maxCost, "business.cost", "stock_cost_limit"), CostTooHigh),
+    ],
+    write: {
+      stock: { quantity: E.min(ctx.stock.quantity + ctx.input.quantity, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + ctx.input.total_cost, maxCost) },
+      movement: {
+        provider: ctx.provider, receiver: ctx.owner, resource: ctx.stock, code: ctx.input.code, action: "transfer_ownership", reason: ctx.input.reason,
+        incoming: true, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null,
+        moved_cost: ctx.input.total_cost, cost_currency: ctx.stock.cost_currency, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
+      },
+    },
+  }),
+})
+
+export const issueStock = Norn.action(business, {
+  id: "issue_stock",
+  pins: { stock: Stock, owner: Party, receiver: Party },
+  produces: { movement: Movement },
+  input: { code: Key, quantity: Moved, reason: T.enum(["sale", "supplier_return", "loss"]) },
+  refusal: [Inactive, StockBlocked, NotEnoughStock],
+  decide: ctx => {
+    const taken = E.if(ctx.input.quantity >= ctx.stock.quantity, ctx.stock.stock_cost,
+      E.min(ctx.stock.stock_cost, E.round(ctx.stock.stock_cost * E.min(E.div(ctx.input.quantity, E.max(ctx.stock.quantity, smallest), { scale: 12, rounding: "half_even" }), whole), 6, "half_even")))
+    return {
+      refuse: [
+        Norn.refuseIf(!ctx.owner.active || !ctx.receiver.active, Inactive),
+        Norn.refuseIf(ctx.stock.blocked && ctx.input.reason !== "loss", StockBlocked),
+        Norn.refuseIf(ctx.stock.quantity < ctx.input.quantity, NotEnoughStock),
+      ],
+      write: {
+        stock: { quantity: E.max(ctx.stock.quantity - ctx.input.quantity, zero), stock_cost: E.max(ctx.stock.stock_cost - taken, zero) },
+        movement: {
+          provider: ctx.owner, receiver: ctx.receiver, resource: ctx.stock, code: ctx.input.code,
+          action: E.if(ctx.input.reason === "loss", "consume", "transfer_ownership"), reason: ctx.input.reason,
+          incoming: false, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null,
+          moved_cost: taken, cost_currency: ctx.stock.cost_currency, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
+        },
+      },
+    }
+  },
+})
+
+export const transferStock = Norn.action(business, {
+  id: "transfer_stock",
+  pins: { from: Stock, to: Stock, sender: Party, receiver: Party },
+  produces: { sent: Movement, received: Movement },
+  input: { code: Key, received_code: Key, quantity: Moved },
+  refusal: [StockBlocked, NotEnoughStock, ItemsDiffer, StockFull, CostTooHigh],
+  decide: ctx => {
+    const taken = E.if(ctx.input.quantity >= ctx.from.quantity, ctx.from.stock_cost,
+      E.min(ctx.from.stock_cost, E.round(ctx.from.stock_cost * E.min(E.div(ctx.input.quantity, E.max(ctx.from.quantity, smallest), { scale: 12, rounding: "half_even" }), whole), 6, "half_even")))
+    return {
+      refuse: [
+        Norn.refuseIf(ctx.from.blocked || ctx.to.blocked, StockBlocked),
+        Norn.refuseIf(ctx.from.quantity < ctx.input.quantity, NotEnoughStock),
+        Norn.refuseIf(ctx.from.resource_code === ctx.to.resource_code || ctx.from.item.code !== ctx.to.item.code || ctx.from.owner.code !== ctx.to.owner.code ||
+          ctx.from.lot !== ctx.to.lot || ctx.from.cost_currency !== ctx.to.cost_currency ||
+          ctx.sender.code !== ctx.from.custodian.code || ctx.receiver.code !== ctx.to.custodian.code, ItemsDiffer),
+        Norn.refuseIf(ctx.to.quantity + ctx.input.quantity > maxQuantity, StockFull),
+        Norn.refuseIf(Norn.declassify(ctx.to.stock_cost + taken > maxCost, "business.cost", "stock_cost_limit"), CostTooHigh),
+      ],
+      write: {
+        from: { quantity: E.max(ctx.from.quantity - ctx.input.quantity, zero), stock_cost: E.max(ctx.from.stock_cost - taken, zero) },
+        to: { quantity: E.min(ctx.to.quantity + ctx.input.quantity, maxQuantity), stock_cost: E.min(ctx.to.stock_cost + taken, maxCost) },
+        sent: {
+          provider: ctx.sender, receiver: ctx.receiver, resource: ctx.from, code: ctx.input.code, action: "transfer_custody", reason: "transfer",
+          incoming: false, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.from.unit, currency: null,
+          moved_cost: taken, cost_currency: ctx.from.cost_currency, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
+        },
+        received: {
+          provider: ctx.sender, receiver: ctx.receiver, resource: ctx.to, code: ctx.input.received_code, action: "transfer_custody", reason: "transfer",
+          incoming: true, occurred_at: ctx.now, quantity: ctx.input.quantity, unit: ctx.to.unit, currency: null,
+          moved_cost: taken, cost_currency: ctx.to.cost_currency, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
+        },
+      },
+    }
+  },
+})
+
+/** Turns material into a product. The product takes the whole cost of the material, lost material included, plus the work. */
+export const convertStock = Norn.action(business, {
+  id: "convert_stock",
+  pins: { material: Stock, product: Stock, maker: Party },
+  produces: { used: Movement, made: Movement, conversion: Conversion },
+  input: { code: Key, used_code: Key, made_code: Key, input_quantity: Moved, output_quantity: Moved, output_content: Moved, work_cost: PlainCost },
+  refusal: [StockBlocked, NotEnoughStock, ItemsDiffer, StockFull, CostTooHigh, ConversionUnbalanced],
+  decide: ctx => {
+    const taken = E.if(ctx.input.input_quantity >= ctx.material.quantity, ctx.material.stock_cost,
+      E.min(ctx.material.stock_cost, E.round(ctx.material.stock_cost * E.min(E.div(ctx.input.input_quantity, E.max(ctx.material.quantity, smallest), { scale: 12, rounding: "half_even" }), whole), 6, "half_even")))
+    const made = E.min(taken + ctx.input.work_cost, maxCost)
+    return {
+      refuse: [
+        Norn.refuseIf(ctx.material.blocked || ctx.product.blocked, StockBlocked),
+        Norn.refuseIf(ctx.material.quantity < ctx.input.input_quantity, NotEnoughStock),
+        Norn.refuseIf(ctx.material.resource_code === ctx.product.resource_code || ctx.material.owner.code !== ctx.product.owner.code ||
+          ctx.material.owner.code !== ctx.maker.code || ctx.material.cost_currency !== ctx.product.cost_currency, ItemsDiffer),
+        Norn.refuseIf(ctx.input.output_content > ctx.input.input_quantity ||
+          (ctx.material.item.unit === ctx.product.item.unit && ctx.input.output_content !== ctx.input.output_quantity), ConversionUnbalanced),
+        Norn.refuseIf(ctx.product.quantity + ctx.input.output_quantity > maxQuantity, StockFull),
+        Norn.refuseIf(Norn.declassify(ctx.product.stock_cost + taken + ctx.input.work_cost > maxCost, "business.cost", "stock_cost_limit"), CostTooHigh),
+      ],
+      write: {
+        material: { quantity: E.max(ctx.material.quantity - ctx.input.input_quantity, zero), stock_cost: E.max(ctx.material.stock_cost - taken, zero) },
+        product: { quantity: E.min(ctx.product.quantity + ctx.input.output_quantity, maxQuantity), stock_cost: E.min(ctx.product.stock_cost + made, maxCost) },
+        used: {
+          provider: ctx.maker, receiver: ctx.maker, resource: ctx.material, code: ctx.input.used_code, action: "consume", reason: "conversion",
+          incoming: false, occurred_at: ctx.now, quantity: ctx.input.input_quantity, unit: ctx.material.unit, currency: null,
+          moved_cost: taken, cost_currency: ctx.material.cost_currency, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
+        },
+        made: {
+          provider: ctx.maker, receiver: ctx.maker, resource: ctx.product, code: ctx.input.made_code, action: "produce", reason: "conversion",
+          incoming: true, occurred_at: ctx.now, quantity: ctx.input.output_quantity, unit: ctx.product.unit, currency: null,
+          moved_cost: made, cost_currency: ctx.product.cost_currency, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
+        },
+        conversion: {
+          input_event: ctx.used, output_event: ctx.made, code: ctx.input.code, unit: ctx.material.item.unit,
+          input_quantity: ctx.input.input_quantity, output_content: ctx.input.output_content,
+          loss_quantity: E.max(ctx.input.input_quantity - ctx.input.output_content, zero), recorded_by: ctx.actor.id, occurred_at: ctx.now,
+        },
+      },
+    }
+  },
+})
+
+/** Undoes one movement exactly: the same quantity and the same cost go back. */
+export const reverseMovement = Norn.action(business, {
+  id: "reverse_movement",
+  pins: { original: Movement, stock: Stock, provider: Party, receiver: Party },
+  produces: { reversal: Movement },
+  input: { code: Key },
+  refusal: [MissingValue, AlreadyReversed, NotEnoughStock, StockFull, CostTooHigh],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.or(E.eq(E.len(ctx.provider.code), 0), E.eq(E.len(ctx.receiver.code), 0)), MissingValue),
+      Norn.refuseIf(ctx.original.reversed || ctx.original.is_reversal || ctx.original.reason === "conversion" || ctx.original.reason === "transfer", AlreadyReversed),
+      Norn.refuseIf(ctx.original.incoming && ctx.stock.quantity < ctx.original.quantity, NotEnoughStock),
+      Norn.refuseIf(!ctx.original.incoming && ctx.stock.quantity + ctx.original.quantity > maxQuantity, StockFull),
+      Norn.refuseIf(Norn.declassify(ctx.original.incoming ? ctx.stock.stock_cost < ctx.original.moved_cost :
+        ctx.stock.stock_cost + ctx.original.moved_cost > maxCost, "business.cost", "stock_cost_limit"), CostTooHigh),
+    ],
+    write: {
+      original: { reversed: true },
+      stock: {
+        quantity: ctx.original.incoming ? E.max(ctx.stock.quantity - ctx.original.quantity, zero) : E.min(ctx.stock.quantity + ctx.original.quantity, maxQuantity),
+        stock_cost: ctx.original.incoming ? E.max(ctx.stock.stock_cost - ctx.original.moved_cost, zero) : E.min(ctx.stock.stock_cost + ctx.original.moved_cost, maxCost),
+      },
+      reversal: {
+        provider: ctx.receiver, receiver: ctx.provider, resource: ctx.stock, reverses: ctx.original, code: ctx.input.code,
+        action: ctx.original.action, reason: ctx.original.reason, incoming: !ctx.original.incoming, occurred_at: ctx.now,
+        quantity: ctx.original.quantity, unit: ctx.original.unit, currency: null, moved_cost: ctx.original.moved_cost,
+        cost_currency: ctx.original.cost_currency, is_reversal: true, reversed: false, recorded_by: ctx.actor.id,
+      },
+    },
+  }),
+})
+
+export const countStock = Norn.action(business, {
+  id: "count_stock",
+  pins: { stock: Stock },
+  produces: { count: StockCount },
+  input: { code: Key, counted: Amount },
+  decide: ctx => ({
+    write: { count: {
+      stock: ctx.stock, code: ctx.input.code, expected: ctx.stock.quantity, counted: ctx.input.counted,
+      counted_by: ctx.actor.id, counted_at: ctx.now, accepted_by: null, status: "submitted",
+    } },
+  }),
+})
+
+export const NothingToCorrect = Norn.refusal(business, { code: "nothing_to_correct", status: "conflict", message: "The count matches. Close it without a correction." })
+
+export const CountTooFar = Norn.refusal(business, { code: "count_too_far", status: "precondition", message: "Far more was found than the record can price. Receive it as goods with their cost." })
+
+/** Corrects the stock by the counted difference. Missing goods leave at average cost; found goods come in at average cost. */
+export const acceptCount = Norn.action(business, {
+  id: "accept_count",
+  pins: { count: StockCount, stock: Stock, owner: Party },
+  produces: { movement: Movement },
+  input: { code: Key },
+  refusal: [CountClosed, CountedByYou, NothingToCorrect, ItemsDiffer, CountTooFar, NotEnoughStock, StockFull, CostTooHigh],
+  decide: ctx => {
+    const more = ctx.count.counted > ctx.count.expected
+    const difference = E.max(E.max(ctx.count.counted, ctx.count.expected) - E.min(ctx.count.counted, ctx.count.expected), zero)
+    const value = E.if(!more && difference >= ctx.stock.quantity, ctx.stock.stock_cost,
+      E.min(maxCost, E.round(ctx.stock.stock_cost * E.min(E.div(difference, E.max(ctx.stock.quantity, smallest), { scale: 9, rounding: "half_even" }), farthest), 6, "half_even")))
+    return {
+      refuse: [
+        Norn.refuseIf(ctx.count.status !== "submitted", CountClosed),
+        Norn.refuseIf(ctx.count.counted_by === ctx.actor.id, CountedByYou),
+        Norn.refuseIf(difference === zero, NothingToCorrect),
+        Norn.refuseIf(ctx.owner.code !== ctx.stock.owner.code, ItemsDiffer),
+        Norn.refuseIf(more && difference > ctx.stock.quantity * 1000, CountTooFar),
+        Norn.refuseIf(!more && ctx.stock.quantity < difference, NotEnoughStock),
+        Norn.refuseIf(more && ctx.stock.quantity + difference > maxQuantity, StockFull),
+        Norn.refuseIf(Norn.declassify(more && ctx.stock.stock_cost + value > maxCost, "business.cost", "stock_cost_limit"), CostTooHigh),
+      ],
+      write: {
+        count: { status: "accepted", accepted_by: ctx.actor.id },
+        stock: {
+          quantity: more ? E.min(ctx.stock.quantity + difference, maxQuantity) : E.max(ctx.stock.quantity - difference, zero),
+          stock_cost: more ? E.min(ctx.stock.stock_cost + value, maxCost) : E.max(ctx.stock.stock_cost - value, zero),
+        },
+        movement: {
+          provider: ctx.owner, receiver: ctx.owner, resource: ctx.stock, code: ctx.input.code, action: more ? "produce" : "consume", reason: "count",
+          incoming: more, occurred_at: ctx.now, quantity: E.max(difference, smallest), unit: ctx.stock.unit, currency: null,
+          moved_cost: value, cost_currency: ctx.stock.cost_currency, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
+        },
+      },
+    }
+  },
+})
+
+export const CountDiffers = Norn.refusal(business, { code: "count_differs", status: "conflict", message: "The count differs. Accept the correction or reject the count." })
+
+export const confirmCount = Norn.action(business, {
+  id: "confirm_count",
+  pins: { count: StockCount },
+  refusal: [CountClosed, CountedByYou, CountDiffers],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(ctx.count.status !== "submitted", CountClosed),
+      Norn.refuseIf(ctx.count.counted_by === ctx.actor.id, CountedByYou),
+      Norn.refuseIf(ctx.count.counted !== ctx.count.expected, CountDiffers),
+    ],
+    write: { count: { status: "accepted", accepted_by: ctx.actor.id } },
+  }),
+})
+
+export const rejectCount = Norn.action(business, {
+  id: "reject_count",
+  pins: { count: StockCount },
+  refusal: [CountClosed, CountedByYou],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(ctx.count.status !== "submitted", CountClosed),
+      Norn.refuseIf(ctx.count.counted_by === ctx.actor.id, CountedByYou),
+    ],
+    write: { count: { status: "rejected", accepted_by: ctx.actor.id } },
+  }),
+})

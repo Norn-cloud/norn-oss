@@ -1,0 +1,1193 @@
+{
+ "name": "stock moves with its cost",
+ "org": "org_demo",
+ "env": "dev",
+ "steps": [
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "1-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "maker-co"
+    },
+    "input": {
+     "code": "maker-co",
+     "display_name": "maker-co",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "2-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "supplier"
+    },
+    "input": {
+     "code": "supplier",
+     "display_name": "supplier",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "3-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "buyer"
+    },
+    "input": {
+     "code": "buyer",
+     "display_name": "buyer",
+     "kind": "person"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "4-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "north"
+    },
+    "input": {
+     "code": "north",
+     "display_name": "north",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "5-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "south"
+    },
+    "input": {
+     "code": "south",
+     "display_name": "south",
+     "kind": "organization"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_party",
+   "idempotencyKey": "6-add_party",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "party": "blank"
+    },
+    "input": {
+     "code": "  ",
+     "display_name": "x",
+     "kind": "person"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.missing_value"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_place",
+   "idempotencyKey": "7-add_place",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "place": "store",
+     "operator": "north"
+    },
+    "input": {
+     "code": "store",
+     "label": "Store",
+     "kind": "warehouse"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_place",
+   "idempotencyKey": "8-add_place",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "place": "shop",
+     "operator": "south"
+    },
+    "input": {
+     "code": "shop",
+     "label": "Shop",
+     "kind": "shop"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_item",
+   "idempotencyKey": "9-add_item",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "item": "wax"
+    },
+    "input": {
+     "code": "wax",
+     "label": "Wax",
+     "kind": "material",
+     "unit": "g"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.add_item",
+   "idempotencyKey": "10-add_item",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "item": "candle"
+    },
+    "input": {
+     "code": "candle",
+     "label": "Candle",
+     "kind": "good",
+     "unit": "{piece}"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_stock",
+   "idempotencyKey": "11-open_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-store",
+     "item": "wax",
+     "place": "store",
+     "owner": "maker-co",
+     "custodian": "north"
+    },
+    "input": {
+     "code": "wax-store",
+     "lot": "a",
+     "cost_currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_stock",
+   "idempotencyKey": "12-open_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-shop",
+     "item": "wax",
+     "place": "shop",
+     "owner": "maker-co",
+     "custodian": "south"
+    },
+    "input": {
+     "code": "wax-shop",
+     "lot": "a",
+     "cost_currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.open_stock",
+   "idempotencyKey": "13-open_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "candles",
+     "item": "candle",
+     "place": "store",
+     "owner": "maker-co",
+     "custodian": "north"
+    },
+    "input": {
+     "code": "candles",
+     "lot": "a",
+     "cost_currency": "USD"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_stock",
+   "idempotencyKey": "14-receive_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-store",
+     "provider": "supplier",
+     "movement": "m1",
+     "owner": "maker-co"
+    },
+    "input": {
+     "code": "m1",
+     "quantity": "100",
+     "total_cost": "5000",
+     "reason": "purchase"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_stock",
+   "idempotencyKey": "15-receive_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-store",
+     "provider": "supplier",
+     "movement": "m2",
+     "owner": "maker-co"
+    },
+    "input": {
+     "code": "m2",
+     "quantity": "100",
+     "total_cost": "7000",
+     "reason": "purchase"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "wax-store",
+   "property": "stock_cost",
+   "purpose": "check the cost",
+   "idempotencyKey": "r16",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 12000
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "wax-store",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 200
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_stock",
+   "idempotencyKey": "17-issue_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-store",
+     "receiver": "buyer",
+     "movement": "m3",
+     "owner": "maker-co"
+    },
+    "input": {
+     "code": "m3",
+     "quantity": "50",
+     "reason": "sale"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Movement",
+   "id": "m3",
+   "property": "moved_cost",
+   "purpose": "check the cost",
+   "idempotencyKey": "r18",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 3000
+  },
+  {
+   "op": "get_object",
+   "type": "business.Movement",
+   "id": "m3",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "incoming": false,
+     "action": "transfer_ownership"
+    }
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "wax-store",
+   "property": "stock_cost",
+   "purpose": "check the cost",
+   "idempotencyKey": "r19",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 9000
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "wax-store",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 150
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_stock",
+   "idempotencyKey": "20-issue_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-store",
+     "receiver": "buyer",
+     "movement": "m4",
+     "owner": "maker-co"
+    },
+    "input": {
+     "code": "m4",
+     "quantity": "151",
+     "reason": "sale"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.not_enough_stock"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.transfer_stock",
+   "idempotencyKey": "21-transfer_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "from": "wax-store",
+     "to": "wax-shop",
+     "sender": "north",
+     "receiver": "south",
+     "sent": "m5",
+     "received": "m6"
+    },
+    "input": {
+     "code": "m5",
+     "received_code": "m6",
+     "quantity": "30"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "wax-store",
+   "property": "stock_cost",
+   "purpose": "check the cost",
+   "idempotencyKey": "r22",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 7200
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "wax-store",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 120
+    }
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "wax-shop",
+   "property": "stock_cost",
+   "purpose": "check the cost",
+   "idempotencyKey": "r23",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 1800
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "wax-shop",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 30
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.transfer_stock",
+   "idempotencyKey": "24-transfer_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "from": "wax-store",
+     "to": "candles",
+     "sender": "north",
+     "receiver": "north",
+     "sent": "m7",
+     "received": "m8"
+    },
+    "input": {
+     "code": "m7",
+     "received_code": "m8",
+     "quantity": "1"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.items_differ"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.convert_stock",
+   "idempotencyKey": "25-convert_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "material": "wax-store",
+     "product": "candles",
+     "maker": "maker-co",
+     "used": "m9",
+     "made": "m10",
+     "conversion": "c1"
+    },
+    "input": {
+     "code": "c1",
+     "used_code": "m9",
+     "made_code": "m10",
+     "input_quantity": "100",
+     "output_quantity": "4",
+     "output_content": "101",
+     "work_cost": "500"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.conversion_unbalanced"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.convert_stock",
+   "idempotencyKey": "26-convert_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "material": "wax-store",
+     "product": "candles",
+     "maker": "maker-co",
+     "used": "m9",
+     "made": "m10",
+     "conversion": "c1"
+    },
+    "input": {
+     "code": "c1",
+     "used_code": "m9",
+     "made_code": "m10",
+     "input_quantity": "100",
+     "output_quantity": "4",
+     "output_content": "96",
+     "work_cost": "500"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Conversion",
+   "id": "c1",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "loss_quantity": 4,
+     "input_quantity": 100,
+     "output_content": 96
+    }
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "candles",
+   "property": "stock_cost",
+   "purpose": "check the cost",
+   "idempotencyKey": "r27",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 6500
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "candles",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 4
+    }
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "wax-store",
+   "property": "stock_cost",
+   "purpose": "check the cost",
+   "idempotencyKey": "r28",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 1200
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "wax-store",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 20
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_stock",
+   "idempotencyKey": "29-issue_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "candles",
+     "receiver": "buyer",
+     "movement": "m11",
+     "owner": "maker-co"
+    },
+    "input": {
+     "code": "m11",
+     "quantity": "3",
+     "reason": "sale"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Movement",
+   "id": "m11",
+   "property": "moved_cost",
+   "purpose": "check the cost",
+   "idempotencyKey": "r30",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 4875
+  },
+  {
+   "op": "action",
+   "actionId": "business.reverse_movement",
+   "idempotencyKey": "31-reverse_movement",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "original": "m11",
+     "stock": "candles",
+     "provider": "maker-co",
+     "receiver": "buyer",
+     "reversal": "m12"
+    },
+    "input": {
+     "code": "m12"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "candles",
+   "property": "stock_cost",
+   "purpose": "check the cost",
+   "idempotencyKey": "r32",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 6500
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "candles",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 4
+    }
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Movement",
+   "id": "m12",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "is_reversal": true,
+     "incoming": true
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.reverse_movement",
+   "idempotencyKey": "33-reverse_movement",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "original": "m11",
+     "stock": "candles",
+     "provider": "maker-co",
+     "receiver": "buyer",
+     "reversal": "m13"
+    },
+    "input": {
+     "code": "m13"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.already_reversed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.reverse_movement",
+   "idempotencyKey": "34-reverse_movement",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "original": "m12",
+     "stock": "candles",
+     "provider": "buyer",
+     "receiver": "maker-co",
+     "reversal": "m14"
+    },
+    "input": {
+     "code": "m14"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.already_reversed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.count_stock",
+   "idempotencyKey": "35-count_stock",
+   "actor": {
+    "userId": "counter",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-store",
+     "count": "n1"
+    },
+    "input": {
+     "code": "n1",
+     "counted": "18"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.accept_count",
+   "idempotencyKey": "36-accept_count",
+   "actor": {
+    "userId": "counter",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "count": "n1",
+     "stock": "wax-store",
+     "movement": "m15",
+     "owner": "maker-co"
+    },
+    "input": {
+     "code": "m15"
+    }
+   },
+   "expect": {
+    "refusalCode": "action.permission_denied"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.confirm_count",
+   "idempotencyKey": "37-confirm_count",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "count": "n1"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.count_differs"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.accept_count",
+   "idempotencyKey": "38-accept_count",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "count": "n1",
+     "stock": "wax-store",
+     "movement": "m15",
+     "owner": "maker-co"
+    },
+    "input": {
+     "code": "m15"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "wax-store",
+   "property": "stock_cost",
+   "purpose": "check the cost",
+   "idempotencyKey": "r39",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 1080
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "wax-store",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 18
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.accept_count",
+   "idempotencyKey": "40-accept_count",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "count": "n1",
+     "stock": "wax-store",
+     "movement": "m16",
+     "owner": "maker-co"
+    },
+    "input": {
+     "code": "m16"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.count_closed"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_stock",
+   "idempotencyKey": "41-issue_stock",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "stock": "wax-store",
+     "receiver": "buyer",
+     "movement": "m17",
+     "owner": "maker-co"
+    },
+    "input": {
+     "code": "m17",
+     "quantity": "18",
+     "reason": "sale"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "reveal",
+   "type": "business.Stock",
+   "id": "wax-store",
+   "property": "stock_cost",
+   "purpose": "check the cost",
+   "idempotencyKey": "r42",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expectValue": 0
+  },
+  {
+   "op": "get_object",
+   "type": "business.Stock",
+   "id": "wax-store",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "quantity": 0
+    }
+   }
+  }
+ ]
+}
