@@ -38,7 +38,7 @@ concurrency:
 jobs:
   run:
     name: one test
-    if: ${{ inputs.target != 'kernel_trace' && inputs.target != 'generated' && inputs.target != 'doc' && inputs.target != 'disk' }}
+    if: ${{ inputs.target != 'kernel_trace' && inputs.target != 'generated' && inputs.target != 'doc' && inputs.target != 'disk' && inputs.target != 'features' }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.cases != '' && 90 || 45 }}
     permissions:
@@ -130,6 +130,50 @@ jobs:
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           cargo doc --locked --workspace --no-deps
+  features:
+    name: packages and features
+    if: ${{ inputs.target == 'features' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      SHA: ${{ inputs.sha }}
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_TERM_COLOR: never
+      SELECTED: norn-api norn-authoring norn-authz norn-builtins norn-canonical norn-cell norn-cell-wasm norn-cert norn-checker norn-checker-wasm norn-cli norn-core norn-datalog norn-expr norn-ir norn-kernel norn-match norn-mc norn-olap-datafusion norn-projections norn-testkit norn-tests-core norn-tests-runtime norn-ui-checker
+    steps:
+      - name: Check the request
+        run: '[[ $SHA =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Install the script packages
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Compare the packages and features of both sets
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          list() {
+            NORN_CI_CRATES="$2" bun scripts/ci/affected.ts cargo-args --shard shard-2 > "$RUNNER_TEMP/$1.args"
+            mapfile -t args < "$RUNNER_TEMP/$1.args"
+            echo "$1: ${args[*]}"
+            cargo tree --locked "${args[@]}" -e normal,build,dev --prefix none -f '{p} [{f}]' > "$RUNNER_TEMP/$1.tree"
+            sed -E 's/ \(\*\)$//' "$RUNNER_TEMP/$1.tree" | sort -u > "$RUNNER_TEMP/$1.txt"
+            echo "$1: $(grep -c . "$RUNNER_TEMP/$1.txt") packages with features, $(cut -d ' ' -f 1,2 "$RUNNER_TEMP/$1.txt" | sort -u | grep -c .) packages"
+          }
+          list selected "$SELECTED"
+          list whole ""
+          [[ -s $RUNNER_TEMP/selected.txt && -s $RUNNER_TEMP/whole.txt ]]
+          echo "DIFFERENCE, < only selected, > only whole"
+          diff "$RUNNER_TEMP/selected.txt" "$RUNNER_TEMP/whole.txt" || [[ $? == 1 ]]
+          echo "END"
   disk:
     name: disk ${{ matrix.order }} ${{ matrix.round }}
     if: ${{ inputs.target == 'disk' }}
