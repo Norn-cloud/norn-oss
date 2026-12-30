@@ -719,13 +719,13 @@ mod tests {
         assert_eq!(expected_rivet_docs(mod_path, valid_mod)?, valid_mod);
         assert_eq!(rivet_doc_mismatch(mod_path, valid_mod)?, None);
 
-        let missing_item = "pub fn ping() {}\n";
+        let missing_item = "pub fn ping() {\n}\n";
         assert_eq!(
             rivet_doc_mismatch(mod_path, missing_item)?,
             Some((1, String::from("#[doc = \"`pub fn ping()`\"]")))
         );
 
-        let stale_item = "#[doc = \"`pub fn old()`\"]\npub fn ping() {}\n";
+        let stale_item = "#[doc = \"`pub fn old()`\"]\npub fn ping() {\n}\n";
         assert_eq!(
             rivet_doc_mismatch(mod_path, stale_item)?,
             Some((1, String::from("#[doc = \"`pub fn ping()`\"]")))
