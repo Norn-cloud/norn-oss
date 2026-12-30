@@ -190,7 +190,7 @@ mod tests {
             let directory = tempfile::tempdir()?;
             let stored = directory.path().join("cards.sqlite");
             let runtime = opened(&stored, &documents(false)?)?;
-            drop(said(runtime.checkpoint_wal_truncate())?);
+            let _ = said(runtime.checkpoint_wal_truncate())?;
             drop(runtime);
             Ok(std::fs::read(&stored)?)
         };

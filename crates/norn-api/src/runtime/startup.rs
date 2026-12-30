@@ -972,7 +972,7 @@ mod tests {
     ) -> Test<Vec<u8>> {
         let directory = tempfile::tempdir()?;
         let runtime = setup(&directory)?;
-        drop(said(runtime.checkpoint_wal_truncate())?);
+        let _ = said(runtime.checkpoint_wal_truncate())?;
         drop(runtime);
         Ok(std::fs::read(directory.path().join("cell.db"))?)
     }

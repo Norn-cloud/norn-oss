@@ -512,11 +512,9 @@ pub(crate) fn template_db(
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("template.sqlite");
     let runtime = setup(&stored)?;
-    drop(
-        runtime
-            .checkpoint_wal_truncate()
-            .map_err(|error| error.explanation)?,
-    );
+    let _ = runtime
+        .checkpoint_wal_truncate()
+        .map_err(|error| error.explanation)?;
     drop(runtime);
     Ok(std::fs::read(&stored)?)
 }
