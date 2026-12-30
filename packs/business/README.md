@@ -15,10 +15,13 @@ Copy it, change it, and take later versions when you want them. It follows the r
 | `people` | employment, pay, leave, hours |
 | `equipment`, `planning` | wear and upkeep, requests, work, budgets, readings |
 | `access` | roles, private values, and which steps need a second person |
+| `labels`, `labels-fields` | English and Arabic names. The Arabic still needs a native review |
 
 Costs, pay, contact details and blind counts are private values. The books are the exception: a cost or a pay total that someone states for posting is open to everyone who can read the books.
 
 `coverage.json` lists every Mantle record type and where it went. `edge-cases.json` lists every Mantle error rule and what stops it here. Both also name what is still missing.
+
+Rename things in your own `tenant` lexicon, not in the model. Add your own fields to a record with an object type extension, not a copy of the record.
 
 Country rules for tax, pay and insurance belong in a country pack. Bank files, card providers and carriers belong in connectors.
 
