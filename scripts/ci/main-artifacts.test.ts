@@ -22,9 +22,11 @@ import {
   writeFileSync,
 } from "./lib/runtime.ts"
 import {
+  GATE_KEY_VERSION,
   MAX_CHECK_CACHES_ATTEMPTS,
   MAX_COMPRESSED_BYTES,
   MAX_QUALIFYING_RUNS,
+  MAX_SCANNED_MAIN_RUNS,
   MAX_VERDICT_ENTRIES,
   MAX_VERDICT_UNCOMPRESSED_BYTES,
   checkCaches,
@@ -667,6 +669,34 @@ describe("main-artifacts gate-key, staging, and pruning", () => {
       ),
     ))
 
+  test("gate-key matches fixed golden vector under GATE_KEY_VERSION", () =>
+    Effect.runPromise(
+      checkProperty("gate-key-golden-vector", [1], () =>
+        withTempDir("norn-gate-golden-", dir =>
+          Effect.gen(function* () {
+            mkdirSync(join(dir, "crates/norn-skeleton-guard"), { recursive: true })
+            mkdirSync(join(dir, ".cargo"), { recursive: true })
+            writeFileSync(
+              join(dir, "crates/norn-skeleton-guard/Cargo.toml"),
+              '[package]\nname = "norn-skeleton-guard"\n',
+            )
+            writeFileSync(join(dir, ".cargo/config.toml"), "[build]\njobs = 1\n")
+
+            const actual = yield* computeGateKey({
+              root: dir,
+              os: "Linux",
+              arch: "X64",
+              toolchain: "1.100.0",
+            })
+            assert.equal(
+              actual,
+              "Linux-X64-1.100.0-5b174c5c2a07b9c73d06a7c23c152bc4868b5ecc3d2de949e2e41dce48974634",
+            )
+          }),
+        ),
+      ),
+    ))
+
   test("external includes in norn-skeleton-guard match the exact test-only allowlist", () =>
     Effect.runPromise(
       checkProperty("external-include-allowlist", [1], () =>
@@ -859,28 +889,83 @@ describe("main-artifacts fetchFromMain", () => {
       ),
     ))
 
-  test("main push skips self and staging-promoted runs, caps scan at 5 qualifying runs, and enforces attempt rules", () =>
+  test("main push skips self and staging-promoted runs without consuming the 5-run artifact cap, enforces hard scan cap, and enforces attempt rules", () =>
     Effect.runPromise(
       checkProperty("main-push-cap-and-attempts", [1], () =>
         withTempDir("norn-cap-", dir =>
           Effect.gen(function* () {
             const zip = buildZip([{ name: `${KEY_A}.json`, data: verdictJson(KEY_A) }])
-            const runs: Record<string, unknown>[] = [makeRun({ id: 600, head_sha: HEAD_SHA })]
-            const artifactsByRun: Record<number, { readonly artifacts: readonly Record<string, unknown>[] }> = {}
+            const blobUrl = "https://blob.example.test/cap.zip"
+
+            const promotedRuns: Record<string, unknown>[] = [makeRun({ id: 600, head_sha: HEAD_SHA })]
+            const promotedArtifacts: Record<number, { readonly artifacts: readonly Record<string, unknown>[] }> = {}
             for (let i = 1; i <= 7; i += 1) {
               const runId = 600 - i
-              const sha = String(i + 2).repeat(40).slice(0, 40)
-              runs.push(makeRun({ id: runId, head_sha: sha }))
-              artifactsByRun[runId] = { artifacts: [] }
+              const sha = hexKeyFromSeed(300 + i).slice(0, 40)
+              promotedRuns.push(makeRun({ id: runId, head_sha: sha }))
+              promotedArtifacts[runId] = { artifacts: [] }
             }
-            const run6Sha = "8".repeat(40)
+            const realRunSha = hexKeyFromSeed(308).slice(0, 40)
+            promotedRuns.push(makeRun({ id: 592, head_sha: realRunSha }))
+            const artAfterPromoted = makeArtifact(zip, {
+              id: 808,
+              name: "proof-verdicts-verus-1",
+              workflow_run: { id: 592, head_sha: realRunSha, head_branch: "main" },
+            })
+            promotedArtifacts[592] = { artifacts: [artAfterPromoted] }
+
+            const { fetchFn: fetchPromoted } = createMockFetch({
+              runs: promotedRuns,
+              artifactsByRun: promotedArtifacts,
+              redirects: { [String(artAfterPromoted.archive_download_url)]: { status: 302, location: blobUrl } },
+              blobs: { [blobUrl]: zip },
+            })
+            const destPromoted = join(dir, "promoted-hit")
+            const promotedRes = yield* fetchFromMain({
+              kind: "verus",
+              repo: REPO,
+              event: "push",
+              ref: "refs/heads/main",
+              headSha: HEAD_SHA,
+              baseSha: BASE_SHA,
+              dest: destPromoted,
+              token: "tok",
+              fetchFn: fetchPromoted,
+              log: () => {},
+            })
+            assert.equal(promotedRes.hit, true)
+            assert.equal(promotedRes.runId, 592)
+
+            const runs: Record<string, unknown>[] = [
+              makeRun({ id: 600, head_sha: HEAD_SHA }),
+              makeRun({ id: 599, head_sha: hexKeyFromSeed(401).slice(0, 40) }),
+              makeRun({ id: 598, head_sha: hexKeyFromSeed(402).slice(0, 40) }),
+            ]
+            const artifactsByRun: Record<number, { readonly artifacts: readonly Record<string, unknown>[] }> = {
+              599: { artifacts: [] },
+              598: { artifacts: [] },
+            }
+            for (let i = 1; i <= 7; i += 1) {
+              const runId = 598 - i
+              const sha = hexKeyFromSeed(410 + i).slice(0, 40)
+              runs.push(makeRun({ id: runId, head_sha: sha }))
+              artifactsByRun[runId] = {
+                artifacts: [
+                  makeArtifact(zip, {
+                    id: 750 + i,
+                    name: "proof-verdicts-spock-1",
+                    workflow_run: { id: runId, head_sha: sha, head_branch: "main" },
+                  }),
+                ],
+              }
+            }
+            const run6Sha = hexKeyFromSeed(416).slice(0, 40)
             const artOn6 = makeArtifact(zip, {
               id: 806,
               name: "proof-verdicts-verus-1",
-              workflow_run: { id: 594, head_sha: run6Sha, head_branch: "main" },
+              workflow_run: { id: 592, head_sha: run6Sha, head_branch: "main" },
             })
-            artifactsByRun[594] = { artifacts: [artOn6] }
-            const blobUrl = "https://blob.example.test/cap.zip"
+            artifactsByRun[592] = { artifacts: [artOn6] }
 
             const { fetchFn: fetchCap, requests: capRequests } = createMockFetch({
               runs,
@@ -904,18 +989,18 @@ describe("main-artifacts fetchFromMain", () => {
             assert.equal(capRes.hit, false)
             assert.equal(existsSync(destCap), false)
             const artifactQueries = capRequests.filter(r => r.url.includes("/artifacts?"))
-            assert.equal(artifactQueries.length, MAX_QUALIFYING_RUNS)
-            assert.equal(artifactQueries.some(r => r.url.includes("/runs/594/")), false)
+            assert.equal(artifactQueries.length, 2 + MAX_QUALIFYING_RUNS)
+            assert.equal(artifactQueries.some(r => r.url.includes("/runs/592/")), false)
 
-            const run5Sha = "7".repeat(40)
+            const run5Sha = hexKeyFromSeed(415).slice(0, 40)
             const artOn5 = makeArtifact(zip, {
               id: 805,
               name: "proof-verdicts-verus-1",
-              workflow_run: { id: 595, head_sha: run5Sha, head_branch: "main" },
+              workflow_run: { id: 593, head_sha: run5Sha, head_branch: "main" },
             })
             const { fetchFn: fetchFifth } = createMockFetch({
               runs,
-              artifactsByRun: { ...artifactsByRun, 595: { artifacts: [artOn5] } },
+              artifactsByRun: { ...artifactsByRun, 593: { artifacts: [artOn5] } },
               redirects: { [String(artOn5.archive_download_url)]: { status: 302, location: blobUrl } },
               blobs: { [blobUrl]: zip },
             })
@@ -933,7 +1018,49 @@ describe("main-artifacts fetchFromMain", () => {
               log: () => {},
             })
             assert.equal(fifthRes.hit, true)
-            assert.equal(fifthRes.runId, 595)
+            assert.equal(fifthRes.runId, 593)
+
+            const hardCapRuns: Record<string, unknown>[] = []
+            const hardCapArtifacts: Record<number, { readonly artifacts: readonly Record<string, unknown>[] }> = {}
+            for (let i = 1; i <= MAX_SCANNED_MAIN_RUNS + 2; i += 1) {
+              const runId = 1000 - i
+              const sha = hexKeyFromSeed(500 + i).slice(0, 40)
+              hardCapRuns.push(makeRun({ id: runId, head_sha: sha }))
+              hardCapArtifacts[runId] = { artifacts: [] }
+            }
+            const beyondCapId = 1000 - (MAX_SCANNED_MAIN_RUNS + 1)
+            const beyondCapSha = hexKeyFromSeed(500 + MAX_SCANNED_MAIN_RUNS + 1).slice(0, 40)
+            const artBeyondCap = makeArtifact(zip, {
+              id: 899,
+              name: "proof-verdicts-verus-1",
+              workflow_run: { id: beyondCapId, head_sha: beyondCapSha, head_branch: "main" },
+            })
+            hardCapArtifacts[beyondCapId] = { artifacts: [artBeyondCap] }
+
+            const { fetchFn: fetchHardCap, requests: hardCapReqs } = createMockFetch({
+              runs: hardCapRuns,
+              artifactsByRun: hardCapArtifacts,
+              redirects: { [String(artBeyondCap.archive_download_url)]: { status: 302, location: blobUrl } },
+              blobs: { [blobUrl]: zip },
+            })
+            const destHardCap = join(dir, "hard-cap-miss")
+            const hardCapRes = yield* fetchFromMain({
+              kind: "verus",
+              repo: REPO,
+              event: "push",
+              ref: "refs/heads/main",
+              headSha: HEAD_SHA,
+              baseSha: BASE_SHA,
+              dest: destHardCap,
+              token: "tok",
+              fetchFn: fetchHardCap,
+              log: () => {},
+            })
+            assert.equal(hardCapRes.hit, false)
+            assert.equal(existsSync(destHardCap), false)
+            const hardCapQueries = hardCapReqs.filter(r => r.url.includes("/artifacts?"))
+            assert.equal(hardCapQueries.length, MAX_SCANNED_MAIN_RUNS)
+            assert.equal(hardCapQueries.some(r => r.url.includes(`/runs/${beyondCapId}/`)), false)
 
             const zip2 = buildZip([{ name: `${KEY_B}.json`, data: verdictJson(KEY_B, "a2") }])
             const art1 = makeArtifact(zip, { id: 911, name: "proof-verdicts-verus-1" })
@@ -1255,6 +1382,258 @@ describe("main-artifacts fetchFromMain", () => {
       ),
     )
   })
+
+  test("refuses non-ancestor main runs during fetch even with matching artifact metadata and valid digest", () => {
+    const cases: readonly (readonly [string, Record<string, unknown>])[] = [
+      ["behind", { status: "behind", merge_base_commit: { sha: BASE_SHA }, base_commit: { sha: MAIN_SHA_1 } }],
+      ["diverged", { status: "diverged", merge_base_commit: { sha: MAIN_SHA_2 }, base_commit: { sha: MAIN_SHA_1 } }],
+      ["wrong-merge-base", { status: "ahead", merge_base_commit: { sha: MAIN_SHA_2 }, base_commit: { sha: MAIN_SHA_1 } }],
+      ["wrong-base-commit", { status: "ahead", merge_base_commit: { sha: MAIN_SHA_1 }, base_commit: { sha: MAIN_SHA_2 } }],
+    ]
+    return Effect.runPromise(
+      checkProperty("fetch-ancestry-skip", cases, ([label, comparePayload]) =>
+        withTempDir(`norn-ancestry-${label}-`, dir =>
+          Effect.gen(function* () {
+            const zip = buildZip([{ name: `${KEY_A}.json`, data: verdictJson(KEY_A) }])
+            const art = makeArtifact(zip, { id: 960 })
+            const blobUrl = "https://blob.example.test/non-ancestor.zip"
+            const { fetchFn, requests } = createMockFetch({
+              runs: [makeRun({ id: 500, head_sha: MAIN_SHA_1 })],
+              compares: { [`${MAIN_SHA_1}...${BASE_SHA}`]: comparePayload },
+              artifactsByRun: { 500: { artifacts: [art] } },
+              redirects: { [String(art.archive_download_url)]: { status: 302, location: blobUrl } },
+              blobs: { [blobUrl]: zip },
+            })
+            const dest = join(dir, "non-ancestor")
+            const res = yield* fetchFromMain({
+              kind: "verus",
+              repo: REPO,
+              event: "pull_request",
+              ref: "refs/pull/20/merge",
+              headSha: HEAD_SHA,
+              baseSha: BASE_SHA,
+              headRepo: REPO,
+              dest,
+              token: "tok",
+              fetchFn,
+              log: () => {},
+            })
+            assert.equal(res.hit, false, `expected ancestry rejection for ${label}`)
+            assert.equal(existsSync(dest), false)
+            assert.equal(requests.some(r => r.url.includes("/artifacts")), false)
+          }),
+        ),
+      ),
+    )
+  })
+
+  test("refuses gate artifact whose binary bytes do not match manifest sha256 even when archive digest matches", () =>
+    Effect.runPromise(
+      checkProperty("fetch-gate-binary-checksum-mismatch", [false, true] as const, precreateDir =>
+        withTempDir("norn-gate-sha-", dir =>
+          Effect.gen(function* () {
+            const gateKey = `Linux-X64-1.100.0-${KEY_A}`
+            const expectedBin = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 1, 2, 3, 4])
+            const tamperedBin = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 9, 9, 9, 9])
+            const zip = buildZip([
+              { name: "manifest.json", data: JSON.stringify({ schema: 1, key: gateKey, sha256: sha256(expectedBin) }) },
+              { name: "norn-gate", data: tamperedBin },
+            ])
+            const art = makeArtifact(zip, { id: 961, name: "main-norn-gate-1" })
+            const blobUrl = "https://blob.example.test/gate-tampered.zip"
+            const { fetchFn } = createMockFetch({
+              runs: [makeRun({ id: 500, head_sha: MAIN_SHA_1 })],
+              artifactsByRun: { 500: { artifacts: [art] } },
+              redirects: { [String(art.archive_download_url)]: { status: 302, location: blobUrl } },
+              blobs: { [blobUrl]: zip },
+            })
+            const outDir = join(dir, "gate-out")
+            const dest = join(outDir, "norn-gate")
+            if (precreateDir) {
+              mkdirSync(outDir, { recursive: true })
+            }
+            const res = yield* fetchFromMain({
+              kind: "gate",
+              repo: REPO,
+              event: "pull_request",
+              ref: "refs/pull/21/merge",
+              headSha: HEAD_SHA,
+              baseSha: BASE_SHA,
+              headRepo: REPO,
+              gateKey,
+              dest,
+              token: "tok",
+              fetchFn,
+              log: () => {},
+            })
+            assert.equal(res.hit, false)
+            assert.ok(res.reason.includes("Gate binary digest does not match manifest"))
+            assert.equal(existsSync(dest), false)
+            if (precreateDir) {
+              assert.deepEqual(readdirSync(outDir), [])
+            } else {
+              assert.equal(existsSync(outDir), false)
+            }
+          }),
+        ),
+      ),
+    ))
+
+  test("refuses artifact belonging to a different workflow run id", () =>
+    Effect.runPromise(
+      checkProperty("fetch-artifact-other-run", [499, 501, 9999] as const, foreignRunId =>
+        withTempDir("norn-other-run-", dir =>
+          Effect.gen(function* () {
+            const zip = buildZip([{ name: `${KEY_A}.json`, data: verdictJson(KEY_A) }])
+            const art = makeArtifact(zip, {
+              id: 962,
+              workflow_run: { id: foreignRunId, head_sha: MAIN_SHA_1, head_branch: "main" },
+            })
+            const blobUrl = "https://blob.example.test/other-run.zip"
+            const { fetchFn, requests } = createMockFetch({
+              runs: [makeRun({ id: 500, head_sha: MAIN_SHA_1 })],
+              artifactsByRun: { 500: { artifacts: [art] } },
+              redirects: { [String(art.archive_download_url)]: { status: 302, location: blobUrl } },
+              blobs: { [blobUrl]: zip },
+            })
+            const dest = join(dir, "other-run")
+            const res = yield* fetchFromMain({
+              kind: "verus",
+              repo: REPO,
+              event: "pull_request",
+              ref: "refs/pull/22/merge",
+              headSha: HEAD_SHA,
+              baseSha: BASE_SHA,
+              headRepo: REPO,
+              dest,
+              token: "tok",
+              fetchFn,
+              log: () => {},
+            })
+            assert.equal(res.hit, false)
+            assert.equal(res.reason, "artifact workflow_run metadata mismatch")
+            assert.equal(existsSync(dest), false)
+            assert.equal(requests.some(r => r.url === String(art.archive_download_url)), false)
+          }),
+        ),
+      ),
+    ))
+
+  test("refuses artifact belonging to a different commit head_sha", () =>
+    Effect.runPromise(
+      checkProperty("fetch-artifact-other-commit", [MAIN_SHA_2, HEAD_SHA, BASE_SHA] as const, foreignSha =>
+        withTempDir("norn-other-sha-", dir =>
+          Effect.gen(function* () {
+            const zip = buildZip([{ name: `${KEY_A}.json`, data: verdictJson(KEY_A) }])
+            const art = makeArtifact(zip, {
+              id: 963,
+              workflow_run: { id: 500, head_sha: foreignSha, head_branch: "main" },
+            })
+            const blobUrl = "https://blob.example.test/other-sha.zip"
+            const { fetchFn, requests } = createMockFetch({
+              runs: [makeRun({ id: 500, head_sha: MAIN_SHA_1 })],
+              artifactsByRun: { 500: { artifacts: [art] } },
+              redirects: { [String(art.archive_download_url)]: { status: 302, location: blobUrl } },
+              blobs: { [blobUrl]: zip },
+            })
+            const dest = join(dir, "other-sha")
+            const res = yield* fetchFromMain({
+              kind: "verus",
+              repo: REPO,
+              event: "pull_request",
+              ref: "refs/pull/23/merge",
+              headSha: HEAD_SHA,
+              baseSha: BASE_SHA,
+              headRepo: REPO,
+              dest,
+              token: "tok",
+              fetchFn,
+              log: () => {},
+            })
+            assert.equal(res.hit, false)
+            assert.equal(res.reason, "artifact workflow_run metadata mismatch")
+            assert.equal(existsSync(dest), false)
+            assert.equal(requests.some(r => r.url === String(art.archive_download_url)), false)
+          }),
+        ),
+      ),
+    ))
+
+  test("refuses artifact belonging to a non-main workflow_run head_branch", () =>
+    Effect.runPromise(
+      checkProperty("fetch-artifact-other-branch", ["staging", "ci/other", undefined] as const, foreignBranch =>
+        withTempDir("norn-other-branch-", dir =>
+          Effect.gen(function* () {
+            const zip = buildZip([{ name: `${KEY_A}.json`, data: verdictJson(KEY_A) }])
+            const art = makeArtifact(zip, {
+              id: 965,
+              workflow_run: { id: 500, head_sha: MAIN_SHA_1, head_branch: foreignBranch },
+            })
+            const blobUrl = "https://blob.example.test/other-branch.zip"
+            const { fetchFn, requests } = createMockFetch({
+              runs: [makeRun({ id: 500, head_sha: MAIN_SHA_1 })],
+              artifactsByRun: { 500: { artifacts: [art] } },
+              redirects: { [String(art.archive_download_url)]: { status: 302, location: blobUrl } },
+              blobs: { [blobUrl]: zip },
+            })
+            const dest = join(dir, "other-branch")
+            const res = yield* fetchFromMain({
+              kind: "verus",
+              repo: REPO,
+              event: "pull_request",
+              ref: "refs/pull/25/merge",
+              headSha: HEAD_SHA,
+              baseSha: BASE_SHA,
+              headRepo: REPO,
+              dest,
+              token: "tok",
+              fetchFn,
+              log: () => {},
+            })
+            assert.equal(res.hit, false)
+            assert.equal(res.reason, "artifact workflow_run metadata mismatch")
+            assert.equal(existsSync(dest), false)
+            assert.equal(requests.some(r => r.url === String(art.archive_download_url)), false)
+          }),
+        ),
+      ),
+    ))
+
+  test("refuses expired artifacts even with matching metadata and valid zip", () =>
+    Effect.runPromise(
+      checkProperty("fetch-expired-artifact", [true, undefined] as const, expiredValue =>
+        withTempDir("norn-expired-", dir =>
+          Effect.gen(function* () {
+            const zip = buildZip([{ name: `${KEY_A}.json`, data: verdictJson(KEY_A) }])
+            const art = makeArtifact(zip, { id: 964, expired: expiredValue })
+            const blobUrl = "https://blob.example.test/expired.zip"
+            const { fetchFn, requests } = createMockFetch({
+              runs: [makeRun({ id: 500, head_sha: MAIN_SHA_1 })],
+              artifactsByRun: { 500: { artifacts: [art] } },
+              redirects: { [String(art.archive_download_url)]: { status: 302, location: blobUrl } },
+              blobs: { [blobUrl]: zip },
+            })
+            const dest = join(dir, "expired")
+            const res = yield* fetchFromMain({
+              kind: "verus",
+              repo: REPO,
+              event: "pull_request",
+              ref: "refs/pull/24/merge",
+              headSha: HEAD_SHA,
+              baseSha: BASE_SHA,
+              headRepo: REPO,
+              dest,
+              token: "tok",
+              fetchFn,
+              log: () => {},
+            })
+            assert.equal(res.hit, false)
+            assert.equal(existsSync(dest), false)
+            assert.equal(requests.some(r => r.url === String(art.archive_download_url)), false)
+          }),
+        ),
+      ),
+    ))
 })
 
 describe("main-artifacts checkCaches", () => {
@@ -1525,6 +1904,54 @@ describe("main-artifacts checkCaches", () => {
         }),
       ),
     ))
+
+  test("reports rate limit guidance on 403 and 429 while still failing closed on other error statuses", () =>
+    Effect.runPromise(
+      checkProperty("check-caches-rate-limit-guidance", [403, 429, 401, 404, 502] as const, status =>
+        Effect.gen(function* () {
+          const logs: string[] = []
+          const { fetchFn, requests } = createMockFetch({
+            cachesByRef: {
+              "refs/pull/12/merge": { status, body: { message: `status-${status}` } },
+            },
+          })
+          const res = yield* checkCaches({
+            repo: REPO,
+            event: "pull_request",
+            ref: "refs/pull/12/merge",
+            prNumber: "12",
+            headRef: "main",
+            headRepo: "fork/norn",
+            token: "tok",
+            retryDelayMs: 0,
+            fetchFn,
+            log: line => {
+              logs.push(line)
+            },
+          })
+          assert.equal(res.ok, false)
+          if (status === 403) {
+            const expected =
+              "caches API returned status 403 for refs/pull/12/merge (rate limit or missing permission (actions: read); re-run this job once)"
+            assert.equal(requests.length, 1)
+            assert.equal(res.reason, expected)
+            assert.ok(logs.some(line => line.includes(expected)))
+          } else if (status === 429) {
+            const expected =
+              "caches API returned status 429 for refs/pull/12/merge (rate limit, re-run this job)"
+            assert.equal(requests.length, 1)
+            assert.equal(res.reason, expected)
+            assert.ok(logs.some(line => line.includes(expected)))
+          } else if (status >= 500) {
+            assert.equal(requests.length, MAX_CHECK_CACHES_ATTEMPTS)
+            assert.equal(res.reason, `caches API returned status ${status} for refs/pull/12/merge`)
+          } else {
+            assert.equal(requests.length, 1)
+            assert.equal(res.reason, `caches API returned status ${status} for refs/pull/12/merge`)
+          }
+        }),
+      ),
+    ))
 })
 
 describe("workflow wiring for main artifacts and pull_request caches", () => {
@@ -1538,6 +1965,7 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             .sort()
 
           let prWorkflowCount = 0
+          let exactToolsBunSteps = 0
           for (const file of workflowFiles) {
             const raw = readFileSync(join(workflowsDir, file), "utf8")
             const parsed = Bun.YAML.parse(raw) as {
@@ -1551,11 +1979,17 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
                 }
               >
             }
-            if (!triggersOnPullRequest(parsed.on)) continue
-            prWorkflowCount += 1
+            const isExactTools = file === "exact-tools.yml"
+            if (!triggersOnPullRequest(parsed.on) && !isExactTools) continue
+            if (triggersOnPullRequest(parsed.on)) {
+              prWorkflowCount += 1
+            }
             for (const [jobId, job] of Object.entries(parsed.jobs ?? {})) {
               for (const step of job.steps ?? []) {
                 if (typeof step.uses === "string" && step.uses.startsWith("oven-sh/setup-bun@")) {
+                  if (isExactTools) {
+                    exactToolsBunSteps += 1
+                  }
                   const stepWith = (step.with ?? {}) as Record<string, unknown>
                   assert.equal(
                     stepWith["no-cache"],
@@ -1567,6 +2001,7 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             }
           }
           assert.ok(prWorkflowCount >= 3, `expected at least 3 pull_request workflows, found ${prWorkflowCount}`)
+          assert.ok(exactToolsBunSteps >= 1, "exact-tools.yml must define a setup-bun step locked to no-cache: true")
 
           const ciRaw = readFileSync(join(workflowsDir, "ci.yml"), "utf8")
           const ci = Bun.YAML.parse(ciRaw) as {
@@ -1625,6 +2060,104 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
           const testNeeds = ci.jobs.test?.needs
           const needsList = Array.isArray(testNeeds) ? testNeeds : typeof testNeeds === "string" ? [testNeeds] : []
           assert.deepEqual(needsList, ["plan"])
+        }),
+      ),
+    ))
+
+  test("locks ci.yml gate build command and env to GATE_KEY_VERSION", () =>
+    Effect.runPromise(
+      checkProperty("gate-build-command-key-version-lock", [1], () =>
+        Effect.sync(() => {
+          assert.equal(
+            GATE_KEY_VERSION,
+            "norn-gate-key/v1",
+            "GATE_KEY_VERSION changed; update this lock alongside the ci.yml gate build command",
+          )
+
+          const ciRaw = readFileSync(join(REPO_ROOT, ".github/workflows/ci.yml"), "utf8")
+          const ci = Bun.YAML.parse(ciRaw) as {
+            readonly env?: Record<string, unknown>
+            readonly defaults?: Record<string, unknown>
+            readonly jobs: Record<
+              string,
+              {
+                readonly name?: string
+                readonly "runs-on"?: string
+                readonly env?: Record<string, unknown>
+                readonly defaults?: Record<string, unknown>
+                readonly steps?: readonly Record<string, unknown>[]
+              }
+            >
+          }
+
+          assert.equal(
+            ci.env,
+            undefined,
+            `ci.yml must not define top-level env under ${GATE_KEY_VERSION} lock; bump GATE_KEY_VERSION and update this test`,
+          )
+          assert.equal(
+            ci.defaults,
+            undefined,
+            `ci.yml must not define top-level defaults under ${GATE_KEY_VERSION} lock; bump GATE_KEY_VERSION and update this test`,
+          )
+
+          const gateJob = ci.jobs.gate
+          assert.ok(gateJob, "ci.yml must define jobs.gate")
+          assert.equal(gateJob.name, "gate build")
+          assert.equal(gateJob["runs-on"], "ubuntu-24.04")
+          assert.equal(
+            gateJob.defaults,
+            undefined,
+            `gate build job must not define defaults under ${GATE_KEY_VERSION} lock; bump GATE_KEY_VERSION and update this test`,
+          )
+          assert.deepEqual(
+            gateJob.env,
+            {
+              RUSTUP_TOOLCHAIN: "1.100.0",
+              CARGO_INCREMENTAL: "0",
+              CARGO_TERM_COLOR: "never",
+            },
+            `gate build job env drifted from ${GATE_KEY_VERSION} lock; bump GATE_KEY_VERSION and update this test`,
+          )
+
+          const steps = gateJob.steps ?? []
+          const cargoBuildSteps = steps.filter(
+            step => typeof step.run === "string" && step.run.includes("cargo "),
+          )
+          assert.equal(
+            cargoBuildSteps.length,
+            1,
+            `expected exactly 1 cargo step in gate build job for ${GATE_KEY_VERSION}`,
+          )
+          const buildStep = cargoBuildSteps[0]!
+          assert.equal(
+            buildStep.env,
+            undefined,
+            `gate build cargo step must not add unhashed env overrides under ${GATE_KEY_VERSION}`,
+          )
+          const buildLines = String(buildStep.run)
+            .split("\n")
+            .map(line => line.trim())
+            .filter(line => line.length > 0)
+          assert.deepEqual(
+            buildLines,
+            [
+              'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update',
+              "cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-gate",
+            ],
+            `gate build command drifted from ${GATE_KEY_VERSION} lock; bump GATE_KEY_VERSION and update this test`,
+          )
+
+          const keyStep = steps.find(step => step.id === "gate-key")
+          assert.ok(keyStep, "gate build job must define gate-key step")
+          assert.deepEqual(keyStep.env, {
+            GATE_OS: "${{ runner.os }}",
+            GATE_ARCH: "${{ runner.arch }}",
+          })
+          const keyRun = String(keyStep.run ?? "")
+          for (const flag of ['--root "$PWD"', '--os "$GATE_OS"', '--arch "$GATE_ARCH"', '--toolchain "$RUSTUP_TOOLCHAIN"']) {
+            assert.ok(keyRun.includes(flag), `gate-key step must pass ${flag}`)
+          }
         }),
       ),
     ))

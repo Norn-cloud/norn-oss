@@ -32,10 +32,12 @@ export const MAX_GATE_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
 export const MAX_VERDICT_ENTRIES = 256
 export const MAX_GATE_ENTRIES = 2
 export const MAX_QUALIFYING_RUNS = 5
+export const MAX_SCANNED_MAIN_RUNS = 20
 export const MAX_CHECK_CACHES_ATTEMPTS = 3
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 export const DEFAULT_RETRY_DELAY_MS = 1_000
 export const DEFAULT_API_BASE = "https://api.github.com"
+export const GATE_KEY_VERSION = "norn-gate-key/v1"
 
 const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/
 const SHA40_PATTERN = /^[0-9a-f]{40}$/
@@ -531,7 +533,7 @@ export function computeGateKey(options: {
     files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 
     const hash = createHash("sha256")
-    hash.update("norn-gate-key/v1\0")
+    hash.update(`${GATE_KEY_VERSION}\0`)
     hash.update(options.os)
     hash.update("\0")
     hash.update(options.arch)
@@ -1245,7 +1247,7 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
 
     const runsRes = yield* fetchJson(
       fetchFn,
-      `${apiBase}/repos/${options.repo}/actions/workflows/${workflowId}/runs?branch=main&event=push&status=completed&per_page=20`,
+      `${apiBase}/repos/${options.repo}/actions/workflows/${workflowId}/runs?branch=main&event=push&status=completed&per_page=${MAX_SCANNED_MAIN_RUNS}`,
       options.token,
       timeoutMs,
     )
@@ -1264,11 +1266,15 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
       isMainPush,
       headSha: options.headSha,
     }
-    let qualifyingChecked = 0
+    let scannedRuns = 0
+    let runsWithArtifacts = 0
 
     for (const candidate of runsRes.data.workflow_runs) {
       if (!isQualifyingMainRun(candidate, runCtx)) {
         continue
+      }
+      if (scannedRuns >= MAX_SCANNED_MAIN_RUNS) {
+        break
       }
 
       const compareRes = yield* fetchJson(
@@ -1281,10 +1287,7 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
         continue
       }
 
-      qualifyingChecked += 1
-      if (qualifyingChecked > MAX_QUALIFYING_RUNS) {
-        break
-      }
+      scannedRuns += 1
 
       const artifacts = yield* listRunArtifacts(
         fetchFn,
@@ -1298,6 +1301,12 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
         return cold(`failed to list artifacts for main run ${candidate.id}`)
       }
 
+      if (artifacts.length === 0) {
+        continue
+      }
+
+      runsWithArtifacts += 1
+
       const selection = selectRunArtifact(
         artifacts,
         prefix,
@@ -1308,7 +1317,7 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
         candidate.run_attempt,
       )
       if (selection.status === "none") {
-        if (qualifyingChecked >= MAX_QUALIFYING_RUNS) {
+        if (runsWithArtifacts >= MAX_QUALIFYING_RUNS) {
           break
         }
         continue
@@ -1419,6 +1428,18 @@ function probeCacheRef(
         return Effect.succeed<CacheProbeOutcome>({
           kind: "retryable",
           reason: `caches API returned status ${response.status} for ${targetRef}`,
+        })
+      }
+      if (response.status === 403) {
+        return Effect.succeed<CacheProbeOutcome>({
+          kind: "fatal",
+          reason: `caches API returned status 403 for ${targetRef} (rate limit or missing permission (actions: read); re-run this job once)`,
+        })
+      }
+      if (response.status === 429) {
+        return Effect.succeed<CacheProbeOutcome>({
+          kind: "fatal",
+          reason: `caches API returned status 429 for ${targetRef} (rate limit, re-run this job)`,
         })
       }
       if (response.status !== 200) {
