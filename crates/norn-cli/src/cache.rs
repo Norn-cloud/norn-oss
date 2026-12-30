@@ -64,7 +64,7 @@ impl Context {
         struct Restore(Context);
         impl Drop for Restore {
             fn drop(&mut self) {
-                INVOCATION.with_borrow_mut(|current| std::mem::swap(current, &mut self.0));
+                INVOCATION.with_borrow_mut(|slot| std::mem::swap(slot, &mut self.0));
             }
         }
         let _restore = Restore(INVOCATION.replace(self.clone()));
