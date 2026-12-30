@@ -125,27 +125,28 @@ pub(super) struct Unit {
 }
 
 impl Unit {
-    pub(super) fn matches_payload(&self, payload: Option<&CachedPayload>) -> bool {
-        match &self.check {
-            Check::VerusControlModule { module, .. } => match payload {
-                Some(CachedPayload::ControlModule {
-                    module: payload_module,
-                    ..
-                }) => payload_module == module,
-                Some(CachedPayload::ControlBridge { .. }) | None => false,
-            },
-            Check::VerusControlBridge { group, name, .. } => match payload {
-                Some(CachedPayload::ControlBridge {
-                    group: payload_group,
-                    name: payload_name,
-                    ..
-                }) => payload_group == group && payload_name == name,
-                Some(CachedPayload::ControlModule { .. }) | None => false,
-            },
-            Check::Verus { .. }
-            | Check::SpockTraces { .. }
-            | Check::SpockProve { .. }
-            | Check::SpockScript { .. } => payload.is_none(),
+    pub(super) fn matches_payload(&self, root: &Path, payload: Option<&CachedPayload>) -> bool {
+        match (&self.check, &self.runtime) {
+            (Check::VerusControlModule { module, .. }, RuntimeSpec::ControlModule(cases)) => {
+                payload.is_some_and(|actual| {
+                    controls::expected_module_payload(root, module, cases)
+                        .is_ok_and(|expected| *actual == expected)
+                })
+            }
+            (Check::VerusControlBridge { group, name, .. }, RuntimeSpec::ControlBridge(spec)) => {
+                payload.is_some_and(|actual| {
+                    controls::expected_bridge_payload(root, *group, name, spec)
+                        .is_ok_and(|expected| *actual == expected)
+                })
+            }
+            (
+                Check::Verus { .. }
+                | Check::SpockTraces { .. }
+                | Check::SpockProve { .. }
+                | Check::SpockScript { .. },
+                RuntimeSpec::None,
+            ) => payload.is_none(),
+            _ => false,
         }
     }
 }

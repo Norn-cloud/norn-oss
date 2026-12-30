@@ -642,14 +642,9 @@ fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
         && p.has("--json")
         && p.path("--controls-out").is_none();
     let mut out = io::stdout().lock();
-    if controls_only_json {
-        if let Some(controls) = &report.controls {
-            let line = serde_json::to_string_pretty(controls).map_err(|e| e.to_string())?;
-            writeln!(out, "{line}").map_err(|e| e.to_string())?;
-        } else {
-            let mut err = io::stderr().lock();
-            render_proofs(&report, &mut err).map_err(|e| e.to_string())?;
-        }
+    if controls_only_json && let Some(controls) = &report.controls {
+        let line = serde_json::to_string_pretty(controls).map_err(|e| e.to_string())?;
+        writeln!(out, "{line}").map_err(|e| e.to_string())?;
     } else if p.has("--json") {
         let line = if let Some(binding) = initial {
             if binding != norn_skeleton_guard::assurance::binding(root)? {

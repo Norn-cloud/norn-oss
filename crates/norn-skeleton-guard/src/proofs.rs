@@ -306,6 +306,7 @@ fn execute_pending(
 }
 
 fn partition_cached<'a, 'b>(
+    root: &Path,
     keyed: &'b [Keyed<'a>],
     read_dir: Option<&Path>,
 ) -> (
@@ -324,7 +325,7 @@ fn partition_cached<'a, 'b>(
                     && v.passed
                     && v.id == item.unit.id
                     && v.key == item.key
-                    && item.unit.matches_payload(v.payload.as_ref())
+                    && item.unit.matches_payload(root, v.payload.as_ref())
             });
         if let Some(verdict) = cached {
             units.push(UnitReport {
@@ -370,7 +371,7 @@ fn run_with_tools(
     }
     let verdicts = options.cache.map(|d| d.join("proof"));
     let read_dir = verdicts.as_deref().filter(|_| !options.cold);
-    let (mut units, mut payloads, pending) = partition_cached(&keyed, read_dir);
+    let (mut units, mut payloads, pending) = partition_cached(root, &keyed, read_dir);
     if options.mode == Mode::Run {
         for (tool, res) in [(Tool::Verus, verus), (Tool::Spock, spock)] {
             if let Some(res) = res
@@ -514,8 +515,12 @@ pub(crate) fn scopes(root: &Path) -> Result<BTreeMap<String, Scope>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proofs::controls::{BridgeGroup, BridgeRecord, CONTROL_FLAGS, CachedPayload};
+    use crate::proofs::controls::{BridgeGroup, BridgeRecord, CachedPayload};
     use crate::proofs::units::{Check, RuntimeSpec, VERUS_VERSION};
+
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
 
     fn sample_bridge() -> Box<BridgeRecord> {
         Box::new(BridgeRecord {
@@ -541,6 +546,7 @@ mod tests {
     }
 
     fn assert_partition_outcome(
+        root: &Path,
         keyed: &[Keyed<'_>],
         id: &str,
         key: &str,
@@ -550,7 +556,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_cached_verdict_for_test(tmp.path(), id, key, payload);
         let proof_dir = tmp.path().join("proof");
-        let (cached, payloads, pending) = partition_cached(keyed, Some(&proof_dir));
+        let (cached, payloads, pending) = partition_cached(root, keyed, Some(&proof_dir));
         if expect_hit {
             assert_eq!(cached.len(), 1);
             assert_eq!(payloads.len(), 1);
@@ -565,25 +571,24 @@ mod tests {
 
     #[test]
     fn partition_cached_rejects_foreign_bridge_payloads() {
+        let root = repo_root();
         let resolved = sample_resolved();
         let bridge_id = "verus-control:handoff:grid";
+        let unit = units::plan(&root, Stages::CONTROLS, None, Some(1))
+            .unwrap()
+            .units
+            .into_iter()
+            .find(|u| u.id == bridge_id)
+            .unwrap();
+        let expected = match (&unit.check, &unit.runtime) {
+            (Check::VerusControlBridge { group, name, .. }, RuntimeSpec::ControlBridge(spec)) => {
+                controls::expected_bridge_payload(&root, *group, name, spec).unwrap()
+            }
+            _ => unreachable!("expected control bridge unit"),
+        };
         let bridge_key = "1".repeat(64);
         let bridge_keyed = [Keyed {
-            unit: Unit {
-                id: bridge_id.to_owned(),
-                tool: Tool::Verus,
-                check: Check::VerusControlBridge {
-                    group: BridgeGroup::Handoff,
-                    name: "grid".to_owned(),
-                    path: "verification/engine/marking_to_grid.rs".to_owned(),
-                    flags: CONTROL_FLAGS,
-                    spec_sha256: "b".repeat(64),
-                    admission_sha256: "c".repeat(64),
-                    version: VERUS_VERSION,
-                },
-                inputs: Vec::new(),
-                runtime: RuntimeSpec::None,
-            },
+            unit,
             tool: &resolved,
             key: bridge_key.clone(),
         }];
@@ -618,32 +623,42 @@ mod tests {
                     name: "grid".to_owned(),
                     bridge: sample_bridge(),
                 },
-                true,
+                false,
             ),
+            (expected, true),
         ] {
-            assert_partition_outcome(&bridge_keyed, bridge_id, &bridge_key, payload, expect_hit);
+            assert_partition_outcome(
+                &root,
+                &bridge_keyed,
+                bridge_id,
+                &bridge_key,
+                payload,
+                expect_hit,
+            );
         }
     }
 
     #[test]
     fn partition_cached_rejects_foreign_module_payloads() {
+        let root = repo_root();
         let resolved = sample_resolved();
-        let module_id = "verus-control:module:crates/a.rs";
+        let unit = units::plan(&root, Stages::CONTROLS, None, Some(1))
+            .unwrap()
+            .units
+            .into_iter()
+            .find(|u| matches!(u.check, Check::VerusControlModule { .. }))
+            .unwrap();
+        let module_id = unit.id.clone();
+        let (module_name, expected) = match (&unit.check, &unit.runtime) {
+            (Check::VerusControlModule { module, .. }, RuntimeSpec::ControlModule(cases)) => (
+                module.clone(),
+                controls::expected_module_payload(&root, module, cases).unwrap(),
+            ),
+            _ => unreachable!("expected control module unit"),
+        };
         let module_key = "2".repeat(64);
         let module_keyed = [Keyed {
-            unit: Unit {
-                id: module_id.to_owned(),
-                tool: Tool::Verus,
-                check: Check::VerusControlModule {
-                    module: "crates/a.rs".to_owned(),
-                    flags: CONTROL_FLAGS,
-                    cases_sha256: "e".repeat(64),
-                    admission_sha256: "c".repeat(64),
-                    version: VERUS_VERSION,
-                },
-                inputs: Vec::new(),
-                runtime: RuntimeSpec::None,
-            },
+            unit,
             tool: &resolved,
             key: module_key.clone(),
         }];
@@ -651,14 +666,14 @@ mod tests {
             (
                 CachedPayload::ControlBridge {
                     group: BridgeGroup::Handoff,
-                    name: "crates/a.rs".to_owned(),
+                    name: module_name.clone(),
                     bridge: sample_bridge(),
                 },
                 false,
             ),
             (
                 CachedPayload::ControlModule {
-                    module: "crates/b.rs".to_owned(),
+                    module: "crates/other.rs".to_owned(),
                     module_sha256: "d".repeat(64),
                     controls: BTreeMap::new(),
                 },
@@ -666,19 +681,28 @@ mod tests {
             ),
             (
                 CachedPayload::ControlModule {
-                    module: "crates/a.rs".to_owned(),
+                    module: module_name,
                     module_sha256: "d".repeat(64),
                     controls: BTreeMap::new(),
                 },
-                true,
+                false,
             ),
+            (expected, true),
         ] {
-            assert_partition_outcome(&module_keyed, module_id, &module_key, payload, expect_hit);
+            assert_partition_outcome(
+                &root,
+                &module_keyed,
+                &module_id,
+                &module_key,
+                payload,
+                expect_hit,
+            );
         }
     }
 
     #[test]
     fn partition_cached_rejects_payload_on_non_control_unit() {
+        let root = repo_root();
         let resolved = sample_resolved();
         let unit_id = "crates/a.rs";
         let unit_key = "3".repeat(64);
@@ -705,7 +729,7 @@ mod tests {
             module_sha256: "d".repeat(64),
             controls: BTreeMap::new(),
         };
-        assert_partition_outcome(&keyed, unit_id, &unit_key, payload, false);
+        assert_partition_outcome(&root, &keyed, unit_id, &unit_key, payload, false);
 
         let tmp = tempfile::tempdir().unwrap();
         let proof_dir = tmp.path().join("proof");
@@ -719,7 +743,7 @@ mod tests {
                 payload: None,
             },
         );
-        let (cached, payloads, pending) = partition_cached(&keyed, Some(&proof_dir));
+        let (cached, payloads, pending) = partition_cached(&root, &keyed, Some(&proof_dir));
         assert_eq!(cached.len(), 1);
         assert_eq!(payloads, Vec::new());
         assert!(pending.is_empty());

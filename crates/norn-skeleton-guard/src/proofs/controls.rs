@@ -791,6 +791,51 @@ fn run_verus(
     ))
 }
 
+fn module_control_record(module: &str, case: &ControlCase, mutated: &str) -> ControlRecord {
+    ControlRecord {
+        law: case.law.clone(),
+        module: module.to_owned(),
+        function: case.function.clone(),
+        mutant_sha256: sha256_hex(mutated.as_bytes()),
+        failure: "postcondition".to_owned(),
+    }
+}
+
+pub(super) fn expected_module_payload(
+    root: &Path,
+    module: &str,
+    cases: &[ControlCase],
+) -> Result<CachedPayload, String> {
+    let source = crate::workspace_policy::read(&root.join(module))?;
+    let mut records = BTreeMap::new();
+    for case in cases {
+        let (changed, _) = mutate(&source, &case.function, &case.before, &case.after)?;
+        records.insert(
+            case.name.clone(),
+            module_control_record(module, case, &changed),
+        );
+    }
+    Ok(CachedPayload::ControlModule {
+        module: module.to_owned(),
+        module_sha256: sha256_hex(source.as_bytes()),
+        controls: records,
+    })
+}
+
+pub(super) fn expected_bridge_payload(
+    root: &Path,
+    group: BridgeGroup,
+    key: &str,
+    spec: &BridgeSpec,
+) -> Result<CachedPayload, String> {
+    let (material, _) = bridge_material(root, key, spec)?;
+    Ok(CachedPayload::ControlBridge {
+        group,
+        name: key.to_owned(),
+        bridge: Box::new(material),
+    })
+}
+
 pub(super) fn execute_module(
     root: &Path,
     module: &str,
@@ -849,13 +894,7 @@ pub(super) fn execute_module(
             })?;
             records.insert(
                 case.name.clone(),
-                ControlRecord {
-                    law: case.law.clone(),
-                    module: module.to_owned(),
-                    function: case.function.clone(),
-                    mutant_sha256: sha256_hex(changed.as_bytes()),
-                    failure: "postcondition".to_owned(),
-                },
+                module_control_record(module, case, &changed),
             );
         }
         Ok(CachedPayload::ControlModule {
@@ -1434,6 +1473,182 @@ mod tests {
         assert_eq!(controls.controls.len(), 254);
         assert_eq!(controls.handoffs.len(), 6);
         assert_eq!(controls.local_compositions.len(), 5);
+    }
+
+    struct CachedRunFixture<'a> {
+        src_root: &'a Path,
+        cache_dir: &'a Path,
+        opts: &'a Options<'a>,
+        resolved: &'a Resolved,
+        key_by_id: &'a BTreeMap<String, String>,
+    }
+
+    impl CachedRunFixture<'_> {
+        fn assert_single_miss(&self, target_id: &str, bad: CachedPayload, valid: &CachedPayload) {
+            proofs::write_cached_verdict_for_test(
+                self.cache_dir,
+                target_id,
+                &self.key_by_id[target_id],
+                bad,
+            );
+            let res =
+                proofs::run_with_verus_for_test(self.src_root, self.opts, self.resolved).unwrap();
+            assert!(!res.ok);
+            assert_eq!(res.count(Outcome::Cached), 34);
+            assert_eq!(res.count(Outcome::Missing), 1);
+            let missed: Vec<&str> = res
+                .units
+                .iter()
+                .filter(|u| u.outcome == Outcome::Missing)
+                .map(|u| u.id.as_str())
+                .collect();
+            assert_eq!(missed, vec![target_id]);
+            proofs::write_cached_verdict_for_test(
+                self.cache_dir,
+                target_id,
+                &self.key_by_id[target_id],
+                valid.clone(),
+            );
+        }
+    }
+
+    fn corrupted_module_payloads(payload: &CachedPayload) -> Vec<CachedPayload> {
+        let CachedPayload::ControlModule {
+            module,
+            module_sha256,
+            controls,
+        } = payload
+        else {
+            unreachable!("expected control module payload");
+        };
+        let first_name = controls.keys().next().unwrap().clone();
+        let mut missing_entry = controls.clone();
+        missing_entry.remove(&first_name);
+
+        let mut wrong_digest = controls.clone();
+        wrong_digest.get_mut(&first_name).unwrap().mutant_sha256 = "0".repeat(64);
+        assert_eq!(wrong_digest.len(), controls.len());
+
+        vec![
+            CachedPayload::ControlModule {
+                module: module.clone(),
+                module_sha256: module_sha256.clone(),
+                controls: missing_entry,
+            },
+            CachedPayload::ControlModule {
+                module: module.clone(),
+                module_sha256: module_sha256.clone(),
+                controls: wrong_digest,
+            },
+            CachedPayload::ControlModule {
+                module: module.clone(),
+                module_sha256: "0".repeat(64),
+                controls: controls.clone(),
+            },
+        ]
+    }
+
+    fn corrupted_bridge_payloads(payload: &CachedPayload) -> Vec<CachedPayload> {
+        let CachedPayload::ControlBridge {
+            group,
+            name,
+            bridge,
+        } = payload
+        else {
+            unreachable!("expected control bridge payload");
+        };
+        let first_mutant = bridge.rejected_mutants.keys().next().unwrap().clone();
+        let mut missing_mutant = bridge.as_ref().clone();
+        missing_mutant.rejected_mutants.remove(&first_mutant);
+
+        let mut wrong_mutant_digest = bridge.as_ref().clone();
+        wrong_mutant_digest
+            .rejected_mutants
+            .get_mut(&first_mutant)
+            .unwrap()
+            .mutant_sha256 = "0".repeat(64);
+        assert_eq!(
+            wrong_mutant_digest.rejected_mutants.len(),
+            bridge.rejected_mutants.len()
+        );
+
+        vec![
+            CachedPayload::ControlBridge {
+                group: *group,
+                name: name.clone(),
+                bridge: Box::new(missing_mutant),
+            },
+            CachedPayload::ControlBridge {
+                group: *group,
+                name: name.clone(),
+                bridge: Box::new(wrong_mutant_digest),
+            },
+        ]
+    }
+
+    #[test]
+    fn cached_control_misses_on_missing_entry_or_wrong_digest() {
+        let src_root = repo_root();
+        let enrolled = super::super::units::verus_modules(&src_root).unwrap();
+        let loaded = load_manifest(&src_root, &enrolled).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_dir = tmp.path().join("cache");
+        let fake_verus = create_fake_verus(tmp.path());
+        let resolved = Resolved {
+            binary: fake_verus,
+            node: None,
+            extra_path: None,
+            verus_z3: None,
+            fingerprint: "c".repeat(64),
+        };
+        let opts = Options {
+            cache: Some(&cache_dir),
+            cold: false,
+            stages: Stages::CONTROLS,
+            mode: Mode::CachedOnly,
+            jobs: Some(1),
+            spock: None,
+        };
+        let key_by_id = unit_keys(&src_root, &resolved);
+        let all_payloads: BTreeMap<String, CachedPayload> =
+            build_all_payloads(&src_root, &loaded).into_iter().collect();
+        for (id, payload) in &all_payloads {
+            proofs::write_cached_verdict_for_test(&cache_dir, id, &key_by_id[id], payload.clone());
+        }
+
+        let fixture = CachedRunFixture {
+            src_root: &src_root,
+            cache_dir: &cache_dir,
+            opts: &opts,
+            resolved: &resolved,
+            key_by_id: &key_by_id,
+        };
+        let (mod_id, mod_payload) = all_payloads
+            .iter()
+            .find(|(_, p)| matches!(p, CachedPayload::ControlModule { .. }))
+            .unwrap();
+        for bad in corrupted_module_payloads(mod_payload) {
+            fixture.assert_single_miss(mod_id, bad, mod_payload);
+        }
+
+        let (bridge_id, bridge_payload) = all_payloads
+            .iter()
+            .find(|(_, p)| {
+                matches!(
+                    p,
+                    CachedPayload::ControlBridge { bridge, .. }
+                        if !bridge.rejected_mutants.is_empty()
+                )
+            })
+            .unwrap();
+        for bad in corrupted_bridge_payloads(bridge_payload) {
+            fixture.assert_single_miss(bridge_id, bad, bridge_payload);
+        }
+
+        let restored = proofs::run_with_verus_for_test(&src_root, &opts, &resolved).unwrap();
+        assert!(restored.ok);
+        assert_eq!(restored.count(Outcome::Cached), 35);
+        assert_eq!(restored.count(Outcome::Missing), 0);
     }
 
     #[test]
