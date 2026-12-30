@@ -13,7 +13,7 @@ use norn_ir::{ArtifactEnvelope, Invariant, ObjectTypeName};
 use norn_testkit::hegel::{TestCase, generators as gs};
 use serde_json::{Value, json};
 
-use crate::checker_fixture::{envelope, hegel, ints, set_codes};
+use crate::checker_fixture::{check_set, envelope, hegel, ints, set_codes};
 
 const TYPES: [&str; 4] = [
     "sample.Item",
@@ -212,7 +212,7 @@ fn law_of(owner: &str, declared: Option<Declared>) -> Option<String> {
     Some(Invariant::law_id(owner, declared.id))
 }
 
-fn expected(tree: &Tree, of: usize) -> (Vec<Told>, bool, bool) {
+fn expected(tree: &Tree, of: usize) -> (Vec<Told>, [bool; 3]) {
     let marks = marks();
     let above = above(tree, of);
     let own = &tree.types[of];
@@ -251,7 +251,7 @@ fn expected(tree: &Tree, of: usize) -> (Vec<Told>, bool, bool) {
         .iter()
         .filter_map(|at| tree.types[*at].invariant)
         .any(|held| !held.readable);
-    (told, unread || missing, repeated)
+    (told, [unread, repeated, missing])
 }
 
 fn told(rule: &RulePayloadV3) -> Told {
@@ -271,7 +271,8 @@ fn each_type_gets_the_rules_above_it(tc: &TestCase) {
         let added = contracts.added_to(&ObjectTypeName(name.to_owned()));
         let mut found: Vec<Told> = added.rules.iter().map(told).collect();
         found.sort();
-        let found = (found, !added.unread.is_empty(), !added.repeated.is_empty());
+        let named = [&added.unread, &added.repeated, &added.missing];
+        let found = (found, named.map(|named| !named.is_empty()));
         assert_eq!(found, expected(&tree, of), "{name} in {tree:?}");
     }
     let repeated = !tree.repeated.is_subset(&tree.missing);
@@ -339,6 +340,64 @@ fn an_interface_that_is_declared_twice_is_named_by_one_check() {
         for second in units {
             for in_base in [[false, false], [true, false], [false, true], [true, true]] {
                 a_repeated_interface_is_named_once([first, second], in_base);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stated {
+    Type,
+    Form,
+    Interface,
+}
+
+fn a_missing_interface_is_named_once(stated: Stated, in_base: bool, below: bool) {
+    let gone = json!(["sample.Gone"]);
+    let properties = json!([{"id": "count", "type": {"kind": "integer"}}]);
+    let type_named = |name: &str| json!({"entityVersion": "2.0", "objectType": {"name": name, "properties": properties}});
+    let mut interface = json!({"entityVersion": "2.0", "interface": {
+        "name": INTERFACES[0], "properties": properties
+    }});
+    let mut object = type_named(TYPES[0]);
+    object["objectType"]["implements"] = json!([INTERFACES[0]]);
+    match stated {
+        Stated::Type => object["objectType"]["implements"] = gone,
+        Stated::Form => {
+            object["extensions"] = json!({(EXTENSION_KEY): {"object": {"implements": gone}}});
+        }
+        Stated::Interface => interface["interface"]["extends"] = gone,
+    }
+    let mut part = type_named(TYPES[1]);
+    if below {
+        part["objectType"]["extends"] = json!(TYPES[0]);
+    }
+    let held = vec![placed(0, &interface, None), placed(1, &object, None)];
+    let part = placed(2, &part, None);
+    let (set, base) = if in_base {
+        (vec![part], held)
+    } else {
+        (held.into_iter().chain([part]).collect(), Vec::new())
+    };
+    let told: Vec<String> = check_set(&set, &base)
+        .into_iter()
+        .filter(|finding| finding.message.contains("sample.Gone"))
+        .map(|finding| finding.code.as_str().to_owned())
+        .collect();
+    let expected = match (stated, in_base) {
+        (_, true) => Vec::new(),
+        (Stated::Type, false) => vec!["object_type.validation.unknown_interface"],
+        (Stated::Form | Stated::Interface, false) => vec!["v2.definition.unreadable"],
+    };
+    assert_eq!(told, expected, "{stated:?} {in_base} {below}");
+}
+
+#[test]
+fn a_missing_interface_is_named_where_it_is_stated() {
+    for stated in [Stated::Type, Stated::Form, Stated::Interface] {
+        for in_base in [false, true] {
+            for below in [false, true] {
+                a_missing_interface_is_named_once(stated, in_base, below);
             }
         }
     }

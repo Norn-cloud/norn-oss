@@ -29,12 +29,13 @@ pub struct AddedRules {
     pub rules: Vec<RulePayloadV3>,
     pub unread: Vec<UnreadRule>,
     pub repeated: Vec<UnreadRule>,
+    pub missing: Vec<UnreadRule>,
 }
 
 impl AddedRules {
     #[must_use]
     pub const fn is_complete(&self) -> bool {
-        self.unread.is_empty() && self.repeated.is_empty()
+        self.unread.is_empty() && self.repeated.is_empty() && self.missing.is_empty()
     }
 
     fn hold(&mut self, owner: &str, invariant: &Invariant, target: &ObjectTypeName) {
@@ -49,7 +50,7 @@ impl AddedRules {
     }
 
     fn complete(self) -> Result<Vec<RulePayloadV3>, String> {
-        match self.unread.first() {
+        match self.unread.first().or_else(|| self.missing.first()) {
             Some(unread) => Err(unread.to_string()),
             None => Ok(self.rules),
         }
@@ -380,7 +381,7 @@ impl RuleContracts {
             .into_iter()
             .partition(|interface| self.interfaces.contains_key(*interface));
         for interface in missing {
-            added.unread.push(UnreadRule {
+            added.missing.push(UnreadRule {
                 owner: name.as_str().to_owned(),
                 place: format!("implements/{}", interface.as_str()),
                 reason: format!("interface {} is missing", interface.as_str()),
@@ -413,6 +414,7 @@ impl RuleContracts {
         for found in [self.invariants_above(name), self.interface_rules(name)] {
             added.rules.extend(found.rules);
             added.unread.extend(found.unread);
+            added.missing.extend(found.missing);
         }
         let lookup = |interface: &InterfaceName| self.interfaces.get(interface);
         let stated = self.stated_by_lineage(name);
@@ -427,7 +429,7 @@ impl RuleContracts {
                 || self.unread.contains_key(interface.as_str())
                 || stated.contains(interface);
             if !known {
-                added.unread.push(UnreadRule {
+                added.missing.push(UnreadRule {
                     owner: name.as_str().to_owned(),
                     place: format!("extends/{}", interface.as_str()),
                     reason: format!("interface {} is missing", interface.as_str()),
