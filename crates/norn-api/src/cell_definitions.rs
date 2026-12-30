@@ -170,6 +170,18 @@ pub(crate) fn unservable(detail: impl Into<String>) -> Refusal {
     }])
 }
 
+pub(crate) fn too_large(limit: usize) -> Refusal {
+    let size = crate::refusal::byte_size(limit);
+    Refusal::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "request.too_large",
+        "the change of definitions would be too large to save",
+        format!(
+            "the installed definitions, the tables they describe and the record of the change are each at most {size}; nothing was changed"
+        ),
+    )
+}
+
 fn conflict(code: &str, message: &str, explanation: String) -> Refusal {
     Refusal::new(StatusCode::CONFLICT, code, message, explanation)
 }
@@ -181,6 +193,9 @@ fn conflict(code: &str, message: &str, explanation: String) -> Refusal {
 fn preflight_refusal(error: CellError) -> Refusal {
     if let Some(refusal) = live_law_refusal(&error) {
         return refusal;
+    }
+    if let Some(limit) = error.payload_limit() {
+        return too_large(limit);
     }
     if let CellError::DefinitionVersionConflict { expected, actual } = &error {
         return conflict(

@@ -125,6 +125,7 @@ pub struct StoreOptions {
     pub journal_mode: JournalMode,
     pub cache_pages: Option<u32>,
     pub checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
+    pub payload_limit: crate::PayloadLimit,
 }
 
 store_dto! {
@@ -982,7 +983,7 @@ fn persist_definition_rows<E: SqlEngine>(
 ) -> Result<(), CellError> {
     let ver_sql = to_i64(version, "definitions version")?;
     let stored_canonical =
-        crate::compression::encode_payload(&record.installed.canonical_set, None);
+        crate::compression::encode_payload_with_conn(conn, &record.installed.canonical_set, None)?;
     let installed_at_sql = to_i64(record.installed.installed_at, "definitions installed_at")?;
     let commit_seq_sql = to_i64(commit_seq, "commit_seq")?;
     conn.definition_writes(|| {

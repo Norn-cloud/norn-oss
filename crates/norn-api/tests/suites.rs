@@ -20,6 +20,9 @@ macro_rules! forward_engine_metadata {
         fn admitted(&self) -> Result<(), CellError> {
             self.inner.admitted()
         }
+        fn payload_limit(&self) -> norn_cell::PayloadLimit {
+            self.inner.payload_limit()
+        }
         fn definition_writes<T>(
             &self,
             f: impl FnOnce() -> Result<T, CellError>,
@@ -74,6 +77,8 @@ mod outcome_choice;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal_expected_version;
+#[cfg(not(target_arch = "wasm32"))]
+mod saved_text_answers;
 #[cfg(not(target_arch = "wasm32"))]
 mod store_answers;
 #[cfg(not(target_arch = "wasm32"))]

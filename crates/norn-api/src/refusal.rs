@@ -487,6 +487,18 @@ impl Refusal {
             )
             .with_category(RefusalCategory::Precondition);
         }
+        if let Some(limit) = error.payload_limit() {
+            return Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "action.write.too_large",
+                "the action would save too much at once",
+                format!(
+                    "one save holds at most {}; nothing was saved, so make the action write less",
+                    byte_size(limit)
+                ),
+            )
+            .with_category(RefusalCategory::Limit);
+        }
         if let Some(refusal) = Self::cell_availability_refusal(error) {
             return refusal;
         }
@@ -542,7 +554,8 @@ impl Refusal {
         if matches!(
             host_error,
             norn_cell::CellError::UniqueConflict | norn_cell::CellError::LastKeeper
-        ) {
+        ) || host_error.payload_limit().is_some()
+        {
             return Some(Self::from_cell_error(host_error));
         }
         if let norn_cell::CellError::Quantity(reason) = host_error {
@@ -659,6 +672,14 @@ pub fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
     line
 }
 
+pub(crate) fn byte_size(bytes: usize) -> String {
+    const MIB: usize = 1 << 20;
+    match (bytes.checked_div(MIB), bytes.checked_rem(MIB)) {
+        (Some(whole), Some(0)) if whole > 0 => format!("{whole} MiB"),
+        _ => format!("{bytes} bytes"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Refusal, RefusalCategory, codes};
@@ -677,6 +698,32 @@ mod tests {
             assert!(refusal.reason.is_none());
             assert!(refusal.extra.is_none());
         }
+    }
+
+    #[hegel::test(crate::hegel_cases(48))]
+    fn a_save_that_is_too_large_answers_the_same_however_it_is_wrapped(tc: hegel::TestCase) {
+        use norn_cell::CellError;
+
+        let bytes = tc.draw(crate::ints(0_usize, 64 << 20));
+        let depth = tc.draw(crate::ints(0_u8, 3));
+        let limit = bytes.min(32 << 20);
+        let wrapped = (0..depth).fold(CellError::PayloadTooLarge { limit }, |inner, _| {
+            CellError::ObservationCommit(Box::new(norn_kernel::CommitError::Host(inner)))
+        });
+        let plain = Refusal::from_cell_error(&CellError::PayloadTooLarge { limit });
+        assert_eq!(Refusal::from_cell_error(&wrapped), plain);
+        let error: norn_kernel::ActionRefusal<CellError> =
+            norn_kernel::DecisionRefusal::Host(wrapped).into();
+        assert_eq!(Refusal::from_action_host_error(&error), Some(plain.clone()));
+        assert_eq!(
+            (
+                plain.status,
+                plain.code.as_str(),
+                plain.category,
+                plain.retryable
+            ),
+            (422, "action.write.too_large", RefusalCategory::Limit, false)
+        );
     }
 
     #[test]

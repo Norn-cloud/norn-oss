@@ -94,6 +94,7 @@ define_cell_error! {
     #[error("store schema mismatch: file has {found}, model is {expected}")] SchemaMismatch { expected: String, found: String },
     #[error("store is bound to {key} {found:?}, not {expected:?}")] BindingMismatch { key: String, expected: String, found: String },
     #[error("{0} is out of range")] OutOfRange(&'static str),
+    #[error("a saved text is at most {limit} bytes")] PayloadTooLarge { limit: usize },
     #[error("a mapping page captures a dispute after a record it commits; deliver its records one at a time")] MappingPageSpansDispute,
     #[error("injected crash at {0:?}")] InjectedCrash(CommitPoint),
     #[error("invariant violation [{id}]: {detail}")] InvariantViolation { id: &'static str, detail: String },
@@ -121,12 +122,26 @@ impl CellError {
         self
     }
 
+    #[must_use]
+    pub fn payload_limit(&self) -> Option<usize> {
+        if let Self::PayloadTooLarge { limit } = self {
+            return Some(*limit);
+        }
+        if let Self::ObservationCommit(commit) = self
+            && let norn_kernel::CommitError::Host(inner) = commit.as_ref()
+        {
+            return inner.payload_limit();
+        }
+        None
+    }
+
     pub(crate) const fn refuses_for_good(&self) -> bool {
         use norn_kernel::quantity::QuantityError as Quantity;
         matches!(
             self,
             Self::UniqueConflict
                 | Self::LastKeeper
+                | Self::PayloadTooLarge { .. }
                 | Self::EffectiveValues(_)
                 | Self::Value(_)
                 | Self::MissingValue { .. }

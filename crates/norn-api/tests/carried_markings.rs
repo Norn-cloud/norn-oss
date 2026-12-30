@@ -492,9 +492,17 @@ pub(crate) fn opened(
     stored: &Path,
     documents: &[Value],
 ) -> Result<CellRuntime<NativeEngine>, Failure> {
+    opened_with(stored, documents, StoreOptions::default())
+}
+
+pub(crate) fn opened_with(
+    stored: &Path,
+    documents: &[Value],
+    options: StoreOptions,
+) -> Result<CellRuntime<NativeEngine>, Failure> {
     let app_artifacts: Vec<Box<RawValue>> = serde_json::from_value(json!(documents))?;
     CellRuntime::open_engine(
-        NativeEngine::open_unsynced(stored, StoreOptions::default())?,
+        NativeEngine::open_unsynced(stored, options)?,
         demo_scope(),
         DEFAULT_LOCAL_CLOCK_MS,
         &LocalCellPacks {

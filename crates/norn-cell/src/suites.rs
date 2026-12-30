@@ -39,6 +39,9 @@ mod restore;
 #[path = "../tests/saved_input.rs"]
 mod saved_input;
 #[cfg(feature = "native")]
+#[path = "../tests/saved_text_limit.rs"]
+mod saved_text_limit;
+#[cfg(feature = "native")]
 #[path = "../tests/saved_values.rs"]
 mod saved_values;
 #[cfg(feature = "native")]

@@ -266,6 +266,11 @@ macro_rules! delegate_sql_engine {
             self.$field.checkpoint_key()
         }
     };
+    (@method $field:tt, payload_limit) => {
+        fn payload_limit(&self) -> norn_cell::PayloadLimit {
+            self.$field.payload_limit()
+        }
+    };
     (@method $field:tt, definition_writes) => {
         fn definition_writes<T>(&self, f: impl FnOnce() -> Result<T, norn_cell::CellError>) -> Result<T, norn_cell::CellError> {
             self.$field.definition_writes(f)

@@ -70,6 +70,9 @@ pub(super) fn map_install_error(error: CellError) -> Refusal {
     {
         return refusal;
     }
+    if let Some(limit) = error.payload_limit() {
+        return crate::cell_definitions::too_large(limit);
+    }
     if matches!(error, CellError::DefinitionSnapshotConflict) {
         return crate::cell_definitions::stale_snapshot();
     }

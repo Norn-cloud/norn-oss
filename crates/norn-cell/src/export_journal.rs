@@ -185,7 +185,7 @@ fn intern_context(
     )? {
         return Ok(existing);
     }
-    let stored_ddl = crate::compression::encode_payload(ddl_sql, None);
+    let stored_ddl = crate::compression::encode_payload_with_conn(engine, ddl_sql, None)?;
     engine.execute_ref(
         r#"INSERT OR IGNORE INTO "_norn_export_context" ("store_format", "ddl_hash", "model_hash", "bindings_hash", "ddl_sql", "bindings") VALUES (?1, ?2, ?3, ?4, ?5, ?6)"#,
         params_ref![
@@ -692,5 +692,44 @@ impl<E: SqlEngine> HostStore<E> {
     ) -> Result<crate::outbox_generations::RestoreFence, CellError> {
         self.read().check_live()?;
         crate::outbox_generations::RestoreFence::load(&self.conn, command_id)
+    }
+}
+
+#[cfg(all(test, feature = "native", not(target_arch = "wasm32")))]
+mod tests {
+    use super::{BTreeMap, CONTEXT_DDL, SqlEngine, intern_context};
+    use crate::hegel_support::{assert_hegel, draw};
+    use crate::{PayloadLimit, StoreOptions, engine::NativeEngine};
+
+    #[test]
+    fn a_table_description_is_kept_exactly_when_it_is_within_the_limit() {
+        assert_hegel(48, |tc| {
+            let limit = draw(&tc, 0..4_000_usize);
+            let length = match draw(&tc, 0..3_u8) {
+                0 => limit,
+                1 => limit.saturating_add(1),
+                _ => draw(&tc, 0..8_000_usize),
+            };
+            let folder = tempfile::tempdir().unwrap();
+            let options = StoreOptions {
+                payload_limit: PayloadLimit::at_most(limit),
+                ..StoreOptions::default()
+            };
+            let engine =
+                NativeEngine::open_unsynced(&folder.path().join("cell.sqlite"), options).unwrap();
+            engine.execute_batch(CONTEXT_DDL).unwrap();
+            let tables = "t".repeat(length);
+            let kept = intern_context(&engine, "1", "ddl", "model", &tables, &BTreeMap::new());
+            let rows = engine
+                .query(r#"SELECT "id" FROM "_norn_export_context""#, &[])
+                .unwrap();
+            match kept {
+                Ok(_) => assert!(length <= limit && rows.len() == 1),
+                Err(error) => {
+                    assert!(length > limit && rows.is_empty());
+                    assert_eq!(error.payload_limit(), Some(limit));
+                }
+            }
+        });
     }
 }

@@ -10,6 +10,7 @@ pub mod cell_identity;
 pub mod classification;
 mod codec;
 mod compression;
+pub use compression::PayloadLimit;
 pub mod compute;
 mod count_groups;
 mod definition_scope;

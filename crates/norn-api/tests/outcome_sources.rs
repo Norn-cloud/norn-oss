@@ -13,6 +13,9 @@ use super::{
 };
 use crate::query_support::governed::commit_owned;
 
+#[path = "outcome_limits.rs"]
+mod limits;
+
 const SEAL: &str = "treasury.Seal";
 const VAULT_TYPE: &str = "treasury.Vault";
 

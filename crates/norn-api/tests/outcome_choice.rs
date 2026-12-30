@@ -9,7 +9,7 @@ use norn_checker::v2_ext::codes::IFC_FLOW;
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
-use super::carried_markings::{Failure, filled, kept, opened, received, settled};
+use super::carried_markings::{Failure, filled, kept, opened, opened_with, received, settled};
 use crate::cell_fixture::{demo_scope, put_row, writes};
 
 #[path = "outcome_sources.rs"]
@@ -55,6 +55,16 @@ fn call(key: &str, amount: i64, choice: Choice) -> Value {
 }
 
 fn asked(stored: &Path, role: &str, step: &str, body: &Value) -> Result<Told, Failure> {
+    asked_with(stored, StoreOptions::default(), role, step, body)
+}
+
+fn asked_with(
+    stored: &Path,
+    options: StoreOptions,
+    role: &str,
+    step: &str,
+    body: &Value,
+) -> Result<Told, Failure> {
     let request = HttpRequest {
         method: "POST".to_owned(),
         path: format!("{ACTION}{step}"),
@@ -63,7 +73,7 @@ fn asked(stored: &Path, role: &str, step: &str, body: &Value) -> Result<Told, Fa
         body: body.to_string(),
     };
     let actor = LocalActor::new(format!("{role}@demo"), vec![role.to_owned()]);
-    let answer = opened(stored, &[])?.dispatch(&request, Some(&actor));
+    let answer = opened_with(stored, &[], options)?.dispatch(&request, Some(&actor));
     Ok(Told {
         status: answer.status,
         body: serde_json::from_str(&answer.body)?,

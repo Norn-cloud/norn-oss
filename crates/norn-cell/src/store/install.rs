@@ -137,6 +137,9 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         .map(|v| active_install(engine, v))
         .transpose()?;
     verify_admission(previous.as_ref(), install)?;
+    let limit = engine.payload_limit();
+    limit.admit(install.input.canonical_set.len())?;
+    limit.admit(install.candidate_model.ddl_sql().len())?;
     let scope_ref = crate::definition_scope::effective_cell_scope(engine, cell_scope)?;
     let (candidate, cand_set, prev_set) = (
         install.candidate_model,
