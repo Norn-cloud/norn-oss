@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 90
     permissions: {}
     env:
-      EXACT_REV: ad677c94054a11c2feba2181c2d39d5110203f1c
+      EXACT_REV: bd0cca81a0fb9957181546a38ab355d8576f523d
       EXACT_TRIPLE: x86_64-unknown-linux-gnu
       CARGO_INCREMENTAL: 0
       CARGO_TERM_COLOR: never
@@ -43,7 +43,7 @@ jobs:
       - name: Build the command
         working-directory: exact
         env:
-          EXACT_SOURCE_REVISION: ad677c94054a11c2feba2181c2d39d5110203f1c
+          EXACT_SOURCE_REVISION: bd0cca81a0fb9957181546a38ab355d8576f523d
         run: cargo build --profile host-dev --locked -p exact-cli --bin exact
 
       - name: Build the gesture runtime
@@ -70,7 +70,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: exact3-tools-linux-x86_64-ad677c94
+          name: exact3-tools-linux-x86_64-bd0cca81
           path: ${{ runner.temp }}/artifact
           retention-days: 90
           if-no-files-found: error
