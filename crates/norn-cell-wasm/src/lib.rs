@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod authz;
+pub mod commitment_sync;
+mod commitment_sync_core;
 #[cfg(any(feature = "conformance", not(target_arch = "wasm32")))]
 mod conformance;
 mod decide;
@@ -69,6 +71,7 @@ pub struct LocalCell {
     version: u64,
     unpredictable: bool,
     host: SnapshotHost,
+    commitments: commitment_sync::EdgeCommitmentController,
 }
 
 fn parse_json<T: serde::de::DeserializeOwned>(what: &str, text: &str) -> Result<T, CellError> {
@@ -94,6 +97,7 @@ impl LocalCell {
             version: snapshot.version,
             unpredictable: snapshot.unpredictable,
             host: SnapshotHost::from_rows(snapshot.rows),
+            commitments: commitment_sync::EdgeCommitmentController::new(),
         })
     }
 
@@ -195,6 +199,7 @@ impl LocalCell {
             version: self.version,
             unpredictable: self.unpredictable,
             host,
+            commitments: commitment_sync::EdgeCommitmentController::new(),
         }
     }
 
@@ -303,6 +308,102 @@ impl LocalCell {
             .map(|text| parse_json("capability token", text))
             .transpose()?;
         encode_json("preflight", &self.preflight(&msg, token.as_ref(), now_ms))
+    }
+
+    pub fn pin_commitment(
+        &mut self,
+        commitment: &commitment_sync::EdgeCommitmentWire,
+    ) -> Result<commitment_sync::EdgeCommitmentWire, commitment_sync::EdgeSyncError> {
+        if self.scope_key.is_empty() || commitment.scope_key != self.scope_key {
+            return Err(commitment_sync::EdgeSyncError::ScopeMismatch);
+        }
+        if self.principal.subject.is_empty() || commitment.recipient != self.principal.subject {
+            return Err(commitment_sync::EdgeSyncError::RecipientMismatch);
+        }
+        self.commitments.pin_commitment(commitment)
+    }
+
+    pub fn pin_commitment_json(&mut self, commitment_json: &str) -> Result<String, CellError> {
+        let commitment: commitment_sync::EdgeCommitmentWire =
+            parse_json("edge commitment", commitment_json)?;
+        let pinned = self
+            .pin_commitment(&commitment)
+            .map_err(|err| CellError(err.to_string()))?;
+        encode_json("edge commitment", &pinned)
+    }
+
+    #[must_use]
+    pub fn pinned_commitment(&self) -> Option<commitment_sync::EdgeCommitmentWire> {
+        self.commitments.pinned_commitment()
+    }
+
+    pub fn pinned_commitment_json(&self) -> Result<String, CellError> {
+        encode_json("edge commitment", &self.pinned_commitment())
+    }
+
+    pub fn stage_optimistic_intent(
+        &mut self,
+        request: &commitment_sync::StageIntentRequestWire,
+    ) -> Result<commitment_sync::OptimisticIntentWire, commitment_sync::EdgeSyncError> {
+        self.commitments.stage_optimistic_intent(request)
+    }
+
+    pub fn stage_optimistic_intent_json(
+        &mut self,
+        request_json: &str,
+    ) -> Result<String, CellError> {
+        let request: commitment_sync::StageIntentRequestWire =
+            parse_json("stage intent", request_json)?;
+        let staged = self
+            .stage_optimistic_intent(&request)
+            .map_err(|err| CellError(err.to_string()))?;
+        encode_json("staged intent", &staged)
+    }
+
+    #[must_use]
+    pub fn pending_intents(&self) -> Vec<commitment_sync::OptimisticIntentWire> {
+        self.commitments.pending_intents()
+    }
+
+    pub fn pending_intents_json(&self) -> Result<String, CellError> {
+        encode_json("pending intents", &self.pending_intents())
+    }
+
+    pub fn verify_and_advance_commitment(
+        &mut self,
+        request: &commitment_sync::SyncAdvanceRequestWire,
+    ) -> Result<commitment_sync::SyncAdvanceReportWire, commitment_sync::EdgeSyncError> {
+        self.commitments.verify_and_advance(request)
+    }
+
+    pub fn verify_and_advance_commitment_json(
+        &mut self,
+        request_json: &str,
+    ) -> Result<String, CellError> {
+        let request: commitment_sync::SyncAdvanceRequestWire =
+            parse_json("sync advance", request_json)?;
+        let report = self
+            .verify_and_advance_commitment(&request)
+            .map_err(|err| CellError(err.to_string()))?;
+        encode_json("sync advance report", &report)
+    }
+
+    pub fn discard_pending_intent(
+        &mut self,
+        intent_id: &str,
+    ) -> Result<bool, commitment_sync::EdgeSyncError> {
+        self.commitments.discard_pending_intent(intent_id)
+    }
+
+    pub fn discard_pending_intent_json(&mut self, intent_id: &str) -> Result<String, CellError> {
+        let removed = self
+            .discard_pending_intent(intent_id)
+            .map_err(|err| CellError(err.to_string()))?;
+        encode_json("discarded", &removed)
+    }
+
+    pub fn clear_on_session_switch(&mut self) {
+        self.commitments.clear_on_session_switch();
     }
 }
 

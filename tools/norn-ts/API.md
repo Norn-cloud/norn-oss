@@ -278,6 +278,20 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`DecisionCertificate`](src/client/decision.ts#L88) | TypeAlias | `` typeof Certificate.Type `` |
 | [`DecisionResult`](src/client/decision.ts#L89) | TypeAlias | `` { readonly ok: true; readonly certificate: DecisionCertificate } \| { readonly ok: false; readonly refusal: Refusal } `` |
 | [`Decoded`](src/client/index.ts#L37) | TypeAlias | `` { readonly ok: true; readonly value: V } \| { readonly ok: false; readonly pointer: string; readonly expected: string } `` |
+| [`EDGE_CHAIN_STEP_DOMAIN`](src/client/edge-commitments.ts#L4) | Variable | — |
+| [`EDGE_COMMITMENT_DOMAIN`](src/client/edge-commitments.ts#L3) | Variable | — |
+| [`EDGE_STORAGE_ENVELOPE_DOMAIN`](src/client/edge-commitments.ts#L5) | Variable | — |
+| [`EdgeCellCommitmentClient`](src/client/edge-commitments.ts#L845) | Class | — |
+| [`EdgeCellCommitmentClientOptions`](src/client/edge-commitments.ts#L190) | Interface | Optional fields: `storage`, `storageKey`, `identity`, `localCell`, `storageAuthenticator`. |
+| [`EdgeCommitment`](src/client/edge-commitments.ts#L59) | Interface | Required fields: `commitmentDigest`. |
+| [`EdgeCommitmentHeader`](src/client/edge-commitments.ts#L50) | Interface | Required fields: `epoch`, `commitSeq`, `chainRoot`, `stateRoot`, `policyHash`. |
+| [`EdgeCommitmentIdentity`](src/client/edge-commitments.ts#L43) | Interface | Required fields: `cellId`, `scopeKey`, `recipient`. |
+| [`EdgeCommitmentIndexedDbFactory`](src/client/edge-commitments.ts#L182) | Interface | Required fields: `open`. |
+| [`EdgeCommitmentStorage`](src/client/edge-commitments.ts#L131) | Interface | Required fields: `load`, `save`, `remove`. |
+| [`EdgeStorageAuthenticator`](src/client/edge-commitments.ts#L138) | Interface | Required fields: `sign`, `verify`. |
+| [`EdgeSyncDelta`](src/client/edge-commitments.ts#L108) | Interface | Required fields: `commitSeq`, `cellDelta`. Optional fields: `stateRoot`. |
+| [`EdgeSyncError`](src/client/edge-commitments.ts#L32) | Class | — |
+| [`EdgeSyncErrorCode`](src/client/edge-commitments.ts#L11) | TypeAlias | — |
 | [`EncryptedHistoryRecord`](src/client/forecast-history.ts#L50) | Interface | Required fields: `namespace`, `id`, `sequence`, `iv`, `ciphertext`. |
 | [`EncryptedIndexedDbForecastHistory`](src/client/forecast-history.ts#L263) | Class | — |
 | [`EnvelopePage`](src/client/wire.ts#L241) | Interface | Required fields: `records`, `next`, `total`, `quarantineCount`. |
@@ -313,6 +327,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`LoadedState`](src/client/index.ts#L420) | TypeAlias | `` Exclude<ObjectState<Row>, { readonly status: "loading" }> `` |
 | [`LocalActionMsg`](src/client/local-cell.ts#L5) | Interface | Required fields: `actionId`, `ids`, `input`, `idempotencyKey`. |
 | [`LocalCell`](src/client/local-cell.ts#L51) | Interface | Required fields: `preflight`, `explain`, `apply`. |
+| [`LocalCellDelta`](src/client/edge-commitments.ts#L98) | Interface | Required fields: `scopeKey`, `baseVersion`, `version`. Optional fields: `rows`, `consumed`, `nowMs`. |
 | [`LocalPreflight`](src/client/local-cell.ts#L31) | Interface | Required fields: `canRun`, `refusal`, `maskedFields`, `revealPrompt`, `optimisticPreview`. |
 | [`Markings`](src/client/index.ts#L159) | TypeAlias | `` Readonly<Record<string, ReadonlyArray<string>>> `` |
 | [`MaskMode`](src/v2/hooks.ts#L40) | TypeAlias | `` "pseudonym" \| "redacted" \| "null" \| "last-n" \| "refuse" `` |
@@ -330,6 +345,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ObjectQueryWire`](src/client/http.ts#L20) | Interface | Optional fields: `limit`, `sort`, `filter`, `after`. |
 | [`ObjectState`](src/client/index.ts#L407) | TypeAlias | — |
 | [`OpenedReview`](src/client/review.ts#L54) | TypeAlias | `` Reviewed \| Blocked `` |
+| [`OptimisticIntent`](src/client/edge-commitments.ts#L85) | Interface | Required fields: `intentId`, `actionId`, `payloadDigest`, `baseCommitSeq`, `baseEpoch`, `basePolicyHash`, `rebaseRequired`. Optional fields: `optimisticPreview`, `preflight`. |
 | [`PendingDecision`](src/v2/hooks.ts#L99) | Interface | Required fields: `id`, `expiresAtMs`. |
 | [`PreparedIntent`](src/client/index.ts#L472) | Interface | Required fields: `intentId`, `actionId`, `idempotencyKey`, `body`. |
 | [`ProjectedRefusal`](src/client/index.ts#L286) | TypeAlias | — |
@@ -349,11 +365,16 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Send`](src/client/index.ts#L382) | TypeAlias | `` (url: string, init?: RequestInit) => Promise<Response> `` |
 | [`Settlement`](src/v2/hooks.ts#L115) | TypeAlias | — |
 | [`SortKey`](src/client/index.ts#L433) | Interface | Required fields: `property`. Optional fields: `direction`. |
+| [`StageOptimisticIntentRequest`](src/client/edge-commitments.ts#L74) | Interface | Required fields: `intentId`, `actionId`, `payloadDigest`. Optional fields: `actionMsg`, `token`, `nowMs`, `optimisticPreview`. |
 | [`SubmitOptions`](src/v2/hooks.ts#L110) | Interface | Optional fields: `idempotencyKey`, `openResult`. |
 | [`SubmitResult`](src/v2/hooks.ts#L104) | TypeAlias | — |
+| [`SyncAdvanceReport`](src/client/edge-commitments.ts#L122) | Interface | Required fields: `anchor`, `retiredIntentIds`, `rebaseRequiredIntentIds`, `carryForwardIntentIds`, `pending`. |
+| [`SyncAdvanceRequest`](src/client/edge-commitments.ts#L115) | Interface | Required fields: `suffix`, `serverHead`. Optional fields: `delta`. |
+| [`SyncSuffixStep`](src/client/edge-commitments.ts#L64) | Interface | Required fields: `commitSeq`, `epoch`, `prevChainRoot`, `nextChainRoot`, `nextStateRoot`. Optional fields: `ackedIntentId`. |
 | [`ViewKey`](src/client/index.ts#L239) | TypeAlias | `` { [K in TextColumn<Row>]: Readonly<Pick<Row, K> & Partial<Pick<Row, TextColumn<Row>>>> }[TextColumn<Row>] `` |
 | [`ViewRead`](src/client/index.ts#L230) | Interface | Required fields: `viewId`, `rowCounts`, `limit`, `decode`. |
 | [`ViewToReveal`](src/client/index.ts#L244) | Interface | Required fields: `read`. Optional fields: `key`. |
+| [`WebStorageLike`](src/client/edge-commitments.ts#L144) | Interface | Required fields: `getItem`, `setItem`, `removeItem`. |
 | [`acceptReview`](src/client/review.ts#L151) | Function | `` Promise<ReviewCommit> `` |
 | [`actionCaller`](src/client/index.ts#L319) | Variable | — |
 | [`appendForecastHistory`](src/client/forecast-history.ts#L164) | Function | `` ReadonlyArray<ForecastHistoryEvent> `` |
@@ -363,7 +384,10 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`compareImpact`](src/client/impact.ts#L151) | Function | `` ImpactEvidence `` |
 | [`confirmedFacts`](src/client/review.ts#L63) | Function | — |
 | [`createHttpTransport`](src/client/http.ts#L93) | Function | `` NornTransport `` |
+| [`createIndexedDbCommitmentStorage`](src/client/edge-commitments.ts#L735) | Function | `` EdgeCommitmentStorage `` |
+| [`createMemoryCommitmentStorage`](src/client/edge-commitments.ts#L708) | Function | `` EdgeCommitmentStorage `` |
 | [`createNornClient`](src/client/index.ts#L583) | Function | `` NornClient `` |
+| [`createWebStorageCommitmentAdapter`](src/client/edge-commitments.ts#L723) | Function | `` EdgeCommitmentStorage `` |
 | [`decodeEnvelope`](src/client/wire.ts#L215) | Function | `` ObjectEnvelope \| null `` |
 | [`decodeField`](src/client/index.ts#L89) | Function | `` Decoded<unknown> `` |
 | [`decodePage`](src/client/wire.ts#L248) | Function | `` EnvelopePage \| null `` |
@@ -371,6 +395,9 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`decodeReceipt`](src/client/wire.ts#L177) | Function | `` ActionReceipt \| null `` |
 | [`decodeRecord`](src/client/index.ts#L147) | Function | `` Decoded<unknown> `` |
 | [`decodeRefusal`](src/client/wire.ts#L126) | Function | `` Refusal `` |
+| [`deriveChainRootHex`](src/client/edge-commitments.ts#L402) | Function | `` Promise<string> `` |
+| [`deriveCommitmentDigestHex`](src/client/edge-commitments.ts#L425) | Function | `` Promise<string> `` |
+| [`edgeCommitmentStorageKey`](src/client/edge-commitments.ts#L387) | Function | `` string `` |
 | [`evaluateForecastHistory`](src/client/forecast-history.ts#L196) | Function | `` ForecastHistoryReport `` |
 | [`historyFor`](src/client/review.ts#L59) | Function | `` readonly ReviewedClaim[] `` |
 | [`hostedTransport`](src/client/index.ts#L386) | Function | `` NornTransport `` |
@@ -385,6 +412,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`recordCapacity`](src/client/live-forecast.ts#L19) | Function | `` Promise<ForecastHistoryReport> `` |
 | [`revealed`](src/v2/hooks.ts#L60) | Variable | — |
 | [`reviewEvidence`](src/client/review.ts#L126) | Function | `` Promise<ReviewAnswer> `` |
+| [`sha256Hex`](src/client/edge-commitments.ts#L394) | Function | `` Promise<string> `` |
 | [`trackCapacity`](src/client/live-forecast.ts#L72) | Function | `` () => void `` |
 | [`validImpactProjection`](src/client/impact.ts#L71) | Function | `` boolean `` |
 | [`viewQuery`](src/client/index.ts#L267) | Variable | — |

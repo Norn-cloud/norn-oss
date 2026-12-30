@@ -1,0 +1,541 @@
+const MAX_SEQ: Int;
+const ALLOW_ROLLBACK: Bool;
+const SKIP_CHAIN_LINK: Bool;
+const IGNORE_SCOPE_MATCH: Bool;
+const DROP_STICKY_REBASE: Bool;
+const CHECK_PINNED_INSTEAD_OF_HEAD_EPOCH: Bool;
+const SKIP_CLEAR_ON_SWITCH: Bool;
+const SKIP_GEN_CHECK: Bool;
+
+type Scope = | ScopeA | ScopeB
+type IntentState = | Idle | CarryForward | RebaseRequired | Retired
+type Outcome =
+    | Ready
+    | Pinned
+    | Staged
+    | ServerCommitted
+    | PolicyChanged
+    | SyncBegan
+    | Synced
+    | NoopSynced
+    | RefusedRollback
+    | RefusedFork
+    | RefusedCrossScope
+    | RefusedStaleSession
+    | SwitchedSession
+
+struct State {
+    server_seq: Int,
+    server_epoch: Int,
+    server_policy: Int,
+    server_acked: Bool,
+    session_gen: Int,
+    pinned: Bool,
+    edge_scope: Scope,
+    edge_anchor_scope: Scope,
+    edge_gen: Int,
+    edge_seq: Int,
+    edge_epoch: Int,
+    edge_policy: Int,
+    edge_root: Int,
+    intent: IntentState,
+    intent_base_policy: Int,
+    intent_base_epoch: Int,
+    intent_scope: Scope,
+    inflight_gen: Int,
+    inflight_seq: Int,
+    inflight_epoch: Int,
+    inflight_policy: Int,
+    inflight_acked: Bool,
+    outcome: Outcome,
+}
+
+fn other_scope(s: Scope) -> Scope {
+    if s == ScopeA { ScopeB } else { ScopeA }
+}
+
+fn other_policy(p: Int) -> Int {
+    if p == 1 { 2 } else { 1 }
+}
+
+fn reconcile_intent(
+    intent: IntentState,
+    base_policy: Int,
+    base_epoch: Int,
+    pinned_epoch: Int,
+    incoming_policy: Int,
+    incoming_epoch: Int,
+    acked: Bool,
+) -> IntentState {
+    if intent == CarryForward || intent == RebaseRequired {
+        let sticky = intent == RebaseRequired && !DROP_STICKY_REBASE;
+        let epoch_drifted = if CHECK_PINNED_INSTEAD_OF_HEAD_EPOCH {
+            pinned_epoch != base_epoch
+        } else {
+            incoming_epoch != base_epoch
+        };
+        if acked {
+            Retired
+        } else if sticky || incoming_policy != base_policy || epoch_drifted {
+            RebaseRequired
+        } else {
+            CarryForward
+        }
+    } else {
+        intent
+    }
+}
+
+impl State {
+    action init() -> State {
+        State {
+            server_seq: 0,
+            server_epoch: 1,
+            server_policy: 1,
+            server_acked: false,
+            session_gen: 1,
+            pinned: false,
+            edge_scope: ScopeA,
+            edge_anchor_scope: ScopeA,
+            edge_gen: 1,
+            edge_seq: 0,
+            edge_epoch: 1,
+            edge_policy: 1,
+            edge_root: 0,
+            intent: Idle,
+            intent_base_policy: 0,
+            intent_base_epoch: 0,
+            intent_scope: ScopeA,
+            inflight_gen: 0,
+            inflight_seq: 0,
+            inflight_epoch: 1,
+            inflight_policy: 1,
+            inflight_acked: false,
+            outcome: Ready,
+        }
+    }
+
+    action pin(self) -> State {
+        require !self.pinned && self.inflight_gen == 0;
+        Self {
+            ..self,
+            pinned: true,
+            edge_anchor_scope: self.edge_scope,
+            edge_gen: self.session_gen,
+            edge_seq: self.server_seq,
+            edge_epoch: self.server_epoch,
+            edge_policy: self.server_policy,
+            edge_root: self.server_seq,
+            outcome: Pinned,
+        }
+    }
+
+    action stage_intent(self) -> State {
+        require self.pinned && self.intent == Idle && self.edge_scope == ScopeA && self.inflight_gen == 0;
+        Self {
+            ..self,
+            intent: CarryForward,
+            intent_base_policy: self.edge_policy,
+            intent_base_epoch: self.edge_epoch,
+            intent_scope: self.edge_scope,
+            outcome: Staged,
+        }
+    }
+
+    action server_commit(self, ack_intent: Bool) -> State {
+        require self.server_seq < MAX_SEQ;
+        require !ack_intent || (self.intent == CarryForward && !self.server_acked && self.edge_scope == ScopeA);
+        Self {
+            ..self,
+            server_seq: self.server_seq + 1,
+            server_acked: self.server_acked || ack_intent,
+            outcome: ServerCommitted,
+        }
+    }
+
+    action server_change_policy_or_epoch(self, bump_epoch: Bool) -> State {
+        require self.server_seq < MAX_SEQ;
+        require !bump_epoch || self.server_epoch < 2;
+        Self {
+            ..self,
+            server_seq: self.server_seq + 1,
+            server_policy: if !bump_epoch { other_policy(self.server_policy) } else { self.server_policy },
+            server_epoch: if bump_epoch { 2 } else { self.server_epoch },
+            outcome: PolicyChanged,
+        }
+    }
+
+    fn deliver_sync(
+        self,
+        incoming_scope: Scope,
+        incoming_seq: Int,
+        incoming_epoch: Int,
+        incoming_policy: Int,
+        incoming_prev_root: Int,
+        incoming_root: Int,
+        incoming_acked: Bool,
+    ) -> State {
+        let scope_ok = incoming_scope == self.edge_scope || IGNORE_SCOPE_MATCH;
+        let seq_ok = (incoming_seq >= self.edge_seq && incoming_epoch >= self.edge_epoch) || ALLOW_ROLLBACK;
+        let chain_ok = incoming_prev_root == self.edge_root || SKIP_CHAIN_LINK;
+        if !scope_ok {
+            Self { ..self, outcome: RefusedCrossScope }
+        } else if !seq_ok {
+            Self { ..self, outcome: RefusedRollback }
+        } else if !chain_ok {
+            Self { ..self, outcome: RefusedFork }
+        } else {
+            let next_intent = reconcile_intent(
+                self.intent,
+                self.intent_base_policy,
+                self.intent_base_epoch,
+                self.edge_epoch,
+                incoming_policy,
+                incoming_epoch,
+                incoming_acked,
+            );
+            let next_bp = if next_intent == Retired { 0 } else { self.intent_base_policy };
+            let next_be = if next_intent == Retired { 0 } else { self.intent_base_epoch };
+            let next_outcome = if incoming_seq == self.edge_seq { NoopSynced } else { Synced };
+            Self {
+                ..self,
+                edge_anchor_scope: incoming_scope,
+                edge_seq: incoming_seq,
+                edge_epoch: incoming_epoch,
+                edge_policy: incoming_policy,
+                edge_root: incoming_root,
+                intent: next_intent,
+                intent_base_policy: next_bp,
+                intent_base_epoch: next_be,
+                outcome: next_outcome,
+            }
+        }
+    }
+
+    action begin_sync(self) -> State {
+        require self.pinned && self.edge_scope == ScopeA && self.inflight_gen == 0 && self.edge_seq <= self.server_seq;
+        Self {
+            ..self,
+            inflight_gen: self.session_gen,
+            inflight_seq: self.server_seq,
+            inflight_epoch: self.server_epoch,
+            inflight_policy: self.server_policy,
+            inflight_acked: self.server_acked,
+            outcome: SyncBegan,
+        }
+    }
+
+    action complete_sync(self) -> State {
+        require self.inflight_gen != 0;
+        let gen_ok = (self.inflight_gen == self.session_gen && self.pinned) || SKIP_GEN_CHECK;
+        if !gen_ok {
+            Self {
+                ..self,
+                inflight_gen: 0,
+                inflight_seq: 0,
+                inflight_epoch: 1,
+                inflight_policy: 1,
+                inflight_acked: false,
+                outcome: RefusedStaleSession,
+            }
+        } else {
+            let next_intent = reconcile_intent(
+                self.intent,
+                self.intent_base_policy,
+                self.intent_base_epoch,
+                self.edge_epoch,
+                self.inflight_policy,
+                self.inflight_epoch,
+                self.inflight_acked,
+            );
+            let next_bp = if next_intent == Retired { 0 } else { self.intent_base_policy };
+            let next_be = if next_intent == Retired { 0 } else { self.intent_base_epoch };
+            let next_outcome = if self.inflight_seq == self.edge_seq { NoopSynced } else { Synced };
+            Self {
+                ..self,
+                pinned: true,
+                edge_gen: self.inflight_gen,
+                edge_seq: self.inflight_seq,
+                edge_epoch: self.inflight_epoch,
+                edge_policy: self.inflight_policy,
+                edge_root: self.inflight_seq,
+                intent: next_intent,
+                intent_base_policy: next_bp,
+                intent_base_epoch: next_be,
+                inflight_gen: 0,
+                inflight_seq: 0,
+                inflight_epoch: 1,
+                inflight_policy: 1,
+                inflight_acked: false,
+                outcome: next_outcome,
+            }
+        }
+    }
+
+    action switch_session(self) -> State {
+        require self.pinned && self.edge_scope == ScopeA && self.session_gen == 1;
+        if SKIP_CLEAR_ON_SWITCH {
+            Self {
+                ..self,
+                session_gen: 2,
+                pinned: false,
+                edge_scope: ScopeB,
+                edge_anchor_scope: ScopeB,
+                edge_gen: 2,
+                edge_seq: 0,
+                edge_epoch: 1,
+                edge_policy: 1,
+                edge_root: 0,
+                outcome: SwitchedSession,
+            }
+        } else {
+            Self {
+                ..self,
+                session_gen: 2,
+                pinned: false,
+                edge_scope: ScopeB,
+                edge_anchor_scope: ScopeB,
+                edge_gen: 2,
+                edge_seq: 0,
+                edge_epoch: 1,
+                edge_policy: 1,
+                edge_root: 0,
+                intent: Idle,
+                intent_base_policy: 0,
+                intent_base_epoch: 0,
+                intent_scope: ScopeB,
+                outcome: SwitchedSession,
+            }
+        }
+    }
+
+    action sync_honest(self) -> State {
+        require self.pinned && self.inflight_gen == 0 && self.edge_scope == ScopeA && self.edge_seq <= self.server_seq;
+        self.deliver_sync(
+            self.edge_scope,
+            self.server_seq,
+            self.server_epoch,
+            self.server_policy,
+            self.edge_root,
+            self.server_seq,
+            self.server_acked,
+        )
+    }
+
+    action attack_rollback(self) -> State {
+        require self.pinned && self.inflight_gen == 0 && self.edge_seq > 0;
+        self.deliver_sync(
+            self.edge_scope,
+            self.edge_seq - 1,
+            self.edge_epoch,
+            self.edge_policy,
+            self.edge_root,
+            self.edge_seq - 1,
+            false,
+        )
+    }
+
+    action attack_fork(self) -> State {
+        require self.pinned && self.inflight_gen == 0 && self.edge_seq < MAX_SEQ;
+        self.deliver_sync(
+            self.edge_scope,
+            self.edge_seq + 1,
+            self.edge_epoch,
+            self.edge_policy,
+            99,
+            99,
+            false,
+        )
+    }
+
+    action attack_cross_scope(self) -> State {
+        require self.pinned && self.inflight_gen == 0;
+        self.deliver_sync(
+            other_scope(self.edge_scope),
+            self.edge_seq,
+            self.edge_epoch,
+            self.edge_policy,
+            self.edge_root,
+            self.edge_root,
+            false,
+        )
+    }
+
+    action next(self) -> State {
+        any {
+            self.pin(),
+            self.stage_intent(),
+            any ack in {false, true} { self.server_commit(ack) },
+            any bump in {false, true} { self.server_change_policy_or_epoch(bump) },
+            self.sync_honest(),
+            self.begin_sync(),
+            self.complete_sync(),
+            self.attack_rollback(),
+            self.attack_fork(),
+            self.attack_cross_scope(),
+            self.switch_session(),
+        }
+    }
+
+    fn edge_root_on_chain(self) -> Bool {
+        self.pinned ==> self.edge_root == self.edge_seq
+    }
+
+    fn edge_scope_bound(self) -> Bool {
+        self.pinned ==> self.edge_anchor_scope == self.edge_scope
+    }
+
+    fn stale_intent_flagged_rebase(self) -> Bool {
+        (self.pinned && self.intent == CarryForward && self.intent_scope == self.edge_scope)
+            ==> (self.edge_policy == self.intent_base_policy && self.edge_epoch == self.intent_base_epoch)
+    }
+
+    fn session_switch_clears_pending(self) -> Bool {
+        (!self.pinned ==> self.intent == Idle)
+            && (self.intent != Idle ==> self.intent_scope == self.edge_scope)
+    }
+
+    fn edge_gen_matches_session(self) -> Bool {
+        self.pinned ==> self.edge_gen == self.session_gen
+    }
+
+    fn edge_monotonic_anchor(self, next: State) -> Bool {
+        (self.pinned && next.pinned && next.edge_gen == self.edge_gen && next.edge_scope == self.edge_scope)
+            ==> (next.edge_seq >= self.edge_seq && next.edge_epoch >= self.edge_epoch)
+    }
+
+    fn sticky_rebase_preserved(self, next: State) -> Bool {
+        (self.pinned && next.pinned && next.edge_scope == self.edge_scope && self.intent == RebaseRequired)
+            ==> (next.intent == RebaseRequired || next.intent == Retired)
+    }
+
+    fn can_pin_and_stage() -> Temporal {
+        possibly(fn(s: State) { s.pinned && s.intent == CarryForward && s.outcome == Staged })
+    }
+
+    fn can_sync_and_retire() -> Temporal {
+        possibly(fn(s: State) { s.pinned && s.intent == Retired && s.outcome == Synced })
+    }
+
+    fn can_noop_sync() -> Temporal {
+        possibly(fn(s: State) { s.pinned && s.outcome == NoopSynced })
+    }
+
+    fn can_flag_rebase_on_policy_change() -> Temporal {
+        possibly(fn(s: State) { s.pinned && s.intent == RebaseRequired && s.edge_policy == 2 })
+    }
+
+    fn can_revert_policy_keeping_rebase() -> Temporal {
+        possibly(fn(s: State) {
+            s.pinned && s.intent == RebaseRequired && s.edge_policy == 1
+                && s.intent_base_policy == 1 && s.edge_epoch == 1
+        })
+    }
+
+    fn can_flag_rebase_on_epoch_change() -> Temporal {
+        possibly(fn(s: State) { s.pinned && s.intent == RebaseRequired && s.edge_epoch == 2 })
+    }
+
+    fn can_refuse_rollback() -> Temporal {
+        possibly(fn(s: State) { s.outcome == RefusedRollback })
+    }
+
+    fn can_refuse_fork() -> Temporal {
+        possibly(fn(s: State) { s.outcome == RefusedFork })
+    }
+
+    fn can_refuse_cross_scope() -> Temporal {
+        possibly(fn(s: State) { s.outcome == RefusedCrossScope })
+    }
+
+    fn can_refuse_stale_session_sync() -> Temporal {
+        possibly(fn(s: State) { s.outcome == RefusedStaleSession && !s.pinned })
+    }
+
+    fn can_switch_session_cleanly() -> Temporal {
+        possibly(fn(s: State) {
+            s.edge_scope == ScopeB && !s.pinned && s.intent == Idle && s.outcome == SwitchedSession
+        })
+    }
+}
+
+model edge_cell_commitments {
+    const MAX_SEQ = 2;
+    const ALLOW_ROLLBACK = false;
+    const SKIP_CHAIN_LINK = false;
+    const IGNORE_SCOPE_MATCH = false;
+    const DROP_STICKY_REBASE = false;
+    const CHECK_PINNED_INSTEAD_OF_HEAD_EPOCH = false;
+    const SKIP_CLEAR_ON_SWITCH = false;
+    const SKIP_GEN_CHECK = false;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::edge_root_on_chain,
+        State::edge_scope_bound,
+        State::stale_intent_flagged_rebase,
+        State::session_switch_clears_pending,
+        State::edge_gen_matches_session,
+    ];
+    step_properties = [State::edge_monotonic_anchor, State::sticky_rebase_preserved];
+    deadlock = false;
+}
+
+model edge_cell_commitments_paths {
+    ..edge_cell_commitments;
+    properties = [
+        State::can_pin_and_stage,
+        State::can_sync_and_retire,
+        State::can_noop_sync,
+        State::can_flag_rebase_on_policy_change,
+        State::can_revert_policy_keeping_rebase,
+        State::can_flag_rebase_on_epoch_change,
+        State::can_refuse_rollback,
+        State::can_refuse_fork,
+        State::can_refuse_cross_scope,
+        State::can_refuse_stale_session_sync,
+        State::can_switch_session_cleanly,
+    ];
+}
+
+model rollback_accepted {
+    ..edge_cell_commitments;
+    const ALLOW_ROLLBACK = true;
+    expect = step_property(State::edge_monotonic_anchor);
+}
+
+model fork_accepted {
+    ..edge_cell_commitments;
+    const SKIP_CHAIN_LINK = true;
+    expect = invariant(State::edge_root_on_chain);
+}
+
+model cross_scope_accepted {
+    ..edge_cell_commitments;
+    const IGNORE_SCOPE_MATCH = true;
+    expect = invariant(State::edge_scope_bound);
+}
+
+model sticky_rebase_dropped_on_policy_revert {
+    ..edge_cell_commitments;
+    const DROP_STICKY_REBASE = true;
+    expect = step_property(State::sticky_rebase_preserved);
+}
+
+model pinned_epoch_checked_instead_of_head {
+    ..edge_cell_commitments;
+    const CHECK_PINNED_INSTEAD_OF_HEAD_EPOCH = true;
+    expect = invariant(State::stale_intent_flagged_rebase);
+}
+
+model session_switch_leaks_intent {
+    ..edge_cell_commitments;
+    const SKIP_CLEAR_ON_SWITCH = true;
+    expect = invariant(State::session_switch_clears_pending);
+}
+
+model inflight_sync_resurrects_switched_session {
+    ..edge_cell_commitments;
+    const SKIP_GEN_CHECK = true;
+    expect = invariant(State::edge_gen_matches_session);
+}

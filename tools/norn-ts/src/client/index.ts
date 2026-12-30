@@ -1069,5 +1069,37 @@ export type { CapacityGoal, DecisionCertificate, DecisionResult } from "./decisi
 export type { RowCount } from "../v2/brand.ts"
 export { wasmLocalCell } from "./local-cell.ts"
 export type { CapabilityToken, CellWasm, Explanation, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
+export {
+  EDGE_CHAIN_STEP_DOMAIN,
+  EDGE_COMMITMENT_DOMAIN,
+  EDGE_STORAGE_ENVELOPE_DOMAIN,
+  EdgeCellCommitmentClient,
+  EdgeSyncError,
+  createIndexedDbCommitmentStorage,
+  createMemoryCommitmentStorage,
+  createWebStorageCommitmentAdapter,
+  deriveChainRootHex,
+  deriveCommitmentDigestHex,
+  edgeCommitmentStorageKey,
+  sha256Hex,
+} from "./edge-commitments.ts"
+export type {
+  EdgeCellCommitmentClientOptions,
+  EdgeCommitment,
+  EdgeCommitmentHeader,
+  EdgeCommitmentIdentity,
+  EdgeCommitmentIndexedDbFactory,
+  EdgeCommitmentStorage,
+  EdgeStorageAuthenticator,
+  EdgeSyncDelta,
+  EdgeSyncErrorCode,
+  LocalCellDelta,
+  OptimisticIntent,
+  StageOptimisticIntentRequest,
+  SyncAdvanceReport,
+  SyncAdvanceRequest,
+  SyncSuffixStep,
+  WebStorageLike,
+} from "./edge-commitments.ts"
 export type { Settlement } from "../v2/hooks.ts"
 export * from "./impact.ts"

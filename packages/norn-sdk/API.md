@@ -29,6 +29,20 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Decoded`](../../tools/norn-ts/src/client/index.ts#L37) | TypeAlias | `` { readonly ok: true; readonly value: V } \| { readonly ok: false; readonly pointer: string; readonly expected: string } `` |
 | [`Digest`](src/perform.ts#L10) | TypeAlias | `` `sha256:${string}` `` |
 | [`DispatchOptions`](src/perform.ts#L185) | Interface | Optional fields: `signal`. |
+| [`EDGE_CHAIN_STEP_DOMAIN`](../../tools/norn-ts/src/client/edge-commitments.ts#L4) | Variable | — |
+| [`EDGE_COMMITMENT_DOMAIN`](../../tools/norn-ts/src/client/edge-commitments.ts#L3) | Variable | — |
+| [`EDGE_STORAGE_ENVELOPE_DOMAIN`](../../tools/norn-ts/src/client/edge-commitments.ts#L5) | Variable | — |
+| [`EdgeCellCommitmentClient`](../../tools/norn-ts/src/client/edge-commitments.ts#L845) | Class | — |
+| [`EdgeCellCommitmentClientOptions`](../../tools/norn-ts/src/client/edge-commitments.ts#L190) | Interface | Optional fields: `storage`, `storageKey`, `identity`, `localCell`, `storageAuthenticator`. |
+| [`EdgeCommitment`](../../tools/norn-ts/src/client/edge-commitments.ts#L59) | Interface | Required fields: `commitmentDigest`. |
+| [`EdgeCommitmentHeader`](../../tools/norn-ts/src/client/edge-commitments.ts#L50) | Interface | Required fields: `epoch`, `commitSeq`, `chainRoot`, `stateRoot`, `policyHash`. |
+| [`EdgeCommitmentIdentity`](../../tools/norn-ts/src/client/edge-commitments.ts#L43) | Interface | Required fields: `cellId`, `scopeKey`, `recipient`. |
+| [`EdgeCommitmentIndexedDbFactory`](../../tools/norn-ts/src/client/edge-commitments.ts#L182) | Interface | Required fields: `open`. |
+| [`EdgeCommitmentStorage`](../../tools/norn-ts/src/client/edge-commitments.ts#L131) | Interface | Required fields: `load`, `save`, `remove`. |
+| [`EdgeStorageAuthenticator`](../../tools/norn-ts/src/client/edge-commitments.ts#L138) | Interface | Required fields: `sign`, `verify`. |
+| [`EdgeSyncDelta`](../../tools/norn-ts/src/client/edge-commitments.ts#L108) | Interface | Required fields: `commitSeq`, `cellDelta`. Optional fields: `stateRoot`. |
+| [`EdgeSyncError`](../../tools/norn-ts/src/client/edge-commitments.ts#L32) | Class | — |
+| [`EdgeSyncErrorCode`](../../tools/norn-ts/src/client/edge-commitments.ts#L11) | TypeAlias | — |
 | [`EffectExitLike`](src/perform.ts#L155) | TypeAlias | `` \| { readonly _tag: "Success"; readonly value: A } \| { readonly _tag: "Failure"; readonly cause: unknown } `` |
 | [`EffectLike`](src/perform.ts#L168) | Interface | Optional fields: `_A`, `_E`, `_R`. |
 | [`EffectRuntimeLike`](src/perform.ts#L160) | Interface | Required fields: `runPromiseExit`. |
@@ -80,6 +94,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`LoadedState`](../../tools/norn-ts/src/client/index.ts#L420) | TypeAlias | `` Exclude<ObjectState<Row>, { readonly status: "loading" }> `` |
 | [`LocalActionMsg`](../../tools/norn-ts/src/client/local-cell.ts#L5) | Interface | Required fields: `actionId`, `ids`, `input`, `idempotencyKey`. |
 | [`LocalCell`](../../tools/norn-ts/src/client/local-cell.ts#L51) | Interface | Required fields: `preflight`, `explain`, `apply`. |
+| [`LocalCellDelta`](../../tools/norn-ts/src/client/edge-commitments.ts#L98) | Interface | Required fields: `scopeKey`, `baseVersion`, `version`. Optional fields: `rows`, `consumed`, `nowMs`. |
 | [`LocalPreflight`](../../tools/norn-ts/src/client/local-cell.ts#L31) | Interface | Required fields: `canRun`, `refusal`, `maskedFields`, `revealPrompt`, `optimisticPreview`. |
 | [`MAX_RECEIPT_SUMMARY_BYTES`](src/perform.ts#L8) | Variable | — |
 | [`MAX_TELEMETRY_BUFFER`](src/telemetry.ts#L7) | Variable | — |
@@ -104,6 +119,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ObjectQueryWire`](../../tools/norn-ts/src/client/http.ts#L20) | Interface | Optional fields: `limit`, `sort`, `filter`, `after`. |
 | [`ObjectState`](../../tools/norn-ts/src/client/index.ts#L407) | TypeAlias | — |
 | [`OpenedReview`](../../tools/norn-ts/src/client/review.ts#L54) | TypeAlias | `` Reviewed \| Blocked `` |
+| [`OptimisticIntent`](../../tools/norn-ts/src/client/edge-commitments.ts#L85) | Interface | Required fields: `intentId`, `actionId`, `payloadDigest`, `baseCommitSeq`, `baseEpoch`, `basePolicyHash`, `rebaseRequired`. Optional fields: `optimisticPreview`, `preflight`. |
 | [`OutputRef`](src/perform.ts#L30) | Interface | Required fields: `name`, `digest`, `mediaType`, `sizeBytes`. |
 | [`PendingDecision`](../../tools/norn-ts/src/v2/hooks.ts#L99) | Interface | Required fields: `id`, `expiresAtMs`. |
 | [`Performer`](src/perform.ts#L148) | Interface | Required fields: `id`, `version`, `manifest`, `run`. |
@@ -139,9 +155,13 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Settlement`](../../tools/norn-ts/src/v2/hooks.ts#L115) | TypeAlias | — |
 | [`SocketLike`](src/live.ts#L67) | Interface | Required fields: `readyState`. Optional fields: `protocol`, `binaryType`. |
 | [`SortKey`](../../tools/norn-ts/src/client/index.ts#L433) | Interface | Required fields: `property`. Optional fields: `direction`. |
+| [`StageOptimisticIntentRequest`](../../tools/norn-ts/src/client/edge-commitments.ts#L74) | Interface | Required fields: `intentId`, `actionId`, `payloadDigest`. Optional fields: `actionMsg`, `token`, `nowMs`, `optimisticPreview`. |
 | [`SubmitOptions`](../../tools/norn-ts/src/v2/hooks.ts#L110) | Interface | Optional fields: `idempotencyKey`, `openResult`. |
 | [`SubmitResult`](../../tools/norn-ts/src/v2/hooks.ts#L104) | TypeAlias | — |
 | [`SuccessOutcome`](src/perform.ts#L61) | Interface | Required fields: `outputManifest`, `outputs`, `summary`. |
+| [`SyncAdvanceReport`](../../tools/norn-ts/src/client/edge-commitments.ts#L122) | Interface | Required fields: `anchor`, `retiredIntentIds`, `rebaseRequiredIntentIds`, `carryForwardIntentIds`, `pending`. |
+| [`SyncAdvanceRequest`](../../tools/norn-ts/src/client/edge-commitments.ts#L115) | Interface | Required fields: `suffix`, `serverHead`. Optional fields: `delta`. |
+| [`SyncSuffixStep`](../../tools/norn-ts/src/client/edge-commitments.ts#L64) | Interface | Required fields: `commitSeq`, `epoch`, `prevChainRoot`, `nextChainRoot`, `nextStateRoot`. Optional fields: `ackedIntentId`. |
 | [`TelemetryEvent`](src/telemetry.ts#L15) | Interface | Required fields: `event`, `timestampMs`, `scopeHash`, `actorKind`, `resourceHash`, `bytes`, `latencyMs`, `peerCount`. Optional fields: `principalHash`, `refusalCode`, `mode`. |
 | [`TelemetryEventKind`](src/telemetry.ts#L9) | TypeAlias | `` \| "connector.event" \| "action.committed" \| "action.refused" `` |
 | [`TelemetryFetch`](src/telemetry.ts#L37) | TypeAlias | — |
@@ -149,6 +169,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ViewKey`](../../tools/norn-ts/src/client/index.ts#L239) | TypeAlias | `` { [K in TextColumn<Row>]: Readonly<Pick<Row, K> & Partial<Pick<Row, TextColumn<Row>>>> }[TextColumn<Row>] `` |
 | [`ViewRead`](../../tools/norn-ts/src/client/index.ts#L230) | Interface | Required fields: `viewId`, `rowCounts`, `limit`, `decode`. |
 | [`ViewToReveal`](../../tools/norn-ts/src/client/index.ts#L244) | Interface | Required fields: `read`. Optional fields: `key`. |
+| [`WebStorageLike`](../../tools/norn-ts/src/client/edge-commitments.ts#L144) | Interface | Required fields: `getItem`, `setItem`, `removeItem`. |
 | [`acceptReview`](../../tools/norn-ts/src/client/review.ts#L151) | Function | `` Promise<ReviewCommit> `` |
 | [`actionCaller`](../../tools/norn-ts/src/client/index.ts#L319) | Variable | — |
 | [`appendForecastHistory`](../../tools/norn-ts/src/client/forecast-history.ts#L164) | Function | `` ReadonlyArray<ForecastHistoryEvent> `` |
@@ -162,11 +183,14 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`confirmedFacts`](../../tools/norn-ts/src/client/review.ts#L63) | Function | — |
 | [`createCompositeTelemetrySink`](src/telemetry.ts#L92) | Function | `` TelemetrySink `` |
 | [`createHttpTransport`](../../tools/norn-ts/src/client/http.ts#L93) | Function | `` NornTransport `` |
+| [`createIndexedDbCommitmentStorage`](../../tools/norn-ts/src/client/edge-commitments.ts#L735) | Function | `` EdgeCommitmentStorage `` |
+| [`createMemoryCommitmentStorage`](../../tools/norn-ts/src/client/edge-commitments.ts#L708) | Function | `` EdgeCommitmentStorage `` |
 | [`createNornClient`](../../tools/norn-ts/src/client/index.ts#L583) | Function | `` NornClient `` |
 | [`createNornEventSink`](src/telemetry.ts#L236) | Function | `` NornEventSink `` |
 | [`createPerformerRegistry`](src/perform.ts#L339) | Function | `` PerformerRegistry `` |
 | [`createPostHogSink`](src/telemetry.ts#L210) | Function | `` TelemetrySink `` |
 | [`createTelemetryEvent`](src/telemetry.ts#L54) | Function | `` TelemetryEvent `` |
+| [`createWebStorageCommitmentAdapter`](../../tools/norn-ts/src/client/edge-commitments.ts#L723) | Function | `` EdgeCommitmentStorage `` |
 | [`decodeEnvelope`](../../tools/norn-ts/src/client/wire.ts#L215) | Function | `` ObjectEnvelope \| null `` |
 | [`decodeField`](../../tools/norn-ts/src/client/index.ts#L89) | Function | `` Decoded<unknown> `` |
 | [`decodePage`](../../tools/norn-ts/src/client/wire.ts#L248) | Function | `` EnvelopePage \| null `` |
@@ -176,6 +200,9 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`decodeRefusal`](../../tools/norn-ts/src/client/wire.ts#L126) | Function | `` Refusal `` |
 | [`defineEffectPerformer`](src/perform.ts#L225) | Function | `` Performer<I, O> `` |
 | [`definePerformer`](src/perform.ts#L214) | Function | `` Performer<I, O> `` |
+| [`deriveChainRootHex`](../../tools/norn-ts/src/client/edge-commitments.ts#L402) | Function | `` Promise<string> `` |
+| [`deriveCommitmentDigestHex`](../../tools/norn-ts/src/client/edge-commitments.ts#L425) | Function | `` Promise<string> `` |
+| [`edgeCommitmentStorageKey`](../../tools/norn-ts/src/client/edge-commitments.ts#L387) | Function | `` string `` |
 | [`evaluateForecastHistory`](../../tools/norn-ts/src/client/forecast-history.ts#L196) | Function | `` ForecastHistoryReport `` |
 | [`formatNornTelemetryBatch`](src/telemetry.ts#L141) | Function | `` string `` |
 | [`formatPostHogBatch`](src/telemetry.ts#L120) | Function | `` string `` |
@@ -197,6 +224,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`recordCapacity`](../../tools/norn-ts/src/client/live-forecast.ts#L19) | Function | `` Promise<ForecastHistoryReport> `` |
 | [`revealed`](../../tools/norn-ts/src/v2/hooks.ts#L60) | Variable | — |
 | [`reviewEvidence`](../../tools/norn-ts/src/client/review.ts#L126) | Function | `` Promise<ReviewAnswer> `` |
+| [`sha256Hex`](../../tools/norn-ts/src/client/edge-commitments.ts#L394) | Function | `` Promise<string> `` |
 | [`trackCapacity`](../../tools/norn-ts/src/client/live-forecast.ts#L72) | Function | `` () => void `` |
 | [`validImpactProjection`](../../tools/norn-ts/src/client/impact.ts#L71) | Function | `` boolean `` |
 | [`viewQuery`](../../tools/norn-ts/src/client/index.ts#L267) | Variable | — |

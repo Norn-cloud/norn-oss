@@ -36,6 +36,49 @@ impl Cell {
             .map(Self)
             .map_err(JsError::from)
     }
+
+    #[wasm_bindgen(js_name = pinCommitment)]
+    pub fn pin_commitment(&mut self, commitment_json: &str) -> Result<String, JsError> {
+        self.0
+            .pin_commitment_json(commitment_json)
+            .map_err(JsError::from)
+    }
+
+    #[wasm_bindgen(js_name = pinnedCommitment)]
+    pub fn pinned_commitment(&self) -> Result<String, JsError> {
+        self.0.pinned_commitment_json().map_err(JsError::from)
+    }
+
+    #[wasm_bindgen(js_name = stageOptimisticIntent)]
+    pub fn stage_optimistic_intent(&mut self, request_json: &str) -> Result<String, JsError> {
+        self.0
+            .stage_optimistic_intent_json(request_json)
+            .map_err(JsError::from)
+    }
+
+    #[wasm_bindgen(js_name = pendingIntents)]
+    pub fn pending_intents(&self) -> Result<String, JsError> {
+        self.0.pending_intents_json().map_err(JsError::from)
+    }
+
+    #[wasm_bindgen(js_name = verifyAndAdvanceCommitment)]
+    pub fn verify_and_advance_commitment(&mut self, request_json: &str) -> Result<String, JsError> {
+        self.0
+            .verify_and_advance_commitment_json(request_json)
+            .map_err(JsError::from)
+    }
+
+    #[wasm_bindgen(js_name = discardPendingIntent)]
+    pub fn discard_pending_intent(&mut self, intent_id: &str) -> Result<String, JsError> {
+        self.0
+            .discard_pending_intent_json(intent_id)
+            .map_err(JsError::from)
+    }
+
+    #[wasm_bindgen(js_name = clearOnSessionSwitch)]
+    pub fn clear_on_session_switch(&mut self) {
+        self.0.clear_on_session_switch();
+    }
 }
 
 #[wasm_bindgen(js_name = loadSnapshot)]

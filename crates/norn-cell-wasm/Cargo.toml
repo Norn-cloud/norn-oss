@@ -10,7 +10,6 @@ autotests = false
 [lib]
 path = "src/lib.rs"
 test = false
-doctest = false
 
 [features]
 conformance = []
@@ -36,6 +35,10 @@ norn-cell = { path = "../norn-cell" }
 [[test]]
 name = "local_cell"
 path = "tests/local_cell.rs"
+
+[[test]]
+name = "edge_commitments"
+path = "tests/edge_commitments.rs"
 
 [lints]
 workspace = true
