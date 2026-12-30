@@ -154,7 +154,7 @@ export const openAccount = Norn.action(business, {
       Norn.refuseIf(E.or(E.eq(E.len(E.trim(ctx.input.code)), 0), E.eq(E.len(E.trim(ctx.input.display_name)), 0)), MissingValue),
       Norn.refuseIf(!ctx.owner.active, Inactive),
     ],
-    write: { account: {
+    write: { owner: { keeps_ledger: true }, account: {
       owner: ctx.owner, resource_code: ctx.input.code, display_name: ctx.input.display_name, class: ctx.input.class, quantity: nil, balance: nil, unit: null,
       currency: ctx.input.currency, currency_code: ctx.input.currency, valuation_method: null, active: true,
     } },
@@ -230,7 +230,7 @@ export const openFirstPeriod = Norn.action(business, {
       Norn.refuseIf(!ctx.owner.active || E.eq(E.len(E.trim(ctx.input.code)), 0), MissingValue),
       Norn.refuseIf(ctx.input.starts_at >= ctx.input.ends_at || ctx.input.first_day > ctx.input.last_day, PeriodOrder),
     ],
-    write: { owner: { keeps_books: true, keeps_ledger: true }, period: {
+    write: { owner: { keeps_books: true }, period: {
       code: ctx.input.code, owner_code: ctx.owner.code, previous_code: "", starts_at: ctx.input.starts_at, ends_at: ctx.input.ends_at,
       first_day: ctx.input.first_day, last_day: ctx.input.last_day, timezone: ctx.input.timezone, closed: false, next_closed: false, pay_open: 0, closed_by: null,
       reopened_because: "", owner: ctx.owner,

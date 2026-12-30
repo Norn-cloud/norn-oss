@@ -697,7 +697,8 @@
      "invoice": "i1",
      "owner": "client",
      "issuer": "shop",
-     "card": "g1"
+     "card": "g1",
+     "tax": "c0bfee3916a597205489f5f6e9e6eb5e"
     },
     "input": {
      "code": "g1",
@@ -891,7 +892,7 @@
    "input": {
     "ids": {
      "credit_line": "338881498ba558a3bd526c481b1d1975",
-     "credit_tax": "9e2559a0c8572d458f200e5c853636de",
+     "earlier": "i1",
      "original_tax": "c0bfee3916a597205489f5f6e9e6eb5e",
      "billed_line": "49816bbd3586b7947c7a5d5c2c367aee",
      "goods_return": "r1",
@@ -1025,7 +1026,7 @@
    "input": {
     "ids": {
      "credit_line": "f88f3f968696af750172365827dbedda",
-     "credit_tax": "c9ce9b00724b62c1f5dcc47296cf7eb2",
+     "earlier": "i1",
      "original_tax": "c0bfee3916a597205489f5f6e9e6eb5e",
      "billed_line": "49816bbd3586b7947c7a5d5c2c367aee",
      "goods_return": "r1",
@@ -1054,7 +1055,8 @@
      "invoice": "i1",
      "owner": "client",
      "issuer": "shop",
-     "card": "g2"
+     "card": "g2",
+     "tax": "c0bfee3916a597205489f5f6e9e6eb5e"
     },
     "input": {
      "code": "g2",
@@ -1867,7 +1869,7 @@
      "draft_code": "y8",
      "code": "y8",
      "kind": "credit_note",
-     "invoice_date": "2027-01-02",
+     "invoice_date": "2027-01-03",
      "due_date": "2027-02-01",
      "buyer_reference": "",
      "order_code": "",
@@ -1943,30 +1945,95 @@
     }
    },
    "expect": {
-    "assertReceipt": true
+    "refusalCode": "business.rows_wrong"
    }
   },
   {
    "op": "action",
-   "actionId": "business.issue_credit_note",
-   "idempotencyKey": "51-issue_credit_note",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "51-draft_invoice",
    "actor": {
-    "userId": "boss",
+    "userId": "clerk",
     "roles": [
      "owner"
     ]
    },
    "input": {
     "ids": {
-     "credit_tax": "f377b87a47a8eb2a8c8ea1f3edc88dd2",
-     "original_tax": "d756bf280bb4b30d9ee1a216efb400a1",
-     "invoice": "y8",
-     "original": "x1"
+     "invoice": "y9",
+     "creditor": "client",
+     "debtor": "shop"
     },
-    "input": {}
+    "input": {
+     "draft_code": "y9",
+     "code": "y9",
+     "kind": "credit_note",
+     "invoice_date": "2027-01-03",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "so",
+     "corrects_code": "i1",
+     "returns_code": "r1",
+     "currency": "USD",
+     "net_total": "2.00",
+     "tax_total": "0.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
+       "tax_position": 1,
+       "kind": "item",
+       "item_code": "cup",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "1",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "1.00",
+       "tax_category": "Z",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      },
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
+       "tax_position": 1,
+       "kind": "item",
+       "item_code": "ring",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "1",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "1.00",
+       "tax_category": "Z",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "Z",
+       "rate_bps": 0,
+       "base": "2.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": ""
+      }
+     ]
+    }
    },
    "expect": {
-    "refusalCode": "business.more_than_agreed"
+    "refusalCode": "business.rows_wrong"
    }
   },
   {
@@ -2406,7 +2473,7 @@
    "input": {
     "ids": {
      "credit_line": "8560d0094bccb5f408c2015b83ea9962",
-     "credit_tax": "5b4dc549483b7b54ad28e38844033053",
+     "earlier": "i5",
      "original_tax": "6a0ed8bea8cbb1f5b639ea67c5a52710",
      "billed_line": "f1f63550e1dfd3b5dc1c4cdd51c91be7",
      "goods_return": "r5",
@@ -2501,7 +2568,7 @@
    "input": {
     "ids": {
      "credit_line": "c90c28d5293831f3bb3ecdead5c33f24",
-     "credit_tax": "6412135064e836d7be15bf4d9d89600f",
+     "earlier": "i5",
      "original_tax": "6a0ed8bea8cbb1f5b639ea67c5a52710",
      "billed_line": "f1f63550e1dfd3b5dc1c4cdd51c91be7",
      "goods_return": "r5",
@@ -2596,7 +2663,7 @@
    "input": {
     "ids": {
      "credit_line": "7cbee79bc02341216e1721787accf308",
-     "credit_tax": "736bc988a75d8bb90ae32bba60cd14a3",
+     "earlier": "i5",
      "original_tax": "6a0ed8bea8cbb1f5b639ea67c5a52710",
      "billed_line": "f1f63550e1dfd3b5dc1c4cdd51c91be7",
      "goods_return": "r5",
@@ -2691,7 +2758,7 @@
    "input": {
     "ids": {
      "credit_line": "826aec8a7f7e0255e6636abfdcccae22",
-     "credit_tax": "609cca8d02b8363e032913d56945edfc",
+     "earlier": "i6",
      "original_tax": "2174a66027c94d43bb3f51c74e62aee1",
      "billed_line": "f4cb9333e3987496e246bdfe04a0204b",
      "goods_return": "r5",
@@ -2786,7 +2853,7 @@
    "input": {
     "ids": {
      "credit_line": "f6451361096f9f50a05dd8c33f07386d",
-     "credit_tax": "5f03eec3bfda2b3b01949498babb4286",
+     "earlier": "z2",
      "original_tax": "6a0ed8bea8cbb1f5b639ea67c5a52710",
      "billed_line": "f1f63550e1dfd3b5dc1c4cdd51c91be7",
      "goods_return": "r5",
@@ -3164,7 +3231,7 @@
    "input": {
     "ids": {
      "credit_line": "294c7421cf0597fc0976804c0267565c",
-     "credit_tax": "5c45159ec328576b358787ac702851d0",
+     "earlier": "i7",
      "original_tax": "f3ac0a70dbb8c6cf4c82f99f943e3ce9",
      "billed_line": "24f121fd18b2992a0c0b4c5d3714fee3",
      "goods_return": "r6",
@@ -3549,7 +3616,8 @@
      "invoice": "i10",
      "owner": "client",
      "issuer": "shop",
-     "card": "g9"
+     "card": "g9",
+     "tax": "916aea0e302f406c3941b6bb17e799f9"
     },
     "input": {
      "code": "g9",
@@ -4633,7 +4701,7 @@
    "input": {
     "ids": {
      "credit_line": "d601ea5148b7f8846fbbbaae05337638",
-     "credit_tax": "4a7177e15069b627cbb22128b007fae6",
+     "earlier": "i8",
      "original_tax": "bf1d051a4db3c454c6a900ff93368535",
      "billed_line": "5ad2ad7eeac10f3bee32afe5f921a272",
      "goods_return": "r7",
@@ -4728,7 +4796,7 @@
    "input": {
     "ids": {
      "credit_line": "4a2caff55a7b7e26a9002f55f730f2e7",
-     "credit_tax": "a02767bc47007e97501ca18358415f12",
+     "earlier": "i9",
      "original_tax": "406255461bceaa37badf49a05260da5a",
      "billed_line": "3fcfc16cd94797ffb7eee646a1199899",
      "goods_return": "r8",
@@ -4774,6 +4842,1846 @@
     "fields": {
      "credited_amount": 120
     }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_order",
+   "idempotencyKey": "125-request_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "soa",
+     "provider": "shop",
+     "receiver": "client"
+    },
+    "input": {
+     "code": "soa",
+     "kind": "sale",
+     "due_at": "2089-01-01T00:00:00Z",
+     "currency": "USD",
+     "total": "200.00",
+     "lines": [
+      {
+       "arrived": "0",
+       "item_code": "cup",
+       "quantity": "2",
+       "unit": "{piece}",
+       "unit_price": "100",
+       "currency": "USD",
+       "amount": "200.00",
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.promise_order",
+   "idempotencyKey": "126-promise_order",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "soa"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.deliver_sale",
+   "idempotencyKey": "127-deliver_sale",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "soa",
+     "stock": "cups",
+     "provider": "shop",
+     "receiver": "client",
+     "line": "289528872e70794adc38f09e2c3147fa",
+     "movement": "da"
+    },
+    "input": {
+     "happened_at": null,
+     "code": "da",
+     "quantity": "1"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.deliver_sale",
+   "idempotencyKey": "128-deliver_sale",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "soa",
+     "stock": "cups",
+     "provider": "shop",
+     "receiver": "client",
+     "line": "289528872e70794adc38f09e2c3147fa",
+     "movement": "db"
+    },
+    "input": {
+     "happened_at": null,
+     "code": "db",
+     "quantity": "1"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "129-draft_invoice",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "ia",
+     "creditor": "shop",
+     "debtor": "client"
+    },
+    "input": {
+     "draft_code": "ia",
+     "code": "ia",
+     "kind": "invoice",
+     "invoice_date": "2027-01-02",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "soa",
+     "corrects_code": "",
+     "returns_code": "",
+     "currency": "USD",
+     "net_total": "100.00",
+     "tax_total": "0.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "289528872e70794adc38f09e2c3147fa",
+       "tax_position": 1,
+       "kind": "item",
+       "item_code": "cup",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "100",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "100.00",
+       "tax_category": "Z",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "Z",
+       "rate_bps": 0,
+       "base": "100.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": ""
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_order_invoice",
+   "idempotencyKey": "130-issue_order_invoice",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "ia",
+     "order": "soa"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "131-draft_invoice",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "ib",
+     "creditor": "shop",
+     "debtor": "client"
+    },
+    "input": {
+     "draft_code": "ib",
+     "code": "ib",
+     "kind": "invoice",
+     "invoice_date": "2027-01-02",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "soa",
+     "corrects_code": "",
+     "returns_code": "",
+     "currency": "USD",
+     "net_total": "100.00",
+     "tax_total": "0.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "289528872e70794adc38f09e2c3147fa",
+       "tax_position": 1,
+       "kind": "item",
+       "item_code": "cup",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "100",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "100.00",
+       "tax_category": "Z",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "Z",
+       "rate_bps": 0,
+       "base": "100.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": ""
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_order_invoice",
+   "idempotencyKey": "132-issue_order_invoice",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "ib",
+     "order": "soa"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_return",
+   "idempotencyKey": "133-request_return",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "289528872e70794adc38f09e2c3147fa",
+     "order": "soa",
+     "provider": "client",
+     "receiver": "shop",
+     "goods_return": "ra",
+     "item": "cup"
+    },
+    "input": {
+     "code": "ra",
+     "quantity": "1",
+     "reason": "unwanted",
+     "wanted": "refund",
+     "amount": "100.00",
+     "due_at": "2089-01-01T00:00:00Z"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_return",
+   "idempotencyKey": "134-approve_return",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "ra"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_return",
+   "idempotencyKey": "135-request_return",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "289528872e70794adc38f09e2c3147fa",
+     "order": "soa",
+     "provider": "client",
+     "receiver": "shop",
+     "goods_return": "rb",
+     "item": "cup"
+    },
+    "input": {
+     "code": "rb",
+     "quantity": "1",
+     "reason": "unwanted",
+     "wanted": "refund",
+     "amount": "100.00",
+     "due_at": "2089-01-01T00:00:00Z"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_return",
+   "idempotencyKey": "136-approve_return",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "rb"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_return",
+   "idempotencyKey": "137-receive_return",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "ra",
+     "line": "289528872e70794adc38f09e2c3147fa",
+     "original": "da",
+     "stock": "cups",
+     "provider": "client",
+     "receiver": "shop",
+     "movement": "mra"
+    },
+    "input": {
+     "happened_at": null,
+     "code": "mra",
+     "quantity": "1",
+     "condition": "good"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_return",
+   "idempotencyKey": "138-receive_return",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "rb",
+     "line": "289528872e70794adc38f09e2c3147fa",
+     "original": "db",
+     "stock": "cups",
+     "provider": "client",
+     "receiver": "shop",
+     "movement": "mrb"
+    },
+    "input": {
+     "happened_at": null,
+     "code": "mrb",
+     "quantity": "1",
+     "condition": "good"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "139-draft_invoice",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "ka",
+     "creditor": "client",
+     "debtor": "shop"
+    },
+    "input": {
+     "draft_code": "ka",
+     "code": "ka",
+     "kind": "credit_note",
+     "invoice_date": "2027-01-03",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "soa",
+     "corrects_code": "ia",
+     "returns_code": "ra",
+     "currency": "USD",
+     "net_total": "50.00",
+     "tax_total": "0.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
+       "tax_position": 1,
+       "kind": "item",
+       "item_code": "cup",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "50.000000",
+       "discount": "0.00",
+       "currency": "USD",
+       "amount": "50.00",
+       "tax_category": "Z",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "Z",
+       "rate_bps": 0,
+       "base": "50.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": ""
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_return_credit",
+   "idempotencyKey": "140-issue_return_credit",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "credit_line": "429bc7463b09b68ecb91d73f1287aa87",
+     "earlier": "ia",
+     "original_tax": "ea4d8e352a08ef1c57dd7a58087a124f",
+     "billed_line": "7ff0990c1b4256dba516fe7c4afaba55",
+     "goods_return": "ra",
+     "invoice": "ka",
+     "original": "ia"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "141-draft_invoice",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "kb",
+     "creditor": "client",
+     "debtor": "shop"
+    },
+    "input": {
+     "draft_code": "kb",
+     "code": "kb",
+     "kind": "credit_note",
+     "invoice_date": "2027-01-03",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "soa",
+     "corrects_code": "ib",
+     "returns_code": "rb",
+     "currency": "USD",
+     "net_total": "50.00",
+     "tax_total": "0.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
+       "tax_position": 1,
+       "kind": "item",
+       "item_code": "cup",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "50.000000",
+       "discount": "0.00",
+       "currency": "USD",
+       "amount": "50.00",
+       "tax_category": "Z",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "Z",
+       "rate_bps": 0,
+       "base": "50.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": ""
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_return_credit",
+   "idempotencyKey": "142-issue_return_credit",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "credit_line": "fc8354e436be89f4bf65ef54a70c87f9",
+     "earlier": "ib",
+     "original_tax": "75509a1730f8bef2e784de57c41b98a9",
+     "billed_line": "83fe115c071a48e5906f1e3294905f8e",
+     "goods_return": "rb",
+     "invoice": "kb",
+     "original": "ib"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "143-draft_invoice",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "kc",
+     "creditor": "client",
+     "debtor": "shop"
+    },
+    "input": {
+     "draft_code": "kc",
+     "code": "kc",
+     "kind": "credit_note",
+     "invoice_date": "2027-01-03",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "soa",
+     "corrects_code": "ia",
+     "returns_code": "rb",
+     "currency": "USD",
+     "net_total": "50.00",
+     "tax_total": "0.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
+       "tax_position": 1,
+       "kind": "charge",
+       "item_code": "cup",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "50.00",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "50.00",
+       "tax_category": "Z",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "Z",
+       "rate_bps": 0,
+       "base": "50.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": ""
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_return_credit",
+   "idempotencyKey": "144-issue_return_credit",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "credit_line": "65c5e69ec11fc77c13c1d455a8cc98ca",
+     "earlier": "ia",
+     "original_tax": "ea4d8e352a08ef1c57dd7a58087a124f",
+     "billed_line": "7ff0990c1b4256dba516fe7c4afaba55",
+     "goods_return": "rb",
+     "invoice": "kc",
+     "original": "ia"
+    },
+    "input": {}
+   },
+   "expect": {
+    "refusalCode": "business.not_returnable"
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "145-draft_invoice",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "kd",
+     "creditor": "client",
+     "debtor": "shop"
+    },
+    "input": {
+     "draft_code": "kd",
+     "code": "kd",
+     "kind": "credit_note",
+     "invoice_date": "2027-01-03",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "soa",
+     "corrects_code": "ia",
+     "returns_code": "ra",
+     "currency": "USD",
+     "net_total": "50.00",
+     "tax_total": "0.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
+       "tax_position": 1,
+       "kind": "charge",
+       "item_code": "cup",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "50.00",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "50.00",
+       "tax_category": "Z",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "Z",
+       "rate_bps": 0,
+       "base": "50.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": ""
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_return_credit",
+   "idempotencyKey": "146-issue_return_credit",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "credit_line": "6c4c75cded97a51b924879145a4cc9fb",
+     "earlier": "ka",
+     "original_tax": "ea4d8e352a08ef1c57dd7a58087a124f",
+     "billed_line": "7ff0990c1b4256dba516fe7c4afaba55",
+     "goods_return": "ra",
+     "invoice": "kd",
+     "original": "ia"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "147-draft_invoice",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "ke",
+     "creditor": "client",
+     "debtor": "shop"
+    },
+    "input": {
+     "draft_code": "ke",
+     "code": "ke",
+     "kind": "credit_note",
+     "invoice_date": "2027-01-03",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "soa",
+     "corrects_code": "ib",
+     "returns_code": "rb",
+     "currency": "USD",
+     "net_total": "50.00",
+     "tax_total": "0.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
+       "tax_position": 1,
+       "kind": "charge",
+       "item_code": "cup",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "50.00",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "50.00",
+       "tax_category": "Z",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "Z",
+       "rate_bps": 0,
+       "base": "50.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": ""
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_return_credit",
+   "idempotencyKey": "148-issue_return_credit",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "credit_line": "9d6d6cfd4c378fa72dc8464a6c0ad7cc",
+     "earlier": "kb",
+     "original_tax": "75509a1730f8bef2e784de57c41b98a9",
+     "billed_line": "83fe115c071a48e5906f1e3294905f8e",
+     "goods_return": "rb",
+     "invoice": "ke",
+     "original": "ib"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_order",
+   "idempotencyKey": "149-request_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "soe",
+     "provider": "shop",
+     "receiver": "client"
+    },
+    "input": {
+     "code": "soe",
+     "kind": "sale",
+     "due_at": "2089-01-01T00:00:00Z",
+     "currency": "USD",
+     "total": "100.00",
+     "lines": [
+      {
+       "arrived": "0",
+       "item_code": "cup",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "100",
+       "currency": "USD",
+       "amount": "100.00",
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.promise_order",
+   "idempotencyKey": "150-promise_order",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "soe"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.deliver_sale",
+   "idempotencyKey": "151-deliver_sale",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "soe",
+     "stock": "cups",
+     "provider": "shop",
+     "receiver": "client",
+     "line": "c0d079fa81fd73899ad32cd783184322",
+     "movement": "de"
+    },
+    "input": {
+     "happened_at": null,
+     "code": "de",
+     "quantity": "1"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "152-draft_invoice",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "ie",
+     "creditor": "shop",
+     "debtor": "client"
+    },
+    "input": {
+     "draft_code": "ie",
+     "code": "ie",
+     "kind": "invoice",
+     "invoice_date": "2027-01-02",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "soe",
+     "corrects_code": "",
+     "returns_code": "",
+     "currency": "USD",
+     "net_total": "100.00",
+     "tax_total": "0.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "c0d079fa81fd73899ad32cd783184322",
+       "tax_position": 1,
+       "kind": "item",
+       "item_code": "cup",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "100",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "100.00",
+       "tax_category": "Z",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "Z",
+       "rate_bps": 0,
+       "base": "100.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": ""
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_order_invoice",
+   "idempotencyKey": "153-issue_order_invoice",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "ie",
+     "order": "soe"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_return",
+   "idempotencyKey": "154-request_return",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "c0d079fa81fd73899ad32cd783184322",
+     "order": "soe",
+     "provider": "client",
+     "receiver": "shop",
+     "goods_return": "re",
+     "item": "cup"
+    },
+    "input": {
+     "code": "re",
+     "quantity": "1",
+     "reason": "unwanted",
+     "wanted": "replacement",
+     "amount": "100.00",
+     "due_at": "2089-01-01T00:00:00Z"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.approve_return",
+   "idempotencyKey": "155-approve_return",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "re"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.receive_return",
+   "idempotencyKey": "156-receive_return",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "goods_return": "re",
+     "line": "c0d079fa81fd73899ad32cd783184322",
+     "original": "de",
+     "stock": "cups",
+     "provider": "client",
+     "receiver": "shop",
+     "movement": "mre"
+    },
+    "input": {
+     "happened_at": null,
+     "code": "mre",
+     "quantity": "1",
+     "condition": "good"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.request_order",
+   "idempotencyKey": "157-request_order",
+   "actor": {
+    "userId": "seller",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "sne",
+     "provider": "shop",
+     "receiver": "client"
+    },
+    "input": {
+     "code": "sne",
+     "kind": "sale",
+     "due_at": "2089-01-01T00:00:00Z",
+     "currency": "USD",
+     "total": "80.00",
+     "lines": [
+      {
+       "arrived": "0",
+       "item_code": "cup",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "80",
+       "currency": "USD",
+       "amount": "80.00",
+       "delivered": "0",
+       "refused": "0",
+       "cancelled": "0",
+       "returned": "0"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.promise_order",
+   "idempotencyKey": "158-promise_order",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "order": "sne"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.settle_with_order",
+   "idempotencyKey": "159-settle_with_order",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "billed_line": "c1e4e5a5f37b7fb60b94890c3e7c1326",
+     "goods_return": "re",
+     "replacement": "sne",
+     "original": "ie"
+    },
+    "input": {
+     "quantity": "1"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "160-draft_invoice",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "kf",
+     "creditor": "client",
+     "debtor": "shop"
+    },
+    "input": {
+     "draft_code": "kf",
+     "code": "kf",
+     "kind": "credit_note",
+     "invoice_date": "2027-01-03",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "soe",
+     "corrects_code": "ie",
+     "returns_code": "re",
+     "currency": "USD",
+     "net_total": "20.00",
+     "tax_total": "0.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
+       "tax_position": 1,
+       "kind": "charge",
+       "item_code": "cup",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "20.00",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "20.00",
+       "tax_category": "Z",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "Z",
+       "rate_bps": 0,
+       "base": "20.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": ""
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_return_credit",
+   "idempotencyKey": "161-issue_return_credit",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "credit_line": "b9c9025c36d4ab331cb07d32d4b313fd",
+     "earlier": "ie",
+     "original_tax": "061ca9a2f6691336e1d06fe0160ad794",
+     "billed_line": "c1e4e5a5f37b7fb60b94890c3e7c1326",
+     "goods_return": "re",
+     "invoice": "kf",
+     "original": "ie"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.release_replacement",
+   "idempotencyKey": "162-release_replacement",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "billed_line": "c1e4e5a5f37b7fb60b94890c3e7c1326",
+     "replacement": "sne",
+     "goods_return": "re",
+     "original": "ie"
+    },
+    "input": {
+     "amount": "80"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Return",
+   "id": "re",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "settled_quantity": 1,
+     "covered": 0
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "163-draft_invoice",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "kg",
+     "creditor": "client",
+     "debtor": "shop"
+    },
+    "input": {
+     "draft_code": "kg",
+     "code": "kg",
+     "kind": "credit_note",
+     "invoice_date": "2027-01-03",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "soe",
+     "corrects_code": "ie",
+     "returns_code": "re",
+     "currency": "USD",
+     "net_total": "80.00",
+     "tax_total": "0.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
+       "tax_position": 1,
+       "kind": "charge",
+       "item_code": "cup",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "80.00",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "80.00",
+       "tax_category": "Z",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "Z",
+       "rate_bps": 0,
+       "base": "80.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": ""
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_return_credit",
+   "idempotencyKey": "164-issue_return_credit",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "credit_line": "8d99d62d632fd7f3ab03767ad91618aa",
+     "earlier": "kf",
+     "original_tax": "061ca9a2f6691336e1d06fe0160ad794",
+     "billed_line": "c1e4e5a5f37b7fb60b94890c3e7c1326",
+     "goods_return": "re",
+     "invoice": "kg",
+     "original": "ie"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "get_object",
+   "type": "business.Return",
+   "id": "re",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "fields": {
+     "credited": 100
+    }
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "165-draft_invoice",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "iv",
+     "creditor": "shop",
+     "debtor": "client"
+    },
+    "input": {
+     "draft_code": "iv",
+     "code": "iv",
+     "kind": "invoice",
+     "invoice_date": "2027-01-02",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "",
+     "corrects_code": "",
+     "returns_code": "",
+     "currency": "USD",
+     "net_total": "150.00",
+     "tax_total": "14.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
+       "tax_position": 1,
+       "kind": "item",
+       "item_code": "cup",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "100",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "100.00",
+       "tax_category": "S",
+       "tax_rate_bps": 1400,
+       "books_as": "goods"
+      },
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
+       "tax_position": 2,
+       "kind": "item",
+       "item_code": "",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "50",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "50.00",
+       "tax_category": "O",
+       "tax_rate_bps": 0,
+       "books_as": "stored_value"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "S",
+       "rate_bps": 1400,
+       "base": "100.00",
+       "amount": "14.00",
+       "currency": "USD",
+       "exemption_reason": ""
+      },
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 2,
+       "category": "O",
+       "rate_bps": 0,
+       "base": "50.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": "voucher"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_invoice",
+   "idempotencyKey": "166-issue_invoice",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "iv"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.record_payment",
+   "idempotencyKey": "167-record_payment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "account": "bank",
+     "provider": "client",
+     "receiver": "shop",
+     "payment": "mv"
+    },
+    "input": {
+     "occurred_at": null,
+     "code": "mv",
+     "amount": "164",
+     "is_refund": false,
+     "method": "transfer",
+     "source_ref": "mv"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.apply_payment",
+   "idempotencyKey": "168-apply_payment",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "payment": "mv",
+     "invoice": "iv",
+     "allocation": "av"
+    },
+    "input": {
+     "code": "av",
+     "amount": "164"
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.draft_invoice",
+   "idempotencyKey": "169-draft_invoice",
+   "actor": {
+    "userId": "clerk",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "invoice": "nv",
+     "creditor": "client",
+     "debtor": "shop"
+    },
+    "input": {
+     "draft_code": "nv",
+     "code": "nv",
+     "kind": "credit_note",
+     "invoice_date": "2027-01-02",
+     "due_date": "2027-02-01",
+     "buyer_reference": "",
+     "order_code": "",
+     "corrects_code": "iv",
+     "returns_code": "",
+     "currency": "USD",
+     "net_total": "50.00",
+     "tax_total": "0.00",
+     "lines": [
+      {
+       "returned": "0",
+       "credited": "0",
+       "exchanged": "0",
+       "order_line": "",
+       "tax_position": 1,
+       "kind": "charge",
+       "item_code": "",
+       "description": "x",
+       "quantity": "1",
+       "unit": "{piece}",
+       "unit_price": "50",
+       "discount": "0",
+       "currency": "USD",
+       "amount": "50.00",
+       "tax_category": "O",
+       "tax_rate_bps": 0,
+       "books_as": "goods"
+      }
+     ],
+     "taxes": [
+      {
+       "credited": "0",
+       "credited_tax": "0",
+       "tax_position": 1,
+       "category": "O",
+       "rate_bps": 0,
+       "base": "50.00",
+       "amount": "0.00",
+       "currency": "USD",
+       "exemption_reason": "voucher"
+      }
+     ]
+    }
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_credit_note",
+   "idempotencyKey": "170-issue_credit_note",
+   "actor": {
+    "userId": "boss",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "credit_tax": "ce1ad84b9e2af2c0df48003e1a2258ca",
+     "original_tax": "a1b98d14a6554587d15ee5adb7586ed9",
+     "invoice": "nv",
+     "original": "iv"
+    },
+    "input": {}
+   },
+   "expect": {
+    "assertReceipt": true
+   }
+  },
+  {
+   "op": "action",
+   "actionId": "business.issue_card",
+   "idempotencyKey": "171-issue_card",
+   "actor": {
+    "userId": "keeper",
+    "roles": [
+     "owner"
+    ]
+   },
+   "input": {
+    "ids": {
+     "line": "08146905d3d9fb4b4294e35fed7f817a",
+     "invoice": "iv",
+     "owner": "client",
+     "issuer": "shop",
+     "card": "gv",
+     "tax": "a1b98d14a6554587d15ee5adb7586ed9"
+    },
+    "input": {
+     "code": "gv",
+     "display_name": "Card",
+     "usable_until": "2089-01-01T00:00:00Z"
+    }
+   },
+   "expect": {
+    "refusalCode": "business.more_than_open"
    }
   }
  ]

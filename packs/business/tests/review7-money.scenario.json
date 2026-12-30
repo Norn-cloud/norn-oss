@@ -6,7 +6,7 @@
   {
    "op": "action",
    "actionId": "business.add_party",
-   "idempotencyKey": "125-add_party",
+   "idempotencyKey": "172-add_party",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -30,7 +30,7 @@
   {
    "op": "action",
    "actionId": "business.add_party",
-   "idempotencyKey": "126-add_party",
+   "idempotencyKey": "173-add_party",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -54,7 +54,7 @@
   {
    "op": "action",
    "actionId": "business.add_party",
-   "idempotencyKey": "127-add_party",
+   "idempotencyKey": "174-add_party",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -78,7 +78,7 @@
   {
    "op": "action",
    "actionId": "business.add_party",
-   "idempotencyKey": "128-add_party",
+   "idempotencyKey": "175-add_party",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -102,7 +102,7 @@
   {
    "op": "action",
    "actionId": "business.add_place",
-   "idempotencyKey": "129-add_place",
+   "idempotencyKey": "176-add_place",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -127,7 +127,7 @@
   {
    "op": "action",
    "actionId": "business.add_item",
-   "idempotencyKey": "130-add_item",
+   "idempotencyKey": "177-add_item",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -152,7 +152,7 @@
   {
    "op": "action",
    "actionId": "business.add_item",
-   "idempotencyKey": "131-add_item",
+   "idempotencyKey": "178-add_item",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -177,7 +177,7 @@
   {
    "op": "action",
    "actionId": "business.open_cash_account",
-   "idempotencyKey": "132-open_cash_account",
+   "idempotencyKey": "179-open_cash_account",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -203,7 +203,7 @@
   {
    "op": "action",
    "actionId": "business.open_cash_account",
-   "idempotencyKey": "133-open_cash_account",
+   "idempotencyKey": "180-open_cash_account",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -229,7 +229,7 @@
   {
    "op": "action",
    "actionId": "business.open_stock",
-   "idempotencyKey": "134-open_stock",
+   "idempotencyKey": "181-open_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -257,7 +257,7 @@
   {
    "op": "action",
    "actionId": "business.open_stock",
-   "idempotencyKey": "135-open_stock",
+   "idempotencyKey": "182-open_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -285,7 +285,7 @@
   {
    "op": "action",
    "actionId": "business.open_stock",
-   "idempotencyKey": "136-open_stock",
+   "idempotencyKey": "183-open_stock",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -313,7 +313,7 @@
   {
    "op": "action",
    "actionId": "business.record_payment",
-   "idempotencyKey": "137-record_payment",
+   "idempotencyKey": "184-record_payment",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -343,7 +343,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "138-draft_invoice",
+   "idempotencyKey": "185-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -412,7 +412,7 @@
   {
    "op": "action",
    "actionId": "business.issue_invoice",
-   "idempotencyKey": "139-issue_invoice",
+   "idempotencyKey": "186-issue_invoice",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -432,7 +432,7 @@
   {
    "op": "action",
    "actionId": "business.draft_invoice",
-   "idempotencyKey": "140-draft_invoice",
+   "idempotencyKey": "187-draft_invoice",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -501,7 +501,7 @@
   {
    "op": "action",
    "actionId": "business.issue_credit_note",
-   "idempotencyKey": "141-issue_credit_note",
+   "idempotencyKey": "188-issue_credit_note",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -510,8 +510,8 @@
    },
    "input": {
     "ids": {
-     "credit_tax": "1bb1d5d59216822b5633d93e1963464a",
-     "original_tax": "c009f3e39affc523957780bff3c7a40a",
+     "credit_tax": "be115cbf87fd2180090badc4c96f576a",
+     "original_tax": "206a41d784be2d61d234012295ab281e",
      "invoice": "n1",
      "original": "s1"
     },
@@ -524,7 +524,7 @@
   {
    "op": "action",
    "actionId": "business.request_payout",
-   "idempotencyKey": "142-request_payout",
+   "idempotencyKey": "189-request_payout",
    "actor": {
     "userId": "clerk",
     "roles": [
@@ -554,7 +554,7 @@
   {
    "op": "action",
    "actionId": "business.approve_payout",
-   "idempotencyKey": "143-approve_payout",
+   "idempotencyKey": "190-approve_payout",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -574,7 +574,7 @@
   {
    "op": "action",
    "actionId": "business.pay_bill",
-   "idempotencyKey": "144-pay_bill",
+   "idempotencyKey": "191-pay_bill",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -605,7 +605,7 @@
   {
    "op": "action",
    "actionId": "business.undo_bill_payment",
-   "idempotencyKey": "145-undo_bill_payment",
+   "idempotencyKey": "192-undo_bill_payment",
    "actor": {
     "userId": "boss",
     "roles": [
@@ -634,7 +634,7 @@
   {
    "op": "action",
    "actionId": "business.record_outside",
-   "idempotencyKey": "146-record_outside",
+   "idempotencyKey": "193-record_outside",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -665,7 +665,7 @@
   {
    "op": "action",
    "actionId": "business.record_outside",
-   "idempotencyKey": "147-record_outside",
+   "idempotencyKey": "194-record_outside",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -696,7 +696,7 @@
   {
    "op": "action",
    "actionId": "business.match_record",
-   "idempotencyKey": "148-match_record",
+   "idempotencyKey": "195-match_record",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -717,7 +717,7 @@
   {
    "op": "action",
    "actionId": "business.match_record",
-   "idempotencyKey": "149-match_record",
+   "idempotencyKey": "196-match_record",
    "actor": {
     "userId": "keeper",
     "roles": [
@@ -738,7 +738,7 @@
   {
    "op": "action",
    "actionId": "business.match_record",
-   "idempotencyKey": "150-match_record",
+   "idempotencyKey": "197-match_record",
    "actor": {
     "userId": "keeper",
     "roles": [

@@ -1149,7 +1149,7 @@
    "input": {
     "ids": {
      "credit_line": "0715f0660214a9ec2357f732c7b99c43",
-     "credit_tax": "55294bfc5b8cbc1eb4df7413b2949035",
+     "earlier": "i1",
      "original_tax": "c0bfee3916a597205489f5f6e9e6eb5e",
      "billed_line": "49816bbd3586b7947c7a5d5c2c367aee",
      "goods_return": "r1",
@@ -1244,7 +1244,7 @@
    "input": {
     "ids": {
      "credit_line": "0c83e02795d16f19b94ef72cf5a16446",
-     "credit_tax": "99c73b06e618597f66df648f72273a27",
+     "earlier": "i1",
      "original_tax": "c0bfee3916a597205489f5f6e9e6eb5e",
      "billed_line": "2c2f0503f2361e9b7d73a8dfd16e6ee6",
      "goods_return": "r1",
@@ -1406,7 +1406,7 @@
    "input": {
     "ids": {
      "credit_line": "74419946841130aa0204536171f97750",
-     "credit_tax": "768c432402ca9b937a73dd3f779e534c",
+     "earlier": "i1",
      "original_tax": "c0bfee3916a597205489f5f6e9e6eb5e",
      "billed_line": "49816bbd3586b7947c7a5d5c2c367aee",
      "goods_return": "r1",
@@ -1784,7 +1784,7 @@
    "input": {
     "ids": {
      "credit_line": "78a0bbe062feebf27b27940ed0c251b3",
-     "credit_tax": "15c6b664afc87ba088a1c543bf06a6e5",
+     "earlier": "i3",
      "original_tax": "3b00dbf23d80f933cbbe5b676eee0f81",
      "billed_line": "72136e0b608ab855ca8cad506707c0a7",
      "goods_return": "ta",
@@ -1962,7 +1962,7 @@
    "input": {
     "ids": {
      "credit_line": "2176d62824904aea05ca76d392e533e9",
-     "credit_tax": "7926fed0486de509bc4501cf8e8da265",
+     "earlier": "i3",
      "original_tax": "3b00dbf23d80f933cbbe5b676eee0f81",
      "billed_line": "72136e0b608ab855ca8cad506707c0a7",
      "goods_return": "tb",

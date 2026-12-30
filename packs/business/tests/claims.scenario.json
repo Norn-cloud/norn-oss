@@ -1717,7 +1717,8 @@
      "invoice": "g",
      "owner": "client",
      "issuer": "shop",
-     "card": "c100"
+     "card": "c100",
+     "tax": "c155e89a10b22ae840d3a64603ad9253"
     },
     "input": {
      "code": "c100",
@@ -1784,7 +1785,8 @@
      "invoice": "g",
      "owner": "client",
      "issuer": "shop",
-     "card": "c50"
+     "card": "c50",
+     "tax": "c155e89a10b22ae840d3a64603ad9253"
     },
     "input": {
      "code": "c50",

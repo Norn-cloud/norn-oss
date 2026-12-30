@@ -2,7 +2,7 @@ import { E, Norn, T } from "@norn/authoring/v2"
 import { Actor, business, Code, Inactive, Key, MissingValue, Name } from "./base.ts"
 import { BookValue } from "./books.ts"
 import { CashAccount, NotEnoughMoney, NotPaired, Payment, ShiftOpen, TooMuchMoney, WrongParties } from "./cash.ts"
-import { Allocation, Applied, Invoice, InvoiceLine, MoreThanOpen, NotUsable, PartiesDiffer, PaysAnotherOrder } from "./invoices.ts"
+import { Allocation, Applied, Invoice, InvoiceLine, InvoiceTax, MoreThanOpen, NotUsable, PartiesDiffer, PaysAnotherOrder } from "./invoices.ts"
 import { Party } from "./parties.ts"
 
 const noDebt = E.dec("0.00")
@@ -163,7 +163,7 @@ export const NotSold = Norn.refusal(business, { code: "not_sold", status: "preco
 
 export const issueCard = Norn.action(business, {
   id: "issue_card",
-  pins: { line: InvoiceLine, invoice: Invoice, owner: Party, issuer: Party },
+  pins: { line: InvoiceLine, tax: InvoiceTax, invoice: Invoice, owner: Party, issuer: Party },
   produces: { card: StoredValue },
   input: { code: Key, display_name: Name, usable_until: T.instant() },
   refusal: [MissingValue, NotSold, MoreThanOpen],
@@ -172,8 +172,8 @@ export const issueCard = Norn.action(business, {
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || ctx.input.usable_until <= ctx.now || !ctx.owner.active, MissingValue),
       Norn.refuseIf(ctx.invoice.status !== "issued", NotSold),
       Norn.refuseIf(ctx.invoice.kind !== "invoice" || ctx.line.document.code !== ctx.invoice.code || ctx.line.document.issuer_code !== ctx.invoice.issuer_code || ctx.line.document.draft_code !== ctx.invoice.draft_code ||
-        ctx.line.books_as !== "stored_value" || ctx.line.kind === "allowance" || ctx.invoice.creditor.code !== ctx.issuer.code || ctx.invoice.settled_amount !== ctx.invoice.amount, NotSold),
-      Norn.refuseIf(ctx.line.amount > E.dec("1000000000.00") || ctx.line.credited + ctx.line.exchanged > noDebt || ctx.invoice.credited_amount + ctx.invoice.exchanged + ctx.invoice.cards_value + ctx.line.amount > ctx.invoice.net_total + ctx.invoice.credited_tax, MoreThanOpen),
+        ctx.tax.document.code !== ctx.invoice.code || ctx.tax.document.issuer_code !== ctx.invoice.issuer_code || ctx.tax.document.draft_code !== ctx.invoice.draft_code || ctx.tax.tax_position !== ctx.line.tax_position || ctx.line.books_as !== "stored_value" || ctx.line.kind === "allowance" || ctx.invoice.creditor.code !== ctx.issuer.code || ctx.invoice.settled_amount !== ctx.invoice.amount, NotSold),
+      Norn.refuseIf(ctx.line.amount > E.dec("1000000000.00") || ctx.line.credited + ctx.line.exchanged > noDebt || ctx.tax.credited + ctx.line.amount > ctx.tax.base || ctx.invoice.credited_amount + ctx.invoice.exchanged + ctx.invoice.cards_value + ctx.line.amount > ctx.invoice.net_total + ctx.invoice.credited_tax, MoreThanOpen),
     ],
     write: { line: { exchanged: ctx.line.amount }, invoice: { cards_value: E.min(ctx.invoice.cards_value + ctx.line.amount, E.dec("10000000000.00")) }, card: {
       owner: ctx.owner, issuer: ctx.issuer, resource_code: ctx.input.code, display_name: ctx.input.display_name, kind: "gift_card", quantity: E.min(E.round(ctx.line.amount, 6, "half_even"), E.dec("1000000000.000000")),

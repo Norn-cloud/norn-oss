@@ -824,7 +824,7 @@
    "input": {
     "ids": {
      "credit_line": "711bdbe9afd435f311245d804e274e86",
-     "credit_tax": "35b37cfd24f6945964b73c4c59de6299",
+     "earlier": "i1",
      "original_tax": "56f7b32cc5be0134d990bb6f3bf6d45f",
      "billed_line": "00458baef3611ade7d2d06756b16b85e",
      "goods_return": "r1",
@@ -1002,7 +1002,7 @@
    "input": {
     "ids": {
      "credit_line": "6269e7808456b6e4673676912cc7ff77",
-     "credit_tax": "f036e8e7cd6f05968350d8d850a15e05",
+     "earlier": "i1",
      "original_tax": "56f7b32cc5be0134d990bb6f3bf6d45f",
      "billed_line": "00458baef3611ade7d2d06756b16b85e",
      "goods_return": "r2",
@@ -1380,7 +1380,7 @@
    "input": {
     "ids": {
      "credit_line": "a90e9140a4750e0687f923f45b6fd180",
-     "credit_tax": "cec32374b22502c92e63a60b6256ec79",
+     "earlier": "i3",
      "original_tax": "f517fe265bcb4a3efcab7ac45b9fc69a",
      "billed_line": "78e286a20ebc00b9deba8c7076bac6cc",
      "goods_return": "ta",
@@ -1475,7 +1475,7 @@
    "input": {
     "ids": {
      "credit_line": "cc453ee3c3f4e783a19c4d9a921ac972",
-     "credit_tax": "a91815e715bd196a50fd167c87d7c1d3",
+     "earlier": "i3",
      "original_tax": "f517fe265bcb4a3efcab7ac45b9fc69a",
      "billed_line": "78e286a20ebc00b9deba8c7076bac6cc",
      "goods_return": "ta",
@@ -1653,7 +1653,7 @@
    "input": {
     "ids": {
      "credit_line": "b939adbe760b7c3333be53313e339ef8",
-     "credit_tax": "7009eba550624565aedffe6bc9a272e2",
+     "earlier": "i3",
      "original_tax": "f517fe265bcb4a3efcab7ac45b9fc69a",
      "billed_line": "78e286a20ebc00b9deba8c7076bac6cc",
      "goods_return": "tb",
@@ -1748,7 +1748,7 @@
    "input": {
     "ids": {
      "credit_line": "c3d39c2a2cc9dd18cc874b5e881e87ba",
-     "credit_tax": "8ef09298b3cfbdcedad08cb93c41eff8",
+     "earlier": "i3",
      "original_tax": "f517fe265bcb4a3efcab7ac45b9fc69a",
      "billed_line": "78e286a20ebc00b9deba8c7076bac6cc",
      "goods_return": "tb",
@@ -1926,7 +1926,7 @@
    "input": {
     "ids": {
      "credit_line": "0a4af46b28ff5ec8cdba31b6a8d3e347",
-     "credit_tax": "4a1364f63bcfd882cebaaf3d6d146656",
+     "earlier": "i3",
      "original_tax": "f517fe265bcb4a3efcab7ac45b9fc69a",
      "billed_line": "78e286a20ebc00b9deba8c7076bac6cc",
      "goods_return": "tc",
@@ -3196,7 +3196,8 @@
      "invoice": "v1",
      "owner": "client",
      "issuer": "shop",
-     "card": "g1"
+     "card": "g1",
+     "tax": "162794c52f02357fdc30d21a5cf28fab"
     },
     "input": {
      "code": "g1",

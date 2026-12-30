@@ -1596,7 +1596,8 @@
      "invoice": "v1",
      "owner": "client",
      "issuer": "firm",
-     "card": "g1"
+     "card": "g1",
+     "tax": "391bb55bb05c3cb82b8d9b3378cac63e"
     },
     "input": {
      "code": "g1",
@@ -1674,7 +1675,8 @@
      "invoice": "v1",
      "owner": "client",
      "issuer": "firm",
-     "card": "g1"
+     "card": "g1",
+     "tax": "391bb55bb05c3cb82b8d9b3378cac63e"
     },
     "input": {
      "code": "g1",
@@ -1702,7 +1704,8 @@
      "invoice": "v1",
      "owner": "client",
      "issuer": "firm",
-     "card": "g2"
+     "card": "g2",
+     "tax": "391bb55bb05c3cb82b8d9b3378cac63e"
     },
     "input": {
      "code": "g2",
@@ -1730,7 +1733,8 @@
      "invoice": "v2",
      "owner": "client",
      "issuer": "firm",
-     "card": "g2"
+     "card": "g2",
+     "tax": "e74cfedb8663f0458dfc77b21499515e"
     },
     "input": {
      "code": "g2",

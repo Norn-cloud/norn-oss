@@ -733,7 +733,7 @@
    "input": {
     "ids": {
      "credit_line": "93cbdc9c2546f808995cd238f83845ec",
-     "credit_tax": "65b26f4dd58b401d15feb02a7803c57a",
+     "earlier": "i1",
      "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r1",
@@ -828,7 +828,7 @@
    "input": {
     "ids": {
      "credit_line": "b2332c9e18d298c77c9b9e65f653a523",
-     "credit_tax": "4171bb3263205e7195a377e1395985a4",
+     "earlier": "i1",
      "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r1",
@@ -1560,7 +1560,7 @@
    "input": {
     "ids": {
      "credit_line": "7eac25867f713310790a48fd1d65958f",
-     "credit_tax": "c838bcfa745e1d3bc218f0cab28ebfb6",
+     "earlier": "i1",
      "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r2",
@@ -1655,7 +1655,7 @@
    "input": {
     "ids": {
      "credit_line": "7ca871d8f75c06fbdc228d88fa94ecf8",
-     "credit_tax": "4b1092bc976fc7361e33db37389d108a",
+     "earlier": "i1",
      "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r2",
@@ -1768,7 +1768,7 @@
    "input": {
     "ids": {
      "credit_line": "59cff3281053a147202668aa9adc6f68",
-     "credit_tax": "3ef12db9cd82cf9247653622882587e4",
+     "earlier": "n3",
      "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r2",
@@ -1888,7 +1888,7 @@
    "input": {
     "ids": {
      "credit_line": "b7b952146e013575a055299d1772e860",
-     "credit_tax": "61535c8e2ae86895543c5f7e949ed8cc",
+     "earlier": "n3",
      "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r2",
@@ -1980,13 +1980,13 @@
        "exchanged": "0",
        "order_line": "",
        "tax_position": 1,
-       "kind": "item",
+       "kind": "charge",
        "item_code": "cup",
        "description": "cup",
-       "quantity": "2",
+       "quantity": "1",
        "unit": "{piece}",
-       "unit_price": "5.000000",
-       "discount": "0.00",
+       "unit_price": "10.00",
+       "discount": "0",
        "currency": "USD",
        "amount": "10.00",
        "tax_category": "S",
@@ -2026,7 +2026,7 @@
    "input": {
     "ids": {
      "credit_line": "f35876f1eec44c8305dc9f860c5af079",
-     "credit_tax": "12ac7ee2e9ea0eececa9461179747385",
+     "earlier": "n3",
      "original_tax": "bdbbe34e85f3a40c9f6398ec3b963d65",
      "billed_line": "6755649649d8770fc8ffe168d16c4816",
      "goods_return": "r2",
