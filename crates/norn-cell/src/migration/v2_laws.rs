@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
-use norn_ir::{ArtifactEnvelope, InterfaceName, Invariant, ObjectTypeName, RuntimeValue};
+use norn_ir::{
+    ArtifactEnvelope, InterfaceName, Invariant, ObjectTypeDef, ObjectTypeName, PropertyTypeName,
+    RuntimeValue,
+};
 use norn_kernel::FactKey;
 use norn_kernel::action_commit::v2_row_laws::{
     RowRead, RowSettings, actions_decide_every_write, evaluate_row_law, needs_only_the_record,
@@ -161,10 +164,43 @@ fn only_adds_optional_properties(previous: &Model, candidate: &Model, name: &str
         })
 }
 
-fn each_saved_object<E: SqlEngine>(
+fn without_markings(def: &ObjectTypeDef) -> ObjectTypeDef {
+    let mut def = def.clone();
+    def.markings.clear();
+    for property in &mut def.properties {
+        property.markings.clear();
+    }
+    def
+}
+
+fn only_changes_markings(previous: &Model, candidate: &Model, name: &str) -> bool {
+    let (Ok(after), Ok(chain)) = (candidate.query_contract(name), candidate.chain(name)) else {
+        return false;
+    };
+    let shared = |model: &Model, name: &PropertyTypeName| {
+        model
+            .property_types()
+            .iter()
+            .find(|known| known.name == *name)
+            .cloned()
+    };
+    interfaces_unchanged(previous, candidate, &after.interfaces)
+        && after
+            .referenced_property_types
+            .iter()
+            .all(|name| shared(previous, name) == shared(candidate, name))
+        && chain.iter().all(|owner| {
+            let (Ok(old), Ok(new)) = (previous.def(owner), candidate.def(owner)) else {
+                return false;
+            };
+            without_markings(old) == without_markings(new)
+        })
+}
+
+fn each_saved_id<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     name: &str,
-    mut visit: impl FnMut(&str, Result<ObjectRecord, CellError>) -> Result<(), CellError>,
+    mut visit: impl FnMut(&str) -> Result<(), CellError>,
 ) -> Result<(), CellError> {
     let root = reader
         .model()
@@ -183,14 +219,36 @@ fn each_saved_object<E: SqlEngine>(
         for values in rows {
             let row = SqlRow(values);
             let (world, id): (String, String) = (row.get(0)?, row.get(1)?);
-            if world == crate::MAIN_WORLD
-                && let Some(object) = reader.authoritative_object(&world, name, &id).transpose()
-            {
-                visit(&id, object)?;
+            if world == crate::MAIN_WORLD {
+                visit(&id)?;
             }
             cursor = Some(InvariantScanCursor { world, id });
         }
     }
+}
+
+fn each_saved_object<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    name: &str,
+    mut visit: impl FnMut(&str, Result<ObjectRecord, CellError>) -> Result<(), CellError>,
+) -> Result<(), CellError> {
+    each_saved_id(reader, name, |id| {
+        let object = reader.authoritative_object(crate::MAIN_WORLD, name, id);
+        object
+            .transpose()
+            .map_or(Ok(()), |object| visit(id, object))
+    })
+}
+
+fn count_one(checked: &mut u64, object_type: &str) -> Result<(), CellError> {
+    *checked = checked.saturating_add(1);
+    if *checked > MAX_LAW_CHECKED_OBJECTS {
+        return Err(CellError::DefinitionLawUnbounded {
+            object_type: object_type.to_owned(),
+            limit: MAX_LAW_CHECKED_OBJECTS,
+        });
+    }
+    Ok(())
 }
 
 fn decide_laws<E: SqlEngine>(
@@ -379,30 +437,36 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
     };
     let active_model = if post_backfill { candidate } else { previous };
     let reader = HostReader::new(engine, active_model);
-    let (mut checked, mut findings) = (0_u64, Vec::new());
-    for (object_type, laws) in after {
+    let is_kept = |object_type: &ObjectTypeName, laws: &Vec<RulePayloadV3>| {
         let name = object_type.as_str().to_owned();
         let tz_changed =
             previous_policy.timezones.get(object_type) != policy.timezones.get(object_type);
-        if (!post_backfill && !previous.has_type(&name))
+        (!post_backfill && !previous.has_type(&name))
             || (before.get(object_type) == Some(laws)
-                && declared(previous, &name) == declared(candidate, &name)
+                && (declared(previous, &name) == declared(candidate, &name)
+                    || only_changes_markings(previous, candidate, &name))
                 && !((settings_changed || tz_changed) && reads_settings(laws)))
             || (laws.is_empty() && only_adds_optional_properties(previous, candidate, &name))
-        {
-            continue;
+    };
+    let affected: Vec<_> = after
+        .iter()
+        .filter(|(object_type, laws)| !is_kept(object_type, laws))
+        .collect();
+    let mut counted = 0_u64;
+    for (object_type, _) in &affected {
+        let name = object_type.as_str();
+        if !reader.quarantined_object_types(name)?.contains(name) {
+            each_saved_id(&reader, name, |_| count_one(&mut counted, name))?;
         }
+    }
+    let (mut checked, mut findings) = (0_u64, Vec::new());
+    for (object_type, laws) in affected {
+        let name = object_type.as_str().to_owned();
         let settings = RowSettings::for_type(&policy, object_type, installed_at)
             .ok_or_else(|| refused(format!("no local date at install time for `{name}`")))?;
         each_saved_object(&reader, &name, |id, object| {
             let mut object = object?;
-            checked = checked.saturating_add(1);
-            if checked > MAX_LAW_CHECKED_OBJECTS {
-                return Err(CellError::DefinitionLawUnbounded {
-                    object_type: name.clone(),
-                    limit: MAX_LAW_CHECKED_OBJECTS,
-                });
-            }
+            count_one(&mut checked, &name)?;
             if !post_backfill {
                 overlay_candidate_object_values(
                     candidate,
