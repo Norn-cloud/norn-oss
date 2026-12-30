@@ -287,8 +287,7 @@ impl GovernedLaw {
             .slice
             .iter()
             .find(|entry| matches!(entry.key, SliceKey::TriggerObject))
-            .map(|entry| entry.name.clone())
-            .unwrap_or_default();
+            .map_or_else(String::new, |entry| entry.name.clone());
         let mut slice_aliases: BTreeMap<String, String> = payload
             .slice
             .iter()

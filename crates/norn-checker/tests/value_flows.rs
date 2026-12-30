@@ -159,7 +159,7 @@ fn lets(rule: &Rule) -> (Value, usize) {
         Rule::Release(marking, path, used) => {
             let release = |id: usize| {
                 json!({
-                    "id": id + 1, "ty": number(),
+                    "id": id.saturating_add(1), "ty": number(),
                     "op": {"kind": "declassify", "rule": format!("{marking}/audit"), "value": id}
                 })
             };

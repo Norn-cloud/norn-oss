@@ -5,7 +5,6 @@ use norn_ir::{
     ArtifactEnvelope, ArtifactKind, InterfaceDef, InterfaceName, Invariant, JsonValue,
     ObjectTypeName,
 };
-use serde::de::DeserializeOwned;
 
 use crate::v2_ext::EXTENSION_KEY;
 
@@ -96,8 +95,8 @@ impl Reading<'_> {
         });
     }
 
-    fn one<T: DeserializeOwned>(&mut self, place: &str, value: &JsonValue) -> Option<T> {
-        match value.decode::<T>() {
+    fn one<T>(&mut self, place: &str, read: Result<T, String>) -> Option<T> {
+        match read {
             Ok(read) => Some(read),
             Err(error) => {
                 self.miss(place, &error);
@@ -106,7 +105,12 @@ impl Reading<'_> {
         }
     }
 
-    fn each<T: DeserializeOwned>(&mut self, place: &str, value: Option<&JsonValue>) -> Vec<T> {
+    fn each<T>(
+        &mut self,
+        place: &str,
+        value: Option<&JsonValue>,
+        read: impl Fn(&JsonValue) -> Result<T, String>,
+    ) -> Vec<T> {
         let Some(value) = value else {
             return Vec::new();
         };
@@ -117,7 +121,7 @@ impl Reading<'_> {
         items
             .iter()
             .enumerate()
-            .filter_map(|(index, item)| self.one(&format!("{place}/{index}"), item))
+            .filter_map(|(index, item)| self.one(&format!("{place}/{index}"), read(item)))
             .collect()
     }
 }
@@ -214,8 +218,8 @@ impl RuleContracts {
             owner: String::new(),
             unread: Vec::new(),
         };
-        let Some(name) =
-            member(object, "name").and_then(|name| reading.one::<ObjectTypeName>("name", name))
+        let Some(name) = member(object, "name")
+            .and_then(|name| reading.one::<ObjectTypeName>("name", name.decode()))
         else {
             reading.miss("name", "the object type has no readable name");
             self.unread
@@ -226,25 +230,36 @@ impl RuleContracts {
         };
         name.as_str().clone_into(&mut reading.owner);
         let mut extends: Option<ObjectTypeName> =
-            member(object, "extends").and_then(|parent| reading.one("extends", parent));
-        let implements: Vec<InterfaceName> =
-            reading.each("implements", member(object, "implements"));
-        let invariants: Vec<Invariant> = reading.each("invariants", member(object, "invariants"));
+            member(object, "extends").and_then(|parent| reading.one("extends", parent.decode()));
+        let implements: Vec<InterfaceName> = reading.each(
+            "implements",
+            member(object, "implements"),
+            JsonValue::decode,
+        );
+        let invariants: Vec<Invariant> = reading.each(
+            "invariants",
+            member(object, "invariants"),
+            JsonValue::decode,
+        );
         let form = member(&payload, "extensions").and_then(|held| member(held, EXTENSION_KEY));
         if let Some(form) = form {
-            let mut rules: Vec<RulePayloadV3> = reading.each("laws", member(form, "laws"));
-            let ledgers: Vec<JsonValue> = reading.each("ledgers", member(form, "ledgers"));
+            let mut rules: Vec<RulePayloadV3> =
+                reading.each("laws", member(form, "laws"), JsonValue::decode);
+            let ledgers: Vec<JsonValue> =
+                reading.each("ledgers", member(form, "ledgers"), JsonValue::decode);
             for (index, ledger) in ledgers.iter().enumerate() {
                 let law = member(ledger, "law");
                 let place = format!("ledgers/{index}/law");
-                rules.extend(law.and_then(|law| reading.one::<RulePayloadV3>(&place, law)));
+                rules
+                    .extend(law.and_then(|law| reading.one::<RulePayloadV3>(&place, law.decode())));
             }
             if !rules.is_empty() {
                 self.forms.entry(name.clone()).or_default().extend(rules);
             }
             if let Some(declared) = member(form, "object") {
                 let parent = member(declared, "extends");
-                let parent = parent.and_then(|parent| reading.one("object/extends", parent));
+                let parent =
+                    parent.and_then(|parent| reading.one("object/extends", parent.decode()));
                 extends = extends.or(parent);
                 let interfaces = member(declared, "implements").cloned();
                 stated.extend(interfaces.map(|value| (name.clone(), value)));
@@ -277,7 +292,7 @@ impl RuleContracts {
             owner: owner.clone(),
             unread: Vec::new(),
         };
-        let Some(interface) = reading.one::<InterfaceDef>("interface", value) else {
+        let Some(interface) = reading.one::<InterfaceDef>("interface", value.decode()) else {
             self.unread
                 .entry(owner)
                 .or_default()
