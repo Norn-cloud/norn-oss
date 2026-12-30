@@ -46,6 +46,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
       - name: Install Effect runtime dependencies for CI scripts
         working-directory: tools/norn-ts
         run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
@@ -127,6 +128,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read # Check out the gate sources.
+      actions: read # Reuse the gate binary from passing main runs.
     env:
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: "0"
@@ -135,23 +137,53 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Restore the gate built from these sources
-        id: bin
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: norn-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**') }}
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Key the gate by its sources
+        id: gate-key
+        env:
+          GATE_OS: ${{ runner.os }}
+          GATE_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          key=$(bun scripts/ci/main-artifacts.ts gate-key \
+            --root "$PWD" \
+            --os "$GATE_OS" \
+            --arch "$GATE_ARCH" \
+            --toolchain "$RUSTUP_TOOLCHAIN")
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Fetch the gate from main
+        id: bin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          GATE_KEY: ${{ steps.gate-key.outputs.key }}
+        run: |
+          bun scripts/ci/main-artifacts.ts fetch \
+            --kind gate \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --head-sha "$GITHUB_SHA" \
+            --base-sha "$BASE_SHA" \
+            --head-repo "$HEAD_REPO" \
+            --gate-key "$GATE_KEY" \
+            --dest crates/norn-skeleton-guard/target/release/norn-gate \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
       - name: Build the gate once
-        if: steps.bin.outputs.cache-hit != 'true'
+        if: steps.bin.outputs.hit != 'true'
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-gate
-      - name: Save the gate from main
-        if: needs.plan.outputs.is_writer == 'true' && steps.bin.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: ${{ steps.bin.outputs.cache-primary-key }}
       - id: identity
         run: |
           set -euo pipefail
@@ -163,6 +195,23 @@ jobs:
           name: norn-gate-bin-${{ github.run_attempt }}
           path: crates/norn-skeleton-guard/target/release/norn-gate
           retention-days: 1
+          if-no-files-found: error
+      - name: Stage the gate from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          GATE_KEY: ${{ steps.gate-key.outputs.key }}
+        run: |
+          bun scripts/ci/main-artifacts.ts stage-gate \
+            --bin crates/norn-skeleton-guard/target/release/norn-gate \
+            --key "$GATE_KEY" \
+            --out-dir "$RUNNER_TEMP/main-norn-gate"
+      - name: Upload the gate from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: main-norn-gate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/main-norn-gate
+          retention-days: 30
           if-no-files-found: error
 
   core:
@@ -203,6 +252,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
       - name: Install Effect runtime dependencies for CI scripts
         working-directory: tools/norn-ts
         run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
@@ -242,18 +292,19 @@ jobs:
           key: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'clippy.toml', 'rustfmt.toml', 'scripts/ci/guard-suite.ts') }}
           restore-keys: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-
       - name: Use the prebuilt gate
-        if: ${{ needs.plan.outputs.docs_only != 'true' && matrix.part != 'checks' }}
+        if: ${{ matrix.part != 'checks' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: norn-gate-bin-${{ needs.gate.outputs.attempt }}
           path: crates/norn-skeleton-guard/target/release
       - name: Verify the gate from this build
-        if: ${{ needs.plan.outputs.docs_only != 'true' && matrix.part != 'checks' }}
+        if: ${{ matrix.part != 'checks' }}
         env:
           GATE_SHA: ${{ needs.gate.outputs.digest }}
         run: |
           set -euo pipefail
           printf '%s  %s\n' "$GATE_SHA" "crates/norn-skeleton-guard/target/release/norn-gate" | sha256sum --check --status
+          chmod +x crates/norn-skeleton-guard/target/release/norn-gate
       # Bind portable facts to the exact guard sources and toolchain. Never
       # restore filesystem timestamps, Cargo metadata or formatter markers.
       - name: Restore content-addressed Rust scan summaries
@@ -337,25 +388,7 @@ jobs:
             crates/norn-skeleton-guard/target/release/norn-gate.sha256
           retention-days: 7
           if-no-files-found: error
-      # Only main publishes this binary. Docs runs cannot fingerprint the full
-      # toolchain, so use a separate exact key and never restore a target tree.
-      - name: Locate the tested gate for docs-only checks
-        id: docs-gate
-        if: needs.plan.outputs.docs_only == 'true' || needs.plan.outputs.is_writer == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          lookup-only: ${{ needs.plan.outputs.is_writer == 'true' }}
-          path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'scripts/ci/guard-suite.ts') }}
-      - name: Cache the tested gate for docs-only checks
-        if: needs.plan.outputs.is_writer == 'true' && steps.gate.outcome == 'success' && steps.docs-gate.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: ${{ steps.docs-gate.outputs.cache-primary-key }}
       - name: Run docs-only checks
-        env:
-          DOCS_GATE_HIT: ${{ steps.docs-gate.outputs.cache-hit }}
         if: ${{ needs.plan.outputs.docs_only == 'true' }}
         run: |
           set -euo pipefail
@@ -367,12 +400,7 @@ jobs:
             exit 1
           fi
           norn_guard="$PWD/crates/norn-skeleton-guard/target/release/norn-gate"
-          if [[ $DOCS_GATE_HIT != true || ! -x $norn_guard ]]; then
-            echo "::notice title=docs-only guard cache miss::building norn-gate from source"
-            unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
-            rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-            cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-gate
-          fi
+          test -x "$norn_guard"
           "$norn_guard" check --root "$PWD" --base "$base_sha" --no-cargo
       - name: Save Rust scan summaries from main
         if: needs.plan.outputs.is_writer == 'true' && steps.gate.outcome == 'success' && steps.guard-facts.outputs.cache-primary-key != '' && steps.guard-facts.outputs.cache-hit != 'true'
@@ -414,6 +442,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read # Check out this commit with its history.
+      actions: read # Reuse the gate binary from passing main runs.
       id-token: write # Exchange GitHub OIDC for scoped remote compiler cache credentials.
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
@@ -473,6 +502,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
       - name: Install Effect runtime dependencies for CI scripts
         working-directory: tools/norn-ts
         run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
@@ -510,16 +540,39 @@ jobs:
             moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ env.NORN_CACHE_GROUP }}-
             ${{ matrix.task == 'checks-cell' && format('moon-2.6.8-{0}-checks-', env.NORN_CI_TOOLCHAIN) || '' }}
             ${{ matrix.task == 'native-aux' && format('moon-2.6.8-{0}-native-2-', env.NORN_CI_TOOLCHAIN) || '' }}
-      - name: Restore the tested gate for native checks
+      - name: Fetch the gate from main for native checks
         id: native-gate
         if: >-
           (matrix.task == 'native-1' && (needs.plan.outputs.selection == '' || contains(needs.plan.outputs.selection, 'scripts:runnable-status'))) ||
           matrix.task == 'native-aux' ||
           (matrix.task == 'native-2' && (needs.plan.outputs.selection == '' || contains(needs.plan.outputs.selection, 'rivet-rust:check')))
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'scripts/ci/guard-suite.ts') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GATE_OS: ${{ runner.os }}
+          GATE_ARCH: ${{ runner.arch }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          key=$(bun scripts/ci/main-artifacts.ts gate-key \
+            --root "$PWD" \
+            --os "$GATE_OS" \
+            --arch "$GATE_ARCH" \
+            --toolchain "$RUSTUP_TOOLCHAIN")
+          bun scripts/ci/main-artifacts.ts fetch \
+            --kind gate \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --head-sha "$GITHUB_SHA" \
+            --base-sha "$BASE_SHA" \
+            --head-repo "$HEAD_REPO" \
+            --gate-key "$key" \
+            --dest crates/norn-skeleton-guard/target/release/norn-gate \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
       - name: Restore pinned interop test fixtures cache
         id: interop-cache
         if: ${{ startsWith(matrix.task, 'native-') || matrix.task == 'docs' }}
@@ -530,7 +583,7 @@ jobs:
       - name: Run the task group
         id: tasks
         env:
-          NORN_NATIVE_GATE_HIT: ${{ steps.native-gate.outputs.cache-hit }}
+          NORN_NATIVE_GATE_HIT: ${{ steps.native-gate.outputs.hit }}
           NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
           NORN_MBX_BUCKET: ${{ steps.cache-creds.outputs.norn_sccache_bucket }}
           NORN_MBX_ENDPOINT: ${{ steps.cache-creds.outputs.norn_sccache_endpoint }}
@@ -768,6 +821,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
       - name: Install Effect runtime dependencies for CI scripts
         working-directory: tools/norn-ts
         run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
@@ -802,6 +856,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
       - name: Install the nearest published CLI
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1099,6 +1154,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read # Check out this commit.
+      actions: read # Reuse proof verdicts from passing main runs.
     env:
       RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
       NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
@@ -1107,6 +1163,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: norn-gate-bin-${{ needs.gate.outputs.attempt }}
@@ -1134,16 +1197,26 @@ jobs:
           echo "$RUNNER_TEMP/gate" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/verus/verus-x86-linux" >> "$GITHUB_PATH"
           echo "VERUS_Z3_PATH=$RUNNER_TEMP/verus/verus-x86-linux/z3" >> "$GITHUB_ENV"
-      - name: Key the Verus verdicts by content
-        id: key
-        run: echo "key=$(norn-gate prove --verus --print-key)" >> "$GITHUB_OUTPUT"
-      - name: Restore Verus verdicts
+      - name: Fetch proof verdicts from main
         id: verdicts
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .git/norn-guard-cache/v4/proof
-          key: norn-proofs-verus-${{ steps.key.outputs.key }}
-          restore-keys: norn-proofs-verus-
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          bun scripts/ci/main-artifacts.ts fetch \
+            --kind verus \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --head-sha "$GITHUB_SHA" \
+            --base-sha "$BASE_SHA" \
+            --head-repo "$HEAD_REPO" \
+            --dest .git/norn-guard-cache/v4/proof \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
       - name: Check for cached Verus verdicts
         id: warm
         run: |
@@ -1180,12 +1253,21 @@ jobs:
             ${{ runner.temp }}/controls.json
           retention-days: 7
           if-no-files-found: error
-      - name: Save Verus verdicts from main
-        if: needs.plan.outputs.is_writer == 'true' && steps.verdicts.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Prune Verus verdicts from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          bun scripts/ci/main-artifacts.ts prune-verdicts \
+            --report "$RUNNER_TEMP/verus.json" \
+            --proof-dir .git/norn-guard-cache/v4/proof \
+            --out-dir "$RUNNER_TEMP/proof-verdicts-verus"
+      - name: Upload Verus verdicts from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: .git/norn-guard-cache/v4/proof
-          key: ${{ steps.verdicts.outputs.cache-primary-key }}
+          name: proof-verdicts-verus-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof-verdicts-verus
+          retention-days: 30
+          if-no-files-found: error
 
   runtime_controls:
     name: runtime controls
@@ -1398,10 +1480,20 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read # Check out this commit.
+      actions: read # Reuse proof verdicts from passing main runs.
+    env:
+      NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: norn-gate-bin-${{ needs.gate.outputs.attempt }}
@@ -1430,16 +1522,26 @@ jobs:
           echo "$RUNNER_TEMP/gate" >> "$GITHUB_PATH"
           echo "$dir/solver/bin" >> "$GITHUB_PATH"
           echo "SPOCK_BIN=$dir/spock" >> "$GITHUB_ENV"
-      - name: Key the Spock verdicts by content
-        id: key
-        run: echo "key=$(norn-gate prove --spock --print-key)" >> "$GITHUB_OUTPUT"
-      - name: Restore Spock verdicts
+      - name: Fetch proof verdicts from main
         id: verdicts
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .git/norn-guard-cache/v4/proof
-          key: norn-proofs-spock-${{ steps.key.outputs.key }}
-          restore-keys: norn-proofs-spock-
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          bun scripts/ci/main-artifacts.ts fetch \
+            --kind spock \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --head-sha "$GITHUB_SHA" \
+            --base-sha "$BASE_SHA" \
+            --head-repo "$HEAD_REPO" \
+            --dest .git/norn-guard-cache/v4/proof \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
       - name: Check protocol models, prove invariants and replay traces
         run: norn-gate prove --spock --bind --json > "$RUNNER_TEMP/spock.json"
       - id: digests
@@ -1453,12 +1555,21 @@ jobs:
           path: ${{ runner.temp }}/spock.json
           retention-days: 7
           if-no-files-found: error
-      - name: Save Spock verdicts from main
-        if: needs.plan.outputs.is_writer == 'true' && steps.verdicts.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Prune Spock verdicts from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          bun scripts/ci/main-artifacts.ts prune-verdicts \
+            --report "$RUNNER_TEMP/spock.json" \
+            --proof-dir .git/norn-guard-cache/v4/proof \
+            --out-dir "$RUNNER_TEMP/proof-verdicts-spock"
+      - name: Upload Spock verdicts from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: .git/norn-guard-cache/v4/proof
-          key: ${{ steps.verdicts.outputs.cache-primary-key }}
+          name: proof-verdicts-spock-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof-verdicts-spock
+          retention-days: 30
+          if-no-files-found: error
 
   cache:
     name: cache (${{ matrix.task }})
@@ -1609,6 +1720,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
       - name: Take the gate and its terms from main
         run: |
           set -euo pipefail
@@ -1635,7 +1747,9 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Every job passed
         env:
@@ -1694,6 +1808,41 @@ jobs:
           [ "$SPOCK" = success ] || { echo "::error::spock ended $SPOCK"; exit 1; }
           [ "$ASSURANCE" = success ] || { echo "::error::assurance ended $ASSURANCE"; exit 1; }
           echo "Every task group passed"
+      - name: Check out CI helper scripts
+        if: ${{ always() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci
+            tools/norn-ts
+          sparse-checkout-cone-mode: false
+      - if: ${{ always() }}
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Install Effect runtime dependencies for CI scripts
+        if: ${{ always() }}
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Check branch cache state
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          bun scripts/ci/main-artifacts.ts check-caches \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --pr-number "$PR_NUMBER" \
+            --head-ref "$HEAD_REF" \
+            --head-repo "$HEAD_REPO"
       - name: Report plan-to-gate time
         if: ${{ always() }}
         env:
