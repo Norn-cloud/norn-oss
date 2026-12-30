@@ -84,7 +84,7 @@ export const Order = Norn.object(business, {
 })
 
 export const LinesWrong = Norn.refusal(business, { code: "lines_wrong", status: "invalid", message: "The lines must share the order's currency, start undelivered and add up to its total." })
-export const OrderNotOpen = Norn.refusal(business, { code: "order_not_open", status: "conflict", message: "This order is not in a state that allows this." })
+export const OrderNotOpen = Norn.refusal(business, { code: "order_not_open", status: "conflict", message: "The state of this order does not allow this." })
 export const OwnOrder = Norn.refusal(business, { code: "own_order", status: "permission", message: "Someone else has to approve or cancel the order you entered." })
 
 export const requestOrder = Norn.action(business, {
@@ -124,7 +124,7 @@ export const promiseOrder = Norn.action(business, {
   }),
 })
 
-export const LineMismatch = Norn.refusal(business, { code: "line_mismatch", status: "precondition", message: "This line, stock and order do not belong together." })
+export const LineMismatch = Norn.refusal(business, { code: "line_mismatch", status: "precondition", message: "Line, stock and order do not belong together." })
 export const AlreadyBilled = Norn.refusal(business, { code: "already_billed", status: "precondition", message: "This part was already billed. Issue a credit note first." })
 export const MoreThanOrdered = Norn.refusal(business, { code: "more_than_ordered", status: "precondition", message: "This is more than is still open on the line." })
 

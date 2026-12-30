@@ -54,7 +54,7 @@ export const Agreement = Norn.object(business, {
   },
 })
 
-export const AgreementNotOpen = Norn.refusal(business, { code: "agreement_not_open", status: "conflict", message: "This agreement is not in a state that allows this." })
+export const AgreementNotOpen = Norn.refusal(business, { code: "agreement_not_open", status: "conflict", message: "The state of this agreement does not allow this." })
 export const DatesReversed = Norn.refusal(business, { code: "dates_reversed", status: "invalid", message: "The end is before the start." })
 export const NotRenewable = Norn.refusal(business, { code: "not_renewable", status: "precondition", message: "A renewal keeps the parties and starts after the old agreement ends." })
 

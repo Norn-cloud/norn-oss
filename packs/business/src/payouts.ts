@@ -31,8 +31,8 @@ export const Payout = Norn.object(business, {
   },
 })
 
-export const PayoutNotOpen = Norn.refusal(business, { code: "payout_not_open", status: "conflict", message: "This payout is not in a state that allows this." })
-export const PayoutMismatch = Norn.refusal(business, { code: "payout_mismatch", status: "precondition", message: "The account, currency and parties of this payout do not belong together." })
+export const PayoutNotOpen = Norn.refusal(business, { code: "payout_not_open", status: "conflict", message: "The state of this payout does not allow this." })
+export const PayoutMismatch = Norn.refusal(business, { code: "payout_mismatch", status: "precondition", message: "Account, currency and parties of this payout do not belong together." })
 export const NamesAClaim = Norn.refusal(business, { code: "names_a_claim", status: "precondition", message: "Pay a bill, a refund or wages with the step that settles it at once, so it cannot be paid twice." })
 
 export const requestPayout = Norn.action(business, {

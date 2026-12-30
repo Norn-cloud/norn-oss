@@ -86,7 +86,7 @@ export const Production = Norn.object(business, {
   lifecycle: { states: ["open", "finished", "scrapped", "cancelled"], initial: "open", endings: { finished: "completed", scrapped: "breached_visible", cancelled: "cancelled" } },
 })
 export const WorkOpen = Norn.refusal(business, { code: "work_open", status: "precondition", message: "Confirm or drop the stated work costs first." })
-export const ProductionClosed = Norn.refusal(business, { code: "production_closed", status: "conflict", message: "This production is not in a state that allows this." })
+export const ProductionClosed = Norn.refusal(business, { code: "production_closed", status: "conflict", message: "The state of this production does not allow this." })
 export const NotThisProduct = Norn.refusal(business, { code: "not_this_product", status: "precondition", message: "This stock has another item, owner or currency." })
 export const WeightGained = Norn.refusal(business, { code: "weight_gained", status: "precondition", message: "The weights do not fit the quantities, more weight came out than went in, or a loss or another amount than planned has no reason." })
 
@@ -306,7 +306,7 @@ export const WorkCost = Norn.object(business, {
   lifecycle: { states: ["stated", "confirmed", "undone", "dropped"], initial: "stated", endings: { undone: "breached_visible", dropped: "cancelled" } },
 })
 const WorkPaid = T.decimal({ scale: 6, lo: "0.000001", hi: "10000000000.000000" })
-export const WorkDecided = Norn.refusal(business, { code: "work_decided", status: "conflict", message: "This work cost is not in a state that allows this." })
+export const WorkDecided = Norn.refusal(business, { code: "work_decided", status: "conflict", message: "The state of this work cost does not allow this." })
 export const addWorkCost = Norn.action(business, {
   id: "add_work_cost",
   pins: { production: Production },

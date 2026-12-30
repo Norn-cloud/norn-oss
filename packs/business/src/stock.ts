@@ -210,7 +210,7 @@ export const StockSlip = Norn.object(business, {
   lifecycle: { states: ["requested", "approved", "used", "cancelled"], initial: "requested", endings: { used: "completed", cancelled: "cancelled" } },
 })
 
-export const SlipNotOpen = Norn.refusal(business, { code: "slip_not_open", status: "conflict", message: "This stock slip is not in a state that allows this." })
+export const SlipNotOpen = Norn.refusal(business, { code: "slip_not_open", status: "conflict", message: "The state of this stock slip does not allow this." })
 export const SlipMismatch = Norn.refusal(business, { code: "slip_mismatch", status: "precondition", message: "The stock, parties, reason and cost of this slip do not belong together." })
 
 export const UseASale = Norn.refusal(business, { code: "use_a_sale", status: "precondition", message: "Both companies keep their books here. Use one sales order between them, so the goods leave one and arrive at the other." })

@@ -144,7 +144,7 @@ export const PayRate = Norn.object(business, {
   lifecycle: { states: ["proposed", "in_use", "ended", "rejected"], initial: "proposed", endings: { ended: "completed", rejected: "cancelled" } },
 })
 
-export const RateDecided = Norn.refusal(business, { code: "rate_decided", status: "conflict", message: "This pay rate is not in a state that allows this." })
+export const RateDecided = Norn.refusal(business, { code: "rate_decided", status: "conflict", message: "The state of this pay rate does not allow this." })
 export const RateOverlaps = Norn.refusal(business, { code: "rate_overlaps", status: "precondition", message: "An earlier rate still covers this day, or hours after this day were already accepted on this rate." })
 
 export const proposePay = Norn.action(business, {
@@ -525,11 +525,11 @@ export const PaySlip = Norn.object(business, {
   unique: [["code"], ["run_code", "employment_code", "dropped_code"]],
 })
 
-export const RunNotOpen = Norn.refusal(business, { code: "run_not_open", status: "conflict", message: "This pay run is not in a state that allows this." })
+export const RunNotOpen = Norn.refusal(business, { code: "run_not_open", status: "conflict", message: "The state of this pay run does not allow this." })
 export const NotThePreparer = Norn.refusal(business, { code: "not_the_preparer", status: "permission", message: "Only the person who opened this pay run prepares it. Someone else approves it." })
 export const NoAcceptedHours = Norn.refusal(business, { code: "no_accepted_hours", status: "precondition", message: "There are not that many accepted hours left to pay." })
 export const TotalTooHigh = Norn.refusal(business, { code: "total_too_high", status: "precondition", message: "This pay run would be larger than one run can hold." })
-export const PayWrong = Norn.refusal(business, { code: "pay_wrong", status: "invalid", message: "The agreed rate, the additions, what is withheld and the net pay do not fit together, more days are paid than the rate covers, or something unusual has no note. Month and day pay belong in the regular run of their period." })
+export const PayWrong = Norn.refusal(business, { code: "pay_wrong", status: "invalid", message: "Rate, additions, amounts withheld and net pay do not add up, more days are paid than the rate covers, or something unusual has no note. Month and day pay belong in the regular run of their period." })
 export const openRun = Norn.action(business, {
   id: "open_run",
   pins: { period: Period, employer: Party },

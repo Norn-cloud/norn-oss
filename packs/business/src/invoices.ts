@@ -186,7 +186,7 @@ export const NotADraft = Norn.refusal(business, { code: "not_a_draft", status: "
 export const OwnInvoice = Norn.refusal(business, { code: "own_invoice", status: "permission", message: "Someone else has to issue the invoice you prepared." })
 export const WrongDocument = Norn.refusal(business, { code: "wrong_document", status: "precondition", message: "The parties, currency or number do not match this invoice." })
 export const MoreThanAgreed = Norn.refusal(business, { code: "more_than_agreed", status: "precondition", message: "This is more than is left to bill or to credit." })
-export const NotUsable = Norn.refusal(business, { code: "not_usable", status: "conflict", message: "One of these is not issued, was reversed or was already released." })
+export const NotUsable = Norn.refusal(business, { code: "not_usable", status: "conflict", message: "One of these is not issued, or was reversed or released." })
 
 const TaxGroup = T.record({ tax_position: T.int({ lo: 1, hi: 5 }), category: TaxCategory, rate_bps: Rate })
 const TaxPosition = T.int({ lo: 1, hi: 5 })

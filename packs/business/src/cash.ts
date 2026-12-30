@@ -87,7 +87,7 @@ export const Payment = Norn.object(business, {
   invariants: { not_overused: row => row.allocated <= row.quantity },
 })
 
-export const ShiftOpen = Norn.refusal(business, { code: "shift_open", status: "conflict", message: "A shift is open on this till. Record it on the shift." })
+export const ShiftOpen = Norn.refusal(business, { code: "shift_open", status: "conflict", message: "This till has an open shift. Record it there." })
 export const ShiftNotOpen = Norn.refusal(business, { code: "shift_not_open", status: "conflict", message: "This shift is not open." })
 export const ShiftNotCounted = Norn.refusal(business, { code: "shift_not_counted", status: "conflict", message: "This shift has not been counted yet." })
 export const NotTheCashier = Norn.refusal(business, { code: "not_the_cashier", status: "permission", message: "Only the cashier of this shift can do this." })
@@ -96,7 +96,7 @@ export const NotATill = Norn.refusal(business, { code: "not_a_till", status: "pr
 export const NotEnoughMoney = Norn.refusal(business, { code: "not_enough_money", status: "precondition", message: "There is not enough money in this account." })
 export const TooMuchMoney = Norn.refusal(business, { code: "too_much_money", status: "precondition", message: "This is more than one account can hold." })
 export const AccountsDiffer = Norn.refusal(business, { code: "accounts_differ", status: "precondition", message: "Both accounts need the same owner and currency, and cannot be the same account." })
-export const WrongParties = Norn.refusal(business, { code: "wrong_parties", status: "precondition", message: "One side of the payment has to own the account, and the other side has to be someone else." })
+export const WrongParties = Norn.refusal(business, { code: "wrong_parties", status: "precondition", message: "One side has to own the account, and the other has to be someone else." })
 export const CardAccount = Norn.refusal(business, { code: "card_account", status: "precondition", message: "This account only tracks gift cards and store credit. No other money goes in or out." })
 export const PaymentUsed = Norn.refusal(business, { code: "payment_used", status: "conflict", message: "This payment was reversed, still settles a claim, or is matched to a bank line, a shipment or the other company's payment." })
 

@@ -59,7 +59,7 @@ export const Return = Norn.object(business, {
 })
 
 export const NotReturnable = Norn.refusal(business, { code: "not_returnable", status: "precondition", message: "This is more than was delivered and not yet returned." })
-export const ReturnNotOpen = Norn.refusal(business, { code: "return_not_open", status: "conflict", message: "This return is not in a state that allows this." })
+export const ReturnNotOpen = Norn.refusal(business, { code: "return_not_open", status: "conflict", message: "The state of this return does not allow this." })
 export const OwnReturn = Norn.refusal(business, { code: "own_return", status: "permission", message: "Someone else has to approve the return you entered." })
 export const BuyerHolds = Norn.refusal(business, { code: "buyer_holds", status: "precondition", message: "The goods are still in the buyer's stock. The buyer has to give them back first." })
 export const WrongShelf = Norn.refusal(business, { code: "wrong_shelf", status: "precondition", message: "Damaged goods go to blocked stock, good ones to stock that is not blocked." })

@@ -39,7 +39,7 @@ export const Shipment = Norn.object(business, {
   },
 })
 
-export const ShipmentClosed = Norn.refusal(business, { code: "shipment_closed", status: "conflict", message: "This shipment is not in a state that allows this." })
+export const ShipmentClosed = Norn.refusal(business, { code: "shipment_closed", status: "conflict", message: "The state of this shipment does not allow this." })
 export const NotThisOrder = Norn.refusal(business, { code: "not_this_order", status: "precondition", message: "These goods or this money do not belong to the shipment's order." })
 export const AlreadyPacked = Norn.refusal(business, { code: "already_packed", status: "conflict", message: "These goods are already in a shipment." })
 export const ShipmentEmpty = Norn.refusal(business, { code: "shipment_empty", status: "precondition", message: "There is nothing in this shipment." })

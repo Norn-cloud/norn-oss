@@ -247,7 +247,7 @@ export const Budget = Norn.object(business, {
   unique: [["code"], ["owner_code", "account_code", "period_code", "kind", "closed_code"]],
   lifecycle: { states: ["proposed", "in_use", "replaced", "rejected"], initial: "proposed", endings: { replaced: "completed", rejected: "cancelled" } },
 })
-export const BudgetDecided = Norn.refusal(business, { code: "budget_decided", status: "conflict", message: "This budget is not in a state that allows this." })
+export const BudgetDecided = Norn.refusal(business, { code: "budget_decided", status: "conflict", message: "The state of this budget does not allow this." })
 export const BudgetMismatch = Norn.refusal(business, { code: "budget_mismatch", status: "precondition", message: "The account, period and currency must belong to the same company." })
 export const proposeBudget = Norn.action(business, {
   id: "propose_budget",
