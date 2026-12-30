@@ -2170,7 +2170,6 @@ dependencies = [
  "norn-ir",
  "norn-kernel",
  "norn-olap-datafusion",
- "norn-ui-checker",
  "p256",
  "percent-encoding",
  "rsa",
@@ -2413,18 +2412,6 @@ name = "norn-projections"
 version = "0.1.0"
 dependencies = [
  "norn-ir",
-]
-
-[[package]]
-name = "norn-ui-checker"
-version = "0.2.0"
-dependencies = [
- "norn-checker",
- "norn-core",
- "norn-datalog",
- "norn-expr",
- "norn-ir",
- "serde_json",
 ]
 
 [[package]]

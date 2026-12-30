@@ -3369,7 +3369,7 @@
   },
   {
     "code": "widget.validation.ring1_required",
-    "fix": "Validate widget artifacts with Ring-1 norn-ui-checker rather than Ring-0 norn-checker alone."
+    "fix": "Remove widget artifacts from submissions to norn-checker; widget artifacts are not admitted here."
   },
   {
     "code": "widget.validation.unsafe_action_binding",

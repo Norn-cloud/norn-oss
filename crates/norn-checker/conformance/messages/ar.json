@@ -3370,7 +3370,7 @@
       "review": "needs_review"
     },
     "widget.validation.ring1_required": {
-      "message": "تتطلب أدوات الأداة الرسومية التحقق عبر norn-ui-checker في Ring-1 ولا يمكن قبولها بواسطة norn-checker في Ring-0 وحده",
+      "message": "لا يقبل norn-checker أدوات الواجهة الرسومية (widget)",
       "review": "needs_review"
     },
     "widget.validation.unsafe_action_binding": {

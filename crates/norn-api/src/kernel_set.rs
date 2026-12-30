@@ -3,9 +3,10 @@ use std::collections::BTreeSet;
 use crate::refusal::RefusalDiagnostic;
 use norn_cell::Model;
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
-use norn_checker::{EntityArtifactSetContext, ReceiptSourceReader};
+use norn_checker::{
+    EntityArtifactSetContext, ReceiptSourceReader, check_artifact_set_with_receipt,
+};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
-use norn_ui_checker::check_artifact_set_with_receipt;
 use serde::Deserialize as _;
 
 mod accepted;

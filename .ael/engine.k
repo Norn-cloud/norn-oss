@@ -639,17 +639,11 @@ ael.Component("olap") {
     preserves = [ref.invariant("law_2_one_typed_model"), ref.invariant("law_4_fail_closed_ifc")]
 }
 
-ael.Component("ui_checker") {
-    title = "UI checker"
-    statement = "Refuses a screen whose bindings, actions or widgets do not match the admitted model."
-    uses = [ref.component("checker"), ref.component("core"), ref.component("datalog"), ref.component("expr"), ref.component("ir")]
-}
-
 ael.Component("api") {
     title = "Cell runtime and HTTP API"
     statement = "Serves reads, actions, views, goals, decisions, live updates and MCP over one authorized cell runtime."
     uses = [
-        ref.component("cell"), ref.component("olap"), ref.component("checker"), ref.component("ui_checker")
+        ref.component("cell"), ref.component("olap"), ref.component("checker")
         ref.component("kernel"), ref.component("ir"), ref.component("cell_wasm")
     ]
     forbids = [ael.Forbid(ref.component("cell_rivet")) { reason = "The runtime is portable. Rivet is one thin host of it." }]
@@ -683,7 +677,7 @@ ael.Component("checker_wasm") {
     runtime = "browser_wasm"
     title = "Browser checker"
     statement = "Runs the same admission checker in the browser through a JSON interface."
-    uses = [ref.component("checker"), ref.component("core"), ref.component("ir"), ref.component("projections"), ref.component("ui_checker")]
+    uses = [ref.component("checker"), ref.component("core"), ref.component("ir"), ref.component("projections")]
 }
 
 ael.Component("authoring") {
@@ -1159,7 +1153,6 @@ impl.Bind(ref.component("kernel")) { owns = [impl.glob("crates/norn-kernel/**")]
 impl.Bind(ref.component("cell")) { owns = [impl.glob("crates/norn-cell/**")] }
 impl.Bind(ref.component("git_lake")) { owns = [impl.glob("crates/norn-git-lake/**")] }
 impl.Bind(ref.component("olap")) { owns = [impl.glob("crates/norn-olap-datafusion/**")] }
-impl.Bind(ref.component("ui_checker")) { owns = [impl.glob("crates/norn-ui-checker/**")] }
 impl.Bind(ref.component("api")) { owns = [impl.glob("crates/norn-api/**")] }
 impl.Bind(ref.component("cell_rivet")) { owns = [impl.glob("crates/norn-cell-rivet/**")] }
 impl.Bind(ref.component("cell_wasm")) { owns = [impl.glob("crates/norn-cell-wasm/**")] }

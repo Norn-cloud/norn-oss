@@ -2163,7 +2163,6 @@ dependencies = [
  "norn-kernel",
  "norn-olap-datafusion",
  "norn-testkit",
- "norn-ui-checker",
  "p256",
  "percent-encoding",
  "rsa",
@@ -2319,7 +2318,6 @@ dependencies = [
  "norn-ir",
  "norn-projections",
  "norn-testkit",
- "norn-ui-checker",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -2540,19 +2538,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
-]
-
-[[package]]
-name = "norn-ui-checker"
-version = "0.2.0"
-dependencies = [
- "norn-checker",
- "norn-core",
- "norn-datalog",
- "norn-expr",
- "norn-ir",
- "norn-testkit",
- "serde_json",
 ]
 
 [[package]]

@@ -1,15 +1,20 @@
-use crate::JsonAt;
 use std::collections::BTreeSet;
 
 use norn_checker::{
-    EntityArtifactSetContext, entity_scopes::ScopedViews, envelope::WIDGET_RING1_REQUIRED,
+    EntityArtifactSetContext, check_artifact_set, check_artifact_set_with_receipt,
+    entity_scopes::ScopedViews, envelope::WIDGET_RING1_REQUIRED,
 };
 use norn_ir::ArtifactEnvelope;
-use norn_ui_checker::check_artifact_set;
 use serde_json::{Value, json};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const WIDGET_FIXTURE: &str = include_str!("../../../fixtures/ir/ux-orders-customer.widget.json");
+
+fn set_field(target: &mut Value, key: &str, value: Value) {
+    if let Some(object) = target.as_object_mut() {
+        object.insert(key.to_owned(), value);
+    }
+}
 
 fn decode(value: Value) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
     Ok(serde_json::from_value(value)?)
@@ -145,10 +150,10 @@ fn widget_cannot_bind_out_of_scope_extension_property(
     let ext_scope = json!({ "orgId": "org_demo", "environmentId": "dev", "tenantId": owner });
     let mut scope = json!({"orgId":"org_demo","environmentId":"dev"});
     if let Some(tenant) = reader {
-        scope.set("tenantId", json!(tenant));
+        set_field(&mut scope, "tenantId", json!(tenant));
     }
     if workspace {
-        scope.set("workspaceId", json!("ws_1"));
+        set_field(&mut scope, "workspaceId", json!("ws_1"));
     }
     let ext = order_extension(&ext_scope)?;
     let shared = base_artifacts()?;
@@ -242,12 +247,12 @@ fn receipt_binds_extension_workspace(a: &str, b: &str) -> TestResult {
         tenant: None,
     };
     let limits = norn_ir::ResourceLimitProfile::norn_limits_v1();
-    let checked_a = norn_ui_checker::check_artifact_set_with_receipt(
+    let checked_a = check_artifact_set_with_receipt(
         &norn_checker::ReceiptSources::new(&[to_rv(&ext_a)?], &base_rv)?,
         &ctx,
         &limits,
     )?;
-    let checked_b = norn_ui_checker::check_artifact_set_with_receipt(
+    let checked_b = check_artifact_set_with_receipt(
         &norn_checker::ReceiptSources::new(&[to_rv(&ext_b)?], &base_rv)?,
         &ctx,
         &limits,

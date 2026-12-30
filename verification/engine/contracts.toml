@@ -243,7 +243,7 @@ gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, genera
 [layers.ui]
 requires = ["delivery"]
 laws = ["discoverability", "actionable-input", "control-dispatch", "observable-result", "offline-isolation", "conflict-and-retry", "server-revalidation"]
-sources = ["crates/norn-ui-checker/src/lib.rs", "crates/norn-cell-wasm/src/wasm.rs", "apps/studio/exact/screens.ts", "apps/studio/scripts/screen-admission.ts", "packages/norn-reconcile/src/apply.ts"]
+sources = ["crates/norn-cell-wasm/src/wasm.rs", "apps/studio/exact/screens.ts", "apps/studio/scripts/screen-admission.ts", "packages/norn-reconcile/src/apply.ts"]
 units = []
 gap = "Role-specific interaction, rendering, local storage and offline reconciliation"
 

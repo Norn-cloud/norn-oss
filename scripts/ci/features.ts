@@ -13,7 +13,7 @@ import {
 } from "./lib/runtime.ts"
 import { defaultCargoTargetDir, ensureNextest, prepareInterop, withNativeCache } from "./task-env.ts"
 
-const CANONICAL_PKGS = ["norn-canonical", "norn-ir", "norn-checker", "norn-ui-checker"] as const
+const CANONICAL_PKGS = ["norn-canonical", "norn-ir", "norn-checker"] as const
 const DATAFUSION_PKGS = ["norn-olap-datafusion", "norn-api", "norn-cell"] as const
 
 const DATAFUSION_INPUTS = [
@@ -94,7 +94,7 @@ export function runFeatures(argv: readonly string[]): Effect.Effect<number, AppE
           yield* runInheritChecked(
             [
               "cargo", "nextest", "--profile", "ci", "run", "--locked", "--ignore-default-filter", "--no-fail-fast",
-              "-p", "norn-canonical", "-p", "norn-checker", "-p", "norn-ui-checker",
+              "-p", "norn-canonical", "-p", "norn-checker",
               "--features", "norn-canonical/preserve-order-probe",
             ],
             { cwd, env: runEnv },
@@ -102,7 +102,7 @@ export function runFeatures(argv: readonly string[]): Effect.Effect<number, AppE
           yield* runInheritChecked(
             [
               "cargo", "nextest", "--profile", "ci", "run", "--locked", "--ignore-default-filter", "--no-fail-fast",
-              "-p", "norn-canonical", "-p", "norn-ir", "-p", "norn-checker", "-p", "norn-ui-checker",
+              "-p", "norn-canonical", "-p", "norn-ir", "-p", "norn-checker",
               "--features", "serde_json/arbitrary_precision",
             ],
             { cwd, env: runEnv },

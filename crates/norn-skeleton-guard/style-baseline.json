@@ -1184,6 +1184,9 @@
     "crates/norn-checker/tests/decision.rs": [
       "scoped_counts_to_rolling_capacity_frontier"
     ],
+    "crates/norn-checker/tests/extension_scope.rs": [
+      "extension_visibility_is_bound_to_each_reader_and_receipt"
+    ],
     "crates/norn-checker/tests/inherited_rules.rs": [
       "a_missing_interface_is_named_where_it_is_stated",
       "an_interface_that_is_declared_twice_is_named_by_one_check"
@@ -1670,9 +1673,6 @@
       "aggregate_never_returns_a_partial_prefix",
       "aggregate_over_ten_thousand_rows_sorts_once_and_uses_the_last_batch",
       "stored_time_extrema_follow_visible_chronology"
-    ],
-    "crates/norn-ui-checker/tests/extension_scope.rs": [
-      "extension_visibility_is_bound_to_each_reader_and_receipt"
     ],
     "verification/kernel-v2/drivers/approval.rs": [
       "trace_approval"

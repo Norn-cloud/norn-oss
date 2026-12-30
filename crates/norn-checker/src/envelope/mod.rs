@@ -131,7 +131,7 @@ fn validate_kind_payload(artifact: &ArtifactEnvelope, diagnostics: &mut Vec<Diag
     if matches!(artifact.payload, ArtifactPayload::Widget(_)) {
         diagnostics.push(invalid_diagnostic(
             WIDGET_RING1_REQUIRED,
-            "widget artifacts require Ring-1 norn-ui-checker validation and cannot be admitted by Ring-0 norn-checker alone",
+            "widget artifacts are not admitted by norn-checker",
             "payload",
             artifact_id,
         ));

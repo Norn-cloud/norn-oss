@@ -31,7 +31,7 @@ export const GATED: Readonly<Record<string, string>> = {
 
 export const ELSEWHERE = [
   "The nightly repeats these tests with more generated cases per law.",
-  "The nightly repeats norn-canonical, norn-ir, norn-checker and norn-ui-checker with non-default features.",
+  "The nightly repeats norn-canonical, norn-ir and norn-checker with non-default features.",
   "The nightly runs documentation tests and the DataFusion feature tests.",
 ] as const
 

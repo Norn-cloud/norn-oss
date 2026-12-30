@@ -78,8 +78,6 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       }
     })
 
-    yield* ensureDir(join(replayRoot, "crates/norn-ui-checker/src"))
-
     const codes = [
       "invalid_contract",
       "missing_provider",

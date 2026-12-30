@@ -34,7 +34,7 @@ export interface FileGroupSpec {
 
 export const CRATE_FILE_GROUPS: Readonly<Record<string, FileGroupSpec>> = {
   "crates-features": {
-    roots: ["norn-canonical", "norn-ir", "norn-checker", "norn-ui-checker", "norn-cell", "norn-api"],
+    roots: ["norn-canonical", "norn-ir", "norn-checker", "norn-cell", "norn-api"],
     includeRootDev: true,
     extra: [],
   },
@@ -50,7 +50,7 @@ export const CRATE_FILE_GROUPS: Readonly<Record<string, FileGroupSpec>> = {
   },
   "crates-wasm-target": {
     roots: [
-      "norn-canonical", "norn-ir", "norn-cert", "norn-core", "norn-expr", "norn-checker", "norn-ui-checker",
+      "norn-canonical", "norn-ir", "norn-cert", "norn-core", "norn-expr", "norn-checker",
       "norn-datalog", "norn-authz", "norn-kernel", "norn-builtins", "norn-projections", "norn-linkage",
       "norn-api", "norn-cell", "norn-git-lake", "norn-checker-wasm", "norn-cell-wasm",
     ],

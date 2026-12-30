@@ -13,6 +13,7 @@ mod concept_ownership;
 mod core_preservation_fixtures;
 mod core_units;
 mod decision;
+mod extension_scope;
 #[path = "incremental.rs"]
 mod incremental;
 mod inherited_rules;

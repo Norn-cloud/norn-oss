@@ -263,7 +263,7 @@ export const ESTIMATED_TEST_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "norn-cell suites::exact_values::a_decimal_beyond_the_engine_range_is_refused_never_rounded": 12.19,
   "norn-api actions::v2::interface_laws::a_generated_edit_stays_in_the_ledger_of_its_record_type": 10.32,
   "norn-api routes::tests::retained_receipt_verifies_iff_receipt_digest_and_sources_are_untouched": 9.85,
-  "norn-ui-checker::suites extension_scope::scope_controls_binding_composition_and_receipt": 9.17,
+  "norn-checker::suites extension_scope::scope_controls_binding_composition_and_receipt": 9.17,
   "norn-cli::bin/norn mcp::tests::mcp_check_source_stops_norn_json_walk_at_workspace_root": 9.16,
   "norn-checker::suites core_units::val_unit_admission_preserves_case_and_system": 7.99,
   "norn-cli::bin/norn authoring::tests::fmt_check_and_write_for_ts": 7.79,

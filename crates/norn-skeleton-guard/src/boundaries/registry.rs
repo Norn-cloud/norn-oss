@@ -19,7 +19,7 @@ const fn b(
 
 #[rustfmt::skip]
 pub(super) const CRATES: &[Boundary] = &[
-    b("norn-api", One, &["norn-ir", "norn-cell", "norn-cell-wasm", "norn-olap-datafusion", "norn-checker", "norn-ui-checker", "norn-kernel"], &[], &[]),
+    b("norn-api", One, &["norn-ir", "norn-cell", "norn-cell-wasm", "norn-olap-datafusion", "norn-checker", "norn-kernel"], &[], &[]),
     b("norn-authoring", One, &["norn-canonical", "norn-ir"], &[], &[]),
     b("norn-authz", Zero, &["norn-ir", "norn-projections"], &[], &["cedar-policy"]),
     b("norn-builtins", Zero, &["norn-ir", "norn-kernel"], &[], &["serde", "serde_json", "geo", "h3o"]),
@@ -28,7 +28,7 @@ pub(super) const CRATES: &[Boundary] = &[
     b("norn-cell-wasm", One, &["norn-authz", "norn-checker", "norn-core", "norn-ir", "norn-kernel"], &["norn-cell"], &[]),
     b("norn-cell", One, &["norn-kernel", "norn-builtins", "norn-checker", "norn-projections", "norn-ir"], &["norn-core"], &[]),
     b("norn-cert", Zero, &["norn-canonical", "norn-ir"], &[], &["serde", "sha2"]),
-    b("norn-checker-wasm", One, &["norn-checker", "norn-ui-checker", "norn-projections", "norn-core", "norn-ir"], &[], &[]),
+    b("norn-checker-wasm", One, &["norn-checker", "norn-projections", "norn-core", "norn-ir"], &[], &[]),
     b("norn-checker", Zero, &["norn-ir", "norn-expr", "norn-canonical", "norn-cert", "norn-core", "norn-datalog", "norn-mc"], &[], &["serde_json", "sha2", "regex-lite", "serde_path_to_error"]),
     b("norn-cli", One, &["norn-api", "norn-authoring", "norn-checker-wasm", "norn-ir", "norn-pack-lock"], &[], &[]),
     b("norn-core", Zero, &["norn-ir", "norn-canonical", "norn-match"], &[], &["jiff"]),
@@ -47,7 +47,6 @@ pub(super) const CRATES: &[Boundary] = &[
     b("norn-testkit", TestSupport, &["norn-kernel"], &["norn-cell", "norn-core", "norn-ir"], &["hegeltest"]),
     b("norn-tests-core", TestSupport, &[], &["norn-builtins", "norn-checker", "norn-core", "norn-datalog", "norn-ir", "norn-kernel", "norn-linkage", "norn-match", "norn-mc", "norn-projections"], &[]),
     b("norn-tests-runtime", TestSupport, &[], &["norn-authoring", "norn-authz", "norn-cell", "norn-checker", "norn-core", "norn-ir", "norn-kernel", "norn-olap-datafusion"], &[]),
-    b("norn-ui-checker", One, &["norn-checker", "norn-core", "norn-datalog", "norn-expr", "norn-ir"], &[], &[]),
 ];
 
 pub(super) const SURFACES: &[Surface] = &[Surface {

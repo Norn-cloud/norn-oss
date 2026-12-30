@@ -376,9 +376,8 @@ mod tests {
     use crate::scope::CellScope;
     use hegel::generators as gs;
     use norn_cell::{HostStore, InstalledDefinitionInput, Model, engine::NativeEngine};
-    use norn_checker::{EntityArtifactSetContext, ReceiptSources};
+    use norn_checker::{EntityArtifactSetContext, ReceiptSources, check_artifact_set_with_receipt};
     use norn_ir::ResourceLimitProfile;
-    use norn_ui_checker::check_artifact_set_with_receipt;
     use std::collections::BTreeSet;
 
     const SOURCE: &str = include_str!("../../../fixtures/ir/retail-reorder-routing.rule.json");
@@ -438,7 +437,7 @@ mod tests {
                     .partition(|a| a.kind() == norn_ir::ArtifactKind::Widget);
             assert_eq!(widgets.len(), 1);
             assert!(
-                norn_ui_checker::check_artifact(widgets.first().unwrap())
+                norn_checker::check_artifact(widgets.first().unwrap())
                     .iter()
                     .any(|d| d.is_error()
                         && d.code.as_str() == norn_checker::envelope::WIDGET_RING1_REQUIRED)
