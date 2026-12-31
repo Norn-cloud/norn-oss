@@ -441,6 +441,41 @@ export const change = Norn.action(desk, {{
                 .any(|(_, put)| matches!(put, Put::Note(Words::Person)))
     }
 
+    fn with_the_person_in_an_unused_reason(mut self) -> Self {
+        let taken = |field: &str| {
+            let place = format!("first.{field}");
+            let value = self.stored.get(&place).copied().unwrap_or(0);
+            let text = format!("ctx.{place}");
+            let number = Number {
+                text: text.clone(),
+                row: Some("first"),
+                value,
+                secret: field == "secret",
+            };
+            Whole {
+                text,
+                value,
+                parts: vec![number],
+            }
+        };
+        let (level, secret) = (taken("level"), taken("secret"));
+        let same = level.parts.first().cloned();
+        self.guards = same
+            .map(|number| Guard {
+                code: "held",
+                when: When::More(number.clone(), number),
+                amount: level.clone(),
+                by: Words::Person,
+            })
+            .into_iter()
+            .collect();
+        self.puts
+            .retain(|(_, put)| !matches!(put, Put::Number(..) | Put::Note(Words::Person)));
+        self.puts.push(("first", Put::Number("total", level)));
+        self.puts.push(("first", Put::Number("kept", secret)));
+        self
+    }
+
     fn uses_today(&self) -> bool {
         self.puts
             .iter()
@@ -878,10 +913,11 @@ fn answered(seen: &Seen, drawn: &Drawn) -> ResultOf<Answer> {
     Ok(Answer::Written(written))
 }
 
-fn same_change(drawn: &Drawn, person: &str) -> ResultOf<()> {
+fn same_change(drawn: &Drawn, name: &str, person: &str) -> ResultOf<bool> {
     let short = documents(&drawn.source(""))?;
     let full = all_in_full(short.clone()).ok_or("the action has another form")?;
-    let one = Desk::of(short)?.change(drawn, person)?;
+    let desk = Desk::of(short)?;
+    let one = desk.change(drawn, person)?;
     let two = Desk::of(full)?.change(drawn, person)?;
     let marked = drawn.numbers().any(|number| number.secret);
     if !marked {
@@ -889,17 +925,23 @@ fn same_change(drawn: &Drawn, person: &str) -> ResultOf<()> {
     }
     if person.len() <= LONGEST || !drawn.names_the_person() {
         assert_eq!(one, two);
-        return Ok(());
+        return Ok(one.outcome.is_ok());
     }
     let code = |seen: &Seen| seen.outcome.as_ref().err().map(|(code, _)| code.clone());
-    if marked {
-        let used = drawn.answer(person) == Answer::Refused("core.contract".to_owned());
-        assert!(!used || code(&one).is_some());
-        assert!(code(&two).is_some());
+    let usual = desk.change(drawn, name)?;
+    let contract = "core.contract".to_owned();
+    let refused = code(&usual)
+        .filter(|code| code.starts_with("ifc."))
+        .unwrap_or_else(|| contract.clone());
+    assert_eq!(code(&two).as_ref(), Some(&refused));
+    if drawn.answer(person) == Answer::Refused(contract) {
+        assert_eq!(code(&one), Some(refused));
     } else {
-        assert_eq!(code(&two).as_deref(), Some("core.contract"));
+        assert_eq!(code(&one), code(&usual));
+        assert_eq!(one.rows, usual.rows);
+        assert_eq!(one.markings, usual.markings);
     }
-    Ok(())
+    Ok(one.outcome.is_ok())
 }
 
 #[test]
@@ -909,8 +951,18 @@ fn an_action_does_the_same_with_only_what_its_rules_use() {
         let name = one_of(&tc, &["lead", "clerk", "blocked"]);
         let length = tc.draw(gs::sampled_from(vec![0, 0, LONGEST, TOO_LONG]));
         let person = format!("{name:x<length$}");
-        let outcome = same_change(&drawn, &person).map_err(|error| error.to_string());
-        assert_eq!(outcome, Ok(()), "{person} {}", drawn.source(""));
+        let outcome = same_change(&drawn, name, &person).map_err(|error| error.to_string());
+        assert!(outcome.is_ok(), "{outcome:?} {person} {}", drawn.source(""));
+    });
+}
+
+#[test]
+fn a_long_name_stops_only_the_rules_that_use_it() {
+    assert_hegel(32, |tc| {
+        let drawn = Drawn::of(&tc).with_the_person_in_an_unused_reason();
+        let person = format!("{:x<TOO_LONG$}", "lead");
+        let outcome = same_change(&drawn, "lead", &person).map_err(|error| error.to_string());
+        assert_eq!(outcome, Ok(true), "{}", drawn.source(""));
     });
 }
 
