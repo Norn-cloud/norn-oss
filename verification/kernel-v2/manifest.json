@@ -167,8 +167,8 @@
     "nativeReplay": null,
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
-      "crates/norn-kernel/src/action_commit/review.rs": "42ee83a902bc620880795116bdfa2da788e9a169d98a889bc6995e2dadb7720f",
-      "crates/norn-kernel/src/action_commit/v2_exec.rs": "09d3d95deb5de81aca426b941a0f83ba7dd655b93f50eb25af06530d7af00761",
+      "crates/norn-kernel/src/action_commit/review.rs": "d09f62cd2208d59a6cc4dcce4f150b3555904378e09aff51f1af42c859fa6b62",
+      "crates/norn-kernel/src/action_commit/v2_exec.rs": "5db9331f15c72cd5c79be943bee3e7642de33bd20b9285466e7cc3b81df8bd54",
       "crates/norn-api/src/actions/v2/native/review.rs": "e3ee2c0fbc9d4f61a75934e627c5d22ab3f853cabcc9ee4b070201cf20828846",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "formal/spock/hosted_approval.spock": "c7d78bff0fb7ec802f5a8c760537f013da810f50bb91f3be6331bb5fe30621ab"
@@ -208,7 +208,7 @@
       "crates/norn-api/src/timer_service.rs": "e5265393c3bc37bad97afea5d7a4cc2d9a3e27c1a5da4159de389ae571e452cd",
       "crates/norn-cell-rivet/src/alarm.rs": "bcd2d2153e05376a015c2fe89a8b77335a514b73893c4c280a6f1ded90d9227a",
       "crates/norn-api/src/actions/timers.rs": "24333b29090c01ae20209b10ef3922fb57fcf3d585f0e9678b672198a25fcf65",
-      "crates/norn-cell/src/host/helpers.rs": "9a5b619d1696f12da6642ded690a6bc319fb49ca24dc2bed1ef0842c2364adf2",
+      "crates/norn-cell/src/host/helpers.rs": "604cb514c411b0c97bb6fbabceb8534511a2dcdd22bfe4181fba7a2292197c6e",
       "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0"
     },
     "limits": "One-second ticks, zero or one second of lag, at most one interrupted turn with a one-second pause or one transient expiry failure. The target can miss one full window before each attempt. Two dispatches take at most two seconds, with up to five seconds of retry delay and two more dispatches after a fault. Weak fairness assumes enabled turns eventually run. The production default budget is 64. Held timers, SQL execution, clock rollback and durable wake delivery are outside this finite check. The alarm source pin tracks drift only."
