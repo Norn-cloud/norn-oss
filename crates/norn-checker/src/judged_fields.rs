@@ -1,11 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::access::AccessCondition;
 use norn_ir::v2::review::ReviewMapping;
-use norn_ir::{
-    AccessCondition, AccessIr, ArtifactEnvelope, ArtifactKind, ArtifactPayload, JsonValue,
-};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use norn_ir::{AccessIr, ArtifactEnvelope, ArtifactKind, ArtifactPayload, JsonValue};
 
 use crate::entity_instance::EffectiveObjectType;
 use crate::inherited_rules::member;
@@ -18,32 +15,24 @@ pub struct JudgedFields {
     unread: bool,
 }
 
-#[derive(Deserialize)]
-struct Bound {
-    name: String,
-    #[serde(rename = "objectType")]
-    object_type: String,
+type Fields = fn(&JsonValue) -> Option<Vec<String>>;
+
+fn text(held: &JsonValue, name: &str) -> Option<String> {
+    member(held, name)?.decode().ok()
 }
 
-#[derive(Deserialize)]
-struct Unique {
-    binding: String,
-    fields: Vec<String>,
+fn unique(held: &JsonValue) -> Option<Vec<String>> {
+    member(held, "fields")?.decode().ok()
 }
 
-#[derive(Deserialize)]
-struct Apart {
-    binding: Option<String>,
-    #[serde(default, alias = "partitionBy")]
-    partition: Vec<String>,
-    start: String,
-    end: String,
-}
-
-impl Apart {
-    fn fields(self) -> impl Iterator<Item = String> {
-        self.partition.into_iter().chain([self.start, self.end])
-    }
+fn apart(held: &JsonValue) -> Option<Vec<String>> {
+    let partition = member(held, "partition").or_else(|| member(held, "partitionBy"));
+    let mut fields: Vec<String> = match partition {
+        Some(held) => held.decode().ok()?,
+        None => Vec::new(),
+    };
+    fields.extend([text(held, "start")?, text(held, "end")?]);
+    Some(fields)
 }
 
 fn read_fields(conditions: Vec<AccessCondition>) -> impl Iterator<Item = String> {
@@ -90,8 +79,8 @@ impl JudgedFields {
             })
     }
 
-    fn add(&mut self, object_type: Option<&str>, fields: impl IntoIterator<Item = String>) {
-        let Some(object_type) = object_type else {
+    fn add(&mut self, object_type: Option<&str>, fields: Option<Vec<String>>) {
+        let Some((object_type, fields)) = object_type.zip(fields) else {
             self.unread = true;
             return;
         };
@@ -99,7 +88,7 @@ impl JudgedFields {
         held.extend(fields);
     }
 
-    fn each<T: DeserializeOwned>(&mut self, held: Option<&JsonValue>) -> Vec<T> {
+    fn each(&mut self, held: Option<&JsonValue>) -> Vec<JsonValue> {
         held.map_or_else(Vec::new, |held| {
             held.decode().unwrap_or_else(|_unread| {
                 self.unread = true;
@@ -120,7 +109,8 @@ impl JudgedFields {
             return;
         };
         for rule in access.rules {
-            self.add(Some(rule.resource_type.as_str()), read_fields(rule.all_of));
+            let fields = read_fields(rule.all_of).collect();
+            self.add(Some(rule.resource_type.as_str()), Some(fields));
         }
         for rule in access.generic_rules {
             self.of_every_type.extend(read_fields(rule.all_of));
@@ -128,36 +118,34 @@ impl JudgedFields {
     }
 
     fn apart(&mut self, payload: &JsonValue, form: &JsonValue) {
-        let named = |held: Option<&JsonValue>| {
-            let name = held.and_then(|held| member(held, "name"));
-            name.and_then(|name| name.decode::<String>().ok())
-        };
+        let named = |held: Option<&JsonValue>| text(held?, "name");
         let object_type =
             named(member(payload, "objectType")).or_else(|| named(member(form, "object")));
-        for apart in self.each::<Apart>(member(form, "noOverlap")) {
-            self.add(object_type.as_deref(), apart.fields());
+        for held in self.each(member(form, "noOverlap")) {
+            self.add(object_type.as_deref(), apart(&held));
         }
     }
 
     fn action(&mut self, form: &JsonValue, action: &JsonValue) {
         let contract = member(action, "contract");
-        let bound = self.each::<Bound>(contract.and_then(|held| member(held, "bindings")));
-        let type_of = |name: &str| {
-            let held = bound.iter().find(|held| held.name == name);
-            held.map(|held| held.object_type.as_str())
-        };
-        for unique in self.each::<Unique>(member(form, "unique")) {
-            self.add(type_of(&unique.binding), unique.fields);
-        }
-        for apart in self.each::<Apart>(member(form, "noOverlap")) {
-            let object_type = apart.binding.as_deref().and_then(type_of);
-            self.add(object_type, apart.fields());
+        let bindings = self.each(contract.and_then(|held| member(held, "bindings")));
+        let bound: BTreeMap<_, _> = bindings
+            .iter()
+            .filter_map(|held| text(held, "name").zip(text(held, "objectType")))
+            .collect();
+        self.unread |= bound.len() != bindings.len();
+        let rules: [(&str, Fields); 2] = [("unique", unique), ("noOverlap", apart)];
+        for (rule, fields) in rules {
+            for held in self.each(member(form, rule)) {
+                let object_type = text(&held, "binding").and_then(|name| bound.get(&name));
+                self.add(object_type.map(String::as_str), fields(&held));
+            }
         }
         match member(action, "review").map(JsonValue::decode::<ReviewMapping>) {
             None => {}
             Some(Ok(review)) => self.add(
                 Some(review.subject_type.as_str()),
-                [review.graph_property.as_str().to_owned()],
+                Some(vec![review.graph_property.as_str().to_owned()]),
             ),
             Some(Err(_unread)) => self.unread = true,
         }
