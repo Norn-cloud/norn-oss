@@ -1,6 +1,6 @@
 # `norn-code` Business Pack
 
-Zero-CI `@norn/authoring/v2` domain pack (`code.*`) for governed code hosting inside `CellActor`. It models repositories, protected branch rules, pull request lifecycles, reviews, CI status checks, and immutable push audit receipts, defining the Ring-0 governance contract evaluated by a Git push-policy adapter over `CellActor` `/v2/actions`. Loading this pack defines the cell-side policy; branch protection is enforced when a host push-policy adapter invokes these actions before advancing Git refs.
+Zero-CI `@norn/authoring/v2` domain pack (`code.*`) for the rules of a code host, kept inside `CellActor`. It models repositories, protected branch rules, pull request lifecycles, reviews, CI status checks, and immutable push audit receipts, defining the Ring-0 governance contract evaluated by a Git push-policy adapter over `CellActor` `/v2/actions`. Loading this pack defines the cell-side policy; branch protection is enforced when a host push-policy adapter invokes these actions before advancing Git refs.
 
 ## Local Verification
 
