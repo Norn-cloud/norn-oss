@@ -921,7 +921,13 @@ impl<E: SqlEngine> CellRuntime<E> {
         let actor_id = actor.map(|a| a.user_id.as_str());
         let access = PolicyObjectAccess;
         with_actor(actor, || {
-            query_view(&self.host, (scope, actor_id), view_id, limit, &access)
+            query_view(
+                &self.host.reads(),
+                (scope, actor_id),
+                view_id,
+                limit,
+                &access,
+            )
         })
     }
 

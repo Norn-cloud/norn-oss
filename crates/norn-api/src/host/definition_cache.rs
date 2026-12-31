@@ -6,7 +6,7 @@ use norn_cell::{HostReader, engine::SqlEngine};
 
 use crate::refusal::Refusal;
 
-use super::DevHost;
+use super::{DevHost, Reads};
 
 pub(super) struct CachedCatalog {
     receipt: Option<String>,
@@ -184,14 +184,10 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(catalog)
     }
 
-    pub(crate) fn view_index(&self) -> Result<Option<Arc<crate::view_routes::ViewIndex>>, Refusal> {
-        let _epoch = self.definition_read()?;
-        Ok(self.view_index_under_epoch()?.map(|(_, _, index)| index))
-    }
-
-    pub(crate) fn view_index_under_epoch(&self) -> Result<Option<LoadedViewIndex>, Refusal> {
-        let cell = self.cell()?;
-        let reader = cell.owner().read();
+    fn view_index_at(
+        &self,
+        reader: &HostReader<'_, E>,
+    ) -> Result<Option<LoadedViewIndex>, Refusal> {
         let foreign = reader
             .database_revision()
             .map_err(Refusal::host)?
@@ -263,5 +259,17 @@ impl<E: SqlEngine> DevHost<E> {
         let mut cache = self.view_results.lock().map_err(Refusal::host)?;
         cache.insert_lru(key, Arc::from(rows), bytes);
         Ok(())
+    }
+}
+
+impl<E: SqlEngine> Reads<'_, E> {
+    pub(crate) fn view_index(&self) -> Result<Option<Arc<crate::view_routes::ViewIndex>>, Refusal> {
+        let _epoch = self.definition_read()?;
+        Ok(self.view_index_under_epoch()?.map(|(_, _, index)| index))
+    }
+
+    pub(crate) fn view_index_under_epoch(&self) -> Result<Option<LoadedViewIndex>, Refusal> {
+        self.same_rules()?;
+        self.with_store(|store| self.view_index_at(&store.read()))
     }
 }

@@ -1159,7 +1159,7 @@ mod tests {
         let root = repo_root();
         let enrolled = super::super::units::verus_modules(&root).unwrap();
         let loaded = load_manifest(&root, &enrolled).unwrap();
-        assert_eq!(loaded.modules.len(), 24);
+        assert_eq!(loaded.modules.len(), 25);
         assert_eq!(loaded.bridges.len(), 6);
         assert_eq!(loaded.local_compositions.len(), 5);
         let total_controls: usize = loaded.modules.values().map(Vec::len).sum();
@@ -1171,7 +1171,7 @@ mod tests {
             .collect();
         let report = assemble_report(loaded.policy_sha256, &payloads).unwrap();
         assert_eq!(report.scope, REPORT_SCOPE);
-        assert_eq!(report.modules.len(), 24);
+        assert_eq!(report.modules.len(), 25);
         assert_eq!(report.controls.len(), 263);
         assert_eq!(report.handoffs.len(), 6);
         assert_eq!(report.local_compositions.len(), 5);
@@ -1370,7 +1370,7 @@ mod tests {
         };
 
         let baseline = unit_keys(&ws, &resolved);
-        assert_eq!(baseline.len(), 35);
+        assert_eq!(baseline.len(), 36);
         assert_eq!(unit_keys(&ws, &resolved), baseline);
 
         let all_inputs: BTreeSet<&str> = loaded
@@ -1451,7 +1451,7 @@ mod tests {
         };
         let cold = proofs::run_with_verus_for_test(&src_root, &cold_opts, &resolved).unwrap();
         assert!(!cold.ok);
-        assert_eq!(cold.count(Outcome::Missing), 35);
+        assert_eq!(cold.count(Outcome::Missing), 36);
         assert!(cold.controls.is_none());
 
         let key_by_id: BTreeMap<String, String> = cold
@@ -1465,11 +1465,11 @@ mod tests {
 
         let warm = proofs::run_with_verus_for_test(&src_root, &cold_opts, &resolved).unwrap();
         assert!(warm.ok);
-        assert_eq!(warm.count(Outcome::Cached), 35);
+        assert_eq!(warm.count(Outcome::Cached), 36);
         assert_eq!(warm.count(Outcome::Missing), 0);
         let controls = warm.controls.expect("cached controls report");
         assert_eq!(controls.policy_sha256, loaded.policy_sha256);
-        assert_eq!(controls.modules.len(), 24);
+        assert_eq!(controls.modules.len(), 25);
         assert_eq!(controls.controls.len(), 263);
         assert_eq!(controls.handoffs.len(), 6);
         assert_eq!(controls.local_compositions.len(), 5);
@@ -1494,7 +1494,7 @@ mod tests {
             let res =
                 proofs::run_with_verus_for_test(self.src_root, self.opts, self.resolved).unwrap();
             assert!(!res.ok);
-            assert_eq!(res.count(Outcome::Cached), 34);
+            assert_eq!(res.count(Outcome::Cached), 35);
             assert_eq!(res.count(Outcome::Missing), 1);
             let missed: Vec<&str> = res
                 .units
@@ -1647,7 +1647,7 @@ mod tests {
 
         let restored = proofs::run_with_verus_for_test(&src_root, &opts, &resolved).unwrap();
         assert!(restored.ok);
-        assert_eq!(restored.count(Outcome::Cached), 35);
+        assert_eq!(restored.count(Outcome::Cached), 36);
         assert_eq!(restored.count(Outcome::Missing), 0);
     }
 

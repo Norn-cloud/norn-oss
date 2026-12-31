@@ -268,6 +268,9 @@ pub trait SqlEngine {
             .external_data_version()?
             .map(|version| (version, version)))
     }
+    fn edited_outside(&self) -> bool {
+        false
+    }
     fn admitted(&self) -> Result<(), CellError> {
         Ok(())
     }
@@ -1067,6 +1070,9 @@ mod native {
             }
             let (_, opened) = self.notice_outside_writes()?;
             Ok(Some(opened))
+        }
+        fn edited_outside(&self) -> bool {
+            self.state.edited_outside()
         }
         fn outside_writes(&self) -> Result<Option<(u64, u64)>, CellError> {
             let _c = StatementCount::start(&self.conn, &[]);

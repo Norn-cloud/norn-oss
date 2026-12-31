@@ -348,7 +348,13 @@ mod declassify {
                     }
                     row
                 };
-                match norn_api::view_routes::query_view(&host, (&q, Some(actor)), "hr.v", None, m) {
+                match norn_api::view_routes::query_view(
+                    &host.reads(),
+                    (&q, Some(actor)),
+                    "hr.v",
+                    None,
+                    m,
+                ) {
                     Ok(read) => {
                         assert!(raw < 2, "{actor} read rows a salary decides");
                         let shown = ppl.map(|person| row(person, declared, false));

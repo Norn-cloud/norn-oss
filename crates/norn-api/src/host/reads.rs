@@ -242,6 +242,13 @@ impl<E: SqlEngine> Reads<'_, E> {
         })
     }
 
+    pub(super) fn same_rules(&self) -> Result<(), Refusal> {
+        if self.pool.is_some() && self.rules != self.host.authorizer.authority_identity() {
+            return Err(crate::object_routes::snapshot_moved());
+        }
+        Ok(())
+    }
+
     pub(crate) fn with_store<T>(
         &self,
         read: impl FnOnce(&HostStore<E>) -> Result<T, Refusal>,

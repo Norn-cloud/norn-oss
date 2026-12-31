@@ -369,7 +369,7 @@ fn held_crowd(
         assert_eq!(turn(&host, now)?.failed.len(), 1);
     }
     for (limit, partial) in [(held, false), (held.saturating_sub(1), true)] {
-        let (timers, more) = overdue(&host, now, limit).map_err(refused)?;
+        let (timers, more) = overdue(&host.reads(), now, limit).map_err(refused)?;
         assert_eq!((timers.len(), more), (limit, partial));
     }
     now = now.saturating_add(quiet);

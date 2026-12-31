@@ -510,6 +510,7 @@ impl<E: SqlEngine> HostStore<E> {
             let (roots, saved) = match shown {
                 Some(shown) => (shown.roots.clone(), Seals::new()),
                 None if untouched => return Ok(now),
+                None if self.conn.edited_outside() => SavedCounts::default(),
                 None => self.saved_counts(now, &rules).unwrap_or_default(),
             };
             let mut fresh = KeptCounts {

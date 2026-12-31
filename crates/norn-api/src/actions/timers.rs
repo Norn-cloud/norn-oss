@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::authz::{AccessRequest, KernelAuthorizer, Operation};
-use crate::host::{ActionCell, DevHost};
+use crate::host::{ActionCell, DevHost, Reads};
 use crate::kernel_set::retained_artifacts;
 use crate::principal::TIMER_KEY_PREFIX;
 use crate::refusal::Refusal;
@@ -298,22 +298,23 @@ pub(crate) struct OverdueRecords {
 }
 
 pub(crate) fn overdue<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     now: u64,
     limit: usize,
 ) -> Result<(Vec<OverdueRecords>, bool), Refusal> {
-    let (cell, retained) = with_retained(host)?;
-    let mut found = cell
-        .owner()
-        .read()
-        .overdue_action_timers(now, limit.saturating_add(1))
-        .map_err(Refusal::host)?;
-    drop(cell);
+    let mut found = host.with_store(|store| {
+        store
+            .read()
+            .overdue_action_timers(now, limit.saturating_add(1))
+            .map_err(Refusal::host)
+    })?;
     if found.is_empty() {
         return Ok((Vec::new(), false));
     }
     let partial = found.len() > limit;
     found.truncate(limit);
+    let (cell, retained) = with_retained(host)?;
+    drop(cell);
     let retained = retained?;
     let records = found
         .into_iter()

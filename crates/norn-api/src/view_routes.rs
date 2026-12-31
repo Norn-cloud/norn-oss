@@ -395,14 +395,14 @@ impl ViewIndex {
 #[doc = " program that traps or a value outside its column's type."]
 #[utoipa::path(get, path = "/v1/views/{viewId}", operation_id = "query_view", params(("viewId" = String, Path, description = "The percent-encoded view id."), ScopeQuery, ("limit" = Option<u32>, Query, description = "At most this many rows, within the view's maxLimit; the view's default when absent.")), responses((status = 200, description = "The view's rows over the caller's readable rows and reveal clearance.", body = NornViewRows), (status = 400, description = "The request was refused as invalid: a malformed limit or path, or a limit outside the view's bounds (`view.limit`).", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied (one opaque document), or a column the caller's clearance does not reveal (`view.withheld`).", body = Refusal), (status = 404, description = "The request was refused: the active definitions declare no such view (`view.not_found`).", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable): the definitions changed between the reads.", body = Refusal), (status = 413, description = "The request was refused: the view's object type exceeds the scan bound.", body = Refusal), (status = 422, description = "The request was refused: the view's program trapped or produced a value outside its column's type (`view.refused`).", body = Refusal), (status = 501, description = "The request was refused: this host executes no views (`view.unavailable`).", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.", body = Refusal)))]
 pub fn query_view<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     (scope, actor): (&ScopeQuery, Option<&str>),
     view_id: &str,
     limit: Option<&str>,
     access: &dyn ObjectAccess,
 ) -> Result<NornViewRows, Refusal> {
     with_view(
-        &host.reads(),
+        host,
         (scope, actor),
         view_id,
         ViewRequest::Page(limit),
@@ -457,7 +457,7 @@ struct ShownTarget {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn shown_target<E: SqlEngine>(
-    host: &DevHost<E>,
+    reads: &Reads<'_, E>,
     (scope, actor): (&ScopeQuery, Option<&str>),
     goal: &norn_ir::v2::decision::CapacityGoal,
     access: &dyn ObjectAccess,
@@ -465,22 +465,15 @@ fn shown_target<E: SqlEngine>(
     let Some(target) = &goal.target else {
         return Ok(BTreeMap::new());
     };
-    let reads = host.reads();
     let mut shown = BTreeMap::new();
     for (binding, object_type) in
-        crate::actions::v2::native::binding_types(host, &target.action_id)?
+        crate::actions::v2::native::binding_types(reads, &target.action_id)?
     {
         let Some(id) = target.ids.get(&binding) else {
             continue;
         };
-        let read = crate::object_routes::get_queried_object(
-            &reads,
-            scope,
-            actor,
-            &object_type,
-            id,
-            access,
-        );
+        let read =
+            crate::object_routes::get_queried_object(reads, scope, actor, &object_type, id, access);
         let record = match read {
             Ok(record) => {
                 let record = record.as_inner().clone();
@@ -516,13 +509,14 @@ pub fn query_decision<E: SqlEngine>(
             "actionable capacity planning requires a live native host snapshot",
         ));
     }
+    let reads = host.reads();
     #[cfg(not(target_arch = "wasm32"))]
-    let target = shown_target(host, caller, &goal, access)?;
+    let target = shown_target(&reads, caller, &goal, access)?;
     #[cfg(target_arch = "wasm32")]
     let target = BTreeMap::<String, ()>::new();
     let page = ViewRequest::Page(None);
     with_view(
-        &host.reads(),
+        &reads,
         caller,
         view_id,
         page,
@@ -625,7 +619,7 @@ pub(crate) struct AuthorizedView<'a> {
 }
 
 pub(crate) fn authorize_view<'a, E: SqlEngine>(
-    host: &'a DevHost<E>,
+    host: &'a Reads<'_, E>,
     (scope, actor): (&ScopeQuery, Option<&str>),
     view_id: &str,
     access: &dyn ObjectAccess,
@@ -778,13 +772,14 @@ fn read_view<E: SqlEngine>(reading: &Reading<'_, E>) -> Result<Read, Refusal> {
         &reading.declassify_rules,
     );
     let identity = {
-        let cell = reading.host.cell()?;
-        let reader = cell.owner().read();
         let source = reading.view.from.0.as_str();
-        if !reader.model().has_type(source) {
-            return Err(object_not_found());
-        }
-        reader.identity_properties(source).map_err(Refusal::host)?
+        reading.host.with_store(|store| {
+            let reader = store.read();
+            if !reader.model().has_type(source) {
+                return Err(object_not_found());
+            }
+            reader.identity_properties(source).map_err(Refusal::host)
+        })?
     };
     let mut labels = pages::Labels::new(reading.view, reading.object, grants, reading.opened, key)
         .with_identity(reading.object, &identity);

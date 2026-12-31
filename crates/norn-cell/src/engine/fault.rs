@@ -234,6 +234,9 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
         self.live()?;
         self.inner.external_data_version()
     }
+    fn edited_outside(&self) -> bool {
+        self.inner.edited_outside()
+    }
     fn outside_writes(&self) -> Result<Option<(u64, u64)>, CellError> {
         self.live()?;
         self.inner.outside_writes()

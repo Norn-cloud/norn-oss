@@ -12,23 +12,18 @@ type Version = (u64, Option<(u64, u64)>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoreState {
-    Revision(u64, u64),
+    Revision(u64, u64, u64),
     Commit(u64),
 }
 
 impl StoreState {
     pub(crate) fn now<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<Self, Refusal> {
-        match revision_of(reader)? {
-            Some((own, others)) => Ok(Self::Revision(own, others)),
-            None => Ok(Self::Commit(
-                reader.head_commit_seq().map_err(Refusal::host)?,
-            )),
-        }
+        version_of(reader).map(Self::of)
     }
 
     const fn of((commit, revision): Version) -> Self {
         match revision {
-            Some((own, others)) => Self::Revision(own, others),
+            Some((own, others)) => Self::Revision(commit, own, others),
             None => Self::Commit(commit),
         }
     }

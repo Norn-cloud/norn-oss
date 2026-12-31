@@ -204,7 +204,8 @@ fn reader(store: &HostStore, shown: [bool; 2]) -> Outcome<(CallerAuthority, Vec<
 struct Desk {
     path: PathBuf,
     store: Option<HostStore>,
-    beside: Option<(SnapshotSource, HostStore)>,
+    beside: Option<(SnapshotSource, [HostStore; 2])>,
+    both: bool,
     edition: Edition,
     clock: u64,
     last: Option<CommitBatch>,
@@ -221,7 +222,7 @@ impl Desk {
     }
 
     fn unbound(path: &Path, accents: bool) -> Outcome<Self> {
-        Ok(Self {
+        let mut desk = Self {
             path: path.to_owned(),
             store: Some(HostStore::open(
                 path,
@@ -229,18 +230,20 @@ impl Desk {
                 Self::options(),
             )?),
             beside: None,
+            both: true,
             edition: Edition::default(),
             clock: 1,
             last: None,
             accents,
             scope: SCOPE,
-        })
+        };
+        desk.read_beside()?;
+        Ok(desk)
     }
 
     fn open(path: &Path, accents: bool) -> Outcome<Self> {
         let mut desk = Self::unbound(path, accents)?;
         desk.install()?;
-        desk.read_beside()?;
         let fields = ["first", "second"].map(|name| (name.to_owned(), RuntimeValue::from("x")));
         let source = put_row(SOURCE, "source".to_owned(), BTreeMap::from(fields));
         let seeds = (0..SEEDED)
@@ -264,8 +267,8 @@ impl Desk {
             .store()?
             .snapshots()
             .ok_or("no reads beside the saves")?;
-        let reader = source.connect()?;
-        self.beside = Some((source, reader));
+        let readers = [source.connect()?, source.connect()?];
+        self.beside = Some((source, readers));
         Ok(())
     }
 
@@ -610,12 +613,21 @@ impl Desk {
     }
 
     fn same_as_full_count(&mut self) -> Outcome<usize> {
+        let counted = self.beside_as_full_count(0)?;
+        if self.both {
+            assert_eq!(self.beside_as_full_count(1)?, counted);
+        }
+        Ok(counted)
+    }
+
+    fn beside_as_full_count(&mut self, reader: usize) -> Outcome<usize> {
         let markings = MARKS
             .map(|id| serde_json::from_value::<MarkingIr>(marking(id)))
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
         let store = self.store.as_ref().ok_or("the store is closed")?;
-        let (source, beside) = self.beside.as_mut().ok_or("no reads beside the saves")?;
+        let (source, readers) = self.beside.as_mut().ok_or("no reads beside the saves")?;
+        let beside = readers.get_mut(reader).ok_or("reader")?;
         let _definitions = source.begin(beside, Duration::from_secs(600))?;
         let mut saved = Vec::new();
         for object_type in TYPES {
@@ -716,9 +728,11 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
             7 | 8 => desk.release_code(tc)?,
             _ => desk.write(tc)?,
         }
+        desk.both = draw(tc, 0..2_u8) == 0;
         let _counted = desk.same_as_full_count()?;
     }
     desk.finish_counting()?;
+    desk.both = true;
     let questions = SHOWN
         .len()
         .saturating_mul(READER_SCOPES.len())

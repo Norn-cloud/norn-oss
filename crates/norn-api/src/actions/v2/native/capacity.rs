@@ -107,7 +107,12 @@ fn checked<E: SqlEngine>(
         org_id: Some(host.scope().org_id.clone()),
         environment_id: Some(host.scope().environment_id.clone()),
     };
-    crate::view_routes::authorize_view(host, (&scope, actor), &selection.view_id, access)?;
+    crate::view_routes::authorize_view(
+        &host.reads_with_writes(),
+        (&scope, actor),
+        &selection.view_id,
+        access,
+    )?;
     let prior_version = {
         let cell = host.cell()?;
         let read = cell.owner().read();

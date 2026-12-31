@@ -167,6 +167,24 @@ fn answers_during_a_save(folder: &Path, steps: &[Step]) -> Outcome<()> {
             }
         }
     }
+    let [person, _] = &people;
+    let id = person.user_id.as_str();
+    save(&host, &mut versions, (id, "clerk"), (true, None))?;
+    let other = HostStore::open(&folder.join("cell.db"), model()?, StoreOptions::default())?;
+    let other = DevHost::from_store(other, demo_scope(), |command| command.payload.clone())
+        .map_err(|refusal| refusal.message)?;
+    let answers = with_actor(Some(person), || -> Outcome<_> {
+        let before = let_in(host.cell().map(drop))?;
+        if let Some(pool) = &host.readers {
+            pool.close_idle(true);
+        }
+        save(&other, &mut versions, (id, "clerk"), (false, None))?;
+        let after = host.reads().with_store(|_store| Ok(()));
+        Ok((before, let_in(after)?))
+    })?;
+    if answers != (true, false) {
+        return Err(format!("{id} after another store ended the access: {answers:?}").into());
+    }
     Ok(())
 }
 

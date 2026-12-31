@@ -84,7 +84,11 @@ mod opened_reports;
 mod optional_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod outcome_choice;
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+#[cfg(all(
+    feature = "native",
+    feature = "datafusion",
+    not(target_arch = "wasm32")
+))]
 #[cfg(test)]
 mod parallel_reads;
 mod read_authority;
