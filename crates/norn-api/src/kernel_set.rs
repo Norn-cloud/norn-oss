@@ -159,7 +159,7 @@ pub fn admit_kernel_set(artifacts: &[ArtifactEnvelope]) -> Result<AdmittedSet, K
     admit_with(
         &ChangeLock::default().whenever_free(),
         artifacts,
-        Room::Any,
+        Room::New,
         |_, artifact| is_reserved(&artifact.artifact_id),
     )
 }
@@ -168,12 +168,7 @@ pub fn admit_kernel_set_with_base(
     artifacts: &[ArtifactEnvelope],
     base: &BTreeSet<String>,
 ) -> Result<AdmittedSet, KernelRefusal> {
-    admit_with(
-        &ChangeLock::default().whenever_free(),
-        artifacts,
-        Room::Any,
-        |_, artifact| base.contains(&artifact.artifact_id),
-    )
+    admit_with_base(&ChangeLock::default().whenever_free(), artifacts, base)
 }
 
 pub(crate) fn admit_with_base(

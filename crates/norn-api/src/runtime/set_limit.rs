@@ -6,7 +6,7 @@ use crate::object_query::ObjectQueryParams;
 use crate::policy::LocalActor;
 use crate::refusal::Refusal;
 use crate::scope::demo_scope;
-use norn_cell::engine::NativeEngine;
+use norn_cell::{StoreOptions, engine::NativeEngine};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,6 @@ type Cell = CellRuntime<NativeEngine>;
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const UNITS: &str = include_str!("../../../../registry/core/artifacts/core.units.json");
-const TEN_MEBIBYTES: usize = 10_485_760;
 
 fn said<T>(outcome: Result<T, Refusal>) -> Test<T> {
     outcome.map_err(|refusal| format!("{refusal:?}").into())
@@ -62,19 +61,22 @@ fn raw(artifacts: &[Value]) -> Test<Vec<Box<RawValue>>> {
         .collect()
 }
 
-fn opened(path: &Path, artifacts: &[Value]) -> Test<Cell> {
+fn started(path: &Path, artifacts: &[Value], changes: ChangeLock) -> Test<Result<Cell, Refusal>> {
     let packs = LocalCellPacks {
         base_artifacts: &[RawValue::from_string(UNITS.to_owned())?],
         app_artifacts: &raw(artifacts)?,
     };
-    said(Cell::open_file(path, demo_scope(), 1_000, &packs))
+    let engine = NativeEngine::open(path, StoreOptions::default())?;
+    let scope = demo_scope();
+    Ok(Cell::open_with(changes, engine, scope, 1_000, &packs, None))
+}
+
+fn opened(path: &Path, artifacts: &[Value]) -> Test<Cell> {
+    said(started(path, artifacts, ChangeLock::default())?)
 }
 
 fn limited(path: &Path, limit: usize) -> Test<Cell> {
-    let mut cell = opened(path, &[])?;
-    assert_eq!(said(cell.definition_turn())?.set_bytes(), TEN_MEBIBYTES);
-    cell.changes = ChangeLock::at_most(limit);
-    Ok(cell)
+    said(started(path, &[], ChangeLock::at_most(limit))?)
 }
 
 fn installed(cell: &Cell) -> Test<(u64, String)> {
@@ -134,9 +136,10 @@ fn a_change(padding: usize, change: &[Value], limit: impl FnOnce(usize, usize) -
 fn a_change_is_accepted_when_the_set_fits_or_does_not_grow(tc: hegel::TestCase) {
     let padding = tc.draw(crate::ints(0_usize, 400));
     let next = tc.draw(crate::ints(0_usize, 400));
-    let change = match tc.draw(crate::ints(0_u8, 3)) {
+    let change = match tc.draw(crate::ints(0_u8, 4)) {
         0 => vec![entity("Item", padding)],
         1 => vec![entity("Note", next)],
+        2 => vec![entity("Item", padding.saturating_add(1))],
         _ => vec![entity("Item", next)],
     };
     let place = tc.draw(crate::ints(0_u8, 7));
@@ -149,6 +152,42 @@ fn a_change_is_accepted_when_the_set_fits_or_does_not_grow(tc: hegel::TestCase) 
         4 => after,
         5 => after.saturating_add(1),
         _ => drawn,
+    });
+    assert!(outcome.is_ok(), "{outcome:?}");
+}
+
+fn a_first_start(padding: usize, limit: impl FnOnce(usize, usize) -> usize) -> Test {
+    let directory = tempfile::tempdir()?;
+    let [base, twin, path] = ["base.db", "twin.db", "cell.db"].map(|n| directory.path().join(n));
+    let pack = own(padding);
+    let base = installed(&opened(&base, &[])?)?.1.len();
+    let free = installed(&opened(&twin, &pack)?)?;
+    let limit = limit(base, free.1.len());
+    match started(&path, &pack, ChangeLock::at_most(limit))? {
+        Ok(cell) => {
+            assert!(free.1.len() <= limit, "{} at {limit}", free.1.len());
+            assert_eq!(installed(&cell)?, free);
+        }
+        Err(refused) => {
+            assert!(free.1.len() > limit, "{} at {limit}", free.1.len());
+            assert_eq!((refused.status, refused.code), (413, SET_TOO_LARGE.into()));
+            assert_eq!(installed(&opened(&path, &pack)?)?, free);
+        }
+    }
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(16))]
+fn a_first_start_is_accepted_exactly_when_its_set_fits(tc: hegel::TestCase) {
+    let padding = tc.draw(crate::ints(0_usize, 400));
+    let place = tc.draw(crate::ints(0_u8, 5));
+    let outcome = a_first_start(padding, |base, whole| match place {
+        0 => 1,
+        1 => base.saturating_sub(1),
+        2 => base,
+        3 => whole.saturating_sub(1),
+        4 => whole,
+        _ => whole.saturating_add(1),
     });
     assert!(outcome.is_ok(), "{outcome:?}");
 }
@@ -186,6 +225,9 @@ fn above_the_limit(padding: usize, limit: impl FnOnce(usize) -> usize) -> Test {
         assert!(refused.explanation.contains("still work"), "{refused:?}");
         let cell = limited(&stored, limit)?;
         assert_eq!(installed(&cell)?, start, "{}", stored.display());
+        let larger = [entity("Item", padding.saturating_add(1))];
+        let too_large = (413, json!(SET_TOO_LARGE));
+        assert_eq!(sent(&cell, APPLY_PATH, &larger)?, too_large);
         let smaller = [entity("Item", padding.saturating_sub(1))];
         assert_eq!(sent(&cell, APPLY_PATH, &smaller)?, (200, Value::Null));
         let shrunk = installed(&cell)?.1.len();
@@ -200,7 +242,7 @@ fn above_the_limit(padding: usize, limit: impl FnOnce(usize) -> usize) -> Test {
 }
 
 #[hegel::test(crate::hegel_cases(6))]
-fn a_store_above_the_limit_opens_restores_starts_and_can_shrink(tc: hegel::TestCase) {
+fn a_store_above_the_limit_opens_starts_and_can_shrink(tc: hegel::TestCase) {
     let padding = tc.draw(crate::ints(1_usize, 400));
     let below = tc.draw(crate::ints(1_usize, 400));
     let lowest = above_the_limit(padding, |_| 1);

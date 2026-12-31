@@ -121,7 +121,7 @@ export const HEAVY_TEST_SLICE_SPECS: readonly HeavyTestSliceSpec[] = [
     estTotalSec: 2000,
   },
   {
-    id: "norn-api runtime::set_limit::a_store_above_the_limit_opens_restores_starts_and_can_shrink",
+    id: "norn-api runtime::set_limit::a_store_above_the_limit_opens_starts_and_can_shrink",
     slices: 2,
     totalCases: DEFAULT_HEAVY_CASES,
     estTotalSec: 1915,

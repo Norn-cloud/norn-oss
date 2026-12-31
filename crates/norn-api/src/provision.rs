@@ -658,6 +658,39 @@ mod tests {
         );
     }
 
+    #[hegel::test(crate::hegel_cases(12))]
+    fn a_first_setup_is_accepted_exactly_when_its_set_fits(tc: hegel::TestCase) {
+        use serde_json::json;
+        let entity = json!({"irVersion": "0.1", "artifactId": "shop.Item.entity", "kind": "entity",
+            "namespace": "shop", "name": "Item", "version": "1.0.0", "lifecycle": "draft",
+            "scope": {"orgId": "org_a", "environmentId": "prod"}, "dependencies": [],
+            "provenance": {"source": "authoring_sdk"},
+            "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.Item",
+                "properties": [{"id": "label", "type": {"kind": "text"}}]}}});
+        let artifacts = tc.draw(gs::booleans()).then_some(entity);
+        let submit = |changes: ChangeLock| {
+            let base = TrustedBase::from_sources(&[UNITS]).unwrap();
+            let body =
+                json!({"baseSha256": base.sha256(), "artifacts": Vec::from_iter(&artifacts)});
+            admit_submission(&base, &cell(), &body.to_string(), &changes.whenever_free())
+        };
+        let whole = submit(ChangeLock::default()).unwrap().canonical_set().len();
+        let limit = whole
+            .saturating_add(1)
+            .saturating_sub(tc.draw(crate::ints(0_usize, 3)));
+        match submit(ChangeLock::at_most(limit)) {
+            Ok(admitted) => {
+                assert_eq!(admitted.canonical_set().len(), whole);
+                assert!(whole <= limit, "{whole} at {limit}");
+            }
+            Err(refused) => {
+                let code = crate::cell_definitions::codes::SET_TOO_LARGE;
+                assert_eq!((refused.status, refused.code.as_str()), (413, code));
+                assert!(whole > limit, "{whole} at {limit}");
+            }
+        }
+    }
+
     #[test]
     fn a_first_setup_names_every_setting_whose_date_cannot_be_read() {
         use serde_json::json;

@@ -89,7 +89,7 @@ fn a_first_set_is_accepted_exactly_when_it_fits(tc: hegel::TestCase) {
     assert!(outcome.is_ok(), "{outcome:?}");
 }
 
-fn an_installed_text(types: usize, shorter: usize, limit: usize) -> Test {
+fn an_installed_text(types: usize, other: usize, number: &str, limit: usize) -> Test {
     let free = ChangeLock::default();
     let free = free.whenever_free();
     let own = (0..types)
@@ -100,8 +100,8 @@ fn an_installed_text(types: usize, shorter: usize, limit: usize) -> Test {
     let installed =
         admit_with_base(&free, &artifacts, &base).map_err(|refusal| format!("{refusal:?}"))?;
     let written = installed.canonical_set();
-    let saved = written.replacen("\"maxLength\":1000", "\"maxLength\":1e3", shorter);
-    assert_eq!(saved.len().saturating_add(shorter), written.len());
+    let saved = written.replacen("\"maxLength\":1000", number, other);
+    assert_eq!(saved == written, other == 0);
     let limited = ChangeLock::at_most(limit);
     let limited = limited.whenever_free();
     let receipt = Some(installed.receipt());
@@ -109,24 +109,30 @@ fn an_installed_text(types: usize, shorter: usize, limit: usize) -> Test {
         size(admit_over(&limited, &saved, receipt, &own))?,
         written.len()
     );
-    let more = [own, vec![entity("Note", 0)?]].concat();
-    let grown = admit_over(&limited, &saved, receipt, &more);
-    assert!(
-        matches!(grown, Err(KernelRefusal::TooLarge(told)) if told == limit),
-        "{grown:?}"
-    );
+    for more in [entity("Note", 0)?, entity("Item0", 1)?] {
+        let grown = admit_over(&limited, &saved, receipt, &[more]);
+        assert!(
+            matches!(grown, Err(KernelRefusal::TooLarge(told)) if told == limit),
+            "{grown:?}"
+        );
+    }
     let mut broken = serde_json::to_value(entity("Broken", 0)?)?;
     let object = broken.pointer_mut("/payload/objectType").ok_or("no type")?;
     object["extends"] = json!("demo.Nowhere");
     let broken = [serde_json::from_value(broken)?];
+    let first = [vec![units()?], broken.to_vec()].concat();
     for (turn, too_large) in [(&free, false), (&limited, true)] {
-        let told = admit_over(turn, &saved, receipt, &broken).err();
-        let told = told.ok_or("an unknown type was accepted")?;
-        assert_eq!(
-            matches!(told, KernelRefusal::TooLarge(_)),
-            too_large,
-            "{told:?}"
-        );
+        for told in [
+            admit_over(turn, &saved, receipt, &broken),
+            admit_with_base(turn, &first, &base),
+        ] {
+            let told = told.err().ok_or("an unknown type was accepted")?;
+            assert_eq!(
+                matches!(told, KernelRefusal::TooLarge(_)),
+                too_large,
+                "{told:?}"
+            );
+        }
     }
     Ok(())
 }
@@ -134,9 +140,14 @@ fn an_installed_text(types: usize, shorter: usize, limit: usize) -> Test {
 #[hegel::test(crate::hegel_cases(12))]
 fn an_installed_set_is_measured_as_it_would_be_written_now(tc: hegel::TestCase) {
     let types = tc.draw(crate::ints(1_usize, 3));
-    let shorter = tc.draw(crate::ints(0_usize, types));
+    let other = tc.draw(crate::ints(0_usize, types));
+    let number = if tc.draw(gs::booleans()) {
+        "\"maxLength\":1e3"
+    } else {
+        "\"maxLength\":1.000e3"
+    };
     let limit = tc.draw(crate::ints(1_usize, 400));
-    let outcome = an_installed_text(types, shorter, limit);
+    let outcome = an_installed_text(types, other, number, limit);
     assert!(outcome.is_ok(), "{outcome:?}");
 }
 
