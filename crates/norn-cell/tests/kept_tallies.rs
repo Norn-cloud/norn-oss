@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_cell::disclosure::{CallerAuthority, PermittedTally};
+use norn_cell::disclosure::{CallerAuthority, PermittedTally, ReadMarkings};
 use norn_cell::{HostStore, ObjectRecord, TallyPlan, Totals};
 use norn_core::Dec;
 use norn_ir::{RuntimeObject, RuntimeValue};
 
 use super::kept_counts::{MEMO, Outcome, PAPER, SOURCE};
 use crate::hegel_support::{TestCase, draw};
+use crate::read::ClassifiedRecord;
 
 const AMOUNT_SCALE: u8 = 2;
 const FILL_STEPS: usize = 64;
@@ -107,18 +108,14 @@ const NOTHING: Totals = Totals {
 };
 
 fn scanned(
-    store: &HostStore,
-    (authority, reveals): (&CallerAuthority, &[String]),
+    rows: &[ClassifiedRecord<'_, ReadMarkings>],
     plan: &TallyPlan,
     reads: &impl Fn(&str, &str) -> (bool, bool),
 ) -> Outcome<Option<Scanned>> {
-    let rows = store
-        .read()
-        .list_after(norn_cell::MAIN_WORLD, &plan.object_type, None, 1_000)?;
     let mut found = Scanned::new();
-    for row in store.classified_for_read(authority, reveals, &rows.iter().collect::<Vec<_>>())? {
+    for row in rows {
         let record = row.record;
-        let Some(markings) = row.markings.filter(|_| {
+        let Some(markings) = row.markings.as_ref().filter(|_| {
             let (counts, values) = reads(&record.object_type, &record.scope);
             counts && values && !row.held
         }) else {
@@ -198,24 +195,27 @@ fn same_totals(tally: &PermittedTally, scanned: &Scanned) -> Outcome<()> {
 
 pub(super) fn same_as_full_scan(
     store: &HostStore,
-    caller: (&CallerAuthority, &[String]),
+    (authority, reveals): (&CallerAuthority, &[String]),
+    saved: &[(&str, Vec<ObjectRecord>)],
 ) -> Outcome<()> {
     let filled = is_filled(store)?;
+    let mut read = BTreeMap::new();
+    for (object_type, rows) in saved {
+        let rows = rows.iter().collect::<Vec<_>>();
+        let _first = read.insert(
+            *object_type,
+            store.classified_for_read(authority, reveals, &rows)?,
+        );
+    }
     for (at, plan) in plans().into_iter().enumerate() {
+        let rows = read.get(plan.object_type.as_str()).ok_or("no records")?;
         for (uncounted, withheld) in [(None, None), (Some(MEMO), None), (None, Some(PAPER))] {
             let reads = |name: &str, _: &str| (uncounted != Some(name), withheld != Some(name));
-            let (authority, reveals) = caller;
             let tally = store.permitted_tally(authority, reveals, &plan, reads)?;
             if let Some(tally) = &tally {
-                let stored = store.read().list_after(
-                    norn_cell::MAIN_WORLD,
-                    &plan.object_type,
-                    None,
-                    1_000,
-                )?;
-                assert_eq!(usize::try_from(tally.examined())?, stored.len());
+                assert_eq!(usize::try_from(tally.examined())?, rows.len());
             }
-            match (tally, scanned(store, caller, &plan, &reads)?) {
+            match (tally, scanned(rows, &plan, &reads)?) {
                 (Some(tally), Some(scanned)) => same_totals(&tally, &scanned)?,
                 (Some(_), None) => return Err("a tally of values nobody can add".into()),
                 (None, Some(_)) => {

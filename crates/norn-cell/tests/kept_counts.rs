@@ -706,7 +706,7 @@ impl Desk {
                     declassifications: BTreeSet::new(),
                 });
                 if scope == SCOPE {
-                    super::kept_tallies::same_as_full_scan(store, (&authority, &reveals))?;
+                    super::kept_tallies::same_as_full_scan(store, (&authority, &reveals), &saved)?;
                 }
                 for (object_type, rows) in &saved {
                     let rows = rows.iter().collect::<Vec<_>>();
