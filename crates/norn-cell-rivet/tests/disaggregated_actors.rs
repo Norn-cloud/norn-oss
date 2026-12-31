@@ -1291,9 +1291,13 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
 
     assert_local_fs_streaming_uploads(&store, &dir).await?;
 
+    store.put_create("pending", b"root-blob".to_vec()).await?;
     drop(store);
     std::fs::write(dir.join("lake/org/dev/.norn-upload-9999-1.tmp"), b"stale")?;
-    drop(LocalFsBlobStore::open(dir.clone())?);
+    let reopened = LocalFsBlobStore::open(dir.clone())?;
+    let (preserved, _) = reopened.get("pending").await?;
+    assert_eq!(preserved, b"root-blob");
+    drop(reopened);
     assert_no_tmp_files(&dir)?;
     let _cleanup_post = std::fs::remove_dir_all(&dir);
     Ok(())

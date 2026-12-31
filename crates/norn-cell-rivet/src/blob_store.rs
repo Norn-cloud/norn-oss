@@ -667,16 +667,17 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
                     path: tmp_path,
                     file: Some(file),
                     armed: true,
+                    _owner: Arc::clone(&store._owner),
                 },
             ))
         })
         .await
         .map_err(|err| BlobError::Internal(err.to_string()))??;
         Ok(Box::new(LocalFsBlobUpload {
+            temp,
             store: self.clone(),
             key: key.to_owned(),
             target,
-            temp,
             hasher: StreamingSha256::new(),
             poisoned: false,
         }))
@@ -705,11 +706,11 @@ fn sweep_stale_temp_files(root: &Path) -> Result<(), BlobError> {
     let mut dirs = Vec::new();
     for prefix in ["lake", "search", "pending"] {
         let candidate = root.join(prefix);
-        if candidate
-            .try_exists()
-            .map_err(|err| BlobError::Io(err.to_string()))?
-        {
-            dirs.push(candidate);
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(meta) if meta.is_dir() => dirs.push(candidate),
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(BlobError::Io(err.to_string())),
         }
     }
     while let Some(dir) = dirs.pop() {
@@ -737,6 +738,7 @@ struct TempUploadFile {
     path: PathBuf,
     file: Option<std::fs::File>,
     armed: bool,
+    _owner: Arc<std::fs::File>,
 }
 
 impl Drop for TempUploadFile {
@@ -749,10 +751,10 @@ impl Drop for TempUploadFile {
 }
 
 struct LocalFsBlobUpload {
+    temp: TempUploadFile,
     store: LocalFsBlobStore,
     key: String,
     target: PathBuf,
-    temp: TempUploadFile,
     hasher: StreamingSha256,
     poisoned: bool,
 }
@@ -825,6 +827,7 @@ impl BlobUpload for LocalFsBlobUpload {
         let tmp_path = self.temp.path.clone();
         self.temp.armed = false;
         let store = self.store.clone();
+        let owner = Arc::clone(&store._owner);
         let key = self.key.clone();
         let target = self.target.clone();
         let hasher = std::mem::take(&mut self.hasher);
@@ -833,6 +836,7 @@ impl BlobUpload for LocalFsBlobUpload {
                 path: tmp_path,
                 file: Some(file),
                 armed: true,
+                _owner: owner,
             };
             let handle = guard
                 .file
@@ -870,9 +874,14 @@ impl BlobUpload for LocalFsBlobUpload {
         let tmp_path = self.temp.path.clone();
         let armed = self.temp.armed;
         self.temp.armed = false;
-        tokio::task::spawn_blocking(move || remove_staged_temp_file(&tmp_path, armed))
-            .await
-            .map_err(|err| BlobError::Internal(err.to_string()))?
+        let owner = Arc::clone(&self.store._owner);
+        tokio::task::spawn_blocking(move || {
+            let result = remove_staged_temp_file(&tmp_path, armed);
+            drop(owner);
+            result
+        })
+        .await
+        .map_err(|err| BlobError::Internal(err.to_string()))?
     }
 }
 

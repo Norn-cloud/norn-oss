@@ -228,7 +228,11 @@ impl StagedSegmentWriter {
                 load_live_scoped_paths(self.store.as_ref(), &self.scope_prefix, &self.manifest_key)
                     .await;
             match live {
-                Ok(paths) if paths.contains(&self.segment_key) => {
+                Ok(paths)
+                    if paths
+                        .iter()
+                        .any(|path| path.eq_ignore_ascii_case(&self.segment_key)) =>
+                {
                     return Err(LakeStoreError::Storage(sidecar_err.to_string()));
                 }
                 Ok(_) => {
@@ -613,8 +617,6 @@ impl AnalyticsActorService {
             .sidecar()
             .map(|sidecar| self.scoped_key(&sidecar.sidecar_path))
             .transpose()?;
-        self.verify_staged_objects(&seg_key, &req.index, sidecar_key.as_deref())
-            .await?;
 
         let _publisher = self.coordination.gate.write().await;
         let current = self.load_manifest().await?;
@@ -635,21 +637,8 @@ impl AnalyticsActorService {
         next_manifest.validate()?;
         let canonical = next_manifest.canonical_bytes()?;
         self.recover_staging(current.as_ref()).await?;
-        let actual_len = self
-            .staged_object_len(&seg_key, "staged segment object")
+        self.verify_staged_objects(&seg_key, &req.index, sidecar_key.as_deref())
             .await?;
-        if actual_len != req.index.total_bytes() {
-            return Err(LakeStoreError::InvalidManifest(format!(
-                "staged segment `{seg_key}` length {actual_len} disagrees with descriptor total_bytes {}",
-                req.index.total_bytes()
-            )));
-        }
-        if let (BlockDigestSource::Sidecar(sidecar), Some(sidecar_key)) =
-            (&req.index, sidecar_key.as_deref())
-        {
-            self.load_verified_sidecar_uncached(sidecar_key, sidecar)
-                .await?;
-        }
         let mut staged_paths = Vec::with_capacity(2);
         staged_paths.push(seg_key);
         if let Some(sidecar) = sidecar_key {
