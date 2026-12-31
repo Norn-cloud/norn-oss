@@ -151,6 +151,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
   let selected: Selection | undefined
   let fence: { actor: string; reason: Reason } | undefined
   let revision = 0
+  let leavings = 0
   let switching = false
 
   function save() {
@@ -184,8 +185,11 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
   }
 
   function ask(path: string, init: RequestInit) {
-    const version = revision
-    return retryOverloaded(transport, () => check(version))(path, init)
+    const version = revision, left = leavings
+    return retryOverloaded(transport, () => {
+      check(version)
+      if (left !== leavings) throw new AccessEnded("Workspace changed")
+    })(path, init)
   }
 
   async function checkError(response: Response, actor: string, version: number, account: boolean) {
@@ -314,6 +318,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     if (key === "") {
       const direct = !!(selected || fence)
       switching = true
+      leavings++
       try {
         if (direct) {
           if (JSON.parse(pin)[0] !== (selected ?? fence)?.actor) throw Error("Session changed")
@@ -333,6 +338,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     const entry = matches.length === 1 ? matches[0] : undefined
     if (!entry || entry.status !== "available") throw Error("Unavailable workspace")
     if (!direct) {
+      leavings++
       await changeSession(capture(), pin, entry.id)
     } else {
       const context = discovery.contexts.get(entry.key)
