@@ -14,6 +14,7 @@ use norn_ir::v2::view::{ViewIrV2, ViewValue, is_view_scalar};
 use serde_json::Value;
 
 use super::{Grants, SLOT, Site, World, approved, codes, describe, granted};
+use crate::admitted_world_core::{plan_order_keys, validate_grouped_reads};
 use crate::ifc::v2::admission::ActionFlows;
 use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
 
@@ -27,6 +28,97 @@ struct ViewContext<'a> {
     grants: &'a Grants,
     revealed: &'a LabelSet,
     policy: &'a str,
+}
+
+fn view_is_grouped(view: &ViewIrV2) -> bool {
+    !view.group_by.is_empty()
+        || view
+            .select
+            .iter()
+            .any(|column| matches!(column.value, ViewValue::Aggregate { .. }))
+}
+
+fn check_grouped_property(
+    site: &mut Site<'_>,
+    view: &ViewIrV2,
+    pointer: &str,
+    property: &PropertyId,
+    detail: String,
+) {
+    let mut prop_ids = BTreeMap::<String, u64>::new();
+    let mut next_id = 1_u64;
+    let mut group_ids = Vec::with_capacity(view.group_by.len());
+    for prop in &view.group_by {
+        let id = *prop_ids.entry(prop.as_str().to_owned()).or_insert_with(|| {
+            let id = next_id;
+            next_id = next_id.saturating_add(1);
+            id
+        });
+        group_ids.push(id);
+    }
+    let read_id = prop_ids.get(property.as_str()).copied().unwrap_or(0);
+    if !validate_grouped_reads(&group_ids, &[read_id]) {
+        site.push(codes::CORE_ADMIT, pointer, detail);
+    }
+}
+
+fn check_grouped_rule_reads(
+    site: &mut Site<'_>,
+    view: &ViewIrV2,
+    at: &str,
+    member: &str,
+    facts: &crate::ifc::v2::admission::ProgramFacts,
+) {
+    if !view_is_grouped(view) || !member.starts_with("/select/") {
+        return;
+    }
+    for footprint in facts.admitted().footprints().prefetch.by_source.values() {
+        for path in footprint.reads.iter().chain(&footprint.exists) {
+            if path.hops.is_empty() {
+                check_grouped_property(
+                    site,
+                    view,
+                    at,
+                    &path.property,
+                    format!(
+                        "{}: grouped view computed column reads {} outside groupBy",
+                        view.view_id,
+                        path.property.as_str()
+                    ),
+                );
+            }
+        }
+    }
+}
+
+fn check_order_columns(site: &mut Site<'_>, pointer: &str, view: &ViewIrV2) {
+    let mut col_ids = BTreeMap::<&str, u64>::new();
+    let mut select_ids = Vec::with_capacity(view.select.len());
+    for (idx, column) in view.select.iter().enumerate() {
+        let id = u64::try_from(idx).unwrap_or(u64::MAX).saturating_add(1);
+        col_ids.entry(column.name.as_str()).or_insert(id);
+        select_ids.push(id);
+    }
+    let order_cols: Vec<u64> = view
+        .order_by
+        .iter()
+        .map(|spec| col_ids.get(spec.column.as_str()).copied().unwrap_or(0))
+        .collect();
+    let order_dirs: Vec<u8> = view.order_by.iter().map(|_| 0_u8).collect();
+    if plan_order_keys(&select_ids, &order_cols, &order_dirs).is_none() {
+        for (ord_idx, spec) in view.order_by.iter().enumerate() {
+            if !col_ids.contains_key(spec.column.as_str()) {
+                site.push(
+                    codes::CORE_ADMIT,
+                    &format!("{pointer}/orderBy/{ord_idx}/column"),
+                    format!(
+                        "{}: orderBy column {} is not a declared output column",
+                        view.view_id, spec.column
+                    ),
+                );
+            }
+        }
+    }
 }
 
 fn validate_view_shape(site: &mut Site<'_>, pointer: &str, view: &ViewIrV2) {
@@ -89,6 +181,27 @@ fn validate_view_shape(site: &mut Site<'_>, pointer: &str, view: &ViewIrV2) {
             &format!("{pointer}/filter"),
             format!("{}: view filter must return bool", view.view_id),
         );
+    }
+    check_order_columns(site, pointer, view);
+    if view_is_grouped(view) {
+        for (col_idx, column) in view.select.iter().enumerate() {
+            if let ViewValue::Field { path } = &column.value
+                && path.hops.is_empty()
+            {
+                check_grouped_property(
+                    site,
+                    view,
+                    &format!("{pointer}/select/{col_idx}"),
+                    &path.property,
+                    format!(
+                        "{}: grouped view column {} reads {} outside groupBy",
+                        view.view_id,
+                        column.name,
+                        path.property.as_str()
+                    ),
+                );
+            }
+        }
     }
 }
 
@@ -200,6 +313,7 @@ impl World {
             return;
         };
         site.matches(&at, &payload.rule_id, &facts);
+        check_grouped_rule_reads(site, ctx.view, &at, member, &facts);
         let core = facts.admitted().program();
         let schema = self.schema(core, &aliases);
         let rules = approved(core, ctx.grants);
