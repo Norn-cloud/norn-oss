@@ -236,9 +236,12 @@ impl<'a> TypeCatalog<'a> {
         };
         let mut effective_model = EffectiveModel::default();
         for (_, (object_type, links)) in effective_object_types(&model, &context)? {
-            for owner in object_type.owners().collect::<BTreeSet<_>>() {
+            for owner in object_type.owners() {
                 let within = effective_model.within.entry(owner.to_owned());
-                within.or_default().push(object_type.name.clone());
+                let within = within.or_default();
+                if within.last() != Some(&object_type.name) {
+                    within.push(object_type.name.clone());
+                }
             }
             effective_model
                 .links
