@@ -12,7 +12,7 @@ use crate::policy::{LEGACY_STATIC_KEY_AUTH_METHOD, LocalActor};
 use crate::principal::{Principal, STUDIO_ROLES, TokenVerifier};
 use crate::refusal::Refusal;
 use crate::route_table;
-use crate::runtime::{HttpRequest, HttpResponse};
+use crate::runtime::HttpRequest;
 use crate::scope::CellScope;
 
 pub const HOST_AUDIENCE: &str = "norn-cell";
