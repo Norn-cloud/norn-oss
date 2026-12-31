@@ -621,7 +621,7 @@ impl<E: SqlEngine> DevHost<E> {
         norn_cell::take_turn(
             waited.saturating_add(waited_here),
             || begun.elapsed(),
-            || cell.owner().prove_next_records(now_ms),
+            |spent| cell.owner().prove_next_records(now_ms, spent),
         )
         .map_err(Refusal::host)
     }

@@ -6,11 +6,12 @@
 
 use crate::hegel_support::{TestCase, assert_hegel, draw};
 use crate::read::{CurrentRecord, HEADER_COLUMNS, HostReader};
-use crate::record_proof::{Receipted, older_hashes, older_records, take_turn, turn_length};
+use crate::record_proof::{Checked, Place, Receipted, older_hashes, older_records, take_turn};
 use crate::system::{
     DEFINITION_ACTIVE, DEFINITION_VERSION, FACT_VALUES, MARKING_SNAPSHOT, VERSIONS,
 };
 use crate::test_door::{BatchBudgets, RECORD_READ_EVIDENCE_BYTES, with_batch_budgets_charged};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,7 +25,7 @@ use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
     CellError, CheckpointKey, CommitBatch, CommitOutcome, CommitPoint, FactWriteRow, HostStore,
-    MAIN_WORLD, MarkingDeclassification, Model, ProofStep, StoreOptions,
+    MAIN_WORLD, MarkingDeclassification, Model, Portion, ProofStep, StoreOptions,
 };
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{ArtifactEnvelope, InterfaceDef, MarkingIr, ObjectTypeDef, RuntimeValue};
@@ -49,6 +50,8 @@ const SEEDED: usize = 300;
 const RECORDS: usize = 320;
 const STEPS_TO_FINISH: usize = 64;
 const ADDED_FIELDS: usize = 20;
+const TURNS_TO_FINISH: usize = 2_048;
+const QUICK: Duration = Duration::from_millis(20);
 const OVER_A_DAY_MS: u64 = 86_400_001;
 const DAMAGE: [&str; 8] = [
     "INSERT OR IGNORE INTO _norn_marking_snapshot
@@ -466,24 +469,34 @@ impl Desk {
     }
 
     fn drawn_turn(&mut self, tc: &TestCase) -> Outcome<Result<ProofStep, CellError>> {
-        let waited = Duration::from_millis(draw(tc, 0..400_u64));
-        let each = Duration::from_millis(draw(tc, 5..60_u64));
+        let costs = match draw(tc, 0..3_u8) {
+            0 => [(); 4].map(|()| draw(tc, 0..2_u64)),
+            1 => [(); 4].map(|()| draw(tc, 0..8_u64)),
+            _ => [(); 4].map(|()| draw(tc, 0..60_u64)),
+        };
+        self.turn(Duration::from_millis(draw(tc, 0..400_u64)), costs)
+    }
+
+    fn turn(&mut self, waited: Duration, costs: [u64; 4]) -> Outcome<Result<ProofStep, CellError>> {
         let now = self.clock;
         let store = self.store()?;
-        let mut spent = Duration::ZERO;
+        let spent = Cell::new(Duration::ZERO);
+        let costs = std::cell::RefCell::new(costs.iter().cycle());
         let clock = || {
-            let at = spent;
-            spent = spent.saturating_add(each);
-            at
+            let cost = costs.borrow_mut().next().copied().unwrap_or_default();
+            spent.replace(spent.get().saturating_add(Duration::from_millis(cost)))
         };
-        Ok(take_turn(waited, clock, || store.prove_next_records(now)))
+        Ok(take_turn(waited, clock, |spent| {
+            store.prove_next_records(now, spent)
+        }))
     }
 
     fn finish_counting(&mut self) -> Outcome<()> {
         let now = self.clock;
         let store = self.store()?;
         for _ in 0..STEPS_TO_FINISH {
-            if store.prove_next_records(now)? == ProofStep::Rested {
+            let done = store.prove_next_records(now, &|| Duration::ZERO)?;
+            if done == Portion::Last(ProofStep::Rested) {
                 return Ok(());
             }
         }
@@ -845,12 +858,8 @@ fn a_type_with_an_unreadable_marking_has_no_kept_total() {
     });
 }
 
-fn every_older_record_is_checked_once(tc: &TestCase) -> Outcome<()> {
-    let folder = tempfile::tempdir()?;
-    let mut desk = Desk::open(&folder.path().join("cell.sqlite"))?;
-    let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
-    desk.change_definitions(*change)?;
-    let (from, until, every) = if draw(tc, 0..2_u8) == 0 {
+fn renew(desk: &mut Desk, tc: &TestCase, few_left: bool) -> Outcome<BTreeSet<usize>> {
+    let (from, until, every) = if few_left {
         (draw(tc, 0..8_usize), draw(tc, 288..296_usize), 1)
     } else {
         (
@@ -867,6 +876,10 @@ fn every_older_record_is_checked_once(tc: &TestCase) -> Outcome<()> {
         let batch = desk.batch(rows.collect());
         let _written = desk.store()?.commit(&batch)?;
     }
+    Ok(renewed)
+}
+
+fn alter(desk: &Desk, tc: &TestCase) -> Outcome<BTreeSet<usize>> {
     let altered = (0..draw(tc, 1..40_usize))
         .map(|_| draw(tc, 0..RECORDS))
         .chain([SEEDED.saturating_sub(1)])
@@ -889,28 +902,75 @@ fn every_older_record_is_checked_once(tc: &TestCase) -> Outcome<()> {
     for record in &altered {
         other.execute(&alter, &[SqlValue::from(format!("r{record:04}"))])?;
     }
-    let older = |record: &&usize| **record < SEEDED && !renewed.contains(*record);
-    let mut reported = 0_usize;
+    Ok(altered)
+}
+
+fn reported(error: CellError) -> Outcome<usize> {
+    let CellError::InvariantViolation {
+        id: "CELL-RECORD-PROOF-1",
+        detail,
+    } = error
+    else {
+        return Err(error.into());
+    };
+    Ok(detail
+        .split(' ')
+        .next()
+        .ok_or("reported records")?
+        .parse()?)
+}
+
+fn every_older_record_is_checked_once(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"))?;
+    let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+    desk.change_definitions(*change)?;
+    let few_left = draw(tc, 0..2_u8) == 0;
+    let always_slow = few_left && draw(tc, 0..2_u8) == 0;
+    let renewed = renew(&mut desk, tc, few_left)?;
+    let mut altered = alter(&desk, tc)?;
+    altered.retain(|record| *record < SEEDED || renewed.contains(record));
+    let mut waiting = altered
+        .difference(&renewed)
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let mut changes = draw(tc, 0..6_usize);
     let mut rested = false;
-    for _ in 0..STEPS_TO_FINISH {
-        match desk.drawn_turn(tc)? {
+    for _ in 0..TURNS_TO_FINISH {
+        let step = if always_slow {
+            desk.turn(Duration::from_millis(400), [draw(tc, 21..60_u64); 4])?
+        } else {
+            desk.drawn_turn(tc)?
+        };
+        match step {
             Ok(ProofStep::Rested) => {
                 rested = true;
                 break;
             }
             Ok(_) => {}
-            Err(CellError::InvariantViolation {
-                id: "CELL-RECORD-PROOF-1",
-                detail,
-            }) => {
-                let count = detail.split(' ').next().ok_or("reported records")?;
-                reported = reported.saturating_add(count.parse()?);
+            Err(error) => {
+                for _ in 0..reported(error)? {
+                    assert!(waiting.pop_first().is_some(), "a record reported twice");
+                }
             }
-            Err(error) => return Err(error.into()),
+        }
+        if changes == 0 || draw(tc, 0..4_u8) > 0 {
+            continue;
+        }
+        changes = changes.saturating_sub(1);
+        if always_slow || draw(tc, 0..4_u8) > 0 {
+            let next = waiting.first().copied().unwrap_or_default();
+            let record = next.saturating_add(draw(tc, 0..20_usize)).min(RECORDS);
+            desk.save_record(record, "later", &[])?;
+            altered.remove(&record);
+            waiting.remove(&record);
+        } else {
+            desk.change_definitions(Change::AddField)?;
+            waiting.clone_from(&altered);
         }
     }
     assert!(rested, "the check did not finish");
-    assert_eq!(reported, altered.iter().filter(older).count());
+    assert!(waiting.is_empty(), "not reported: {waiting:?}");
     Ok(())
 }
 
@@ -932,6 +992,44 @@ fn every_older_record(other: &NativeEngine, root: &str) -> Outcome<Vec<Vec<SqlVa
         ORDER BY v.id"#
     );
     Ok(other.query(&sql, &[MAIN_WORLD, root].map(SqlValue::from))?)
+}
+
+fn every_record(other: &NativeEngine, root: &str) -> Outcome<Vec<String>> {
+    let sql =
+        format!(r#"SELECT id FROM "{VERSIONS}" WHERE world = ?1 AND root_type = ?2 ORDER BY id"#);
+    Ok(other
+        .query(&sql, &[MAIN_WORLD, root].map(SqlValue::from))?
+        .into_iter()
+        .filter_map(|mut row| match row.pop() {
+            Some(SqlValue::Text(id)) => Some(id),
+            _ => None,
+        })
+        .collect())
+}
+
+fn searched_until(
+    records: &[String],
+    older: &BTreeSet<&str>,
+    after: &str,
+    script: &Script,
+) -> Option<String> {
+    let mut left = records.iter().filter(|id| id.as_str() > after);
+    let mut found = 0_usize;
+    for search in 0..4 {
+        let mut last = None;
+        for _ in 0..64 {
+            let id = left.next()?;
+            found = found.saturating_add(usize::from(older.contains(id.as_str())));
+            last = Some(id.clone());
+            if found == 16 {
+                return last;
+            }
+        }
+        if search == 3 || script.at(search) > QUICK {
+            return last;
+        }
+    }
+    None
 }
 
 fn plan(other: &NativeEngine, sql: &str, asked: &[SqlValue]) -> Outcome<Vec<String>> {
@@ -1037,6 +1135,9 @@ fn older_records_are_those_of_a_full_query(tc: &TestCase) -> Outcome<()> {
     if draw(tc, 0..2_u8) == 0 {
         let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
         desk.change_definitions(*change)?;
+        if draw(tc, 0..3_u8) > 0 {
+            let _renewed = renew(&mut desk, tc, true)?;
+        }
     }
     let other = NativeEngine::open(&desk.path, Desk::options())?;
     let remove = format!(
@@ -1064,13 +1165,22 @@ fn older_records_are_those_of_a_full_query(tc: &TestCase) -> Outcome<()> {
         each_fact_is_found_by_its_own_key(&other, root)?;
         a_record_without_a_hash_stays_in_the_answer(&other, &reader, root, draw(tc, 0..RECORDS))?;
         let expected = every_older_record(&other, root)?;
+        let records = every_record(&other, root)?;
+        let older = expected.iter().filter_map(|row| match row.first() {
+            Some(SqlValue::Text(id)) => Some(id.as_str()),
+            _ => None,
+        });
+        let older = older.collect::<BTreeSet<_>>();
+        let slow = *[0, 4, 16].get(draw(tc, 0..3_usize)).ok_or("slow")?;
         let mut found = Vec::new();
         let mut after = Some(String::new());
         for _ in 0..STEPS_TO_FINISH {
             let Some(from) = after.take() else {
                 break;
             };
-            let (rows, next) = reader.records_before_release(root, &from)?;
+            let script = Script::drawn(tc, slow);
+            let (rows, next) = reader.records_before_release(root, &from, &|| script.next())?;
+            assert_eq!(next, searched_until(&records, &older, &from, &script));
             found.extend(rows.into_iter().map(|row| {
                 vec![
                     SqlValue::Text(row.id),
@@ -1088,7 +1198,10 @@ fn older_records_are_those_of_a_full_query(tc: &TestCase) -> Outcome<()> {
             stored: None,
             commit,
         };
-        assert_eq!(reader.prove_afresh(root, &[without_hash])?, [commit]);
+        assert_eq!(
+            reader.prove_afresh(root, &[without_hash], true, &|| QUICK)?,
+            Checked::All(vec![commit])
+        );
     }
     Ok(())
 }
@@ -1100,8 +1213,217 @@ fn a_record_check_finds_every_record_a_full_query_finds() {
     });
 }
 
+struct Script {
+    times: Vec<Duration>,
+    read: Cell<usize>,
+}
+
+impl Script {
+    fn drawn(tc: &TestCase, slow: u8) -> Self {
+        let mut at = draw(tc, 0..15_u64);
+        let times = (0..24)
+            .map(|_| {
+                if draw(tc, 0..16_u8) < slow {
+                    at = at.saturating_add(draw(tc, 1..60_u64));
+                }
+                Duration::from_millis(at)
+            })
+            .collect();
+        Self {
+            times,
+            read: Cell::new(0),
+        }
+    }
+
+    fn at(&self, reading: usize) -> Duration {
+        self.times.get(reading).copied().unwrap_or_default()
+    }
+
+    fn next(&self) -> Duration {
+        let reading = self.read.get();
+        self.read.set(reading.saturating_add(1));
+        self.at(reading)
+    }
+
+    fn expected(
+        &self,
+        rows: &[Receipted],
+        wrong: &BTreeSet<&str>,
+        may_stop: bool,
+        mut readings: usize,
+    ) -> Checked {
+        if may_stop && !rows.is_empty() {
+            for _ in 0..2 {
+                if self.at(readings) > QUICK {
+                    return Checked::Stopped;
+                }
+                readings = readings.saturating_add(1);
+            }
+        }
+        let unproven = |rows: &[Receipted]| {
+            rows.iter()
+                .filter(|row| row.stored.is_none() || wrong.contains(row.id.as_str()))
+                .map(|row| row.commit)
+                .collect()
+        };
+        for compared in 1..rows.len() {
+            let (done, _) = rows.split_at(compared);
+            if self.at(readings) > QUICK
+                && let Some(last) = done.last()
+            {
+                return Checked::Until {
+                    last: last.id.clone(),
+                    unproven: unproven(done),
+                };
+            }
+            readings = readings.saturating_add(1);
+        }
+        Checked::All(unproven(rows))
+    }
+}
+
+fn checks_a_part_of_the_rows(
+    tc: &TestCase,
+    store: &HostStore,
+    rows: &[Receipted],
+    wrong: &BTreeSet<&str>,
+) -> Outcome<()> {
+    let rows = rows.iter().map(|row| Receipted {
+        id: row.id.clone(),
+        stored: row.stored.clone().filter(|_| draw(tc, 0..4_u8) > 0),
+        commit: row.commit,
+    });
+    let rows = rows.collect::<Vec<_>>();
+    let may_stop = draw(tc, 0..2_u8) == 0;
+    let script = Script::drawn(tc, 4);
+    let given = store
+        .read()
+        .prove_afresh(PAPER, &rows, may_stop, &|| script.next())?;
+    assert_eq!(given, script.expected(&rows, wrong, may_stop, 0));
+    Ok(())
+}
+
+fn one_portion(
+    store: &HostStore,
+    script: &Script,
+    (now, again): (u64, bool),
+    (place, wrong): (&Place, &BTreeSet<&str>),
+) -> Outcome<bool> {
+    let (rows, next) = store
+        .read()
+        .records_before_release(&place.root, &place.after, &|| script.next())?;
+    let searched = script.read.replace(0);
+    let given = store.prove_next_records(now, &|| script.next());
+    let after = store.record_proofs.borrow().place();
+    let at = |after: String, stopped| {
+        Some(Place {
+            root: place.root.clone(),
+            after,
+            stopped,
+        })
+    };
+    let more = if again {
+        ProofStep::Paced
+    } else {
+        ProofStep::More
+    };
+    let mut step = Portion::Last(more);
+    let unproven = match script.expected(&rows, wrong, place.stopped < 2, searched) {
+        Checked::Stopped => {
+            let stopped = place.stopped.saturating_add(1);
+            assert_eq!(after, at(place.after.clone(), stopped));
+            Vec::new()
+        }
+        Checked::Until { last, unproven } => {
+            assert_eq!(after, at(last, 0));
+            unproven
+        }
+        Checked::All(unproven) => {
+            if let Some(next) = next {
+                assert_eq!(after, at(next, 0));
+            } else if let Some(after) = &after {
+                assert!(after.root > place.root);
+                assert_eq!((after.after.as_str(), after.stopped), ("", 0));
+            }
+            if after.is_none() {
+                step = Portion::Last(ProofStep::Rested);
+            } else if !again {
+                step = Portion::Checking;
+            }
+            unproven
+        }
+    };
+    match given {
+        Ok(given) => assert_eq!((given, unproven.len()), (step, 0)),
+        Err(error) => assert_eq!(reported(error)?, unproven.len()),
+    }
+    Ok(after.is_none())
+}
+
+fn a_portion_stops_or_moves_on(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"))?;
+    desk.change_definitions(Change::AddField)?;
+    let slow = *[1, 4, 16].get(draw(tc, 0..3_usize)).ok_or("slow")?;
+    let few_left = slow == 16 || draw(tc, 0..2_u8) == 0;
+    let renewed = renew(&mut desk, tc, few_left)?;
+    let mut altered = alter(&desk, tc)?;
+    altered.retain(|record| *record < SEEDED || renewed.contains(record));
+    let mut again = false;
+    let mut changes = draw(tc, 0..4_usize);
+    for _ in 0..TURNS_TO_FINISH {
+        let now = desk.clock;
+        let store = desk.store()?;
+        if store.count_next_records(now)?.is_some() {
+            continue;
+        }
+        store.read().refresh_record_proofs()?;
+        let place = store.record_proofs.borrow().place();
+        let place = place.unwrap_or_else(|| Place {
+            root: PAPER.to_owned(),
+            after: String::new(),
+            stopped: 0,
+        });
+        let names = altered.iter().map(|record| format!("r{record:04}"));
+        let names = names.collect::<BTreeSet<_>>();
+        let wrong = names.iter().map(String::as_str).collect();
+        if place.root == PAPER {
+            let (rows, _) = store
+                .read()
+                .records_before_release(PAPER, &place.after, &|| Duration::ZERO)?;
+            checks_a_part_of_the_rows(tc, store, &rows, &wrong)?;
+        }
+        let script = Script::drawn(tc, slow);
+        if one_portion(store, &script, (now, again), (&place, &wrong))? {
+            if again {
+                return Ok(());
+            }
+            again = true;
+            desk.clock = desk.clock.saturating_add(OVER_A_DAY_MS);
+        } else if !again && changes > 0 && draw(tc, 0..6_u8) == 0 {
+            changes = changes.saturating_sub(1);
+            if slow < 16 && draw(tc, 0..2_u8) == 0 {
+                desk.change_definitions(Change::AddField)?;
+            } else {
+                let record = draw(tc, 0..RECORDS);
+                desk.save_record(record, "later", &[])?;
+                altered.remove(&record);
+            }
+        }
+    }
+    Err("the check did not finish".into())
+}
+
+#[test]
+fn a_portion_stops_after_slow_reads_and_moves_on_exactly_as_far_as_it_checked() {
+    assert_hegel(24, |tc| {
+        a_portion_stops_or_moves_on(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
 fn a_turn_keeps_to_its_time(tc: &TestCase) {
-    const ANSWERS: [Result<ProofStep, &str>; 4] = [
+    const ANSWERS: [Result<ProofStep, &str>; 5] = [
+        Ok(ProofStep::More),
         Ok(ProofStep::Counted),
         Ok(ProofStep::Paced),
         Ok(ProofStep::Rested),
@@ -1109,7 +1431,16 @@ fn a_turn_keeps_to_its_time(tc: &TestCase) {
     ];
     let waited = Duration::from_millis(draw(tc, 0..400_u64));
     let start = Duration::from_millis(draw(tc, 0..1_000_u64));
-    let last = draw(tc, 0..60_usize);
+    let (portion, longest_turn) = if draw(tc, 0..2_u8) == 0 {
+        (Portion::Counting, Duration::from_millis(50))
+    } else {
+        (Portion::Checking, Duration::from_millis(15))
+    };
+    let last = if draw(tc, 0..2_u8) == 0 {
+        draw(tc, 0..9_usize)
+    } else {
+        draw(tc, 0..60_usize)
+    };
     let answer = ANSWERS
         .get(draw(tc, 0..ANSWERS.len()))
         .copied()
@@ -1117,20 +1448,22 @@ fn a_turn_keeps_to_its_time(tc: &TestCase) {
     let costs = (0..=last)
         .map(|_| Duration::from_millis(draw(tc, 0..12_u64)))
         .collect::<Vec<_>>();
-    let spent = std::cell::Cell::new(start);
+    let now = Cell::new(start);
     let mut made = 0_usize;
     let given = take_turn(
         waited,
-        || spent.get(),
-        || {
+        || now.get(),
+        |spent| {
             assert!(made <= last, "a portion after the last answer");
+            assert_eq!(spent(), now.get().saturating_sub(start));
             let cost = costs.get(made).copied().unwrap_or_default();
-            spent.set(spent.get().saturating_add(cost));
+            now.set(now.get().saturating_add(cost));
+            assert_eq!(spent(), now.get().saturating_sub(start));
             made = made.saturating_add(1);
             if made > last {
-                answer
+                answer.map(Portion::Last)
             } else {
-                Ok(ProofStep::More)
+                Ok(portion)
             }
         },
     );
@@ -1138,21 +1471,20 @@ fn a_turn_keeps_to_its_time(tc: &TestCase) {
     assert_eq!(given, if ended { answer } else { Ok(ProofStep::More) });
     let fifth = Duration::from_micros(200)
         .saturating_mul(u32::try_from(waited.as_millis()).unwrap_or(u32::MAX));
-    let allowed = fifth.min(Duration::from_millis(50));
     let short = waited <= Duration::from_millis(50);
-    assert_eq!(
-        turn_length(waited),
-        if short { Duration::ZERO } else { allowed }
-    );
-    let would_end = |portions: usize| {
+    let fits = |portions: usize| {
         let done = costs.iter().take(portions);
         let longest = done.clone().max().copied().unwrap_or_default();
-        done.sum::<Duration>().saturating_add(longest)
+        let spent = done.sum::<Duration>();
+        let until = match portion {
+            Portion::Counting => spent.saturating_add(longest),
+            Portion::Checking | Portion::Last(_) => spent,
+        };
+        !short && until < fifth.min(longest_turn)
     };
     assert!(made > 0);
-    assert!(!short || made == 1);
-    assert!((1..made).all(|portions| would_end(portions) < allowed));
-    assert!(ended || short || would_end(made) >= allowed);
+    assert!((1..made).all(fits));
+    assert!(ended || !fits(made));
 }
 
 #[test]
