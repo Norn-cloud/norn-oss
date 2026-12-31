@@ -981,7 +981,7 @@ mod cursor_laws {
         assert_eq!(Cursor::decode(&one.encode()).as_ref(), Some(&one));
         assert_eq!(one == other, one.encode() == other.encode());
         let mut text = one.encode().into_bytes();
-        let at = tc.draw(gs::integers::<usize>().max_value(text.len() - 1));
+        let at = tc.draw(gs::integers::<usize>().max_value(text.len().saturating_sub(1)));
         text[at] = tc.draw(gs::sampled_from(b"AZaz09-_.".to_vec()));
         let changed = String::from_utf8(text).unwrap_or_default();
         if let Some(read) = Cursor::decode(&changed) {
