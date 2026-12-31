@@ -954,6 +954,7 @@ impl Cursor {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod cursor_laws {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use norn_testkit::hegel::generators as gs;
 
     use super::{Bound, Cursor};
@@ -986,9 +987,16 @@ mod cursor_laws {
         let end = text.len().min(at.saturating_add(tc.draw(gs::integers::<usize>().max_value(3))));
         text.splice(at..end, tc.draw(letters));
         let changed = String::from_utf8(text).unwrap_or_default();
-        if let Some(read) = Cursor::decode(&changed) {
-            assert_eq!(read == one, changed == one.encode());
+        let bytes = URL_SAFE_NO_PAD.decode(one.encode()).unwrap_or_default();
+        let (head, tail) = bytes.split_at(size_of::<Bound>().saturating_add(1));
+        let respelled = [b"+", b"0", b" "]
+            .map(|sign| URL_SAFE_NO_PAD.encode([head, sign.as_slice(), tail].concat()));
+        for text in respelled.iter().chain([&changed]) {
+            if let Some(read) = Cursor::decode(text) {
+                assert_eq!(&read.encode(), text);
+            }
         }
+        assert!(respelled.iter().all(|text| Cursor::decode(text).is_none()));
     }
 
     #[hegel::test(crate::hegel_cases(200))]

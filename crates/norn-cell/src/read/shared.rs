@@ -9,7 +9,7 @@ use crate::MAIN_WORLD;
 use crate::engine::SqlEngine;
 use crate::error::CellError;
 
-const SHARED_RECORDS: usize = 1_024;
+const SHARED_RECORDS: usize = 2_048;
 const SHARED_BYTES: usize = 2 * 1024 * 1024;
 const ENTRY_BYTES: usize = 64;
 
@@ -121,14 +121,20 @@ impl SharedReads {
     }
 
     fn admit(&mut self, records: usize, bytes: usize) -> bool {
-        let records = self.records.saturating_add(records);
-        let bytes = self.bytes.saturating_add(bytes);
-        let admitted = records <= SHARED_RECORDS && bytes <= SHARED_BYTES;
-        if admitted {
-            self.records = records;
-            self.bytes = bytes;
+        if records > SHARED_RECORDS || bytes > SHARED_BYTES {
+            return false;
         }
-        admitted
+        if self.records.saturating_add(records) > SHARED_RECORDS
+            || self.bytes.saturating_add(bytes) > SHARED_BYTES
+        {
+            *self = Self {
+                stamp: self.stamp.take(),
+                ..Self::default()
+            };
+        }
+        self.records = self.records.saturating_add(records);
+        self.bytes = self.bytes.saturating_add(bytes);
+        true
     }
 
     fn keep_page(&mut self, page: Page, rows: &[ObjectRecord]) {

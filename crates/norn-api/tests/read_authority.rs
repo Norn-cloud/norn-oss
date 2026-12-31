@@ -893,22 +893,29 @@ fn assert_grid_bounds_snapshot_and_evidence(
         })
         .expect("advance snapshot");
     for (sort, cursor) in cursors {
-        let moved = get_object_query(
-            host,
-            query,
-            Some("viewer"),
-            "review.Item",
-            &ObjectQueryParams {
-                limit: Some("1".into()),
-                sort: sort.map(str::to_owned),
-                filter: None,
-                after: Some(cursor),
-                total_pending: None,
-            },
-            &Mapping,
-        )
-        .expect_err("moved snapshot");
-        assert_eq!(moved.code, "object.snapshot_moved");
+        let refused = |reader: &str, sort: Option<&str>| {
+            get_object_query(
+                host,
+                query,
+                Some(reader),
+                "review.Item",
+                &ObjectQueryParams {
+                    limit: Some("1".into()),
+                    sort: sort.map(str::to_owned),
+                    filter: None,
+                    after: Some(cursor.clone()),
+                    total_pending: None,
+                },
+                &Mapping,
+            )
+            .err()
+            .map(|refusal| refusal.code)
+        };
+        let moved = Some("object.snapshot_moved".to_owned());
+        let foreign = Some("query.invalid".to_owned());
+        assert_eq!(refused("viewer", sort), moved);
+        assert_eq!(refused("another", sort), foreign);
+        assert_eq!(refused("viewer", Some("status:desc")), foreign);
     }
     let engine = NativeEngine::open(db_path, StoreOptions::default()).expect("engine");
     engine

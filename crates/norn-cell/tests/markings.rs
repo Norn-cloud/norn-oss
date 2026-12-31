@@ -1241,11 +1241,10 @@ fn whether_a_record_is_surely_withheld_does_not_depend_on_the_records_asked_with
 
 fn seen<E: SqlEngine>(
     reader: &norn_cell::read::HostReader<'_, E>,
-    after: Option<&str>,
-    limit: usize,
+    (object_type, after, limit): (&str, Option<&str>, usize),
 ) -> Vec<String> {
     let rows = reader
-        .governed_objects_after(MAIN_WORLD, CONTACT_TYPE, after, limit)
+        .governed_objects_after(MAIN_WORLD, object_type, after, limit)
         .expect("page");
     let mut asked = rows.clone();
     for row in &rows {
@@ -1266,7 +1265,10 @@ fn seen<E: SqlEngine>(
 fn reads_shared_between_people_equal_reads_made_afresh_after_every_change(tc: TestCase) {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
-    let mut store = open(&path, &contact_model("email", &[CONTACT]));
+    let other_type = "marking.Other";
+    let both = [(CONTACT_TYPE, CONTACT), (other_type, HEALTH)]
+        .map(|(name, label)| object(name, &[text("email", &[label])]));
+    let mut store = open(&path, &model(&both));
     store.bind("scope", SCOPE).expect("scope");
     let beside = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
     let mut versions = BTreeMap::<String, u64>::new();
@@ -1296,7 +1298,10 @@ fn reads_shared_between_people_equal_reads_made_afresh_after_every_change(tc: Te
                 write(
                     &mut store,
                     time,
-                    vec![put(CONTACT_TYPE, &id, &[("email", &mail)])],
+                    vec![
+                        put(CONTACT_TYPE, &id, &[("email", &mail)]),
+                        put(other_type, &id, &[("email", "same")]),
+                    ],
                 );
                 let version = store
                     .read()
@@ -1307,9 +1312,16 @@ fn reads_shared_between_people_equal_reads_made_afresh_after_every_change(tc: Te
                 versions.insert(id.clone(), version);
             }
         }
-        for (after, limit) in [(None, 4), (Some("c2"), 4), (None, 2), (None, 4)] {
-            let afresh = seen(&store.verifier(), after, limit);
-            assert_eq!(seen(&store.read(), after, limit), afresh);
+        let limit = draw(&tc, 1..6_usize);
+        for page in [
+            (CONTACT_TYPE, None, 4),
+            (other_type, None, 4),
+            (CONTACT_TYPE, Some("c2"), 4),
+            (CONTACT_TYPE, None, limit),
+            (CONTACT_TYPE, None, 4),
+        ] {
+            let afresh = seen(&store.verifier(), page);
+            assert_eq!(seen(&store.read(), page), afresh);
         }
     }
 }
