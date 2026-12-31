@@ -1,6 +1,8 @@
 #![cfg(all(feature = "native", not(target_arch = "wasm32")))]
 
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Barrier;
 use std::time::Duration;
 
 use hegel::generators as gs;
@@ -202,7 +204,7 @@ fn each_save_after(steps: Vec<(Step, u64)>) -> Result<(), Failure> {
     let mut cell = open(folder.path(), &app)?;
     let (mut installed, mut next) = (0, 0_usize);
     let mut check =
-        |cell: &LocalCell, before: (Option<u64>, u64), after: u64| -> Result<(), Failure> {
+        |cell: &LocalCell, before: (Option<u64>, u64), after: u64| -> Result<u64, Failure> {
             let id = next;
             next = next.saturating_add(1);
             let used = version_of_save(cell, id)?;
@@ -212,9 +214,13 @@ fn each_save_after(steps: Vec<(Step, u64)>) -> Result<(), Failure> {
                 after
             };
             assert_eq!(saved(cell, id)?, expected, "saved under version {used}");
-            Ok(())
+            Ok(used)
         };
-    check(&cell, (active(&cell)?, installed), installed)?;
+    let version = active(&cell)?;
+    assert_eq!(
+        Some(check(&cell, (version, installed), installed)?),
+        version
+    );
     for (step, count) in steps {
         let version = active(&cell)?;
         match step {
@@ -225,14 +231,16 @@ fn each_save_after(steps: Vec<(Step, u64)>) -> Result<(), Failure> {
             }
             Step::PublishBetweenSaves => {
                 let next_version = writing(count)?;
+                let mut used = BTreeSet::new();
                 std::thread::scope(|scope| -> Result<(), Failure> {
                     let publishing = scope.spawn(|| publish(&cell, &next_version, version));
                     while !publishing.is_finished() {
-                        check(&cell, (version, installed), count)?;
+                        used.insert(Some(check(&cell, (version, installed), count)?));
                     }
                     assert!(publishing.join().is_ok_and(|published| published));
                     Ok(())
                 })?;
+                assert!(used.is_subset(&BTreeSet::from([version, active(&cell)?])));
                 installed = count;
             }
             Step::RefusedAsOutdated => {
@@ -248,8 +256,12 @@ fn each_save_after(steps: Vec<(Step, u64)>) -> Result<(), Failure> {
             }
         }
         let version = active(&cell)?;
-        check(&cell, (version, installed), installed)?;
-        check(&cell, (version, installed), installed)?;
+        for _ in 0..2 {
+            assert_eq!(
+                Some(check(&cell, (version, installed), installed)?),
+                version
+            );
+        }
     }
     Ok(())
 }
@@ -267,12 +279,21 @@ fn publish_during_a_save(count: u64) -> Result<(), Failure> {
     let version = active(&cell)?;
     let other = NativeEngine::open(&folder.path().join("cell.db"), StoreOptions::default())?;
     let next_version = writing(count)?;
+    let (save_begins, publish_begins) = (Barrier::new(2), Barrier::new(2));
     std::thread::scope(|scope| -> Result<(), Failure> {
         let (saving, publishing) = other.transaction(|| {
-            let saving = scope.spawn(|| version_of_save(&cell, 1));
-            std::thread::sleep(Duration::from_millis(400));
-            let publishing = scope.spawn(|| publish(&cell, &next_version, version));
-            std::thread::sleep(Duration::from_millis(100));
+            let saving = scope.spawn(|| {
+                save_begins.wait();
+                version_of_save(&cell, 1)
+            });
+            save_begins.wait();
+            std::thread::sleep(Duration::from_millis(200));
+            let publishing = scope.spawn(|| {
+                publish_begins.wait();
+                publish(&cell, &next_version, version)
+            });
+            publish_begins.wait();
+            std::thread::sleep(Duration::from_millis(200));
             assert!(!saving.is_finished(), "the save was not held");
             assert!(!publishing.is_finished(), "published during the save");
             Ok::<_, CellError>((saving, publishing))

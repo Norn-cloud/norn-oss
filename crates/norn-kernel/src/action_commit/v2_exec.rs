@@ -247,14 +247,15 @@ impl std::fmt::Debug for CompiledActions {
 
 impl CompiledActions {
     fn get<X>(&self, action: &ActionRoot) -> Result<Arc<CompiledV2Action>, Refused<X>> {
-        if let Ok(mut held) = self.0.lock()
-            && let Some(at) = held
+        let found = self.0.lock().ok().and_then(|mut held| {
+            let at = held
                 .iter()
-                .position(|compiled| compiled.action.action_id == action.action_id)
-            && let Some(compiled) = held.remove(at)
-            && *compiled.action == *action
-        {
+                .position(|compiled| compiled.action.action_id == action.action_id)?;
+            let compiled = held.remove(at)?;
             held.push_front(Arc::clone(&compiled));
+            Some(compiled)
+        });
+        if let Some(compiled) = found.filter(|compiled| *compiled.action == *action) {
             return Ok(compiled);
         }
         let compiled = Arc::new(CompiledV2Action::new(action)?);
