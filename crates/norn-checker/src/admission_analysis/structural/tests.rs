@@ -5,9 +5,50 @@ mod keys;
 use norn_ir::EntityRootV2;
 use serde_json::{Value, json};
 
-use super::{Graph, Index, Shape};
+use super::{Graph, Index, Shape, gather};
+use crate::ints;
+use norn_testkit::hegel::{TestCase, generators as gs};
 
 type Test = Result<(), Box<dyn std::error::Error>>;
+
+#[test]
+fn a_shorter_list_keeps_the_first_open_pairs_the_count_and_every_error() {
+    norn_testkit::assert_hegel(256, |tc: TestCase| {
+        let size = tc.draw(ints::<usize>(0, 24));
+        let pairs: Vec<Result<Option<Value>, String>> = (0..size)
+            .map(|id| match tc.draw(ints::<u8>(0, 40)) {
+                0 => Err(format!("pair {id}")),
+                1..=6 => Ok(None),
+                7..=16 => Ok(Some(
+                    json!({"id":id,"waived":true,"waiverReason":"Kept apart"}),
+                )),
+                17..=20 => Ok(Some(json!({"id":id,"waived":true,"waiverReason":" "}))),
+                21..=24 => Ok(Some(json!({"id":id,"waived":true}))),
+                _ => Ok(Some(json!({"id":id,"waived":false}))),
+            })
+            .collect();
+        let room = tc.draw(gs::sampled_from(vec![0, 1, 2, 5, 24]));
+        let whole = gather(pairs.iter().cloned(), None);
+        let short = gather(pairs.iter().cloned(), Some(room));
+        let first = pairs.iter().find_map(|pair| pair.as_ref().err());
+        assert_eq!(whole.as_ref().err(), first);
+        assert_eq!(short.as_ref().err(), first);
+        let (Ok((whole, total)), Ok((short, count))) = (whole, short) else {
+            return;
+        };
+        let every: Vec<_> = pairs.iter().flatten().flatten().cloned().collect();
+        assert_eq!(whole, every);
+        let open: Vec<_> = every
+            .into_iter()
+            .filter(|row| {
+                let reason = row.get("waiverReason").and_then(Value::as_str);
+                row["waived"] == false || reason != Some("Kept apart")
+            })
+            .collect();
+        assert_eq!((total, count), (open.len(), open.len()));
+        assert_eq!(short, open.into_iter().take(room).collect::<Vec<_>>());
+    });
+}
 
 fn fields(name: &str, prefix: &str, size: usize) -> Value {
     let columns = (0..size)
@@ -55,7 +96,7 @@ fn buckets_match_all_pairs_including_threshold_and_mixed_refinements() -> Test {
         }
     }
     assert!(expected.iter().any(|row| row["similarityBps"] == 9000));
-    assert_eq!(index.report()["nonTrivialDuplicates"], json!(expected));
+    assert_eq!(index.report(None)["nonTrivialDuplicates"], json!(expected));
     Ok(())
 }
 
@@ -65,7 +106,7 @@ fn report(a: &Value, b: &Value, base: bool) -> Result<Value, Box<dyn std::error:
         let root: EntityRootV2 = serde_json::from_value(definition.clone())?;
         index.include(&root, installed);
     }
-    let report = index.report();
+    let report = index.report(None);
     assert_eq!(report["status"], "complete", "{report}");
     Ok(report["nonTrivialDuplicates"].clone())
 }

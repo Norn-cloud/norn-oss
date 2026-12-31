@@ -112,11 +112,17 @@ fn key(tc: &TestCase) -> (Value, Vec<String>) {
     }
 }
 
+#[derive(Clone, Default)]
+struct Key {
+    named: Vec<String>,
+    only_records: bool,
+}
+
 struct Drawn {
     program: Value,
     inputs: BTreeMap<String, CoreType>,
     slice: Vec<SliceDeclaration>,
-    keys: BTreeMap<String, Vec<String>>,
+    keys: BTreeMap<String, Key>,
 }
 
 fn drawn(tc: &TestCase) -> Result<Drawn, serde_json::Error> {
@@ -132,10 +138,17 @@ fn drawn(tc: &TestCase) -> Result<Drawn, serde_json::Error> {
     let mut keys = BTreeMap::new();
     for name in RECORDS {
         let (key, named) = key(tc);
+        let only_records = key.get("link").is_some();
         slice.push(serde_json::from_value(json!({
             "name": name, "objectType": "sample.Item", "key": key,
         }))?);
-        keys.insert(name.to_owned(), named);
+        keys.insert(
+            name.to_owned(),
+            Key {
+                named,
+                only_records,
+            },
+        );
     }
     Ok(Drawn {
         program: program(tc, &listed),
@@ -198,9 +211,11 @@ fn only_what_is_used(tc: &TestCase) -> Result<(), Box<dyn std::error::Error>> {
     named(&given.program, &mut inputs, &mut records);
     for _ in RECORDS {
         for name in records.clone() {
-            let named = given.keys.get(&name).cloned().unwrap_or_default();
-            inputs.extend(named.iter().cloned());
-            records.extend(named);
+            let key = given.keys.get(&name).cloned().unwrap_or_default();
+            if !key.only_records {
+                inputs.extend(key.named.iter().cloned());
+            }
+            records.extend(key.named);
         }
     }
     let used = used_parts(&core, &given.inputs, &given.slice).ok_or("the inputs changed")?;

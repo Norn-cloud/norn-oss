@@ -12,11 +12,14 @@ use serde::Deserialize as _;
 
 mod accepted;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod listed_pairs;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod setting_warnings;
 
 #[cfg(test)]
 pub(crate) use accepted::installed_advice;
 pub(crate) use accepted::{Accepted, AcceptedSets, Submission};
+use norn_checker::admission_analysis::lacks_waiver;
 pub use norn_checker::admission_analysis::scope_reports;
 
 #[doc = r"```compile_fail,E0616
@@ -1367,6 +1370,10 @@ fn engine_advice(
         ("ontologyLint", &["findings"][..]),
     ] {
         for key in sources {
+            if *key == "nonTrivialDuplicates" {
+                diagnostics.extend(checks.get(engine).and_then(|row| pair_advice(row, scope)));
+                continue;
+            }
             let Some(items) = checks
                 .get(engine)
                 .and_then(|r| r.get(*key))
@@ -1375,7 +1382,7 @@ fn engine_advice(
             else {
                 continue;
             };
-            if matches!(*key, "nonTrivialDuplicates" | "rogueBlastRadius") {
+            if *key == "rogueBlastRadius" {
                 let active = active_findings(key, items);
                 if !active.is_empty() {
                     diagnostics.push(advisory(engine, key, &active, scope));
@@ -1387,16 +1394,42 @@ fn engine_advice(
     }
 }
 
+fn pair_advice(report: &serde_json::Value, scope: &serde_json::Value) -> Option<RefusalDiagnostic> {
+    let key = "nonTrivialDuplicates";
+    let listed = active_findings(key, report.get(key)?.as_array()?);
+    let total = report
+        .get("unwaived")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|total| usize::try_from(total).ok())
+        .unwrap_or(listed.len());
+    if total == 0 {
+        return None;
+    }
+    let mut advice = advisory("structural", key, &listed, scope);
+    if total > listed.len() {
+        let shown = match listed.len() {
+            0 => "none of them are listed".to_owned(),
+            1 => "1 of them is listed".to_owned(),
+            count => format!("{count} of them are listed"),
+        };
+        advice.message = format!("structural reported {total} {key} findings, {shown}");
+        if let Some(witness) = advice
+            .witness
+            .as_mut()
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            witness.insert("total".to_owned(), total.into());
+        }
+    }
+    Some(advice)
+}
+
 fn active_findings(key: &str, items: &[serde_json::Value]) -> Vec<serde_json::Value> {
     items
         .iter()
         .filter(|item| {
             if key == "nonTrivialDuplicates" {
-                return item.get("waived").and_then(serde_json::Value::as_bool) != Some(true)
-                    || item
-                        .get("waiverReason")
-                        .and_then(serde_json::Value::as_str)
-                        .is_none_or(|reason| reason.trim().is_empty());
+                return lacks_waiver(item);
             }
             ["markedReadableTypes", "unreviewedIrreversibleActions"]
                 .iter()
