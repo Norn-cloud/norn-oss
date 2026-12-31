@@ -46,7 +46,8 @@ jobs:
             git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$sha"
             git checkout -q --force "$sha"
             package=(-p norn-api --lib --features native,http-server)
-            if [[ $filter == kept_counts* ]]; then package=(-p norn-cell --lib --features native); fi
+            if [[ $filter == kept_counts* || $filter == sql_engine* ]]; then package=(-p norn-cell --lib --features native); fi
+            if [[ $filter == cell_host* ]]; then package=(-p norn-cell --test suites --features native); fi
             if [[ $filter == a_* ]]; then package=(-p norn-api --test suites --features native,http-server,datafusion); fi
             echo "=== CASE $name $sha"
             code=0
