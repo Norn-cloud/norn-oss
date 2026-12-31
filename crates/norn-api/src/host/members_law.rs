@@ -142,6 +142,15 @@ fn the_same_answer(
         let types = roots.filter_map(|root| root.get("objectType")?.as_str());
         changed.extend(types.map(str::to_owned));
     }
+    let saved_types: &[&'static str] = if role.is_some() {
+        &[WORKER, HELPER]
+    } else {
+        &[HELPER]
+    };
+    let [before, meanwhile] = [before, meanwhile].map(|workers| {
+        let saved = workers.iter().filter(|(of, ..)| saved_types.contains(of));
+        saved.copied().collect::<Vec<Worker>>()
+    });
     let mut once_withheld: BTreeSet<&str> = meanwhile
         .iter()
         .filter(|(_of, at, worker)| worker.is_some() && auditor.hides(&format!("w{at}")))
@@ -153,17 +162,12 @@ fn the_same_answer(
         .map_err(|refusal| refusal.message)?
         .with_authorizer(auditor);
     save(&host, PEOPLE.into_iter().map(str::to_owned))?;
-    let saved_types: &[&'static str] = if role.is_some() {
-        &[WORKER, HELPER]
-    } else {
-        &[HELPER]
-    };
     if has_door {
         for of in saved_types {
             change(&host, (*of, WORKERS, Some([PLANNER, "active", "keeper"])))?;
         }
     }
-    for worker in before.iter().filter(|(of, ..)| saved_types.contains(of)) {
+    for worker in &before {
         change(&host, *worker)?;
     }
     if has_door {
