@@ -8,18 +8,29 @@ import { caseView, caseObject, reportDuties, reviewBinding, reviewPermissions, r
 import { formatBoolean, formatDate, formatInstant, formatMoney, formatNumber, humanize } from "./record-model.ts"
 import { hideProtected } from "./work-session.ts"
 import { reportKeeper, shownReport } from "./shown-reports.ts"
+import {
+  activeLocale,
+  enumCatalogLabel,
+  fetchLabelCatalog,
+  humanizeIdentifier,
+  mergePresentations,
+  objectCatalogLabel,
+  parsePresentation,
+  propertyCatalogLabel,
+  type LabelCatalog,
+  type ViewPresentation,
+} from "./labels.ts"
 import { decodeEnvelope } from "@norn/authoring/client"
 
 type Transport = Parameters<typeof workspace>[0]
 type Column = { name: string; kind: string; nullable: boolean; schema: Record<string, unknown>; source: ReturnType<typeof viewSource> }
-type View = { id: string; from: string; columns: Column[]; limit: number; orderBy: unknown; access: unknown; purchasing:boolean }
+type View = { id: string; from: string; columns: Column[]; limit: number; orderBy: unknown; access: unknown; purchasing: boolean; presentation?: ViewPresentation }
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
 const integer = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0
 const name = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z_][\w-]*$/.test(v)
 const qualified = (v: unknown): v is string => typeof v === "string" && v.includes(".") && v.split(".").every(name)
 export function viewLabel(id: string) {
-  return id.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ")
-    .replace(/^[a-z]/, c => c.toUpperCase()).replace(/\bid\b/gi, "ID")
+  return humanizeIdentifier(id)
 }
 
 function column(raw: unknown, from: string): Column {
@@ -35,8 +46,13 @@ export function installedCatalog(text: string, org: string, env: string) {
   const catalog = admittedCatalog(doc,org,env)
   const views = new Map<string, View>()
   const definitions: Array<{scope:unknown;ext:unknown}> = []
+  let hasLabels = false
   for (const raw of catalog.artifacts) {
     const artifact = record(raw.artifact) ? raw.artifact : raw
+    if (artifact.kind === "labels") {
+      hasLabels = true
+      continue
+    }
     const payload = artifact.payload
     if (!record(payload) || !record(payload.extensions)) continue
     const ext = payload.extensions["norn.v2/1.0.0"]
@@ -48,6 +64,7 @@ export function installedCatalog(text: string, org: string, env: string) {
     if (!record(payload.objectType) || !qualified(payload.objectType.name) || !Array.isArray(ext.views) ||
         !record(ext.object) || ext.object.name !== payload.objectType.name)
       throw Error("Invalid view owner")
+    const objectPresentation = parsePresentation(ext.object.presentation)
     for (const v of ext.views) {
       if (!record(v) || !qualified(v.viewId) || views.has(v.viewId) || v.from !== payload.objectType.name ||
           !integer(v.defaultLimit) || !integer(v.maxLimit) || v.defaultLimit > v.maxLimit ||
@@ -55,13 +72,14 @@ export function installedCatalog(text: string, org: string, env: string) {
       const from = v.from
       const columns = v.select.map((item: unknown) => column(item, from))
       if (new Set(columns.map(c => c.name)).size !== columns.length) throw Error("Ambiguous view column")
+      const presentation = mergePresentations(objectPresentation, parsePresentation(v.presentation))
       views.set(v.viewId, { id: v.viewId, from: v.from, columns, limit: Math.min(objectPageLimit, v.defaultLimit), orderBy: v.orderBy, access: v.access,
-        purchasing: !purchasingIssue(v) })
+        purchasing: !purchasingIssue(v), ...(presentation ? { presentation } : {}) })
     }
   }
   const caseStatus = views.get(caseView)
   const review = !!caseStatus && reviewProjection(caseStatus) && reviewBinding(definitions,org,env)
-  return { ...catalog, views, review }
+  return { ...catalog, views, review, hasLabels }
 }
 
 function labels(raw: unknown, columns: Column[]) {
@@ -107,7 +125,14 @@ function unitOf(schema: Record<string, unknown>) {
 
 const labelled = /(?:^|_)(?:status|state|stage|phase|outcome|decision|kind|category|priority|severity)$/
 
-function formatted(value: string, kind: string, schema: Record<string, unknown>, name: string, currency?: string) {
+function formatted(
+  value: string,
+  kind: string,
+  schema: Record<string, unknown>,
+  name: string,
+  currency?: string,
+  authoredValueLabel?: string,
+) {
   if (kind === "bool") return formatBoolean(value === "true")
   if (kind === "int") return formatNumber(value)
   if (kind === "decimal" || kind === "quantity") {
@@ -117,6 +142,7 @@ function formatted(value: string, kind: string, schema: Record<string, unknown>,
   }
   if (kind === "date") return formatDate(value)
   if (kind === "instant") return formatInstant(value)
+  if (authoredValueLabel) return authoredValueLabel
   return kind === "enum" || (kind === "text" && labelled.test(name)) ? humanize(value) : value
 }
 
@@ -159,7 +185,7 @@ function closedColumns(doc: Record<string, unknown>, view: View) {
   return new Set<unknown>(names)
 }
 
-function projection(doc: unknown, numbers: Numbers, view: View) {
+function projection(doc: unknown, numbers: Numbers, view: View, catalog?: LabelCatalog) {
   if (!record(doc) || doc.viewId !== view.id || doc.limit !== view.limit ||
       !Number.isSafeInteger(doc.snapshotVersion) || Number(doc.snapshotVersion) < 0 ||
       !Array.isArray(doc.rows) || doc.rows.length > view.limit) throw Error("Invalid view response")
@@ -168,19 +194,28 @@ function projection(doc: unknown, numbers: Numbers, view: View) {
   const markings = labels(doc.fieldMarkings, view.columns)
   const purposes = labels(doc.revealPurposes, view.columns)
   const currencies = new Map(columns.map(c => [c.name, currencyColumn(c, columns)]))
+  const fieldSpecs = view.presentation?.fields
   const rows = doc.rows.map((row: unknown, i) => {
     if (!record(row) || Object.keys(row).length !== columns.length) throw Error("Invalid view row")
     const raw = columns.map(c => {
       if (!Object.hasOwn(row, c.name)) throw Error("Missing view field")
-      return { id: c.name, label: viewLabel(c.name), type: c.kind, source: c.source,
+      const fieldSpec = fieldSpecs?.[c.name]
+      const catalogProp = c.source.kind === "field" ? propertyCatalogLabel(catalog, view.from, c.source.field) : undefined
+      return { id: c.name, label: fieldSpec?.label ?? catalogProp ?? viewLabel(c.name), type: c.kind, source: c.source,
         ...display(row[c.name], c, "/rows/" + i + "/" + member(c.name), numbers),
         markings: markings.get(c.name) ?? "", purposes: purposes.get(c.name) ?? "" }
     })
-    const fields = raw.map(({ text, ...field }, index) => {
+    const fields = raw.flatMap(({ text, ...field }, index) => {
       const c = columns[index]!
+      const fieldSpec = fieldSpecs?.[c.name]
+      if (fieldSpec?.hidden) return []
       const bound = currencies.get(field.id)
       const code = bound === undefined ? undefined : raw.find(other => other.id === bound && !other.missing)?.value
-      return { ...field, display: field.missing ? "" : text ?? formatted(field.value, c.kind, c.schema, c.name, code) }
+      const valueLabel = field.missing ? undefined : (
+        fieldSpec?.values[field.value]?.label ??
+        (c.source.kind === "field" ? enumCatalogLabel(catalog, view.from, c.source.field, field.value) : undefined)
+      )
+      return [{ ...field, display: field.missing ? "" : text ?? formatted(field.value, c.kind, c.schema, c.name, code, valueLabel) }]
     })
     return { id: String(i), fields }
   })
@@ -314,7 +349,7 @@ export async function installedViews(...args: Parameters<typeof readViews>) {
   }
 }
 
-async function readViews(send: Transport, id: string, expected: string, identity: string, workspacePin = "") {
+async function readViews(send: Transport, id: string, expected: string, identity: string, workspacePin = "", locale?: string) {
   if (id ? (!expected && !workspacePin) || !qualified(id) : !!expected) throw Error("Missing view selection")
   const selection: unknown = expected ? JSON.parse(expected) : [workspacePin]
   if (!Array.isArray(selection) || typeof selection[0] !== "string" ||
@@ -327,8 +362,20 @@ async function readViews(send: Transport, id: string, expected: string, identity
   const defs = await read()
   const scope = JSON.stringify([pin, defs.version, defs.receipt])
   if (expected && expected !== scope) throw Error("View selection changed")
+  const versionNumber = /^\d+$/.test(defs.version) ? Number(defs.version) : undefined
+  const labelCatalog = defs.hasLabels ? await fetchLabelCatalog(send, "/api/host", query, activeLocale(locale), versionNumber) : undefined
   if (!id) {
-    const choices = Array.from(defs.views.values(), v => ({ id: v.id, from: v.from, label: viewLabel(v.id.slice(v.id.lastIndexOf(".") + 1)) }))
+    const choices = Array.from(defs.views.values(), v => {
+      const objectTitle = objectCatalogLabel(labelCatalog, v.from)
+      const label = v.presentation?.title ?? objectTitle ?? viewLabel(v.id.slice(v.id.lastIndexOf(".") + 1))
+      return {
+        id: v.id,
+        from: v.from,
+        label,
+        ...(v.presentation?.description ? { description: v.presentation.description } : {}),
+        ...(objectTitle ? { objectLabel: objectTitle } : {}),
+      }
+    })
     choices.sort((a, b) => a.id.localeCompare(b.id))
     await confirm()
     return [{ id, pin: scope, version: defs.version, denied: false, choices, from: "", snapshot: "", rows: [], limit: 0, atLimit: false, locked: "", until: "", hideAfter: 0 }]
@@ -342,18 +389,23 @@ async function readViews(send: Transport, id: string, expected: string, identity
   const readPage = async () => {
     const text = await request(route + query + "&limit=" + view.limit)
     const { document: doc, numbers } = readDocument<unknown>(text, "live")
-    return projection(doc, numbers, view)
+    return projection(doc, numbers, view, labelCatalog)
   }
   const shown = held && openedPage(held.text)
-  const result = shown ? projection(shown.page, shown.numbers, view) : await readPage().catch((error: unknown) => {
+  const result = shown ? projection(shown.page, shown.numbers, view, labelCatalog) : await readPage().catch((error: unknown) => {
     if (error === locked) return { ...closed, locked: "report" }
     if (error !== denied) throw error
     refused = true
     return closed
   })
   await recheck(defs,[id])
+  const objectHeading = objectCatalogLabel(labelCatalog, view.from)
+  const viewHeading = view.presentation?.title
   return [{ id, pin: scope, version: defs.version, denied: refused, choices: [], from: view.from, ...result,
     until: held ? String(held.until) : "", hideAfter: held ? Math.max(1, held.until - Date.now()) : 0,
+    ...(view.presentation ? { presentation: view.presentation } : {}),
+    ...(viewHeading ? { viewHeading } : {}),
+    ...(objectHeading ? { objectHeading } : {}),
     ...(refused ? {} : { bound: id === caseView && defs.review && !!active.revision }),
     ...(id === caseView && reviewProjection(view) ? {
       report: true, ...reviewPermissions(!refused && defs.review && active.revision ? duties : []),

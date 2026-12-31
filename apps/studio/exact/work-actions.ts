@@ -5,6 +5,7 @@ import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
 import { installedAction, preflightAction } from "./installed.ts"
+import { fetchOptionalWorkLabels, refusalCatalogMessage, type LabelCatalog } from "./labels.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { AccessEnded, digest, recordInitials, timestamp } from "./work-items.ts"
@@ -20,7 +21,17 @@ function response(status: string, message: string, receipt = "", proof = "", aft
 
 type Refused = { code: string; message: string; explanation: string }
 
-function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter) {
+function refusalStatus(code: string, adapter?: WorkAdapter): string {
+  const custom = adapter?.refusalStatus?.(code)
+  if (custom) return custom
+  if (code.startsWith("authz.") || code.endsWith("permission_denied")) return "denied"
+  if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch") return "stale"
+  return "refused"
+}
+
+function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter, catalog?: LabelCatalog) {
+  const translated = refusalCatalogMessage(catalog, code)
+  if (translated) return response(refusalStatus(code, adapter), translated)
   const domain = adapter?.refusalMessage?.(code)
   if (domain) return response(adapter?.refusalStatus?.(code) ?? "refused", domain)
   if (code.startsWith("authz.") || code.endsWith("permission_denied"))
@@ -349,7 +360,10 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return unchecked()
-    if (result.kind === "refused") return refused(result, work.adapter)
+    if (result.kind === "refused") {
+      const catalog = await fetchOptionalWorkLabels(work.request, work.active.org, work.active.env)
+      return refused(result, work.adapter, catalog)
+    }
     return response("ready", offer.consequence, "", proof)
   } catch (error) { return interrupted(error) }
 }
@@ -368,7 +382,10 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
-    if (result.kind === "refused") return refused(result, work.adapter)
+    if (result.kind === "refused") {
+      const catalog = await fetchOptionalWorkLabels(work.request, work.active.org, work.active.env)
+      return refused(result, work.adapter, catalog)
+    }
     const list = await work.adapter.load(work.context).catch(() => null)
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)

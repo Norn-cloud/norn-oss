@@ -1,4 +1,5 @@
 import { viewLabel, installedViews } from "./installed-views.ts"
+import { studioTone, type ViewPresentation } from "./labels.ts"
 import { reportScale } from "./review-input.ts"
 import { reviewEntry } from "./lookup.ts"
 import { reviewSummary } from "./review.ts"
@@ -27,7 +28,8 @@ function objectLabel(id: string) {
   return viewLabel(id.slice(id.lastIndexOf(".") + 1))
 }
 
-function title(id: string) {
+function title(id: string, authored?: string) {
+  if (authored) return authored
   return id === caseView ? "Report reconciliation" : objectLabel(id)
 }
 
@@ -166,23 +168,46 @@ function reportSummary(item: ReturnType<typeof reportRecord>) {
 async function presentRow(page: Page, row: ViewRow, review: boolean, user: string, scope: Scope) {
   const report = review ? reportRecord(row) : undefined
   const summary = report && reportSummary(report)
-  const normal = row.fields.filter(ordinary)
+  const presentation: ViewPresentation | undefined = "presentation" in page ? page.presentation : undefined
+  const viewHeading = "viewHeading" in page ? page.viewHeading : undefined
+  const objectHeading = ("objectHeading" in page && page.objectHeading) ? page.objectHeading : objectLabel(page.from)
+  const isTechnical = (field: Field) => {
+    const authored = presentation?.fields[field.id]
+    if (authored !== undefined) return authored.technical
+    return technical(field)
+  }
+  const normal = row.fields.filter(field => !field.missing && !isTechnical(field) && field.value.trim() !== "")
   const candidates = normal.filter(titled)
-  const primary = titleIds.map(id => candidates.find(f => f.id === id)).find(f => f !== undefined)
+  const authoredTitle = presentation?.titleProperty
+    ? row.fields.find(f => f.id === presentation.titleProperty && !f.missing && f.value.trim() !== "")
+    : undefined
+  const primary = authoredTitle
+    ?? titleIds.map(id => candidates.find(f => f.id === id)).find(f => f !== undefined)
     ?? candidates.find(f => titleIds.some(id => f.id.endsWith("_" + id)))
     ?? normal.find(f => f.type === "enum" && shown(f) !== f.value)
-  const metrics = summary?.metrics ?? normal.filter(f => numeric(f) && f !== primary).slice(0,3).map(metric)
+  const authoredMetrics = !summary && presentation?.summaryColumns?.length
+    ? presentation.summaryColumns.flatMap(col => {
+        const f = row.fields.find(item => item.id === col && !item.missing && item.value.trim() !== "")
+        if (!f) return []
+        const tone = studioTone(presentation.fields[f.id]?.values[f.value]?.tone)
+        return [{ id: f.id, label: f.label, value: shown(f), tone }]
+      })
+    : undefined
+  const metrics = summary?.metrics ?? (authoredMetrics?.length ? authoredMetrics : normal.filter(f => numeric(f) && f !== primary).slice(0,3).map(metric))
   const subtitle = normal.find(f => f !== primary && /^(?:status|state|category|date|stage)$/.test(f.id))
-  const heading = report?.case_ref ?? (primary ? shown(primary) : page.rows.length === 1 ? title(page.id)
-    : objectLabel(page.from) + " · Row " + (Number(row.id) + 1))
-  const detail = summary?.summary ?? (subtitle ? shown(subtitle) : metrics[0] ? metrics[0].label + " · " + metrics[0].value : objectLabel(page.from))
-  const tone = summary?.tone ?? "neutral"
-  const fields = row.fields.map(field => ({ ...field, display:shown(field), technical:technical(field) ||
+  const heading = report?.case_ref ?? (primary ? shown(primary) : page.rows.length === 1 ? title(page.id, viewHeading)
+    : objectHeading + " · Row " + (Number(row.id) + 1))
+  const detail = summary?.summary ?? (subtitle ? shown(subtitle) : metrics[0] ? metrics[0].label + " · " + metrics[0].value : objectHeading)
+  const authoredTone = !summary && presentation
+    ? [subtitle, primary].map(f => f ? presentation.fields[f.id]?.values[f.value]?.tone : undefined).find(t => t !== undefined)
+    : undefined
+  const tone = summary?.tone ?? studioTone(authoredTone)
+  const fields = row.fields.map(field => ({ ...field, display:shown(field), technical:isTechnical(field) ||
     (!!report && (["id","opened_by","decision_by","source_receipt_ref"].includes(field.id) || field.id.endsWith("_minor"))) }))
   const key = await digest([scope.org,scope.env,page.id,report ? [report.id,report.revision,report.report_digest] : [page.from,row.id,fields.map(f=>[f.id,f.type,f.missing,f.value,f.source])]])
   return {
     key, heading, detail, tone, fields, metrics, latest:true,
-    subtitle:report ? "Revision " + report.revision : primary?.label ?? objectLabel(page.from),
+    subtitle:report ? "Revision " + report.revision : primary?.label ?? objectHeading,
     status:report?.status ?? "", flagged:report?.blocked ?? false,
     search:[heading,detail,...fields.filter(f => !f.missing && !f.technical).flatMap(f => f.display === f.value ? [f.value] : [f.value,f.display])].join(" ").toLowerCase(),
     evidence:summary ? [summary.evidence] : [],
@@ -193,11 +218,11 @@ async function presentRow(page: Page, row: ViewRow, review: boolean, user: strin
 
 type PresentedRow = Awaited<ReturnType<typeof presentRow>>
 
-export async function viewPage(send: Parameters<typeof installedViews>[0], id: string, pin: string, workspacePin: string) {
+export async function viewPage(send: Parameters<typeof installedViews>[0], id: string, pin: string, workspacePin: string, locale?: string) {
   if (!workspacePin) throw Error("Missing view scope")
   const {user,org} = JSON.parse(workspacePin)
   const identity = JSON.stringify([user,org])
-  return presentViews(await installedViews(send,id,pin,identity,workspacePin),identity)
+  return presentViews(await installedViews(send,id,pin,identity,workspacePin,locale),identity)
 }
 
 export async function presentViews(pages: Page[], identity: string) {
@@ -245,15 +270,19 @@ export async function presentViews(pages: Page[], identity: string) {
     })
     const choices = page.choices.map(c => {
       const domain = viewLabel(c.from.slice(0,c.from.lastIndexOf(".")).replaceAll("."," "))
-      const type = objectLabel(c.from)
-      const subtitle = c.id === caseView ? "Review totals, repeated lines and corrections" :
-        c.id === "report_reconciliation.revisions_by_status" ? "Count report revisions by review status" : domain+" · "+type
-      return reviewEntry({id:c.id,title:title(c.id),subtitle,tone:"indigo",icon:"symbol:layers"},[c.id,c.from,type,domain])
+      const type = ("objectLabel" in c && c.objectLabel) ? c.objectLabel : objectLabel(c.from)
+      const authoredDesc = "description" in c ? c.description : undefined
+      const subtitle = authoredDesc ?? (c.id === caseView ? "Review totals, repeated lines and corrections" :
+        c.id === "report_reconciliation.revisions_by_status" ? "Count report revisions by review status" : domain+" · "+type)
+      const choiceTitle = c.id === caseView ? title(c.id) : (c.label || title(c.id))
+      return reviewEntry({id:c.id,title:choiceTitle,subtitle,tone:"indigo",icon:"symbol:layers"},[c.id,c.from,type,domain])
     }).sort((a,b) => a.title.localeCompare(b.title))
     const {id,pin,version,denied,from,snapshot,limit,atLimit,locked,until,hideAfter} = page
+    const viewHeading = "viewHeading" in page ? page.viewHeading : undefined
+    const objectHeading = ("objectHeading" in page && page.objectHeading) ? page.objectHeading : objectLabel(from)
     const canSubmit = review && "canSubmit" in page && page.canSubmit === true
     const canDecide = review && "canDecide" in page && page.canDecide === true
-    return { id,pin,version,denied,from,snapshot,limit,atLimit,locked,until,hideAfter,incomplete,choices,heading:title(id),type:objectLabel(from),review,rows,
+    return { id,pin,version,denied,from,snapshot,limit,atLimit,locked,until,hideAfter,incomplete,choices,heading:title(id,viewHeading),type:objectHeading,review,rows,
       canSubmit,canDecide,writable:(canSubmit || canDecide) && "bound" in page && page.bound === true }
   }))
 }
