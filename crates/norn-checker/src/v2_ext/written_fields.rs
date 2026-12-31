@@ -164,7 +164,7 @@ impl Known<'_> {
             return None;
         }
         let result = [core.body.result];
-        let commit = |preconditions| {
+        let decided_by = |preconditions| {
             let flows = ActionFlows {
                 preconditions,
                 identity: &[],
@@ -176,9 +176,10 @@ impl Known<'_> {
             facts.summarize(catalog, &flows).summary.commit_pc
         };
         let floor = |label: &LabelExpr| self.world.floor(label, &schema);
-        let source = commit(&result);
+        let source = decided_by(&result);
         let label = floor(&source);
-        if catalog.flows_to(&label, &self.outcome) || catalog.flows_to(&label, &floor(&commit(&[])))
+        if catalog.flows_to(&label, &self.outcome)
+            || catalog.flows_to(&label, &floor(&decided_by(&[])))
         {
             return None;
         }
