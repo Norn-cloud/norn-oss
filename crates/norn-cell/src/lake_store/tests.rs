@@ -130,11 +130,13 @@ fn assert_layout_and_wire_refusals(v2: &SegmentManifest, sidecar: BlockDigestSid
     );
 
     let mut bad_layout = v2.clone();
-    bad_layout.segments[0]
-        .layout
-        .as_mut()
-        .expect("layout")
-        .compartment = "   ".to_owned();
+    "   ".clone_into(
+        &mut bad_layout.segments[0]
+            .layout
+            .as_mut()
+            .expect("layout")
+            .compartment,
+    );
     assert!(matches!(
         bad_layout.validate(),
         Err(LakeStoreError::InvalidManifest(_))
@@ -355,7 +357,7 @@ fn manifest_validation_rejects_traversal_and_filters_active_segments() {
         )],
         Vec::new(),
     );
-    v1.format = LAKE_MANIFEST_FORMAT_V1.to_owned();
+    LAKE_MANIFEST_FORMAT_V1.clone_into(&mut v1.format);
     v1.validate().expect("v1 inline manifest stays valid");
     let v1_json = v1.canonical_bytes().expect("v1 canonical");
     let parsed_v1: SegmentManifest = serde_json::from_slice(&v1_json).expect("v1 roundtrip");

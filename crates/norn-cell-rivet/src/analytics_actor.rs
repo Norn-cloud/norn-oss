@@ -644,6 +644,12 @@ impl AnalyticsActorService {
                 req.index.total_bytes()
             )));
         }
+        if let (BlockDigestSource::Sidecar(sidecar), Some(sidecar_key)) =
+            (&req.index, sidecar_key.as_deref())
+        {
+            self.load_verified_sidecar_uncached(sidecar_key, sidecar)
+                .await?;
+        }
         let mut staged_paths = Vec::with_capacity(2);
         staged_paths.push(seg_key);
         if let Some(sidecar) = sidecar_key {

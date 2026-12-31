@@ -449,7 +449,12 @@ impl LocalFsBlobStore {
         Ok(full)
     }
 
-    fn write_atomic(target: &Path, seq: u64, bytes: &[u8]) -> Result<ObjectVersion, BlobError> {
+    fn write_atomic(
+        target: &Path,
+        seq: u64,
+        bytes: &[u8],
+        rollback_on_sync_err: bool,
+    ) -> Result<ObjectVersion, BlobError> {
         let parent = target
             .parent()
             .ok_or_else(|| BlobError::Io("target path missing parent directory".to_owned()))?;
@@ -465,7 +470,12 @@ impl LocalFsBlobStore {
             let _cleanup = std::fs::remove_file(tmp_path);
             return Err(BlobError::Io(err.to_string()));
         }
-        sync_parents(parent)?;
+        if let Err(err) = sync_parents(parent) {
+            if rollback_on_sync_err {
+                let _cleanup = std::fs::remove_file(target);
+            }
+            return Err(err);
+        }
         Ok(content_etag(bytes))
     }
 }
@@ -496,6 +506,7 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
                 .write_lock
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            let is_create = expected.is_none();
             if let Some(exp) = expected {
                 let current_bytes = match std::fs::read(&target) {
                     Ok(data) => data,
@@ -518,7 +529,7 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
                 return Err(BlobError::AlreadyExists(key.to_owned()));
             }
             *seq = seq.saturating_add(1);
-            let version = Self::write_atomic(&target, *seq, &bytes);
+            let version = Self::write_atomic(&target, *seq, &bytes, is_create);
             store.pins.invalidate(key);
             version
         })
@@ -815,8 +826,11 @@ impl BlobUpload for LocalFsBlobUpload {
             }
             std::fs::rename(&guard.path, &target).map_err(|err| BlobError::Io(err.to_string()))?;
             guard.armed = false;
-            if let Some(parent) = target.parent() {
-                sync_parents(parent)?;
+            if let Some(parent) = target.parent()
+                && let Err(err) = sync_parents(parent)
+            {
+                let _cleanup = std::fs::remove_file(&target);
+                return Err(err);
             }
             store.pins.invalidate(&key);
             Ok(ObjectVersion {
