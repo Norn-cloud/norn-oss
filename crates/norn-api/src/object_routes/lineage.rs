@@ -1,7 +1,8 @@
 use super::{
-    DevHost, HostReader, MAIN_WORLD, ObjectAccess, ObjectRecord, ReadCapability, Refusal,
+    HostReader, MAIN_WORLD, ObjectAccess, ObjectRecord, ReadCapability, Refusal,
     RowVisibilityCache, ScopeQuery, SqlEngine, collection, locked, not_found, permitted,
 };
+use crate::host::{DevHost, Reads};
 use crate::privacy::MarkingCatalog;
 use norn_ir::RuntimeValue;
 use norn_kernel::action_commit::v2_exec::SavedInputPolicy;
@@ -560,7 +561,7 @@ impl Trail {
 pub(super) type Pin = Option<(u64, Option<(u64, u64)>)>;
 
 pub(super) struct History<'a, 's, E: SqlEngine> {
-    pub(super) host: &'a DevHost<E>,
+    pub(super) host: &'a Reads<'a, E>,
     pub(super) access: &'a dyn ObjectAccess,
     pub(super) settled: &'a Settled<'s, E>,
     pub(super) current: &'a ObjectRecord,
@@ -692,11 +693,12 @@ impl<E: SqlEngine> History<'_, '_, E> {
         (status = 400, description = "Invalid request", body = Refusal),
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "Object or its evidence unavailable", body = Refusal),
-        (status = 409, description = "Snapshot moved", body = Refusal)
+        (status = 409, description = "Snapshot moved", body = Refusal),
+        (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.", body = Refusal)
     )
 )]
 pub fn get_object_lineage<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     object_type: &str,

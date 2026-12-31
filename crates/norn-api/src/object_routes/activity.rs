@@ -20,7 +20,7 @@ use super::lineage::{
 };
 use super::{Cursor, ObjectAccess, Population, continued, locked, mapped, not_found};
 use crate::authz::{ReadRequest, read_denied};
-use crate::host::DevHost;
+use crate::host::Reads;
 use crate::object_query::cursor_invalid;
 use crate::refusal::Refusal;
 use crate::scope::ScopeQuery;
@@ -313,7 +313,7 @@ fn link_open<E: SqlEngine>(
 type NamedCalls = (String, String, Rc<[(ActionCallRecord, bool)]>);
 
 pub(crate) struct ChangeReader<'a, E: SqlEngine> {
-    host: &'a DevHost<E>,
+    host: &'a Reads<'a, E>,
     access: &'a dyn ObjectAccess,
     actor: &'a str,
     audits: bool,
@@ -337,7 +337,7 @@ pub(crate) struct ChangeReader<'a, E: SqlEngine> {
 
 impl<'a, E: SqlEngine> ChangeReader<'a, E> {
     pub(crate) fn open(
-        host: &'a DevHost<E>,
+        host: &'a Reads<'a, E>,
         actor: &'a str,
         access: &'a dyn ObjectAccess,
     ) -> Result<Self, Refusal> {
@@ -937,12 +937,11 @@ impl Position {
 
     fn cursor(&self, [q, s, a]: [String; 3]) -> String {
         let cursor = Cursor {
-            v: 2,
+            v: 3,
             q,
             s,
             a,
-            c: 0,
-            r: None,
+            r: String::new(),
             p: self.text(),
         };
         cursor.encode()
@@ -1407,11 +1406,12 @@ fn number<T: std::str::FromStr>(name: &str, text: Option<&str>) -> Result<Option
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "The requested object is unavailable", body = Refusal),
         (status = 409, description = "Snapshot moved", body = Refusal),
-        (status = 413, description = "The request covers more changes than one read can check (`activity.range_too_wide`)", body = Refusal)
+        (status = 413, description = "The request covers more changes than one read can check (`activity.range_too_wide`)", body = Refusal),
+        (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.", body = Refusal)
     )
 )]
 pub fn get_activity<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     params: &ActivityParams,
@@ -1423,7 +1423,7 @@ pub fn get_activity<E: SqlEngine>(
 }
 
 pub(crate) fn activity_within<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     params: &ActivityParams,

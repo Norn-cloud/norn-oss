@@ -1,4 +1,6 @@
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod admission_law;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod callers_law;
 mod definition_cache;
 mod door;
@@ -8,10 +10,10 @@ use definition_cache::{CachedCatalog, CachedViewResults, CachedViews};
 pub(crate) use door::{Admission, Members, SavedCallers};
 mod install_backfill;
 mod pack_seal;
+mod reads;
 use crate::{
     authz::{Authorizer, DenyAll, ReadRequest, bind_result_authz, read_denied},
     kernel_set::Serving,
-    object_routes::StoreState,
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
 };
@@ -24,6 +26,8 @@ use norn_kernel::{Command, FactEvent, Observed};
 pub use pack_seal::{
     HYBRID_SEAL_FORMAT, ML_DSA_65_PUBLIC_KEY_BYTES, ML_DSA_65_SIGNATURE_BYTES, PackSeal,
 };
+pub(crate) use reads::ReadPool;
+pub use reads::Reads;
 use std::{
     ops::{Deref, DerefMut},
     sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, atomic::Ordering},
@@ -36,6 +40,7 @@ pub struct DevHost<E: SqlEngine> {
     pub(crate) accepted_sets: crate::kernel_set::AcceptedSets,
     definitions: RwLock<()>,
     pub(crate) cell: Mutex<Option<ActionCell<E>>>,
+    readers: Option<Arc<ReadPool<E>>>,
     pub(crate) waiting: std::sync::atomic::AtomicUsize,
     reads: RwLock<()>,
     pseudonyms: Option<crate::privacy::PseudonymKey>,
@@ -79,21 +84,6 @@ impl<E: SqlEngine> DerefMut for CellGuard<'_, E> {
         self.0
             .as_mut()
             .unwrap_or_else(|| unreachable!("a cell guard always holds the cell"))
-    }
-}
-
-pub(crate) struct CellToPin<'a, E: SqlEngine> {
-    cell: CellGuard<'a, E>,
-    door: &'a door::Door,
-}
-
-impl<E: SqlEngine> CellToPin<'_, E> {
-    pub(crate) fn store(&self) -> &HostStore<E> {
-        self.cell.owner()
-    }
-
-    pub(crate) fn admit_at(&self, state: StoreState) -> Result<(), Refusal> {
-        self.door.admit_at(&self.cell, || Ok(state))
     }
 }
 
@@ -184,8 +174,12 @@ impl<E: SqlEngine> DevHost<E> {
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
     ) -> Result<Self, Refusal> {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
+        let readers = store
+            .snapshots()
+            .map(|source| Arc::new(ReadPool::new(source)));
         let authorizer: Arc<dyn Authorizer> = Arc::new(DenyAll);
         let mut cell = ActionCell::new(store, scope.key(), responder).map_err(Refusal::host)?;
+        let reached = cell.reached();
         bind_result_authz(&mut cell, &scope, &authorizer);
         Ok(Self {
             scope,
@@ -194,6 +188,7 @@ impl<E: SqlEngine> DevHost<E> {
             accepted_sets: crate::kernel_set::AcceptedSets::default(),
             definitions: RwLock::new(()),
             cell: Mutex::new(Some(cell)),
+            readers,
             waiting: std::sync::atomic::AtomicUsize::new(0),
             reads: RwLock::new(()),
             pseudonyms: None,
@@ -201,7 +196,7 @@ impl<E: SqlEngine> DevHost<E> {
             views: Mutex::new(None),
             view_results: Mutex::new(CachedViewResults::default()),
             compiled_pack: RwLock::new(None),
-            door: door::Door::new(Arc::default()),
+            door: door::Door::new(Arc::default(), reached),
             timers: crate::timer_service::TimerPolicy::default(),
             #[cfg(not(target_arch = "wasm32"))]
             hosted_v2: std::sync::Mutex::default(),
@@ -210,7 +205,7 @@ impl<E: SqlEngine> DevHost<E> {
 
     #[must_use]
     pub(crate) fn with_clock(mut self, clock: Arc<crate::clock::ManualClock>) -> Self {
-        self.door = door::Door::new(clock);
+        self.door = self.door.with_clock(clock);
         self
     }
 
@@ -260,6 +255,9 @@ impl<E: SqlEngine> DevHost<E> {
         match self.hosted_v2.lock() {
             Ok(mut mount) => mount.invalidate_derived(),
             Err(poisoned) => poisoned.into_inner().invalidate_derived(),
+        }
+        if let Some(readers) = &self.readers {
+            readers.close_idle(true);
         }
         if let Ok(cell) = self.cell() {
             cell.owner().shrink_memory();
@@ -341,6 +339,9 @@ impl<E: SqlEngine> DevHost<E> {
         matches && allowed
     }
     pub(crate) fn admit_request(&self) -> Result<(), Refusal> {
+        if let Some(answer) = self.admit_during_a_save() {
+            return answer;
+        }
         self.waiting.fetch_add(1, Ordering::AcqRel);
         let guard = self.cell.lock();
         self.waiting.fetch_sub(1, Ordering::AcqRel);
@@ -348,7 +349,24 @@ impl<E: SqlEngine> DevHost<E> {
         let cell = guard
             .as_ref()
             .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
-        self.door.admit_request(cell)
+        self.door.admit_request(cell.owner())
+    }
+    fn admit_during_a_save(&self) -> Option<Result<(), Refusal>> {
+        if self.readers.is_none()
+            || !matches!(
+                self.cell.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
+        {
+            return None;
+        }
+        let answer = self
+            .reads()
+            .to_admit(|store| self.door.admit_request(store));
+        match answer {
+            Err(refusal) if refusal.code != crate::refusal::codes::NO_ACTIVE_ACCESS => None,
+            answer => Some(answer),
+        }
     }
     fn locked_cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
         self.waiting.fetch_add(1, Ordering::AcqRel);
@@ -363,16 +381,9 @@ impl<E: SqlEngine> DevHost<E> {
     }
     pub(crate) fn cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
         let cell = self.locked_cell()?;
-        self.door.admit(&cell)?;
+        self.door.admit(cell.owner())?;
         Ok(cell)
     }
-    pub(crate) fn cell_to_pin(&self) -> Result<CellToPin<'_, E>, Refusal> {
-        Ok(CellToPin {
-            cell: self.locked_cell()?,
-            door: &self.door,
-        })
-    }
-
     pub fn ingest(
         &self,
         rows: &[(
@@ -590,7 +601,7 @@ impl<E: SqlEngine> DevHost<E> {
         let cell = slot
             .as_mut()
             .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
-        self.door.admit(cell)?;
+        self.door.admit(cell.owner())?;
         Ok(step(cell))
     }
 

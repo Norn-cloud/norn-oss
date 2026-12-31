@@ -60,7 +60,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             .and_then(|_epoch| {
                 with_actor(actor, || {
                     get_activity(
-                        &self.host,
+                        &self.host.reads(),
                         scope,
                         actor.map(|caller| caller.user_id.as_str()),
                         &asked,
@@ -364,7 +364,15 @@ mod tests {
         let reader = LocalActor::new(READER, roles);
         with_actor(Some(&reader), || {
             let (host, reader) = (&runtime.host, Some(READER));
-            activity_within(host, &scope, reader, &params, access, allowed, None)
+            activity_within(
+                &host.reads(),
+                &scope,
+                reader,
+                &params,
+                access,
+                allowed,
+                None,
+            )
         })
     }
 

@@ -3,7 +3,7 @@ use norn_cell::{
     engine::{ReadIsolation, SqlEngine},
 };
 
-use crate::host::DevHost;
+use crate::host::Reads;
 use crate::refusal::Refusal;
 
 use super::{ObjectAccess, snapshot_moved, snapshot_unavailable};
@@ -51,37 +51,36 @@ pub(crate) fn version_of<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<Ver
 }
 
 pub(crate) fn locked<E: SqlEngine, T>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     access: &dyn ObjectAccess,
     start: &mut Option<Version>,
     read: impl FnOnce(&HostReader<'_, E>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
-    let cell = host.cell_to_pin()?;
-    let reader = cell.store().read();
-    let admit = |state| cell.admit_at(state);
-    reader
-        .in_snapshot(|| Ok(pinned(&reader, access, start, admit, || read(&reader))))
-        .map_err(Refusal::host)?
+    host.with_store_to_pin(|store, admit| {
+        let reader = store.read();
+        reader
+            .in_snapshot(|| Ok(pinned(&reader, access, start, admit, || read(&reader))))
+            .map_err(Refusal::host)?
+    })
 }
 
 pub(crate) fn locked_store<E: SqlEngine, T>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     access: &dyn ObjectAccess,
     start: &mut Option<Version>,
     read: impl FnOnce(&HostStore<E>, &HostReader<'_, E>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
-    let cell = host.cell_to_pin()?;
-    let store = cell.store();
-    let reader = store.read();
-    let admit = |state| cell.admit_at(state);
-    pinned(&reader, access, start, admit, || read(store, &reader))
+    host.with_store_to_pin(|store, admit| {
+        let reader = store.read();
+        pinned(&reader, access, start, admit, || read(store, &reader))
+    })
 }
 
 fn pinned<E: SqlEngine, T>(
     reader: &HostReader<'_, E>,
     access: &dyn ObjectAccess,
     start: &mut Option<Version>,
-    admit: impl FnOnce(StoreState) -> Result<(), Refusal>,
+    admit: &dyn Fn(StoreState) -> Result<(), Refusal>,
     read: impl FnOnce() -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let version = version_of(reader)?;
