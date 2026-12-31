@@ -66,6 +66,8 @@ mod later_markings;
 mod live_updates;
 #[cfg(not(target_arch = "wasm32"))]
 mod marked_links;
+#[cfg(not(target_arch = "wasm32"))]
+mod mcp_access;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod opened_reports;
 #[cfg(not(target_arch = "wasm32"))]

@@ -34,12 +34,17 @@ pub(super) fn check_origin(
 
 #[cfg(all(test, feature = "native"))]
 mod tests {
+    use std::path::Path;
+
     use norn_ir::RuntimeValue;
 
     use super::{CellError, CommitBatch, CommitOrigin, EVENT, check_origin};
     use crate::hegel_support::{TestCase, cases, draw};
     use crate::store::{CommitOutcome, InstalledDefinitionInput, MAIN_WORLD};
-    use crate::{HostStore, Model, engine::NativeEngine};
+    use crate::{
+        HostStore, Model, RestoreSights, SqliteCell, StoreOptions, WithoutSights,
+        engine::NativeEngine,
+    };
 
     const SCOPE: &str = "alpha/staging";
 
@@ -127,82 +132,109 @@ mod tests {
         ));
     }
 
-    fn earlier_store() -> Result<HostStore, CellError> {
-        let input = InstalledDefinitionInput {
-            canonical_set: "[]".into(),
-            registry: vec![],
-            receipt_sha256: "0".repeat(64),
-            admission_receipt: None,
-            readmission: None,
-            diff: serde_json::json!({"guestPublication":{"scope":SCOPE,"data":{"kind":"published"}}}),
-            installed_at: 1,
-            layout: None,
-        };
-        crate::test_door::with_earlier_guest_records(|| {
-            HostStore::provision_definitions(
-                NativeEngine::open_in_memory()?,
-                Model::from_definitions(&[], &[])?,
-                &input,
-                SCOPE,
-            )
-        })
+    #[derive(serde::Deserialize)]
+    struct Note {
+        at: u64,
     }
 
-    fn replayed(source: &HostStore) -> Result<HostStore, CellError> {
-        let invalid = || CellError::Encoding("the store has no identity or record".to_owned());
-        let mut target = HostStore::from_retained_engine(
-            NativeEngine::open_in_memory()?,
-            Model::from_definitions(&[], &[])?,
-            &source.cell_id()?.ok_or_else(invalid)?,
-        )?;
-        for seq in 1..=source.export_commit_count()? {
-            let record = source.export_record(seq)?.ok_or_else(invalid)?;
-            for (key, value) in &record.bindings {
-                target.bind(key, value)?;
-            }
-            if let Some(install) = &record.definition_install {
-                assert_eq!(
-                    target.install_retained_definitions(&record)?,
-                    install.installed
-                );
-            } else {
-                assert_eq!(
-                    target.commit_retained_batch(&record)?.receipt(),
-                    &record.receipt
-                );
-            }
-            assert_eq!(target.export_record(seq)?, Some(record));
+    type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
+
+    fn definitions(at: u64, diff: serde_json::Value) -> InstalledDefinitionInput {
+        InstalledDefinitionInput {
+            canonical_set: "[]".into(),
+            registry: vec![],
+            receipt_sha256: format!("{at:064x}"),
+            admission_receipt: None,
+            readmission: None,
+            diff,
+            installed_at: at,
+            layout: None,
         }
-        Ok(target)
+    }
+
+    fn written_by_an_earlier_version(tc: &TestCase, path: &Path) -> Outcome<Vec<u64>> {
+        let model = Model::from_definitions(&[], &[])?;
+        let mut store = HostStore::provision_definitions(
+            NativeEngine::open(path, StoreOptions::default())?,
+            model.clone(),
+            &definitions(1, serde_json::json!({})),
+            SCOPE,
+        )?;
+        let mut notes = Vec::new();
+        for step in 0..draw(tc, 2_u64..7) {
+            let at = step.saturating_add(2);
+            let kind = match draw(tc, 0_u8..=2) {
+                0 => {
+                    let written = batch(vec![note(at)], at);
+                    store.commit_probed_unchecked(&written, &mut |_| Ok(()))?;
+                    notes.push(at);
+                    continue;
+                }
+                1 => draw(tc, "change|evidence|proposed"),
+                _ => "published".to_owned(),
+            };
+            let grant = serde_json::json!({"grantId": "review-1", "generation": 1, "revision": at});
+            let data = serde_json::json!({"kind": kind, "grant": grant});
+            crate::test_door::with_earlier_guest_records(|| -> Outcome<()> {
+                if kind == "published" {
+                    let diff =
+                        serde_json::json!({"guestPublication": {"scope": SCOPE, "data": data}});
+                    store.install_definitions(model.clone(), definitions(at, diff), None, SCOPE)?;
+                } else {
+                    let event = RuntimeValue::from_json(
+                        serde_json::json!({"type": EVENT, "scope": SCOPE, "data": data}),
+                    )?;
+                    store.commit_probed_unchecked(&batch(vec![event], at), &mut |_| Ok(()))?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(notes)
     }
 
     #[hegel::test(cases(24))]
-    fn a_store_with_guest_records_replays_and_takes_new_work(tc: TestCase) {
-        let run = || -> Result<(), CellError> {
-            let mut source = earlier_store()?;
-            for at in 0..draw(&tc, 1_u64..5) {
-                let at = at.saturating_add(2);
-                let event = if draw(&tc, 0_u8..=1) == 0 {
-                    note(at)
-                } else {
-                    norn_ir::runtime_object! {"type" => EVENT, "scope" => SCOPE, "data" => note(at)}
-                };
-                crate::test_door::with_earlier_guest_records(|| {
-                    source.commit_probed_unchecked(&batch(vec![event], at), &mut |_| Ok(()))
-                })?;
-            }
-            let mut target = replayed(&source)?;
-            let head = target.read().verify_ledger()?;
-            assert_eq!(head, source.read().verify_ledger()?);
-            for store in [&mut source, &mut target] {
-                let outcome =
-                    store.commit_probed_unchecked(&batch(vec![note(9)], 9), &mut |_| Ok(()))?;
+    fn a_store_with_guest_records_reopens_restores_and_takes_new_work(tc: TestCase) {
+        let run = || -> Outcome<()> {
+            let dir = tempfile::tempdir()?;
+            let at = |name: &str| dir.path().join(name);
+            let notes = written_by_an_earlier_version(&tc, &at("original"))?;
+            HostStore::backup_proven_prefix_sync(
+                &at("original"),
+                &at("backup"),
+                None,
+                |_| Ok(()),
+                None,
+            )?;
+            HostStore::restore_export_sync(
+                &at("backup"),
+                &at("restored"),
+                None,
+                StoreOptions::default(),
+                Some(RestoreSights::Without(WithoutSights { restored_at: None })),
+            )?;
+            let mut heads = Vec::new();
+            for name in ["original", "restored"] {
+                let model = Model::from_definitions(&[], &[])?;
+                let store = HostStore::open(&at(name), model, StoreOptions::default())?;
+                let mut cell = SqliteCell::<Note, (), ()>::new(store, SCOPE, |_| ())?;
+                let read: Vec<u64> = cell
+                    .commits()?
+                    .into_iter()
+                    .flat_map(|commit| commit.events)
+                    .map(|note| note.at)
+                    .collect();
+                assert_eq!(read, notes);
+                let before = cell.store.read().verify_ledger()?;
+                let outcome = cell
+                    .store
+                    .commit_probed_unchecked(&batch(vec![note(9)], 9), &mut |_| Ok(()))?;
                 assert!(matches!(outcome, CommitOutcome::Committed(_)));
+                heads.push((before, cell.store.read().verify_ledger()?));
             }
-            assert_eq!(
-                target.read().verify_ledger()?,
-                source.read().verify_ledger()?
-            );
+            let [original, restored] = heads.as_slice() else {
+                panic!("two stores were read");
+            };
+            assert_eq!(original, restored);
             Ok(())
         };
         run().unwrap_or_else(|error| panic!("{error}"));

@@ -47,12 +47,15 @@ fn law(source: &str, bound: bool) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     for path in [original, restored] {
         let told = opens(&path);
-        assert_eq!(
-            told.as_ref()
-                .is_err_and(|text| text.contains("norn serve drive")),
-            bound,
-            "{told:?}"
-        );
+        if bound {
+            assert!(
+                told.as_ref()
+                    .is_err_and(|text| text.contains("norn serve drive")),
+                "{told:?}"
+            );
+        } else {
+            assert_eq!(told, Ok(()));
+        }
     }
     Ok(())
 }
@@ -60,7 +63,11 @@ fn law(source: &str, bound: bool) -> Result<(), Box<dyn std::error::Error>> {
 #[hegel::test(crate::hegel_cases(8))]
 fn a_store_of_the_removed_drive_server_never_opens_as_an_ordinary_one(tc: hegel::TestCase) {
     let source = (0..64)
-        .map(|_| tc.draw(gs::sampled_from("0123456789abcdef".chars().collect::<Vec<_>>())))
+        .map(|_| {
+            tc.draw(gs::sampled_from(
+                "0123456789abcdef".chars().collect::<Vec<_>>(),
+            ))
+        })
         .collect::<String>();
     for bound in [true, false] {
         law(&source, bound).unwrap_or_else(|error| std::panic::panic_any(error.to_string()));
