@@ -40,22 +40,32 @@ impl<E: SqlEngine> HostReader<'_, E> {
             if records.is_empty() {
                 return Ok(Vec::new());
             }
-            let subjects = self.review_subjects()?;
-            self.refresh_record_proofs()?;
-            let stored = if world == crate::MAIN_WORLD {
-                read_batched(
-                    records,
-                    &mut |chunk| self.current_marking_chunk(chunk, &subjects),
-                    &mut |row| self.classify_record(world, row, &subjects),
-                )?
-            } else {
-                records
-                    .iter()
-                    .map(|row| self.classify_record(world, row, &subjects))
-                    .collect::<Result<_, CellError>>()?
-            };
-            self.protected_records(world, self.joined_records(world, stored)?)
+            self.shared_classes(world, records, |records| {
+                self.read_classes(world, records)
+            })
         })
+    }
+
+    fn read_classes<'r>(
+        &self,
+        world: &str,
+        records: &[&'r ObjectRecord],
+    ) -> Result<Vec<ClassifiedRecord<'r>>, CellError> {
+        let subjects = self.review_subjects()?;
+        self.refresh_record_proofs()?;
+        let stored = if world == crate::MAIN_WORLD {
+            read_batched(
+                records,
+                &mut |chunk| self.current_marking_chunk(chunk, &subjects),
+                &mut |row| self.classify_record(world, row, &subjects),
+            )?
+        } else {
+            records
+                .iter()
+                .map(|row| self.classify_record(world, row, &subjects))
+                .collect::<Result<_, CellError>>()?
+        };
+        self.protected_records(world, self.joined_records(world, stored)?)
     }
 
     fn classify_record<'r>(

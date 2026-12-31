@@ -1238,3 +1238,78 @@ fn whether_a_record_is_surely_withheld_does_not_depend_on_the_records_asked_with
     let kept = ids.iter().filter(|id| !released.contains(*id));
     assert_eq!(sure, kept.chain(&beside).cloned().collect());
 }
+
+fn seen<E: SqlEngine>(
+    reader: &norn_cell::read::HostReader<'_, E>,
+    after: Option<&str>,
+) -> Vec<String> {
+    let rows = reader
+        .governed_objects_after(MAIN_WORLD, CONTACT_TYPE, after, 4)
+        .expect("page");
+    let mut asked = rows.clone();
+    for row in &rows {
+        let mut altered = row.clone();
+        altered
+            .values
+            .insert("email".to_owned(), Value::from("other"));
+        asked.push(altered);
+    }
+    let classes = reader
+        .classified_records(MAIN_WORLD, &asked.iter().collect::<Vec<_>>())
+        .expect("classes");
+    assert_eq!(classes.len(), asked.len());
+    classes.iter().map(|row| format!("{row:?}")).collect()
+}
+
+#[hegel::test(cases(24))]
+fn reads_shared_between_people_equal_reads_made_afresh_after_every_change(tc: TestCase) {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let mut store = open(&path, &contact_model("email", &[CONTACT]));
+    store.bind("scope", SCOPE).expect("scope");
+    let beside = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+    let mut versions = BTreeMap::<String, u64>::new();
+    for time in 1..=draw(&tc, 2..10_u64) {
+        let id = format!("c{}", draw(&tc, 0..6_u8));
+        let known = versions.get(&id).copied();
+        match (draw(&tc, 0..5_u8), known) {
+            (0, Some(version)) => {
+                let change = declass(CONTACT_TYPE, &id, "email", version, &[CONTACT]);
+                let _released = store.commit(&declassify(time, vec![change]));
+            }
+            (1, Some(_)) => {
+                write(&mut store, time, vec![delete_row(CONTACT_TYPE, id.clone())]);
+                versions.remove(&id);
+            }
+            (2, _) => beside
+                .execute(
+                    "UPDATE _norn_marking_snapshot SET nonempty_slots = 0 WHERE world = ?1 AND id = ?2 AND is_current = 1",
+                    &[
+                        SqlValue::Text(MAIN_WORLD.to_owned()),
+                        SqlValue::Text(id.clone()),
+                    ],
+                )
+                .expect("change beside the store"),
+            _ => {
+                let mail = format!("{time}@b");
+                write(
+                    &mut store,
+                    time,
+                    vec![put(CONTACT_TYPE, &id, &[("email", &mail)])],
+                );
+                let version = store
+                    .read()
+                    .object(MAIN_WORLD, CONTACT_TYPE, &id)
+                    .expect("read")
+                    .expect("row")
+                    .version;
+                versions.insert(id.clone(), version);
+            }
+        }
+        for after in [None, Some("c2")] {
+            let afresh = seen(&store.verifier(), after);
+            assert_eq!(seen(&store.read(), after), afresh);
+            assert_eq!(seen(&store.read(), after), afresh);
+        }
+    }
+}
