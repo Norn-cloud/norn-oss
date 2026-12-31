@@ -403,6 +403,33 @@ fn compile_stage_pair(
     }))
 }
 
+pub(crate) fn named_fields<'r>(
+    rules: impl Iterator<Item = &'r AccessRule>,
+) -> Option<BTreeSet<String>> {
+    let mut named = BTreeSet::new();
+    for condition in rules.flat_map(|rule| &rule.all_of) {
+        match condition {
+            AccessCondition::Role(_)
+            | AccessCondition::Context(_)
+            | AccessCondition::Marking(_) => {}
+            AccessCondition::Resource(resource) => {
+                named.insert(resource.name.clone());
+            }
+            AccessCondition::Rel(_) | AccessCondition::Entitlement(_) => return None,
+        }
+    }
+    Some(named)
+}
+
+fn both(
+    one: Option<BTreeSet<String>>,
+    other: Option<BTreeSet<String>>,
+) -> Option<BTreeSet<String>> {
+    let mut fields = one?;
+    fields.extend(other?);
+    Some(fields)
+}
+
 fn build_governance_layers(
     model: &Model,
     types: &[ObjectTypeDef],
@@ -427,12 +454,15 @@ fn build_governance_layers(
         let mut own_layer = None;
         let has_generic = BTreeSet::contains(&extracted.generic_types, name);
         let mut row_conditional = has_generic;
+        let mut named = (!has_generic).then(BTreeSet::new);
         for (governor, docs) in &extracted.by_governor {
             if !model.is_a(name, governor) {
                 continue;
             }
             if BTreeSet::contains(&conditional_governors, governor.as_str()) {
                 row_conditional = true;
+                let stated = named_fields(docs.iter().flat_map(|doc| &doc.rules));
+                named = both(named, stated);
             }
             if docs.iter().any(|doc| doc.scoped_rules().next().is_some()) {
                 reads.caller_scoped_types.insert(name.to_owned());
@@ -477,7 +507,13 @@ fn build_governance_layers(
                     .or_default()
                     .push(name.to_owned());
                 if row_conditional {
-                    reads.row_conditional_types.insert(range.to_owned());
+                    let stated = reads.row_conditional_types.remove(range);
+                    let fields = both(
+                        stated.unwrap_or_else(|| Some(BTreeSet::new())),
+                        named.clone(),
+                    );
+                    let range = range.to_owned();
+                    reads.row_conditional_types.insert(range, fields);
                 }
             }
         }
@@ -488,7 +524,7 @@ fn build_governance_layers(
 pub struct DeclaredReads {
     governed: BTreeMap<String, TypeGovernance>,
     descendants: BTreeMap<String, Vec<String>>,
-    row_conditional_types: BTreeSet<String>,
+    row_conditional_types: BTreeMap<String, Option<BTreeSet<String>>>,
     caller_scoped_types: BTreeSet<String>,
     compiled: Vec<Option<Compiled>>,
     slice_compiled: Vec<Option<Compiled>>,
@@ -510,7 +546,7 @@ impl DeclaredReads {
         Self {
             governed: BTreeMap::new(),
             descendants: BTreeMap::new(),
-            row_conditional_types: BTreeSet::new(),
+            row_conditional_types: BTreeMap::new(),
             caller_scoped_types: BTreeSet::new(),
             compiled: Vec::new(),
             slice_compiled: Vec::new(),
@@ -579,7 +615,12 @@ impl DeclaredReads {
 
     #[must_use]
     pub fn is_row_independent(&self, object_type: &str) -> bool {
-        !self.row_conditional_types.contains(object_type)
+        !self.row_conditional_types.contains_key(object_type)
+    }
+
+    pub(crate) fn named_fields(&self, object_type: &str) -> Option<BTreeSet<String>> {
+        let stated = self.row_conditional_types.get(object_type).cloned();
+        stated.unwrap_or_else(|| Some(BTreeSet::new()))
     }
 
     #[must_use]
@@ -857,6 +898,67 @@ mod shared_rules_tests {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod named_fields_tests {
+    use super::{AccessRule, both, named_fields};
+    use serde_json::{Value, json};
+    use std::collections::BTreeSet;
+
+    fn conditions() -> [(Value, Option<&'static str>); 7] {
+        let field = |name: &str| {
+            json!({"resource": {"name": name, "op": "eq",
+                "value": {"principalAttribute": "company"}}})
+        };
+        [
+            (json!({"role": {"anyOf": ["manager"]}}), Some("")),
+            (
+                json!({"context": {"name": "hour", "op": "eq", "value": 9}}),
+                Some(""),
+            ),
+            (json!({"marking": {"anyOf": ["sample.pay"]}}), Some("")),
+            (field("company"), Some("company")),
+            (field("asked_by"), Some("asked_by")),
+            (json!({"rel": {"from": "resource", "role": "owner"}}), None),
+            (json!({"entitlement": {"kind": "ownerOnly"}}), None),
+        ]
+    }
+
+    #[test]
+    fn a_rule_names_its_fields_or_counts_them_all() -> serde_json::Result<()> {
+        let conditions = conditions();
+        let sets = 1_usize << conditions.len();
+        let domain =
+            (0..sets).flat_map(|chosen| [(chosen, 0), (chosen, sets.wrapping_sub(chosen))]);
+        norn_testkit::finite::check_oracle(domain, |(first, second)| {
+            let rules = [first, second].map(|chosen| {
+                let held = conditions.iter().enumerate();
+                let held = held.filter(|(at, _)| chosen & (1 << at) != 0);
+                held.map(|(_, held)| held).collect::<Vec<_>>()
+            });
+            let expected = |stated: &[&(Value, Option<&str>)]| -> Option<BTreeSet<String>> {
+                let named: Option<BTreeSet<&str>> = stated.iter().map(|(_, name)| *name).collect();
+                let named = named?.into_iter().filter(|name| !name.is_empty());
+                Some(named.map(str::to_owned).collect())
+            };
+            let read = rules.each_ref().map(|stated| {
+                let all_of: Vec<_> = stated.iter().map(|(condition, _)| condition).collect();
+                serde_json::from_value::<AccessRule>(json!({
+                    "ruleId": "rule", "actions": ["norn.read"], "resourceType": "sample.Card",
+                    "scope": {"dimensions": ["org"]}, "allOf": all_of
+                }))
+            });
+            let [one, other] = read;
+            let (one, other) = (one?, other?);
+            let all = rules.concat();
+            assert_eq!(named_fields([&one, &other].into_iter()), expected(&all));
+            let apart = [&one, &other].map(|rule| named_fields(std::iter::once(rule)));
+            let [one, other] = apart;
+            assert_eq!(both(one, other), expected(&all));
+            Ok(())
+        })
+    }
+}
+
 #[cfg(test)]
 mod caller_projection_tests {
     use super::{CedarPrincipalAttribute, ReadCaller};
@@ -1077,6 +1179,9 @@ mod read_independence_tests {
         });
         let actual_independent = reads.is_row_independent("sample.Card");
         assert_eq!(actual_independent, expected_independent);
+        let named = (!expected_independent).then(|| "status".to_owned());
+        let named: BTreeSet<_> = named.into_iter().collect();
+        assert_eq!(reads.named_fields("sample.Card"), Some(named));
 
         if actual_independent {
             let scope = ScopeKey {

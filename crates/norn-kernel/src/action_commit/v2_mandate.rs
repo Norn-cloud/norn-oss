@@ -9,12 +9,33 @@ use norn_ir::v2::label::LabelSet;
 
 use super::super::types::ActionPrincipalInputs;
 use super::rules::{ActionDecl, V2Policy};
+use super::stored::Stored;
 use super::{ActionCall, Bound, JsonObject, Refused, typed};
 use crate::cell_host::{LinkMutation, LinkWrite};
 use crate::refusal::RefusalCategory;
 
-fn text<'a>(values: &'a JsonObject, key: &str) -> Option<&'a str> {
-    let RuntimeValue::String(value) = values.get(key)? else {
+trait Fields {
+    fn field(&self, name: &str) -> Option<&RuntimeValue>;
+}
+
+impl Fields for JsonObject {
+    fn field(&self, name: &str) -> Option<&RuntimeValue> {
+        self.get(name)
+    }
+}
+
+impl Fields for Stored {
+    fn field(&self, name: &str) -> Option<&RuntimeValue> {
+        self.decides(name)
+    }
+}
+
+fn existing(row: &Bound) -> Option<&Stored> {
+    row.state.exists().then_some(&row.state)
+}
+
+fn text<'a>(values: &'a impl Fields, key: &str) -> Option<&'a str> {
+    let RuntimeValue::String(value) = values.field(key)? else {
         return None;
     };
     (!value.is_empty() && value.trim() == value && value != "*").then_some(value)
@@ -60,8 +81,8 @@ pub(super) fn count(
     {
         return None;
     }
-    let subject_values = subject.state.values.as_ref()?;
-    let authority_values = authority.state.values.as_ref()?;
+    let subject_values = existing(subject)?;
+    let authority_values = existing(authority)?;
     if text(authority_values, &binding.active_field)? != "active"
         || text(authority_values, &binding.principal_field)? != call.actor
         || text(authority_values, &binding.issuer_field)? == call.actor
@@ -93,7 +114,7 @@ pub(super) fn count(
         }
         let source_config = binding.source.as_ref()?;
         let source = bound.iter().find(|row| row.name == source_config.binding)?;
-        let source_values = source.state.values.as_ref()?;
+        let source_values = existing(source)?;
         values.insert(
             "sourceVersion".into(),
             RuntimeValue::from(source.state.version.0.to_string()),
@@ -110,7 +131,7 @@ pub(super) fn count(
 pub(super) fn count_status(basis: DecisionBasis, decl: &ActionDecl, bound: &[Bound]) -> Option<()> {
     let binding = decl.count_binding.as_ref()?;
     let subject = bound.iter().find(|row| row.name == binding.subject)?;
-    let values = subject.state.values.as_ref()?;
+    let values = existing(subject)?;
     let expected = match basis {
         DecisionBasis::BeginCount => {
             if !decl.input_schema.is_empty() || binding.source.is_some() {
@@ -258,8 +279,8 @@ pub(super) fn evidence(
     if mandate.name != "mandate" || subject.key.object_type == mandate.key.object_type {
         return None;
     }
-    let row = subject.state.values.as_ref()?;
-    let grant = mandate.state.values.as_ref()?;
+    let row = existing(subject)?;
+    let grant = existing(mandate)?;
     let (company, branch) = active_scope(
         basis,
         row,
@@ -290,8 +311,8 @@ pub(super) fn evidence(
 
 fn active_scope<'a>(
     basis: DecisionBasis,
-    row: &'a JsonObject,
-    grant: &JsonObject,
+    row: &'a impl Fields,
+    grant: &impl Fields,
     actor: &str,
     action: &str,
     today: Date,
@@ -312,7 +333,7 @@ fn active_scope<'a>(
             return None;
         }
         return Some((company, Some(branch)));
-    } else if !matches!(grant.get("branch_id"), None | Some(RuntimeValue::Null)) {
+    } else if !matches!(grant.field("branch_id"), None | Some(RuntimeValue::Null)) {
         return None;
     }
 

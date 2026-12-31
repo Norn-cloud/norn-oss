@@ -285,6 +285,26 @@ impl Bindings {
     }
 }
 
+#[must_use]
+pub fn linked_reads(
+    program: &CoreProgram,
+    owner: &str,
+    target: &dyn Fn(&str, &str) -> Option<String>,
+) -> Vec<(ReadPath, Option<String>)> {
+    let linked = program.read_paths().into_iter();
+    linked
+        .filter(|path| !path.hops.is_empty())
+        .map(|path| {
+            let start = Some(owner.to_owned());
+            let end = path
+                .hops
+                .iter()
+                .fold(start, |at, hop| target(&at?, hop.as_str()));
+            (path, end)
+        })
+        .collect()
+}
+
 pub(crate) fn written(action: &Value) -> BTreeSet<(&str, &str)> {
     let sources: BTreeSet<_> = array(at(action, "/linkWrites"))
         .iter()
@@ -460,7 +480,8 @@ fn dec_covers(outer: &DecimalTy, inner: &DecimalTy) -> bool {
         && cmp(ohi, ihi).is_some_and(|ord| !ord.is_lt())
 }
 
-fn ty_covers(outer: &CoreType, inner: &CoreType) -> bool {
+#[must_use]
+pub fn ty_covers(outer: &CoreType, inner: &CoreType) -> bool {
     if outer == inner {
         return true;
     }

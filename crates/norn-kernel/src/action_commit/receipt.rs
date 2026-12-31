@@ -135,6 +135,7 @@ pub struct ActionReferenceReads {
     pub(super) references: Vec<FactExpectation>,
     pub(super) property_reads: Vec<(FactExpectation, Vec<String>)>,
     pub(super) lineage: Option<ActionWriteLineage>,
+    pub(super) explained: Vec<FactExpectation>,
     pub(super) writes: Vec<FactWrite>,
     pub(super) links: Vec<LinkWrite>,
     pub(super) link_reads: Vec<LinkReadExpectation>,
@@ -168,6 +169,11 @@ impl ActionReferenceReads {
     #[must_use]
     pub fn property_reads(&self) -> &[(FactExpectation, Vec<String>)] {
         &self.property_reads
+    }
+
+    #[must_use]
+    pub fn explained(&self) -> &[FactExpectation] {
+        &self.explained
     }
 
     #[must_use]
@@ -244,6 +250,7 @@ impl ActionReferenceReads {
             self.property_reads
                 .retain(|(read, _)| read.key != guard.key);
             self.lineage = None;
+            self.explained.clear();
         }
         self.reads.clone_from(&commit.reads);
         Some(self)

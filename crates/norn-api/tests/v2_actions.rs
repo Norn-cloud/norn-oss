@@ -407,7 +407,7 @@ mod declassify {
     reason = "v2 confidential outcome fixtures and assertions"
 )]
 mod confidential_outcome {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::super::cell_fixture::{dev_host, put_row, writes};
     use super::super::query_support::governed::GovernedCommit as _;
@@ -443,6 +443,7 @@ mod confidential_outcome {
         policy: V2Policy,
         action_artifact_id: String,
         action_version: String,
+        judges_balance: bool,
     }
 
     fn deny_zero_vault(
@@ -486,16 +487,37 @@ mod confidential_outcome {
     struct TreasuryPolicyAuthz<'a> {
         policy: &'a V2Policy,
         actor_release: bool,
+        judges_balance: bool,
     }
     impl ActionAuthorizer for TreasuryPolicyAuthz<'_> {
+        fn judged_fields(
+            &self,
+            _: Option<&ActionRoot>,
+            _: &norn_ir::ObjectTypeName,
+        ) -> Option<BTreeSet<String>> {
+            Some(
+                self.judges_balance
+                    .then(|| "balance".to_owned())
+                    .into_iter()
+                    .collect(),
+            )
+        }
         fn v2_policy(&self) -> Option<&V2Policy> {
             Some(self.policy)
         }
         fn authorize(&self, r: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-            Authorizer::action(&TreasuryAuthz, r)
+            if self.judges_balance {
+                Authorizer::action(&TreasuryAuthz, r)
+            } else {
+                Ok(())
+            }
         }
         fn authorize_read(&self, r: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-            Authorizer::action_read(&TreasuryAuthz, r)
+            if self.judges_balance {
+                Authorizer::action_read(&TreasuryAuthz, r)
+            } else {
+                Ok(())
+            }
         }
         fn authorize_read_type(
             &self,
@@ -516,6 +538,9 @@ mod confidential_outcome {
 
     struct ServedCountAuthz;
     impl Authorizer for ServedCountAuthz {
+        fn judged_fields(&self, _: Option<&ActionRoot>, _: &str) -> Option<BTreeSet<String>> {
+            Some(BTreeSet::from(["balance".to_owned()]))
+        }
         fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
             Ok(())
         }
@@ -627,6 +652,7 @@ mod confidential_outcome {
             policy,
             action_artifact_id: action_env.artifact_id.clone(),
             action_version: action_env.version.clone(),
+            judges_balance: true,
         }
     }
 
@@ -676,6 +702,7 @@ mod confidential_outcome {
         let authz = TreasuryPolicyAuthz {
             policy: &f.policy,
             actor_release: false,
+            judges_balance: f.judges_balance,
         };
         commit_action(&mut f.cell, &catalog, &call, &authz).map_err(Box::new)
     }
@@ -944,6 +971,7 @@ mod confidential_outcome {
             &TreasuryPolicyAuthz {
                 policy: &f.policy,
                 actor_release: f.actor_release,
+                judges_balance: true,
             },
         )
         .map_err(|e| e.refusal().code)
@@ -1416,6 +1444,9 @@ mod confidential_outcome {
 
     struct DisclosingCountAuthz(bool);
     impl Authorizer for DisclosingCountAuthz {
+        fn judged_fields(&self, _: Option<&ActionRoot>, _: &str) -> Option<BTreeSet<String>> {
+            Some(BTreeSet::from(["balance".to_owned()]))
+        }
         fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
             ServedCountAuthz.authorize(request)
         }
@@ -1708,6 +1739,7 @@ mod confidential_outcome {
         let ledger = put_row("treasury.Ledger", "l1", [("note", "ops".into())]);
         let rows = [ledger, vault("till"), vault("other")];
         let mut f = fixture_on(engine, docs, &rows);
+        f.judges_balance = false;
         for (index, (day, key, label, balance)) in (3_u64..).zip(later) {
             let RuntimeValue::Object(input) = serde_json::from_value(json!({
                 "ids": {"ledger": "l1", "vault": key},
@@ -1958,16 +1990,17 @@ mod confidential_outcome {
                 ],
             ),
         ];
-        for (leak, revisions) in leaks {
-            let host = revised(true, revisions);
-            assert_eq!(history(&host, "operator"), shown, "{leak}");
-            assert_eq!(history(&host, "auditor") == full, leak == "value", "{leak}");
+        for guarded in [true, false] {
+            let host = revised(guarded, base);
+            assert_eq!(history(&host, "operator"), shown, "{guarded}");
+            let full = history(&host, "auditor");
+            for (leak, revisions) in leaks {
+                let host = revised(guarded, revisions);
+                assert_eq!(history(&host, "operator"), shown, "{leak} {guarded}");
+                let same = history(&host, "auditor") == full;
+                assert_eq!(same, leak == "value", "{leak} {guarded}");
+            }
         }
-        assert_eq!(
-            history(&revised(false, base), "operator"),
-            partial(&[], false),
-            "an update that reads nothing marks every property it changes"
-        );
     }
 
     const TILL: &[Revision] = &[
