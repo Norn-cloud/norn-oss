@@ -294,7 +294,7 @@ impl State {
         }
         self.early = self
             .early
-            .filter(|early| !matches!(early.ended, Some(ProofStep::More | ProofStep::Counted)));
+            .filter(|early| matches!(early.ended, Some(ProofStep::Paced | ProofStep::Rested)));
     }
 
     fn starts_over(&mut self) {

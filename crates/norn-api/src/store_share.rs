@@ -76,7 +76,7 @@ impl Share {
     fn let_in(&mut self) {
         self.early = self
             .early
-            .filter(|early| !matches!(early.ended, Some(ProofStep::More | ProofStep::Counted)));
+            .filter(|early| matches!(early.ended, Some(ProofStep::Paced | ProofStep::Rested)));
     }
 
     fn covers(&self, longest: Duration) -> bool {
