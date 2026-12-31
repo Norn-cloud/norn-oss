@@ -404,7 +404,7 @@ impl Desk {
         );
         let mut found = Vec::new();
         for record in records {
-            let id = record_id(record);
+            let id = record_id(*record);
             let object_type = Self::kind(*record).to_owned();
             let asked = [MAIN_WORLD, &object_type, PAPER, &id].map(SqlValue::from);
             let rows = other.query(&sql, &asked)?;
@@ -721,7 +721,7 @@ fn markings_read_together_equal_markings_read_alone(tc: &TestCase) -> Outcome<()
             drawn => DAMAGE.get(drawn.saturating_sub(1)),
         };
         if let Some(damage) = damage {
-            other.execute(damage, &[SqlValue::from(record_id(record))])?;
+            other.execute(damage, &[SqlValue::from(record_id(*record))])?;
         }
     }
     let mut asked = desk.marked_records(&records)?;
@@ -909,7 +909,7 @@ fn alter(desk: &Desk, tc: &TestCase) -> Outcome<BTreeSet<usize>> {
     );
     let other = NativeEngine::open(&desk.path, Desk::options())?;
     for record in &altered {
-        other.execute(&alter, &[SqlValue::from(record_id(record))])?;
+        other.execute(&alter, &[SqlValue::from(record_id(*record))])?;
     }
     Ok(altered)
 }
