@@ -1,10 +1,4 @@
 #![cfg(all(feature = "native", not(target_arch = "wasm32")))]
-#![allow(
-    clippy::unwrap_used,
-    clippy::panic,
-    missing_docs,
-    reason = "saves against the definitions that are installed"
-)]
 
 use std::path::Path;
 use std::time::Duration;
@@ -20,6 +14,8 @@ use serde_json::{Value, json, value::RawValue};
 
 use crate::cell_fixture::{demo_query, demo_scope};
 
+type Failure = Box<dyn std::error::Error>;
+
 const APP: &str = include_str!("fixtures/prepared_actions.json");
 const INPUT: &str = "b";
 
@@ -33,22 +29,29 @@ enum Step {
     Restart,
 }
 
-fn write_of<'a>(artifacts: &'a mut [Value], property: &str) -> &'a mut Value {
+fn write_of<'a>(artifacts: &'a mut [Value], property: &str) -> Result<&'a mut Value, Failure> {
     artifacts
         .iter_mut()
         .filter_map(|artifact| {
             artifact.pointer_mut("/payload/extensions/norn.v2~11.0.0/action/writes")
         })
-        .flat_map(|writes| writes.as_array_mut().unwrap())
-        .find(|write| write["property"] == property)
-        .unwrap()
+        .filter_map(Value::as_array_mut)
+        .flatten()
+        .find(|write| write.get("property").and_then(Value::as_str) == Some(property))
+        .ok_or_else(|| format!("{property} is not written").into())
 }
 
-fn write_constant(artifacts: &mut [Value], property: &str, value: &Value, ty: &Value) {
-    let rule = write_of(artifacts, property)
+fn write_constant(
+    artifacts: &mut [Value],
+    property: &str,
+    value: &Value,
+    ty: &Value,
+) -> Result<(), Failure> {
+    let rule = write_of(artifacts, property)?
         .pointer_mut("/rule/program/body/lets/0")
-        .unwrap();
+        .ok_or("the write has no rule")?;
     *rule = json!({"id": 0, "op": {"kind": "const", "value": value}, "ty": ty});
+    Ok(())
 }
 
 fn body_of(count: u64) -> String {
@@ -59,35 +62,34 @@ fn body_of(count: u64) -> String {
     }
 }
 
-fn writing(count: u64) -> Vec<Value> {
-    let (mut artifacts, body): (Vec<Value>, _) =
-        (serde_json::from_str(APP).unwrap(), body_of(count));
+fn writing(count: u64) -> Result<Vec<Value>, Failure> {
+    let (mut artifacts, body): (Vec<Value>, _) = (serde_json::from_str(APP)?, body_of(count));
     write_constant(
         &mut artifacts,
         "count",
         &json!({"kind": "int", "value": count}),
         &json!({"kind": "int", "lo": count, "hi": count}),
-    );
+    )?;
     write_constant(
         &mut artifacts,
         "body",
         &json!({"kind": "text", "value": body}),
         &json!({"kind": "text", "maxBytes": body.len()}),
-    );
-    artifacts
+    )?;
+    Ok(artifacts)
 }
 
-fn writing_an_unknown_type(count: u64) -> Vec<Value> {
-    let mut artifacts = writing(count);
-    let object_type = write_of(&mut artifacts, "count")
+fn writing_an_unknown_type(count: u64) -> Result<Vec<Value>, Failure> {
+    let mut artifacts = writing(count)?;
+    let object_type = write_of(&mut artifacts, "count")?
         .pointer_mut("/objectType")
-        .unwrap();
-    assert!(object_type.is_string());
+        .filter(|named| named.is_string())
+        .ok_or("the write names no type")?;
     *object_type = json!("desk.Missing");
-    artifacts
+    Ok(artifacts)
 }
 
-fn open(folder: &Path, app: &[Box<RawValue>]) -> LocalCell {
+fn open(folder: &Path, app: &[Box<RawValue>]) -> Result<LocalCell, Failure> {
     let packs = LocalCellPacks {
         app_artifacts: app,
         ..LocalCellPacks::default()
@@ -98,7 +100,7 @@ fn open(folder: &Path, app: &[Box<RawValue>]) -> LocalCell {
         DEFAULT_LOCAL_CLOCK_MS,
         &packs,
     )
-    .unwrap_or_else(|refusal| panic!("{refusal:?}"))
+    .map_err(|refusal| format!("{refusal:?}").into())
 }
 
 fn publish(cell: &LocalCell, artifacts: &[Value], version: Option<u64>) -> bool {
@@ -125,7 +127,7 @@ fn save(cell: &LocalCell, id: usize) {
     );
 }
 
-fn version_of_save(cell: &LocalCell, id: usize) -> u64 {
+fn version_of_save(cell: &LocalCell, id: usize) -> Result<u64, String> {
     let (keeper, body) = call_of(id);
     let (scope, action) = (demo_query(), "desk.write");
     let query = ActionQuery {
@@ -134,12 +136,12 @@ fn version_of_save(cell: &LocalCell, id: usize) -> u64 {
         version: None,
     };
     match cell.call_action(&query, Some(&keeper), action, &body) {
-        Ok(ActionAnswer::Receipt(answer)) => answer.receipt.definitions_version,
-        other => panic!("{other:?}"),
+        Ok(ActionAnswer::Receipt(answer)) => Ok(answer.receipt.definitions_version),
+        other => Err(format!("{other:?}")),
     }
 }
 
-fn saved(cell: &LocalCell, id: usize) -> u64 {
+fn saved(cell: &LocalCell, id: usize) -> Result<u64, Failure> {
     let reader = LocalActor::new("reader-1", vec!["reader".to_owned()]);
     let record = with_actor(Some(&reader), || {
         get_queried_object(
@@ -151,18 +153,22 @@ fn saved(cell: &LocalCell, id: usize) -> u64 {
             &PolicyObjectAccess,
         )
     })
-    .unwrap_or_else(|refusal| panic!("{refusal:?}"));
+    .map_err(|refusal| format!("{refusal:?}"))?;
     let body = norn_api::runtime::HttpResponse::disclosed(&record).body;
-    let body: Value = serde_json::from_str(&body).unwrap();
+    let body: Value = serde_json::from_str(&body)?;
     let value = |property: &str| {
-        let value = body.pointer(&format!("/values/{property}")).unwrap();
-        value.get("value").unwrap_or(value).clone()
+        let value = body.pointer(&format!("/values/{property}"))?;
+        Some(value.get("value").unwrap_or(value).clone())
     };
     let count = value("count")
-        .as_u64()
-        .unwrap_or_else(|| panic!("no count in {body}"));
-    assert_eq!(value("body"), body_of(count), "both fields of one version");
-    count
+        .and_then(|count| count.as_u64())
+        .ok_or_else(|| format!("no count in {body}"))?;
+    assert_eq!(
+        value("body"),
+        Some(json!(body_of(count))),
+        "both fields of one version"
+    );
+    Ok(count)
 }
 
 #[hegel::test(crate::hegel_cases(24))]
@@ -182,51 +188,59 @@ fn every_save_runs_the_installed_action(tc: hegel::TestCase) {
         .min_size(6)
         .max_size(16),
     );
-    let folder = tempfile::tempdir().unwrap();
-    let app: Vec<Box<RawValue>> = serde_json::from_str(APP).unwrap();
-    let mut cell = open(folder.path(), &app);
+    each_save_after(steps).unwrap();
+}
+
+fn each_save_after(steps: Vec<(Step, u64)>) -> Result<(), Failure> {
+    let folder = tempfile::tempdir()?;
+    let app: Vec<Box<RawValue>> = serde_json::from_str(APP)?;
+    let mut cell = open(folder.path(), &app)?;
     let (mut installed, mut next) = (0, 0_usize);
-    let mut check = |cell: &LocalCell, allowed: &[u64]| {
+    let mut check = |cell: &LocalCell, allowed: &[u64]| -> Result<(), Failure> {
         let id = next;
         next = next.saturating_add(1);
         save(cell, id);
-        let count = saved(cell, id);
+        let count = saved(cell, id)?;
         assert!(allowed.contains(&count), "{count} is not in {allowed:?}");
+        Ok(())
     };
-    check(&cell, &[installed]);
+    check(&cell, &[installed])?;
     for (step, count) in steps {
-        let version = cell.active_definitions_version().unwrap();
+        let version = cell.active_definitions_version()?;
         match step {
             Step::Save => {}
             Step::Publish => {
-                assert!(publish(&cell, &writing(count), version));
+                assert!(publish(&cell, &writing(count)?, version));
                 installed = count;
             }
             Step::PublishBetweenSaves => {
-                std::thread::scope(|scope| {
-                    let publishing = scope.spawn(|| publish(&cell, &writing(count), version));
+                let next_version = writing(count)?;
+                std::thread::scope(|scope| -> Result<(), Failure> {
+                    let publishing = scope.spawn(|| publish(&cell, &next_version, version));
                     while !publishing.is_finished() {
-                        check(&cell, &[installed, count]);
+                        check(&cell, &[installed, count])?;
                     }
-                    assert!(publishing.join().unwrap());
-                });
+                    assert!(publishing.join().is_ok_and(|published| published));
+                    Ok(())
+                })?;
                 installed = count;
             }
             Step::RefusedAsOutdated => {
                 let outdated = version.map(|version| version.saturating_sub(1));
-                assert!(!publish(&cell, &writing(count), outdated));
+                assert!(!publish(&cell, &writing(count)?, outdated));
             }
             Step::RefusedAsInvalid => {
-                assert!(!publish(&cell, &writing_an_unknown_type(count), version));
+                assert!(!publish(&cell, &writing_an_unknown_type(count)?, version));
             }
             Step::Restart => {
                 drop(cell);
-                cell = open(folder.path(), &[]);
+                cell = open(folder.path(), &[])?;
             }
         }
-        check(&cell, &[installed]);
-        check(&cell, &[installed]);
+        check(&cell, &[installed])?;
+        check(&cell, &[installed])?;
     }
+    Ok(())
 }
 
 #[hegel::test(crate::hegel_cases(3))]
@@ -236,37 +250,42 @@ fn a_version_published_during_a_save_waits_for_it(tc: hegel::TestCase) {
             .min_size(1)
             .max_size(3),
     );
-    let folder = tempfile::tempdir().unwrap();
-    let app: Vec<Box<RawValue>> = serde_json::from_str(APP).unwrap();
-    let cell = open(folder.path(), &app);
+    each_publish_during_a_save(counts).unwrap();
+}
+
+fn each_publish_during_a_save(counts: Vec<u64>) -> Result<(), Failure> {
+    let folder = tempfile::tempdir()?;
+    let app: Vec<Box<RawValue>> = serde_json::from_str(APP)?;
+    let cell = open(folder.path(), &app)?;
     save(&cell, 0);
-    let mut installed = saved(&cell, 0);
+    let mut installed = saved(&cell, 0)?;
     for (turn, count) in counts.into_iter().enumerate() {
-        let version = cell.active_definitions_version().unwrap();
-        let other = NativeEngine::open(&folder.path().join("cell.db"), StoreOptions::default());
-        let other = other.unwrap();
+        let version = cell.active_definitions_version()?;
+        let other = NativeEngine::open(&folder.path().join("cell.db"), StoreOptions::default())?;
+        let next_version = writing(count)?;
         let held = turn.saturating_mul(2).saturating_add(1);
-        std::thread::scope(|scope| {
-            let (saving, publishing) = other
-                .transaction(|| {
-                    let saving = scope.spawn(|| version_of_save(&cell, held));
-                    std::thread::sleep(Duration::from_millis(400));
-                    let publishing = scope.spawn(|| publish(&cell, &writing(count), version));
-                    std::thread::sleep(Duration::from_millis(400));
-                    assert!(!saving.is_finished(), "the save was not held");
-                    assert!(!publishing.is_finished(), "published during the save");
-                    Ok::<_, CellError>((saving, publishing))
-                })
-                .unwrap();
-            assert_eq!(Some(saving.join().unwrap()), version);
-            assert!(publishing.join().unwrap());
-        });
-        assert_eq!(saved(&cell, held), installed, "stored by the held save");
-        let used = version_of_save(&cell, held.saturating_add(1));
-        let now = cell.active_definitions_version().unwrap();
+        std::thread::scope(|scope| -> Result<(), Failure> {
+            let (saving, publishing) = other.transaction(|| {
+                let saving = scope.spawn(|| version_of_save(&cell, held));
+                std::thread::sleep(Duration::from_millis(400));
+                let publishing = scope.spawn(|| publish(&cell, &next_version, version));
+                std::thread::sleep(Duration::from_millis(400));
+                assert!(!saving.is_finished(), "the save was not held");
+                assert!(!publishing.is_finished(), "published during the save");
+                Ok::<_, CellError>((saving, publishing))
+            })?;
+            let used = saving.join().map_err(|_| "the save stopped")??;
+            assert_eq!(Some(used), version);
+            assert!(publishing.join().is_ok_and(|published| published));
+            Ok(())
+        })?;
+        assert_eq!(saved(&cell, held)?, installed, "stored by the held save");
+        let used = version_of_save(&cell, held.saturating_add(1))?;
+        let now = cell.active_definitions_version()?;
         assert!(now > version);
         assert_eq!(Some(used), now);
-        assert_eq!(saved(&cell, held.saturating_add(1)), count);
+        assert_eq!(saved(&cell, held.saturating_add(1))?, count);
         installed = count;
     }
+    Ok(())
 }
