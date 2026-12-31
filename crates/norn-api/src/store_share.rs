@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use norn_cell::ProofStep;
-use tokio::sync::{Mutex, Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 
 const SHARE: i64 = 10;
 const MOST_SAVED: Duration = Duration::from_millis(250);
@@ -120,27 +120,6 @@ impl<S: Kept> Held<S> {
 
 pub type Store<S> = Arc<Mutex<Held<S>>>;
 pub type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
-
-pub async fn lock_and_check<S: Kept>(
-    store: Store<S>,
-    workers: Arc<Semaphore>,
-    known: impl FnOnce(&S) -> bool,
-    check: impl FnOnce(&S) -> bool + Send + 'static,
-) -> Option<OwnedMutexGuard<Held<S>>> {
-    let mut held = store.lock_owned().await;
-    if !known(&held.kept) {
-        return None;
-    }
-    let worker = workers.acquire_owned().await.ok()?;
-    tokio::task::spawn_blocking(move || {
-        let _worker = worker;
-        held.share.let_in();
-        check(&held.kept).then_some(held)
-    })
-    .await
-    .ok()
-    .flatten()
-}
 
 #[derive(Debug, Clone)]
 pub struct Workers {
@@ -267,11 +246,6 @@ impl<S: Kept> Line<S> {
     }
 
     #[must_use]
-    pub fn owner(&self) -> Weak<Mutex<Held<S>>> {
-        Arc::downgrade(&self.store)
-    }
-
-    #[must_use]
     pub fn announce(&self) -> Announced {
         self.announced.fetch_add(1, Ordering::AcqRel);
         Announced(Arc::clone(&self.announced))
@@ -279,7 +253,7 @@ impl<S: Kept> Line<S> {
 
     fn background(&self) -> Background<S> {
         Background {
-            owner: self.owner(),
+            owner: Arc::downgrade(&self.store),
             clock: Arc::clone(&self.clock),
             workers: Arc::clone(&self.workers.all),
             proving: Arc::clone(&self.proving),
