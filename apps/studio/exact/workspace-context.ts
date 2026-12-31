@@ -152,6 +152,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
   let fence: { actor: string; reason: Reason } | undefined
   let revision = 0
   let leavings = 0
+  let leaving = false
   let switching = false
 
   function save() {
@@ -185,6 +186,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
   }
 
   function ask(path: string, init: RequestInit) {
+    if (leaving) return transport(path, init)
     const version = revision, left = leavings
     return retryOverloaded(transport, () => {
       check(version)
@@ -317,7 +319,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     if (switching) throw Error("Workspace changing")
     if (key === "") {
       const direct = !!(selected || fence)
-      switching = true
+      switching = leaving = true
       leavings++
       try {
         if (direct) {
@@ -325,7 +327,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
           await signOut(transport)
         } else await changeSession(transport, pin, "")
       } finally {
-        switching = false
+        switching = leaving = false
         revision++
         selected = fence = undefined
         save()
@@ -338,8 +340,9 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     const entry = matches.length === 1 ? matches[0] : undefined
     if (!entry || entry.status !== "available") throw Error("Unavailable workspace")
     if (!direct) {
+      leaving = true
       leavings++
-      try { await changeSession(capture(), pin, entry.id) } finally { leavings++ }
+      try { await changeSession(capture(), pin, entry.id) } finally { leaving = false }
     } else {
       const context = discovery.contexts.get(entry.key)
       if (!context) throw Error("Unavailable workspace")

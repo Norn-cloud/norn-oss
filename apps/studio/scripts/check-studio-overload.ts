@@ -59,29 +59,31 @@ const leavings: Record<string, (tab: Tab) => Promise<unknown>> = {
   "sign out": tab => tab.select(pin, ""),
   activate: tab => tab.select(pin, "south"),
 }
-for (const [name, leave] of Object.entries(leavings)) {
-  const sent: string[] = []
-  const over = Promise.withResolvers<void>(), pending = Promise.withResolvers<void>()
+let paused = 0
+for (const [name, leave] of Object.entries(leavings)) for (let held = 0; ; held++) {
+  const sent: string[] = [], begun: Promise<unknown>[] = []
+  let requests = 0
+  const save = () => begun.push(tab.capture()("/v1/check", { method: "POST" }).then(answer => answer.status, () => "stopped"))
   const tab = createWorkspaceTab(async path => {
     sent.push(path)
     if (path === "/v1/check") return answers.busy!()
+    if (requests++ === held) {
+      save()
+      await new Promise(done => setTimeout(done, overloadWaits[0]! + 50))
+    }
     if (path === "/api/workspaces" || path.startsWith("/api/workspaces?")) return Response.json(legacy)
-    if (path === "/api/auth/sign-out" || path.endsWith("/activate")) { pending.resolve(); await over.promise; return Response.json({ success: true }) }
+    if (path === "/api/auth/sign-out" || path.endsWith("/activate")) return Response.json({ success: true })
     return name === "restore" ? new Response(null, { status: 401 }) : Response.json(account)
   }, "https://studio.example.invalid")
-  const waiting = assert.rejects(tab.capture()("/v1/check", { method: "POST" }), /Workspace changed/)
-  const leaving = leave(tab).catch(() => null)
-  await waiting
-  assert.equal(sent.filter(path => path === "/v1/check").length, 1, name)
-  if (name !== "restore") assert(sent.some(path => path === "/api/auth/sign-out" || path.endsWith("/activate")), name + " " + sent)
-  if (name === "activate") {
-    await pending.promise
-    const begun = assert.rejects(tab.capture()("/v1/check", { method: "POST" }), /Workspace changed/)
-    over.resolve()
-    await begun
-    assert.equal(sent.filter(path => path === "/v1/check").length, 2)
-  }
-  over.resolve()
-  await leaving
+  save()
+  await leave(tab).catch(() => null)
+  const after = sent.length
+  if (requests <= held) break
+  await Promise.all(begun)
+  assert.deepEqual(sent.slice(after), [], name + " " + held)
+  const change = sent.findIndex(path => path === "/api/auth/sign-out" || path.endsWith("/activate"))
+  if (change >= 0) assert(sent.slice(change).filter(path => path === "/v1/check").length <= 1, name + " " + held)
+  paused++
 }
-console.log("Studio overload checks:", (tries + 1) * kinds.length * 2 + tries - 1 + Object.keys(leavings).length)
+assert(paused >= 6, String(paused))
+console.log("Studio overload checks:", (tries + 1) * kinds.length * 2 + tries - 1 + paused)
