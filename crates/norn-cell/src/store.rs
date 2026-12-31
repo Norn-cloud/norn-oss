@@ -1390,7 +1390,6 @@ impl<E: SqlEngine> HostStore<E> {
             .verifier()
             .with_transaction_verified_receipts(pass)
             .with_quantity_boundary(resumed.boundary);
-        suffix_reader.verify_events_of(resumed.head.commits).ok()?;
         self.verify_active_install().ok()?;
         let (head, boundary) = suffix_reader
             .verify_ledger_streaming(&resumed.head, Some(&mut resumed.transparency))
