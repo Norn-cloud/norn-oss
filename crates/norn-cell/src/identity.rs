@@ -290,16 +290,20 @@ pub(crate) fn validate<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<(), C
 pub(crate) fn validate_commit<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     batch: &CommitBatch,
+    definitions: Option<u64>,
     enforce_collisions: bool,
 ) -> Result<(), CellError> {
     let model = reader.model();
-    if !model.has_normalized_keys() {
-        return Ok(());
-    }
     if batch.writes.is_empty() && batch.facts.is_empty() {
         return Ok(());
     }
     let write = |sql: &str, values: &[SqlValueRef<'_>]| reader.conn.execute_ref(sql, values);
+    if definitions.is_none() {
+        write(&forget_other_rules(model)?, &[])?;
+    }
+    if !model.has_normalized_keys() {
+        return Ok(());
+    }
     if !enforce_collisions {
         write(&format!("DELETE FROM \"{NORM_KEY}\""), &[])?;
         return Ok(());

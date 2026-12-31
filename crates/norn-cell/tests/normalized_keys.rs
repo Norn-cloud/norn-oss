@@ -1,8 +1,3 @@
-#![allow(
-    missing_docs,
-    reason = "a property run reports the failing case by panicking"
-)]
-
 use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -297,6 +292,39 @@ fn a_changed_rule_applies_to_every_later_save(tc: TestCase) {
     }
     drop(store);
     kind.open(&path).expect("open again");
+}
+
+#[hegel::test(cases(48))]
+fn two_open_stores_with_different_rules_accept_no_shared_key(tc: TestCase) {
+    const CODES: [&str; 6] = ["c1", "C1", " c1", "c2", "C2 ", "c3"];
+    let (one, other, inherited) = draw(&tc, (0usize..3, 0usize..3, 0u8..2));
+    let kinds = [one, other].map(|rule| Kind {
+        rule,
+        inherited: inherited == 1,
+    });
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let mut stores = kinds.map(|kind| kind.open(&path).expect("open"));
+    let mut held: Vec<&str> = Vec::new();
+    for (step, at) in (0..draw(&tc, 2usize..12)).zip(1_u64..) {
+        let (second, code) = draw(&tc, (0u8..2, 0usize..6));
+        let [first_store, second_store] = &mut stores;
+        let (store, kind) = if second == 1 {
+            (second_store, kinds[1])
+        } else {
+            (first_store, kinds[0])
+        };
+        let mut told: Vec<_> = held.iter().map(|code| kind.told(code)).collect();
+        told.push(kind.told(CODES[code]));
+        told.sort_unstable();
+        told.dedup();
+        let free = told.len() == held.len() + 1;
+        let saved = save(store, at, PLACES[0], vec![firm(step, CODES[code])]);
+        assert_eq!(saved.is_ok(), free, "{held:?} {code} {kind:?} {saved:?}");
+        if free {
+            held.push(CODES[code]);
+        }
+    }
 }
 
 #[hegel::test(cases(16))]

@@ -2230,6 +2230,7 @@ impl<E: SqlEngine> HostStore<E> {
                 crate::identity::validate_commit(
                     &writer.reader(),
                     effective_batch,
+                    actual_version,
                     !matches!(origin, CommitOrigin::Retained(_)),
                 )?;
                 if !matches!(origin, CommitOrigin::Retained(_)) {
