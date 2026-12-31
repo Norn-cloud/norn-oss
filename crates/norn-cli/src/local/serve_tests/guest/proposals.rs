@@ -244,3 +244,54 @@ fn expiry_at_the_publication_receipt_rolls_back_both_install_and_audit() -> Test
     assert_eq!(view["limit"], 10);
     Ok(())
 }
+
+fn another_change_is_checked(backwards: bool) -> Test {
+    let dir = TempWorkspace::new("guest-turns")?;
+    let f = Fixture::open(&dir, "org_demo", "staging", true)?;
+    let guest = f.grant(&scope(), now_secs().saturating_add(180))?;
+    let change = draft(&dir)?;
+    let pending = submission(&f, &guest, &change)?;
+    let receipt = f.call(&guest, SUBMIT, Some(&pending), 200)?;
+    let selection = &receipt["selection"];
+    let reviewer = publisher(&f);
+    let review = f.call(&reviewer, REVIEW, Some(selection), 200)?;
+    let publish =
+        json!({"selection":selection,"expectedSnapshot":review["plan"]["impactSnapshot"]});
+    let mut requests = [
+        (&guest, PREFLIGHT, &change),
+        (&guest, SUBMIT, &pending),
+        (&reviewer, REVIEW, selection),
+        (&reviewer, PUBLISH, &publish),
+    ];
+    if backwards {
+        requests.reverse();
+    }
+    let turn = f
+        .cell
+        .definition_turn()
+        .map_err(|refusal| refusal.explanation)?;
+    for (caller, path, body) in requests {
+        let started = std::time::Instant::now();
+        let told = f.call(caller, path, Some(body), 503)?;
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{path}"
+        );
+        assert_eq!(told["code"], "defs.busy", "{path}");
+        assert_eq!(told["retryable"], true, "{path}");
+        f.call(&guest, ACCESS, None, 200)?;
+    }
+    drop(turn);
+    let view = f.call(&reviewer, "/v1/views/archive.summary", None, 200)?;
+    assert_eq!(view["limit"], 10);
+    f.call(&reviewer, PUBLISH, Some(&publish), 200)?;
+    let view = f.call(&reviewer, "/v1/views/archive.summary", None, 200)?;
+    assert_eq!(view["limit"], 5);
+    Ok(())
+}
+
+#[test]
+fn a_guest_change_is_told_to_try_again_while_another_change_is_checked() {
+    let outcome = norn_testkit::finite::check_oracle([false, true], another_change_is_checked);
+    assert!(outcome.is_ok(), "{outcome:?}");
+}

@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::change_lock::{ChangeLock, Turn};
 use crate::refusal::RefusalDiagnostic;
 use norn_cell::Model;
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
@@ -149,14 +150,26 @@ pub(crate) fn resolved_base_ids(
 }
 
 pub fn admit_kernel_set(artifacts: &[ArtifactEnvelope]) -> Result<AdmittedSet, KernelRefusal> {
-    admit_with(artifacts, |_, artifact| is_reserved(&artifact.artifact_id))
+    admit_with(
+        &ChangeLock::default().whenever_free(),
+        artifacts,
+        |_, artifact| is_reserved(&artifact.artifact_id),
+    )
 }
 
 pub fn admit_kernel_set_with_base(
     artifacts: &[ArtifactEnvelope],
     base: &BTreeSet<String>,
 ) -> Result<AdmittedSet, KernelRefusal> {
-    admit_with(artifacts, |_, artifact| {
+    admit_with_base(&ChangeLock::default().whenever_free(), artifacts, base)
+}
+
+pub(crate) fn admit_with_base(
+    turn: &Turn<'_>,
+    artifacts: &[ArtifactEnvelope],
+    base: &BTreeSet<String>,
+) -> Result<AdmittedSet, KernelRefusal> {
+    admit_with(turn, artifacts, |_, artifact| {
         base.contains(&artifact.artifact_id)
     })
 }
@@ -216,16 +229,19 @@ fn encode_artifact_value(artifact: &ArtifactEnvelope) -> Result<RuntimeValue, Ke
 }
 
 pub(crate) fn admit_initial_base(
+    turn: &Turn<'_>,
     artifacts: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
     if artifacts
         .iter()
         .any(|artifact| !is_reserved(&artifact.artifact_id))
     {
-        let own = check_partition(artifacts, |_, artifact| is_reserved(&artifact.artifact_id))?;
+        let own = check_partition(turn, artifacts, |_, artifact| {
+            is_reserved(&artifact.artifact_id)
+        })?;
         admitted(own)?;
     }
-    admit_with(artifacts, |_, _| true)
+    admit_with(turn, artifacts, |_, _| true)
 }
 
 type CheckedValues = (norn_checker::receipt::CheckedArtifactSet, String);
@@ -239,6 +255,7 @@ fn admitted((checked, values): CheckedValues) -> Result<CheckedValues, KernelRef
 }
 
 fn check_partition(
+    _turn: &Turn<'_>,
     artifacts: &[ArtifactEnvelope],
     is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
 ) -> Result<CheckedValues, KernelRefusal> {
@@ -284,10 +301,11 @@ fn check_partition(
 }
 
 fn admit_with(
+    turn: &Turn<'_>,
     artifacts: &[ArtifactEnvelope],
     is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
 ) -> Result<AdmittedSet, KernelRefusal> {
-    admitted_set(artifacts, check_partition(artifacts, is_base)?)
+    admitted_set(artifacts, check_partition(turn, artifacts, is_base)?)
 }
 
 fn admitted_set(
@@ -966,16 +984,18 @@ fn prepare_served_model(model: &Model, serving: Serving) -> Result<Model, crate:
     Model::from_snapshot(&snapshot, model.stated_markings()).map_err(crate::refusal::Refusal::host)
 }
 
-pub fn admit_over(
+pub(crate) fn admit_over(
+    turn: &Turn<'_>,
     canonical_set: &str,
     receipt: Option<&str>,
     added: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
     let installed = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
-    admit_over_artifacts(&installed, receipt, added)
+    admit_over_artifacts(turn, &installed, receipt, added)
 }
 
 fn admit_over_artifacts(
+    turn: &Turn<'_>,
     installed: &[ArtifactEnvelope],
     receipt: Option<&str>,
     added: &[ArtifactEnvelope],
@@ -1001,26 +1021,28 @@ fn admit_over_artifacts(
         .collect();
     let retained = artifacts.len();
     artifacts.extend(added.iter().cloned());
-    let (mut checked, values) = check_partition(&artifacts, |index, artifact| {
+    let (mut checked, values) = check_partition(turn, &artifacts, |index, artifact| {
         index < retained && base.contains(&artifact.artifact_id)
     })?;
-    if !checked.receipt.admitted
-        && let Ok((known, _)) = check_partition(installed, |_, artifact| {
+    let untouched = |id: &str| {
+        !added
+            .iter()
+            .any(|artifact| artifact.artifact_id == id && !installed.contains(artifact))
+    };
+    if checked.may_be_installed(untouched)
+        && let Ok((known, _)) = check_partition(turn, installed, |_, artifact| {
             base.contains(&artifact.artifact_id)
         })
     {
         checked = checked
-            .over_installed(&known.diagnostics, |id| {
-                !added
-                    .iter()
-                    .any(|artifact| artifact.artifact_id == id && !installed.contains(artifact))
-            })
+            .over_installed(&known.diagnostics, untouched)
             .map_err(|error| invalid("admission")(&error))?;
     }
     admitted_set(&artifacts, (checked, values))
 }
 
 pub(crate) fn base_findings(
+    turn: &Turn<'_>,
     canonical_set: &str,
     receipt: Option<&str>,
 ) -> Result<Vec<norn_checker::Diagnostic>, KernelRefusal> {
@@ -1037,11 +1059,12 @@ pub(crate) fn base_findings(
     let marked = |finding: &norn_checker::Diagnostic| {
         norn_checker::v2_ext::codes::MARKED_PARTS.contains(&finding.code.as_str())
     };
-    let (alone, _) = check_partition(&base, |_, _| false)?;
+    let (alone, _) = check_partition(turn, &base, |_, _| false)?;
     if !alone.diagnostics.iter().any(marked) {
         return Ok(Vec::new());
     }
-    let (mut checked, _) = check_partition(&installed, |_, _| false)?;
+    drop((alone, base));
+    let (mut checked, _) = check_partition(turn, &installed, |_, _| false)?;
     let mut told = BTreeSet::new();
     checked.diagnostics.retain(|finding| {
         marked(finding)

@@ -121,7 +121,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     fn installed_set_starts(&self) -> bool {
-        match admit_installed(&self.host) {
+        match admit_installed(&self.host, &self.changes.whenever_free()) {
             Ok(installed) => installed.is_some(),
             Err(refusal) => may_keep_running(&refusal),
         }
@@ -161,7 +161,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     #[must_use]
     pub fn marked_parts(&self) -> Vec<String> {
         let mut parts = self.own_marked_parts();
-        match base_findings(&self.host) {
+        match base_findings(&self.host, &self.changes.whenever_free()) {
             Ok(findings) => {
                 let goals: BTreeSet<_> = findings
                     .iter()
@@ -197,7 +197,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         {
             return known.clone();
         }
-        match admit_installed(&self.host) {
+        match admit_installed(&self.host, &self.changes.whenever_free()) {
             Ok(installed) => {
                 let findings = installed.iter().flat_map(|set| set.diagnostics());
                 self.marked_lines(

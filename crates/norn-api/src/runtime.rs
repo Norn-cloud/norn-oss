@@ -1,4 +1,6 @@
 mod activity;
+#[cfg(all(test, feature = "native"))]
+mod changes;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod drive;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
@@ -9,6 +11,7 @@ pub mod timers;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use http::StatusCode;
 use norn_cell::{HostStore, InstalledDefinitionInput, engine::SqlEngine};
@@ -18,8 +21,10 @@ use serde_json::{json, value::RawValue};
 
 use crate::actions::{ActionAnswer, ActionQuery};
 use crate::cell_definitions::{
-    APPLY_PATH, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions, plan_definitions,
+    APPLY_PATH, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions, authorize_write,
+    busy, plan_definitions,
 };
+use crate::change_lock::{ChangeLock, Turn};
 use crate::clock::{Clock as _, ManualClock};
 use crate::host::{DevHost, PackSeal, reopen_model};
 use crate::issue_routes::{
@@ -58,6 +63,7 @@ pub fn valid_projection_key(ty: &str, id: &str) -> bool {
 
 const LOCAL_OWNER_ACTOR: &str = "local:owner";
 const PROVISIONED_DEFINITIONS_VERSION: u64 = 1;
+const PLAN_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LocalCellPacks<'a> {
@@ -156,6 +162,7 @@ pub struct CellRuntime<E: SqlEngine> {
     policy: PolicyEngine,
     trusted_base: Option<TrustedBase>,
     issue_disclosure: Option<Arc<dyn IssueDisclosure>>,
+    changes: ChangeLock,
     definitions_epoch: RwLock<()>,
     marked_parts: Option<(Option<u64>, Vec<String>)>,
     timer_loop: crate::timer_service::TimerLoop,
@@ -227,7 +234,13 @@ fn provision_fresh_store<E: SqlEngine>(
     (base, app): (&[ArtifactEnvelope], &[Box<RawValue>]),
     clock_ms: u64,
 ) -> Result<HostStore<E>, Refusal> {
-    let (model, input) = prepare_base(seal, scope, base, clock_ms)?;
+    let (model, input) = prepare_base(
+        &ChangeLock::default().whenever_free(),
+        seal,
+        scope,
+        base,
+        clock_ms,
+    )?;
     if !app.is_empty()
         && let Ok(app) = decode_base_artifacts(app)
     {
@@ -238,6 +251,7 @@ fn provision_fresh_store<E: SqlEngine>(
 }
 
 fn prepare_base(
+    turn: &Turn<'_>,
     seal: Option<&PackSeal>,
     scope: &CellScope,
     base: &[ArtifactEnvelope],
@@ -252,7 +266,7 @@ fn prepare_base(
         }
     }
     let admitted: AdmittedSet =
-        kernel_set::admit_initial_base(base).map_err(kernel_refusal_to_refusal)?;
+        kernel_set::admit_initial_base(turn, base).map_err(kernel_refusal_to_refusal)?;
     if let Some(policy) = seal {
         policy.check_initial(admitted.canonical_set())?;
     }
@@ -441,6 +455,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             policy,
             trusted_base: None,
             issue_disclosure: None,
+            changes: ChangeLock::default(),
             definitions_epoch: RwLock::new(()),
             marked_parts: None,
             timer_loop: crate::timer_service::TimerLoop::default(),
@@ -605,8 +620,44 @@ impl<E: SqlEngine> CellRuntime<E> {
         with_actor(actor, || get_defs(&self.host, query, actor_id))
     }
 
+    pub fn definition_turn(&self) -> Result<Turn<'_>, Refusal> {
+        self.changes.at_once().ok_or_else(busy)
+    }
+
+    fn may_change_definitions(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+    ) -> Result<(), Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        with_actor(actor, || authorize_write(&self.host, scope, actor_id))
+    }
+
     pub fn plan_definitions(
         &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        body: &str,
+    ) -> Result<DefinitionsPlan, Refusal> {
+        self.plan_within(PLAN_WAIT, scope, actor, body)
+    }
+
+    fn plan_within(
+        &self,
+        limit: Duration,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        body: &str,
+    ) -> Result<DefinitionsPlan, Refusal> {
+        self.may_change_definitions(scope, actor)?;
+        let turn = self.changes.within(limit).ok_or_else(busy)?;
+        self.plan_in_turn(&turn, scope, actor, body)
+    }
+
+    pub(crate) fn plan_in_turn(
+        &self,
+        turn: &Turn<'_>,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
         body: &str,
@@ -614,7 +665,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         with_actor(actor, || {
-            plan_definitions(&self.host, scope, actor_id, body, self.clock_ms())
+            plan_definitions(&self.host, scope, actor_id, body, self.clock_ms(), turn)
         })
     }
 
@@ -624,11 +675,14 @@ impl<E: SqlEngine> CellRuntime<E> {
         actor: Option<&LocalActor>,
         body: &str,
     ) -> Result<DefinitionsApplied, Refusal> {
-        self.apply_reviewed_definitions(scope, actor, body, None)
+        self.may_change_definitions(scope, actor)?;
+        let turn = self.definition_turn()?;
+        self.apply_in_turn(&turn, scope, actor, body, None)
     }
 
-    pub(crate) fn apply_reviewed_definitions(
+    pub(crate) fn apply_in_turn(
         &self,
+        turn: &Turn<'_>,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
         body: &str,
@@ -639,7 +693,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let now_ms = self.clock_ms();
         let replaced = self.host.compiled_pack();
         let applied = with_actor(actor, || {
-            apply_definitions(&self.host, scope, actor_id, body, now_ms, publication)
+            apply_definitions(&self.host, scope, actor_id, body, now_ms, turn, publication)
         })?;
         self.refresh_policies()?;
         let current = self.host.compiled_pack();
@@ -1227,9 +1281,14 @@ impl<E: SqlEngine> CellRuntime<E> {
             ));
         };
         let actor_id = actor.map(|a| a.user_id.as_str());
+        let permitted = || authorize(&self.policy, self.host.scope(), scope, actor_id);
         let result = with_actor(actor, || {
-            authorize(&self.policy, self.host.scope(), scope, actor_id)?;
-            let admitted = admit_submission(base, self.host.scope(), body)?;
+            let epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+            permitted()?;
+            drop(epoch);
+            let turn = self.definition_turn()?;
+            permitted()?;
+            let admitted = admit_submission(base, self.host.scope(), body, &turn)?;
             replay(&self.host, base, &admitted)
         });
         encode_json_result(result)

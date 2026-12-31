@@ -862,8 +862,14 @@ fn identical_directory_and_file_ids_stay_separate_between_issuers() -> Test {
 fn require_provisioned_marker(fixture: &Fixture, bound: &str) -> Test {
     let mut artifacts = super::decode_base_artifacts(&fixture.app).map_err(|e| e.explanation)?;
     artifacts.push(serde_json::from_str(super::PROCESS)?);
-    let (model, input) =
-        super::prepare_base(None, &demo_scope(), &artifacts, NOW).map_err(|e| e.explanation)?;
+    let (model, input) = super::prepare_base(
+        &crate::change_lock::ChangeLock::default().whenever_free(),
+        None,
+        &demo_scope(),
+        &artifacts,
+        NOW,
+    )
+    .map_err(|e| e.explanation)?;
     for diff in [
         json!({"enterpriseSource":bound}),
         json!({"enterpriseSource":bound, "packSealPolicy":bound}),

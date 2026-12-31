@@ -22,6 +22,7 @@ use super::{
 use crate::{
     LocalActor,
     cell_definitions::{DefinitionsApplied, refused},
+    change_lock::Turn,
     kernel_set,
     policy::{PolicyObjectAccess, with_actor},
     provision::tenant_artifacts,
@@ -155,11 +156,11 @@ struct Candidate {
     version: u64,
 }
 
-fn validate<E: SqlEngine>(
-    request: &Request<'_, E>,
+fn validate<'a, E: SqlEngine>(
+    request: &Request<'a, E>,
     grant: &Grant,
     draft: &GuestDraft,
-) -> Result<Candidate, Refusal> {
+) -> Result<(Candidate, Turn<'a>), Refusal> {
     if !valid_id(&draft.proposal_id)
         || norn_ir::canonical::nfc(&draft.artifact_json) != draft.artifact_json
     {
@@ -185,7 +186,9 @@ fn validate<E: SqlEngine>(
     if view != proposed || view.default_limit == 0 || view.default_limit > view.max_limit {
         return Err(unsupported());
     }
+    let turn = request.runtime.definition_turn()?;
     let admitted = kernel_set::admit_over(
+        &turn,
         &active.canonical_set,
         active.admission_receipt.as_deref(),
         &tenant,
@@ -210,7 +213,7 @@ fn validate<E: SqlEngine>(
         ),
     )
     .map_err(Refusal::host)?;
-    Ok(Candidate {
+    let candidate = Candidate {
         selection: GuestSelection {
             grant: grant.binding.clone(),
             proposal_id: draft.proposal_id.clone(),
@@ -219,7 +222,8 @@ fn validate<E: SqlEngine>(
         before,
         after: GuestViewSettings::from(&proposed),
         version: active.version,
-    })
+    };
+    Ok((candidate, turn))
 }
 
 fn pin<E: SqlEngine>(
@@ -263,14 +267,15 @@ fn retained<E: SqlEngine>(
     (status = 401, description = "Signed identity required", body = Refusal),
     (status = 403, description = "Guest proposal unavailable", body = Refusal),
     (status = 409, description = "Proposal already submitted", body = Refusal),
-    (status = 422, description = "Unsupported change", body = Refusal)))]
+    (status = 422, description = "Unsupported change", body = Refusal),
+    (status = 503, description = "Another change of definitions is still being checked (`defs.busy`, retryable)", body = Refusal)))]
 pub(super) fn preflight<E: SqlEngine>(
     request: &Request<'_, E>,
     body: &str,
 ) -> Result<GuestPreflight, Refusal> {
     let grant = request.guest()?;
     let draft: GuestDraft = decode(body)?;
-    let selection = validate(request, grant, &draft)?.selection;
+    let selection = validate(request, grant, &draft)?.0.selection;
     if request.journal.proposal(&selection).is_some() {
         return Err(stale());
     }
@@ -288,7 +293,8 @@ pub(super) fn preflight<E: SqlEngine>(
     (status = 401, description = "Signed identity required", body = Refusal),
     (status = 403, description = "Guest proposal unavailable", body = Refusal),
     (status = 409, description = "Proposal or preflight changed", body = Refusal),
-    (status = 422, description = "Unsupported change", body = Refusal)))]
+    (status = 422, description = "Unsupported change", body = Refusal),
+    (status = 503, description = "Another change of definitions is still being checked (`defs.busy`, retryable)", body = Refusal)))]
 pub(super) fn submit<E: SqlEngine>(
     request: &Request<'_, E>,
     body: &str,
@@ -298,7 +304,7 @@ pub(super) fn submit<E: SqlEngine>(
         return Err(denied());
     }
     let submission: GuestSubmission = decode(body)?;
-    let selection = validate(request, grant, &submission.draft)?.selection;
+    let selection = validate(request, grant, &submission.draft)?.0.selection;
     if let Some(prior) = request.journal.proposal(&selection) {
         if selection != prior.selection || prior.published {
             return Err(stale());
@@ -340,7 +346,8 @@ impl<'a> Publication<'a> {
     }
 }
 
-struct Review {
+struct Review<'a> {
+    turn: Turn<'a>,
     candidate: Candidate,
     grant: Grant,
     customer: Customer,
@@ -357,7 +364,7 @@ struct Change<'a> {
     expected_snapshot: Option<&'a str>,
 }
 
-impl Review {
+impl Review<'_> {
     fn definitions(&self, expected: Option<&str>) -> Result<String, Refusal> {
         if !crate::guest::admission::independent(self.grant.person(), self.customer.person()) {
             return Err(denied());
@@ -379,10 +386,10 @@ impl Review {
     }
 }
 
-fn reviewed<E: SqlEngine>(
-    request: &Request<'_, E>,
+fn reviewed<'a, E: SqlEngine>(
+    request: &Request<'a, E>,
     selection: &GuestSelection,
-) -> Result<Review, Refusal> {
+) -> Result<Review<'a>, Refusal> {
     let (customer, actor) = request.customer()?;
     let grant = request.journal.selected(&selection.grant)?;
     if !grant.live(seconds(request.now_ms)) || !grant.independent(&customer) {
@@ -395,11 +402,12 @@ fn reviewed<E: SqlEngine>(
         .filter(|stored| !stored.published && stored.selection == *selection)
         .ok_or_else(stale)?;
     let draft = retained(request, proposal)?.draft;
-    let candidate = validate(request, &grant, &draft)?;
+    let (candidate, turn) = validate(request, &grant, &draft)?;
     if candidate.selection != *selection {
         return Err(stale());
     }
     Ok(Review {
+        turn,
         candidate,
         grant,
         customer,
@@ -414,14 +422,16 @@ fn reviewed<E: SqlEngine>(
     (status = 401, description = "Signed identity required", body = Refusal),
     (status = 403, description = "Review unavailable", body = Refusal),
     (status = 409, description = "Review is stale", body = Refusal),
-    (status = 422, description = "Unsupported change", body = Refusal)))]
+    (status = 422, description = "Unsupported change", body = Refusal),
+    (status = 503, description = "Another change of definitions is still being checked (`defs.busy`, retryable)", body = Refusal)))]
 pub(super) fn review<E: SqlEngine>(
     request: &Request<'_, E>,
     body: &str,
 ) -> Result<GuestReview, Refusal> {
     let selection: GuestSelection = decode(body)?;
     let change = reviewed(request, &selection)?;
-    let plan = request.runtime.plan_definitions(
+    let plan = request.runtime.plan_in_turn(
+        &change.turn,
         &request.query,
         Some(&change.actor),
         &change.definitions(None)?,
@@ -450,7 +460,8 @@ pub(super) fn review<E: SqlEngine>(
     (status = 401, description = "Signed identity required", body = Refusal),
     (status = 403, description = "Publication unavailable", body = Refusal),
     (status = 409, description = "Review is stale", body = Refusal),
-    (status = 422, description = "Unsupported change", body = Refusal)))]
+    (status = 422, description = "Unsupported change", body = Refusal),
+    (status = 503, description = "Another change of definitions is still being checked (`defs.busy`, retryable)", body = Refusal)))]
 pub(super) fn publish<E: SqlEngine>(
     request: &Request<'_, E>,
     body: &str,
@@ -474,7 +485,8 @@ pub(super) fn publish<E: SqlEngine>(
         fence: request.snapshot.fence(&live),
         event: serde_json::to_value(event).map_err(Refusal::host)?,
     };
-    request.runtime.apply_reviewed_definitions(
+    request.runtime.apply_in_turn(
+        &change.turn,
         &request.query,
         Some(&change.actor),
         &body,

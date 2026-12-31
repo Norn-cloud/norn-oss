@@ -293,6 +293,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The request was refused (`defs.busy`, retryable): a change of definitions is still being checked; nothing was changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -311,7 +321,7 @@
           "crate::cell_definitions"
         ],
         "summary": "`POST /v1/cell/definitions:plan`: what applying the submission over the\nactive definitions would change. Never writes.",
-        "description": "# Errors\nThe opaque 403; 400 for a body that is not a change or names a reserved\nor repeated artifact; 413 over the bound; 422 `defs.refused` with the\nchecker's findings; 409 `defs.live_data_refused`, `defs.migration_refused`,\nor `defs.not_installed`.",
+        "description": "# Errors\nThe opaque 403; 400 for a body that is not a change or names a reserved\nor repeated artifact; 413 over the bound; 422 `defs.refused` with the\nchecker's findings; 409 `defs.live_data_refused`, `defs.migration_refused`,\nor `defs.not_installed`; 503 `defs.busy`, retryable, while another change\nof definitions is being checked.",
         "operationId": "plan_cell_definitions",
         "parameters": [
           {
@@ -406,6 +416,16 @@
           },
           "500": {
             "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused (`defs.busy`, retryable): a change of definitions is still being checked; nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -599,7 +619,7 @@
             }
           },
           "503": {
-            "description": "The request was refused: the scope's stored cell cannot be opened.",
+            "description": "The request was refused: the scope's stored cell cannot be opened, or a change of definitions is still being checked (`defs.busy`, retryable).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1315,6 +1335,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another change of definitions is still being checked (`defs.busy`, retryable)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1416,6 +1446,16 @@
           },
           "422": {
             "description": "Unsupported change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another change of definitions is still being checked (`defs.busy`, retryable)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1529,6 +1569,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another change of definitions is still being checked (`defs.busy`, retryable)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1630,6 +1680,16 @@
           },
           "422": {
             "description": "Unsupported change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another change of definitions is still being checked (`defs.busy`, retryable)",
             "content": {
               "application/json": {
                 "schema": {

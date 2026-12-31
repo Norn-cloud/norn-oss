@@ -8,6 +8,7 @@ use super::{
     prepare_change, submission,
 };
 use crate::actions::v2::native::ScenarioActions;
+use crate::change_lock::ChangeLock;
 use crate::kernel_set;
 use crate::local_cell::{LocalCell, ScenarioBase, ScenarioCell};
 use crate::policy::with_actor;
@@ -76,6 +77,8 @@ impl<'a> ScenarioBatch<'a> {
 
     fn install(&self, cell: &LocalCell) -> Result<(), Refusal> {
         let host = cell.host();
+        let changes = ChangeLock::default();
+        let turn = changes.whenever_free();
         let mut slot = self.checked.lock().map_err(Refusal::host)?;
         if let Some(checked) = slot.clone() {
             drop(slot);
@@ -90,7 +93,7 @@ impl<'a> ScenarioBatch<'a> {
         let result = submission(host.scope(), &body);
         let result = match &result {
             Ok((request, added)) => kernel_set::AcceptedSets::default()
-                .admit(&active, added)
+                .admit(&turn, &active, added)
                 .map(|accepted| (request.expected_version, accepted))
                 .map_err(|refusal| not_admitted(refusal, added.artifacts())),
             Err(refusal) => Err(refusal.clone()),

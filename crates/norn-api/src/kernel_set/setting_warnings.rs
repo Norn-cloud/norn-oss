@@ -247,7 +247,13 @@ fn told_as_refused(installed: &[ArtifactEnvelope], submitted: &[ArtifactEnvelope
 
     let live = admit_kernel_set(&cell(own, installed)).unwrap();
     let added = cell(own, submitted);
-    let planned = admit_over(live.canonical_set(), Some(live.receipt()), &added).unwrap();
+    let planned = admit_over(
+        &crate::change_lock::ChangeLock::default().whenever_free(),
+        live.canonical_set(),
+        Some(live.receipt()),
+        &added,
+    )
+    .unwrap();
     let after = retained_artifacts(planned.canonical_set()).unwrap();
     let advice = installed_advice(&after, planned.receipt()).unwrap();
     let found = advice

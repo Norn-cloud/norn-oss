@@ -4,6 +4,7 @@ use norn_cell::{HostStore, InstalledDefinitionInput, Model, engine::NativeEngine
 use serde_json::value::RawValue;
 
 use super::{decode_base_artifacts, intern_active_pack, prepare_base};
+use crate::change_lock::ChangeLock;
 use crate::local_cell::LocalCell;
 use crate::pack_registry::CompiledPack;
 use crate::refusal::Refusal;
@@ -36,7 +37,13 @@ impl ScenarioBase {
     pub fn admit(scope: CellScope, artifacts: &[Box<RawValue>]) -> Result<Self, Refusal> {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
         let base = decode_base_artifacts(artifacts)?;
-        let (model, input) = prepare_base(None, &scope, &base, 0)?;
+        let (model, input) = prepare_base(
+            &ChangeLock::default().whenever_free(),
+            None,
+            &scope,
+            &base,
+            0,
+        )?;
         Ok(Self {
             compiled: ScenarioPack::new(),
             scope,

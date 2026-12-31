@@ -20,6 +20,7 @@ use serde_json::value::RawValue;
 use utoipa::ToSchema;
 
 use crate::authz::{AccessRequest, Operation, read_denied};
+use crate::change_lock::Turn;
 use crate::host::{ActionCell, CALLS_A_TURN, DevHost, SavedCallers, serves_actions};
 use crate::kernel_set::{self, Accepted, AdmittedSet, KernelRefusal, Submission};
 use crate::refusal::{Refusal, RefusalDiagnostic};
@@ -32,6 +33,7 @@ pub const MAX_CHECKED_OBJECTS: usize = 50_000;
 
 pub mod codes {
     pub const REFUSED: &str = "defs.refused";
+    pub const BUSY: &str = "defs.busy";
     pub const MIGRATION_REFUSED: &str = "defs.migration_refused";
     pub const LIVE_DATA_VIOLATION: &str = "defs.live_data_violation";
     pub const LIVE_DATA_REFUSED: &str = "defs.live_data_refused";
@@ -180,6 +182,17 @@ pub(crate) fn too_large(limit: usize) -> Refusal {
             "the installed definitions, the tables they describe and the record of the change are each at most {size}; nothing was changed"
         ),
     )
+}
+
+pub(crate) fn busy() -> Refusal {
+    let mut refusal = Refusal::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        codes::BUSY,
+        "a change of definitions is still being checked",
+        "try again in a moment; nothing was changed",
+    );
+    refusal.retryable = true;
+    refusal
 }
 
 fn conflict(code: &str, message: &str, explanation: String) -> Refusal {
@@ -340,6 +353,7 @@ pub(crate) fn already_installed<E: SqlEngine>(
 
 pub(crate) fn admit_installed<E: SqlEngine>(
     host: &DevHost<E>,
+    turn: &Turn<'_>,
 ) -> Result<Option<AdmittedSet>, Refusal> {
     let active = active_set(host)?;
     let base = kernel_set::base_ids(active.admission_receipt.as_deref()).map_err(Refusal::host)?;
@@ -349,6 +363,7 @@ pub(crate) fn admit_installed<E: SqlEngine>(
         return Ok(None);
     }
     kernel_set::admit_over(
+        turn,
         &active.canonical_set,
         active.admission_receipt.as_deref(),
         &own,
@@ -359,10 +374,15 @@ pub(crate) fn admit_installed<E: SqlEngine>(
 
 pub(crate) fn base_findings<E: SqlEngine>(
     host: &DevHost<E>,
+    turn: &Turn<'_>,
 ) -> Result<Vec<norn_checker::Diagnostic>, Refusal> {
     let active = active_set(host)?;
-    kernel_set::base_findings(&active.canonical_set, active.admission_receipt.as_deref())
-        .map_err(|refusal| not_admitted(refusal, &[]))
+    kernel_set::base_findings(
+        turn,
+        &active.canonical_set,
+        active.admission_receipt.as_deref(),
+    )
+    .map_err(|refusal| not_admitted(refusal, &[]))
 }
 
 pub(crate) fn types_with_unapplied_laws<E: SqlEngine>(
@@ -373,7 +393,7 @@ pub(crate) fn types_with_unapplied_laws<E: SqlEngine>(
     Ok(norn_checker::v2_ext::interfaces::affected_types(&installed))
 }
 
-fn authorize_write<E: SqlEngine>(
+pub(crate) fn authorize_write<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
@@ -723,13 +743,14 @@ fn candidate<E: SqlEngine>(
     body: &str,
     mode: review::Mode,
     now_ms: u64,
+    turn: &Turn<'_>,
 ) -> Result<(Candidate, review::Guard), Refusal> {
     let (request, added) = submission(host.scope(), body)?;
     let approval = LawApproval::authorize(host, actor, &request.approved_law_changes)?;
     let active = Arc::new(active_set(host)?);
     let accepted = host
         .accepted_sets
-        .admit(&active, &added)
+        .admit(turn, &active, &added)
         .map_err(|refusal| not_admitted(refusal, added.artifacts()))?;
     let as_of = request
         .impact_context
@@ -991,17 +1012,19 @@ fn unserved_object_types(served: &Model, model: &Model) -> Vec<String> {
 #[doc = " The opaque 403; 400 for a body that is not a change or names a reserved"]
 #[doc = " or repeated artifact; 413 over the bound; 422 `defs.refused` with the"]
 #[doc = " checker's findings; 409 `defs.live_data_refused`, `defs.migration_refused`,"]
-#[doc = " or `defs.not_installed`."]
-#[utoipa::path(post, path = "/v1/cell/definitions:plan", operation_id = "plan_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "What applying the submission would change.", body = DefinitionsPlan), (status = 400, description = "The request was refused as invalid, or names an artifact in a reserved namespace.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: stored objects break the candidate laws (`defs.live_data_refused`), the live data cannot be migrated, or the cell has no definitions.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
+#[doc = " or `defs.not_installed`; 503 `defs.busy`, retryable, while another change"]
+#[doc = " of definitions is being checked."]
+#[utoipa::path(post, path = "/v1/cell/definitions:plan", operation_id = "plan_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "What applying the submission would change.", body = DefinitionsPlan), (status = 400, description = "The request was refused as invalid, or names an artifact in a reserved namespace.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: stored objects break the candidate laws (`defs.live_data_refused`), the live data cannot be migrated, or the cell has no definitions.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`defs.busy`, retryable): a change of definitions is still being checked; nothing was changed.", body = Refusal)))]
 pub(crate) fn plan_definitions<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     body: &str,
     now_ms: u64,
+    turn: &Turn<'_>,
 ) -> Result<DefinitionsPlan, Refusal> {
     authorize_write(host, scope, actor)?;
-    let (candidate, _guard) = candidate(host, actor, body, review::Mode::Plan, now_ms)?;
+    let (candidate, _guard) = candidate(host, actor, body, review::Mode::Plan, now_ms, turn)?;
     Ok(candidate.plan)
 }
 
@@ -1011,13 +1034,14 @@ pub(crate) fn plan_definitions<E: SqlEngine>(
 #[doc = " # Errors"]
 #[doc = " As [`plan_definitions`]; 400 without `expectedVersion`; 409 `defs.stale`"]
 #[doc = " when the active version is no longer the planned one."]
-#[utoipa::path(post, path = "/v1/cell/definitions:apply", operation_id = "apply_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "The definitions were installed, or already are the active set.", body = DefinitionsApplied), (status = 400, description = "The request was refused as invalid: no `expectedVersion`, a reserved or repeated artifact.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: the definitions changed since the plan (`defs.stale`), stored objects break the candidate laws (`defs.live_data_refused`), or the live data cannot be migrated.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
+#[utoipa::path(post, path = "/v1/cell/definitions:apply", operation_id = "apply_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "The definitions were installed, or already are the active set.", body = DefinitionsApplied), (status = 400, description = "The request was refused as invalid: no `expectedVersion`, a reserved or repeated artifact.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: the definitions changed since the plan (`defs.stale`), stored objects break the candidate laws (`defs.live_data_refused`), or the live data cannot be migrated.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`defs.busy`, retryable): a change of definitions is still being checked; nothing was changed.", body = Refusal)))]
 pub(crate) fn apply_definitions<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     body: &str,
     now_ms: u64,
+    turn: &Turn<'_>,
     publication: Option<crate::guest::Publication<'_>>,
 ) -> Result<DefinitionsApplied, Refusal> {
     authorize_write(host, scope, actor)?;
@@ -1029,6 +1053,7 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
             include_advisory: true,
         },
         now_ms,
+        turn,
     )?;
     authorize_write(host, scope, actor)?;
     let Candidate {
@@ -1193,6 +1218,7 @@ mod tests {
     #[test]
     fn retained_concept_owner_blocks_a_second_definition_on_apply() -> Result<(), serde_json::Error>
     {
+        use crate::change_lock::ChangeLock;
         use crate::kernel_set::{KernelRefusal, admit_over};
         let entity = |name: &str| {
             json!({
@@ -1209,7 +1235,7 @@ mod tests {
             party["scope"] = scope;
             let retained = json!([party]).to_string();
             assert!(matches!(
-                admit_over(&retained, Some(&receipt), std::slice::from_ref(&candidate)),
+                admit_over(&ChangeLock::default().whenever_free(), &retained, Some(&receipt), std::slice::from_ref(&candidate)),
                 Err(KernelRefusal::Refused(findings)) if findings.iter().any(|d| d.code == norn_checker::object_types::codes::CONCEPT_CONFLICT)
             ));
         }
@@ -1281,6 +1307,7 @@ mod tests {
 
     #[test]
     fn retained_base_must_resolve_before_submission_can_replace_an_id() {
+        use crate::change_lock::ChangeLock;
         use crate::kernel_set::{KernelRefusal, admit_over, base_ids, resolved_base_ids};
         let raw = json!({
             "irVersion":"0.1","artifactId":"demo.Prior.entity","kind":"entity","name":"Prior","namespace":"demo",
@@ -1312,7 +1339,7 @@ mod tests {
             ("[]", Some(receipt.as_str())),
         ] {
             assert!(matches!(
-                admit_over(set, record, copy),
+                admit_over(&ChangeLock::default().whenever_free(), set, record, copy),
                 Err(KernelRefusal::Invalid(_))
             ));
         }
