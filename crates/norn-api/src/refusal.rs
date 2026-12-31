@@ -483,8 +483,8 @@ impl Refusal {
             return Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "action.write.id_form",
-                "the id of a new record uses separate characters for its accents",
-                "send the id in Unicode Normalization Form C",
+                "the id of a new record is not in Unicode Normalization Form C",
+                "send the id in that form, in which an accented letter is one character",
             )
             .with_category(RefusalCategory::Invalid);
         }

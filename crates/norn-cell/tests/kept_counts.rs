@@ -4,6 +4,8 @@
     reason = "a property run reports the failing case by panicking"
 )]
 
+use crate::codec::canonical_json_and_hash;
+use crate::compression::decode_payload;
 use crate::hegel_support::{TestCase, assert_hegel, draw};
 use crate::read::{CurrentRecord, HEADER_COLUMNS, HostReader};
 use crate::record_proof::{Checked, Place, Receipted, older_hashes, older_records, take_turn};
@@ -1001,6 +1003,18 @@ fn reported(error: CellError) -> Outcome<usize> {
         .parse()?)
 }
 
+fn without_values(engine: &NativeEngine, key: &SqlValue) -> Outcome<(String, String)> {
+    let last = format!(
+        r#"SELECT snapshot FROM "{FACT_VALUES}" WHERE id = ?1 ORDER BY version DESC LIMIT 1"#
+    );
+    let rows = engine.query(&last, std::slice::from_ref(key))?;
+    let stored = rows.first().and_then(|row| row.first());
+    let stored = decode_payload(engine, stored.ok_or("a snapshot")?)?;
+    let mut snapshot = serde_json::from_str::<Json>(&stored)?;
+    *snapshot.get_mut("values").ok_or("values")? = Json::Null;
+    Ok(canonical_json_and_hash(&snapshot)?)
+}
+
 fn lost_rows_are_reported(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::open(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
@@ -1029,14 +1043,32 @@ fn lost_rows_are_reported(tc: &TestCase) -> Outcome<()> {
             SELECT snapshot FROM "{FACT_VALUES}" WHERE id = ?2 ORDER BY version DESC LIMIT 1)
         WHERE id = ?1"#
     );
+    let rewrite = format!(r#"UPDATE "{FACT_VALUES}" SET snapshot = ?2, hash = ?3 WHERE id = ?1"#);
     for record in &lost {
         let key = SqlValue::from(desk.id(**record));
         other.execute(
             &format!("DELETE FROM {papers} WHERE {id} = ?1"),
             std::slice::from_ref(&key),
         )?;
-        if let Some(deleted) = deleted.first().filter(|_| draw(tc, 0..2_u8) == 0) {
-            other.execute(&as_deleted, &[key, SqlValue::from(desk.id(*deleted))])?;
+        match (draw(tc, 0..3_u8), deleted.first()) {
+            (0, Some(deleted)) => {
+                other.execute(&as_deleted, &[key, SqlValue::from(desk.id(*deleted))])?;
+            }
+            (1, _) => {
+                let (snapshot, hash) = without_values(&other, &key)?;
+                other.execute(&rewrite, &[key, snapshot.into(), hash.into()])?;
+            }
+            _ => {}
+        }
+    }
+    for record in deleted.iter().filter(|_| draw(tc, 0..2_u8) == 0) {
+        let id = desk.id(*record);
+        let older = id.replace('\u{e9}', "e\u{301}");
+        for table in [VERSIONS, FACT_VALUES] {
+            other.execute(
+                &format!(r#"UPDATE "{table}" SET id = ?2 WHERE id = ?1"#),
+                &[id.as_str().into(), older.as_str().into()],
+            )?;
         }
     }
     let now = desk.clock;
