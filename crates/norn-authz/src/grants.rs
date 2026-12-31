@@ -508,6 +508,78 @@ mod differential_tests {
         }
     }
 
+    #[test]
+    fn permission_names_stay_with_their_exact_grant() {
+        let own = make_scope("org", Some("test"), Some("a"));
+        let other = make_scope("org", Some("test"), Some("b"));
+        let binding = make_binding(Some("v1"));
+        crate::check_property([4_usize, 5], |count| {
+            let grant = |scope: Option<&ScopeKey>, capabilities: Vec<String>| CapabilityGrant {
+                subject_id: "reader".into(),
+                actor_kind: ActorKind::User,
+                agent_session_id: None,
+                scope: scope.cloned(),
+                capabilities,
+                binding: None,
+            };
+            let mut grants = vec![
+                grant(Some(&own), (0..=64).map(|id| format!("cap.{id}")).collect()),
+                grant(Some(&other), vec!["cap.65".into(), "cap.65".into()]),
+                grant(None, vec!["cap.66".into()]),
+                CapabilityGrant {
+                    agent_session_id: Some("one".into()),
+                    binding: Some(binding.clone()),
+                    ..grant(Some(&own), vec!["cap.67".into()])
+                },
+            ];
+            if count == 5 {
+                grants.push(grant(Some(&other), vec!["cap.68".into()]));
+            }
+            for reverse in [false, true] {
+                if reverse {
+                    grants.reverse();
+                }
+                let Ok(compiled) = CompiledGrants::compile(&grants) else {
+                    unreachable!("valid exact grants")
+                };
+                for id in 0..=69 {
+                    let name = format!("cap.{id}");
+                    for scope in [&own, &other] {
+                        for session in [None, Some("one"), Some("other")] {
+                            for bound in [None, Some(&binding)] {
+                                for actor_kind in [ActorKind::User, ActorKind::Service] {
+                                    let query = CapabilityQuery {
+                                        subject_id: "reader",
+                                        actor_kind,
+                                        agent_session_id: session,
+                                        capability: &name,
+                                        binding: bound,
+                                    };
+                                    let expected = actor_kind == ActorKind::User
+                                        && if id == 67 {
+                                            scope == &own
+                                                && session == Some("one")
+                                                && bound.is_some()
+                                        } else {
+                                            session.is_none()
+                                                && bound.is_none()
+                                                && ((id <= 64 && scope == &own)
+                                                    || (scope == &other
+                                                        && (id == 65 || (id == 68 && count == 5))))
+                                        };
+                                    assert_eq!(compiled.allows(&query, scope), expected);
+                                    assert_eq!(allows_grants(&grants, &query, scope), expected);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            grants.push(grant(Some(&other), vec!["*".into()]));
+            assert!(CompiledGrants::compile(&grants).is_err());
+        });
+    }
+
     fn test_grant_sets(
         base_scope: &ScopeKey,
         alt_scope: &ScopeKey,

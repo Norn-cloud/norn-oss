@@ -199,6 +199,52 @@ mod tests {
     use super::LabelCatalog;
     use crate::ifc::ClassificationLabel;
 
+    #[test]
+    fn normalization_keeps_exactly_the_uncovered_paths() {
+        let names = ["a", "a.b", "a.b.c", "a.bc", "x.child", "資料", "資料.住所"];
+        let marks = names.map(|name| marking(name, MarkingSeverity::Low));
+        let catalog = LabelCatalog::new(&marks);
+        norn_testkit::finite::check_property(0_u64..128, |selected| {
+            for high in [0_u64, 1_u64 << 63] {
+                for spill in [None, Some("x"), Some("a.b.c.other"), Some("資料室")] {
+                    let mut label = super::LabelSet {
+                        bits: selected | high,
+                        level: 4,
+                        local_only: true,
+                        integrity: super::IntegrityLevel::Untrusted,
+                        ..super::LabelSet::default()
+                    };
+                    if let Some(name) = spill {
+                        label.overflow.insert(MarkingId(name.into()));
+                    }
+                    let chosen = names
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter(|(index, _)| selected & (1_u64 << index) != 0)
+                        .map(|(_, name)| name);
+                    let covered = |child: &str| {
+                        chosen.clone().chain(spill).any(|parent| {
+                            child
+                                .strip_prefix(parent)
+                                .is_some_and(|tail| tail.starts_with('.'))
+                        })
+                    };
+                    let mut expected = label.clone();
+                    for (index, child) in names.iter().enumerate() {
+                        if covered(child) {
+                            expected.bits &= !(1_u64 << index);
+                        }
+                    }
+                    expected.overflow.retain(|name| !covered(name.as_str()));
+                    let normalized = catalog.normalize(&label);
+                    assert_eq!(normalized, expected);
+                    assert_eq!(catalog.normalize(&normalized), expected);
+                }
+            }
+        });
+    }
+
     fn catalog() -> Vec<MarkingIr> {
         let tail = ["pii", "pii.contact", "pii.contact.phone", "local_only.ssn"];
         let ids = (0..62)
