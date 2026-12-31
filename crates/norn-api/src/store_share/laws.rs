@@ -8,11 +8,13 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use hegel::TestCase;
+use hegel::generators as gs;
 use norn_cell::ProofStep;
 use tokio::sync::{Notify, Semaphore};
 
 use super::{
-    Announced, CellGone, Clock, Early, FULL_WAIT, Kept, Line, Share, Turn, Workers, nanos,
+    Announced, CellGone, Check, Clock, Early, FULL_WAIT, Held, Kept, Line, News, Share, Turn,
+    Turned, Workers, nanos,
 };
 use crate::ints;
 
@@ -524,7 +526,7 @@ impl Kept for Desk {
         Some(Duration::from_millis(next))
     }
 
-    fn turn(&self, waited: Duration) -> Option<ProofStep> {
+    fn turn(&self, waited: Duration) -> Turned {
         let world = &self.world;
         let extra = world.workers.extra.available_permits() < world.extra_places;
         world.one_worker(extra);
@@ -541,7 +543,7 @@ impl Kept for Desk {
             state.owes_turn = false;
             state.last = None;
             state.background = Loop::Gone;
-            return None;
+            return Turned::Closed;
         };
         world.arrive(planned.during);
         world.work(planned.took);
@@ -569,11 +571,13 @@ impl Kept for Desk {
         }
         drop(state);
         world.starve_the_next();
-        if planned.ended.is_none() {
+        let Some(step) = planned.ended else {
             resume_unwind(Box::new("crashed"));
-        }
-        planned.ended
+        };
+        Turned::Did(step)
     }
+
+    fn tell(&self, _news: News) {}
 
     fn close(&mut self) {
         self.open = false;
@@ -942,7 +946,7 @@ impl Kept for Busy {
         Some(Duration::from_millis(15))
     }
 
-    fn turn(&self, waited: Duration) -> Option<ProofStep> {
+    fn turn(&self, waited: Duration) -> Turned {
         self.turns.fetch_add(1, Ordering::AcqRel);
         if waited == FULL_WAIT {
             self.extra.now.fetch_add(1, Ordering::AcqRel);
@@ -953,8 +957,10 @@ impl Kept for Busy {
         } else {
             self.all.during();
         }
-        Some(ProofStep::More)
+        Turned::Did(ProofStep::More)
     }
+
+    fn tell(&self, _news: News) {}
 
     fn close(&mut self) {}
 }
@@ -1033,4 +1039,144 @@ fn stores_share_a_fixed_number_of_workers(tc: TestCase) {
     let most = extra.most.load(Ordering::Acquire);
     assert!(most <= places);
     assert!(most > 0 || places == 0 || !two_stay);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Event {
+    Turn(Turned),
+    Crash,
+    Served { replaced: bool, due: bool },
+}
+
+impl Event {
+    fn failed(self) -> bool {
+        matches!(self, Self::Crash | Self::Turn(Turned::Failed))
+    }
+
+    fn rested(self) -> bool {
+        self == Self::Turn(Turned::Did(ProofStep::Rested))
+    }
+
+    fn work(self) -> bool {
+        match self {
+            Self::Served { due, .. } => due,
+            Self::Turn(Turned::Closed) => false,
+            Self::Turn(_) | Self::Crash => !self.rested(),
+        }
+    }
+
+    fn news(self, earlier: &[Self]) -> Option<News> {
+        let begins =
+            |event: Self| event.rested() || matches!(event, Self::Served { replaced: true, .. });
+        let from = earlier.iter().copied().rposition(begins).unwrap_or(0);
+        let since = earlier.get(from..).unwrap_or_default();
+        let failed = since.iter().copied().any(Self::failed);
+        if self.rested() && since.iter().copied().any(Self::work) {
+            Some(if failed {
+                News::EndedAfterFailures
+            } else {
+                News::Ended
+            })
+        } else {
+            (self.failed() && !failed).then_some(News::Failed)
+        }
+    }
+}
+
+struct Told {
+    next: Event,
+    news: Mutex<Vec<News>>,
+}
+
+impl Kept for Told {
+    fn opened(&self) -> Option<u64> {
+        Some(0)
+    }
+
+    fn next_turn(&self) -> Option<Duration> {
+        None
+    }
+
+    fn turn(&self, _waited: Duration) -> Turned {
+        match self.next {
+            Event::Turn(turned) => turned,
+            Event::Crash | Event::Served { .. } => resume_unwind(Box::new("crashed")),
+        }
+    }
+
+    fn tell(&self, news: News) {
+        self.news
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(news);
+    }
+
+    fn close(&mut self) {}
+}
+
+#[hegel::test(crate::hegel_cases(1_000))]
+fn a_check_tells_its_first_failure_and_its_end_once(tc: TestCase) {
+    let mut history = Vec::new();
+    for _ in 0..tc.draw(ints(1, 24_usize)) {
+        history.push(tc.draw(gs::sampled_from(vec![
+            Event::Crash,
+            Event::Turn(Turned::Closed),
+            Event::Turn(Turned::Failed),
+            Event::Turn(Turned::Did(ProofStep::More)),
+            Event::Turn(Turned::Did(ProofStep::Counted)),
+            Event::Turn(Turned::Did(ProofStep::Paced)),
+            Event::Turn(Turned::Did(ProofStep::Rested)),
+            Event::Served {
+                replaced: false,
+                due: false,
+            },
+            Event::Served {
+                replaced: false,
+                due: true,
+            },
+            Event::Served {
+                replaced: true,
+                due: false,
+            },
+            Event::Served {
+                replaced: true,
+                due: true,
+            },
+        ])));
+    }
+    let clock: Clock = Arc::new(|| Duration::ZERO);
+    let mut held = Held {
+        kept: Told {
+            next: Event::Crash,
+            news: Mutex::default(),
+        },
+        share: Share::default(),
+        check: Check::default(),
+    };
+    for (place, event) in history.iter().enumerate() {
+        held.kept.next = *event;
+        if let Event::Served { replaced, due } = *event {
+            held.served(replaced, due);
+        } else {
+            let goes_on = match *event {
+                Event::Turn(Turned::Did(step)) => Some(step),
+                Event::Turn(Turned::Failed) => Some(ProofStep::Paced),
+                Event::Turn(Turned::Closed) | Event::Crash | Event::Served { .. } => None,
+            };
+            assert_eq!(held.work(Duration::ZERO, Turn::Own, &clock), goes_on);
+        }
+        let told = std::mem::take(
+            &mut *held
+                .kept
+                .news
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let earlier = history.get(..place).unwrap_or_default();
+        assert_eq!(
+            told,
+            event.news(earlier).into_iter().collect::<Vec<_>>(),
+            "{event:?} after {earlier:?}"
+        );
+    }
 }

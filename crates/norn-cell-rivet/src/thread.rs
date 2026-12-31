@@ -5,7 +5,7 @@ use norn_api::CellRuntime;
 use norn_api::http_server::PrincipalResolver;
 #[doc = "`pub use norn_api::store_share::CellGone`"]
 pub use norn_api::store_share::CellGone;
-use norn_api::store_share::{Announced, Kept, Line, Workers};
+use norn_api::store_share::{Announced, Kept, Line, News, Turned, Workers};
 use norn_cell::engine::SqlEngine as _;
 use norn_cell::{CheckedHistories, CheckedHistory, ProofStep};
 use rivetkit::SqliteDb;
@@ -129,18 +129,39 @@ impl Kept for Slot {
         self.runtime.as_ref()?.next_proof_turn()
     }
 
-    fn turn(&self, waited: Duration) -> Option<ProofStep> {
-        let runtime = self.runtime.as_ref()?;
+    fn turn(&self, waited: Duration) -> Turned {
+        let Some(runtime) = self.runtime.as_ref() else {
+            return Turned::Closed;
+        };
         let now = runtime.advance_clock_to(crate::actor::now_ms());
-        let step = runtime
-            .prove_next_records(waited, now)
-            .unwrap_or(ProofStep::Paced);
+        let Ok(step) = runtime.prove_next_records(waited, now) else {
+            return Turned::Failed;
+        };
         if step == ProofStep::Counted
             && let Some(live) = self.live.upgrade()
         {
             live.counted();
         }
-        Some(step)
+        Turned::Did(step)
+    }
+
+    fn tell(&self, news: News) {
+        let line = match news {
+            News::Failed => "a step of the background record check failed",
+            News::Ended => "the background record check has ended",
+            News::EndedAfterFailures => {
+                "the background record check has ended; some records may be unchecked"
+            }
+        };
+        let Some(line) = crate::ignored_rule::at_open(true, line) else {
+            return;
+        };
+        let actor = self.actor_id();
+        if news == News::Ended {
+            tracing::info!(actor, "{line}");
+        } else {
+            tracing::warn!(actor, "{line}");
+        }
     }
 
     fn close(&mut self) {
