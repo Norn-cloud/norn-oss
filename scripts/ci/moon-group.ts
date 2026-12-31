@@ -51,7 +51,13 @@ export function stripMbxIncompatibleRustflags(flags: string): string {
 }
 
 export function mbxNamespaceForGroup(requestedGroup: string, targets: readonly string[]): string {
-  if (requestedGroup === "checks-lint" || requestedGroup === "checks-runtime" || requestedGroup === "checks-cell") {
+  if (
+    requestedGroup === "checks-lint" ||
+    requestedGroup === "checks-clippy" ||
+    requestedGroup === "checks-wasm" ||
+    requestedGroup === "checks-runtime" ||
+    requestedGroup === "checks-cell"
+  ) {
     return "norn-oss-checks"
   }
   if (requestedGroup === "native-tests") {
@@ -139,7 +145,13 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
     const cpus = cpuCount(env)
 
     let group = requestedGroup
-    if (group === "checks-lint" || group === "checks-runtime" || group === "checks-cell") {
+    if (
+      group === "checks-lint" ||
+      group === "checks-clippy" ||
+      group === "checks-wasm" ||
+      group === "checks-runtime" ||
+      group === "checks-cell"
+    ) {
       group = "checks"
     } else if (group === "native-tests") {
       group = "native-2"
@@ -196,12 +208,16 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
       const targetStr = targets.join(" ")
       if (
         targetStr === "rust:clippy" ||
+        targetStr === "wasm:target" ||
         targetStr === "rust:features" ||
-        targetStr === "rivet-rust:check"
+        targetStr === "rivet-rust:check" ||
+        (targets.length > 0 && targets.every(t => t === "rust:clippy" || t === "guard:clippy"))
       ) {
         auxJobs = cpus
       } else if (requestedGroup === "native-aux" && cpus >= 6) {
         auxJobs = cpus - 2
+      } else if (requestedGroup === "native-aux" && cpus >= 4) {
+        auxJobs = cpus - 1
       }
       if (env.MOON_CONCURRENCY === "1") {
         auxJobs = cpus
@@ -300,7 +316,7 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
             delete passEnv.NORN_CI_MBX_REPORTS
           }
           const code =
-            requestedGroup === "checks-lint" && Boolean(env.GITHUB_ACTIONS)
+            (requestedGroup === "checks-lint" || requestedGroup === "checks-clippy") && Boolean(env.GITHUB_ACTIONS)
               ? yield* runMoonWithDiagnostics(moonArgs, root, passEnv)
               : yield* runInherit(["moon", "run", ...moonArgs], { cwd: root, env: passEnv })
 

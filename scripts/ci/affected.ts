@@ -29,7 +29,9 @@ import { scanWorkspaceTests } from "./test-tiers.ts"
 
 export const REPO = repoRootFromScript(import.meta.dir, 2)
 export const GROUPS = ["native-1", "native-2", "checks"] as const
-export const CHECKS_LINT = new Set(["rust:clippy", "guard:clippy", "wasm:target"])
+export const CHECKS_CLIPPY = new Set(["rust:clippy", "guard:clippy"])
+export const CHECKS_WASM = new Set(["wasm:target"])
+export const CHECKS_LINT = new Set([...CHECKS_CLIPPY, ...CHECKS_WASM])
 export const CHECKS_CELL = new Set(["wasm:compare-cell"])
 
 export const ARCHIVE_SUBSETS: Readonly<Record<"lint" | "cell", ReadonlySet<string>>> = {
@@ -113,6 +115,10 @@ function hasNonEmptyCollection(value: unknown): boolean {
 
 export function splitCell(targets: readonly string[]): boolean {
   return targets.includes("wasm:compare-checker") && targets.some(t => CHECKS_CELL.has(t))
+}
+
+export function splitLint(targets: readonly string[]): boolean {
+  return targets.some(t => CHECKS_CLIPPY.has(t)) && targets.some(t => CHECKS_WASM.has(t))
 }
 
 export function shardPackages(
@@ -262,6 +268,8 @@ export class Plan {
         group === "native-tests" ||
         group === "native-aux" ||
         group === "checks-lint" ||
+        group === "checks-clippy" ||
+        group === "checks-wasm" ||
         group === "checks-runtime" ||
         group === "checks-cell"
       ) {
@@ -276,9 +284,14 @@ export class Plan {
           }
           const checks = yield* getTargets("checks")
           const cell = splitCell(checks)
+          const lintSplit = splitLint(checks)
           shard = checks.filter(target => {
             const bucket = CHECKS_LINT.has(target)
-              ? "checks-lint"
+              ? lintSplit
+                ? CHECKS_WASM.has(target)
+                  ? "checks-wasm"
+                  : "checks-clippy"
+                : "checks-lint"
               : cell && CHECKS_CELL.has(target)
                 ? "checks-cell"
                 : "checks-runtime"
@@ -381,25 +394,27 @@ export class Plan {
       if (splitChecks && !full && groups.includes("checks")) {
         const targets = yield* getTargets("checks")
         const allLint = targets.every(t => CHECKS_LINT.has(t))
+        const lintGroups = splitLint(targets) ? ["checks-clippy", "checks-wasm"] : ["checks-lint"]
         if (allLint) {
-          groups[groups.indexOf("checks")] = "checks-lint"
+          groups.splice(groups.indexOf("checks"), 1, ...lintGroups)
         } else if (splitCell(targets)) {
           groups.splice(groups.indexOf("checks"), 1)
           groups.push("checks-runtime", "checks-cell")
           if (targets.some(t => CHECKS_LINT.has(t))) {
-            groups.push("checks-lint")
+            groups.push(...lintGroups)
           }
         } else if (
-          targets.includes("wasm:target") &&
-          targets.some(
-            t =>
-              t === "wasm:compare-checker" ||
-              t === "wasm:compare-cell" ||
-              t === "authoring:suite",
-          )
+          splitLint(targets) ||
+          (targets.includes("wasm:target") &&
+            targets.some(
+              t =>
+                t === "wasm:compare-checker" ||
+                t === "wasm:compare-cell" ||
+                t === "authoring:suite",
+            ))
         ) {
           groups.splice(groups.indexOf("checks"), 1)
-          groups.push("checks-runtime", "checks-lint")
+          groups.push("checks-runtime", ...lintGroups)
         }
       }
       return groups

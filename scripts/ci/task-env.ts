@@ -106,6 +106,28 @@ export function withChecksCache(
   })
 }
 
+function gitShowFile(
+  base: string,
+  repoPath: string,
+  cwd: string,
+  env: EnvMap,
+): Effect.Effect<string | null, AppError> {
+  return Effect.map(
+    runCapture(["git", "show", `${base}:${repoPath}`], { cwd, env }),
+    res => (res.exitCode === 0 ? res.stdout : null),
+  )
+}
+
+export function matchesWithNativeCache(source: string, lane: string): boolean {
+  const compact = source.replace(/\s+/g, " ")
+  return (
+    compact.includes(`withNativeCache("${lane}"`) ||
+    compact.includes(`withNativeCache( "${lane}"`) ||
+    compact.includes(`withNativeCache('${lane}'`) ||
+    compact.includes(`withNativeCache( '${lane}'`)
+  )
+}
+
 export function nativeCacheEnv(
   lane: string,
   opts?: { readonly cwd?: string; readonly env?: EnvMap },
@@ -128,15 +150,13 @@ export function nativeCacheEnv(
     if (!base) {
       return yield* Effect.fail(new ScriptError({ message: "NORN_CI_BASE must be set for affected native cache", exitCode: 1 }))
     }
-    const candidates: readonly (readonly [string, string])[] = [
-      [`:(top)scripts/ci/${writer}.ts`, `withNativeCache("${lane}"`],
-      [`:(top)scripts/ci/${writer}.sh`, `with_native_cache ${lane} `],
-    ]
-    for (const [pathspec, marker] of candidates) {
-      const matched = yield* gitGrepFixed(base, marker, pathspec, cwd, env)
-      if (matched) {
-        return { ...env, MBX_REMOTE_NAMESPACE: `${baseNs}/${lane}` }
-      }
+    const tsSource = yield* gitShowFile(base, `scripts/ci/${writer}.ts`, cwd, env)
+    if (tsSource !== null && matchesWithNativeCache(tsSource, lane)) {
+      return { ...env, MBX_REMOTE_NAMESPACE: `${baseNs}/${lane}` }
+    }
+    const shMatched = yield* gitGrepFixed(base, `with_native_cache ${lane} `, `:(top)scripts/ci/${writer}.sh`, cwd, env)
+    if (shMatched) {
+      return { ...env, MBX_REMOTE_NAMESPACE: `${baseNs}/${lane}` }
     }
     return env
   })

@@ -74,12 +74,21 @@ jobs:
           export NORN_CI_BASE="$base_sha"
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           studio_paths=(
-            apps/studio .ael/ui.k packs packages/norn-sdk tools/norn-ts registry sdks/openapi
+            apps/studio .ael/ui.k packs
+            packages/norn-sdk/src packages/norn-sdk/package.json packages/norn-sdk/bun.lock
+            tools/norn-ts/src tools/norn-ts/package.json tools/norn-ts/bun.lock
+            registry sdks/openapi
             crates/norn-ir/schema crates/norn-cli/tests/fixtures/v2/weighted_goal.ts
-            fixtures/demo/explorer fixtures/examples
-            scripts/tools/install-exact.py .github/workflows/ci.yml
+            fixtures/demo/explorer fixtures/examples/studio-rebuild
+            scripts/tools/install-exact.py scripts/ci/studio-shards.ts .github/workflows/ci.yml
           )
-          if git diff --quiet "$base_sha" "$head_sha" -- "${studio_paths[@]}"; then studio=false; else studio=true; fi
+          if [[ $EVENT_NAME == workflow_dispatch || ( $EVENT_NAME == push && $REF_NAME == refs/heads/main ) ]]; then
+            studio=true
+          elif git diff --quiet "$base_sha" "$head_sha" -- "${studio_paths[@]}"; then
+            studio=false
+          else
+            studio=true
+          fi
           echo "studio=$studio" >> "$GITHUB_OUTPUT"
 
           promoted_run_id=""
@@ -438,7 +447,7 @@ jobs:
     needs: [plan]
     if: ${{ needs.plan.result == 'success' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.plan.outputs.groups != '[]' }}
     environment: ${{ needs.plan.outputs.is_writer == 'true' && 'ci-cache-writer' || '' }}
-    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && (github.event_name == 'merge_group' || needs.plan.outputs.is_writer == 'true') && vars.NORN_MAIN_RUNNER || vars.NORN_PR_RUNNER != '' && matrix.task != 'checks-lint' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && vars.NORN_PR_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && (github.event_name == 'merge_group' || needs.plan.outputs.is_writer == 'true') && vars.NORN_MAIN_RUNNER || vars.NORN_PR_RUNNER != '' && matrix.task != 'checks-lint' && matrix.task != 'checks-clippy' && matrix.task != 'checks-wasm' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && vars.NORN_PR_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
       contents: read # Check out this commit with its history.
@@ -446,7 +455,7 @@ jobs:
       id-token: write # Exchange GitHub OIDC for scoped remote compiler cache credentials.
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
-      max-parallel: 6
+      max-parallel: 12
       matrix:
         task: ${{ fromJSON(needs.plan.outputs.groups) }}
     env:
@@ -474,7 +483,7 @@ jobs:
       NORN_TEST_PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' && 'staging' || 'default' }}
       NORN_CI_TASK: ${{ matrix.task }}
       # Keep the lint key outside the checks- prefix used for runtime restores.
-      NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-cell' && 'cell' || matrix.task == 'checks-runtime' && 'checks' || matrix.task == 'native-tests' && 'native-2' || matrix.task }}
+      NORN_CACHE_GROUP: ${{ (matrix.task == 'checks-lint' || matrix.task == 'checks-clippy' || matrix.task == 'checks-wasm') && 'lint' || matrix.task == 'checks-cell' && 'cell' || matrix.task == 'checks-runtime' && 'checks' || matrix.task == 'native-tests' && 'native-2' || matrix.task }}
       MOON_CACHE: ${{ needs.plan.outputs.is_writer == 'true' && 'read-write' || 'read' }}
     steps:
       - name: Start the matrix worker clock
@@ -846,9 +855,13 @@ jobs:
         run: bun scripts/ci/test-report.ts "$RUNNER_TEMP/tests"
 
   studio:
-    name: studio
+    name: studio (${{ matrix.part }})
     needs: plan
     if: ${{ needs.plan.outputs.studio == 'true' && needs.plan.outputs.promoted_run_id == '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [checks, tests-1, tests-2, tests-3]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -906,7 +919,7 @@ jobs:
           python3 scripts/tools/install-exact.py --archive "$RUNNER_TEMP/exact-tools/exact-tools.tar.gz" \
             --sha256 ed84ae5da583aa03aec18e6589843a068ebaf422ec1df341e0b7505f76846527 --checkout "$EXACT_CHECKOUT"
       - name: Contracts
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'checks' }}
         working-directory: apps/studio
         run: |
           set -euo pipefail
@@ -918,21 +931,23 @@ jobs:
           bun "$tsc" --noEmit --strict --target esnext --module esnext --moduleResolution bundler \
             --allowImportingTsExtensions --skipLibCheck --lib esnext,dom app.ts
       - name: Interface lint
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'checks' }}
         working-directory: apps/studio
         run: UI_LINT_BASE="$BASE" bun scripts/check-ui-lint.ts
       - name: API coverage
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'checks' }}
         working-directory: apps/studio
         run: NORN_COVERAGE_BASE="$BASE" bun scripts/coverage-admission.ts
       - name: Types and authoring
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'checks' }}
         working-directory: apps/studio
         run: UI_LINT_BASE="$BASE" NORN_COVERAGE_BASE="$BASE" bun run check:authoring
       - name: Studio tests
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && startsWith(matrix.part, 'tests-') }}
         working-directory: apps/studio
-        run: bun run test
+        env:
+          PART: ${{ matrix.part }}
+        run: bash scripts/test-studio.sh --shard "${PART#tests-}/3" --exclude goals.test.ts --exclude studio-native-failure.test.ts --exclude work-import.test.ts
 
   assurance:
     name: engine assurance

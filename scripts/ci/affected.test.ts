@@ -17,7 +17,9 @@ import {
   ALWAYS,
   ARCHIVE_SUBSETS,
   CHECKS_CELL,
+  CHECKS_CLIPPY,
   CHECKS_LINT,
+  CHECKS_WASM,
   CRATE_SCOPED,
   CRATE_TAG,
   DOCS_ONLY_EXCLUDED_PREFIXES,
@@ -47,6 +49,7 @@ import {
   runAffected,
   shardPackages,
   splitCell,
+  splitLint,
   taskArchives,
   workerPlan,
   workspacePackages,
@@ -60,7 +63,8 @@ import {
   runMoonCrates,
 } from "./moon-crates.ts"
 import { mbxNamespaceForGroup, stripMbxIncompatibleRustflags } from "./moon-group.ts"
-import { checksCacheEnv, nativeCacheEnv } from "./task-env.ts"
+import { assignStudioShards, parseShardSpec, selectStudioShard } from "./studio-shards.ts"
+import { checksCacheEnv, matchesWithNativeCache, nativeCacheEnv } from "./task-env.ts"
 import {
   type AppError,
   Result,
@@ -340,7 +344,7 @@ describe("SelectionCorrectness", () => {
                 assert(Result.isFailure(yield* Effect.result(fullPlan.targets("native-aux"))))
               }
             }
-            for (const shard of ["checks-lint", "checks-runtime", "checks-cell"]) {
+            for (const shard of ["checks-lint", "checks-clippy", "checks-wasm", "checks-runtime", "checks-cell"]) {
               assert(Result.isFailure(yield* Effect.result(fullPlan.targets(shard))))
             }
 
@@ -409,11 +413,17 @@ describe("SelectionCorrectness", () => {
                   assert.deepEqual(shard, checksSubset.filter(t => shard.includes(t)))
                 }
                 assert.equal(checkGroups.includes("checks-cell"), splitCell(checksSubset))
+                assert.equal(checkGroups.includes("checks-clippy"), splitLint(checksSubset))
+                assert.equal(checkGroups.includes("checks-wasm"), splitLint(checksSubset))
                 if (checksSubset.length > 0 && checksSubset.every(t => CHECKS_LINT.has(t))) {
-                  assert.deepEqual(checkGroups, ["checks-lint"])
+                  assert.deepEqual(checkGroups, splitLint(checksSubset) ? ["checks-clippy", "checks-wasm"] : ["checks-lint"])
                 }
                 if (splitCell(checksSubset)) {
                   assert.deepEqual([...perGroup.get("checks-cell")!].sort(), checksSubset.filter(t => CHECKS_CELL.has(t)).sort())
+                }
+                if (splitLint(checksSubset)) {
+                  assert.deepEqual([...perGroup.get("checks-clippy")!].sort(), checksSubset.filter(t => CHECKS_CLIPPY.has(t)).sort())
+                  assert.deepEqual([...perGroup.get("checks-wasm")!].sort(), checksSubset.filter(t => CHECKS_WASM.has(t)).sort())
                 }
               }),
             { runs: 160 },
@@ -1099,8 +1109,8 @@ describe("CacheIsolationAndTrust", () => {
           writeFile(root, "scripts/ci/task-env.ts", "export function withChecksCache(\n")
           writeFile(root, "scripts/ci/wasm-build.ts", "withChecksCache(\n")
           writeFile(root, "crates/norn-checker-wasm/moon.yml", "with-checks-cache wasm-target\n")
-          writeFile(root, "scripts/ci/rivet.ts", 'withNativeCache("rivet"\n')
-          writeFile(root, "scripts/ci/features.ts", 'withNativeCache("datafusion-check"\n')
+          writeFile(root, "scripts/ci/rivet.ts", 'withNativeCache(\n  "rivet",\n)\n')
+          writeFile(root, "scripts/ci/features.ts", 'withNativeCache(\n  "datafusion-check",\n)\n')
           yield* gitRun(root, ["add", "."])
           yield* gitRun(root, ["commit", "-qm", "seeded"])
           const seeded = yield* gitRun(root, ["rev-parse", "HEAD"])
@@ -1117,6 +1127,8 @@ describe("CacheIsolationAndTrust", () => {
                 "native-aux",
                 "checks",
                 "checks-lint",
+                "checks-clippy",
+                "checks-wasm",
                 "checks-runtime",
                 "checks-cell",
                 "docs",
@@ -1139,7 +1151,13 @@ describe("CacheIsolationAndTrust", () => {
                 const auxNs = mbxNamespaceForGroup("native-aux", targets)
                 const testsNs = mbxNamespaceForGroup("native-tests", targets)
                 assert.notEqual(auxNs, testsNs)
-                if (requestedGroup === "checks-lint" || requestedGroup === "checks-runtime" || requestedGroup === "checks-cell") {
+                if (
+                  requestedGroup === "checks-lint" ||
+                  requestedGroup === "checks-clippy" ||
+                  requestedGroup === "checks-wasm" ||
+                  requestedGroup === "checks-runtime" ||
+                  requestedGroup === "checks-cell"
+                ) {
                   assert.equal(ns, mbxNamespaceForGroup("checks", targets))
                 } else if (requestedGroup === "native-tests") {
                   assert.equal(ns, "norn-oss-native-2")
@@ -2648,6 +2666,82 @@ describe("GraphDrift", () => {
         )
 
         assert.deepEqual([...gaps].sort(), [])
+      }),
+    ))
+
+  test("nativeCacheEnv matches multiline withNativeCache calls in real repository scripts from subdirectories", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const rivetSource = readFileSync(join(REPO, "scripts/ci/rivet.ts"), "utf8")
+        const featuresSource = readFileSync(join(REPO, "scripts/ci/features.ts"), "utf8")
+        assert.equal(matchesWithNativeCache(rivetSource, "rivet"), true)
+        assert.equal(matchesWithNativeCache(featuresSource, "datafusion-check"), true)
+        assert.equal(matchesWithNativeCache(rivetSource, "unknown-lane"), false)
+        const baseEnv: Record<string, string> = {
+          PATH: currentEnv().PATH ?? "",
+          MBX_REMOTE_MODE: "read-only",
+          MBX_REMOTE_NAMESPACE: "norn-oss-native-aux",
+          NORN_CI_SCOPE: "affected",
+          NORN_CI_BASE: "HEAD",
+        }
+        const rivetOut = yield* nativeCacheEnv("rivet", { cwd: join(REPO, "crates/norn-cell-rivet"), env: baseEnv })
+        assert.equal(rivetOut.MBX_REMOTE_NAMESPACE, "norn-oss-native-aux/rivet")
+        const featuresOut = yield* nativeCacheEnv("datafusion-check", { cwd: REPO, env: baseEnv })
+        assert.equal(featuresOut.MBX_REMOTE_NAMESPACE, "norn-oss-native-aux/datafusion-check")
+      }),
+    ))
+
+  test("studio test sharding partitions every test file exactly once with balanced weights", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert(Result.isFailure(yield* Effect.result(parseShardSpec("0/3"))))
+        assert(Result.isFailure(yield* Effect.result(parseShardSpec("4/3"))))
+        assert(Result.isFailure(yield* Effect.result(parseShardSpec("abc"))))
+        const parsed = yield* parseShardSpec("2/3")
+        assert.deepEqual(parsed, { index: 2, total: 3 })
+
+        yield* checkProperty(
+          "assignStudioShards produces a disjoint exact covering of every file",
+          Arbitrary.all({
+            files: Arbitrary.array(matching(/^[a-z][a-z0-9-]{0,12}\.test\.ts$/), { minLength: 1, maxLength: 30 }),
+            total: between(1, 5),
+          }),
+          ({ files, total }) =>
+            Effect.sync(() => {
+              const unique = [...new Set(files)].sort((a, b) => a.localeCompare(b))
+              const shards = assignStudioShards(files, total)
+              assert.equal(shards.length, total)
+              const flat = shards.flat()
+              assert.equal(new Set(flat).size, flat.length)
+              assert.deepEqual([...flat].sort((a, b) => a.localeCompare(b)), unique)
+            }),
+          { runs: 100 },
+        )
+
+        const studioDir = join(REPO, "apps/studio/test")
+        const s1 = yield* selectStudioShard(studioDir, "1/3", "test")
+        const s2 = yield* selectStudioShard(studioDir, "2/3", "test")
+        const s3 = yield* selectStudioShard(studioDir, "3/3", "test")
+        const all = [...s1, ...s2, ...s3]
+        assert(s1.length > 0 && s2.length > 0 && s3.length > 0)
+        assert.equal(new Set(all).size, all.length)
+
+        const authoringCovered = ["goals.test.ts", "studio-native-failure.test.ts", "work-import.test.ts"] as const
+        const studioPkg = JSON.parse(readFileSync(join(REPO, "apps/studio/package.json"), "utf8")) as {
+          scripts?: Record<string, string>
+        }
+        const checkAuthoring = studioPkg.scripts?.["check:authoring"] ?? ""
+        for (const file of authoringCovered) {
+          assert(checkAuthoring.includes(`test/${file}`), `check:authoring must run test/${file}`)
+        }
+        const e1 = yield* selectStudioShard(studioDir, "1/3", "test", authoringCovered)
+        const e2 = yield* selectStudioShard(studioDir, "2/3", "test", authoringCovered)
+        const e3 = yield* selectStudioShard(studioDir, "3/3", "test", authoringCovered)
+        const unionWithCovered = [...e1, ...e2, ...e3, ...authoringCovered.map(f => `test/${f}`)].sort((a, b) =>
+          a.localeCompare(b),
+        )
+        assert.deepEqual(unionWithCovered, [...all].sort((a, b) => a.localeCompare(b)))
+        assert(Result.isFailure(yield* Effect.result(selectStudioShard(studioDir, "1/3", "test", ["missing.test.ts"]))))
       }),
     ))
 })
