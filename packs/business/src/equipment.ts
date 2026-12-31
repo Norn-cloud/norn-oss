@@ -117,7 +117,7 @@ export const writeDownMonth = Norn.action(business, {
         value: {
           observation_id: ctx.input.code, source_system: "equipment", source_record: ctx.input.code, occurred_at: ctx.period.starts_at, observed_at: ctx.now, observable_property: "worn", payload_digest: ctx.period.code,
           amount: E.round(share, 6, "half_even"), currency_code: ctx.equipment.currency_code, stated_by: ctx.actor.id, owner_code: ctx.equipment.owner_code, item_code: ctx.equipment.resource_code,
-          provider_code: ctx.equipment.owner_code, receiver_code: ctx.equipment.owner_code, action: "consume", is_reversal: false, reverses_code: "", event: "equipment_worn",
+          provider_code: ctx.equipment.owner_code, receiver_code: ctx.equipment.owner_code, action: "consume", is_reversal: false, event: "equipment_worn",
         },
       },
     }
@@ -137,12 +137,12 @@ export const disposeEquipment = Norn.action(business, {
       worn_part: {
         observation_id: ctx.input.code, source_system: "equipment", source_record: ctx.input.code, occurred_at: ctx.now, observed_at: ctx.now, observable_property: "worn", payload_digest: ctx.equipment.resource_code,
         amount: E.round(ctx.equipment.worn, 6, "half_even"), currency_code: ctx.equipment.currency_code, stated_by: ctx.actor.id, owner_code: ctx.equipment.owner_code, item_code: ctx.equipment.resource_code,
-        provider_code: ctx.equipment.owner_code, receiver_code: ctx.equipment.owner_code, action: "consume", is_reversal: false, reverses_code: "", event: "equipment_written_down",
+        provider_code: ctx.equipment.owner_code, receiver_code: ctx.equipment.owner_code, action: "consume", is_reversal: false, event: "equipment_written_down",
       },
       left_part: {
         observation_id: ctx.input.code, source_system: "equipment", source_record: ctx.input.code, occurred_at: ctx.now, observed_at: ctx.now, observable_property: "left", payload_digest: ctx.equipment.resource_code,
         amount: E.max(E.round(ctx.equipment.price - ctx.equipment.worn, 6, "half_even"), noWorth), currency_code: ctx.equipment.currency_code, stated_by: ctx.actor.id, owner_code: ctx.equipment.owner_code, item_code: ctx.equipment.resource_code,
-        provider_code: ctx.equipment.owner_code, receiver_code: ctx.equipment.owner_code, action: "consume", is_reversal: false, reverses_code: "", event: "equipment_disposed",
+        provider_code: ctx.equipment.owner_code, receiver_code: ctx.equipment.owner_code, action: "consume", is_reversal: false, event: "equipment_disposed",
       },
     },
   }),

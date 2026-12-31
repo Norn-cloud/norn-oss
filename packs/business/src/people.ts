@@ -745,7 +745,7 @@ export const payRun = Norn.action(business, {
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: ctx.input.method, occurred_at: E.orElse(ctx.input.occurred_at, ctx.now),
         quantity: ctx.payout.quantity, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: false, allocated: E.round(ctx.payout.quantity, 2, "half_even"), source_ref: ctx.input.source_ref,
-        shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        account_code: ctx.account.resource_code, closed_code: "", is_fee: false, may_be_debt: false, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
       },
       allocation: { kind: "payment", purpose: "wages", payment: ctx.payment, currency: ctx.payout.currency_code, code: ctx.input.code, amount: E.max(ctx.payout.quantity, E.dec("0.000001")), payment_code: ctx.input.code, run_code: ctx.run.code, slip_code: "", happened_at: E.orElse(ctx.input.occurred_at, ctx.now), released: false, recorded_by: ctx.actor.id },
     },
@@ -778,7 +778,7 @@ export const paySlip = Norn.action(business, {
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: ctx.input.method, occurred_at: E.orElse(ctx.input.occurred_at, ctx.now),
         quantity: ctx.payout.quantity, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: false, allocated: E.round(ctx.payout.quantity, 2, "half_even"), source_ref: ctx.input.source_ref,
-        shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: ctx.slip.code, is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        account_code: ctx.account.resource_code, closed_code: "", is_fee: false, may_be_debt: false, claim_code: ctx.slip.code, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
       },
       allocation: { kind: "payment", purpose: "wages", payment: ctx.payment, currency: ctx.payout.currency_code, code: ctx.input.code, amount: E.max(ctx.payout.quantity, E.dec("0.000001")), payment_code: ctx.input.code, run_code: ctx.run.code, slip_code: ctx.slip.code, happened_at: E.orElse(ctx.input.occurred_at, ctx.now), released: false, recorded_by: ctx.actor.id },
     },
@@ -812,7 +812,7 @@ export const paySlipAtTill = Norn.action(business, {
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: "cash", occurred_at: ctx.now,
         quantity: ctx.payout.quantity, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: false, allocated: E.round(ctx.payout.quantity, 2, "half_even"), source_ref: ctx.input.code,
-        shift_code: ctx.shift.code, confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: ctx.slip.code, is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
+        shift_code: ctx.shift.code, account_code: ctx.account.resource_code, closed_code: "", is_fee: false, may_be_debt: false, claim_code: ctx.slip.code, is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
       },
       allocation: { kind: "payment", purpose: "wages", payment: ctx.payment, currency: ctx.payout.currency_code, code: ctx.input.code, amount: E.max(ctx.payout.quantity, E.dec("0.000001")), payment_code: ctx.input.code, run_code: ctx.run.code, slip_code: ctx.slip.code, happened_at: ctx.now, released: false, recorded_by: ctx.actor.id },
     },
@@ -827,11 +827,11 @@ export const undoSlipPayment = Norn.action(business, {
   refusal: [BankConfirmed, MissingValue, Inactive, RunNotOpen, NotTheTotal, WrongParties, ShiftOpen, TooMuchMoney],
   decide: ctx => ({
     refuse: [
-      Norn.refuseIf(ctx.payment.confirmed_by !== "", BankConfirmed),
+      Norn.refuseIf(E.orElse(ctx.payment.confirmed_by, "") !== "", BankConfirmed),
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.source_ref)) === 0, MissingValue),
       Norn.refuseIf(!ctx.account.active, Inactive),
       Norn.refuseIf((ctx.run.status !== "approved" && ctx.run.status !== "paid") || ctx.allocation.run_code !== ctx.run.code, RunNotOpen),
-      Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "wages" || ctx.allocation.payment_code !== ctx.payment.code || ctx.allocation.slip_code !== ctx.slip.code || ctx.slip.run_code !== ctx.run.code || ctx.slip.settled_by !== ctx.payment.code || ctx.payment.paired_code !== "", NotTheTotal),
+      Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "wages" || ctx.allocation.payment_code !== ctx.payment.code || ctx.allocation.slip_code !== ctx.slip.code || ctx.slip.run_code !== ctx.run.code || ctx.slip.settled_by !== ctx.payment.code || E.orElse(ctx.payment.paired_code, "") !== "", NotTheTotal),
       Norn.refuseIf(ctx.account.resource_code !== ctx.payment.account_code || ctx.payment.reversed || ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code, WrongParties),
       Norn.refuseIf(ctx.account.kind === "till", ShiftOpen),
       Norn.refuseIf(ctx.account.quantity + ctx.payment.quantity > E.dec("1000000000.000000"), TooMuchMoney),
@@ -845,7 +845,7 @@ export const undoSlipPayment = Norn.action(business, {
       reversal: {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.account, reverses: ctx.payment, code: ctx.input.code, action: "transfer_ownership", incoming: true, method: ctx.payment.method, occurred_at: ctx.now,
         quantity: ctx.payment.quantity, currency: ctx.payment.currency, currency_code: ctx.payment.currency_code, is_refund: ctx.payment.is_refund, allocated: E.dec("0.00"), source_ref: ctx.input.source_ref,
-        shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: "", is_reversal: true, reverses_code: ctx.payment.code, reversed: false, recorded_by: ctx.actor.id,
+        account_code: ctx.account.resource_code, closed_code: "", is_fee: false, may_be_debt: false, is_reversal: true, reverses_code: ctx.payment.code, reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -862,7 +862,7 @@ export const undoSlipPaymentAtTill = Norn.action(business, {
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.source_ref)) === 0, MissingValue),
       Norn.refuseIf(!ctx.account.active, Inactive),
       Norn.refuseIf((ctx.run.status !== "approved" && ctx.run.status !== "paid") || ctx.allocation.run_code !== ctx.run.code, RunNotOpen),
-      Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "wages" || ctx.allocation.payment_code !== ctx.payment.code || ctx.allocation.slip_code !== ctx.slip.code || ctx.slip.run_code !== ctx.run.code || ctx.slip.settled_by !== ctx.payment.code || ctx.payment.paired_code !== "", NotTheTotal),
+      Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "wages" || ctx.allocation.payment_code !== ctx.payment.code || ctx.allocation.slip_code !== ctx.slip.code || ctx.slip.run_code !== ctx.run.code || ctx.slip.settled_by !== ctx.payment.code || E.orElse(ctx.payment.paired_code, "") !== "", NotTheTotal),
       Norn.refuseIf(ctx.account.resource_code !== ctx.payment.account_code || ctx.payment.reversed || ctx.provider.code !== ctx.payment.provider.code || ctx.receiver.code !== ctx.payment.receiver.code, WrongParties),
       Norn.refuseIf(ctx.shift.status !== "open" || ctx.shift.account_code !== ctx.payment.account_code, ShiftNotOpen),
       Norn.refuseIf(Norn.declassify(ctx.shift.expected + ctx.payment.quantity > E.dec("1000000000.00"), "business.blind_count", "till_limit"), TooMuchMoney),
@@ -876,7 +876,7 @@ export const undoSlipPaymentAtTill = Norn.action(business, {
       reversal: {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.account, reverses: ctx.payment, code: ctx.input.code, action: "transfer_ownership", incoming: true, method: ctx.payment.method, occurred_at: ctx.now,
         quantity: ctx.payment.quantity, currency: ctx.payment.currency, currency_code: ctx.payment.currency_code, is_refund: ctx.payment.is_refund, allocated: E.dec("0.00"), source_ref: ctx.input.source_ref,
-        shift_code: ctx.shift.code, confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: "", is_reversal: true, reverses_code: ctx.payment.code, reversed: false, recorded_by: ctx.actor.id,
+        shift_code: ctx.shift.code, account_code: ctx.account.resource_code, closed_code: "", is_fee: false, may_be_debt: false, is_reversal: true, reverses_code: ctx.payment.code, reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -890,7 +890,7 @@ export const undoRunPayment = Norn.action(business, {
   refusal: [BankConfirmed, MissingValue, Inactive, RunNotOpen, NotTheTotal, WrongParties, ShiftOpen, TooMuchMoney],
   decide: ctx => ({
     refuse: [
-      Norn.refuseIf(ctx.payment.confirmed_by !== "", BankConfirmed),
+      Norn.refuseIf(E.orElse(ctx.payment.confirmed_by, "") !== "", BankConfirmed),
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.source_ref)) === 0, MissingValue),
       Norn.refuseIf(!ctx.account.active, Inactive),
       Norn.refuseIf((ctx.run.status !== "approved" && ctx.run.status !== "paid") || ctx.allocation.run_code !== ctx.run.code, RunNotOpen),
@@ -907,7 +907,7 @@ export const undoRunPayment = Norn.action(business, {
       reversal: {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.account, reverses: ctx.payment, code: ctx.input.code, action: "transfer_ownership", incoming: true, method: ctx.payment.method, occurred_at: ctx.now,
         quantity: ctx.payment.quantity, currency: ctx.payment.currency, currency_code: ctx.payment.currency_code, is_refund: ctx.payment.is_refund, allocated: E.dec("0.00"), source_ref: ctx.input.source_ref,
-        shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: "", is_reversal: true, reverses_code: ctx.payment.code, reversed: false, recorded_by: ctx.actor.id,
+        account_code: ctx.account.resource_code, closed_code: "", is_fee: false, may_be_debt: false, is_reversal: true, reverses_code: ctx.payment.code, reversed: false, recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -946,8 +946,7 @@ export const statePay = Norn.action(business, {
     ],
     write: { period: { pay_open: ctx.input.part === "gross" ? E.max(ctx.period.pay_open - 1, 0) : ctx.period.pay_open }, run: { touched: true }, value: {
       observation_id: ctx.run.code, source_system: "pay", source_record: ctx.run.code, occurred_at: ctx.run.period.starts_at, observed_at: ctx.now, observable_property: "pay_total",
-      payload_digest: ctx.input.evidence, amount: E.round(ctx.input.amount, 6, "half_even"), currency_code: ctx.run.currency_code, stated_by: ctx.actor.id, owner_code: ctx.run.employer_code, item_code: "",
-      provider_code: ctx.run.employer_code, receiver_code: ctx.run.employer_code, action: "consume", is_reversal: false, reverses_code: "", event: E.if(ctx.input.part === "gross", "pay_earned", E.if(ctx.input.part === "tax", "pay_tax", E.if(ctx.input.part === "insurance", "pay_insurance",
+      payload_digest: ctx.input.evidence, amount: E.round(ctx.input.amount, 6, "half_even"), currency_code: ctx.run.currency_code, stated_by: ctx.actor.id, owner_code: ctx.run.employer_code, provider_code: ctx.run.employer_code, receiver_code: ctx.run.employer_code, action: "consume", is_reversal: false, event: E.if(ctx.input.part === "gross", "pay_earned", E.if(ctx.input.part === "tax", "pay_tax", E.if(ctx.input.part === "insurance", "pay_insurance",
         E.if(ctx.input.part === "other", "pay_other_withheld", E.if(ctx.input.part === "advances", "advance_taken_back", "employer_insurance"))))),
     } },
   }),

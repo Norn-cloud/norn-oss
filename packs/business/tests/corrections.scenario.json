@@ -591,8 +591,8 @@
     "ok": true,
     "fields": {
      "is_reversal": true,
-     "order_code": "",
-     "line_code": ""
+     "order_code": null,
+     "line_code": null
     }
    }
   },

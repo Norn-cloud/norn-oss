@@ -380,12 +380,12 @@ export const applyPayment = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
-      Norn.refuseIf((ctx.payment.provider.keeps_books && ctx.payment.receiver.keeps_books && (!ctx.payment.incoming || ctx.payment.paired_code === "") && ctx.payment.method !== "stored_value"), NotPaired),
+      Norn.refuseIf((ctx.payment.provider.keeps_books && ctx.payment.receiver.keeps_books && (!ctx.payment.incoming || E.orElse(ctx.payment.paired_code, "") === "") && ctx.payment.method !== "stored_value"), NotPaired),
       Norn.refuseIf(ctx.invoice.status !== "issued" || ctx.payment.reversed || ctx.payment.is_reversal ||
         ctx.payment.is_refund !== (ctx.invoice.kind === "credit_note"), NotUsable),
       Norn.refuseIf(ctx.payment.provider.code !== ctx.invoice.debtor.code || ctx.payment.receiver.code !== ctx.invoice.creditor.code ||
         ctx.payment.currency_code !== ctx.invoice.currency_code, PartiesDiffer),
-      Norn.refuseIf(ctx.payment.order_code !== "" && ctx.payment.order_code !== ctx.invoice.order_code, PaysAnotherOrder),
+      Norn.refuseIf(E.orElse(ctx.payment.order_code, "") !== "" && E.orElse(ctx.payment.order_code, "") !== ctx.invoice.order_code, PaysAnotherOrder),
       Norn.refuseIf(ctx.payment.allocated + ctx.input.amount > ctx.payment.quantity || ctx.invoice.settled_amount + ctx.input.amount > ctx.invoice.amount, MoreThanOpen),
     ],
     write: {
@@ -430,8 +430,8 @@ export const applyRefund = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue),
-      Norn.refuseIf((ctx.payment.provider.keeps_books && ctx.payment.receiver.keeps_books && (!ctx.payment.incoming || ctx.payment.paired_code === "") && ctx.payment.method !== "stored_value") || (ctx.refund.provider.keeps_books && ctx.refund.receiver.keeps_books && (!ctx.refund.incoming || ctx.refund.paired_code === "") && ctx.refund.method !== "stored_value"), NotPaired),
-      Norn.refuseIf(ctx.payment.order_code !== "", PaysAnotherOrder),
+      Norn.refuseIf((ctx.payment.provider.keeps_books && ctx.payment.receiver.keeps_books && (!ctx.payment.incoming || E.orElse(ctx.payment.paired_code, "") === "") && ctx.payment.method !== "stored_value") || (ctx.refund.provider.keeps_books && ctx.refund.receiver.keeps_books && (!ctx.refund.incoming || E.orElse(ctx.refund.paired_code, "") === "") && ctx.refund.method !== "stored_value"), NotPaired),
+      Norn.refuseIf(E.orElse(ctx.payment.order_code, "") !== "", PaysAnotherOrder),
       Norn.refuseIf(ctx.payment.reversed || ctx.payment.is_reversal || ctx.refund.reversed || ctx.refund.is_reversal || ctx.payment.is_refund || !ctx.refund.is_refund, NotUsable),
       Norn.refuseIf(ctx.payment.provider.code !== ctx.refund.receiver.code || ctx.payment.receiver.code !== ctx.refund.provider.code ||
         ctx.payment.currency_code !== ctx.input.currency || ctx.refund.currency_code !== ctx.input.currency, PartiesDiffer),
@@ -452,10 +452,10 @@ export const releasePayment = Norn.action(business, {
   pins: { allocation: Allocation, payment: Payment, invoice: Invoice },
   refusal: [NotUsable, CardsOut],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "settle" || (!ctx.payment.incoming && ((ctx.payment.is_refund && ctx.payment.claim_code !== "") || ctx.payment.paired_code !== "")) || (ctx.payment.method === "stored_value" && !ctx.payment.incoming), NotUsable), Norn.refuseIf(ctx.invoice.settled_amount - ctx.allocation.amount < ctx.invoice.cards_value, CardsOut)],
+    refuse: [Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "settle" || (!ctx.payment.incoming && ((ctx.payment.is_refund && E.orElse(ctx.payment.claim_code, "") !== "") || E.orElse(ctx.payment.paired_code, "") !== "")) || (ctx.payment.method === "stored_value" && !ctx.payment.incoming), NotUsable), Norn.refuseIf(ctx.invoice.settled_amount - ctx.allocation.amount < ctx.invoice.cards_value, CardsOut)],
     write: {
       allocation: { released: true, released_by: ctx.actor.id, released_at: ctx.now },
-      payment: { claim_code: "", order_code: ctx.payment.shipment_code === "" ? "" : ctx.payment.order_code, allocated: E.max(E.round(ctx.payment.allocated - ctx.allocation.amount, 2, "half_even"), nothing) },
+      payment: { claim_code: "", order_code: E.orElse(ctx.payment.shipment_code, "") === "" ? "" : E.orElse(ctx.payment.order_code, ""), allocated: E.max(E.round(ctx.payment.allocated - ctx.allocation.amount, 2, "half_even"), nothing) },
       invoice: { settled_amount: E.max(E.round(ctx.invoice.settled_amount - ctx.allocation.amount, 2, "half_even"), nothing) },
     },
   }),
@@ -466,7 +466,7 @@ export const releaseRefund = Norn.action(business, {
   pins: { allocation: Allocation, payment: Payment, refund: Payment },
   refusal: [NotUsable],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "refund" || (!ctx.refund.incoming && (ctx.refund.claim_code !== "" || ctx.refund.paired_code !== "")), NotUsable)],
+    refuse: [Norn.refuseIf(ctx.allocation.released || ctx.allocation.purpose !== "refund" || (!ctx.refund.incoming && (E.orElse(ctx.refund.claim_code, "") !== "" || E.orElse(ctx.refund.paired_code, "") !== "")), NotUsable)],
     write: {
       allocation: { released: true, released_by: ctx.actor.id, released_at: ctx.now },
       payment: { allocated: E.max(E.round(ctx.payment.allocated - ctx.allocation.amount, 2, "half_even"), nothing) },

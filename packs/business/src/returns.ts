@@ -122,7 +122,7 @@ export const receiveReturn = Norn.action(business, {
         Norn.refuseIf(ctx.goods_return.status !== "promised" || ctx.goods_return.kind !== "sale", ReturnNotOpen),
         Norn.refuseIf(ctx.goods_return.buyer_holds, BuyerHolds),
         Norn.refuseIf(ctx.goods_return.sent && ctx.goods_return.accepted + ctx.input.quantity !== ctx.goods_return.quantity, AlreadySent),
-        Norn.refuseIf(ctx.line.row_id !== ctx.goods_return.line_code || ctx.original.line_code !== ctx.line.row_id || ctx.original.order_code !== ctx.goods_return.order_code || ctx.original.is_reversal || ctx.original.reason !== "sale" || ctx.original.owner_code !== ctx.receiver.code || ctx.original.item_code !== ctx.goods_return.item_code ||
+        Norn.refuseIf(ctx.line.row_id !== ctx.goods_return.line_code || E.orElse(ctx.original.line_code, "") !== ctx.line.row_id || E.orElse(ctx.original.order_code, "") !== ctx.goods_return.order_code || ctx.original.is_reversal || ctx.original.reason !== "sale" || ctx.original.owner_code !== ctx.receiver.code || ctx.original.item_code !== ctx.goods_return.item_code ||
           ctx.original.incoming || ctx.original.reversed || ctx.stock.item.code !== ctx.goods_return.item_code || ctx.stock.owner.code !== ctx.receiver.code ||
           ctx.stock.cost_currency !== ctx.original.cost_currency || ctx.provider.code !== ctx.goods_return.provider.code || ctx.receiver.code !== ctx.goods_return.receiver.code, LineMismatch),
         Norn.refuseIf(ctx.goods_return.accepted + ctx.input.quantity > ctx.goods_return.quantity || ctx.original.returned + ctx.input.quantity > ctx.original.quantity, NotReturnable),
@@ -138,7 +138,7 @@ export const receiveReturn = Norn.action(business, {
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, code: ctx.input.code, action: "transfer_ownership", reason: "customer_return",
           incoming: true, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.quantity, unit: ctx.stock.unit, moved_cost: back, cost_currency: ctx.stock.cost_currency,
-          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: "", weight: zero, order_code: ctx.goods_return.order_code, line_code: ctx.goods_return.line_code, shipment_code: "", recorded_by: ctx.actor.id,
+          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, returned: zero, returned_cost: zero, weight: zero, order_code: ctx.goods_return.order_code, line_code: ctx.goods_return.line_code, recorded_by: ctx.actor.id,
         },
       },
     }
@@ -160,7 +160,7 @@ export const receiveReturnPart = Norn.action(business, {
         Norn.refuseIf(ctx.goods_return.status !== "promised" || ctx.goods_return.kind !== "sale", ReturnNotOpen),
         Norn.refuseIf(ctx.goods_return.buyer_holds, BuyerHolds),
         Norn.refuseIf(!ctx.goods_return.sent || ctx.goods_return.accepted + ctx.input.quantity >= ctx.goods_return.quantity, NotAPart),
-        Norn.refuseIf(ctx.line.row_id !== ctx.goods_return.line_code || ctx.original.line_code !== ctx.line.row_id || ctx.original.order_code !== ctx.goods_return.order_code || ctx.original.is_reversal || ctx.original.reason !== "sale" || ctx.original.owner_code !== ctx.receiver.code || ctx.original.item_code !== ctx.goods_return.item_code ||
+        Norn.refuseIf(ctx.line.row_id !== ctx.goods_return.line_code || E.orElse(ctx.original.line_code, "") !== ctx.line.row_id || E.orElse(ctx.original.order_code, "") !== ctx.goods_return.order_code || ctx.original.is_reversal || ctx.original.reason !== "sale" || ctx.original.owner_code !== ctx.receiver.code || ctx.original.item_code !== ctx.goods_return.item_code ||
           ctx.original.incoming || ctx.original.reversed || ctx.stock.item.code !== ctx.goods_return.item_code || ctx.stock.owner.code !== ctx.receiver.code ||
           ctx.stock.cost_currency !== ctx.original.cost_currency || ctx.provider.code !== ctx.goods_return.provider.code || ctx.receiver.code !== ctx.goods_return.receiver.code, LineMismatch),
         Norn.refuseIf(ctx.goods_return.accepted + ctx.input.quantity > ctx.goods_return.quantity || ctx.original.returned + ctx.input.quantity > ctx.original.quantity, NotReturnable),
@@ -175,7 +175,7 @@ export const receiveReturnPart = Norn.action(business, {
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, code: ctx.input.code, action: "transfer_ownership", reason: "customer_return",
           incoming: true, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.quantity, unit: ctx.stock.unit, moved_cost: back, cost_currency: ctx.stock.cost_currency,
-          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: "", weight: zero, order_code: ctx.goods_return.order_code, line_code: ctx.goods_return.line_code, shipment_code: "", recorded_by: ctx.actor.id,
+          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, returned: zero, returned_cost: zero, weight: zero, order_code: ctx.goods_return.order_code, line_code: ctx.goods_return.line_code, recorded_by: ctx.actor.id,
         },
       },
     }
@@ -208,7 +208,7 @@ export const giveBackSale = Norn.action(business, {
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, code: ctx.input.code, action: "transfer_ownership", reason: "supplier_return",
           incoming: false, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: E.max(back, smallest), unit: ctx.stock.unit, moved_cost: taken, cost_currency: ctx.stock.cost_currency,
-          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: "", weight: zero, order_code: ctx.goods_return.order_code, line_code: ctx.goods_return.line_code, shipment_code: "", recorded_by: ctx.actor.id,
+          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, returned: zero, returned_cost: zero, weight: zero, order_code: ctx.goods_return.order_code, line_code: ctx.goods_return.line_code, recorded_by: ctx.actor.id,
         },
       },
     }
@@ -241,7 +241,7 @@ export const sendReturn = Norn.action(business, {
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, code: ctx.input.code, action: "transfer_ownership", reason: "supplier_return",
           incoming: false, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.quantity, unit: ctx.stock.unit, moved_cost: taken, cost_currency: ctx.stock.cost_currency,
-          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: "", weight: zero, order_code: ctx.goods_return.order_code, line_code: ctx.goods_return.line_code, shipment_code: "", recorded_by: ctx.actor.id,
+          owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reversed: false, returned: zero, returned_cost: zero, weight: zero, order_code: ctx.goods_return.order_code, line_code: ctx.goods_return.line_code, recorded_by: ctx.actor.id,
         },
       },
     }

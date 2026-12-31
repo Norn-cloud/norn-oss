@@ -76,8 +76,8 @@ export const packGoods = Norn.action(business, {
       Norn.refuseIf(ctx.shipment.status !== "packing", ShipmentClosed),
       Norn.refuseIf(ctx.shipment.contents >= 10000, ShipmentClosed),
       Norn.refuseIf(ctx.shipment.packed_by !== ctx.actor.id, NotThePacker),
-      Norn.refuseIf(ctx.movement.order_code !== ctx.shipment.order_code || ctx.movement.reason !== "sale" || ctx.movement.reversed || ctx.movement.is_reversal || ctx.movement.returned > E.dec("0.000000"), NotThisOrder),
-      Norn.refuseIf(ctx.movement.shipment_code !== "", AlreadyPacked),
+      Norn.refuseIf(E.orElse(ctx.movement.order_code, "") !== ctx.shipment.order_code || ctx.movement.reason !== "sale" || ctx.movement.reversed || ctx.movement.is_reversal || ctx.movement.returned > E.dec("0.000000"), NotThisOrder),
+      Norn.refuseIf(E.orElse(ctx.movement.shipment_code, "") !== "", AlreadyPacked),
     ],
     write: { shipment: { contents: E.min(ctx.shipment.contents + 1, 10000) }, movement: { shipment_code: ctx.shipment.code } },
   }),
@@ -91,7 +91,7 @@ export const unpackGoods = Norn.action(business, {
     refuse: [
       Norn.refuseIf(ctx.shipment.status !== "packing" && ctx.shipment.status !== "failed", ShipmentClosed),
       Norn.refuseIf(ctx.shipment.status === "packing" && ctx.shipment.packed_by !== ctx.actor.id, NotThePacker),
-      Norn.refuseIf(ctx.movement.shipment_code !== ctx.shipment.code, NotThisOrder),
+      Norn.refuseIf(E.orElse(ctx.movement.shipment_code, "") !== ctx.shipment.code, NotThisOrder),
     ],
     write: { shipment: { contents: E.max(ctx.shipment.contents - 1, 0) }, movement: { shipment_code: "" } },
   }),
@@ -149,7 +149,7 @@ export const matchCollection = Norn.action(business, {
   decide: ctx => ({
     refuse: [
       Norn.refuseIf(ctx.shipment.status !== "delivered", ShipmentClosed),
-      Norn.refuseIf(ctx.shipment.collected_by !== "" || ctx.shipment.collect_amount === E.dec("0.00") || ctx.payment.shipment_code !== "" || ctx.payment.allocated > E.dec("0.00"), AlreadyCollected),
+      Norn.refuseIf(ctx.shipment.collected_by !== "" || ctx.shipment.collect_amount === E.dec("0.00") || E.orElse(ctx.payment.shipment_code, "") !== "" || ctx.payment.allocated > E.dec("0.00"), AlreadyCollected),
       Norn.refuseIf(ctx.order.code !== ctx.shipment.order_code || !ctx.payment.incoming || ctx.payment.is_refund || ctx.payment.reversed || ctx.payment.is_reversal || ctx.payment.provider.code !== ctx.order.receiver.code ||
         ctx.payment.receiver.code !== ctx.order.provider.code || ctx.payment.quantity !== ctx.shipment.collect_amount || ctx.payment.currency_code !== ctx.shipment.currency, NotThisOrder),
     ],
@@ -162,7 +162,7 @@ export const unmatchCollection = Norn.action(business, {
   pins: { shipment: Shipment, payment: Payment },
   refusal: [NotThisOrder, PaymentUsed],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(ctx.shipment.collected_by === "" || ctx.shipment.collected_by !== ctx.payment.code || ctx.payment.shipment_code !== ctx.shipment.code, NotThisOrder), Norn.refuseIf(ctx.payment.allocated > E.dec("0.00"), PaymentUsed)],
+    refuse: [Norn.refuseIf(ctx.shipment.collected_by === "" || ctx.shipment.collected_by !== ctx.payment.code || E.orElse(ctx.payment.shipment_code, "") !== ctx.shipment.code, NotThisOrder), Norn.refuseIf(ctx.payment.allocated > E.dec("0.00"), PaymentUsed)],
     write: { shipment: { collected_by: "" }, payment: { shipment_code: "", order_code: "" } },
   }),
 })
