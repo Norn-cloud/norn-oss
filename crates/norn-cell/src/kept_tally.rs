@@ -280,14 +280,16 @@ impl Buckets {
             && from.is_none_or(|(at, place)| self.close_if_empty(at, place))
     }
 
-    pub(crate) fn copied_to(&self, lists: &mut Lists) -> Option<Vec<&Bucket>> {
+    pub(crate) fn copied_to(&self, lists: &mut Lists) -> Result<Option<Vec<&Bucket>>, CellError> {
         self.shown
             .iter()
             .enumerate()
             .filter_map(|(at, bucket)| Some((at, bucket.as_deref()?)))
             .map(|(at, bucket)| {
-                lists.copy_from(&self.lists, at)?;
-                (!bucket.unreadable).then_some(bucket)
+                lists
+                    .copy_from(&self.lists, at)
+                    .ok_or(CellError::OutOfRange("kept total"))?;
+                Ok((!bucket.unreadable).then_some(bucket))
             })
             .collect()
     }

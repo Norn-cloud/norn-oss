@@ -67,7 +67,10 @@ impl<E: SqlEngine> HostStore<E> {
                 {
                     continue;
                 }
-                let Some(shown) = buckets.and_then(|buckets| buckets.copied_to(&mut lists)) else {
+                let Some(buckets) = buckets else {
+                    return Ok(None);
+                };
+                let Some(shown) = buckets.copied_to(&mut lists)? else {
                     return Ok(None);
                 };
                 rows.extend(shown.into_iter().map(|bucket| {

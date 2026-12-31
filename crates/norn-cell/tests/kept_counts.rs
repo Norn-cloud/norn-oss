@@ -779,6 +779,12 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         let _counted = desk.same_as_full_count()?;
         desk.finish_counting()?;
     }
+    assert_eq!(desk.store()?.next_turn(), None);
+    NativeEngine::open(&desk.path, Desk::options())?
+        .execute_batch("UPDATE _norn_meta SET value = value")?;
+    assert!(desk.store()?.wants_tally_plans()?);
+    assert!(desk.store()?.next_turn().is_some());
+    desk.finish_counting()?;
     let questions = SHOWN
         .len()
         .saturating_mul(READER_SCOPES.len())

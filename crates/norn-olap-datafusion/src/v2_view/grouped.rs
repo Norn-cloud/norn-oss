@@ -381,13 +381,14 @@ pub fn query_kept_view(
         groups.insert(Vec::new(), KeptGroup::new(view)?);
     }
     for row in rows {
-        match groups.entry(group_key(view, &row)) {
+        let key = group_key(view, &row);
+        if groups.len() >= retention_limit && !groups.contains_key(&key) {
+            return Err(ViewError::GroupLimit);
+        }
+        match groups.entry(key) {
             Entry::Occupied(entry) => entry.into_mut().push(view, row)?,
             Entry::Vacant(entry) => entry.insert(KeptGroup::new(view)?).push(view, row)?,
         }
-    }
-    if groups.len() > retention_limit {
-        return Err(ViewError::GroupLimit);
     }
     let groups = groups
         .into_iter()

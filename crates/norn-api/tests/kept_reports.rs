@@ -293,6 +293,19 @@ struct Trouble {
     outside: bool,
 }
 
+#[cfg(feature = "scenario-harness")]
+fn limited<E: SqlEngine>(mut runtime: CellRuntime<E>, limit: Option<u32>) -> CellRuntime<E> {
+    if let Some(limit) = limit {
+        runtime.scan_at_most(limit);
+    }
+    runtime
+}
+
+#[cfg(not(feature = "scenario-harness"))]
+fn limited<E: SqlEngine>(runtime: CellRuntime<E>, _: Option<u32>) -> CellRuntime<E> {
+    runtime
+}
+
 fn check(items: &[Item], tools: Tools, trouble: Trouble) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("shelf.sqlite");
@@ -307,12 +320,10 @@ fn check(items: &[Item], tools: Tools, trouble: Trouble) -> Result<(), Failure> 
         base_artifacts: &[],
         app_artifacts: &[],
     };
-    let mut runtime =
+    let runtime =
         CellRuntime::open_engine(engine, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs, None)
             .map_err(|error| format!("{error:?}"))?;
-    if let Some(limit) = trouble.limit {
-        runtime.scan_at_most(limit);
-    }
+    let runtime = limited(runtime, trouble.limit);
     let answers = || {
         let mut answers = Vec::new();
         for role in ROLES {
