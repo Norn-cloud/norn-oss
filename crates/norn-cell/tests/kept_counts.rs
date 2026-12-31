@@ -35,11 +35,11 @@ use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, install_input, put_row, writes_batch};
 
-type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
-const PAPER: &str = "desk.Paper";
-const MEMO: &str = "desk.Memo";
-const SOURCE: &str = "desk.Source";
+pub(super) const PAPER: &str = "desk.Paper";
+pub(super) const MEMO: &str = "desk.Memo";
+pub(super) const SOURCE: &str = "desk.Source";
 const FILED: &str = "desk.Filed";
 const TYPES: [&str; 3] = [PAPER, MEMO, SOURCE];
 const MARKS: [&str; 2] = ["desk.first", "desk.second"];
@@ -100,6 +100,29 @@ fn record_id(record: usize, accents: bool) -> String {
     format!("r{record:04}{accent}")
 }
 
+fn measures(body: &str) -> Vec<(String, RuntimeValue)> {
+    let size = body.bytes().map(i64::from).sum::<i64>();
+    let signed = if size % 2 == 0 { size } else { -size };
+    let amount = format!(
+        "{}{}.{:02}",
+        if signed < 0 { "-" } else { "" },
+        size / 7,
+        size % 100
+    );
+    let team = ["north", "caf\u{e9}", "cafe\u{301}"]
+        [usize::from(size % 3 == 0) + usize::from(size % 5 == 0)];
+    let all = [
+        ("team", RuntimeValue::from(team)),
+        ("hours", RuntimeValue::from(signed)),
+        ("amount", RuntimeValue::from(amount.as_str())),
+    ];
+    all.into_iter()
+        .zip([4, 5, 7])
+        .filter(|(_, every)| size % every != 0)
+        .map(|((name, value), _)| (name.to_owned(), value))
+        .collect()
+}
+
 fn marking(id: &str) -> Json {
     json!({"id": id, "label": id, "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}})
 }
@@ -110,7 +133,12 @@ fn text(id: &str, markings: &[&str]) -> Json {
 
 fn object_types(added: usize) -> Vec<Json> {
     let code = json!({"id": "code", "type": {"kind": "text"}});
-    let mut paper = vec![code, text("body", &MARKS)];
+    let hours =
+        json!({"id": "hours", "type": {"kind": "integer"}, "constraints": {"nullable": true}});
+    let amount = json!({"id": "amount", "type": {"kind": "decimal", "scale": 2},
+        "constraints": {"nullable": true}});
+    let team = text("team", &[]);
+    let mut paper = vec![code, text("body", &MARKS), team, hours, amount];
     paper.extend((0..added).map(|index| text(&format!("added{index}"), &[])));
     let [first, second] = MARKS;
     vec![
@@ -262,7 +290,8 @@ impl Desk {
         let key = self.id(record);
         let fields = [("code", key.as_str()), ("body", body)];
         let values = fields.map(|(name, value)| (name.to_owned(), RuntimeValue::from(value)));
-        put_row(Self::kind(record), key.clone(), BTreeMap::from(values))
+        let values = values.into_iter().chain(measures(body)).collect();
+        put_row(Self::kind(record), key.clone(), values)
     }
 
     fn batch(&mut self, writes: Vec<FactWriteRow>) -> CommitBatch {
@@ -480,6 +509,7 @@ impl Desk {
     }
 
     fn count_some(&mut self, tc: &TestCase) -> Outcome<()> {
+        super::kept_tallies::drawn_fill(self.store()?, tc)?;
         for _ in 0..draw(tc, 1..4_usize) {
             if self.accents {
                 let now = self.clock;
@@ -515,6 +545,7 @@ impl Desk {
     }
 
     fn finish_counting(&mut self) -> Outcome<()> {
+        super::kept_tallies::fill(self.store()?)?;
         if self.accents {
             return self.count_all();
         }
@@ -622,6 +653,9 @@ impl Desk {
                     roles,
                     declassifications: BTreeSet::new(),
                 });
+                if scope == SCOPE {
+                    super::kept_tallies::same_as_full_scan(store, (&authority, &reveals))?;
+                }
                 for (object_type, rows) in &saved {
                     let rows = rows.iter().collect::<Vec<_>>();
                     let mut classified = None;

@@ -1,0 +1,686 @@
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use norn_core::bucket_sums::{BucketSum, Placed, Totals, joined_buckets, new_bucket, write_record};
+use norn_core::{Dec, persisted::rescale};
+use norn_ir::{RuntimeObject, RuntimeValue};
+use serde::Serialize;
+
+use crate::count_groups::{CountedAt, counted_after_commit, counted_now};
+use crate::engine::SqlEngine;
+use crate::error::CellError;
+use crate::kept_count::{RecordGroup, counted_type, written_records};
+use crate::read::{ClassifiedRecord, HostReader};
+use crate::store::CommitBatch;
+use crate::{HostStore, MAIN_WORLD, ObjectRecord};
+
+const FILL_WINDOW: usize = 128;
+const BUCKETS_PER_GROUP: usize = if cfg!(test) { 6 } else { 512 };
+const BUCKETS: usize = 65_536;
+const TALLIES_PER_TYPE: usize = 16;
+const TALLIES: usize = 64;
+const NAME_BYTES: usize = 1_024;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TallyPlan {
+    pub object_type: String,
+    pub keys: BTreeSet<String>,
+    pub sums: BTreeMap<String, Option<u8>>,
+    pub marked: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct Bucket {
+    pub(crate) values: RuntimeObject,
+    pub(crate) markings: BTreeMap<String, Vec<String>>,
+    pub(crate) unreadable: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Lists {
+    records: Vec<BucketSum>,
+    sums: BTreeMap<String, Vec<BucketSum>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Buckets {
+    names: BTreeMap<String, usize>,
+    buckets: Vec<Bucket>,
+    free: Vec<usize>,
+    lists: Lists,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Kept {
+    groups: BTreeMap<Arc<RecordGroup>, Option<Arc<Buckets>>>,
+    size: usize,
+    room: usize,
+}
+
+struct Seen {
+    record: ObjectRecord,
+    group: RecordGroup,
+    markings: BTreeMap<String, Vec<String>>,
+}
+
+type SeenRecords = BTreeMap<String, Seen>;
+type Moves = Vec<(Option<Seen>, Option<Seen>)>;
+
+struct Place {
+    group: RecordGroup,
+    name: Option<String>,
+    bucket: Bucket,
+    amounts: BTreeMap<String, Option<i128>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Filled {
+    Until(Option<String>),
+    All,
+}
+
+#[derive(Debug)]
+struct Root {
+    tallies: BTreeMap<Arc<TallyPlan>, Arc<Kept>>,
+    filled: Filled,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct KeptTallies {
+    external: Option<u64>,
+    rules: String,
+    at: Option<CountedAt>,
+    planned: bool,
+    roots: BTreeMap<String, Root>,
+}
+
+pub(crate) struct Before {
+    records: BTreeMap<String, (BTreeSet<String>, SeenRecords)>,
+    at: CountedAt,
+}
+
+pub(crate) struct After {
+    moves: BTreeMap<String, Moves>,
+    at: CountedAt,
+}
+
+fn amount(value: Option<&RuntimeValue>, scale: Option<u8>) -> Result<Option<i128>, ()> {
+    let Some(value) = value.filter(|value| **value != RuntimeValue::Null) else {
+        return Ok(None);
+    };
+    match scale {
+        None => value.as_i64().map(i128::from),
+        Some(scale) => value
+            .as_decimal()
+            .and_then(|value| Dec::parse(&value.to_string()))
+            .and_then(|value| rescale(value, scale))
+            .map(Dec::mantissa),
+    }
+    .map(Some)
+    .ok_or(())
+}
+
+impl TallyPlan {
+    fn place(&self, seen: &Seen) -> Place {
+        let read = self
+            .sums
+            .iter()
+            .map(|(name, scale)| {
+                amount(seen.record.values.get(name), *scale).map(|amount| (name.clone(), amount))
+            })
+            .collect::<Result<BTreeMap<_, _>, ()>>();
+        let bucket = Bucket {
+            values: self
+                .keys
+                .iter()
+                .filter_map(|name| Some((name.clone(), seen.record.values.get(name)?.clone())))
+                .collect(),
+            markings: seen
+                .markings
+                .iter()
+                .filter(|(name, ids)| !ids.is_empty() && self.marked.contains(*name))
+                .map(|(name, ids)| (name.clone(), ids.clone()))
+                .collect(),
+            unreadable: read.is_err(),
+        };
+        Place {
+            group: seen.group.clone(),
+            name: serde_json::to_string(&bucket)
+                .ok()
+                .filter(|name| name.len() <= NAME_BYTES),
+            bucket,
+            amounts: read.unwrap_or_default(),
+        }
+    }
+}
+
+impl Place {
+    fn at(&self, bucket: usize, property: Option<&str>) -> Placed {
+        Placed {
+            bucket,
+            value: property.and_then(|name| self.amounts.get(name).copied().flatten()),
+        }
+    }
+}
+
+impl Lists {
+    pub(crate) fn new(plan: &TallyPlan) -> Self {
+        let names = plan.sums.keys().cloned();
+        Self {
+            records: Vec::new(),
+            sums: names.map(|name| (name, Vec::new())).collect(),
+        }
+    }
+
+    pub(crate) fn total(&self, property: Option<&str>, at: &[usize]) -> Option<Totals> {
+        let kept = match property {
+            None => &self.records,
+            Some(name) => self.sums.get(name)?,
+        };
+        joined_buckets(kept, at).map(BucketSum::totals)
+    }
+
+    fn opened(&mut self) -> Option<usize> {
+        let at = new_bucket(&mut self.records);
+        self.sums
+            .values_mut()
+            .all(|sums| new_bucket(sums) == at)
+            .then_some(at)
+    }
+
+    fn write(&mut self, from: Option<(usize, &Place)>, into: Option<(usize, &Place)>) -> bool {
+        let placed = |found: Option<(usize, &Place)>, property: Option<&str>| {
+            found.map(|(at, place)| place.at(at, property))
+        };
+        write_record(&mut self.records, placed(from, None), placed(into, None))
+            && self.sums.iter_mut().all(|(name, sums)| {
+                write_record(sums, placed(from, Some(name)), placed(into, Some(name)))
+            })
+    }
+
+    fn copy_from(&mut self, other: &Self, at: usize) -> Option<()> {
+        self.records.push(*other.records.get(at)?);
+        for (name, sums) in &mut self.sums {
+            sums.push(*other.sums.get(name)?.get(at)?);
+        }
+        Some(())
+    }
+}
+
+impl Buckets {
+    fn find(&self, place: &Place) -> Option<usize> {
+        self.names.get(place.name.as_ref()?).copied()
+    }
+
+    fn takes(&self, place: &Place, room: bool) -> bool {
+        match self.find(place) {
+            Some(at) => self.buckets.get(at) == Some(&place.bucket),
+            None => place.name.is_some() && room && self.names.len() < BUCKETS_PER_GROUP,
+        }
+    }
+
+    fn opened(&mut self, place: &Place) -> Option<usize> {
+        if let Some(at) = self.find(place) {
+            return Some(at);
+        }
+        let at = if let Some(at) = self.free.pop() {
+            at
+        } else {
+            self.buckets.push(Bucket::default());
+            self.lists.opened()?
+        };
+        *self.buckets.get_mut(at)? = place.bucket.clone();
+        self.names.insert(place.name.clone()?, at);
+        Some(at)
+    }
+
+    fn close_if_empty(&mut self, at: usize, place: &Place) -> bool {
+        let empty = |kept: &Vec<BucketSum>| kept.get(at) == Some(&BucketSum::default());
+        if !empty(&self.lists.records) {
+            return true;
+        }
+        if let (true, Some(name), Some(bucket)) = (
+            self.lists.sums.values().all(empty),
+            &place.name,
+            self.buckets.get_mut(at),
+        ) {
+            self.names.remove(name);
+            *bucket = Bucket::default();
+            self.free.push(at);
+            return true;
+        }
+        false
+    }
+
+    fn write(&mut self, before: Option<&Place>, after: Option<&Place>) -> bool {
+        let from = before.map(|place| (self.find(place), place));
+        let into = after.map(|place| (self.opened(place), place));
+        let (from, into) = match (from, into) {
+            (Some((None, _)), _) | (_, Some((None, _))) => return false,
+            (from, into) => {
+                let found = |(at, place): (Option<usize>, _)| at.map(|at| (at, place));
+                (from.and_then(found), into.and_then(found))
+            }
+        };
+        self.lists.write(from, into)
+            && from.is_none_or(|(at, place)| self.close_if_empty(at, place))
+    }
+
+    pub(crate) fn copied_to(&self, lists: &mut Lists) -> Option<Vec<&Bucket>> {
+        self.names
+            .values()
+            .map(|at| {
+                let bucket = self.buckets.get(*at)?;
+                lists.copy_from(&self.lists, *at)?;
+                (!bucket.unreadable).then_some(bucket)
+            })
+            .collect()
+    }
+}
+
+impl Kept {
+    pub(crate) fn groups(&self) -> impl Iterator<Item = (&RecordGroup, Option<&Buckets>)> {
+        self.groups
+            .iter()
+            .map(|(group, buckets)| (group.as_ref(), buckets.as_deref()))
+    }
+
+    fn write(&mut self, plan: &TallyPlan, before: Option<&Place>, after: Option<&Place>) -> bool {
+        match (before, after) {
+            (Some(old), Some(new)) if old.group == new.group => {
+                self.write_in(plan, &new.group, before, after)
+            }
+            _ => {
+                before.is_none_or(|place| self.write_in(plan, &place.group, before, None))
+                    && after.is_none_or(|place| self.write_in(plan, &place.group, None, after))
+            }
+        }
+    }
+
+    fn write_in(
+        &mut self,
+        plan: &TallyPlan,
+        group: &RecordGroup,
+        before: Option<&Place>,
+        after: Option<&Place>,
+    ) -> bool {
+        if !self.groups.contains_key(group) {
+            let empty = Buckets {
+                names: BTreeMap::new(),
+                buckets: Vec::new(),
+                free: Vec::new(),
+                lists: Lists::new(plan),
+            };
+            self.groups
+                .insert(Arc::new(group.clone()), Some(Arc::new(empty)));
+        }
+        let Some(Some(kept)) = self.groups.get_mut(group) else {
+            return true;
+        };
+        let others = self.size.saturating_sub(kept.names.len());
+        if after.is_some_and(|place| !kept.takes(place, self.size < self.room)) {
+            self.size = others;
+            self.groups.insert(Arc::new(group.clone()), None);
+            return true;
+        }
+        let kept = Arc::make_mut(kept);
+        let written = kept.write(before, after);
+        self.size = others.saturating_add(kept.names.len());
+        if kept.names.is_empty() {
+            self.groups.remove(group);
+        }
+        written
+    }
+}
+
+impl Root {
+    fn covers(&self, id: &str) -> bool {
+        match &self.filled {
+            Filled::All => true,
+            Filled::Until(last) => last.as_ref().is_some_and(|last| id <= last.as_str()),
+        }
+    }
+
+    fn write<E: SqlEngine>(
+        &mut self,
+        reader: &HostReader<'_, E>,
+        before: Option<&Seen>,
+        after: Option<&Seen>,
+    ) -> Result<(), CellError> {
+        for (plan, kept) in &mut self.tallies {
+            let place = |seen: Option<&Seen>| {
+                seen.filter(|seen| {
+                    reader
+                        .model()
+                        .is_a(&seen.group.object_type, &plan.object_type)
+                })
+                .map(|seen| plan.place(seen))
+            };
+            let (before, after) = (place(before), place(after));
+            if (before.is_some() || after.is_some())
+                && !Arc::make_mut(kept).write(plan, before.as_ref(), after.as_ref())
+            {
+                return Err(CellError::OutOfRange("kept total"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl KeptTallies {
+    fn untouched(&self, external: Option<u64>, rules: &str, now: CountedAt) -> bool {
+        external.is_some()
+            && self.external == external
+            && self.rules == rules
+            && self.at.is_some_and(|kept| counted_now(kept, now))
+    }
+
+    fn unfilled(&self) -> Option<(String, Option<String>)> {
+        self.roots
+            .iter()
+            .find_map(|(name, root)| match &root.filled {
+                Filled::Until(last) => Some((name.clone(), last.clone())),
+                Filled::All => None,
+            })
+    }
+}
+
+impl<E: SqlEngine> HostReader<'_, E> {
+    fn seen(&self, records: Vec<ObjectRecord>) -> Result<SeenRecords, CellError> {
+        let found = self
+            .classified_records(MAIN_WORLD, &records.iter().collect::<Vec<_>>())?
+            .into_iter()
+            .map(|check| self.seen_as(check))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(records
+            .into_iter()
+            .zip(found)
+            .filter_map(|(record, seen)| {
+                let (group, markings) = seen?;
+                let seen = Seen {
+                    record,
+                    group,
+                    markings,
+                };
+                Some((seen.record.id.clone(), seen))
+            })
+            .collect())
+    }
+
+    fn seen_as(
+        &self,
+        check: ClassifiedRecord<'_>,
+    ) -> Result<Option<(RecordGroup, BTreeMap<String, Vec<String>>)>, CellError> {
+        let Some(fields) = check.markings else {
+            return Ok(None);
+        };
+        let mut markings = check.occurrence;
+        for property in self.identity_properties(&check.record.object_type)? {
+            let Some(ids) = fields.get(&property) else {
+                return Ok(None);
+            };
+            markings.extend(ids.iter().cloned());
+        }
+        let group = RecordGroup {
+            object_type: check.record.object_type.clone(),
+            scope: check.record.scope.clone(),
+            markings,
+        };
+        Ok(Some((group, fields)))
+    }
+
+    fn seen_in(
+        &self,
+        root: &str,
+        ids: &BTreeSet<String>,
+    ) -> Result<(SeenRecords, bool), CellError> {
+        let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+        let stored = self.governed_objects(MAIN_WORLD, root, &ids)?;
+        let records = stored.len();
+        let seen = self.seen(stored)?;
+        let all = seen.len() == records;
+        Ok((seen, all))
+    }
+}
+
+impl<E: SqlEngine> HostStore<E> {
+    fn refresh_kept_tallies(&self, commit: u64) -> Result<CountedAt, CellError> {
+        let external = self.conn.external_data_version()?;
+        let rules = self.counting_rules()?;
+        let now = self.counted_at(commit)?;
+        let untouched = self.kept_tallies.borrow().untouched(external, &rules, now);
+        if !untouched {
+            self.kept_tallies.replace(KeptTallies {
+                external,
+                rules,
+                at: Some(now),
+                ..KeptTallies::default()
+            });
+        }
+        Ok(now)
+    }
+
+    pub fn wants_tally_plans(&self) -> Result<bool, CellError> {
+        let reader = self.served_reader();
+        reader.check_live()?;
+        if self.fork.is_some() || self.conn.external_data_version()?.is_none() {
+            return Ok(false);
+        }
+        self.conn.read_snapshot(|| {
+            self.refresh_kept_tallies(reader.head_commit_seq()?)?;
+            Ok(!self.kept_tallies.borrow().planned)
+        })
+    }
+
+    pub fn plan_tallies(
+        &self,
+        definitions: Option<&(u64, String)>,
+        plans: Vec<TallyPlan>,
+    ) -> Result<(), CellError> {
+        if !self.wants_tally_plans()? {
+            return Ok(());
+        }
+        let reader = self.served_reader();
+        if reader.active_definitions_identity()?.as_ref() != definitions {
+            return Ok(());
+        }
+        let plans = plans
+            .into_iter()
+            .filter(|plan| {
+                counted_type(&plan.object_type) && self.model.has_type(&plan.object_type)
+            })
+            .take(TALLIES)
+            .collect::<BTreeSet<_>>();
+        let room = BUCKETS.checked_div(plans.len()).unwrap_or_default();
+        let mut roots = BTreeMap::<String, Root>::new();
+        for plan in plans {
+            let root = roots
+                .entry(reader.root_type(&plan.object_type)?.to_owned())
+                .or_insert_with(|| Root {
+                    tallies: BTreeMap::new(),
+                    filled: Filled::Until(None),
+                });
+            if root.tallies.len() < TALLIES_PER_TYPE {
+                let kept = Kept {
+                    groups: BTreeMap::new(),
+                    size: 0,
+                    room,
+                };
+                root.tallies.insert(Arc::new(plan), Arc::new(kept));
+            }
+        }
+        let mut kept = self.kept_tallies.borrow_mut();
+        kept.planned = true;
+        kept.roots = roots;
+        Ok(())
+    }
+
+    pub(crate) fn has_unfilled_tallies(&self) -> bool {
+        self.fork.is_none() && self.kept_tallies.borrow().unfilled().is_some()
+    }
+
+    pub(crate) fn fill_next_tallies(&self) -> Result<bool, CellError> {
+        if !self.has_unfilled_tallies() {
+            return Ok(false);
+        }
+        let reader = self.served_reader();
+        reader.check_live()?;
+        self.conn.read_snapshot(|| {
+            self.refresh_kept_tallies(reader.head_commit_seq()?)?;
+            let next = self.kept_tallies.borrow().unfilled();
+            let Some((name, last)) = next else {
+                return Ok(true);
+            };
+            let read = reader
+                .governed_objects_after(MAIN_WORLD, &name, last.as_deref(), FILL_WINDOW)
+                .and_then(|records| {
+                    let last = records.last().map(|record| record.id.clone());
+                    let ended = records.len() < FILL_WINDOW;
+                    Ok((reader.seen(records)?, last, ended))
+                });
+            let mut kept = self.kept_tallies.borrow_mut();
+            let Entry::Occupied(mut root) = kept.roots.entry(name) else {
+                return Ok(true);
+            };
+            let filled = read.and_then(|(seen, last, ended)| {
+                let root = root.get_mut();
+                for record in seen.values() {
+                    root.write(&reader, None, Some(record))?;
+                }
+                root.filled = if ended {
+                    Filled::All
+                } else {
+                    Filled::Until(last)
+                };
+                Ok(())
+            });
+            if let Err(error) = filled {
+                root.remove();
+                self.report_untallied(&error);
+            }
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn tallied_before_write(
+        &self,
+        reader: &HostReader<'_, E>,
+        batch: &CommitBatch,
+        commit: u64,
+    ) -> Option<Before> {
+        if self.fork.is_some() || !self.kept_tallies.borrow().planned {
+            return None;
+        }
+        self.tallied_targets(reader, batch, commit)
+            .map_err(|error| self.report_untallied(&error))
+            .ok()
+    }
+
+    fn tallied_targets(
+        &self,
+        reader: &HostReader<'_, E>,
+        batch: &CommitBatch,
+        commit: u64,
+    ) -> Result<Before, CellError> {
+        let at = self.refresh_kept_tallies(commit)?;
+        let mut touched = BTreeMap::<String, BTreeSet<String>>::new();
+        if batch.world == MAIN_WORLD {
+            let kept = self.kept_tallies.borrow();
+            for (object_type, id) in written_records::<E>(batch) {
+                let root = reader.root_type(object_type)?;
+                if kept.roots.get(root).is_some_and(|state| state.covers(id)) {
+                    touched
+                        .entry(root.to_owned())
+                        .or_default()
+                        .insert(id.to_owned());
+                }
+            }
+        }
+        let records = touched
+            .into_iter()
+            .map(|(root, ids)| {
+                let (seen, true) = reader.seen_in(&root, &ids)? else {
+                    return Err(CellError::OutOfRange("record that was counted"));
+                };
+                Ok((root, (ids, seen)))
+            })
+            .collect::<Result<_, CellError>>()?;
+        Ok(Before { records, at })
+    }
+
+    pub(crate) fn tallied_after_write(
+        &self,
+        reader: &HostReader<'_, E>,
+        before: Before,
+    ) -> Option<After> {
+        let read = |before: Before| -> Result<After, CellError> {
+            let at = counted_after_commit(before.at).ok_or(CellError::OutOfRange("commit_seq"))?;
+            let moves = before
+                .records
+                .into_iter()
+                .map(|(root, (ids, mut old))| {
+                    let (mut new, _all) = reader.seen_in(&root, &ids)?;
+                    let moves = ids
+                        .iter()
+                        .map(|id| (old.remove(id), new.remove(id)))
+                        .collect();
+                    Ok((root, moves))
+                })
+                .collect::<Result<_, CellError>>()?;
+            Ok(After { moves, at })
+        };
+        read(before)
+            .map_err(|error| self.report_untallied(&error))
+            .ok()
+    }
+
+    pub(crate) fn keep_tallies(&self, after: Option<After>) {
+        let reader = self.served_reader();
+        let mut kept = self.kept_tallies.borrow_mut();
+        let Some(after) = after else {
+            *kept = KeptTallies::default();
+            return;
+        };
+        let mut moves = after.moves.into_iter().flat_map(|(name, moves)| {
+            moves
+                .into_iter()
+                .map(move |(before, now)| (name.clone(), before, now))
+        });
+        let written = moves.try_for_each(|(name, before, now)| {
+            kept.roots.get_mut(&name).map_or(Ok(()), |root| {
+                root.write(&reader, before.as_ref(), now.as_ref())
+            })
+        });
+        match written {
+            Ok(()) => kept.at = Some(after.at),
+            Err(error) => {
+                *kept = KeptTallies::default();
+                self.report_untallied(&error);
+            }
+        }
+    }
+
+    pub(crate) fn kept_tally(&self, plan: &TallyPlan) -> Result<Option<Arc<Kept>>, CellError> {
+        let reader = self.served_reader();
+        reader.check_live()?;
+        if self.fork.is_some() || !self.model.has_type(&plan.object_type) {
+            return Ok(None);
+        }
+        self.refresh_kept_tallies(reader.head_commit_seq()?)?;
+        let kept = self.kept_tallies.borrow();
+        Ok(kept
+            .roots
+            .get(reader.root_type(&plan.object_type)?)
+            .filter(|root| root.filled == Filled::All)
+            .and_then(|root| root.tallies.get(plan))
+            .map(Arc::clone))
+    }
+
+    fn report_untallied(&self, error: &CellError) {
+        let _reported = self.enforce_invariant_failed_fmt(
+            "CELL-KEPT-TALLY-1",
+            format_args!("kept totals could not follow the records and start again: {error}"),
+        );
+    }
+}

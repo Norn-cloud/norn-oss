@@ -42,6 +42,8 @@ mod identity;
 pub mod install_backfill;
 pub mod invariant;
 mod kept_count;
+mod kept_tally;
+pub use kept_tally::TallyPlan;
 pub mod lake_store;
 mod link_guard;
 mod link_lineage;

@@ -474,7 +474,7 @@ impl<'a, E: SqlEngine> RowVisibilityCache<'a, E> {
         }
     }
 
-    fn whole_type(&mut self, object_type: &str, scope: &str) -> (bool, bool) {
+    pub(crate) fn whole_type(&mut self, object_type: &str, scope: &str) -> (bool, bool) {
         let every = ObjectRecord {
             object_type: object_type.to_owned(),
             id: norn_cell::compute::ALL_MEMBERS.to_owned(),
@@ -556,6 +556,20 @@ struct QuarantineSummary {
     all_held: bool,
 }
 
+pub(crate) fn reads_whole_types<E: SqlEngine>(
+    host: &DevHost<E>,
+    model: &norn_cell::Model,
+    visibility_cache: &RowVisibilityCache<'_, E>,
+    object_type: &str,
+) -> bool {
+    visibility_cache.uniform_mapping
+        && model
+            .object_types()
+            .map(|definition| definition.name.as_str())
+            .filter(|name| model.is_a(name, object_type))
+            .all(|name| host.authorizer.read_is_row_independent(name))
+}
+
 fn kept_total_within<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -567,14 +581,7 @@ fn kept_total_within<E: SqlEngine>(
         if !reader.model().has_type(object_type) {
             return Err(not_found());
         }
-        let model = reader.model();
-        let row_independent = visibility_cache.uniform_mapping
-            && model
-                .object_types()
-                .map(|definition| definition.name.as_str())
-                .filter(|name| model.is_a(name, object_type))
-                .all(|name| host.authorizer.read_is_row_independent(name));
-        if !row_independent {
+        if !reads_whole_types(host, reader.model(), visibility_cache, object_type) {
             return Ok(TotalState::NotKept);
         }
         let catalog = host.marking_catalog(reader)?;

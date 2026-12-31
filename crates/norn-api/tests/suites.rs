@@ -63,6 +63,8 @@ mod earlier_reads;
 mod host_perimeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod issues;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+mod kept_reports;
 #[cfg(not(target_arch = "wasm32"))]
 mod later_markings;
 mod live_updates;

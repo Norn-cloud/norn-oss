@@ -28,7 +28,7 @@ use crate::snapshot_bus::{
 mod grouped;
 #[path = "v2_view_ifc.rs"]
 mod ifc;
-pub use grouped::PagedView;
+pub use grouped::{KEPT_ROW, KeptTotal, PagedView, query_kept_view};
 pub use ifc::{ClosedParts, closed_parts};
 
 const DECIMAL_PRECISION: u8 = 38;

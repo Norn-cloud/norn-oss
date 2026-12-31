@@ -130,7 +130,7 @@ enum Which<'a> {
     These(&'a BTreeSet<String>),
 }
 
-fn counted_type(name: &str) -> bool {
+pub(crate) fn counted_type(name: &str) -> bool {
     !name.starts_with("norn.")
 }
 
@@ -463,19 +463,23 @@ impl<E: SqlEngine> HostReader<'_, E> {
 }
 
 impl<E: SqlEngine> HostStore<E> {
-    fn counting_rules(&self) -> Result<String, CellError> {
+    pub(crate) fn counting_rules(&self) -> Result<String, CellError> {
         let definitions = HostReader::new(&self.conn, &self.model).active_definitions_identity()?;
         canonical_json(&(self.model.model_hash(), definitions))
+    }
+
+    pub(crate) fn counted_at(&self, commit: u64) -> Result<CountedAt, CellError> {
+        Ok(CountedAt {
+            commit,
+            definitions: active_definition_version(&self.conn)?,
+            storage: crate::engine_release::STORAGE_VERSION,
+        })
     }
 
     fn refresh_kept_counts(&self, commit: u64) -> Result<CountedAt, CellError> {
         let external = self.conn.external_data_version()?;
         let rules = self.counting_rules()?;
-        let now = CountedAt {
-            commit,
-            definitions: active_definition_version(&self.conn)?,
-            storage: crate::engine_release::STORAGE_VERSION,
-        };
+        let now = self.counted_at(commit)?;
         let untouched = self.kept_counts.borrow().untouched(external, &rules, now);
         if !untouched {
             let (roots, saved) = self.saved_counts(now, &rules)?.unwrap_or_default();
@@ -601,18 +605,7 @@ impl<E: SqlEngine> HostStore<E> {
         let mut touched = BTreeMap::<String, BTreeSet<String>>::new();
         if batch.world == MAIN_WORLD {
             let kept = self.kept_counts.borrow();
-            let targets = batch
-                .writes
-                .iter()
-                .map(FactWriteRow::target)
-                .chain(batch.facts.iter().map(Writer::<E>::fact_target))
-                .chain(
-                    batch
-                        .marking_declassifications
-                        .iter()
-                        .map(|change| (change.object_type.as_str(), change.key.as_str())),
-                );
-            for (object_type, id) in targets {
+            for (object_type, id) in written_records::<E>(batch) {
                 let root = reader.root_type(object_type)?;
                 if kept.roots.get(root).is_some_and(|state| state.covers(id)) {
                     touched
@@ -871,6 +864,22 @@ impl<E: SqlEngine> HostStore<E> {
             )
         }))
     }
+}
+
+pub(crate) fn written_records<'b, E: SqlEngine + 'b>(
+    batch: &'b CommitBatch,
+) -> impl Iterator<Item = (&'b str, &'b str)> {
+    batch
+        .writes
+        .iter()
+        .map(FactWriteRow::target)
+        .chain(batch.facts.iter().map(Writer::<E>::fact_target))
+        .chain(
+            batch
+                .marking_declassifications
+                .iter()
+                .map(|change| (change.object_type.as_str(), change.key.as_str())),
+        )
 }
 
 pub(crate) fn permitted_records(groups: impl Iterator<Item = (u64, bool)>) -> Option<u64> {

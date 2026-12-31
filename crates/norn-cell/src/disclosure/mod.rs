@@ -10,6 +10,9 @@ use crate::kept_count::KeptGroups;
 use crate::read::ClassifiedRecord;
 use crate::{CellError, HostReader, HostStore, MAIN_WORLD, MarkingDeclassification, ObjectRecord};
 
+mod tally;
+pub use tally::PermittedTally;
+
 const SCAN_PAGE: usize = 128;
 type MarkingCatalog = BTreeMap<MarkingId, MarkingIr>;
 

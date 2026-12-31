@@ -1,0 +1,272 @@
+use std::cell::Cell;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+
+use hegel::generators as gs;
+use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, LocalCellPacks};
+use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
+use norn_cell::{CellError, ProofStep, StoreOptions};
+use norn_ir::v2::ty::{CoreType, DecimalTy, widest_decimal};
+use norn_ir::{Rounding, RuntimeValue};
+use norn_kernel::{FactExpectation, FactKey, FactVersion};
+use serde_json::{Value, json};
+
+use crate::carried_markings::{EXTENSION, Failure, kept, opened};
+use crate::cell_fixture::{demo_scope, put_row, writes};
+use crate::opened_reports::{ITEM, REVEAL, told};
+use crate::query_support::governed::commit_owned;
+
+const STEPS: usize = 10_000;
+const LABELS: [&str; 4] = ["north", "caf\u{e9}", "cafe\u{301}", ""];
+const REPORTS: [&str; 7] = [
+    "grouped", "total", "teams", "means", "prices", "costs", "cheapest",
+];
+
+struct Watched {
+    inner: NativeEngine,
+    reads: Rc<Cell<usize>>,
+}
+
+impl SqlEngine for Watched {
+    forward_engine_metadata!();
+    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
+        self.inner.execute(sql, params)
+    }
+    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
+        if sql.contains(ITEM) {
+            self.reads.set(self.reads.get().saturating_add(1));
+        }
+        self.inner.query(sql, params)
+    }
+    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
+        self.inner.transaction(f)
+    }
+}
+
+pub(crate) fn fill<E: SqlEngine>(runtime: &CellRuntime<E>) -> Result<(), Failure> {
+    for _ in 0..STEPS {
+        let step = runtime.prove_next_records(Duration::ZERO);
+        if step.map_err(|refusal| refusal.message)? == ProofStep::Rested {
+            return Ok(());
+        }
+    }
+    Err("the totals are not ready".into())
+}
+
+fn column(name: &str, ty: &Value, fun: Option<&str>, property: Option<&str>) -> Value {
+    let mut value = json!({"kind": fun.map_or("field", |_| "aggregate")});
+    if let Some(fun) = fun {
+        value["fun"] = json!(fun);
+    }
+    if let Some(property) = property {
+        value["path"] = json!({"property": property});
+    }
+    json!({"name": name, "ty": ty, "value": value})
+}
+
+fn documents() -> Result<Vec<Value>, Failure> {
+    let mut documents: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/opened_reports.json"))?;
+    let item = documents
+        .iter_mut()
+        .find(|document| document["artifactId"] == json!("shelf.Item.entity"))
+        .ok_or("no item")?;
+    item["payload"]["objectType"]["properties"]
+        .as_array_mut()
+        .ok_or("no properties")?
+        .push(
+            json!({"id": "price", "type": {"kind": "decimal", "scale": 2},
+            "constraints": {"nullable": true, "min": "-1000.00", "max": "1000.00"}}),
+        );
+    let extension = &mut item["payload"]["extensions"][EXTENSION];
+    let price = json!({"kind": "decimal", "scale": 2, "lo": "-1000.00", "hi": "1000.00"});
+    extension["object"]["properties"]["price"] =
+        json!({"type": {"kind": "option", "inner": price}});
+    let views = extension["views"].as_array_mut().ok_or("no views")?;
+    let high = views
+        .iter()
+        .find(|view| view["viewId"] == json!("shelf.high"))
+        .cloned()
+        .ok_or("no filter")?;
+    let wide =
+        json!({"kind": "int", "lo": -9_007_199_254_740_991_i64, "hi": 9_007_199_254_740_991_i64});
+    let grade = json!({"kind": "option", "inner": {"kind": "int", "lo": 0, "hi": 9}});
+    let label = json!({"kind": "text", "maxBytes": 32});
+    let mean = CoreType::Option {
+        inner: Box::new(CoreType::Decimal(Box::new(DecimalTy {
+            rounding: Some(Rounding::HalfEven),
+            ..widest_decimal(6)
+        }))),
+    };
+    let mean = serde_json::to_value(mean)?;
+    let sum = json!({"kind": "option", "inner": widest_decimal(2)});
+    let mut sum = sum;
+    sum["inner"]["kind"] = json!("decimal");
+    let count = column("items", &wide, Some("count"), None);
+    let named = column("label", &label, None, Some("label"));
+    let grades = column("grades", &wide, Some("sum"), Some("grade"));
+    let lowest = column("lowest", &grade, Some("min"), Some("grade"));
+    let highest = column("highest", &grade, Some("max"), Some("grade"));
+    let middle = column("middle", &mean, Some("avg"), Some("grade"));
+    let prices = column("prices", &sum, Some("sum"), Some("price"));
+    let costs = column("costs", &wide, Some("sum"), Some("cost"));
+    let cheapest = column("cheapest", &grade, Some("min"), Some("cost"));
+    for (report, filtered, select) in [
+        (
+            "teams",
+            true,
+            vec![&named, &count, &grades, &lowest, &highest],
+        ),
+        ("means", false, vec![&named, &middle]),
+        ("prices", true, vec![&named, &count, &prices]),
+        ("costs", false, vec![&count, &costs]),
+        ("cheapest", false, vec![&named, &count, &cheapest]),
+    ] {
+        let mut view = high.clone();
+        view["viewId"] = json!(format!("shelf.{report}"));
+        view["select"] = json!(select);
+        let grouped = select.contains(&&named);
+        view["groupBy"] = if grouped { json!(["label"]) } else { json!([]) };
+        if !grouped {
+            view["orderBy"] = json!([]);
+        }
+        if !filtered && let Some(view) = view.as_object_mut() {
+            view.remove("filter");
+        }
+        views.push(view);
+    }
+    Ok(documents)
+}
+
+#[derive(Debug, Clone)]
+struct Item {
+    label: usize,
+    grade: i64,
+    price: Option<i64>,
+    marked: bool,
+}
+
+fn store(path: &Path, items: &[Item]) -> Result<(), Failure> {
+    drop(opened(path, &documents()?)?);
+    let mut rows = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let id = format!("item-{index}");
+        let row = |grade: i64| {
+            let price = item.price.map_or(RuntimeValue::Null, |price| {
+                let price = if price % 10 == 0 {
+                    format!("{}.{}", price / 100, price / 10 % 10)
+                } else {
+                    format!("{}.{:02}", price / 100, price % 100)
+                };
+                RuntimeValue::from(price)
+            });
+            let label = LABELS.get(item.label).copied().unwrap_or_default();
+            let fields = [
+                ("label", label.into()),
+                ("grade", grade.into()),
+                ("cost", item.grade.into()),
+                ("price", price),
+            ];
+            put_row(ITEM, &id, fields)
+        };
+        if item.marked {
+            rows.push((row(9_i64.saturating_sub(item.grade)), false));
+        }
+        rows.push((row(item.grade), item.marked));
+    }
+    let base = [
+        ("label", "base".into()),
+        ("grade", 0_i64.into()),
+        ("cost", 7_i64.into()),
+    ];
+    rows.insert(0, (put_row(ITEM, "base", base), false));
+    for (tick, (row, marked)) in (1_u64..).zip(rows) {
+        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
+        let mut batch = writes(demo_scope().key(), time, vec![row]);
+        if marked {
+            batch.marking_reads = vec![FactExpectation {
+                key: FactKey::new(ITEM, "base"),
+                expected: FactVersion(1),
+            }];
+        }
+        drop(commit_owned(kept(path)?, &batch)?);
+    }
+    Ok(())
+}
+
+fn check(items: &[Item]) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("shelf.sqlite");
+    store(&path, items)?;
+    let reads = Rc::new(Cell::new(0));
+    let engine = Watched {
+        inner: NativeEngine::open_unsynced(&path, StoreOptions::default())?,
+        reads: Rc::clone(&reads),
+    };
+    let packs = LocalCellPacks {
+        base_artifacts: &[],
+        app_artifacts: &[],
+    };
+    let runtime =
+        CellRuntime::open_engine(engine, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs, None)
+            .map_err(|error| format!("{error:?}"))?;
+    let answers = || {
+        let mut answers = Vec::new();
+        for role in ["clerk", "lead"] {
+            for report in REPORTS {
+                reads.set(0);
+                let view = format!("/v1/views/shelf.{report}");
+                let answer = told(&runtime, role, &view, None);
+                answers.push(((role, report, answer), reads.get()));
+            }
+        }
+        answers
+    };
+    let openings = |time: &str| {
+        ["clerk", "lead"].map(|role| {
+            REPORTS.map(|report| {
+                let asked = json!({
+                    "views": [{"viewId": format!("shelf.{report}")}], "purpose": "audit",
+                    "idempotencyKey": format!("{time}-{role}-{report}")
+                });
+                let (status, answer) = told(&runtime, role, REVEAL, Some(&asked));
+                (
+                    role,
+                    report,
+                    status,
+                    answer["views"].clone(),
+                    answer["code"].clone(),
+                )
+            })
+        })
+    };
+    let (scanned, opened) = (answers(), openings("before"));
+    fill(&runtime)?;
+    let kept = answers();
+    for ((answer, reads), (expected, scan)) in kept.into_iter().zip(scanned) {
+        assert_eq!(answer, expected);
+        let (role, report, (status, _)) = answer;
+        if status == 200 {
+            assert_eq!((reads, scan > 0), (0, true), "{role} {report}");
+        }
+    }
+    assert_eq!(openings("after"), opened);
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn a_kept_report_tells_what_the_records_tell_and_reads_none(tc: hegel::TestCase) {
+    let items: Vec<Item> = tc
+        .draw(gs::vecs(gs::booleans()).max_size(12))
+        .into_iter()
+        .map(|priced| Item {
+            label: tc.draw(crate::ints(0_usize, 3)),
+            grade: tc.draw(crate::ints(0_i64, 9)),
+            price: priced.then(|| tc.draw(crate::ints(0_i64, 9_999))),
+            marked: tc.draw(crate::ints(0_u8, 7)) == 0,
+        })
+        .collect();
+    let checked = check(&items).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{items:?}");
+}

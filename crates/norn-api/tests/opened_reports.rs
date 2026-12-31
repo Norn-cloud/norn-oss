@@ -10,13 +10,14 @@ use std::path::Path;
 use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest};
-use norn_cell::engine::NativeEngine;
+use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::{MAIN_WORLD, OpenedReports};
 use norn_kernel::{FactExpectation, FactKey, FactVersion};
 use serde_json::{Value, json};
 
 use crate::carried_markings::{EXTENSION, Failure, VAULT, kept, opened, view};
 use crate::cell_fixture::{demo_scope, put_row, writes};
+use crate::kept_reports::fill;
 use crate::query_support::governed::commit_owned;
 
 const LABELS: &str = "/v1/views/treasury.labels";
@@ -24,7 +25,7 @@ const COUNT: &str = "/v1/views/treasury.count";
 const SAFE: &str = "treasury.Safe";
 const CHEST: &str = "treasury.Chest";
 const LOOKUP: &str = "/v1/views/treasury.labels/lookup";
-const REVEAL: &str = "/v1/views/reveal";
+pub(crate) const REVEAL: &str = "/v1/views/reveal";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kept {
@@ -171,8 +172,8 @@ fn store(path: &Path, named: bool, vaults: &[(String, Kept)]) -> Result<(), Fail
     Ok(())
 }
 
-fn told(
-    runtime: &CellRuntime<NativeEngine>,
+pub(crate) fn told<E: SqlEngine>(
+    runtime: &CellRuntime<E>,
     role: &str,
     path: &str,
     body: Option<&Value>,
@@ -253,13 +254,21 @@ fn check(named: bool, vaults: &[(String, Kept)]) -> Result<(), Failure> {
     let marked = open.len() < vaults.len();
     let everyone = labels(vaults.iter().map(|(label, _)| label));
     let visible = labels(open.iter().map(|(label, _)| label));
-    for (report, seen, every) in [
+    let reports = [
         (LABELS, visible.clone(), everyone.clone()),
         (COUNT, counted(&visible), counted(&everyone)),
-    ] {
+    ];
+    for (filled, (report, seen, every)) in [false, true]
+        .into_iter()
+        .flat_map(|filled| reports.iter().map(move |report| (filled, report)))
+    {
+        if filled {
+            fill(&runtime)?;
+            fill(&without)?;
+        }
         let page = told(&runtime, "operator", report, None);
         assert_eq!(page, told(&without, "operator", report, None));
-        assert_eq!((page.0, &page.1["rows"]), (200, &seen), "{report}");
+        assert_eq!((page.0, &page.1["rows"]), (200, seen), "{report}");
         let page = told(&runtime, "auditor", report, None);
         if marked {
             assert_eq!(
@@ -268,7 +277,7 @@ fn check(named: bool, vaults: &[(String, Kept)]) -> Result<(), Failure> {
                 "{report}"
             );
         } else {
-            assert_eq!((page.0, &page.1["rows"]), (200, &every), "{report}");
+            assert_eq!((page.0, &page.1["rows"]), (200, every), "{report}");
         }
     }
     let asked = |key: &str| {
@@ -341,7 +350,7 @@ fn a_report_opens_for_those_who_may_and_tells_nobody_else_of_a_hidden_record(tc:
     assert_eq!(checked, Ok(()), "{named} {vaults:?}");
 }
 
-const ITEM: &str = "shelf.Item";
+pub(crate) const ITEM: &str = "shelf.Item";
 const REPORTS: [&str; 5] = ["shown", "high", "ordered", "grouped", "total"];
 
 fn shelf(
@@ -456,6 +465,11 @@ fn check_fields(items: &[(bool, i64)], sources: bool) -> Result<(), Failure> {
         _ => None,
     };
     let (clerk, lead) = (answers(&runtime, "clerk"), answers(&runtime, "lead"));
+    fill(&runtime)?;
+    assert_eq!(
+        (&clerk, &lead),
+        (&answers(&runtime, "clerk"), &answers(&runtime, "lead"))
+    );
     for (report, (status, answer)) in REPORTS.iter().zip(&lead) {
         if !marked {
             let rows = expected(&every, report);
@@ -509,6 +523,8 @@ fn check_fields(items: &[(bool, i64)], sources: bool) -> Result<(), Failure> {
             })
             .collect();
         let other = shelf(&directory.path().join("other.sqlite"), &other, sources)?;
+        assert_eq!(clerk, answers(&other, "clerk"));
+        fill(&other)?;
         assert_eq!(clerk, answers(&other, "clerk"));
     }
     let views: Vec<Value> = REPORTS

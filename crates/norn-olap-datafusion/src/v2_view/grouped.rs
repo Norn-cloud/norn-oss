@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::scaled_quotient::{Rounding, rounded_quotient};
 use norn_core::{Dec, MAX_SCALE};
+use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::v2::view::{AVG_MIN_SCALE, AggFn, ViewColumn, ViewIrV2, ViewValue};
@@ -64,6 +65,29 @@ fn exact_avg(
     };
     let dec = Dec::new(mantissa, target_scale).ok_or_else(overflow)?;
     Ok(Cell::Dec(dec.mantissa(), dec.scale()))
+}
+
+pub const KEPT_ROW: &str = "__norn_kept_row";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptTotal {
+    pub records: u64,
+    pub present: u64,
+    pub sum: Option<i128>,
+    pub scale: Option<u8>,
+}
+
+impl KeptTotal {
+    fn settled(self, name: &str) -> Result<Total, ViewError> {
+        let sum = self
+            .sum
+            .ok_or_else(|| mismatch(name, "an aggregate past the representable range"))?;
+        Ok(Total {
+            sum,
+            count: self.present,
+            scale: self.scale.filter(|_| self.present != 0),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -215,6 +239,13 @@ impl Group {
     }
 }
 
+fn group_key(view: &ViewIrV2, row: &Row) -> Vec<Cell> {
+    view.group_by
+        .iter()
+        .map(|property| row.get(property).cloned().unwrap_or(Cell::Null))
+        .collect()
+}
+
 pub(super) struct Groups {
     groups: BTreeMap<Vec<Cell>, Group>,
     limit: usize,
@@ -234,11 +265,7 @@ impl Groups {
 
     pub(super) fn extend(&mut self, view: &ViewIrV2, rows: Vec<Row>) -> Result<(), ViewError> {
         for row in rows {
-            let key = view
-                .group_by
-                .iter()
-                .map(|property| row.get(property).cloned().unwrap_or(Cell::Null))
-                .collect::<Vec<_>>();
+            let key = group_key(view, &row);
             if self.groups.len() >= self.limit && !self.groups.contains_key(&key) {
                 return Err(ViewError::GroupLimit);
             }
@@ -262,6 +289,116 @@ impl Groups {
             })
             .collect()
     }
+}
+
+fn aggregate_of(view: &ViewIrV2, index: usize) -> Result<(&str, Option<&str>), ViewError> {
+    match view.select.get(index) {
+        Some(ViewColumn {
+            name,
+            value: ViewValue::Aggregate { path, .. },
+            ..
+        }) => Ok((name, path.as_ref().map(|path| path.property.as_str()))),
+        Some(_) | None => Err(mismatch("aggregate", "a missing output column")),
+    }
+}
+
+struct KeptGroup {
+    group: Group,
+    rows: BTreeSet<usize>,
+}
+
+impl KeptGroup {
+    fn new(view: &ViewIrV2) -> Result<Self, ViewError> {
+        Ok(Self {
+            group: Group::new(view)?,
+            rows: BTreeSet::new(),
+        })
+    }
+
+    fn push(&mut self, view: &ViewIrV2, row: Row) -> Result<(), ViewError> {
+        let at = match row.get(&PropertyId(KEPT_ROW.to_owned())) {
+            Some(Cell::Int(at)) => usize::try_from(*at).ok(),
+            _ => None,
+        };
+        let at = at.ok_or_else(|| mismatch(KEPT_ROW, "a missing kept row"))?;
+        if !self.rows.insert(at) {
+            return Err(mismatch(KEPT_ROW, "a repeated kept row"));
+        }
+        for (index, reduction) in &mut self.group.reductions {
+            if matches!(reduction, Reduction::Min(_) | Reduction::Max(_)) {
+                let (name, property) = aggregate_of(view, *index)?;
+                let value = property.and_then(|name| row.get(&PropertyId(name.to_owned())));
+                reduction.observe(value, name)?;
+            }
+        }
+        self.group.first.get_or_insert(row);
+        Ok(())
+    }
+
+    fn settled(
+        mut self,
+        view: &ViewIrV2,
+        total: &impl Fn(Option<&str>, &BTreeSet<usize>) -> Option<KeptTotal>,
+    ) -> Result<Group, ViewError> {
+        for (index, reduction) in &mut self.group.reductions {
+            let (name, property) = aggregate_of(view, *index)?;
+            let kept = |property| {
+                total(property, &self.rows).ok_or_else(|| mismatch(name, "a missing kept total"))
+            };
+            match reduction {
+                Reduction::Count(records) => {
+                    *records = i64::try_from(kept(None)?.records).map_err(|_big| {
+                        mismatch(name, "an aggregate past the representable range")
+                    })?;
+                }
+                Reduction::Sum(sum) => *sum = kept(property)?.settled(name)?,
+                Reduction::Avg(sum, _) => {
+                    let kept = kept(property)?;
+                    if kept.present != kept.records {
+                        return Err(mismatch(name, "a missing required average input"));
+                    }
+                    *sum = kept.settled(name)?;
+                }
+                Reduction::Min(_) | Reduction::Max(_) => {}
+            }
+        }
+        Ok(self.group)
+    }
+}
+
+pub fn query_kept_view(
+    (view, bus): (&ViewIrV2, &ArrowSnapshotBus),
+    (clearance, declassify): (&LabelSet, &BTreeMap<String, LabelSet>),
+    (limit, retention_limit): (Option<u32>, usize),
+    total: impl Fn(Option<&str>, &BTreeSet<usize>) -> Option<KeptTotal>,
+) -> Result<ViewRows, ViewError> {
+    let limit = validate_limit(view, limit)?;
+    let mut plan = Prepared::new(view)?;
+    plan.properties.insert(PropertyId(KEPT_ROW.to_owned()));
+    let (version, label, rows) = plan.rows(bus, bus.scope_key(), clearance, declassify)?;
+    let mut groups = BTreeMap::new();
+    if view.group_by.is_empty() {
+        groups.insert(Vec::new(), KeptGroup::new(view)?);
+    }
+    for row in rows {
+        match groups.entry(group_key(view, &row)) {
+            Entry::Occupied(entry) => entry.into_mut().push(view, row)?,
+            Entry::Vacant(entry) => entry.insert(KeptGroup::new(view)?).push(view, row)?,
+        }
+    }
+    if groups.len() > retention_limit {
+        return Err(ViewError::GroupLimit);
+    }
+    let groups = groups
+        .into_iter()
+        .map(|(key, group)| Ok((key, group.settled(view, &total)?)))
+        .collect::<Result<_, ViewError>>()?;
+    let rows = Groups {
+        groups,
+        limit: retention_limit,
+    }
+    .project(&plan)?;
+    finish(view, rows, limit, version, label)
 }
 
 enum Accumulator {

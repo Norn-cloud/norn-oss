@@ -60,6 +60,8 @@ impl<'a> PageScan<'a> {
     }
 }
 
+const WIDEST_SUM: usize = 64;
+
 pub(super) struct Budget {
     examined: usize,
     record_limit: u32,
@@ -91,6 +93,28 @@ impl Budget {
     pub(super) fn cacheable_scan(&self, grouped: bool, batch: usize) -> bool {
         batch < SCAN_BATCH
             || (!grouped && self.examined.saturating_add(SCAN_BATCH) <= MAX_QUERY_SCAN)
+    }
+
+    pub(super) fn charge_kept<'b>(
+        &mut self,
+        values: &norn_ir::RuntimeObject,
+        sums: impl Iterator<Item = &'b String>,
+        records: u64,
+    ) -> Result<(), Refusal> {
+        self.charge_records(
+            usize::try_from(records).map_err(|_overflow| aggregate_bound_exceeded())?,
+        )?;
+        let encoded = norn_ir::canonical::canonical_json_of(values)
+            .map_err(|_invalid| aggregate_bound_exceeded())?;
+        let widest = sums.fold(encoded.len(), |size, name| {
+            size.saturating_add(name.len()).saturating_add(WIDEST_SUM)
+        });
+        self.bytes = u64::try_from(widest)
+            .ok()
+            .and_then(|widest| widest.checked_mul(records))
+            .and_then(|size| self.bytes.checked_sub(size))
+            .ok_or_else(aggregate_bound_exceeded)?;
+        Ok(())
     }
 
     fn charge_projection(
@@ -147,6 +171,7 @@ pub(super) struct Labels {
     types: BTreeMap<String, CoreType>,
     properties: BTreeMap<String, LabelSet>,
     key: Vec<String>,
+    kept_rows: bool,
     pub(super) markings: BTreeSet<String>,
 }
 
@@ -230,6 +255,7 @@ impl Labels {
             types,
             properties,
             key,
+            kept_rows: false,
             markings: ids,
         }
     }
@@ -254,6 +280,22 @@ impl Labels {
         }
         self.whole = self.type_label.clone();
         self
+    }
+
+    pub(super) fn with_kept_rows(mut self) -> Self {
+        let name = norn_olap_datafusion::v2_view::KEPT_ROW;
+        let ty = CoreType::Int(norn_ir::v2::ty::IntRange {
+            lo: 0,
+            hi: i64::MAX,
+        });
+        self.types.insert(name.to_owned(), ty);
+        self.properties.insert(name.to_owned(), LabelSet::default());
+        self.kept_rows = true;
+        self
+    }
+
+    pub(super) const fn grants(&self) -> (&LabelSet, &BTreeMap<String, LabelSet>) {
+        (&self.reading, &self.declassify)
     }
 
     fn label_of<'b>(&self, ids: impl IntoIterator<Item = &'b String>) -> LabelSet {
@@ -353,7 +395,10 @@ impl Labels {
         scanned: &[SourceRow],
         budget: &mut Budget,
     ) -> Result<SnapshotTable, Refusal> {
-        let needed = referenced_properties(view);
+        let mut needed = referenced_properties(view);
+        if self.kept_rows {
+            needed.insert(norn_olap_datafusion::v2_view::KEPT_ROW.to_owned());
+        }
         let columns: Vec<(String, CoreType, LabelSet)> = self
             .types
             .iter()

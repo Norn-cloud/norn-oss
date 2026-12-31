@@ -616,6 +616,7 @@ impl<E: SqlEngine> DevHost<E> {
         waited: std::time::Duration,
         now_ms: u64,
     ) -> Result<norn_cell::ProofStep, Refusal> {
+        self.plan_tallies()?;
         let (cell, waited_here) = self.cell_after_requests()?;
         let begun = std::time::Instant::now();
         norn_cell::take_turn(
