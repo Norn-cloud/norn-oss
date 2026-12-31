@@ -5,7 +5,7 @@ use norn_cell::{
     engine::SqlEngine,
 };
 use norn_checker::ifc::v2::lattice::LabelCatalog;
-use norn_ir::v2::label::IntegrityLevel;
+use norn_ir::v2::label::{ConfidentialOutcome, ConfidentialOutcomeParse, IntegrityLevel};
 use norn_ir::{ActionRoot, JsonValue, MarkingId, RuntimeValue};
 use norn_kernel::action_commit::v2_exec::{V2_EXTENSION, V2Policy, source_markings};
 use norn_kernel::{
@@ -34,8 +34,13 @@ pub fn should_redact_outcome<E: SqlEngine>(
     action: &ActionRoot,
     actor: &str,
 ) -> bool {
-    confidential_outcome_markings(action)
-        .is_some_and(|markings| !clears(host, policy, &markings, actor))
+    match confidential_outcome(action) {
+        ConfidentialOutcomeParse::Absent => false,
+        ConfidentialOutcomeParse::Invalid(_) => true,
+        ConfidentialOutcomeParse::Valid(outcome) => {
+            !clears(host, policy, outcome.markings(), actor)
+        }
+    }
 }
 
 fn clears<E: SqlEngine>(
@@ -76,16 +81,20 @@ pub(super) fn opened<E: SqlEngine>(
     actor: &str,
     choice: Option<OutcomeChoice>,
 ) -> Result<Option<String>, Refusal> {
-    let Some(markings) = confidential_outcome_markings(action) else {
-        return if choice.is_none() {
-            Ok(None)
-        } else {
-            Err(Refusal::invalid(
-                "outcome is sent only for an action with a confidential outcome",
-            ))
-        };
+    let held = match confidential_outcome(action) {
+        ConfidentialOutcomeParse::Absent => {
+            return if choice.is_none() {
+                Ok(None)
+            } else {
+                Err(Refusal::invalid(
+                    "outcome is sent only for an action with a confidential outcome",
+                ))
+            };
+        }
+        ConfidentialOutcomeParse::Invalid(_) => false,
+        ConfidentialOutcomeParse::Valid(outcome) => clears(host, policy, outcome.markings(), actor),
     };
-    match (choice, clears(host, policy, &markings, actor)) {
+    match (choice, held) {
         (Some(OutcomeChoice::Closed), _) | (None, false) => Ok(None),
         (Some(OutcomeChoice::Open(purpose)), held) => {
             crate::privacy::check_purpose(&purpose)?;
@@ -123,7 +132,11 @@ pub(super) fn record_opening<E: SqlEngine>(
         .fact_occurrence_markings(MAIN_WORLD, ACTION_CALL_TYPE, &key, Some(version))
         .map_err(|_error| unopened())?
         .ok_or_else(unopened)?;
-    let declared = confidential_outcome_markings(call.action).unwrap_or_default();
+    let declared = match confidential_outcome(call.action) {
+        ConfidentialOutcomeParse::Valid(outcome) => outcome.markings().to_vec(),
+        ConfidentialOutcomeParse::Absent => Vec::new(),
+        ConfidentialOutcomeParse::Invalid(_) => return Err(unopened()),
+    };
     if !declared
         .iter()
         .all(|marking| markings.contains(marking.as_str()))
@@ -241,35 +254,23 @@ pub fn opaque_receipt(
     }
 }
 
-pub(super) fn confidential_outcome_markings(action: &ActionRoot) -> Option<Vec<MarkingId>> {
+pub(super) fn confidential_outcome(action: &ActionRoot) -> ConfidentialOutcomeParse {
     if action.effect_program.is_some() || action.synchronous_rule.is_some() {
-        return None;
+        return ConfidentialOutcomeParse::Absent;
     }
-    let JsonValue::Object(ext) = action.extensions.as_ref()?.get(V2_EXTENSION)? else {
-        return None;
+    let Some(JsonValue::Object(ext)) = action.extensions.as_ref().and_then(|e| e.get(V2_EXTENSION))
+    else {
+        return ConfidentialOutcomeParse::Absent;
     };
-    let JsonValue::Object(decl) = ext.get("action")? else {
-        return None;
+    let Some(JsonValue::Object(decl)) = ext.get("action") else {
+        return ConfidentialOutcomeParse::Absent;
     };
-    let raw = decl.get("confidentialOutcome")?;
-    if matches!(raw, JsonValue::Null) {
-        return None;
-    }
-    let JsonValue::Array(items) = raw else {
-        return Some(vec![MarkingId(String::new())]);
-    };
-    if items.is_empty() {
-        return Some(vec![MarkingId(String::new())]);
-    }
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        if let JsonValue::String(id) = item
-            && !id.trim().is_empty()
-        {
-            out.push(MarkingId(id.clone()));
-        } else {
-            return Some(vec![MarkingId(String::new())]);
-        }
-    }
-    Some(out)
+    ConfidentialOutcome::parse_json_value(decl.get("confidentialOutcome"))
+}
+
+pub(super) fn has_confidential_outcome(action: &ActionRoot) -> bool {
+    !matches!(
+        confidential_outcome(action),
+        ConfidentialOutcomeParse::Absent
+    )
 }
