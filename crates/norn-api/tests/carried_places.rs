@@ -9,15 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hegel::generators as gs;
 use norn_api::policy::LocalActor;
-use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest};
+use norn_api::runtime::{CellRuntime, HttpRequest};
 use norn_cell::engine::NativeEngine;
 use serde_json::{Value, json};
 
 use crate::carried_markings::{
-    Failure, drop_the_asked_filter, escaped, filter, holds, kept, opened, settled,
+    Failure, drop_the_asked_filter, escaped, filter, holds, opened, settled,
 };
-use crate::cell_fixture::{demo_scope, put_row, writes};
-use crate::query_support::governed::commit_owned;
 
 const MARKING: &str = "yard.private";
 const EXTENSION: &str = "/payload/extensions/norn.v2~11.0.0";
@@ -152,7 +150,7 @@ fn documents(marked: Marked) -> Result<Vec<Value>, Failure> {
 }
 
 fn open_body(values: Values, vault: &str, account: &str, entry: &str) -> Value {
-    let [balance, reserve, rate, spare, _extra, number, amount] = values;
+    let [balance, reserve, rate, spare, extra, number, amount] = values;
     json!({
         "ids": {"vault": vault, "account": account},
         "input": {
@@ -161,28 +159,12 @@ fn open_body(values: Values, vault: &str, account: &str, entry: &str) -> Value {
             "reserve": reserve,
             "rate": rate,
             "spare": spare,
+            "surplus": extra,
             "number": number,
             "entries": [{"memo": entry, "amount": amount}],
         },
         "idempotencyKey": format!("open-{vault}"),
     })
-}
-
-fn vault_row(values: Values, vault: &str) -> norn_cell::FactWriteRow {
-    let [balance, reserve, rate, spare, extra, _number, _amount] = values;
-    put_row(
-        "yard.Vault",
-        vault,
-        [
-            ("label", vault.into()),
-            ("balance", balance.into()),
-            ("reserve", reserve.into()),
-            ("rate", rate.into()),
-            ("spare", spare.into()),
-            ("acme__extra", extra.into()),
-            ("seen", 0_i64.into()),
-        ],
-    )
 }
 
 fn questions(asked: Values, entry: &str) -> Vec<(String, String)> {
@@ -283,15 +265,6 @@ fn answers(marked: Marked, values: Values, asked: Values) -> Result<Answers, Fai
         assert_eq!(opened.0, 200, "yard.open {vault}: {}", opened.1);
     }
     drop(seed);
-    let extra_batch = writes(
-        demo_scope().key(),
-        DEFAULT_LOCAL_CLOCK_MS.saturating_add(10),
-        vec![
-            vault_row(values, "v1"),
-            vault_row([3, 5, 7, 11, 13, 17, 19], "v2"),
-        ],
-    );
-    drop(commit_owned(kept(&stored)?, &extra_batch)?);
     let marked_later = if linkable == marked {
         Vec::new()
     } else {
