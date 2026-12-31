@@ -551,7 +551,7 @@ fn a_compared_peer_counts(spans: [Span; 2]) -> Result<(), Failure> {
         let meets = own.start < other.end && other.start < own.end;
         assert_eq!(told.is_some(), compares && meets, "{label} {told:?}");
         if told.is_none() {
-            assert_eq!(hides(&yard, &case, "seen")?, marks && compares, "{label}");
+            assert_eq!(hides(&yard, &case, "seen")?, compares, "{label}");
         }
     }
     Ok(())
