@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::{
     EntityArtifactSetContext, ObservationIngress, ReceiptSources, ViewIfcTier, ViewPlanError,
-    admit_view_plan, admit_world,
+    WithheldView, admit_view_plan, admit_world,
 };
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::label::{ConfidentialOutcome, ConfidentialOutcomeParse, IntegrityLevel, LabelSet};
@@ -176,10 +176,10 @@ fn admitted_world_preserves_unbounded_markings_and_key_mode_sensitivity() {
                 .len(),
             count
         );
-        assert!(
-            vault_markings
-                .markings_for_property(&PropertyId("code".to_owned()))
-                .is_empty()
+        let no_markings: &[MarkingId] = &[];
+        assert_eq!(
+            vault_markings.markings_for_property(&PropertyId("code".to_owned())),
+            no_markings
         );
         assert_eq!(world_full.capabilities(), &["norn.read".to_owned()]);
         assert_eq!(
@@ -193,7 +193,8 @@ fn admitted_world_preserves_unbounded_markings_and_key_mode_sensitivity() {
         };
         assert_eq!(plan.order_keys(), &[(0_usize, SortDirection::Asc)]);
         assert!(!plan.is_grouped());
-        assert!(world_full.withheld_views().is_empty());
+        let no_withheld: &[WithheldView] = &[];
+        assert_eq!(world_full.withheld_views(), no_withheld);
         assert_eq!(
             world_full.view_ifc_tier("demo.vault_codes"),
             Some(ViewIfcTier::Unmarked)
@@ -414,12 +415,13 @@ fn confidential_outcome_and_mask_policy_enforce_lattice_contracts() {
         ));
         assert!(serde_json::from_value::<ConfidentialOutcome>(json!([])).is_err());
 
-        let parsed = ConfidentialOutcome::parse_serde_value(Some(&json!([id])));
+        let parsed = ConfidentialOutcome::parse_serde_value(Some(&json!([&id])));
+        let expected = [MarkingId(id)];
         assert!(
             matches!(
                 parsed,
                 ConfidentialOutcomeParse::Valid(ref outcome)
-                    if outcome.markings() == [MarkingId(id.clone())]
+                    if outcome.markings() == expected
             ),
             "expected valid confidential outcome, got {parsed:?}"
         );
