@@ -21,7 +21,7 @@ use utoipa::ToSchema;
 
 use crate::authz::{AccessRequest, Operation, read_denied};
 use crate::change_lock::Turn;
-use crate::host::{ActionCell, CALLS_A_TURN, DevHost, SavedCallers, serves_actions};
+use crate::host::{ActionCell, CALLS_A_TURN, DevHost, Members, SavedCallers, serves_actions};
 use crate::kernel_set::{self, Accepted, AdmittedSet, KernelRefusal, Submission};
 use crate::refusal::{Refusal, RefusalDiagnostic};
 use crate::scope::ScopeQuery;
@@ -238,6 +238,7 @@ struct Candidate {
     model: Model,
     active: Arc<InstalledDefinitionSet>,
     plan: DefinitionsPlan,
+    members: Members,
 }
 
 fn canonical(artifact: &ArtifactEnvelope) -> Result<Vec<u8>, Refusal> {
@@ -833,6 +834,7 @@ fn prepare_change<E: SqlEngine>(
         checked_objects,
         disclosure_catalog,
         marked,
+        members,
     ) = {
         let (cell, saved) = host.cell_with_callers(served.as_ref(), CALLS_A_TURN)?;
         let store = cell.owner();
@@ -872,6 +874,7 @@ fn prepare_change<E: SqlEngine>(
             checked,
             disclosure_catalog,
             marked,
+            saved.members,
         )
     };
     check_upgrade(accepted, approval)?;
@@ -904,6 +907,7 @@ fn prepare_change<E: SqlEngine>(
         input,
         model,
         active,
+        members,
     })
 }
 
@@ -1089,6 +1093,7 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
         mut input,
         model,
         disclosure_catalog,
+        members,
     } = candidate;
     input.installed_at = now_ms.max(active.installed_at.saturating_add(1));
     guard.check_dates(&input.canonical_set, input.installed_at)?;
@@ -1118,6 +1123,7 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
         input,
         disclosure_catalog: disclosure_catalog.as_ref(),
         snapshot,
+        members,
     };
     let installed = change
         .install_if_changed(host, &active, plan.unchanged)
@@ -1155,6 +1161,7 @@ struct DefinitionInstall<'a> {
     input: InstalledDefinitionInput,
     disclosure_catalog: Option<&'a norn_checker::EffectiveCatalog>,
     snapshot: Option<norn_cell::store::guest::DefinitionReview<'a>>,
+    members: Members,
 }
 
 impl DefinitionInstall<'_> {
@@ -1190,7 +1197,7 @@ impl DefinitionInstall<'_> {
                 still_active(store)?;
                 kernel_set::check_retained_disclosure(store, self.disclosure_catalog)
             },
-            self.snapshot,
+            (self.snapshot, self.members),
         )
         .map(Some)
     }

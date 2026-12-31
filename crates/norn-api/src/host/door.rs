@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use norn_cell::{
-    CellError, EmergencyAccess, HeldTexts, HostReader, MAIN_WORLD, Model, day_in, engine::SqlEngine,
+    CellError, EmergencyAccess, HeldRecords, HeldSoFar, HeldTexts, HostReader, HostStore,
+    MAIN_WORLD, Model, ObjectRecord, day_in, engine::SqlEngine,
 };
 use norn_ir::{MembershipRoot, PropertyId, RuntimeObject, RuntimeValue};
 use norn_kernel::LogicalTime;
@@ -11,7 +12,7 @@ use norn_kernel::authz::ActorKind;
 
 use super::{ActionCell, DevHost};
 use crate::clock::{Clock as _, ManualClock};
-use crate::object_routes::{StoreState, row_readable};
+use crate::object_routes::{RowVisibilityCache, StoreState};
 use crate::policy::{self, LocalActor, PolicyObjectAccess};
 use crate::principal::is_reserved_principal;
 use crate::refusal::{Refusal, codes};
@@ -28,7 +29,7 @@ pub(crate) struct Admission {
     day: String,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Losing {
     pub callers: Vec<String>,
     pub owners_stay: bool,
@@ -39,12 +40,74 @@ pub(crate) struct Losing {
 pub(crate) struct SavedCallers {
     pub held: HeldTexts,
     pub all: bool,
+    pub members: Members,
+}
+
+#[derive(Default)]
+pub(crate) struct Members(Vec<(HeldRecords, Vec<MembershipRoot>)>);
+
+impl Members {
+    pub(super) fn read_on<E: SqlEngine>(
+        &mut self,
+        host: &DevHost<E>,
+        store: &HostStore<E>,
+        a_turn: usize,
+    ) -> bool {
+        let Some(caller) = policy::person_to_admit(None) else {
+            self.0.clear();
+            return true;
+        };
+        let (reader, mut left) = (store.read(), a_turn);
+        self.0.retain_mut(|(held, roots)| {
+            let checks = roots
+                .iter()
+                .map(|root| withholds(host, &reader, (root, &caller.user_id)));
+            let Ok(mut checks) = checks.collect::<Result<Vec<_>, _>>() else {
+                return false;
+            };
+            let told = store.read_held_records(held, left, |record| {
+                checks.iter_mut().any(|withheld| withheld(record))
+            });
+            if matches!(told, Ok(HeldSoFar::Some)) {
+                left = 0;
+            }
+            matches!(told, Ok(HeldSoFar::Some | HeldSoFar::All))
+        });
+        left > 0
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn held_whole<E: SqlEngine>(&self, reader: &HostReader<'_, E>) -> Vec<&str> {
+        self.0
+            .iter()
+            .map(|(held, _roots)| held)
+            .filter(|held| matches!(reader.any_held(held, |_record| false), Ok(Some(false))))
+            .map(HeldRecords::object_type)
+            .collect()
+    }
+
+    fn any<E: SqlEngine>(
+        &self,
+        reader: &HostReader<'_, E>,
+        object_type: &str,
+        mut accepts: impl FnMut(&ObjectRecord) -> bool,
+    ) -> Result<bool, Refusal> {
+        let mut lists = self.0.iter().map(|(held, _roots)| held);
+        if let Some(held) = lists.find(|held| held.object_type() == object_type)
+            && let Some(any) = reader.any_held(held, &mut accepts).map_err(Refusal::host)?
+        {
+            return Ok(any);
+        }
+        reader
+            .any_of_type(MAIN_WORLD, object_type, accepts)
+            .map_err(Refusal::host)
+    }
 }
 
 #[derive(Clone, Copy)]
-enum Lookup {
+enum Lookup<'a> {
     Indexed,
-    EveryRecord,
+    EveryRecord(&'a Members),
 }
 
 pub(super) struct Door {
@@ -105,11 +168,57 @@ impl Door {
         self.admit(cell)
     }
 
+    pub(super) fn members_needed<E: SqlEngine>(
+        &self,
+        cell: &ActionCell<E>,
+        candidate: &Model,
+    ) -> Members {
+        let model = cell.owner().model();
+        let (installed, next) = (model.membership(), candidate.membership());
+        let mut members = Members::default();
+        if installed == next || next.is_none() || !policy::has_person() {
+            return members;
+        }
+        for root in [installed, next].into_iter().flatten() {
+            let of = root.object_type.as_str();
+            let mut lists = members.0.iter_mut();
+            if let Some((_held, roots)) = lists.find(|(held, _roots)| held.object_type() == of) {
+                roots.push(root.clone());
+            } else if model.has_type(of)
+                && installed.is_none_or(|held| held == root || self.may_change(cell, held))
+            {
+                members.0.push((HeldRecords::of(of), vec![root.clone()]));
+            }
+        }
+        members
+    }
+
+    fn may_change<E: SqlEngine>(&self, cell: &ActionCell<E>, root: &MembershipRoot) -> bool {
+        let (Some(caller), Ok(day)) = (policy::person_to_admit(None), self.today(cell, root))
+        else {
+            return false;
+        };
+        let judged: Vec<&str> = root.properties().map(PropertyId::as_str).collect();
+        self.is_let_in(cell, &caller)
+            || cell
+                .owner()
+                .read()
+                .any_holding(
+                    MAIN_WORLD,
+                    root.object_type.as_str(),
+                    (root.subject.as_str(), &caller.user_id),
+                    &judged,
+                    |values| root.keeps(values, &day),
+                )
+                .unwrap_or(false)
+    }
+
     pub(super) fn admit_declaration<E: SqlEngine>(
         &self,
         host: &DevHost<E>,
         cell: &ActionCell<E>,
         candidate: &Model,
+        members: &Members,
     ) -> Result<(), Refusal> {
         let installed = cell.owner().model().membership();
         let Some(root) = candidate.membership() else {
@@ -124,20 +233,31 @@ impl Door {
             ));
         };
         if installed == Some(root) || policy::is_starting() {
-            return keeper_stays(&cell.owner().read(), root, &self.today(cell, root)?);
+            return keeper_stays(
+                &cell.owner().read(),
+                members,
+                root,
+                &self.today(cell, root)?,
+            );
         }
         let Some(caller) = policy::person_to_admit(None).filter(|_caller| policy::has_person())
         else {
             return if installed.is_some() {
                 Err(no_active_access())
             } else {
-                keeper_stays(&cell.owner().read(), root, &self.today(cell, root)?)
+                keeper_stays(
+                    &cell.owner().read(),
+                    members,
+                    root,
+                    &self.today(cell, root)?,
+                )
             };
         };
         if let Some(held) = installed
             && !self.is_let_in(cell, &caller)
             && !is_keeper(
                 &cell.owner().read(),
+                members,
                 held,
                 &caller,
                 &self.today(cell, held)?,
@@ -152,7 +272,7 @@ impl Door {
         }
         let day = self.today(cell, root)?;
         let reader = cell.owner().read();
-        if reads_withheld(host, &reader, root, &caller.user_id)? {
+        if reads_withheld(host, &reader, members, (root, &caller.user_id))? {
             return Err(Refusal::new(
                 http::StatusCode::FORBIDDEN,
                 codes::CONFIDENTIAL_RECORDS,
@@ -160,7 +280,7 @@ impl Door {
                 "let someone who may read the named properties of every record of this type install the membership declaration",
             ));
         }
-        if !has_access(&reader, root, &caller, &day, Lookup::EveryRecord)? {
+        if !has_access(&reader, root, &caller, &day, Lookup::EveryRecord(members))? {
             return Err(Refusal::new(
                 http::StatusCode::CONFLICT,
                 codes::INSTALLER_WITHOUT_ACCESS,
@@ -168,7 +288,7 @@ impl Door {
                 "the membership declaration finds no record of you that is in force today; add one first, or let someone with a record install it",
             ));
         }
-        keeper_stays(&reader, root, &day)
+        keeper_stays(&reader, members, root, &day)
     }
 
     pub(super) fn losing_access<E: SqlEngine>(
@@ -178,11 +298,13 @@ impl Door {
         candidate: &Model,
         saved: &SavedCallers,
     ) -> Result<Losing, Refusal> {
-        let Some((next, caller)) = names_callers(host, cell, candidate)? else {
+        let Some((next, caller)) = names_callers(host, cell, candidate, &saved.members)? else {
             return Ok(Losing::default());
         };
         let (reader, installed) = (cell.owner().read(), cell.owner().model().membership());
-        let let_in = |root: &MembershipRoot| admitted(&reader, root, &self.today(cell, root)?);
+        let let_in = |root: &MembershipRoot| {
+            admitted(&reader, &saved.members, root, &self.today(cell, root)?)
+        };
         let before = installed.map(let_in).transpose()?;
         let after = let_in(next)?;
         let owners_stay = !has_records(&reader, next.object_type.as_str())?;
@@ -275,6 +397,7 @@ fn no_active_access() -> Refusal {
 
 fn keeper_stays<E: SqlEngine>(
     reader: &HostReader<'_, E>,
+    members: &Members,
     root: &MembershipRoot,
     day: &str,
 ) -> Result<(), Refusal> {
@@ -284,11 +407,9 @@ fn keeper_stays<E: SqlEngine>(
     let has_keeper = || {
         Ok::<_, Refusal>(
             reader.model().has_type(object_type)
-                && reader
-                    .any_of_type(MAIN_WORLD, object_type, |record| {
-                        root.keeps(&record.values, day)
-                    })
-                    .map_err(Refusal::host)?,
+                && members.any(reader, object_type, |record| {
+                    root.keeps(&record.values, day)
+                })?,
         )
     };
     if ever_had_members && !has_keeper()? {
@@ -301,6 +422,7 @@ pub(super) fn names_callers<'c, E: SqlEngine>(
     host: &DevHost<E>,
     cell: &ActionCell<E>,
     candidate: &'c Model,
+    members: &Members,
 ) -> Result<Option<(&'c MembershipRoot, LocalActor)>, Refusal> {
     let (reader, installed) = (cell.owner().read(), cell.owner().model().membership());
     let changed = candidate
@@ -314,7 +436,7 @@ pub(super) fn names_callers<'c, E: SqlEngine>(
         return Ok(None);
     }
     if let Some(held) = installed
-        && reads_withheld(host, &reader, held, &caller.user_id)?
+        && reads_withheld(host, &reader, members, (held, &caller.user_id))?
     {
         return Ok(None);
     }
@@ -324,60 +446,67 @@ pub(super) fn names_callers<'c, E: SqlEngine>(
 fn reads_withheld<E: SqlEngine>(
     host: &DevHost<E>,
     reader: &HostReader<'_, E>,
-    root: &MembershipRoot,
-    caller: &str,
+    members: &Members,
+    (root, caller): (&MembershipRoot, &str),
 ) -> Result<bool, Refusal> {
     let object_type = root.object_type.as_str();
     if !reader.model().has_type(object_type) {
         return Ok(false);
     }
+    let withheld = withholds(host, reader, (root, caller))?;
+    members.any(reader, object_type, withheld)
+}
+
+fn withholds<'a, 'r, E: SqlEngine>(
+    host: &'a DevHost<E>,
+    reader: &'a HostReader<'r, E>,
+    (root, caller): (&'a MembershipRoot, &'a str),
+) -> Result<impl FnMut(&ObjectRecord) -> bool + use<'a, 'r, E>, Refusal> {
     let marked = reader.applies_markings().map_err(Refusal::host)?;
-    let reveals = |marking: &String| {
+    let reveals = move |marking: &String| {
         marking != norn_ir::marking_wire::UNREADABLE_MARKING && host.reveals(caller, marking)
     };
-    reader
-        .any_of_type(MAIN_WORLD, object_type, |record| {
-            if !row_readable(host, &PolicyObjectAccess, caller, record) {
-                return true;
-            }
-            if !marked {
-                return false;
-            }
-            let (of, id) = (record.object_type.as_str(), record.id.as_str());
-            let Ok(Some((fields, occurrence))) =
-                reader.field_and_occurrence_markings(MAIN_WORLD, of, id, Some(record.version))
-            else {
-                return true;
-            };
-            !occurrence.iter().all(reveals)
-                || root.properties().any(|property| {
-                    fields.get(property.as_str()).map_or_else(
-                        || record.values.contains_key(property.as_str()),
-                        |markings| !markings.iter().all(reveals),
-                    )
-                })
-        })
-        .map_err(Refusal::host)
+    let mut rows = RowVisibilityCache::new(host, &PolicyObjectAccess, caller);
+    Ok(move |record: &ObjectRecord| {
+        if rows.decide(record) != (true, true) {
+            return true;
+        }
+        if !marked {
+            return false;
+        }
+        let (of, id) = (record.object_type.as_str(), record.id.as_str());
+        let Ok(Some((fields, occurrence))) =
+            reader.field_and_occurrence_markings(MAIN_WORLD, of, id, Some(record.version))
+        else {
+            return true;
+        };
+        !occurrence.iter().all(reveals)
+            || root.properties().any(|property| {
+                fields.get(property.as_str()).map_or_else(
+                    || record.values.contains_key(property.as_str()),
+                    |markings| !markings.iter().all(reveals),
+                )
+            })
+    })
 }
 
 fn admitted<E: SqlEngine>(
     reader: &HostReader<'_, E>,
+    members: &Members,
     root: &MembershipRoot,
     day: &str,
 ) -> Result<BTreeSet<String>, Refusal> {
     let mut ids: BTreeSet<String> = root.without_record.iter().cloned().collect();
     let object_type = root.object_type.as_str();
     if reader.model().has_type(object_type) {
-        let _every_record_seen = reader
-            .any_of_type(MAIN_WORLD, object_type, |record| {
-                if let Some(RuntimeValue::String(id)) = record.values.get(root.subject.as_str())
-                    && root.in_force(&record.values, day)
-                {
-                    ids.insert(id.clone());
-                }
-                false
-            })
-            .map_err(Refusal::host)?;
+        let _every_record_seen = members.any(reader, object_type, |record| {
+            if let Some(RuntimeValue::String(id)) = record.values.get(root.subject.as_str())
+                && root.in_force(&record.values, day)
+            {
+                ids.insert(id.clone());
+            }
+            false
+        })?;
     }
     Ok(ids)
 }
@@ -394,20 +523,18 @@ fn has_records<E: SqlEngine>(
 
 fn is_keeper<E: SqlEngine>(
     reader: &HostReader<'_, E>,
+    members: &Members,
     root: &MembershipRoot,
     caller: &LocalActor,
     day: &str,
 ) -> Result<bool, Refusal> {
     let (id, object_type) = (caller.user_id.as_str(), root.object_type.as_str());
-    let kept = |record: &norn_cell::ObjectRecord| {
-        root.is_of(&record.values, id) && root.keeps(&record.values, day)
-    };
+    let kept =
+        |record: &ObjectRecord| root.is_of(&record.values, id) && root.keeps(&record.values, day);
     if !has_records(reader, object_type)? {
         return Ok(caller.has_any(&["owner"]));
     }
-    reader
-        .any_of_type(MAIN_WORLD, object_type, kept)
-        .map_err(Refusal::host)
+    members.any(reader, object_type, kept)
 }
 
 fn has_access<E: SqlEngine>(
@@ -415,7 +542,7 @@ fn has_access<E: SqlEngine>(
     root: &MembershipRoot,
     caller: &LocalActor,
     day: &str,
-    lookup: Lookup,
+    lookup: Lookup<'_>,
 ) -> Result<bool, Refusal> {
     let id = caller.user_id.as_str();
     if root.needs_no_record(id) {
@@ -426,20 +553,19 @@ fn has_access<E: SqlEngine>(
         return Ok(caller.has_any(&["owner"]));
     }
     let judged: Vec<&str> = root.properties().map(PropertyId::as_str).collect();
-    let any = |of: &str, accepts: &dyn Fn(&RuntimeObject) -> bool| {
-        match lookup {
-            Lookup::Indexed => reader.any_holding(
+    let any = |of: &str, accepts: &dyn Fn(&RuntimeObject) -> bool| match lookup {
+        Lookup::Indexed => reader
+            .any_holding(
                 MAIN_WORLD,
                 object_type,
                 (root.subject.as_str(), of),
                 &judged,
                 accepts,
-            ),
-            Lookup::EveryRecord => {
-                reader.any_of_type(MAIN_WORLD, object_type, |record| accepts(&record.values))
-            }
+            )
+            .map_err(Refusal::host),
+        Lookup::EveryRecord(members) => {
+            members.any(reader, object_type, |record| accepts(&record.values))
         }
-        .map_err(Refusal::host)
     };
     let in_force = |of: &str| any(of, &|values| root.admits(values, of, day));
     if in_force(id)? {
