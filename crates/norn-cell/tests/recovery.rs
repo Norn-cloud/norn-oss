@@ -13,7 +13,7 @@ use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 use norn_cell::test_door::TestCommit as _;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
@@ -355,17 +355,45 @@ fn checkpoint_resume_handles_empty_receipts_and_rejects_zero_first_event_seq() {
     ));
 }
 
+type Answers = Vec<(String, Vec<([Option<i64>; 2], usize)>)>;
+
 struct Waking {
     inner: NativeEngine,
     history: RefCell<Option<CheckedHistory>>,
     asked: Rc<Cell<usize>>,
+    answers: Rc<RefCell<Answers>>,
+    save_before: Rc<RefCell<Option<(usize, PathBuf)>>>,
+}
+
+fn measured(row: &[SqlValue]) -> ([Option<i64>; 2], usize) {
+    let bytes = |value: &SqlValue| match value {
+        SqlValue::Text(text) => text.len(),
+        SqlValue::Blob(blob) => blob.len(),
+        _ => 0,
+    };
+    let number = |at: usize| match row.get(at) {
+        Some(SqlValue::Integer(number)) => Some(*number),
+        _ => None,
+    };
+    ([number(0), number(1)], row.iter().map(bytes).sum())
 }
 
 impl SqlEngine for Waking {
     delegate_sql_engine!(inner => platform_table_globs, read_isolation, read_cache_revision, external_data_version, payload_limit, definition_writes, execute, execute_batch, transaction);
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.asked.set(self.asked.get() + 1);
-        self.inner.query(sql, params)
+        let due = self.save_before.borrow_mut().take_if(|(left, _path)| {
+            let due = *left == 0;
+            *left = left.saturating_sub(1);
+            due
+        });
+        if let Some((_none_left, path)) = due {
+            let _kept = saved(&path, 900..901, 2);
+        }
+        let rows = self.inner.query(sql, params)?;
+        let sizes = rows.iter().map(|row| measured(row)).collect();
+        self.answers.borrow_mut().push((sql.to_owned(), sizes));
+        Ok(rows)
     }
     fn take_checked_history(&self) -> Option<CheckedHistory> {
         self.history.take()
@@ -396,6 +424,8 @@ fn woken_as(
         inner: NativeEngine::open(path, StoreOptions::default())?,
         history: RefCell::new(history),
         asked: Rc::clone(asked),
+        answers: Rc::default(),
+        save_before: Rc::default(),
     };
     HostStore::from_engine(engine, model)
 }
@@ -449,9 +479,9 @@ fn a_kept_history_opens_like_a_full_check(tc: TestCase) {
     assert_eq!(fork.checked_history().expect("history"), None);
 }
 
-fn write_whole_records(path: &Path, store: &HostStore, saves: u64) {
+fn write_whole_records(path: &Path, store: &HostStore, saves: std::ops::RangeInclusive<u64>) {
     let raw = rusqlite::Connection::open(path).expect("raw");
-    for seq in 1..=saves {
+    for seq in saves {
         let record = store.export_record(seq).expect("export").expect("record");
         let record = serde_json::to_string(&record).expect("text");
         let edit = "UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = ?2";
@@ -492,7 +522,7 @@ fn a_kept_history_is_used_when_nothing_was_saved_since(tc: TestCase) {
         store.commit(&told(round, size)).expect("save");
     }
     if whole == 1 {
-        write_whole_records(&path, &store, first + later);
+        write_whole_records(&path, &store, 1..=first + later);
     }
     drop(store);
     let at = 1 + at.min(first + later - 1);
@@ -659,4 +689,166 @@ fn kept_histories_hand_out_the_newest_once(tc: TestCase) {
         assert_eq!(kept.take(&name.to_string()), Some(history));
         assert_eq!(kept.take(&name.to_string()), None);
     }
+}
+
+#[hegel::test(cases(6))]
+fn a_full_check_reads_many_saves_at_a_time(tc: TestCase) {
+    let (first, size) = draw(&tc, (1u64..40, 0u64..4));
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let _first = saved(&path, 1..first + 1, size);
+    let before = asked_at_opening(&path, None);
+    let _more = saved(&path, first + 1..first + 65, size);
+    let after = asked_at_opening(&path, None);
+    assert!(after <= before + 16, "{first} {size}: {before} {after}");
+}
+
+#[hegel::test(cases(4))]
+fn damage_is_noticed_wherever_it_lies(tc: TestCase) {
+    let near = draw(&tc, 31u64..36) + 32 * draw(&tc, 0u64..2);
+    let (whole_from, whole_for) = draw(&tc, (1u64..70, 0u64..50));
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
+    for round in 1..=70 {
+        store.commit(&batch(round, round % 4)).expect("save");
+    }
+    let checked = || seen(&path, None).map(|(head, _rows, receipts)| (head, receipts));
+    let normal = checked();
+    assert!(normal.is_ok(), "{normal:?}");
+    let whole_to = 70.min(whole_from + whole_for);
+    write_whole_records(&path, &store, whole_from..=whole_to);
+    drop(store);
+    assert_eq!(checked(), normal, "{whole_from} {whole_to}");
+    let at = near + u64::from(near.is_multiple_of(4));
+    let event = format!("(SELECT MAX(seq) FROM _norn_ledger WHERE commit_seq = {at})");
+    let edits = [
+        format!("UPDATE _norn_receipt SET receipt_hash = 'other' WHERE commit_seq = {near}"),
+        format!("UPDATE _norn_receipt SET commit_seq = 900 WHERE commit_seq = {near}"),
+        format!("DELETE FROM _norn_receipt WHERE commit_seq = {near}"),
+        format!(r#"UPDATE _norn_ledger SET event = '{{"type":"other"}}' WHERE seq = {event}"#),
+        format!(
+            "UPDATE _norn_ledger SET commit_seq = {} WHERE seq = {event}",
+            at + 1
+        ),
+        format!("UPDATE _norn_ledger SET commit_seq = {at}.5 WHERE seq = {event}"),
+        format!("DELETE FROM _norn_ledger WHERE seq = {event}"),
+    ];
+    for (kind, edit) in edits.iter().enumerate() {
+        let edited = dir.path().join(format!("edited-{kind}.sqlite"));
+        std::fs::copy(&path, &edited).expect("copy");
+        let raw = rusqlite::Connection::open(&edited).expect("raw");
+        assert_eq!(raw.execute(edit, []).expect("edit"), 1);
+        drop(raw);
+        assert!(woken(&edited, None).is_err(), "{near} {kind}");
+    }
+}
+
+#[hegel::test(cases(4))]
+fn a_full_check_sees_one_state_while_others_save(tc: TestCase) {
+    let (saves, size) = draw(&tc, (1u64..4, 0u64..3));
+    let dir = tempfile::tempdir().expect("tmp");
+    let base = dir.path().join("cell.sqlite");
+    let _saved = saved(&base, 1..saves + 1, size);
+    let mut round = 0_usize;
+    loop {
+        let path = dir.path().join(format!("round-{round}.sqlite"));
+        std::fs::copy(&base, &path).expect("copy");
+        let (asked, save_before) = (Rc::default(), Rc::default());
+        let engine = Waking {
+            inner: NativeEngine::open(&path, StoreOptions::default()).expect("engine"),
+            history: RefCell::default(),
+            asked: Rc::clone(&asked),
+            answers: Rc::default(),
+            save_before: Rc::clone(&save_before),
+        };
+        let store = HostStore::from_engine(engine, model()).expect("open");
+        let before = store.read().verify_ledger().expect("before");
+        *save_before.borrow_mut() = Some((round, path));
+        let told = store.read().verify_ledger();
+        let done = save_before.borrow_mut().take().is_some();
+        let after = store.read().verify_ledger().expect("after");
+        let told = told.expect("one state");
+        assert!(told == before || told == after, "{round} {told:?}");
+        assert_eq!(before == after, done, "{round}");
+        if done {
+            break;
+        }
+        round += 1;
+    }
+    assert!(round > 2, "{round}");
+}
+
+fn unlike_text(seed: u64, words: u64) -> String {
+    (0..words)
+        .map(|word| {
+            let text = format!("{seed}/{word}");
+            norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(text.as_bytes())
+        })
+        .collect()
+}
+
+fn holds_little_at_a_time(path: &Path, reads: &[(&str, usize)]) -> bool {
+    const MOST: usize = 4 * 1_024 * 1_024;
+    let answers: Rc<RefCell<Answers>> = Rc::default();
+    let engine = Waking {
+        inner: NativeEngine::open(path, StoreOptions::default()).expect("engine"),
+        history: RefCell::default(),
+        asked: Rc::default(),
+        answers: Rc::clone(&answers),
+        save_before: Rc::default(),
+    };
+    let opened = HostStore::from_engine(engine, model()).is_ok();
+    for (from, by) in reads {
+        let mut all = 0;
+        for (sql, rows) in answers.borrow().iter() {
+            let read = sql.split_once(" FROM ").map(|(_columns, rest)| rest);
+            if !read.is_some_and(|read| read.starts_with(from)) {
+                continue;
+            }
+            let bytes: usize = rows.iter().map(|(_numbers, bytes)| bytes + 512).sum();
+            let first = rows.first().map(|(numbers, _bytes)| numbers[*by]);
+            let one = rows.iter().all(|(numbers, _)| Some(numbers[*by]) == first);
+            assert!(one || bytes <= MOST, "{from}: {bytes}");
+            all += bytes;
+        }
+        assert!(all > MOST, "{from}: {all}");
+    }
+    opened
+}
+
+#[hegel::test(cases(2))]
+fn a_full_check_holds_few_large_events_at_a_time(tc: TestCase) {
+    let (saves, size) = draw(&tc, (12u64..16, 1u64..3));
+    let larger = draw(&tc, 1..saves + 1);
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
+    for round in 1..=saves {
+        let mut save = batch(round, size);
+        save.idempotency_key = Some(unlike_text(round, 12_000));
+        save.events = (0..size)
+            .map(|n| {
+                let words = if round == larger { 160_000 } else { 16_000 };
+                rv(json!({"type": "employee.hired", "n": unlike_text(round * 10 + n, words)}))
+            })
+            .collect();
+        store.commit(&save).expect("save");
+    }
+    let ledger = [
+        (r#""_norn_ledger" WHERE "seq" > ?1"#, 0),
+        (r#""_norn_ledger" WHERE "commit_seq" >= ?1"#, 1),
+        (r#""_norn_receipt" WHERE "commit_seq" >= ?1"#, 0),
+        (r#""_norn_receipt" WHERE "commit_seq" > ?1"#, 0),
+    ];
+    assert!(holds_little_at_a_time(&path, &ledger));
+    write_whole_records(&path, &store, 1..=saves);
+    drop(store);
+    let journal = (r#""_norn_export_journal" WHERE "commit_seq" > ?1"#, 0);
+    assert!(holds_little_at_a_time(&path, &[journal]));
+    let raw = rusqlite::Connection::open(&path).expect("raw");
+    let edit = "UPDATE _norn_ledger SET commit_seq = zeroblob(5000000) WHERE seq <= 2";
+    assert_eq!(raw.execute(edit, []).expect("edit"), 2);
+    drop(raw);
+    assert!(!holds_little_at_a_time(&path, &ledger[..1]));
 }
