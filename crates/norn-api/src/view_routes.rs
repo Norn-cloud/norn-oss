@@ -815,8 +815,10 @@ fn read_view<E: SqlEngine>(reading: &Reading<'_, E>) -> Result<Read, Refusal> {
     };
     let mut labels = pages::Labels::new(reading.view, reading.object, grants, reading.opened, key)
         .with_identity(reading.object, &identity);
-    if let Ok(Some(read)) = kept::read_kept(reading, &labels, execute) {
-        return Ok(read);
+    match kept::read_kept(reading, &labels, execute) {
+        Ok(Some(read)) => return Ok(read),
+        Ok(None) => {}
+        Err(refusal) => kept::report_unanswered(reading, &refusal)?,
     }
     for _ in 0..VIEW_ATTEMPTS {
         if let Some(read) = run_datafusion_view(reading, &mut labels)? {

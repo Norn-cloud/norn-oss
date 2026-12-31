@@ -551,7 +551,10 @@ impl<E: SqlEngine> HostStore<E> {
 
     #[must_use]
     pub fn next_turn(&self) -> Option<Duration> {
-        if self.has_uncounted_records() || self.has_unfilled_tallies() {
+        if self.has_uncounted_records()
+            || self.has_unfilled_tallies()
+            || self.has_unplanned_tallies()
+        {
             Some(COUNTING_TURN)
         } else {
             self.has_unproven_records().then_some(CHECKING_TURN)

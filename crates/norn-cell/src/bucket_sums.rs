@@ -359,6 +359,11 @@ verus! {
         &&& small(kept.total())
     }
 
+    pub(crate) closed spec fn holds_one(kept: Seq<BucketSum>, place: Option<Placed>) -> bool {
+        place matches Some(place) ==> kept[place.bucket as int].counted() >= 1
+            && kept[place.bucket as int].valued() >= one(place.value is Some)
+    }
+
     pub(crate) closed spec fn can_enter(counted: int, valued: int, total: int, value: Option<i128>) -> bool {
         &&& counted < u64::MAX
         &&& valued + one(value is Some) <= u64::MAX
@@ -554,7 +559,7 @@ impl BucketSum {
     ensures
         final(kept)@ == (if at < old(kept)@.len() { old(kept)@.update(at as int, next) } else { old(kept)@ }),
 ))]
-fn replace(kept: &mut Vec<BucketSum>, at: usize, next: BucketSum) {
+fn replace(kept: &mut [BucketSum], at: usize, next: BucketSum) {
     if let Some(bucket) = kept.get_mut(at) {
         *bucket = next;
     }
@@ -602,6 +607,7 @@ pub(crate) fn new_bucket(kept: &mut Vec<BucketSum>) -> usize {
     final(kept)@.len() == old(kept)@.len(),
     !written ==> final(kept)@ == old(kept)@,
     written ==> in_list(before, old(kept)@.len()) && in_list(after, old(kept)@.len()),
+    written ==> holds_one(old(kept)@, before),
     written ==> forall |at: int| 0 <= at < old(kept)@.len()
         ==> moved(old(kept)@[at], #[trigger] final(kept)@[at], at, before, after),
     forall |records: Map<Seq<char>, Placed>, id: Seq<char>|
@@ -611,7 +617,7 @@ pub(crate) fn new_bucket(kept: &mut Vec<BucketSum>) -> usize {
         ==> written && all_recounted(#[trigger] after_write(records, id, after), final(kept)@),
 ))]
 pub(crate) fn write_record(
-    kept: &mut Vec<BucketSum>,
+    kept: &mut [BucketSum],
     before: Option<Placed>,
     after: Option<Placed>,
 ) -> bool {

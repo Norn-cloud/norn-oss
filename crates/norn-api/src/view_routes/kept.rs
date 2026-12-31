@@ -79,7 +79,8 @@ pub(super) fn tally_plan(view: &ViewIrV2, object: &ViewObjectDescriptor) -> Opti
                 }
             }
             ViewValue::Aggregate { fun, path } => match (fun, path) {
-                (AggFn::Count, _) => {}
+                (AggFn::Count, None) => {}
+                (AggFn::Count, Some(_)) => return None,
                 (AggFn::Sum | AggFn::Avg, Some(path)) => {
                     let name = path.property.as_str();
                     sums.insert(name.to_owned(), summed_scale(object, name)?);
@@ -132,6 +133,20 @@ fn permitted<E: SqlEngine>(
     Ok(tally.zip(start.map(|(version, _)| version)))
 }
 
+pub(super) fn report_unanswered<E: SqlEngine>(
+    reading: &Reading<'_, E>,
+    refusal: &Refusal,
+) -> Result<(), Refusal> {
+    if refusal.status >= 500 {
+        let view = &reading.view.view_id;
+        let _reported = reading.host.cell()?.owner().enforce_invariant_failed_fmt(
+            "CELL-KEPT-TALLY-2",
+            format_args!("{view} was read from its records: {}", refusal.code),
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn read_kept<E: SqlEngine>(
     reading: &Reading<'_, E>,
     labels: &pages::Labels,
@@ -148,7 +163,13 @@ pub(super) fn read_kept<E: SqlEngine>(
     let Some((tally, version)) = permitted(reading, plan)? else {
         return Ok(None);
     };
+    if tally.rows().is_empty() {
+        return Ok(None);
+    }
+    let examined =
+        usize::try_from(tally.examined()).map_err(|_error| pages::aggregate_bound_exceeded())?;
     let mut budget = pages::Budget::new();
+    budget.charge_records(examined)?;
     for (row, (values, _)) in tally.rows().iter().enumerate() {
         let records = tally
             .total(None, &BTreeSet::from([row]))
@@ -198,7 +219,7 @@ pub(super) fn read_kept<E: SqlEngine>(
     .and_then(|answered| answered.json_rows())
     .map_err(|error| view_refusal(&view.view_id, error))?;
     if let Some(read) = reading.opening {
-        read.set(read.get().saturating_add(rows.len()));
+        read.set(read.get().saturating_add(examined));
     }
     reading
         .answer(labels, closed, answered, version, None)

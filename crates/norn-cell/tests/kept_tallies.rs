@@ -46,6 +46,10 @@ pub(super) fn plans() -> Vec<TallyPlan> {
 
 pub(super) fn fill_some(store: &HostStore, steps: usize) -> Outcome<()> {
     let definitions = store.read().active_definitions_identity()?;
+    if store.wants_tally_plans()? {
+        store.plan_tallies(Some(&(u64::MAX, "other".to_owned())), plans())?;
+        assert!(store.wants_tally_plans()?);
+    }
     store.plan_tallies(definitions.as_ref(), plans())?;
     for _ in 0..steps {
         if !store.fill_next_tallies()? {
@@ -196,12 +200,21 @@ pub(super) fn same_as_full_scan(
     store: &HostStore,
     caller: (&CallerAuthority, &[String]),
 ) -> Outcome<()> {
-    let filled = !store.wants_tally_plans()? && !store.has_unfilled_tallies();
+    let filled = is_filled(store)?;
     for (at, plan) in plans().into_iter().enumerate() {
         for (uncounted, withheld) in [(None, None), (Some(MEMO), None), (None, Some(PAPER))] {
             let reads = |name: &str, _: &str| (uncounted != Some(name), withheld != Some(name));
             let (authority, reveals) = caller;
             let tally = store.permitted_tally(authority, reveals, &plan, reads)?;
+            if let Some(tally) = &tally {
+                let stored = store.read().list_after(
+                    norn_cell::MAIN_WORLD,
+                    &plan.object_type,
+                    None,
+                    1_000,
+                )?;
+                assert_eq!(usize::try_from(tally.examined())?, stored.len());
+            }
             match (tally, scanned(store, caller, &plan, &reads)?) {
                 (Some(tally), Some(scanned)) => same_totals(&tally, &scanned)?,
                 (Some(_), None) => return Err("a tally of values nobody can add".into()),
@@ -213,6 +226,10 @@ pub(super) fn same_as_full_scan(
         }
     }
     Ok(())
+}
+
+pub(super) fn is_filled(store: &HostStore) -> Outcome<bool> {
+    Ok(!store.wants_tally_plans()? && !store.has_unfilled_tallies())
 }
 
 pub(super) fn drawn_fill(store: &HostStore, tc: &TestCase) -> Outcome<()> {

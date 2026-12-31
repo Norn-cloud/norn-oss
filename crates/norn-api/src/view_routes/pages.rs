@@ -60,7 +60,7 @@ impl<'a> PageScan<'a> {
     }
 }
 
-const WIDEST_SUM: usize = 64;
+const WIDEST_SUM: usize = norn_cell::AMOUNT_BYTES + 8;
 
 pub(super) struct Budget {
     examined: usize,
@@ -101,9 +101,6 @@ impl Budget {
         sums: impl Iterator<Item = &'b String>,
         records: u64,
     ) -> Result<(), Refusal> {
-        self.charge_records(
-            usize::try_from(records).map_err(|_overflow| aggregate_bound_exceeded())?,
-        )?;
         let encoded = norn_ir::canonical::canonical_json_of(values)
             .map_err(|_invalid| aggregate_bound_exceeded())?;
         let widest = sums.fold(encoded.len(), |size, name| {
@@ -448,7 +445,44 @@ impl Labels {
 #[cfg(test)]
 mod tests {
     use super::{Budget, CoreType, LabelSet};
+    use hegel::generators as gs;
+    use norn_ir::{RuntimeObject, RuntimeValue};
     use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[hegel::test(crate::hegel_cases(64))]
+    fn a_kept_row_costs_at_least_what_its_records_cost(tc: hegel::TestCase) {
+        let text = CoreType::Text { max_bytes: 128 };
+        let columns =
+            ["label", "price"].map(|name| (name.to_owned(), text.clone(), LabelSet::default()));
+        let mut kept = BTreeMap::<String, (RuntimeObject, u64)>::new();
+        let mut rows = Vec::new();
+        for priced in tc.draw(gs::vecs(gs::booleans()).max_size(12)) {
+            let label = tc.draw(gs::from_regex("[a\"\u{e9}]{0,3}"));
+            let price = tc.draw(gs::from_regex("-[0-9]{30}\\.[0-9]{8}"));
+            let mut row =
+                RuntimeObject::from([("label".to_owned(), RuntimeValue::from(label.as_str()))]);
+            kept.entry(label).or_insert_with(|| (row.clone(), 0)).1 += 1;
+            if priced {
+                row.insert("price".to_owned(), RuntimeValue::from(price.as_str()));
+            }
+            rows.push(row);
+        }
+        let (mut scan, mut tally) = (Budget::new(), Budget::new());
+        let read = scan.charge_projection(&columns, &rows, &LabelSet::default(), None);
+        assert!(read.is_ok());
+        for (values, records) in kept.values() {
+            assert!(
+                tally
+                    .charge_kept(values, ["price".to_owned()].iter(), *records)
+                    .is_ok()
+            );
+        }
+        assert!(tally.bytes <= scan.bytes);
+        tally.bytes = 0;
+        let refused = tally.charge_kept(&RuntimeObject::new(), std::iter::empty(), 1);
+        assert!(refused.is_err_and(|refusal| refusal.status == 413));
+    }
 
     #[test]
     fn cache_window_and_scan_limit_count_examined_records_even_without_disclosed_rows()

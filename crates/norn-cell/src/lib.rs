@@ -45,7 +45,7 @@ pub mod invariant;
 mod kept_count;
 mod kept_tally;
 pub use bucket_sums::Totals;
-pub use kept_tally::TallyPlan;
+pub use kept_tally::{AMOUNT_BYTES, TallyPlan};
 pub mod lake_store;
 mod link_guard;
 mod link_lineage;

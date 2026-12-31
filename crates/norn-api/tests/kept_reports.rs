@@ -19,9 +19,18 @@ use crate::query_support::governed::commit_owned;
 
 const STEPS: usize = 10_000;
 const LABELS: [&str; 4] = ["north", "caf\u{e9}", "cafe\u{301}", ""];
-const REPORTS: [&str; 7] = [
-    "grouped", "total", "teams", "means", "prices", "costs", "cheapest",
+const REPORTS: [&str; 8] = [
+    "grouped", "total", "teams", "means", "prices", "costs", "cheapest", "average",
 ];
+const ROLES: [&str; 3] = ["clerk", "lead", "auditor"];
+const TOOL: &str = "shelf.Tool";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tools {
+    Hidden,
+    Shown,
+    ShownByGrade,
+}
 
 struct Watched {
     inner: NativeEngine,
@@ -65,9 +74,64 @@ fn column(name: &str, ty: &Value, fun: Option<&str>, property: Option<&str>) -> 
     json!({"name": name, "ty": ty, "value": value})
 }
 
-fn documents() -> Result<Vec<Value>, Failure> {
+fn with_tools(documents: &mut Vec<Value>, tools: Tools) -> Result<(), Failure> {
+    let named = |id: &str| json!(format!("shelf.{id}"));
+    let find = |documents: &[Value], id: &str| {
+        let found = documents
+            .iter()
+            .position(|one| one["artifactId"] == named(id));
+        found.ok_or_else(|| Failure::from(format!("no {id}")))
+    };
+    let mut tool = documents[find(documents, "Item.entity")?].clone();
+    tool["artifactId"] = named("Tool.entity");
+    tool["name"] = json!("Tool");
+    let payload = &mut tool["payload"];
+    payload["objectType"] = json!({"name": TOOL, "extends": ITEM, "properties": []});
+    payload["extensions"][EXTENSION] = json!({"object": {"name": TOOL, "extends": ITEM,
+        "scope": ["org", "environment"], "version": "1.0.0", "properties": {}}});
+    documents.push(tool);
+    let desk = find(documents, "desk.policy")?;
+    let mut audit = documents[desk].clone();
+    let everyone = json!({"role": {"anyOf": ROLES}});
+    let policy = &mut documents[desk]["payload"];
+    policy["extensions"][EXTENSION]["access"]["roles"] = json!(ROLES);
+    let rules = policy["rules"].as_array_mut().ok_or("no rules")?;
+    let read = rules.first_mut().ok_or("no read rule")?;
+    read["allOf"] = json!([everyone]);
+    let mut other = read.clone();
+    other["resourceType"] = json!(TOOL);
+    other["ruleId"] = json!("read_Tool");
+    if tools == Tools::ShownByGrade {
+        let low = json!({"resource": {"name": "grade", "op": "lt", "value": 5}});
+        other["allOf"] = json!([everyone, low]);
+    }
+    if tools != Tools::Hidden {
+        rules.push(other);
+    }
+    audit["artifactId"] = named("audit.policy");
+    audit["name"] = json!("audit");
+    let policy = &mut audit["payload"];
+    policy["policyId"] = named("audit");
+    let access = &mut policy["extensions"][EXTENSION]["access"];
+    access["policyId"] = named("audit");
+    access["roles"] = json!(["auditor"]);
+    access["reveal"] = json!({"auditor": ["shelf.private"]});
+    policy["extensions"][EXTENSION]["domain"]["access"] = named("audit");
+    for rule in policy["rules"].as_array_mut().ok_or("no rules")? {
+        rule["allOf"][0] = json!({"role": {"anyOf": ["auditor"]}});
+        rule["ruleId"] = json!(format!(
+            "audit_{}",
+            rule["ruleId"].as_str().unwrap_or_default()
+        ));
+    }
+    documents.push(audit);
+    Ok(())
+}
+
+fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
     let mut documents: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/opened_reports.json"))?;
+    with_tools(&mut documents, tools)?;
     let item = documents
         .iter_mut()
         .find(|document| document["artifactId"] == json!("shelf.Item.entity"))
@@ -109,6 +173,7 @@ fn documents() -> Result<Vec<Value>, Failure> {
     let lowest = column("lowest", &grade, Some("min"), Some("grade"));
     let highest = column("highest", &grade, Some("max"), Some("grade"));
     let middle = column("middle", &mean, Some("avg"), Some("grade"));
+    let average = column("average", &mean, Some("avg"), Some("price"));
     let prices = column("prices", &sum, Some("sum"), Some("price"));
     let costs = column("costs", &wide, Some("sum"), Some("cost"));
     let cheapest = column("cheapest", &grade, Some("min"), Some("cost"));
@@ -122,6 +187,7 @@ fn documents() -> Result<Vec<Value>, Failure> {
         ("prices", true, vec![&named, &count, &prices]),
         ("costs", false, vec![&count, &costs]),
         ("cheapest", false, vec![&named, &count, &cheapest]),
+        ("average", false, vec![&named, &average]),
     ] {
         let mut view = high.clone();
         view["viewId"] = json!(format!("shelf.{report}"));
@@ -145,10 +211,11 @@ struct Item {
     grade: i64,
     price: Option<i64>,
     marked: bool,
+    tool: bool,
 }
 
-fn store(path: &Path, items: &[Item]) -> Result<(), Failure> {
-    drop(opened(path, &documents()?)?);
+fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
+    drop(opened(path, &documents(tools)?)?);
     let mut rows = Vec::new();
     for (index, item) in items.iter().enumerate() {
         let id = format!("item-{index}");
@@ -168,7 +235,7 @@ fn store(path: &Path, items: &[Item]) -> Result<(), Failure> {
                 ("cost", item.grade.into()),
                 ("price", price),
             ];
-            put_row(ITEM, &id, fields)
+            put_row(if item.tool { TOOL } else { ITEM }, &id, fields)
         };
         if item.marked {
             rows.push((row(9_i64.saturating_sub(item.grade)), false));
@@ -179,6 +246,7 @@ fn store(path: &Path, items: &[Item]) -> Result<(), Failure> {
         ("label", "base".into()),
         ("grade", 0_i64.into()),
         ("cost", 7_i64.into()),
+        ("price", "1.20".into()),
     ];
     rows.insert(0, (put_row(ITEM, "base", base), false));
     for (tick, (row, marked)) in (1_u64..).zip(rows) {
@@ -195,10 +263,10 @@ fn store(path: &Path, items: &[Item]) -> Result<(), Failure> {
     Ok(())
 }
 
-fn check(items: &[Item]) -> Result<(), Failure> {
+fn check(items: &[Item], tools: Tools) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("shelf.sqlite");
-    store(&path, items)?;
+    store(&path, items, tools)?;
     let reads = Rc::new(Cell::new(0));
     let engine = Watched {
         inner: NativeEngine::open_unsynced(&path, StoreOptions::default())?,
@@ -213,7 +281,7 @@ fn check(items: &[Item]) -> Result<(), Failure> {
             .map_err(|error| format!("{error:?}"))?;
     let answers = || {
         let mut answers = Vec::new();
-        for role in ["clerk", "lead"] {
+        for role in ROLES {
             for report in REPORTS {
                 reads.set(0);
                 let view = format!("/v1/views/shelf.{report}");
@@ -224,7 +292,7 @@ fn check(items: &[Item]) -> Result<(), Failure> {
         answers
     };
     let openings = |time: &str| {
-        ["clerk", "lead"].map(|role| {
+        ROLES.map(|role| {
             REPORTS.map(|report| {
                 let asked = json!({
                     "views": [{"viewId": format!("shelf.{report}")}], "purpose": "audit",
@@ -247,7 +315,7 @@ fn check(items: &[Item]) -> Result<(), Failure> {
     for ((answer, reads), (expected, scan)) in kept.into_iter().zip(scanned) {
         assert_eq!(answer, expected);
         let (role, report, (status, _)) = answer;
-        if status == 200 {
+        if status == 200 && tools != Tools::ShownByGrade {
             assert_eq!((reads, scan > 0), (0, true), "{role} {report}");
         }
     }
@@ -265,8 +333,14 @@ fn a_kept_report_tells_what_the_records_tell_and_reads_none(tc: hegel::TestCase)
             grade: tc.draw(crate::ints(0_i64, 9)),
             price: priced.then(|| tc.draw(crate::ints(0_i64, 9_999))),
             marked: tc.draw(crate::ints(0_u8, 7)) == 0,
+            tool: tc.draw(crate::ints(0_u8, 2)) == 0,
         })
         .collect();
-    let checked = check(&items).map_err(|error| error.to_string());
-    assert_eq!(checked, Ok(()), "{items:?}");
+    let tools = match tc.draw(crate::ints(0_u8, 2)) {
+        0 => Tools::Hidden,
+        1 => Tools::Shown,
+        _ => Tools::ShownByGrade,
+    };
+    let checked = check(&items, tools).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{tools:?} {items:?}");
 }

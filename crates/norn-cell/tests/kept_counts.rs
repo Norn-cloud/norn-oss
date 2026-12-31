@@ -29,8 +29,12 @@ use norn_cell::{
     CellError, CheckpointKey, CommitBatch, CommitOutcome, CommitPoint, FactWriteRow, HostStore,
     MAIN_WORLD, MarkingDeclassification, Model, Portion, ProofStep, StoreOptions,
 };
+use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
-use norn_ir::{ArtifactEnvelope, InterfaceDef, MarkingIr, ObjectTypeDef, RuntimeValue};
+use norn_ir::{
+    ArtifactEnvelope, FactChange, InterfaceDef, MarkingIr, ObjectTypeDef, ObjectTypeName,
+    RuntimeValue,
+};
 use norn_kernel::{FactExpectation, FactKey, FactVersion};
 use norn_projections::sqlite_ddl::{ID_COLUMN, quote_identifier};
 use serde_json::{Value as Json, json};
@@ -374,7 +378,19 @@ impl Desk {
             };
             rows.insert(record, row);
         }
+        let set = draw(tc, 0..RECORDS);
+        let key = self.id(set);
+        let live = self.store()?.read().version(MAIN_WORLD, PAPER, &key)? > 0;
+        let sets = live && !rows.contains_key(&set) && draw(tc, 0..2_u8) == 0;
         let mut batch = self.batch(rows.into_values().collect());
+        if sets {
+            batch.facts.push(FactChange::Set {
+                object_type: ObjectTypeName(Self::kind(set).to_owned()),
+                key,
+                property: PropertyId("hours".to_owned()),
+                value: RuntimeValue::from(draw(tc, 0..1_000_i64)),
+            });
+        }
         let read = (0..MARKS.len())
             .filter(|_| draw(tc, 0..3_u8) == 0)
             .filter_map(|mark| ["first", "second"].get(mark))
@@ -754,6 +770,13 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         let _counted = desk.same_as_full_count()?;
     }
     desk.finish_counting()?;
+    if draw(tc, 0..2_u8) == 0 {
+        desk.repeat()?;
+        desk.write(tc)?;
+        assert!(super::kept_tallies::is_filled(desk.store()?)?);
+        let _counted = desk.same_as_full_count()?;
+        desk.finish_counting()?;
+    }
     let questions = SHOWN
         .len()
         .saturating_mul(READER_SCOPES.len())

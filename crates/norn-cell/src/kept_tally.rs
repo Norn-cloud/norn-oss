@@ -19,6 +19,8 @@ const BUCKETS: usize = 65_536;
 const TALLIES_PER_TYPE: usize = 16;
 const TALLIES: usize = 64;
 const BUCKET_BYTES: usize = 1_024;
+pub const AMOUNT_BYTES: usize = 40;
+const LARGEST_AMOUNT: u128 = 10_u128.pow(33);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TallyPlan {
@@ -44,22 +46,24 @@ pub(crate) struct Lists {
 #[derive(Debug, Clone)]
 pub(crate) struct Buckets {
     places: HashMap<Arc<Bucket>, usize>,
-    buckets: Vec<Option<Arc<Bucket>>>,
+    shown: Vec<Option<Arc<Bucket>>>,
     free: Vec<usize>,
     lists: Lists,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Kept {
+    pub(crate) examined: u64,
     groups: BTreeMap<Arc<RecordGroup>, Option<Arc<Buckets>>>,
-    size: usize,
     room: usize,
+    pub(crate) too_large: bool,
 }
+
+type Marked = (RecordGroup, BTreeMap<String, Vec<String>>);
 
 struct Seen {
     record: ObjectRecord,
-    group: RecordGroup,
-    markings: BTreeMap<String, Vec<String>>,
+    marked: Option<Marked>,
 }
 
 type SeenRecords = BTreeMap<String, Seen>;
@@ -89,6 +93,7 @@ pub(crate) struct KeptTallies {
     rules: String,
     at: Option<CountedAt>,
     planned: bool,
+    follows: bool,
     roots: BTreeMap<String, Root>,
 }
 
@@ -106,6 +111,9 @@ fn amount(value: Option<&RuntimeValue>, scale: Option<u8>) -> Result<Option<i128
     let Some(value) = value.filter(|value| **value != RuntimeValue::Null) else {
         return Ok(None);
     };
+    if text_bytes(value) > AMOUNT_BYTES {
+        return Err(());
+    }
     match scale {
         None => value.as_i64().map(i128::from),
         Some(scale) => value.as_decimal().and_then(|value| {
@@ -113,6 +121,7 @@ fn amount(value: Option<&RuntimeValue>, scale: Option<u8>) -> Result<Option<i128
             value.mantissa().checked_mul(10_i128.checked_pow(digits)?)
         }),
     }
+    .filter(|amount| amount.unsigned_abs() <= LARGEST_AMOUNT)
     .map(Some)
     .ok_or(())
 }
@@ -122,12 +131,14 @@ fn text_bytes(value: &RuntimeValue) -> usize {
         RuntimeValue::String(text) => text.len(),
         RuntimeValue::Array(values) => values.iter().map(text_bytes).sum(),
         RuntimeValue::Object(values) => values.values().map(text_bytes).sum(),
-        RuntimeValue::Null | RuntimeValue::Bool(_) | RuntimeValue::Number(_) => 0,
+        RuntimeValue::Number(number) => number.to_string().len(),
+        RuntimeValue::Null | RuntimeValue::Bool(_) => 0,
     }
 }
 
 impl TallyPlan {
-    fn place(&self, seen: &Seen) -> Place {
+    fn place(&self, seen: &Seen) -> Option<Place> {
+        let (group, markings) = seen.marked.as_ref()?;
         let read = self
             .sums
             .iter()
@@ -141,19 +152,18 @@ impl TallyPlan {
                 .iter()
                 .filter_map(|name| Some((name.clone(), seen.record.values.get(name)?.clone())))
                 .collect(),
-            markings: seen
-                .markings
+            markings: markings
                 .iter()
                 .filter(|(name, ids)| !ids.is_empty() && self.marked.contains(*name))
                 .map(|(name, ids)| (name.clone(), ids.clone()))
                 .collect(),
             unreadable: read.is_err(),
         };
-        Place {
-            group: seen.group.clone(),
+        Some(Place {
+            group: group.clone(),
             bucket: Arc::new(bucket),
             amounts: read.unwrap_or_default(),
-        }
+        })
     }
 }
 
@@ -215,10 +225,9 @@ impl Buckets {
         self.places.get(&place.bucket).copied()
     }
 
-    fn takes(&self, place: &Place, room: bool) -> bool {
+    fn takes(&self, place: &Place) -> bool {
         self.find(place).is_some()
-            || (room
-                && self.places.len() < BUCKETS_PER_GROUP
+            || (self.places.len() < BUCKETS_PER_GROUP
                 && place.bucket.values.values().map(text_bytes).sum::<usize>() <= BUCKET_BYTES)
     }
 
@@ -229,10 +238,10 @@ impl Buckets {
         let at = if let Some(at) = self.free.pop() {
             at
         } else {
-            self.buckets.push(None);
+            self.shown.push(None);
             self.lists.opened()?
         };
-        *self.buckets.get_mut(at)? = Some(Arc::clone(&place.bucket));
+        *self.shown.get_mut(at)? = Some(Arc::clone(&place.bucket));
         self.places.insert(Arc::clone(&place.bucket), at);
         Some(at)
     }
@@ -242,7 +251,7 @@ impl Buckets {
         if !empty(&self.lists.records) {
             return true;
         }
-        match self.buckets.get_mut(at) {
+        match self.shown.get_mut(at) {
             Some(bucket) if self.lists.sums.values().all(empty) => {
                 *bucket = None;
                 self.places.remove(&place.bucket);
@@ -268,7 +277,7 @@ impl Buckets {
     }
 
     pub(crate) fn copied_to(&self, lists: &mut Lists) -> Option<Vec<&Bucket>> {
-        self.buckets
+        self.shown
             .iter()
             .enumerate()
             .filter_map(|(at, bucket)| Some((at, bucket.as_deref()?)))
@@ -285,6 +294,13 @@ impl Kept {
         self.groups
             .iter()
             .map(|(group, buckets)| (group.as_ref(), buckets.as_deref()))
+    }
+
+    fn size(&self) -> usize {
+        self.groups
+            .values()
+            .map(|buckets| buckets.as_ref().map_or(1, |buckets| buckets.places.len()))
+            .sum()
     }
 
     fn write(&mut self, plan: &TallyPlan, before: Option<&Place>, after: Option<&Place>) -> bool {
@@ -306,10 +322,13 @@ impl Kept {
         before: Option<&Place>,
         after: Option<&Place>,
     ) -> bool {
+        if self.too_large {
+            return true;
+        }
         if !self.groups.contains_key(group) {
             let empty = Buckets {
                 places: HashMap::new(),
-                buckets: Vec::new(),
+                shown: Vec::new(),
                 free: Vec::new(),
                 lists: Lists::new(plan),
             };
@@ -319,17 +338,18 @@ impl Kept {
         let Some(Some(kept)) = self.groups.get_mut(group) else {
             return true;
         };
-        let others = self.size.saturating_sub(kept.places.len());
-        if after.is_some_and(|place| !kept.takes(place, self.size < self.room)) {
-            self.size = others;
+        if after.is_some_and(|place| !kept.takes(place)) {
             self.groups.insert(Arc::new(group.clone()), None);
             return true;
         }
         let kept = Arc::make_mut(kept);
         let written = kept.write(before, after);
-        self.size = others.saturating_add(kept.places.len());
         if kept.places.is_empty() {
             self.groups.remove(group);
+        }
+        if self.size() > self.room {
+            self.groups.clear();
+            self.too_large = true;
         }
         written
     }
@@ -350,26 +370,35 @@ impl Root {
         after: Option<&Seen>,
     ) -> Result<(), CellError> {
         for (plan, kept) in &mut self.tallies {
-            let place = |seen: Option<&Seen>| {
-                seen.filter(|seen| {
-                    reader
-                        .model()
-                        .is_a(&seen.group.object_type, &plan.object_type)
-                })
-                .map(|seen| plan.place(seen))
+            let counted = |seen: &&Seen| {
+                let object_type = &seen.record.object_type;
+                reader.model().is_a(object_type, &plan.object_type)
             };
-            let (before, after) = (place(before), place(after));
-            if (before.is_some() || after.is_some())
-                && !Arc::make_mut(kept).write(plan, before.as_ref(), after.as_ref())
-            {
-                return Err(CellError::OutOfRange("kept total"));
+            let (before, after) = (before.filter(counted), after.filter(counted));
+            if before.is_none() && after.is_none() {
+                continue;
             }
+            let kept = Arc::make_mut(kept);
+            let place = |seen: Option<&Seen>| seen.and_then(|seen| plan.place(seen));
+            kept.examined = kept
+                .examined
+                .checked_sub(u64::from(before.is_some()))
+                .and_then(|others| others.checked_add(u64::from(after.is_some())))
+                .filter(|_| kept.write(plan, place(before).as_ref(), place(after).as_ref()))
+                .ok_or(CellError::OutOfRange("kept total"))?;
         }
         Ok(())
     }
 }
 
 impl KeptTallies {
+    fn restarted(&self) -> Self {
+        Self {
+            follows: self.follows,
+            ..Self::default()
+        }
+    }
+
     fn untouched(&self, external: Option<u64>, rules: &str, now: CountedAt) -> bool {
         external.is_some()
             && self.external == external
@@ -397,22 +426,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(records
             .into_iter()
             .zip(found)
-            .filter_map(|(record, seen)| {
-                let (group, markings) = seen?;
-                let seen = Seen {
-                    record,
-                    group,
-                    markings,
-                };
-                Some((seen.record.id.clone(), seen))
-            })
+            .map(|(record, marked)| (record.id.clone(), Seen { record, marked }))
             .collect())
     }
 
-    fn seen_as(
-        &self,
-        check: ClassifiedRecord<'_>,
-    ) -> Result<Option<(RecordGroup, BTreeMap<String, Vec<String>>)>, CellError> {
+    fn seen_as(&self, check: ClassifiedRecord<'_>) -> Result<Option<Marked>, CellError> {
         let Some(fields) = check.markings else {
             return Ok(None);
         };
@@ -431,17 +449,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(Some((group, fields)))
     }
 
-    fn seen_in(
-        &self,
-        root: &str,
-        ids: &BTreeSet<String>,
-    ) -> Result<(SeenRecords, bool), CellError> {
+    fn seen_in(&self, root: &str, ids: &BTreeSet<String>) -> Result<SeenRecords, CellError> {
         let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
-        let stored = self.governed_objects(MAIN_WORLD, root, &ids)?;
-        let records = stored.len();
-        let seen = self.seen(stored)?;
-        let all = seen.len() == records;
-        Ok((seen, all))
+        self.seen(self.governed_objects(MAIN_WORLD, root, &ids)?)
     }
 }
 
@@ -452,11 +462,12 @@ impl<E: SqlEngine> HostStore<E> {
         let now = self.counted_at(commit)?;
         let untouched = self.kept_tallies.borrow().untouched(external, &rules, now);
         if !untouched {
+            let restarted = self.kept_tallies.borrow().restarted();
             self.kept_tallies.replace(KeptTallies {
                 external,
                 rules,
                 at: Some(now),
-                ..KeptTallies::default()
+                ..restarted
             });
         }
         Ok(now)
@@ -486,17 +497,20 @@ impl<E: SqlEngine> HostStore<E> {
         if reader.active_definitions_identity()?.as_ref() != definitions {
             return Ok(());
         }
+        let mut told = BTreeSet::new();
         let plans = plans
             .into_iter()
             .filter(|plan| {
-                counted_type(&plan.object_type) && self.model.has_type(&plan.object_type)
+                counted_type(&plan.object_type)
+                    && self.model.has_type(&plan.object_type)
+                    && told.insert(plan.clone())
             })
             .take(TALLIES)
-            .collect::<BTreeSet<_>>();
+            .collect::<Vec<_>>();
         let room = BUCKETS.checked_div(plans.len()).unwrap_or_default();
-        let mut roots = BTreeMap::<String, Root>::new();
+        let mut states = BTreeMap::<String, Root>::new();
         for plan in plans {
-            let root = roots
+            let root = states
                 .entry(reader.root_type(&plan.object_type)?.to_owned())
                 .or_insert_with(|| Root {
                     tallies: BTreeMap::new(),
@@ -504,17 +518,24 @@ impl<E: SqlEngine> HostStore<E> {
                 });
             if root.tallies.len() < TALLIES_PER_TYPE {
                 let kept = Kept {
+                    examined: 0,
                     groups: BTreeMap::new(),
-                    size: 0,
                     room,
+                    too_large: false,
                 };
                 root.tallies.insert(Arc::new(plan), Arc::new(kept));
             }
         }
         let mut kept = self.kept_tallies.borrow_mut();
         kept.planned = true;
-        kept.roots = roots;
+        kept.follows = true;
+        kept.roots = states;
         Ok(())
+    }
+
+    pub(crate) fn has_unplanned_tallies(&self) -> bool {
+        let kept = self.kept_tallies.borrow();
+        self.fork.is_none() && kept.follows && !kept.planned
     }
 
     pub(crate) fn has_unfilled_tallies(&self) -> bool {
@@ -601,9 +622,10 @@ impl<E: SqlEngine> HostStore<E> {
         let records = touched
             .into_iter()
             .map(|(root, ids)| {
-                let (seen, true) = reader.seen_in(&root, &ids)? else {
+                let seen = reader.seen_in(&root, &ids)?;
+                if seen.values().any(|seen| seen.marked.is_none()) {
                     return Err(CellError::OutOfRange("record that was counted"));
-                };
+                }
                 Ok((root, (ids, seen)))
             })
             .collect::<Result<_, CellError>>()?;
@@ -621,7 +643,7 @@ impl<E: SqlEngine> HostStore<E> {
                 .records
                 .into_iter()
                 .map(|(root, (ids, mut old))| {
-                    let (mut new, _all) = reader.seen_in(&root, &ids)?;
+                    let mut new = reader.seen_in(&root, &ids)?;
                     let moves = ids
                         .iter()
                         .map(|id| (old.remove(id), new.remove(id)))
@@ -640,7 +662,7 @@ impl<E: SqlEngine> HostStore<E> {
         let reader = self.served_reader();
         let mut kept = self.kept_tallies.borrow_mut();
         let Some(after) = after else {
-            *kept = KeptTallies::default();
+            *kept = kept.restarted();
             return;
         };
         let mut moves = after.moves.into_iter().flat_map(|(name, moves)| {
@@ -656,7 +678,7 @@ impl<E: SqlEngine> HostStore<E> {
         match written {
             Ok(()) => kept.at = Some(after.at),
             Err(error) => {
-                *kept = KeptTallies::default();
+                *kept = kept.restarted();
                 self.report_untallied(&error);
             }
         }
@@ -675,6 +697,7 @@ impl<E: SqlEngine> HostStore<E> {
             .get(reader.root_type(&plan.object_type)?)
             .filter(|root| root.filled == Filled::All)
             .and_then(|root| root.tallies.get(plan))
+            .filter(|kept| !kept.too_large)
             .map(Arc::clone))
     }
 

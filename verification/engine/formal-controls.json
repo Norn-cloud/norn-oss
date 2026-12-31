@@ -1719,8 +1719,8 @@
       "law": "incremental-equivalence",
       "module": "crates/norn-cell/src/bucket_sums.rs",
       "function": "joined_buckets",
-      "before": "if bucket < next || bucket >= size {",
-      "after": "if bucket < next {"
+      "before": "if bucket < next || bucket >= size {\n            return None;\n        }",
+      "after": "if bucket >= size {\n            seen = seen.checked_add(1)?;\n            continue;\n        }\n        if bucket < next {\n            return None;\n        }"
     },
     {
       "name": "take-a-missing-group-as-no-record",
