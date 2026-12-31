@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use norn_cell::engine::SqlEngine;
 use serde::Deserialize;
-use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::policy::{LocalActor, with_actor};
@@ -181,6 +180,7 @@ impl Answer {
             document.write(&mut body);
         }
         body.shrink_to_fit();
+        let readable = document.is_some();
         let records = question.pathname.starts_with("/v1/objects/");
         let keep = match document {
             _ if status != 200 => "none",
@@ -194,9 +194,7 @@ impl Answer {
             digest: short_digest(&format!("{scope}\n{status}\n{body}")),
             keep,
             at,
-            body: serde_json::from_str::<&RawValue>(&body)
-                .is_ok()
-                .then_some(body),
+            body: readable.then_some(body),
         }
     }
 
