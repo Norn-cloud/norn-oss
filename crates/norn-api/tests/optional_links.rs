@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
 use norn_cell::{LinkChange, MAIN_WORLD, Model, SqliteCell, StoreOptions};
-use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
+use norn_ir::{ActionRoot, ArtifactEnvelope, ObjectTypeName, RuntimeObject, RuntimeValue};
 use norn_kernel::action_commit::{preflight_action, v2_exec::V2Policy};
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial,
@@ -26,6 +26,8 @@ use crate::query_support::governed::commit_owned;
 
 #[path = "optional_created.rs"]
 mod created;
+#[path = "optional_decided.rs"]
+mod decided;
 #[path = "optional_effects.rs"]
 mod effects;
 #[path = "optional_moves.rs"]
@@ -218,11 +220,14 @@ impl Asked {
     }
 }
 
+type Judged = Option<&'static [&'static str]>;
+
 struct Caller<'a> {
     policy: &'a V2Policy,
     holds: &'a [&'a str],
     cleared: bool,
     releases: bool,
+    judged: Judged,
 }
 
 impl ActionAuthorizer for Caller<'_> {
@@ -244,6 +249,16 @@ impl ActionAuthorizer for Caller<'_> {
     fn opens_outcome(&self) -> bool {
         true
     }
+    fn judged_fields(
+        &self,
+        _: Option<&ActionRoot>,
+        _: &ObjectTypeName,
+    ) -> Option<BTreeSet<String>> {
+        self.judged.map(|named| {
+            let named = named.iter().map(|field| (*field).to_owned());
+            named.collect()
+        })
+    }
     fn declassifies_marking(&self, _: &str, marking: &str) -> bool {
         self.releases && self.holds.contains(&marking)
     }
@@ -260,6 +275,8 @@ struct Yard {
     untouched: bool,
     stored: PathBuf,
     holds: &'static [&'static str],
+    judged: Judged,
+    shown_before: SeenRecords,
 }
 
 const ROUNDS: usize = 360;
@@ -411,6 +428,8 @@ impl Yard {
             untouched: true,
             stored: stored.to_owned(),
             holds: &effects::BOTH,
+            judged: Some(&[]),
+            shown_before: SeenRecords::NotGiven,
         })
     }
 
@@ -493,7 +512,7 @@ impl Yard {
                 consumes: None,
             },
             trace: None,
-            seen: SeenRecords::NotGiven,
+            seen: self.shown_before.clone(),
         };
         self.cell.advance_to(now);
         let model = self.cell.owner().model().clone();
@@ -503,6 +522,7 @@ impl Yard {
             holds: self.holds,
             cleared,
             releases,
+            judged: self.judged,
         };
         let before = self.cell.owner().read().head_commit_seq()?;
         let changes = self.next.ready();

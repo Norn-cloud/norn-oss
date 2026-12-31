@@ -387,6 +387,21 @@ impl V2Policy {
         }
     }
 
+    pub(super) fn field_type(
+        &self,
+        object_type: &ObjectTypeName,
+        property: &str,
+    ) -> Option<&CoreType> {
+        self.field_types.get(object_type)?.get(property)
+    }
+
+    pub(super) fn laws_of(
+        &self,
+        object_type: &ObjectTypeName,
+    ) -> impl Iterator<Item = &RulePayloadV3> {
+        self.laws.get(object_type).into_iter().flatten()
+    }
+
     pub(super) fn check_named<X>(
         &self,
         catalog: &crate::decision_commit::TypeCatalog<'_>,
@@ -606,6 +621,7 @@ pub(super) struct RefusalDecl {
 pub(super) type WrittenLaw<'b> = (&'b Bound, String, Rule);
 pub(super) type Guard = (String, Rule, Vec<(String, Rule)>);
 pub(super) type Framed = BTreeSet<(FactKey, String)>;
+pub(super) type Governing = (Vec<ReadPath>, Framed, Vec<ReadPath>);
 
 pub(super) struct Rule {
     on_unknown: UnknownPolicy,
@@ -921,7 +937,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         &self,
         written: &[&Bound],
         (writes, shape): (&Writes, &Bindings),
-    ) -> Result<(Vec<ReadPath>, Framed), Refused<H::Error>> {
+    ) -> Result<Governing, Refused<H::Error>> {
         let (mut paths, mut framed) = (Vec::new(), Framed::new());
         for (row, alias, rule) in self.written_laws(written.iter().copied())? {
             let program = rule.facts.admitted().program();
@@ -951,7 +967,23 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 paths.push(ReadPath { alias, ..path });
             }
         }
-        Ok((paths, framed))
+        let mut compared = Vec::new();
+        for row in written.iter().filter(|row| row.state.exists()) {
+            let changed = writes.keys().filter(|(binding, _)| *binding == row.name);
+            let mut changed = changed.map(|(_, property)| property).peekable();
+            if changed.peek().is_none() {
+                continue;
+            }
+            let linked = self.linked_fields(&row.key.object_type)?;
+            for property in changed.filter(|property| linked.contains_key(*property)) {
+                compared.push(ReadPath {
+                    alias: row.name.clone(),
+                    hops: Vec::new(),
+                    property: PropertyId(property.clone()),
+                });
+            }
+        }
+        Ok((paths, framed, compared))
     }
 
     fn value(
@@ -1057,7 +1089,13 @@ pub(super) struct Summaries {
     pub(super) refusal_sinks: BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
 }
 
-pub(super) type Facts<'a> = (&'a [ReadPath], &'a Snapshot, &'a ClaimDelta, &'a [Bound]);
+pub(super) type Facts<'a> = (
+    &'a [ReadPath],
+    &'a [ReadPath],
+    &'a Snapshot,
+    &'a ClaimDelta,
+    &'a [Bound],
+);
 
 pub(super) fn liveness_path(binding: &str) -> ReadPath {
     ReadPath {
@@ -1074,7 +1112,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     view: &View<'_, H>,
     writes: &[Rule],
     guards: &[Guard],
-    (governing, (rows, links, traced), delta, bound): Facts<'_>,
+    (governing, compared, (rows, links, traced), delta, bound): Facts<'_>,
 ) -> Result<Summaries, Refused<H::Error>> {
     let policy = view.policy;
     let declared: BTreeMap<&str, &MarkingIr> = policy
@@ -1169,6 +1207,14 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         .label(policy.markings.iter().map(|marking| &marking.id))
         .unwrap_or_default();
     let guard = ValueId::from_raw(0);
+    let from_store = |path: &ReadPath| {
+        let parts = vec![LabelExpr::Static {
+            label: view
+                .path_label(catalog, path)
+                .unwrap_or_else(|| every.clone()),
+        }];
+        occurrences(path, parts, rows, links, traced)
+    };
     let mut implicit: Vec<ImplicitRead> = governing
         .iter()
         .map(|path| {
@@ -1188,16 +1234,15 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
                 }
                 LabelExpr::Join { parts }
             } else {
-                let parts = vec![LabelExpr::Static {
-                    label: view
-                        .path_label(catalog, path)
-                        .unwrap_or_else(|| every.clone()),
-                }];
-                occurrences(path, parts, rows, links, traced)
+                from_store(path)
             };
             ImplicitRead { guard, label }
         })
         .collect();
+    implicit.extend(compared.iter().map(|path| ImplicitRead {
+        guard,
+        label: from_store(path),
+    }));
     let public = || LabelExpr::Static {
         label: LabelSet::default(),
     };

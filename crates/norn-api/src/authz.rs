@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::{
     refusal::{Refusal, codes},
     scope::CellScope,
@@ -100,6 +102,13 @@ pub trait Authorizer: Send + Sync {
     }
     fn supports_action_reference_lineage(&self, _action: &norn_ir::ActionRoot) -> bool {
         false
+    }
+    fn judged_fields(
+        &self,
+        _action: Option<&norn_ir::ActionRoot>,
+        _object_type: &str,
+    ) -> Option<BTreeSet<String>> {
+        None
     }
     fn action(
         &self,
@@ -226,6 +235,13 @@ impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
     }
     fn supports_action_reference_lineage(&self, action: &norn_ir::ActionRoot) -> bool {
         self.0.supports_action_reference_lineage(action)
+    }
+    fn judged_fields(
+        &self,
+        action: Option<&norn_ir::ActionRoot>,
+        object_type: &norn_ir::ObjectTypeName,
+    ) -> Option<BTreeSet<String>> {
+        self.0.judged_fields(action, object_type.as_str())
     }
     fn authorize(
         &self,

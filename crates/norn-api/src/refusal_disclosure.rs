@@ -45,6 +45,13 @@ where
     ) -> Result<(), norn_kernel::ActionDenial> {
         self.inner.action(request)
     }
+    fn judged_fields(
+        &self,
+        action: Option<&norn_ir::ActionRoot>,
+        object_type: &str,
+    ) -> Option<std::collections::BTreeSet<String>> {
+        self.inner.judged_fields(action, object_type)
+    }
     fn refuses_caller(&self, request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
         self.inner.refuses_caller(request)
     }
