@@ -341,6 +341,46 @@ fn a_report_opens_for_those_who_may_and_tells_nobody_else_of_a_hidden_record(tc:
     assert_eq!(checked, Ok(()), "{named} {vaults:?}");
 }
 
+fn report_keys_are_kept_as_given_or_refused(
+    asked: &[Vec<(&'static str, bool)>],
+) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("full.sqlite");
+    store(&path, false, &[("vault".to_owned(), Kept::Open)])?;
+    let runtime = opened(&path, &[])?;
+    let mut expected = std::collections::BTreeSet::new();
+    for letters in asked {
+        let key = crate::joined(letters);
+        let accepted = letters.iter().all(|(_, accepted)| *accepted);
+        let body = json!({
+            "views": [{"viewId": "treasury.labels"}], "purpose": "re\u{301}vision", "idempotencyKey": key
+        });
+        let before = runtime.head_commit_seq();
+        let (status, answer) = told(&runtime, "auditor", REVEAL, Some(&body));
+        assert_eq!(status, if accepted { 200 } else { 400 }, "{answer}");
+        assert_eq!(runtime.head_commit_seq() != before, accepted, "{key:?}");
+        if accepted {
+            expected.insert(format!("reports:auditor@demo:{key}"));
+        }
+    }
+    drop(runtime);
+    let receipts = kept(&path)?.read().receipts_after(0, 256)?;
+    let keys = receipts.into_iter().filter_map(|r| r.body.idempotency_key);
+    let keys = keys.filter(|key| key.starts_with("reports:") && !key.starts_with("reports::"));
+    assert_eq!(keys.collect::<std::collections::BTreeSet<_>>(), expected);
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn an_opened_report_keeps_its_key_as_given_or_is_refused(tc: hegel::TestCase) {
+    let asked: Vec<_> = (0..tc.draw(crate::ints(1_u8, 5)))
+        .map(|_| tc.draw(crate::letters()))
+        .collect();
+    let checked = report_keys_are_kept_as_given_or_refused(&asked);
+    let checked = checked.map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{asked:?}");
+}
+
 const ITEM: &str = "shelf.Item";
 const REPORTS: [&str; 5] = ["shown", "high", "ordered", "grouped", "total"];
 

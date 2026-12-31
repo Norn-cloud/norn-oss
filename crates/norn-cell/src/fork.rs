@@ -203,7 +203,11 @@ impl<E: SqlEngine> HostStore<E> {
             .fork_pin()
             .map_or(MAIN_WORLD, |p| p.world.as_str())
             .to_owned();
-        if world.is_empty() || world == MAIN_WORLD || world == parent {
+        if world.is_empty()
+            || world == MAIN_WORLD
+            || world == parent
+            || !crate::write::in_one_form(world)
+        {
             return Err(CellError::ForkInvalidWorld);
         }
         let head = self.verified_head()?;

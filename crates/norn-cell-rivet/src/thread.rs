@@ -125,10 +125,10 @@ impl Kept for Slot {
 
     fn turn(&self, waited: Duration) -> Option<ProofStep> {
         let runtime = self.runtime.as_ref()?;
-        let _advanced = runtime.advance_clock_to(crate::actor::now_ms());
+        let now = runtime.advance_clock_to(crate::actor::now_ms());
         Some(
             runtime
-                .prove_next_records(waited)
+                .prove_next_records(waited, now)
                 .unwrap_or(ProofStep::Paced),
         )
     }
