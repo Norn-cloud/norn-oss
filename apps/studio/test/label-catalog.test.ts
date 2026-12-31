@@ -129,6 +129,11 @@ test("fetchLabelCatalog validates payloads, isolates scopes, prevents post-clear
   clearLabelCatalogCache()
   const networkFailed = await fetchLabelCatalog(async () => { throw TypeError("offline") }, "/api/host", query, scopeKeyA, "en", 3)
   expect(networkFailed).toBeUndefined()
+  clearLabelCatalogCache()
+  const brokenStream = new Response(new ReadableStream({
+    start(controller) { controller.error(new TypeError("stream disconnected")) },
+  }))
+  expect(await fetchLabelCatalog(async () => brokenStream, "/api/host", query, scopeKeyA, "en", 3)).toBeUndefined()
 
   clearLabelCatalogCache()
   await expect(fetchLabelCatalog(async () => Response.json(sampleCatalog({ definitionsVersion: 4 })), "/api/host", query, scopeKeyA, "ar-EG", 3))
@@ -137,7 +142,10 @@ test("fetchLabelCatalog validates payloads, isolates scopes, prevents post-clear
   expect(isValidLocaleTag("x-custom")).toBe(true)
   expect(isValidLocaleTag("i-default")).toBe(true)
   expect(isValidLocaleTag("zh-Hant-TW")).toBe(true)
-  expect(isValidLocaleTag("en_US!")).toBe(false)
+  expect(isValidLocaleTag("en-US-u-ca-gregory")).toBe(true)
+  for (const invalidTag of ["en_US!", "en-a", "en-x", "en-12", "en-u-ca-u-nu"]) {
+    expect(isValidLocaleTag(invalidTag)).toBe(false)
+  }
   expect(parseLabelCatalog(sampleCatalog({ locale: "x-custom", direction: "ltr", rtl: false })).locale).toBe("x-custom")
   const hundredEmoji = "😀".repeat(100)
   expect(hundredEmoji.length).toBe(200)

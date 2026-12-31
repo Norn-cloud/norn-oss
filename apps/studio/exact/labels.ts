@@ -61,20 +61,63 @@ const validTones = new Set<PresentationTone>(["neutral", "info", "positive", "wa
 const irregularLocales = new Set([
   "en-gb-oed", "i-ami", "i-bnn", "i-default", "i-enochian", "i-hak", "i-klingon",
   "i-lux", "i-mingo", "i-navajo", "i-pwn", "i-tao", "i-tay", "i-tsu",
-  "sgn-be-fr", "sgn-be-nl", "sgn-ch-de", "art-lojban", "cel-gaulish",
-  "no-bok", "no-nyn", "zh-guoyu", "zh-hakka", "zh-min", "zh-min-nan", "zh-xiang",
+  "sgn-be-fr", "sgn-be-nl", "sgn-ch-de",
 ])
 
 export function isValidLocaleTag(tag: string): boolean {
-  const trimmed = tag.trim()
-  if (!trimmed || trimmed.length > 64) return false
-  const lower = trimmed.toLowerCase()
+  const lower = tag.trim().toLowerCase()
+  if (!lower) return false
   if (irregularLocales.has(lower)) return true
   const parts = lower.split("-")
-  if (parts.some(part => !part || part.length > 8 || !/^[a-z0-9]+$/.test(part))) return false
-  const primary = parts[0]!
-  if (primary === "x") return parts.length >= 2
-  return primary.length >= 2 && primary.length <= 8 && /^[a-z]+$/.test(primary)
+  let index = 0
+  const peek = () => parts[index]
+  const next = () => parts[index++]
+  const alnum = (s: string) => s.length >= 1 && s.length <= 8 && /^[a-z0-9]+$/.test(s)
+  const alpha = (s: string) => /^[a-z]+$/.test(s)
+  const digits = (s: string) => /^[0-9]+$/.test(s)
+  const language = next()
+  if (!language) return false
+  if (language === "x") {
+    return index < parts.length && parts.slice(index).every(alnum)
+  }
+  if (language.length < 2 || language.length > 8 || !alpha(language)) return false
+  if (language.length <= 3) {
+    for (let i = 0; i < 3; i++) {
+      const p = peek()
+      if (p !== undefined && p.length === 3 && alpha(p)) next()
+      else break
+    }
+  }
+  const script = peek()
+  if (script !== undefined && script.length === 4 && alpha(script)) next()
+  const region = peek()
+  if (region !== undefined && ((region.length === 2 && alpha(region)) || (region.length === 3 && digits(region)))) next()
+  const variants = new Set<string>()
+  while (true) {
+    const p = peek()
+    if (p === undefined || !alnum(p) || !(p.length >= 5 || (p.length === 4 && /^[0-9]/.test(p)))) break
+    const v = next()!
+    if (variants.has(v)) return false
+    variants.add(v)
+  }
+  const extensions = new Set<string>()
+  while (index < parts.length) {
+    const singleton = next()!
+    if (singleton === "x") {
+      return index < parts.length && parts.slice(index).every(alnum)
+    }
+    if (singleton.length !== 1 || !alnum(singleton) || extensions.has(singleton)) return false
+    extensions.add(singleton)
+    let hasSubtag = false
+    while (true) {
+      const p = peek()
+      if (p === undefined || p.length < 2 || !alnum(p)) break
+      next()
+      hasSubtag = true
+    }
+    if (!hasSubtag) return false
+  }
+  return true
 }
 
 function charCount(value: string): number {
@@ -243,10 +286,15 @@ export async function fetchLabelCatalog(
   }
   if (response.status === 304 && cached) return epoch === cacheEpoch ? cached.catalog : undefined
   if (!response.ok) {
-    await response.body?.cancel()
+    await response.body?.cancel().catch(() => {})
     return undefined
   }
-  const text = await response.text()
+  let text: string
+  try {
+    text = await response.text()
+  } catch {
+    return undefined
+  }
   const { document: doc } = readDocument<unknown>(text, "live")
   const catalog = parseLabelCatalog(doc)
   if (version !== undefined && catalog.definitionsVersion !== version) throw Error("Label catalog version mismatch")
