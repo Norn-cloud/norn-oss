@@ -31,4 +31,7 @@ mod avg_views;
 #[cfg(feature = "native")]
 mod prose_edits;
 
+#[cfg(feature = "native")]
+mod used_parts;
+
 mod marked_places;

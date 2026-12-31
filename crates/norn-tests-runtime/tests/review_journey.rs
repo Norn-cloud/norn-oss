@@ -44,15 +44,22 @@ impl ActionAuthorizer for Reviewer {
     }
 }
 
-pub(super) fn definitions(
-    source: &str,
-) -> ResultOf<(Model, Vec<ArtifactEnvelope>, InstalledDefinitionInput)> {
+pub(super) type Installable = (Model, Vec<ArtifactEnvelope>, InstalledDefinitionInput);
+
+pub(super) fn definitions(source: &str) -> ResultOf<Installable> {
+    installable(documents(source)?)
+}
+
+pub(super) fn documents(source: &str) -> ResultOf<Vec<Value>> {
     let v2::Outcome::Ok(output) = v2::compile_source("/review.ts", source, &v2::Options::default())
         .map_err(|e| format!("{e:?}"))?
     else {
         return Err("review fixture rejected".into());
     };
-    let mut docs = v2::envelopes(&output, &EnvelopeOptions::default())?;
+    Ok(v2::envelopes(&output, &EnvelopeOptions::default())?)
+}
+
+pub(super) fn installable(mut docs: Vec<Value>) -> ResultOf<Installable> {
     let mut objects = kernel_record_types_recording_claim_deltas();
     objects.push(function_command_record_type());
     for object in docs

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::{ActionContractV2, ActionVersionV2, BindingMode, ResourceBinding};
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Op, ReadPath};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Op, ReadPath, RulePayloadV3};
 use norn_ir::v2::proof::OriginMap;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{MarkingId, ObjectTypeName, PropertyId, SliceDeclaration, SliceKey};
@@ -19,6 +19,7 @@ use super::model::{
     ActionDecl, DomainDecl, GuardDecl, LinkWriteDecl, RefusalDecl, TransferDecl, WriteDecl,
 };
 use super::syntax::{Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id};
+use super::used::used_parts;
 use crate::compiler::types::CompileError;
 
 const ACTION_MEMBERS: [&str; 19] = [
@@ -142,7 +143,7 @@ pub(super) fn action(
     let slice = slice(registry, &bindings, &read, &written);
     let access = parse_action_access(scope, &record, domain)?;
     let commands = super::dx_effects::commands(scope, &record, &inputs, &bindings)?;
-    let mut finished = finish(lowered, &params, &slice);
+    let mut finished = finish(lowered, &params, &slice, spec)?;
     let timers = super::dx_effects::timers(scope, registry, &record, &bindings, &finished.writes)?;
     let mut link_writes = bound;
     link_writes.extend(finished.links);
@@ -330,18 +331,26 @@ fn finish(
     lowered: Lowered,
     inputs: &BTreeMap<String, CoreType>,
     slice: &[SliceDeclaration],
-) -> Finished {
+    at: P<Node>,
+) -> Result<Finished, CompileError> {
     let mut cores = Vec::new();
-    let mut payload = |pending: Pending| {
+    let mut payload = |pending: Pending| -> Result<RulePayloadV3, CompileError> {
+        let used = used_parts(&pending.core, inputs, slice).ok_or_else(|| {
+            CompileError::new(
+                "NORN-V2-INPUT",
+                format!("the inputs of rule {} can't be numbered", pending.rule_id),
+                at,
+            )
+        })?;
         let rule = rule_payload(
             &pending.rule_id,
-            inputs.clone(),
+            used.params,
             pending.output,
-            slice.to_vec(),
-            &pending.core,
+            used.slice,
+            &used.core,
         );
-        cores.push((pending.rule_id, pending.core));
-        rule
+        cores.push((pending.rule_id, used.core));
+        Ok(rule)
     };
     let mut writes = Vec::new();
     for (target, pending) in lowered.writes {
@@ -349,15 +358,15 @@ fn finish(
             binding: target.binding,
             object_type: target.object_type,
             property: PropertyId(target.property),
-            rule: payload(pending),
+            rule: payload(pending)?,
         });
     }
     let mut preconditions = Vec::new();
     for (refusal, when, fields) in lowered.guards {
-        let rule = payload(when);
+        let rule = payload(when)?;
         let mut operands = BTreeMap::new();
         for (field, pending) in fields {
-            operands.insert(field, payload(pending));
+            operands.insert(field, payload(pending)?);
         }
         preconditions.push(GuardDecl {
             refusal,
@@ -373,7 +382,7 @@ fn finish(
             link: target.property,
             target_type: target.link.unwrap_or_else(|| ObjectTypeName(String::new())),
             target_binding: None,
-            rule: Some(payload(pending)),
+            rule: Some(payload(pending)?),
         });
     }
     let mut transfers = Vec::new();
@@ -383,16 +392,16 @@ fn finish(
             from: transfer.from,
             to: transfer.to,
             property: PropertyId(transfer.property),
-            amount: payload(pending),
+            amount: payload(pending)?,
         });
     }
-    Finished {
+    Ok(Finished {
         writes,
         preconditions,
         links,
         transfers,
         cores,
-    }
+    })
 }
 
 impl Lowered {

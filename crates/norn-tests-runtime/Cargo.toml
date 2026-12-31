@@ -28,6 +28,7 @@ norn-authoring = { path = "../norn-authoring" }
 norn-authz = { path = "../norn-authz" }
 norn-cell = { path = "../norn-cell", features = ["native", "fault-injection", "counters"] }
 norn-checker = { path = "../norn-checker" }
+norn-core = { path = "../norn-core" }
 norn-ir = { path = "../norn-ir" }
 norn-kernel = { path = "../norn-kernel" }
 norn-olap-datafusion = { path = "../norn-olap-datafusion" }
