@@ -151,8 +151,9 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
             })
             if (!response.ok || !await current()) return
             const page=await response.json()
-            if (page.objectType===type && page.quarantineCount===0 && page.total?.approximate===false &&
-                Number.isSafeInteger(page.total.count) && page.total.count>=0) return page.total.count
+            if (page.objectType===type && page.quarantineCount===0 && typeof page.total?.approximate==="boolean" &&
+                Number.isSafeInteger(page.total.count) && page.total.count>=0)
+              return {count:page.total.count,approximate:page.total.approximate}
           } catch { return }
         },
         capture:async request=>{
