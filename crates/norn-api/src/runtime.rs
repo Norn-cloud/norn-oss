@@ -46,6 +46,7 @@ use crate::privacy::{
 };
 use crate::provision::{PROVISION_PATH, TrustedBase, admit_submission, authorize, replay};
 use crate::refusal::{Refusal, RefusalDiagnostic};
+use crate::route_table::{Installing, installing};
 use crate::routes::{DefinitionsQuery, DefsResponse, get_defs};
 use crate::scope::{CellScope, ScopeQuery};
 use crate::view_routes::opening::{NornRevealedViews, REVEAL_VIEWS_PATH, reveal_views};
@@ -164,6 +165,7 @@ pub struct CellRuntime<E: SqlEngine> {
     issue_disclosure: Option<Arc<dyn IssueDisclosure>>,
     changes: ChangeLock,
     definitions_epoch: RwLock<()>,
+    installs: std::sync::atomic::AtomicU64,
     marked_parts: Option<(Option<u64>, Vec<String>)>,
     timer_loop: crate::timer_service::TimerLoop,
     pub(crate) guests: std::sync::Mutex<crate::guest::Journal>,
@@ -457,6 +459,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             issue_disclosure: None,
             changes: ChangeLock::default(),
             definitions_epoch: RwLock::new(()),
+            installs: std::sync::atomic::AtomicU64::default(),
             marked_parts: None,
             timer_loop: crate::timer_service::TimerLoop::default(),
             guests: std::sync::Mutex::default(),
@@ -595,10 +598,13 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     #[must_use]
-    pub fn has_unproven_records(&self) -> bool {
-        self.host
-            .cell()
-            .is_ok_and(|cell| cell.owner().has_unproven_records())
+    pub fn next_proof_turn(&self) -> Option<std::time::Duration> {
+        self.host.cell().ok()?.owner().next_turn()
+    }
+
+    #[must_use]
+    pub fn installs(&self) -> u64 {
+        self.installs.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn prove_next_records(
@@ -678,13 +684,24 @@ impl<E: SqlEngine> CellRuntime<E> {
         actor: Option<&LocalActor>,
         body: &str,
     ) -> Result<DefinitionsApplied, Refusal> {
+        self.install(&Installing::without_a_request(), scope, actor, body)
+    }
+
+    fn install(
+        &self,
+        by: &Installing,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        body: &str,
+    ) -> Result<DefinitionsApplied, Refusal> {
         self.may_change_definitions(scope, actor)?;
         let turn = self.definition_turn()?;
-        self.apply_in_turn(&turn, scope, actor, body, None)
+        self.apply_in_turn(by, &turn, scope, actor, body, None)
     }
 
     pub(crate) fn apply_in_turn(
         &self,
+        _by: &Installing,
         turn: &Turn<'_>,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
@@ -698,6 +715,8 @@ impl<E: SqlEngine> CellRuntime<E> {
         let applied = with_actor(actor, || {
             apply_definitions(&self.host, scope, actor_id, body, now_ms, turn, publication)
         })?;
+        self.installs
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.refresh_policies()?;
         let current = self.host.compiled_pack();
         if let Some(replaced) = replaced
@@ -1152,10 +1171,9 @@ impl<E: SqlEngine> CellRuntime<E> {
             };
         }
         if path == APPLY_PATH {
-            return if method == "POST" {
-                encode_json_result(self.apply_definitions(scope, actor, &req.body))
-            } else {
-                HttpResponse::method_not_allowed("POST")
+            return match installing(method, path) {
+                Some(by) => encode_json_result(self.install(&by, scope, actor, &req.body)),
+                None => HttpResponse::method_not_allowed("POST"),
             };
         }
         if path == "/v1/defs" || path == "/v1/definitions" {

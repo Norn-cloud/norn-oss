@@ -19,6 +19,7 @@ use crate::{
     policy::with_actor,
     principal::TokenVerifier,
     refusal::Refusal,
+    route_table::installing,
     runtime::percent_decode_query,
     scope::ScopeQuery,
 };
@@ -432,9 +433,10 @@ fn serve<E: SqlEngine>(
             if !crate::guest::admission::permits(request.session(), Channel::Publication) {
                 return Err(denied());
             }
+            let by = installing(&req.method, &req.path).ok_or_else(denied)?;
             encode(
                 &request,
-                &crate::guest::proposals::publish(&request, &req.body)?,
+                &crate::guest::proposals::publish(&request, &by, &req.body)?,
             )
         }
         _ => Err(denied()),

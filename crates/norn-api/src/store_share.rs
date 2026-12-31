@@ -1,0 +1,343 @@
+use std::ops::{Deref, DerefMut};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use norn_cell::ProofStep;
+use tokio::sync::{Mutex, Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, oneshot};
+
+const SHARE: i64 = 10;
+const MOST_SAVED: Duration = Duration::from_millis(250);
+const MOST_OWED: Duration = Duration::from_millis(500);
+const FULL_WAIT: Duration = Duration::from_millis(250);
+const PACE: Duration = Duration::from_secs(1);
+const REST: Duration = Duration::from_secs(3_600);
+
+pub trait Kept: Send + 'static {
+    fn opened(&self) -> Option<u64>;
+    fn next_turn(&self) -> Option<Duration>;
+    fn turn(&self, waited: Duration) -> Option<ProofStep>;
+    fn close(&mut self);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellGone {
+    Panicked,
+    Stopped,
+}
+
+impl std::fmt::Display for CellGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Panicked => f.write_str("cell call panicked"),
+            Self::Stopped => f.write_str("cell worker stopped"),
+        }
+    }
+}
+
+impl std::error::Error for CellGone {}
+
+fn nanos(time: Duration) -> i64 {
+    i64::try_from(time.as_nanos()).unwrap_or(i64::MAX)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Turn {
+    Own,
+    Extra,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Early {
+    ended: Option<ProofStep>,
+}
+
+#[derive(Debug, Default)]
+struct Share {
+    credit: i64,
+    last: Option<ProofStep>,
+    early: Option<Early>,
+}
+
+impl Share {
+    fn save(&mut self, time: i64) {
+        self.credit = self.credit.saturating_add(time).min(nanos(MOST_SAVED));
+    }
+
+    fn pay(&mut self, time: i64, turn: Turn) {
+        let left = self.credit.saturating_sub(time);
+        self.credit = match turn {
+            Turn::Extra => left,
+            Turn::Own => left.max(self.credit.min(nanos(MOST_OWED).saturating_neg())),
+        };
+    }
+
+    fn let_in(&mut self) {
+        self.early = self
+            .early
+            .filter(|early| !matches!(early.ended, Some(ProofStep::More | ProofStep::Counted)));
+    }
+
+    fn covers(&self, longest: Duration) -> bool {
+        self.early.is_none()
+            && matches!(self.last, Some(ProofStep::More | ProofStep::Counted))
+            && self.credit >= nanos(longest)
+    }
+}
+
+#[derive(Debug)]
+pub struct Held<S> {
+    kept: S,
+    share: Share,
+}
+
+impl<S> Deref for Held<S> {
+    type Target = S;
+
+    fn deref(&self) -> &S {
+        &self.kept
+    }
+}
+
+impl<S> DerefMut for Held<S> {
+    fn deref_mut(&mut self) -> &mut S {
+        &mut self.kept
+    }
+}
+
+impl<S: Kept> Held<S> {
+    fn work(&mut self, waited: Duration, turn: Turn, clock: &Clock) -> Option<ProofStep> {
+        let begun = clock();
+        let ended = catch_unwind(AssertUnwindSafe(|| self.kept.turn(waited)))
+            .ok()
+            .flatten();
+        self.share.pay(nanos(clock().saturating_sub(begun)), turn);
+        self.share.last = ended;
+        ended
+    }
+}
+
+pub type Store<S> = Arc<Mutex<Held<S>>>;
+pub type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
+
+pub async fn lock_and_check<S: Kept>(
+    store: Store<S>,
+    workers: Arc<Semaphore>,
+    known: impl FnOnce(&S) -> bool,
+    check: impl FnOnce(&S) -> bool + Send + 'static,
+) -> Option<OwnedMutexGuard<Held<S>>> {
+    let mut held = store.lock_owned().await;
+    if !known(&held.kept) {
+        return None;
+    }
+    let worker = workers.acquire_owned().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _worker = worker;
+        held.share.let_in();
+        check(&held.kept).then_some(held)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[derive(Debug, Clone)]
+pub struct Workers {
+    pub all: Arc<Semaphore>,
+    pub extra: Arc<Semaphore>,
+}
+
+#[derive(Debug)]
+pub struct Announced(Arc<AtomicUsize>);
+
+impl Drop for Announced {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct Proving(Arc<AtomicBool>);
+
+impl Drop for Proving {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct Background<S> {
+    owner: Weak<Mutex<Held<S>>>,
+    clock: Clock,
+    workers: Arc<Semaphore>,
+    proving: Arc<AtomicBool>,
+    wake: Arc<Notify>,
+}
+
+impl<S: Kept> Background<S> {
+    fn start_or_wake(self) {
+        if self.proving.swap(true, Ordering::AcqRel) {
+            self.wake.notify_one();
+        } else {
+            let proving = Proving(Arc::clone(&self.proving));
+            tokio::spawn(self.run(proving));
+        }
+    }
+
+    async fn run(self, proving: Proving) {
+        let _proving = proving;
+        loop {
+            let Some(store) = self.owner.upgrade() else {
+                return;
+            };
+            let asked = (self.clock)();
+            let mut held = store.lock_owned().await;
+            let waited = (self.clock)().saturating_sub(asked);
+            let step = if let Some(early) = held.share.early.take() {
+                drop(held);
+                early.ended
+            } else {
+                let clock = Arc::clone(&self.clock);
+                let Ok(worker) = Arc::clone(&self.workers).acquire_owned().await else {
+                    return;
+                };
+                tokio::task::spawn_blocking(move || {
+                    let _worker = worker;
+                    held.work(waited, Turn::Own, &clock)
+                })
+                .await
+                .ok()
+                .flatten()
+            };
+            let pause = match step {
+                Some(ProofStep::More | ProofStep::Counted) => {
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                Some(ProofStep::Paced) => PACE,
+                Some(ProofStep::Rested) => REST,
+                None => return,
+            };
+            let _woken = tokio::time::timeout(pause, self.wake.notified()).await;
+        }
+    }
+}
+
+pub struct Line<S> {
+    store: Store<S>,
+    clock: Clock,
+    workers: Workers,
+    pending: Arc<Semaphore>,
+    places: usize,
+    announced: Arc<AtomicUsize>,
+    proving: Arc<AtomicBool>,
+    wake: Arc<Notify>,
+}
+
+impl<S: Kept> Line<S> {
+    pub fn new(kept: S, places: usize, workers: Workers, clock: Clock) -> Self {
+        Self {
+            store: Arc::new(Mutex::new(Held {
+                kept,
+                share: Share::default(),
+            })),
+            clock,
+            workers,
+            pending: Arc::new(Semaphore::new(places)),
+            places,
+            announced: Arc::default(),
+            proving: Arc::default(),
+            wake: Arc::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn owner(&self) -> Weak<Mutex<Held<S>>> {
+        Arc::downgrade(&self.store)
+    }
+
+    #[must_use]
+    pub fn announce(&self) -> Announced {
+        self.announced.fetch_add(1, Ordering::AcqRel);
+        Announced(Arc::clone(&self.announced))
+    }
+
+    fn background(&self) -> Background<S> {
+        Background {
+            owner: self.owner(),
+            clock: Arc::clone(&self.clock),
+            workers: Arc::clone(&self.workers.all),
+            proving: Arc::clone(&self.proving),
+            wake: Arc::clone(&self.wake),
+        }
+    }
+
+    fn extra_place(&self) -> impl FnOnce() -> Option<OwnedSemaphorePermit> + Send + 'static {
+        let pending = Arc::clone(&self.pending);
+        let announced = Arc::clone(&self.announced);
+        let extra = Arc::clone(&self.workers.extra);
+        let places = self.places;
+        move || {
+            let taken = places.saturating_sub(pending.available_permits());
+            let free = taken > 1 && announced.load(Ordering::Acquire) == 0;
+            free.then(|| extra.try_acquire_owned().ok()).flatten()
+        }
+    }
+
+    pub async fn call<T: Send + 'static>(
+        &self,
+        announced: Option<Announced>,
+        run: impl FnOnce(&mut S) -> T + Send + 'static,
+        then: impl FnOnce(&S, bool) + Send + 'static,
+    ) -> Result<T, CellGone> {
+        let place = Arc::clone(&self.pending)
+            .acquire_owned()
+            .await
+            .map_err(|_closed| CellGone::Stopped)?;
+        let mut held = Arc::clone(&self.store).lock_owned().await;
+        drop(announced);
+        let worker = Arc::clone(&self.workers.all)
+            .acquire_owned()
+            .await
+            .map_err(|_closed| CellGone::Stopped)?;
+        let background = self.background();
+        let extra_place = self.extra_place();
+        let clock = Arc::clone(&self.clock);
+        let (answer, answered) = oneshot::channel();
+        let _work = tokio::task::spawn_blocking(move || {
+            let _worker = worker;
+            held.share.let_in();
+            let before = held.kept.opened();
+            let begun = clock();
+            let result = catch_unwind(AssertUnwindSafe(|| run(&mut held.kept))).map_err(|_panic| {
+                held.kept.close();
+                CellGone::Panicked
+            });
+            let took = clock().saturating_sub(begun);
+            held.share.save(nanos(took).checked_div(SHARE).unwrap_or(0));
+            let after = held.kept.opened();
+            then(&held.kept, before.is_none() && after.is_some());
+            let next = held.kept.next_turn();
+            if next.is_some() {
+                background.start_or_wake();
+            }
+            if before != after {
+                held.share = Share::default();
+            }
+            let covered = next.is_some_and(|longest| held.share.covers(longest));
+            let due = covered.then(extra_place).flatten();
+            if let Some(_extra) = due {
+                drop(answer.send((result, place)));
+                let ended = held.work(FULL_WAIT, Turn::Extra, &clock);
+                held.share.early = Some(Early { ended });
+            } else {
+                drop(held);
+                drop(answer.send((result, place)));
+            }
+        });
+        let (result, _place) = answered.await.map_err(|_stopped| CellGone::Stopped)?;
+        result
+    }
+}
+
+#[cfg(test)]
+mod laws;

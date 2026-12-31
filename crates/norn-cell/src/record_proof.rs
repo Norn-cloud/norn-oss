@@ -467,6 +467,15 @@ impl<E: SqlEngine> HostStore<E> {
             || (!proofs.again && !matches!(proofs.walk, Walk::Rested { .. }))
     }
 
+    #[must_use]
+    pub fn next_turn(&self) -> Option<Duration> {
+        if self.has_uncounted_records() {
+            Some(COUNTING_TURN)
+        } else {
+            self.has_unproven_records().then_some(CHECKING_TURN)
+        }
+    }
+
     pub fn prove_next_records(
         &self,
         now_ms: u64,
