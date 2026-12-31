@@ -230,13 +230,6 @@ impl<E: SqlEngine> DevHost<E> {
 }
 
 impl<E: SqlEngine> Reads<'_, E> {
-    pub(super) fn same_rules(&self) -> Result<(), Refusal> {
-        if self.pool.is_some() && self.rules != self.host.authorizer.authority_identity() {
-            return Err(crate::object_routes::snapshot_moved());
-        }
-        Ok(())
-    }
-
     pub(crate) fn with_store<T>(
         &self,
         read: impl FnOnce(&HostStore<E>) -> Result<T, Refusal>,
@@ -275,8 +268,12 @@ impl<E: SqlEngine> Reads<'_, E> {
             let cell = self.host.locked_cell()?;
             return read(cell.owner());
         };
-        if self.lease.borrow().is_none() {
-            let now = self.host.authorizer.authority_identity();
+        let now = self.host.authorizer.authority_identity();
+        if self.lease.borrow().is_some() {
+            if self.rules != now {
+                return Err(crate::object_routes::snapshot_moved());
+            }
+        } else {
             let lease = pool.lease([self.rules.as_ref(), now.as_ref()], wait)?;
             self.lease.replace(Some(lease));
         }
@@ -288,12 +285,13 @@ impl<E: SqlEngine> Reads<'_, E> {
         if store.snapshot_expired() {
             return Err(expired());
         }
+        let failed = lease.failed.replace(true);
         let answer = read(store);
+        lease
+            .failed
+            .set(failed || answer.as_ref().is_err_and(broken));
         if store.snapshot_expired() {
             return Err(expired());
-        }
-        if answer.as_ref().is_err_and(broken) {
-            lease.failed.set(true);
         }
         answer
     }

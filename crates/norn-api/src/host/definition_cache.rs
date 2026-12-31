@@ -269,7 +269,6 @@ impl<E: SqlEngine> Reads<'_, E> {
     }
 
     pub(crate) fn view_index_under_epoch(&self) -> Result<Option<LoadedViewIndex>, Refusal> {
-        self.same_rules()?;
         self.with_store(|store| self.view_index_at(&store.read()))
     }
 }
