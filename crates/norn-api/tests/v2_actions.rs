@@ -1990,16 +1990,17 @@ mod confidential_outcome {
                 ],
             ),
         ];
-        for (leak, revisions) in leaks {
-            let host = revised(true, revisions);
-            assert_eq!(history(&host, "operator"), shown, "{leak}");
-            assert_eq!(history(&host, "auditor") == full, leak == "value", "{leak}");
+        for guarded in [true, false] {
+            let host = revised(guarded, base);
+            assert_eq!(history(&host, "operator"), shown, "{guarded}");
+            let full = history(&host, "auditor");
+            for (leak, revisions) in leaks {
+                let host = revised(guarded, revisions);
+                assert_eq!(history(&host, "operator"), shown, "{leak} {guarded}");
+                let same = history(&host, "auditor") == full;
+                assert_eq!(same, leak == "value", "{leak} {guarded}");
+            }
         }
-        assert_eq!(
-            history(&revised(false, base), "operator"),
-            partial(&[], false),
-            "an update that reads nothing marks every property it changes"
-        );
     }
 
     const TILL: &[Revision] = &[
