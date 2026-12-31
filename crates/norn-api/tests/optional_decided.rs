@@ -1,11 +1,16 @@
-use norn_kernel::{CellHost as _, SeenRecord};
+use hegel::generators as gs;
+use norn_cell::{FactWriteRow, HostStore, SqliteCell, StoreOptions};
+use norn_kernel::{CellCommit, CellHost, FactEvent, SeenRecord};
 use serde_json::{Value, json};
 
 use super::presence::{Written, admitted, definitions};
 use super::{
     Asked, BTreeMap, BTreeSet, CASE, CLASSIFIED, End, FORM, FactKey, Failure, Held, Judged,
-    MARKING, PURSE, SLOT, SeenRecords, UNCLEARED, Yard, found,
+    LogicalTime, MARKING, PURSE, RuntimeObject, SLOT, SeenRecords, UNCLEARED, Yard, demo_scope,
+    found,
 };
+
+use crate::query_support::governed::fact_writes;
 
 const CASE_ENTITY: &str = "yard.Case.entity";
 const PURSE_ENTITY: &str = "yard.Purse.entity";
@@ -340,6 +345,109 @@ fn a_saved_field_is_marked_by_its_sources_and_by_what_decided_the_save(tc: hegel
     let value = tc.draw(crate::ints(0_i64, 499));
     let result = a_result_is_marked_by_what_decided_it(value);
     assert_eq!(result.map_err(|error| error.to_string()), Ok(()));
+}
+
+fn saved_plainly(yard: &mut Yard, case: &FactKey) -> Result<(), Failure> {
+    yard.asked = yard.asked.saturating_add(1);
+    let now = yard.asked.saturating_add(10_000);
+    yard.cell.advance_to(LogicalTime::from_millis(now));
+    let mut values = yard.cell.load(case)?.values.ok_or("no record")?;
+    values.insert("seen".to_owned(), false.into());
+    let row = FactWriteRow::Put {
+        object_type: CASE.to_owned(),
+        key: case.key.clone(),
+        values,
+    };
+    let writes = fact_writes(&yard.cell, &[row])?;
+    let saved = yard.cell.commit(CellCommit {
+        writes,
+        ..CellCommit::empty()
+    });
+    saved
+        .map(|_| ())
+        .map_err(|error| format!("{error:?}").into())
+}
+
+type Marks = BTreeMap<(String, u64, &'static str), BTreeSet<String>>;
+
+fn every_mark<H: CellHost>(cell: &H, cases: &[FactKey]) -> Result<Marks, Failure>
+where
+    H::Error: std::error::Error + 'static,
+{
+    let mut found = Marks::new();
+    for case in cases {
+        let last = cell.load(case)?.version.0;
+        for version in 1..=last {
+            for field in ["seen", "copied", "label", "status"] {
+                let at = norn_kernel::FactVersion(version);
+                let marks = cell.fact_property_markings(case, at, Some(&[field]))?;
+                let marks = marks.ok_or("no markings")?.into_iter().collect();
+                found.insert((case.key.clone(), version, field), marks);
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn restored_alike(steps: &[Option<Reason>]) -> Result<(), Failure> {
+    let mut plain = extended(definitions(None, Written::Kept, (false, true))?, &[MARKING])?;
+    marked(&mut plain, COPIED)?;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("yard.sqlite");
+    let mut yard = Yard::with(&path, &[End::Filled], Held::Nothing, (&plain, None))?;
+    let mut cases = Vec::new();
+    for step in steps {
+        let (case, ids) = filled(&mut yard, 7)?;
+        if let Some(reason) = step {
+            let asked = asking(*reason, (false, false), true)?;
+            let told = yard.ask(&asked, (false, false), (&case, &ids))?;
+            assert_eq!(told, None, "{reason:?}");
+        } else {
+            saved_plainly(&mut yard, &case)?;
+        }
+        let decided = step.is_none_or(|reason| reason.reads(COPIED));
+        assert_eq!(hides(&yard, &case, "seen")?, decided, "{step:?}");
+        cases.push(case);
+    }
+    let before = every_mark(&yard.cell, &cases)?;
+    let model = yard.cell.owner().model().clone();
+    drop(yard);
+    let target = directory.path().join("restored.sqlite");
+    drop(HostStore::restore_proven_prefix_sync(
+        &path,
+        &target,
+        &directory.path().join("export"),
+        None,
+        StoreOptions::default(),
+        None,
+    )?);
+    let store = HostStore::open(&target, model, StoreOptions::default())?;
+    let restored = SqliteCell::<FactEvent, RuntimeObject, RuntimeObject>::new(
+        store,
+        demo_scope().key(),
+        |_| RuntimeObject::new(),
+    )?;
+    assert_eq!(every_mark(&restored, &cases)?, before);
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(6))]
+fn a_restored_store_marks_every_version_as_before(tc: hegel::TestCase) {
+    let known = [
+        None,
+        Some(Reason::Nothing),
+        Some(Reason::Narrower),
+        Some(Reason::Computed),
+    ];
+    let count = tc.draw(crate::ints(0_usize, 4));
+    let drawn = (0..count).map(|_| tc.draw(gs::sampled_from(known.to_vec())));
+    let steps: Vec<_> = known.into_iter().chain(drawn).collect();
+    let result = restored_alike(&steps);
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Ok(()),
+        "{steps:?}"
+    );
 }
 
 #[derive(Debug, Clone, Copy)]
