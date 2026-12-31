@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use crate::carried_markings::{Failure, filled, holds, kept, opened, settled, template_db};
 use crate::cell_fixture::{demo_scope, put_row, writes};
 use crate::query_support::governed::{Governed, commit_on};
-use crate::store_answers::{a_busy_read_is_never_told_as_an_answer, faulty};
+use crate::store_answers::{a_failed_call_is_never_told_as_an_answer, faulty};
 
 const FIRST: &str = "sample.first";
 const SECOND: &str = "sample.second";
@@ -977,7 +977,7 @@ fn damage(stored: &Path, (at, version): (usize, u64)) -> Result<(), Failure> {
     let (object_type, id) = RECORDS[at];
     let version = i64::try_from(version)?;
     NativeEngine::open_unsynced(stored, StoreOptions::default())?.execute(
-        "UPDATE _norn_fact_values SET hash='damaged' WHERE world='main' AND object_type=?1 AND id=?2 AND version=?3",
+        "UPDATE _norn_fact_values SET hash=CASE version % 2 WHEN 0 THEN 'damaged' ELSE x'00' END WHERE world='main' AND object_type=?1 AND id=?2 AND version=?3",
         &[object_type.into(), id.into(), version.into()],
     )?;
     Ok(())
@@ -1607,7 +1607,7 @@ fn a_failed_read_of_an_action_record_is_not_remembered(tc: hegel::TestCase) {
 }
 
 #[test]
-fn a_busy_storage_never_changes_what_a_history_shows() -> Result<(), Failure> {
+fn a_failed_call_never_changes_what_a_history_shows() -> Result<(), Failure> {
     let end = |record: (&str, &str), label: u8| {
         let at = RECORDS.iter().position(|known| *known == record);
         (at.unwrap_or_default(), label, None)
@@ -1650,7 +1650,13 @@ fn a_busy_storage_never_changes_what_a_history_shows() -> Result<(), Failure> {
             let stored = directory.path().join("feed.sqlite");
             drop(lived(&stored, &steps, true)?);
             let actor = person(role, roles);
-            a_busy_read_is_never_told_as_an_answer(&stored, &actor, request, (false, |told| told))
+            a_failed_call_is_never_told_as_an_answer(
+                &stored,
+                &actor,
+                request,
+                (&[true, false], false),
+                |told| told,
+            )
         },
     )
 }

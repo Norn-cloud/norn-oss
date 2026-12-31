@@ -82,7 +82,7 @@ pub(crate) fn unless_failed<T>(
 ) -> Result<Option<T>, Refusal> {
     match read {
         Ok(found) => Ok(Some(found)),
-        Err(error) if error.is_storage_failure() => Err(Refusal::host(error)),
+        Err(error) if error.is_storage_failure() => Err(unread(error)),
         Err(_unproven) => Ok(None),
     }
 }

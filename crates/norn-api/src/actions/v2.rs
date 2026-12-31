@@ -64,25 +64,28 @@ fn original_receipt<E: SqlEngine>(
     store: &norn_cell::HostStore<E>,
     action_id: &str,
     idempotency_key: &str,
-) -> Result<norn_cell::Receipt, Refusal> {
+) -> Result<norn_cell::Receipt, norn_cell::CellError> {
     let record_key = format!("{action_id}/{idempotency_key}");
     let read = store.read();
-    let version = read
-        .version(MAIN_WORLD, ACTION_CALL_TYPE, &record_key)
-        .map_err(Refusal::host)?;
+    let version = read.version(MAIN_WORLD, ACTION_CALL_TYPE, &record_key)?;
     read.receipt_for_fact_version(MAIN_WORLD, ACTION_CALL_TYPE, &record_key, version)
-        .map_err(Refusal::host)
 }
 
-fn closed_before<E: SqlEngine>(store: &norn_cell::HostStore<E>, msg: &ActionMsg) -> bool {
-    super::confidential::stays_closed(store, &msg.action_id, &msg.idempotency_key)
-        && original_receipt(store, &msg.action_id, &msg.idempotency_key)
-            .ok()
-            .and_then(|receipt| {
-                let version = receipt.body.definitions_version;
-                store.read().saved_input_policy(version).ok().flatten()
-            })
-            .is_none_or(|policy| policy.closes_outcome(&msg.action_id))
+fn closed_before<E: SqlEngine>(
+    store: &norn_cell::HostStore<E>,
+    msg: &ActionMsg,
+) -> Result<bool, Refusal> {
+    let (action, key) = (msg.action_id.as_str(), msg.idempotency_key.as_str());
+    if unless_failed(super::confidential::stays_closed(store, action, key))? == Some(false) {
+        return Ok(false);
+    }
+    let policy = original_receipt(store, action, key).and_then(|receipt| {
+        let version = receipt.body.definitions_version;
+        store.read().saved_input_policy(version)
+    });
+    Ok(unless_failed(policy)?
+        .flatten()
+        .is_none_or(|policy| policy.closes_outcome(action)))
 }
 
 #[derive(Default)]
@@ -786,7 +789,7 @@ impl HostedCell {
             .actions
             .get(&msg.action_id)
             .is_none_or(|action| action.def.has_confidential_outcome())
-            || recorded.is_some() && closed_before(cell.owner(), msg)
+            || recorded.is_some() && closed_before(cell.owner(), msg)?
         {
             let mut snapshot = Snapshot::capture_with(
                 cell,

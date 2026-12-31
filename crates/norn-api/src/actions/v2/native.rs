@@ -430,7 +430,8 @@ fn execute<E: SqlEngine>(
     let closed = confidential
         || refused
         || matches!(&outcome, ActionOutcome::Replayed { .. })
-            && confidential::stays_closed(cell.owner(), action_id, &call.idempotency_key);
+            && confidential::stays_closed(cell.owner(), action_id, &call.idempotency_key)
+                .unwrap_or(true);
     if closed && opens.is_none() {
         return Ok(Some(confidential::opaque_receipt(
             action_id,

@@ -171,13 +171,12 @@ pub(super) fn stays_closed<E: SqlEngine>(
     store: &HostStore<E>,
     action_id: &str,
     idempotency_key: &str,
-) -> bool {
+) -> Result<bool, CellError> {
     let key = format!("{action_id}/{idempotency_key}");
     let reader = store.read();
     reader
         .version(MAIN_WORLD, ACTION_CALL_TYPE, &key)
         .and_then(|version| keeps_markings(&reader, &key, version))
-        .unwrap_or(true)
 }
 
 pub(super) fn told_refused(outcome: Option<&ActionOutcome>) -> bool {
