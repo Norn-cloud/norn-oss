@@ -682,9 +682,9 @@ fn in_root() -> String {
 pub(crate) fn after() -> String {
     let from = in_root();
     format!(
-        r#"SELECT k."object_type", r."commit_seq", v."id", r."version" {from}
-            AND r."commit_seq" >= ?3 AND (r."commit_seq", v."id", r."version") > (?3, ?4, ?5)
-        ORDER BY r."commit_seq", v."id", r."version" LIMIT ?6"#
+        r#"SELECT k."object_type", r."commit_seq", r."subject", r."version" {from}
+            AND (r."commit_seq", r."subject", r."version") > (?3, ?4, ?5)
+        ORDER BY r."commit_seq", r."subject", r."version" LIMIT ?6"#
     )
 }
 

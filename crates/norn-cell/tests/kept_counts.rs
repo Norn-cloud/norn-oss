@@ -9,7 +9,7 @@ use crate::hegel_support::{TestCase, assert_hegel, draw};
 use crate::read::{CurrentRecord, HEADER_COLUMNS, HostReader};
 use crate::record_proof::{Checked, Place, Receipted, take_turn};
 use crate::saved_versions::{
-    TABLE as FACT_VALUES, at_version, joined, older_hashes, older_records,
+    self, TABLE as FACT_VALUES, at_version, joined, older_hashes, older_records,
 };
 use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION, MARKING_SNAPSHOT, VERSIONS};
 use crate::test_door::{BatchBudgets, RECORD_READ_EVIDENCE_BYTES, with_batch_budgets_charged};
@@ -1262,6 +1262,51 @@ fn each_fact_is_found_by_its_own_key(other: &NativeEngine, root: &str) -> Outcom
     Ok(())
 }
 
+fn no_question_reads_every_saved_version(other: &NativeEngine) -> Outcome<()> {
+    let questions = [
+        at_version(),
+        saved_versions::at_version_in_any_root(),
+        saved_versions::of_commit(),
+        saved_versions::of_commit_in_any_root(),
+        saved_versions::charged_through(),
+        saved_versions::charged_through_in_any_root(),
+        saved_versions::marking_state(),
+        saved_versions::commitments(),
+        saved_versions::any_of_type(),
+        saved_versions::worlds(),
+        saved_versions::after(),
+        saved_versions::changed_since(8),
+        saved_versions::any_rewritten_since(),
+    ];
+    for sql in questions {
+        let asked = (1..=9)
+            .take_while(|number| sql.contains(&format!("?{number}")))
+            .map(|_number| SqlValue::Null)
+            .collect::<Vec<_>>();
+        for row in other.query(&format!("EXPLAIN QUERY PLAN {sql}"), &asked)? {
+            let Some(SqlValue::Text(step)) = row.last() else {
+                return Err("a step".into());
+            };
+            let reads_all = step.starts_with("SCAN") && !step.starts_with("SCAN held");
+            assert!(!reads_all, "{step}: {sql}");
+        }
+    }
+    let page = saved_versions::after();
+    let asked = [MAIN_WORLD, PAPER].map(SqlValue::from);
+    let asked = asked.into_iter().chain([1, 1, 1, 8].map(SqlValue::Integer));
+    let steps = other.query(
+        &format!("EXPLAIN QUERY PLAN {page}"),
+        &asked.collect::<Vec<_>>(),
+    )?;
+    let index =
+        format!("SEARCH r USING INDEX {FACT_VALUES}/root (root=? AND (commit_seq,subject)>(?,?))");
+    let found = steps
+        .iter()
+        .any(|row| row.last() == Some(&SqlValue::from(index.as_str())));
+    assert!(found, "{steps:?}");
+    Ok(())
+}
+
 fn a_record_without_a_hash_stays_in_the_answer(
     other: &NativeEngine,
     reader: &HostReader<'_>,
@@ -1357,6 +1402,7 @@ fn older_records_are_those_of_a_full_query(tc: &TestCase) -> Outcome<()> {
             other.execute(&shift, &[key, version, distance])?;
         }
     }
+    no_question_reads_every_saved_version(&other)?;
     let accents = desk.accents;
     let reader = desk.store()?.read();
     for root in [PAPER, SOURCE] {

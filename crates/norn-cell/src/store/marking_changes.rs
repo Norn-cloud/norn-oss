@@ -22,7 +22,7 @@ const SAVED_ROWS_AT_ONCE: usize = 2_000;
 type MarkedPlaces = BTreeMap<String, Vec<(String, bool)>>;
 type MarkedTypes = BTreeMap<String, Arc<MarkedPlaces>>;
 type FirstSaved = BTreeMap<String, u64>;
-type SavedRow = (i64, String, i64);
+type SavedRow = (i64, i64, i64);
 
 #[derive(Debug)]
 struct EarlierVersion {
@@ -445,7 +445,7 @@ fn saved_worlds<E: SqlEngine>(
 fn saved_after<E: SqlEngine>(
     engine: &E,
     (world, root): (&str, &str),
-    (commit_seq, id, version): &SavedRow,
+    (commit_seq, subject, version): SavedRow,
     newest: u64,
     most: usize,
 ) -> Result<Vec<(String, u64, SavedRow)>, CellError> {
@@ -455,9 +455,9 @@ fn saved_after<E: SqlEngine>(
         params![
             world,
             root,
-            *commit_seq,
-            id,
-            *version,
+            commit_seq,
+            subject,
+            version,
             i64::try_from(most).unwrap_or(i64::MAX)
         ],
     )?;
@@ -496,7 +496,7 @@ fn read_saved<E: SqlEngine>(
                 return Ok(0);
             }
             let asked = left.min(SAVED_ROWS_AT_ONCE);
-            let rows = saved_after(engine, (&world, root), &read.last, newest, asked)?;
+            let rows = saved_after(engine, (&world, root), read.last, newest, asked)?;
             let found = rows.len();
             if found < asked {
                 read.through = Some(newest);
