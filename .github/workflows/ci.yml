@@ -2110,3 +2110,59 @@ jobs:
               echo "::notice title=CI duration::$((elapsed - 120))s over target. Review the slowest tasks in the job summaries."
             fi
           fi
+
+  evaluation-controls:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+
+          root = Path("crates/norn-core/src")
+          cases = [
+              ("compiled.rs", ".binary_search(path)", ".binary_search(path).map(|i| if i == 0 { 2 } else if i == 2 { 0 } else { i })"),
+              ("eval/inputs.rs", "dense_reads.get_mut(index)", "dense_reads.get_mut(if index == 0 { 2 } else if index == 2 { 0 } else { index })"),
+              ("eval.rs", "core.budget().min(limit),\n        tzdb,", "core.budget(),\n        tzdb,"),
+              ("vm.rs", "executed.mark_exists(read_id);", "executed.mark_read(read_id);"),
+              ("vm.rs", "if !cond {\n                    pc = usize::from(instr.b);", "if cond {\n                    pc = usize::from(instr.b);"),
+              ("batch.rs", "let r_mask = read_masks.get(lane)", "let r_mask = read_masks.first()"),
+              ("batch.rs", "let then_mask = active & cond_bits;", "let then_mask = active & !cond_bits;"),
+          ]
+          name = "norn_core::soundness::branch_observations_follow_the_selected_source_path"
+          command = ["cargo", "test", "--locked", "-p", "norn-tests-core", "--test", "suites", name, "--", "--exact"]
+          def test():
+              r = subprocess.run(command, capture_output=True, text=True)
+              print(r.stdout[-1800:], r.stderr[-900:], flush=True)
+              return r
+          for src, old, new in cases:
+              assert (root/src).read_text().count(old) == 1, (src, old)
+          if __name__ == "__main__":
+              clean = test()
+              assert clean.returncode == 0 and "1 passed" in clean.stdout
+              survivors = []
+              for src, old, new in cases:
+                  path = root/src
+                  initial = path.read_text()
+                  print(src, old, flush=True)
+                  try:
+                      path.write_text(initial.replace(old, new))
+                      r = test()
+                      if r.returncode != 101 or ("test " + name + " ... FAILED") not in r.stdout or "assertion" not in r.stdout:
+                          survivors.append((src, old))
+                  finally:
+                      path.write_text(initial)
+              assert not survivors, survivors
+              print(len(cases), "faults detected by assertions")
+          PY
