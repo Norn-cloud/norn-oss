@@ -401,7 +401,7 @@ pub(super) struct NamedRequest<'a> {
 
 enum Path<'a> {
     Named {
-        named: NamedRequest<'a>,
+        named: Box<NamedRequest<'a>>,
         version: FactVersion,
     },
     Generated {
@@ -488,7 +488,7 @@ pub(super) fn resolve_named<'a, 'id, H: CellHost + ?Sized>(
             record: Box::new(record),
             caller,
             path: Path::Named {
-                named,
+                named: Box::new(named),
                 version: state.version,
             },
         }),
