@@ -71,13 +71,15 @@ fn used_names<'a>(
     });
     loop {
         let before = records.len();
-        let named: Vec<&str> = slice
-            .iter()
-            .filter(|entry| records.contains(entry.name.as_str()))
-            .flat_map(|entry| names_in(&entry.key))
-            .collect();
-        inputs.extend(named.iter().copied());
-        records.extend(named);
+        for entry in slice {
+            if records.contains(entry.name.as_str()) {
+                let named = names_in(&entry.key);
+                if !matches!(entry.key, SliceKey::Link { .. }) {
+                    inputs.extend(named.iter().copied());
+                }
+                records.extend(named);
+            }
+        }
         if records.len() == before {
             return (inputs, records);
         }
