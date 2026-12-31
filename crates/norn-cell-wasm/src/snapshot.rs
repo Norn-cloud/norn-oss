@@ -219,6 +219,14 @@ impl Row {
             key: self.key.clone(),
         }
     }
+
+    fn has_cleared_field(&self) -> bool {
+        self.values.as_ref().is_some_and(|values| {
+            self.markings
+                .keys()
+                .any(|property| !property.is_empty() && !values.contains_key(property))
+        })
+    }
 }
 
 pub(crate) fn validate_delta(
@@ -335,6 +343,11 @@ impl SnapshotHost {
 
     pub(crate) fn get(&self, key: &FactKey) -> Option<&Row> {
         self.overlay.get(key).or_else(|| self.base.get(key))
+    }
+
+    #[must_use]
+    pub fn withholds(&self, key: &FactKey) -> bool {
+        self.get(key).is_some_and(Row::has_cleared_field)
     }
 
     pub(crate) fn for_each_of_type(

@@ -131,6 +131,7 @@ fn pick(pack: &SharedV2Pack, qty: i64) -> Preflight {
         consumed: &snapshot.consumed,
         now_ms: 10,
         authz: &Allow,
+        withheld: &|_| false,
     };
     decide(
         &ctx,

@@ -1187,6 +1187,101 @@ mod confidential_outcome {
     }
 
     #[test]
+    fn the_local_preview_agrees_with_what_the_server_saved() {
+        use norn_cell_wasm::{ActionMsg, CapabilityToken, LocalCell, Preflight};
+        let actor = LocalActor::new("cashier", vec!["cashier".into()]);
+        let begin = "treasury.begin_count";
+        let body = |action: &str| {
+            let body = if action == begin {
+                json!({"ids": {"shift": "shift-1"}, "idempotencyKey": "one"})
+            } else {
+                json!({"ids": {"shift": "shift-1", "drawer": "drawer-1", "count": "count-1"},
+                    "input": {"counted": "950.00"}, "idempotencyKey": "one"})
+            };
+            body.to_string()
+        };
+        let ask = |host: &DevHost<NativeEngine>, action: &str, verb: &str, body: &str| {
+            let path = format!("{action}/{verb}");
+            let (status, answer) = send_served_count_action(host, &actor, &path, body);
+            assert_eq!(status, 200, "{path}: {answer}");
+            answer
+        };
+        let predict = |host: &DevHost<NativeEngine>, action: &str, body: &str| -> Preflight {
+            let snapshot = ask(host, action, "snapshot", body);
+            assert_eq!(snapshot.get("unpredictable"), None, "{snapshot}");
+            let definitions = ask(host, action, "definitions", body).to_string();
+            let token: CapabilityToken =
+                serde_json::from_value(ask(host, action, "capability", body)).unwrap();
+            let mut asked: Value = serde_json::from_str(body).unwrap();
+            asked["actionId"] = json!(action);
+            let msg: ActionMsg = serde_json::from_value(asked).unwrap();
+            LocalCell::load(&definitions, &snapshot.to_string())
+                .unwrap()
+                .preflight(&msg, Some(&token), 10_000)
+        };
+        let host = served_count_host();
+        let saves = [
+            (begin, "commit.v2.replayed"),
+            ("treasury.reconcile_count", "v2.wasm.unpredictable"),
+        ];
+        norn_testkit::finite::check_property(saves, |(action, repeated)| {
+            let asked = body(action);
+            let preview = predict(&host, action, &asked).optimistic_preview;
+            assert_eq!(preview.is_some(), action == begin);
+            let (status, saved) = send_served_count_action(&host, &actor, action, &asked);
+            assert_eq!(status, 200, "{saved}");
+            if let Some(preview) = preview {
+                assert_eq!(json!(preview.output), saved["output"]);
+            }
+            let refusal = predict(&host, action, &asked).refusal;
+            assert_eq!(refusal.map(|told| told.code).as_deref(), Some(repeated));
+        });
+    }
+
+    #[test]
+    fn a_deleted_call_looks_like_no_call_in_a_snapshot() {
+        let actor = LocalActor::new("cashier", vec!["cashier".into()]);
+        let action = "treasury.begin_count";
+        let body = json!({"ids": {"shift": "shift-1"}, "idempotencyKey": "one"}).to_string();
+        let (object_type, key) = (
+            norn_kernel::ACTION_CALL_TYPE.to_owned(),
+            format!("{action}/one"),
+        );
+        let snapshot = |deleted: Option<&str>| {
+            let (mut store, _, _) = count_store(true);
+            if let Some(caller) = deleted {
+                let call: norn_kernel::ActionCallRecord = serde_json::from_value(json!({
+                    "actionId": action, "actor": caller, "turn": "one", "transition": action,
+                    "object": {"objectType": "treasury.CashShift", "key": "shift-1"},
+                    "input": {}, "from": "open", "to": "counting"
+                }))
+                .unwrap();
+                let saved = norn_cell::FactWriteRow::Put {
+                    object_type: object_type.clone(),
+                    key: key.clone(),
+                    values: call.to_values(),
+                };
+                let gone = norn_cell::FactWriteRow::Delete {
+                    object_type: object_type.clone(),
+                    key: key.clone(),
+                };
+                for (at, row) in [(3, saved), (4, gone)] {
+                    store
+                        .commit(&writes("org_demo/dev".into(), at, vec![row]))
+                        .unwrap();
+                }
+            }
+            let host = dev_host(store, demo_scope(), ServedCountAuthz).unwrap();
+            send_served_count_action(&host, &actor, &format!("{action}/snapshot"), &body)
+        };
+        let absent = snapshot(None);
+        assert_eq!(absent.0, 200, "{}", absent.1);
+        norn_testkit::finite::check_property(["cashier", "supervisor"], |caller| {
+            assert_eq!(snapshot(Some(caller)), absent, "{caller}");
+        });
+    }
+
+    #[test]
     fn served_treasury_count_hides_marked_values_until_a_governed_read() {
         let host = served_count_host();
         let actor = LocalActor::new("cashier", vec!["cashier".into()]);

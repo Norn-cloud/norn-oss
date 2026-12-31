@@ -1,10 +1,15 @@
 use ed25519_dalek::SigningKey;
 use norn_cell::{HostStore, Model, SqliteCell};
-use norn_cell_wasm::{ActionMsg, Policies, hex};
-use norn_ir::{ObjectTypeDef, RuntimeValue};
-use norn_kernel::{CellCommit, CellHost, FactKey, FactMutation, FactWrite};
+use norn_cell_wasm::{ActionMsg, Policies, Row, Snapshot, call_input, hex};
+use norn_ir::v2::claims::{ClaimDelta, ClaimRef};
+use norn_ir::{ObjectTypeDef, ObjectTypeName, RuntimeValue};
+use norn_kernel::action_commit::v2_claims::claim_delta_digest;
+use norn_kernel::{
+    ACTION_CALL_TYPE, ActionCallRecord, CellCommit, CellHost, ClaimBinding, FactKey, FactMutation,
+    FactWrite,
+};
 use serde_json::{Value, from_str, from_value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 pub(crate) type Cell = SqliteCell<norn_kernel::FactEvent, (), ()>;
 pub(crate) const SCOPE: &str = "example/dev";
 const COMPILED: &str = include_str!("../../../../fixtures/authoring_v2/treasury/compiled.json");
@@ -83,6 +88,46 @@ pub(crate) fn seeded() -> Result<Cell, Box<dyn std::error::Error>> {
     commit.writes = writes;
     cell.commit(commit)?;
     Ok(cell)
+}
+pub(crate) fn saved(
+    snapshot: &mut Snapshot,
+    msg: &ActionMsg,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let claims = |binding: &str| -> Result<BTreeSet<ClaimRef>, Box<dyn std::error::Error>> {
+        let (binding, object_type) = match binding {
+            "shift" => (binding, "treasury.CashShift"),
+            "drawer" => (binding, "treasury.CashDrawer"),
+            _ => (binding, "treasury.CashCount"),
+        };
+        Ok(BTreeSet::from([ClaimRef {
+            object_type: ObjectTypeName(object_type.to_owned()),
+            object_id: msg.ids.get(binding).ok_or("binding")?.clone(),
+        }]))
+    };
+    let delta = ClaimDelta {
+        consume: claims("shift")?,
+        pin: claims("drawer")?,
+        produce: claims("count")?,
+        ..ClaimDelta::default()
+    };
+    let mut record: ActionCallRecord = from_value(json!({
+        "actionId": msg.action_id, "actor": snapshot.principal.subject, "turn": msg.idempotency_key,
+        "object": {"objectType": "treasury.CashShift", "key": msg.ids.get("shift")},
+        "input": {}, "transition": msg.action_id, "from": "counting", "to": "closed"
+    }))?;
+    record.input = call_input(msg.ids.clone(), msg.input.clone());
+    record.claim_binding = ClaimBinding::Delta(claim_delta_digest(&delta)?);
+    let values = record.to_values();
+    let unmarked = std::iter::once(String::new()).chain(values.keys().cloned());
+    snapshot.rows.push(Row {
+        object_type: ObjectTypeName(ACTION_CALL_TYPE.to_owned()),
+        key: format!("{}/{}", msg.action_id, msg.idempotency_key),
+        version: 1,
+        markings: unmarked.map(|name| (name, BTreeSet::new())).collect(),
+        values: Some(values),
+    });
+    snapshot.consumed.extend(delta.consume);
+    Ok(snapshot.rows.len().saturating_sub(1))
 }
 #[allow(clippy::expect_used, reason = "the fixture JSON is static")]
 pub(crate) fn msg(act: &str, turn: &str) -> ActionMsg {

@@ -105,13 +105,13 @@ fn check_decide(file: &syn::File) -> Option<()> {
         "plan",
         |e| matches!(e, syn::Expr::Struct(p) if p.qself.is_none() && p.path.is_ident("V2CommitPlan") && [("host", "ctx.host"), ("slot", "&slot"), ("record", "&record"), ("authorize", "&authorize")].into_iter().all(|(f, v)| p.fields.iter().any(|x| matches!(&x.member, syn::Member::Named(id) if id == f) && same_expr(&x.expr, v)))),
     )?;
-    let commit = local(run, "admitted", |e| {
-        try_base(e).is_some_and(|x| matches!(x, syn::Expr::Call(c) if is_ident(&c.func, "check_v2_commit_with_declassify") && c.args.first().is_some_and(|a| same_expr(a, "&plan"))))
+    let commit = run.stmts.iter().position(|s| {
+        matches!(s, syn::Stmt::Expr(e, Some(_)) if try_base(e).is_some_and(|x| matches!(x, syn::Expr::Call(c) if is_ident(&c.func, "check_v2_commit_with_declassify") && c.args.first().is_some_and(|a| same_expr(a, "&plan")))))
     })?;
-    let writes = local(run, "writes", |e| {
-        try_base(e).is_some_and(|x| matches!(x, syn::Expr::Call(c) if is_ident(&c.func, "build_writes") && c.args.iter().nth(1).is_some_and(|a| is_ident(a, "record")) && c.args.iter().nth(3).is_some_and(|a| same_expr(a, "(call_slot.key().clone(), FactVersion::ABSENT)"))))
+    let withheld = run.stmts.iter().position(|s| {
+        matches!(s, syn::Stmt::Expr(syn::Expr::If(i), _) if same_expr(&i.cond, "(ctx.withheld)(call_slot.key())") && i.else_branch.is_none() && matches!(i.then_branch.stmts.as_slice(), [syn::Stmt::Expr(syn::Expr::Return(_), _)]))
     })?;
-    let ord = record_pos < gate && authz < gate && gate < load && key < load;
+    let ord = record_pos < gate && authz < gate && gate < withheld && key < withheld;
     let early = ["load", "read", "resolve", "check_v2_commit_with_declassify"]
         .into_iter()
         .any(|wanted| {
@@ -121,11 +121,11 @@ fn check_decide(file: &syn::File) -> Option<()> {
             }
             calls.found > 0
         });
-    (ord && [load, slot, plan, commit, writes].is_sorted_by(|a, b| a < b) && !early).then_some(())
+    (ord && [withheld, load, slot, plan, commit].is_sorted_by(|a, b| a < b) && !early).then_some(())
 }
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
-    let decide_msg = "decide::run must authorize before reading the slot of the action id and idempotency key, resolve it before the plan is checked, and write fresh records as FactVersion::ABSENT";
+    let decide_msg = "decide::run must authorize before reading the slot of the action id and idempotency key, leave a record with cleared fields to the server before it is read, and resolve the slot before the plan is checked";
     if check_decide(&parse(root, "crates/norn-cell-wasm/src/decide.rs")?).is_none() {
         fail(findings, "wasm replay preflight", decide_msg);
     }
@@ -156,7 +156,14 @@ fn guards_wasm_replay_preflight_order_and_fields() {
             "resolve(ctx.host, &other, &delta)",
         ),
         ("slot: &slot,", "slot: &other,"),
-        ("FactVersion::ABSENT", "FactVersion(1)"),
+        (
+            "(ctx.withheld)(call_slot.key())",
+            "(ctx.withheld)(&record.object)",
+        ),
+        (
+            "return Err(Box::new(only_the_server_decides(&msg.action_id)));",
+            "",
+        ),
     ] {
         bad(decide, old, new, ok_d);
     }
