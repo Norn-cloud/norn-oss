@@ -1,7 +1,9 @@
 use super::{CellRuntime, HttpRequest, LocalCellPacks, PLAN_WAIT};
-use crate::cell_definitions::{APPLY_PATH, PLAN_PATH, codes::BUSY};
+use crate::cell_definitions::{
+    APPLY_PATH, PLAN_PATH, apply_definitions, check_change, codes::BUSY,
+};
 use crate::object_query::ObjectQueryParams;
-use crate::policy::LocalActor;
+use crate::policy::{LocalActor, with_actor};
 use crate::provision::{PROVISION_PATH, TrustedBase, codes::PROVISION_CONFLICT};
 use crate::refusal::Refusal;
 use crate::scope::{CellScope, ScopeQuery};
@@ -202,6 +204,222 @@ fn apply_and_provision_are_told_at_once_and_change_nothing(tc: hegel::TestCase) 
     let name = tc.draw(gs::from_regex("[A-H][a-z]{3,8}").fullmatch(true));
     let outcome = apply_and_provision_never_wait(&name);
     assert!(outcome.is_ok(), "{outcome:?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Plainly,
+    Reviewed,
+    ReviewedWithADatedLaw,
+}
+
+fn with_a_dated_law(name: &str) -> [Value; 2] {
+    let text = json!({"kind": "text", "maxBytes": 160});
+    let label = json!({"id": "label", "type": {"kind": "text"}, "constraints": {"maxLength": 40}});
+    let law = json!({
+        "ruleId": format!("demo.{name}.open"), "ruleVersion": "3", "params": {},
+        "output": {"kind": "bool"},
+        "slice": [{"name": "self", "objectType": format!("demo.{name}"), "key": "triggerObject"}],
+        "program": {"params": [], "body": {"result": 2, "lets": [
+            {"id": 0, "ty": text,
+                "op": {"kind": "read", "path": {"alias": "self", "property": "label"}}},
+            {"id": 1, "ty": text, "op": {"kind": "read-setting", "key": "demo.closed"}},
+            {"id": 2, "ty": {"kind": "bool"},
+                "op": {"kind": "bin", "fun": "ne", "lhs": 0, "rhs": 1}},
+        ]}},
+    });
+    let entity = json!({
+        "entityVersion": "2.0",
+        "objectType": {"name": format!("demo.{name}"), "properties": [label]},
+        "extensions": {"norn.v2/1.0.0": {"laws": [law]}},
+    });
+    let setting = json!({
+        "settingVersion": "0.1", "settingKey": "demo.closed", "valueType": "text",
+        "value": "closed", "effectiveFrom": "1970-01-01T00:00:00Z",
+        "review": {"state": "draft"}, "scopeRequired": [],
+    });
+    [
+        artifact(name, "entity", &entity),
+        artifact("closed", "setting", &setting),
+    ]
+}
+
+fn applying_checks_beside_a_read(name: &str, later: u64, asked: Asked) -> Test {
+    const DAY_MS: u64 = 86_400_000;
+    let f = Fixture::new()?;
+    let checked_at = f.cell.clock_ms();
+    let later = checked_at.saturating_add(later);
+    let artifacts = match asked {
+        Asked::Plainly | Asked::Reviewed => vec![entity(name)],
+        Asked::ReviewedWithADatedLaw => with_a_dated_law(name).to_vec(),
+    };
+    let context = (asked != Asked::Plainly).then(|| "a".repeat(64));
+    let body = |version: u64, snapshot: Option<String>| {
+        json!({
+            "artifacts": artifacts, "expectedVersion": version,
+            "impactContext": context, "expectedSnapshot": snapshot,
+        })
+        .to_string()
+    };
+    let plan = f
+        .cell
+        .plan_definitions(&f.scope, Some(&f.owner), &body(f.version, None));
+    let snapshot = said(plan)?.impact_snapshot;
+    let wanted = body(f.version, snapshot.clone());
+    let stale = body(f.version.saturating_add(1), snapshot);
+    let send = |body: &str| {
+        let sent = f.cell.apply_definitions(&f.scope, Some(&f.owner), body);
+        sent.map(drop).map_err(|told| told.status)
+    };
+    let applied = std::thread::scope(|threads| -> Test<Result<(), u16>> {
+        let epoch = &f.cell.definitions_epoch;
+        let reading = epoch.read();
+        let refused = threads.spawn(|| send(&stale));
+        let answered = until(|| refused.is_finished());
+        let applied = answered.then(|| threads.spawn(|| send(&wanted)));
+        let ready = until(|| epoch.try_read().is_err());
+        let waited = applied
+            .as_ref()
+            .is_some_and(|applied| !applied.is_finished());
+        assert_eq!(f.cell.advance_clock_to(later), later);
+        drop(reading);
+        let refused = refused.join().map_err(|_panic| "the change panicked")?;
+        assert_eq!(refused, Err(409));
+        assert!(answered && ready && waited, "{answered} {ready} {waited}");
+        let applied = applied.ok_or("no change")?.join();
+        Ok(applied.map_err(|_panic| "the change panicked")?)
+    })?;
+    let same_day = checked_at.div_euclid(DAY_MS) == later.div_euclid(DAY_MS);
+    if asked == Asked::ReviewedWithADatedLaw && !same_day {
+        assert_eq!(applied, Err(409));
+        assert_eq!(f.active()?, f.version);
+        return Ok(());
+    }
+    assert_eq!(applied, Ok(()));
+    assert_eq!(f.active()?, f.version.saturating_add(1));
+    let installed = said(f.cell.host.active_definitions())?.ok_or("no definitions")?;
+    assert_eq!(installed.installed_at, later);
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(4))]
+fn a_change_is_checked_beside_reads_and_installed_after_them(tc: hegel::TestCase) {
+    let name = tc.draw(gs::from_regex("[A-H][a-z]{3,8}").fullmatch(true));
+    let same_day = tc.draw(crate::ints(1_000_u64, 80_000_000));
+    let next_days = tc.draw(crate::ints(86_400_000_u64, 1_000_000_000));
+    for later in [same_day, next_days] {
+        for asked in [
+            Asked::Plainly,
+            Asked::Reviewed,
+            Asked::ReviewedWithADatedLaw,
+        ] {
+            let outcome = applying_checks_beside_a_read(&name, later, asked);
+            assert!(outcome.is_ok(), "{asked:?} {later} {outcome:?}");
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meanwhile {
+    Nothing,
+    AnotherSave,
+    OtherDefinitions,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Again {
+    same: bool,
+    reviewed: bool,
+    allowed: bool,
+    meanwhile: Meanwhile,
+}
+
+fn save_an_event(f: &Fixture) -> Test {
+    with_actor(Some(&f.owner), || {
+        let mut cell = said(f.cell.host.cell())?;
+        let start = norn_cell::LedgerHead::genesis();
+        let snapshot = cell.guest_snapshot(&start, |_, _, _| Ok(()))?;
+        let at = snapshot.floor_ms().max(f.cell.clock_ms());
+        cell.record_guest_event(&snapshot, at, &json!({"kind": "evidence"}), || true)?;
+        Ok(())
+    })
+}
+
+fn a_checked_change_is_asked_again(name: &str, again: Again) -> Test {
+    let mut f = Fixture::new()?;
+    assert_eq!(f.sent(Route::Apply, &f.owner, "Item").0, 200);
+    f.version = f.active()?;
+    let name = if again.same { "Item" } else { name };
+    let body = |snapshot: Option<String>| {
+        json!({
+            "artifacts": [entity(name)], "expectedVersion": f.version,
+            "impactContext": again.reviewed.then(|| "a".repeat(64)),
+            "expectedSnapshot": snapshot,
+        })
+        .to_string()
+    };
+    let plan = f
+        .cell
+        .plan_definitions(&f.scope, Some(&f.owner), &body(None));
+    let plan = said(plan)?;
+    assert_eq!(plan.unchanged, again.same);
+    let body = body(plan.impact_snapshot);
+    let checked = {
+        let turn = said(f.cell.definition_turn())?;
+        said(with_actor(Some(&f.owner), || {
+            let (host, now) = (&f.cell.host, f.cell.clock_ms());
+            check_change(host, &f.scope, Some("casey"), &body, now, &turn)
+        }))?
+    };
+    match again.meanwhile {
+        Meanwhile::Nothing => {}
+        Meanwhile::AnotherSave => save_an_event(&f)?,
+        Meanwhile::OtherDefinitions => {
+            assert_eq!(f.sent(Route::Apply, &f.owner, "Zebra").0, 200);
+        }
+    }
+    let before = f.active()?;
+    let member = LocalActor::new("robin", vec!["member".to_owned()]).attested();
+    let actor = if again.allowed { &f.owner } else { &member };
+    let told = with_actor(Some(actor), || {
+        let (host, now) = (&f.cell.host, f.cell.clock_ms());
+        apply_definitions(host, &f.scope, Some(&actor.user_id), checked, now, None)
+    });
+    let moved = match again.meanwhile {
+        Meanwhile::Nothing => false,
+        Meanwhile::AnotherSave => again.reviewed,
+        Meanwhile::OtherDefinitions => true,
+    };
+    let wanted = match (again.allowed, moved) {
+        (false, _) => Err(403),
+        (true, true) => Err(409),
+        (true, false) => Ok(()),
+    };
+    assert_eq!(told.map(drop).map_err(|refusal| refusal.status), wanted);
+    let installed = wanted.is_ok() && !again.same;
+    assert_eq!(f.active()?, before.saturating_add(u64::from(installed)));
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(2))]
+fn a_checked_change_needs_the_right_and_the_same_state_again(tc: hegel::TestCase) {
+    let name = tc.draw(gs::from_regex("[A-H][a-z]{3,8}").fullmatch(true));
+    for meanwhile in [
+        Meanwhile::Nothing,
+        Meanwhile::AnotherSave,
+        Meanwhile::OtherDefinitions,
+    ] {
+        for number in 0_u8..8 {
+            let again = Again {
+                same: number & 1 != 0,
+                reviewed: number & 2 != 0,
+                allowed: number & 4 != 0,
+                meanwhile,
+            };
+            let outcome = a_checked_change_is_asked_again(&name, again);
+            assert!(outcome.is_ok(), "{again:?} {outcome:?}");
+        }
+    }
 }
 
 fn one_plan_waits(limit: Duration) -> Test {
