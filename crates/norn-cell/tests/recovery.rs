@@ -7,15 +7,20 @@
     reason = "integration-test crate"
 )]
 
-use super::common;
+use super::common::{self, delegate_sql_engine};
 use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 
 use norn_cell::test_door::TestCommit as _;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::Path;
 
+use norn_cell::engine::{NativeEngine, SqlEngine};
+use norn_cell::transparency::Checkpoint;
 use norn_cell::{
-    CellError, CheckpointKey, CommitBatch, CommitOutcome, CommitPoint, EffectRow, HostStore,
-    JournalMode, LedgerHead, MAIN_WORLD, Model, OutboxCommand, StoreOptions, TimerEntry,
+    CellError, CheckedHistories, CheckedHistory, CheckpointKey, CommitBatch, CommitOutcome,
+    CommitPoint, EffectRow, HostStore, JournalMode, LedgerHead, MAIN_WORLD, Model, OutboxCommand,
+    StoreOptions, TimerEntry,
 };
 use norn_ir::{FactChange, RuntimeValue as Value};
 use norn_projections::{PropertyColumn, ValueEncoding};
@@ -347,4 +352,209 @@ fn checkpoint_resume_handles_empty_receipts_and_rejects_zero_first_event_seq() {
         Err(CellError::LedgerCorrupt { seq: 0, reason })
             if reason == "the verified checkpoint no longer anchors the ledger"
     ));
+}
+
+struct Waking {
+    inner: NativeEngine,
+    history: RefCell<Option<CheckedHistory>>,
+}
+
+impl SqlEngine for Waking {
+    delegate_sql_engine!(inner => platform_table_globs, read_isolation, read_cache_revision, external_data_version, payload_limit, definition_writes, execute, query, execute_batch, transaction);
+    fn take_checked_history(&self) -> Option<CheckedHistory> {
+        self.history.take()
+    }
+}
+
+type Seen = (LedgerHead, BTreeMap<String, Vec<String>>, Checkpoint);
+
+fn woken(path: &Path, history: Option<CheckedHistory>) -> Result<HostStore<Waking>, CellError> {
+    let inner = NativeEngine::open(path, StoreOptions::default())?;
+    let history = RefCell::new(history);
+    HostStore::from_engine(Waking { inner, history }, model())
+}
+
+fn seen(path: &Path, history: Option<CheckedHistory>) -> Result<Seen, String> {
+    let look = || -> Result<Seen, CellError> {
+        let store = woken(path, history)?;
+        Ok((
+            store.verified_head()?,
+            store.read().dump()?,
+            store.transparency_checkpoint()?,
+        ))
+    };
+    look().map_err(|error| error.to_string())
+}
+
+fn saved(path: &Path, rounds: std::ops::Range<u64>, size: u64) -> CheckedHistory {
+    let mut store = HostStore::open(path, model(), StoreOptions::default()).expect("open");
+    for round in rounds {
+        store.commit(&batch(round, size)).expect("save");
+    }
+    store.checked_history().expect("history").expect("kept")
+}
+
+#[hegel::test(cases(24))]
+fn a_kept_history_opens_like_a_full_check(tc: TestCase) {
+    let (first, later, size) = draw(&tc, (1u64..5, 0u64..4, 0u64..4));
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let kept = saved(&path, 1..first + 1, size);
+    let last = saved(&path, first + 1..first + later + 1, size);
+    let full = seen(&path, None);
+    assert!(full.is_ok(), "{full:?}");
+    for history in [&kept, &last] {
+        assert_eq!(seen(&path, Some(history.clone())), full);
+        let store = woken(&path, Some(history.clone())).expect("woken");
+        assert_eq!(
+            store.checked_history().expect("history").as_ref(),
+            Some(&last)
+        );
+    }
+    let store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
+    let head = store.verified_head().expect("head");
+    let fork = store.fork("trial", &head).expect("fork");
+    assert_eq!(fork.checked_history().expect("history"), None);
+}
+
+fn told(round: u64, size: u64) -> CommitBatch {
+    let mut batch = batch(round, size);
+    batch.events = batch
+        .facts
+        .iter()
+        .map(|fact| {
+            let fact = serde_json::to_value(fact).expect("fact");
+            rv(json!({
+                "op": "created",
+                "key": {"objectType": fact["objectType"], "key": fact["key"]},
+                "values": fact["values"],
+            }))
+        })
+        .collect();
+    batch
+}
+
+#[hegel::test(cases(64))]
+fn a_kept_history_is_used_when_nothing_was_saved_since(tc: TestCase) {
+    let (first, later, size, at, kind) =
+        draw(&tc, (1u64..5, 0u64..2, 2u64..4, 0u64..100, 0usize..8));
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
+    for round in 1..=first {
+        store.commit(&told(round, size)).expect("save");
+    }
+    let kept = store.checked_history().expect("history").expect("kept");
+    for round in first + 1..=first + later {
+        store.commit(&told(round, size)).expect("save");
+    }
+    drop(store);
+    let at = 1 + at % (first + later);
+    let last_event = at * size;
+    let edit = [
+        format!("UPDATE _norn_receipt SET receipt_hash = 'other' WHERE commit_seq = {at}"),
+        format!("UPDATE _norn_export_journal SET hash = 'other' WHERE commit_seq = {at}"),
+        format!("UPDATE _norn_export_journal SET record = 'other' WHERE commit_seq = {at}"),
+        format!("UPDATE _norn_ledger SET hash = 'other' WHERE seq = {last_event}"),
+        format!(r#"UPDATE _norn_ledger SET event = '{{"type":"other"}}' WHERE seq = {last_event}"#),
+        format!(
+            "DELETE FROM _norn_fact_values WHERE commit_seq = {at} AND id = 'E{}'",
+            at * 1_000
+        ),
+        format!(
+            "DELETE FROM _norn_fact_values WHERE commit_seq = {at} AND id = 'E{}'",
+            at * 1_000 + size - 1
+        ),
+        format!(
+            "INSERT INTO _norn_export_journal (commit_seq, hash, record) VALUES ({}, 'other', 'other')",
+            first + later + 1
+        ),
+    ];
+    assert_eq!(seen(&path, Some(kept.clone())), seen(&path, None));
+    let raw = rusqlite::Connection::open(&path).expect("raw");
+    assert_eq!(raw.execute(&edit[kind], []).expect("edit"), 1);
+    drop(raw);
+    let full = seen(&path, None);
+    assert!(full.is_err(), "{at} {kind}");
+    let resumed = woken(&path, Some(kept)).map(|_store| ());
+    if later == 0 && at < first && kind < 7 {
+        assert!(resumed.is_ok(), "{at} {kind} {resumed:?}");
+    } else {
+        let refused = resumed.map_err(|error| error.to_string());
+        assert_eq!(refused, full.map(|_seen| ()), "{at} {kind}");
+    }
+}
+
+#[hegel::test(cases(16))]
+fn saves_of_another_writer_are_not_remembered_as_checked(tc: TestCase) {
+    let (first, others, own) = draw(&tc, (1u64..4, 1u64..3, 0u64..4));
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
+    for round in 1..=first {
+        store.commit(&batch(round, 1)).expect("save");
+    }
+    assert!(store.checked_history().expect("history").is_some());
+    let _others = saved(&path, 100..100 + others, 1);
+    for round in 200..200 + own {
+        drop(store.commit(&batch(round, 1)));
+        drop(store.transparency_checkpoint());
+    }
+    assert_eq!(store.checked_history().expect("history"), None);
+}
+
+#[hegel::test(cases(24))]
+fn a_history_of_another_store_or_an_older_copy_is_not_used(tc: TestCase) {
+    let (first, later, other, size) = draw(&tc, (1u64..4, 1u64..4, 0u64..4, 1u64..4));
+    let dir = tempfile::tempdir().expect("tmp");
+    let [path, copy, apart] = ["cell", "copy", "apart"].map(|name| dir.path().join(name));
+    let _first = saved(&path, 1..first + 1, size);
+    std::fs::copy(&path, &copy).expect("copy");
+    let _copied = saved(&copy, 100..100 + other, size);
+    let _apart = saved(&apart, 1..first + later + 1, size);
+    let kept = saved(&path, first + 1..first + later + 1, size);
+    for given in [&copy, &apart] {
+        let raw = rusqlite::Connection::open(given).expect("raw");
+        let edit = "UPDATE _norn_receipt SET receipt_hash = 'other' WHERE commit_seq = 1";
+        let whole = seen(given, None);
+        assert!(whole.is_ok(), "{whole:?}");
+        assert_eq!(seen(given, Some(kept.clone())), whole);
+        assert_eq!(raw.execute(edit, []).expect("edit"), 1);
+        drop(raw);
+        let refused = seen(given, None);
+        assert!(refused.is_err());
+        assert_eq!(seen(given, Some(kept.clone())), refused);
+    }
+}
+
+#[hegel::test(cases(200))]
+fn kept_histories_hand_out_the_newest_once(tc: TestCase) {
+    let most = draw(&tc, 0usize..4);
+    let steps = draw(&tc, 1usize..24);
+    let mut store = HostStore::open_in_memory(model()).expect("open");
+    let histories: Vec<CheckedHistory> = (1..4)
+        .map(|round| {
+            store.commit(&batch(round, 1)).expect("save");
+            store.checked_history().expect("history").expect("kept")
+        })
+        .collect();
+    let mut kept = CheckedHistories::at_most(most);
+    let mut expected: Vec<(usize, CheckedHistory)> = Vec::new();
+    for _ in 0..steps {
+        let (name, given) = draw(&tc, (0usize..5, 0usize..6));
+        let at = expected.iter().position(|(held, _)| *held == name);
+        let before = at.map(|at| expected.remove(at).1);
+        match histories.get(given) {
+            Some(history) => {
+                kept.keep(name.to_string(), history.clone());
+                expected.push((name, history.clone()));
+                expected.drain(..expected.len().saturating_sub(most));
+            }
+            None => assert_eq!(kept.take(&name.to_string()), before),
+        }
+    }
+    for (name, history) in expected {
+        assert_eq!(kept.take(&name.to_string()), Some(history));
+        assert_eq!(kept.take(&name.to_string()), None);
+    }
 }

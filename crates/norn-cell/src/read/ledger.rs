@@ -285,6 +285,18 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(out)
     }
 
+    pub(crate) fn verify_events_of(&self, commit_seq: u64) -> Result<(), CellError> {
+        if let Some(receipt) = self.receipt_at(commit_seq)? {
+            let body = receipt.body;
+            self.ledger_entries_span_with_pin(
+                body.first_event_seq,
+                body.event_count,
+                body.fork_pin.as_ref(),
+            )?;
+        }
+        Ok(())
+    }
+
     fn ledger_range_with(
         &self,
         from: u64,

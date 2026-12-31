@@ -851,6 +851,7 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     #[cfg(feature = "native")]
     pub(crate) replayed: Option<crate::added_fields::ReplayedDefaults>,
     verified: RefCell<LedgerHead>,
+    tail: RefCell<LedgerHead>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
     pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
     pub(crate) kept_counts: RefCell<crate::kept_count::KeptCounts>,
@@ -1240,6 +1241,7 @@ impl<E: SqlEngine> HostStore<E> {
             #[cfg(feature = "native")]
             replayed: None,
             verified: RefCell::new(LedgerHead::genesis()),
+            tail: RefCell::new(LedgerHead::genesis()),
             verified_receipts: RefCell::default(),
             record_proofs: RefCell::default(),
             kept_counts: RefCell::default(),
@@ -1285,21 +1287,8 @@ impl<E: SqlEngine> HostStore<E> {
             .with_transaction_verified_receipts(pass)
             .verify_ledger_streaming(&LedgerHead::genesis(), Some(&mut transparency))?;
         let versions = self.verifier().installed_definition_versions()?;
-        for (i, ver) in versions.iter().enumerate() {
-            let receipt = self.verifier().receipt_at(ver.commit_seq)?.ok_or_else(|| {
-                CellError::LedgerCorrupt {
-                    seq: ver.commit_seq,
-                    reason: "installed definitions version has no receipt".to_owned(),
-                }
-            })?;
-            let record =
-                export_journal::read_record(&self.conn, ver.commit_seq)?.ok_or_else(|| {
-                    CellError::LedgerCorrupt {
-                        seq: ver.commit_seq,
-                        reason: "installed definitions version has no export record".to_owned(),
-                    }
-                })?;
-            Self::verify_definition_install(&versions, i, &receipt, &record)?;
+        for i in 0..versions.len() {
+            self.verify_installed(&versions, i)?;
         }
         crate::identity::validate(&self.verifier())?;
         if transparency.len() != head.commits {
@@ -1315,38 +1304,106 @@ impl<E: SqlEngine> HostStore<E> {
         })
     }
 
-    fn try_resume_history(
+    fn verify_installed(
         &self,
-        key: crate::open_checkpoint::CheckpointKey,
-        pass: &RefCell<crate::history::VerifiedReceipts>,
-    ) -> Result<Option<VerifiedHistory>, CellError> {
-        let Some(mut resumed) =
-            crate::open_checkpoint::try_load_verified(&self.conn, &self.model, key)?
-        else {
+        versions: &[InstalledDefinitionSet],
+        i: usize,
+    ) -> Result<(), CellError> {
+        let seq = versions
+            .get(i)
+            .ok_or(CellError::OutOfRange("definition history index"))?
+            .commit_seq;
+        let missing = |what: &str| CellError::LedgerCorrupt {
+            seq,
+            reason: format!("installed definitions version has no {what}"),
+        };
+        let receipt = self
+            .verifier()
+            .receipt_at(seq)?
+            .ok_or_else(|| missing("receipt"))?;
+        let record = export_journal::read_record(&self.conn, seq)?
+            .ok_or_else(|| missing("export record"))?;
+        Self::verify_definition_install(versions, i, &receipt, &record)
+    }
+
+    fn verify_active_install(&self) -> Result<(), CellError> {
+        let Some(active) = Self::read_active_definitions(&self.conn)? else {
+            return Ok(());
+        };
+        let mut versions = Vec::new();
+        if let Some(previous) = active.version.checked_sub(1).filter(|version| *version > 0) {
+            versions.extend(definition_by_version(&self.conn, previous)?);
+        }
+        versions.push(active);
+        self.verify_installed(&versions, versions.len().saturating_sub(1))
+    }
+
+    pub fn checked_history(&self) -> Result<Option<crate::CheckedHistory>, CellError> {
+        let head = self.tail.borrow().clone();
+        let transparency = self.transparency.borrow();
+        if self.fork.is_some() || head.commits != transparency.len() {
+            return Ok(None);
+        }
+        let Some((commits, export_hash)) = export_journal::head_hash(&self.conn)? else {
             return Ok(None);
         };
+        if commits != head.commits {
+            return Ok(None);
+        }
+        crate::open_checkpoint::checked(
+            &self.conn,
+            &self.model,
+            &head,
+            Some(export_hash),
+            self.quantity_boundary.get(),
+            &transparency,
+        )
+        .map(Some)
+    }
+
+    fn resume_history(
+        &self,
+        pass: &RefCell<crate::history::VerifiedReceipts>,
+    ) -> Result<Option<VerifiedHistory>, CellError> {
+        if let Some(checked) = self.conn.take_checked_history()
+            && let Some(resumed) = checked.resume(&self.conn, &self.model)?
+        {
+            let kept = resumed.head.clone();
+            let history = self.verify_after(resumed, pass);
+            if let Some(history) = history.filter(|history| history.head == kept) {
+                return Ok(Some(history));
+            }
+        }
+        let Some(key) = self.conn.checkpoint_key() else {
+            return Ok(None);
+        };
+        let resumed = crate::open_checkpoint::try_load_verified(&self.conn, &self.model, key)?;
+        Ok(resumed.and_then(|resumed| self.verify_after(resumed, pass)))
+    }
+
+    fn verify_after(
+        &self,
+        mut resumed: crate::open_checkpoint::ResumedCheckpoint,
+        pass: &RefCell<crate::history::VerifiedReceipts>,
+    ) -> Option<VerifiedHistory> {
         let suffix_reader = self
             .verifier()
             .with_transaction_verified_receipts(pass)
             .with_quantity_boundary(resumed.boundary);
-        let Ok((head, boundary)) =
-            suffix_reader.verify_ledger_streaming(&resumed.head, Some(&mut resumed.transparency))
-        else {
-            return Ok(None);
-        };
-        if head.commits > resumed.head.commits
-            && crate::cell_identity::verify_records_after(&self.conn, resumed.head.commits).is_err()
-        {
-            return Ok(None);
-        }
+        suffix_reader.verify_events_of(resumed.head.commits).ok()?;
+        self.verify_active_install().ok()?;
+        let (head, boundary) = suffix_reader
+            .verify_ledger_streaming(&resumed.head, Some(&mut resumed.transparency))
+            .ok()?;
+        crate::cell_identity::verify_records_after(&self.conn, resumed.head.commits).ok()?;
         if resumed.transparency.len() != head.commits {
-            return Ok(None);
+            return None;
         }
-        Ok(Some(VerifiedHistory {
+        Some(VerifiedHistory {
             head,
             boundary,
             transparency: resumed.transparency,
-        }))
+        })
     }
 
     pub(crate) fn forked(&self, engine: E, pin: crate::fork::ForkPin) -> Self {
@@ -1466,12 +1523,9 @@ impl<E: SqlEngine> HostStore<E> {
             if let Some(expected) = expected {
                 store.require_cell_id(expected)?;
             }
-            let verified = if let Some(key) = store.conn.checkpoint_key()
-                && let Some(resumed) = store.try_resume_history(key, &pass)?
-            {
-                resumed
-            } else {
-                store.verify_history(&pass)?
+            let verified = match store.resume_history(&pass)? {
+                Some(resumed) => resumed,
+                None => store.verify_history(&pass)?,
             };
             let installed = match Self::read_active_definitions(&store.conn)? {
                 Some(active) => {
@@ -1484,21 +1538,22 @@ impl<E: SqlEngine> HostStore<E> {
             crate::invariant::check_open(&store, verified.head.commits)?;
             if let Some(key) = store.conn.checkpoint_key() {
                 let exp_head = export_journal::head_hash(&store.conn)?.map(|(_, h)| h);
-                crate::open_checkpoint::persist(
+                let checked = crate::open_checkpoint::checked(
                     &store.conn,
                     &store.model,
-                    key,
                     &verified.head,
                     exp_head,
                     verified.boundary,
                     &verified.transparency,
                 )?;
+                crate::open_checkpoint::persist(&store.conn, key, checked)?;
             }
             Ok::<_, CellError>((verified, fork, installed))
         })?;
         if let Some(model) = installed {
             store.model = model;
         }
+        store.tail.replace(verified.head.clone());
         store.verified.replace(verified.head);
         store.quantity_boundary.set(verified.boundary);
         store.transparency.replace(verified.transparency);
@@ -2349,15 +2404,15 @@ impl<E: SqlEngine> HostStore<E> {
                         hash: receipt.body.ledger_head.clone(),
                         commits: receipt.body.commit_seq,
                     };
-                    crate::open_checkpoint::persist(
+                    let checked = crate::open_checkpoint::checked(
                         &self.conn,
                         commit_model,
-                        key,
                         &next_head,
                         Some(export_head_hash),
                         admitted_boundary.get(),
                         &next_log,
                     )?;
+                    crate::open_checkpoint::persist(&self.conn, key, checked)?;
                 }
                 Ok(receipt)
             })?;
@@ -2367,6 +2422,7 @@ impl<E: SqlEngine> HostStore<E> {
         self.quantity_boundary.set(admitted_boundary.get());
         if let Some((transparency, head)) = provisioned_history.into_inner() {
             self.transparency.replace(transparency);
+            self.tail.replace(head.clone());
             self.verified.replace(head);
         }
         if let Some(law_checked) = installed_law_checked.get() {
@@ -2393,6 +2449,19 @@ impl<E: SqlEngine> HostStore<E> {
                 if self.transparency.borrow().len().checked_add(1) == Some(receipt.body.commit_seq)
                 {
                     self.transparency.borrow_mut().push(&receipt.hash);
+                    let follows = self.tail.borrow().commits.checked_add(1);
+                    if follows == Some(receipt.body.commit_seq)
+                        && let Some(seq) = crate::history_selection::receipt_last_sequence(
+                            receipt.body.first_event_seq,
+                            receipt.body.event_count,
+                        )
+                    {
+                        self.tail.replace(LedgerHead {
+                            seq,
+                            hash: receipt.body.ledger_head.clone(),
+                            commits: receipt.body.commit_seq,
+                        });
+                    }
                 } else if let Err(error) = self.refresh_transparency() {
                     tracing::warn!(%error, "committed receipt; transparency cache refresh deferred");
                 }
