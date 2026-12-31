@@ -85,7 +85,8 @@ fn save(
     };
     let receipt = with_actor(None, || -> Outcome<_> {
         let mut cell = host.cell().map_err(|refusal| refusal.message)?;
-        Ok(cell.commit(commit).map_err(|error| error.to_string())?)
+        cell.advance_to(LogicalTime::from_millis(NOW_MS));
+        Ok(cell.commit(commit).map_err(|error| format!("{error:?}"))?)
     })?;
     for written in receipt.written {
         versions.insert(person.to_owned(), written.version);
