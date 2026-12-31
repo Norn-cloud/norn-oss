@@ -4,7 +4,7 @@ use norn_ir::v2::core::{CoreProgram, Op, ReadPath, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::CoreType;
 
-use super::{Bindings, Source, Writes, ty_covers};
+use super::{Bindings, Writes, Written, ty_covers};
 
 fn operands(op: &Op) -> Option<Vec<ValueId>> {
     if matches!(op, Op::Const { .. } | Op::Read { .. }) {
@@ -43,6 +43,29 @@ const fn always_present(output: &CoreType) -> bool {
     }
 }
 
+fn replaced(
+    path: &ReadPath,
+    read: &CoreType,
+    (trigger, binding): (&str, &str),
+    writes: &Writes,
+    shape: &Bindings,
+) -> bool {
+    let property = path.property.as_str();
+    let fits = |written: &Written| {
+        written
+            .output
+            .as_ref()
+            .is_some_and(|output| always_present(output) && ty_covers(read, output))
+    };
+    path.alias == trigger
+        && path.hops.is_empty()
+        && writes.contains_key(&(binding.to_owned(), property.to_owned()))
+        && writes
+            .iter()
+            .filter(|((other, name), _)| name == property && shape.may_alias(binding, other))
+            .all(|(_, written)| fits(written))
+}
+
 #[must_use]
 pub fn only_presence(
     law: &CoreProgram,
@@ -58,15 +81,7 @@ pub fn only_presence(
     law.each_let(&mut |binding| {
         known &= seen.insert(binding.id);
         if let Op::Read { path } = &binding.op {
-            let written = path.hops.is_empty()
-                && matches!(
-                    shape.source(path, governs, writes),
-                    Some(Source::Written(written))
-                        if written.output.as_ref().is_some_and(|output| {
-                            always_present(output) && ty_covers(&binding.ty, output)
-                        })
-                );
-            if !written {
+            if !replaced(path, &binding.ty, governs, writes, shape) {
                 open.insert(path);
             }
             paths.insert(binding.id, path);

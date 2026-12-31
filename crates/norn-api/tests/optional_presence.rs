@@ -340,3 +340,152 @@ fn a_rule_that_asks_only_for_presence_answers_every_value_the_same(tc: hegel::Te
     }
     assert_eq!(check(&olds).map_err(|error| error.to_string()), Ok(()));
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Second {
+    Unwritten,
+    Elsewhere,
+    Copies,
+    Writes(Written),
+}
+
+const TWICE: &str = "action.invalid_input";
+
+fn paired(
+    own: Written,
+    second: Second,
+    (marked, seen): (bool, bool),
+) -> Result<Vec<Value>, Failure> {
+    let mut documents = definitions(Some(Rule::Presence), own, (marked, seen))?;
+    let ids = found(&mut documents, LOOK, "/payload/inputSchema/properties/ids")?;
+    ids["required"] = json!(["case", "other"]);
+    ids["properties"]["other"] = json!({"type": "string"});
+    let other = json!({"key": "triggerObject", "name": "other", "objectType": CASE});
+    let action = found(&mut documents, LOOK, &format!("{FORM}/action"))?;
+    action["contract"]["bindings"]
+        .as_array_mut()
+        .ok_or("no bindings")?
+        .push(json!({"mode": "pin", "name": "other", "objectType": CASE}));
+    let taken = match second {
+        Second::Unwritten => return Ok(documents),
+        Second::Elsewhere => 0..1,
+        Second::Copies => 1..2,
+        Second::Writes(_) => 0..2,
+    };
+    action["slice"]
+        .as_array_mut()
+        .ok_or("no slice")?
+        .push(other);
+    let slice = action["slice"].clone();
+    let writes = action["writes"].as_array_mut().ok_or("no writes")?;
+    for write in writes.iter_mut() {
+        write["rule"]["slice"] = slice.clone();
+    }
+    let mut added = writes[taken].to_vec();
+    for write in &mut added {
+        let name = write["property"].as_str().ok_or("no property")?.to_owned();
+        write["binding"] = json!("other");
+        write["rule"]["ruleId"] = json!(format!("yard.look.write.other.{name}"));
+        if name == "copied" {
+            let (output, body) = calculation(match second {
+                Second::Writes(written) => written,
+                Second::Unwritten | Second::Elsewhere | Second::Copies => Written::Always,
+            });
+            let body = body.to_string().replace("\"case\"", "\"other\"");
+            write["rule"]["output"] = output;
+            write["rule"]["program"]["body"] = serde_json::from_str(&body)?;
+        }
+    }
+    writes.append(&mut added);
+    Ok(documents)
+}
+
+fn pair_answers(
+    yard: &mut Yard,
+    documents: &[Value],
+    (cleared, same): (bool, bool),
+    olds: &[Option<i64>],
+) -> Result<BTreeSet<Option<String>>, Failure> {
+    let asked = Asked::of(documents)?;
+    let mut told = BTreeSet::new();
+    let seconds = if same { &olds[..1] } else { olds };
+    for first in olds {
+        for second in seconds {
+            let mut ids: BTreeMap<&str, String> = BTreeMap::new();
+            for (name, old) in [("case", first), ("other", second)] {
+                if same && name == "other" {
+                    ids.insert(name, ids["case"].clone());
+                    continue;
+                }
+                let used = &mut yard.ends[0].1;
+                let id = format!("case0-{used}");
+                *used = used.saturating_add(1);
+                let before = definitions(None, Written::Fixed(*old), (false, true))?;
+                let one = BTreeMap::from([("case", id.clone())]);
+                let about = FactKey::new(CASE, id.clone());
+                let prepared = yard.ask(&Asked::of(&before)?, (false, false), (&about, &one))?;
+                assert_eq!(prepared, None, "{old:?}");
+                ids.insert(name, id);
+            }
+            let about = FactKey::new(CASE, ids["case"].clone());
+            told.insert(yard.ask(&asked, (cleared, false), (&about, &ids))?);
+        }
+    }
+    Ok(told)
+}
+
+fn check_pairs(olds: &[Option<i64>]) -> Result<(), Failure> {
+    let only = |code: Option<&str>| BTreeSet::from([code.map(str::to_owned)]);
+    let seconds = [
+        Second::Unwritten,
+        Second::Elsewhere,
+        Second::Copies,
+        Second::Writes(Written::Always),
+        Second::Writes(Written::Kept),
+        Second::Writes(Written::Fixed(None)),
+    ];
+    let lasting = [0, 2, 3].map(|at| seconds[at]);
+    let emptied = seconds[5];
+    let kept = seconds.map(|second| (Written::Kept, second, true));
+    let always = seconds.map(|second| (Written::Always, second, true));
+    let broken = lasting.map(|second| (Written::Always, second, false));
+    stores(&[End::Filled], Held::Nothing, |yard| {
+        for (own, second, seen) in kept.into_iter().chain(always).chain(broken) {
+            let settled = own == Written::Always && lasting.contains(&second);
+            let documents = paired(own, second, (true, seen))?;
+            let label = format!("{own:?} {second:?} {seen}");
+            assert_eq!(admitted(&documents)?, settled, "{label}");
+            let judged = only((!seen).then_some("yard.case.known"));
+            for cleared in [false, true] {
+                let (apart, same) = match (settled, second) {
+                    (false, second) if own == Written::Always && second == emptied => {
+                        (judged.clone(), only(Some(UNCLEARED)))
+                    }
+                    (false, _) => (only(Some(UNCLEARED)), only(Some(UNCLEARED))),
+                    (true, Second::Unwritten) => (judged.clone(), judged.clone()),
+                    (true, _) => (judged.clone(), only(Some(TWICE))),
+                };
+                let told = pair_answers(yard, &documents, (cleared, false), olds)?;
+                assert_eq!(told, apart, "{label} {cleared} apart");
+                let told = pair_answers(yard, &documents, (cleared, true), olds)?;
+                assert_eq!(told, same, "{label} {cleared} same");
+            }
+        }
+        let both = Second::Writes(Written::Kept);
+        let documents = paired(Written::Kept, both, (false, true))?;
+        assert!(admitted(&documents)?);
+        let told = pair_answers(yard, &documents, (false, false), olds)?;
+        assert_eq!(told, only(None));
+        Ok(())
+    })
+}
+
+#[hegel::test(crate::hegel_cases(4))]
+fn two_records_of_a_type_are_answered_the_same_for_every_value(tc: hegel::TestCase) {
+    let value = tc.draw(crate::ints(0_i64, 999));
+    let olds = [None, Some(value)];
+    assert_eq!(
+        check_pairs(&olds).map_err(|error| error.to_string()),
+        Ok(())
+    );
+}
