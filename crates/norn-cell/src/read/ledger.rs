@@ -285,6 +285,35 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(out)
     }
 
+    pub(crate) fn holds_save(
+        &self,
+        record: &crate::export::ExportRecord,
+    ) -> Result<bool, CellError> {
+        let Some(receipt) = self.receipt_at(record.receipt.body.commit_seq)? else {
+            return Ok(false);
+        };
+        let body = &receipt.body;
+        let entries = self.ledger_entries_span_with_pin(
+            body.first_event_seq,
+            body.event_count,
+            body.fork_pin.as_ref(),
+        )?;
+        for request in body.quantity.as_ref().iter().flat_map(|all| &all.0) {
+            crate::quantity::verify_transition_projection(
+                self.conn,
+                &body.world,
+                body.commit_seq,
+                request,
+            )?;
+        }
+        let same = |(held, saved): (&LedgerEntry, &LedgerEntry)| {
+            held.seq == saved.seq && held.hash == saved.hash
+        };
+        Ok(receipt == record.receipt
+            && entries.len() == record.entries.len()
+            && entries.iter().zip(&record.entries).all(same))
+    }
+
     fn ledger_range_with(
         &self,
         from: u64,
