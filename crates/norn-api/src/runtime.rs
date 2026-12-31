@@ -606,9 +606,11 @@ impl<E: SqlEngine> CellRuntime<E> {
     pub fn prove_next_records(
         &self,
         waited: std::time::Duration,
+        now_ms: u64,
     ) -> Result<norn_cell::ProofStep, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        self.host.prove_next_records(waited, self.clock_ms())
+        self.host
+            .prove_next_records(waited, self.clock_ms().max(now_ms))
     }
 
     pub fn close_idle_reads(&self) {

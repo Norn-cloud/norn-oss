@@ -182,7 +182,7 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
     }
     if (data.next === null) {
       if (approximate ? seen.size < count : seen.size !== count) throw Error("Incomplete record page")
-      return { rows, incomplete: incomplete || approximate, approximate }
+      return { rows, incomplete, approximate }
     }
     if (timeline !== undefined) return {rows,incomplete:true,approximate}
     after = text(data.next)
