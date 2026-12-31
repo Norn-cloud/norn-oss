@@ -9,9 +9,7 @@ use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet, WriteSite};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{
-    Decimal, JsonValue, LinkId, ObjectTypeName, OwnedChildCollection, PropertyId, RuntimeValue,
-};
+use norn_ir::{Decimal, LinkId, ObjectTypeName, OwnedChildCollection, PropertyId, RuntimeValue};
 use serde::Deserialize;
 
 use crate::cell_host::{
@@ -29,7 +27,7 @@ use super::super::v2_commit::V2Admitted;
 use super::super::v2_labels::occurrences;
 use super::bind::{Clearance, Gate, link_cleared};
 use super::rules::{Snapshot, V2Policy, View, footprint, liveness_path};
-use super::values::{decode, runtime};
+use super::values::runtime;
 use super::{Bound, Refused, authorized, invalid, transitions, typed, unwired};
 
 #[path = "v2_owned_guard.rs"]
@@ -47,7 +45,7 @@ type Deferred<X> = Option<Refused<X>>;
 type Loaded<X> = (Owned, Deferred<X>);
 
 #[derive(Deserialize)]
-struct Ext {
+pub(super) struct Ext {
     action: Decls,
 }
 
@@ -82,13 +80,12 @@ pub(super) struct Owned {
 
 impl Owned {
     pub(super) fn load<H: CellHost + ?Sized>(
-        raw: &JsonValue,
+        ext: &Ext,
         (catalog, call): (&TypeCatalog<'_>, &ActionCall<'_>),
         (view, gate, clearance): (&View<'_, H>, &Gate<'_>, Clearance<'_>),
         (bound, inputs): (&[Bound], &BTreeMap<String, Value>),
         snapshot: &mut Snapshot,
     ) -> Result<Loaded<H::Error>, Refused<H::Error>> {
-        let ext: Ext = decode(raw.clone()).map_err(|e| unwired(&e))?;
         let mut owned = Self {
             rows: Vec::new(),
             backlinks: Vec::new(),

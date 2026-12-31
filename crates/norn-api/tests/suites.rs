@@ -74,6 +74,8 @@ mod opened_reports;
 mod optional_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod outcome_choice;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+mod prepared_actions;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal_expected_version;
