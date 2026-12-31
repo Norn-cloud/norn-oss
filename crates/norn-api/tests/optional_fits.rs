@@ -161,8 +161,7 @@ fn types(part: Part, marked: bool) -> Result<Vec<Value>, Failure> {
     if part == Part::Judged {
         let policy = found(&mut documents, "yard.desk.policy", "/payload/rules/1/allOf")?;
         policy.as_array_mut().ok_or("no conditions")?.push(json!({
-            "resource": {"name": "kept", "op": "ne",
-                "value": {"principalAttribute": "subject_id"}}
+            "resource": {"name": "kept", "op": "ne", "value": 7}
         }));
     }
     let writes = found(&mut documents, LOOK, &format!("{FORM}/action/writes"))?;
