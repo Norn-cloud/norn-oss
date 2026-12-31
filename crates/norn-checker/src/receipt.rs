@@ -119,12 +119,18 @@ pub struct CheckedArtifactSet {
     pub receipt: CheckReceipt,
 }
 
+fn may_stay(code: &DiagnosticCode) -> bool {
+    let code = code.as_str();
+    code == crate::object_types::codes::LINK_PROPERTY_NEEDS_DEFAULT
+        || crate::v2_ext::codes::MARKED_PARTS.contains(&code)
+}
+
 impl CheckedArtifactSet {
     #[must_use]
     pub fn may_be_installed(&self, untouched: impl Fn(&str) -> bool) -> bool {
         self.diagnostics.iter().any(|found| {
             found.severity == DiagnosticSeverity::Error
-                && crate::v2_ext::codes::MARKED_PARTS.contains(&found.code.as_str())
+                && may_stay(&found.code)
                 && found.artifact_id.as_deref().is_some_and(&untouched)
         })
     }
@@ -136,7 +142,7 @@ impl CheckedArtifactSet {
     ) -> Result<Self, ReceiptError> {
         let mut known: Vec<&Diagnostic> = installed.iter().collect();
         for found in &mut self.diagnostics {
-            if crate::v2_ext::codes::MARKED_PARTS.contains(&found.code.as_str())
+            if may_stay(&found.code)
                 && found.artifact_id.as_deref().is_some_and(&untouched)
                 && let Some(same) = known.iter().position(|known| **known == *found)
             {

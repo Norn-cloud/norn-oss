@@ -22,7 +22,7 @@ use super::types::{
     ActionDenial, ActionOutcome, ActionRefusal,
 };
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw};
-use super::v2_labels::HostSnapshot;
+use super::v2_labels::{HostSnapshot, LabelRefusal};
 use vacant::Vacant;
 
 #[path = "v2_authority.rs"]
@@ -1363,11 +1363,17 @@ fn typed<X>(code: &str, category: RefusalCategory, message: &str) -> Refused<X> 
 
 fn stopped<X>(stop: V2Stop<X>) -> Refused<X> {
     match stop {
-        V2Stop::Labels(refusal) => typed(
-            refusal.code(),
-            RefusalCategory::Permission,
-            "the caller's clearance does not cover the data this action reads",
-        ),
+        V2Stop::Labels(refusal) => {
+            let code = refusal.code();
+            if let LabelRefusal::Host(error) = *refusal {
+                return super::host_failure(error);
+            }
+            typed(
+                code,
+                RefusalCategory::Permission,
+                "the caller's clearance does not cover the data this action reads",
+            )
+        }
         V2Stop::Unauthorized(reason) => denied(reason),
         V2Stop::Claims(refusal) => {
             let code = match refusal {

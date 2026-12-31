@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use norn_checker::codes::severity_of;
-use norn_checker::object_types::codes::CONCEPT_CONFLICT;
+use norn_checker::object_types::codes::{CONCEPT_CONFLICT, LINK_PROPERTY_NEEDS_DEFAULT};
 use norn_checker::v2_ext::codes::MARKED_PARTS;
 use norn_checker::{CheckedArtifactSet, Diagnostic, DiagnosticsDigest, ReceiptSources, Span};
 use norn_checker::{EntityArtifactSetContext, check_artifact_set_with_receipt};
@@ -26,8 +26,14 @@ fn empty() -> Result<CheckedArtifactSet, String> {
     .map_err(|error| error.to_string())
 }
 
+fn may_stay() -> impl Iterator<Item = &'static str> {
+    MARKED_PARTS
+        .into_iter()
+        .chain([LINK_PROPERTY_NEEDS_DEFAULT])
+}
+
 fn findings(tc: &TestCase) -> Vec<Diagnostic> {
-    let codes: Vec<&str> = MARKED_PARTS.into_iter().chain([CONCEPT_CONFLICT]).collect();
+    let codes: Vec<&str> = may_stay().chain([CONCEPT_CONFLICT]).collect();
     let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(5));
     (0..count)
         .map(|_| {
@@ -45,7 +51,7 @@ fn findings(tc: &TestCase) -> Vec<Diagnostic> {
 }
 
 fn same_answer(tc: &TestCase) -> Result<(), String> {
-    for code in MARKED_PARTS {
+    for code in may_stay() {
         assert_ne!(severity_of(code), Some(DiagnosticSeverity::Info), "{code}");
     }
     let mut checked = empty()?;
@@ -72,7 +78,7 @@ fn same_answer(tc: &TestCase) -> Result<(), String> {
     }
     let differs = checked.diagnostics.iter().any(|found| {
         found.severity == DiagnosticSeverity::Error
-            && MARKED_PARTS.iter().any(|code| found.code == *code)
+            && may_stay().any(|code| found.code == code)
             && found.artifact_id.as_deref().is_some_and(untouched)
             && known.contains(found)
     });

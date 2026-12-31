@@ -11,7 +11,7 @@ use norn_kernel::counter_identity::{ParentCompatibility, TypeParent};
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, OVERFLOW_COLUMN, PROPERTY_COLUMN_PREFIX, TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
 };
-use norn_projections::{ObjectTable, PropertyColumn, ValueEncoding};
+use norn_projections::{LinkTable, ObjectTable, PropertyColumn, ValueEncoding};
 
 use crate::engine::{SqlEngine, SqlRow, SqlValue, SqlValueRef, params, params_ref};
 use crate::error::CellError;
@@ -90,15 +90,10 @@ pub(crate) fn installed_column_default<E: SqlEngine>(
     let Some((stored_table, stored_column, stored_type, literal)) = installed else {
         return Ok(None);
     };
-    let numeric = column.column.is_some()
-        && matches!(
-            column.encoding,
-            ValueEncoding::Integer | ValueEncoding::Boolean
-        );
     if !crate::marking_evidence::same_migrated_column(
         table,
         name,
-        numeric,
+        is_numeric(column),
         &stored_table,
         &stored_column,
         &stored_type,
@@ -106,6 +101,78 @@ pub(crate) fn installed_column_default<E: SqlEngine>(
         return Ok(None);
     }
     Ok(column_default(column, literal.as_deref()))
+}
+
+const fn is_numeric(column: &PropertyColumn) -> bool {
+    column.column.is_some()
+        && matches!(
+            column.encoding,
+            ValueEncoding::Integer | ValueEncoding::Boolean
+        )
+}
+
+fn holds_link_fields<E: SqlEngine>(engine: &E, link: &LinkTable) -> Result<bool, CellError> {
+    let mut expected: BTreeMap<&str, &PropertyColumn> = link
+        .columns
+        .iter()
+        .filter_map(|column| Some((column.column.as_deref()?, column)))
+        .collect();
+    let mut overflow = link.has_overflow;
+    for row in engine.query(
+        "SELECT t.name, c.name, c.type, c.\"notnull\" \
+         FROM main.sqlite_schema AS t JOIN pragma_table_info(t.name, 'main') AS c \
+         WHERE t.type = 'table' AND t.name = ?1",
+        params![link.table.as_str()],
+    )? {
+        let row = SqlRow(row);
+        let (stored_table, stored_column): (String, String) = (row.get(0)?, row.get(1)?);
+        let (stored_type, required) = (row.get::<String>(2)?, row.get::<i64>(3)? != 0);
+        overflow &= stored_column != OVERFLOW_COLUMN;
+        let fits = match expected.remove(stored_column.as_str()) {
+            Some(column) => {
+                required != column.nullable
+                    && crate::marking_evidence::same_migrated_column(
+                        &link.table,
+                        &stored_column,
+                        is_numeric(column),
+                        &stored_table,
+                        &stored_column,
+                        &stored_type,
+                    )
+            }
+            None => !required || !stored_column.starts_with(PROPERTY_COLUMN_PREFIX),
+        };
+        if !fits {
+            return Ok(false);
+        }
+    }
+    Ok(expected.is_empty() && !overflow)
+}
+
+fn check_link_fields<E: SqlEngine>(
+    engine: &E,
+    previous: &Model,
+    candidate: &Model,
+) -> Result<(), CellError> {
+    for next in &candidate.schema().link_tables {
+        let (source, link) = (next.source.as_str(), next.link.as_str());
+        let Some(held) = previous.schema().link_table(source, link) else {
+            continue;
+        };
+        let read_alike = |column: &PropertyColumn| {
+            let mut held = held.columns.iter();
+            held.any(|held| held.property == column.property && held.encoding == column.encoding)
+        };
+        let fits = held.columns == next.columns
+            || holds_link_fields(engine, next)?
+                && (next.columns.iter().all(read_alike) || !table_has_rows(engine, &next.table)?);
+        if !fits {
+            return Err(refused(format!(
+                "cannot change the fields of link `{source}.{link}` after it was installed; keep their types and whether they may be empty, or add a new link with the fields you need"
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn column_default(column: &PropertyColumn, literal: Option<&str>) -> Option<SqlValue> {
@@ -685,6 +752,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         }
     }
     if retained.is_none() {
+        check_link_fields(engine, previous, candidate)?;
         crate::identity::preflight(engine, previous, candidate)?;
     }
     let law_checked = match law_check_at {

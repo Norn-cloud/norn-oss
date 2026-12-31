@@ -187,6 +187,7 @@ impl Guard {
         }
         let code = match error.code.as_str() {
             "defs.stale" => return stale_snapshot(),
+            crate::refusal::codes::CELL_BUSY => return error,
             super::codes::LIVE_DATA_REFUSED | super::codes::MIGRATION_REFUSED => &error.code,
             _ => super::codes::REFUSED,
         };

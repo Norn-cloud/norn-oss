@@ -337,10 +337,8 @@ struct Again {
 fn save_an_event(f: &Fixture) -> Test {
     with_actor(Some(&f.owner), || {
         let mut cell = said(f.cell.host.cell())?;
-        let start = norn_cell::LedgerHead::genesis();
-        let snapshot = cell.guest_snapshot(&start, |_, _, _| Ok(()))?;
-        let at = snapshot.floor_ms().max(f.cell.clock_ms());
-        cell.record_guest_event(&snapshot, at, &json!({"kind": "evidence"}), || true)?;
+        let note = norn_ir::RuntimeValue::from_json(json!({"type": "note.kept"}))?;
+        cell.record_privacy_event("another-save", note)?;
         Ok(())
     })
 }
@@ -383,7 +381,7 @@ fn a_checked_change_is_asked_again(name: &str, again: Again) -> Test {
     let actor = if again.allowed { &f.owner } else { &member };
     let told = with_actor(Some(actor), || {
         let (host, now) = (&f.cell.host, f.cell.clock_ms());
-        apply_definitions(host, &f.scope, Some(&actor.user_id), checked, now, None)
+        apply_definitions(host, &f.scope, Some(&actor.user_id), checked, now)
     });
     let moved = match again.meanwhile {
         Meanwhile::Nothing => false,
