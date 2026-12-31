@@ -775,7 +775,7 @@ async fn assert_staged_publish_rejects_corrupt_bytes_and_whole_digest(
         .await;
     assert_eq!(both_resp.status(), 400);
     let neither_resp = svc
-        .handle_http(&http::Method::POST, "/v2/analytics/segments", br#"{}"#)
+        .handle_http(&http::Method::POST, "/v2/analytics/segments", b"{}")
         .await;
     assert_eq!(neither_resp.status(), 400);
 
@@ -846,7 +846,7 @@ async fn assert_staged_pin_gc_tamper_and_cas_cleanup(
 
     let seg4_key = svc.scoped_key("segments/seg-004.parquet")?;
     let sidecar4_key = svc.scoped_key("segments/seg-004.blocks")?;
-    assert!(svc.gc().await?.deleted_segment_ids.is_empty());
+    assert_eq!(svc.gc().await?.deleted_segment_ids, Vec::<String>::new());
     assert!(store.get(&seg4_key).await.is_ok());
     assert!(store.get(&sidecar4_key).await.is_ok());
 
@@ -1343,7 +1343,13 @@ async fn assert_local_fs_streaming_uploads(
             || (res_b.is_ok() && matches!(res_a, Err(BlobError::AlreadyExists(_))))
     );
     assert_no_tmp_files(dir)?;
+    assert_local_fs_large_streaming_segment(store, dir).await
+}
 
+async fn assert_local_fs_large_streaming_segment(
+    store: &LocalFsBlobStore,
+    dir: &std::path::Path,
+) -> Result<()> {
     let store_arc: Arc<dyn DisaggregatedBlobStore> = Arc::new(store.clone());
     let stream_scope = demo_scope();
     let stream_svc = AnalyticsActorService::new(
