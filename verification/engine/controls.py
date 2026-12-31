@@ -224,6 +224,9 @@ def check_match(work):
 
 
 SUITES = {
+    "direct": (("-p", "norn-core", "--lib"), "check::tests::", "crates/norn-core/src/check.rs"),
+    "grants": (("-p", "norn-authz", "--lib"), "grants::differential_tests::", "crates/norn-authz/src/grants.rs"),
+    "labels": (("-p", "norn-checker", "--lib"), "ifc::v2::lattice::tests::", "crates/norn-checker/src/ifc/v2/lattice.rs"),
     "observations": (("-p", "norn-tests-core", "--test", "suites"), "norn_core::soundness::observations::",
                      "crates/norn-core/tests/observations.rs"),
     "packed": (("-p", "norn-tests-core", "--test", "suites"), "norn_mc::", "crates/norn-mc/tests/suites.rs"),
@@ -243,6 +246,58 @@ KERNEL_LIMITS = "crates/norn-kernel/src/limits.rs"
 PACK_LOCK_STORE = "crates/norn-pack-lock/src/store.rs"
 PACK_LOCK_MOD = "crates/norn-pack-lock/src/lib.rs"
 ENGINE_RUNTIME = {
+    "decline-direct-predicate": (
+        "direct", "direct_predicates_keep_unused_input_observations", "direct comparison expected",
+        (("crates/norn-core/src/predicate.rs", "let full = complete?;",
+          "let full = complete.filter(|_| false)?;"),)),
+    "ignore-comparison-result-id": (
+        "direct", "direct_predicates_keep_unused_input_observations", "other.compiled().predicate.is_none()",
+        (("crates/norn-core/src/predicate.rs", "|| last.id != program.body.result",
+          ""),)),
+    "choose-wrong-comparison": (
+        "direct", "direct_predicates_keep_unused_input_observations", "assertion `left == right` failed",
+        (("crates/norn-core/src/predicate.rs", "BinOp::Gt => Relation::Greater",
+          "BinOp::Gt => Relation::Less"),)),
+    "load-same-operand-twice": (
+        "direct", "direct_predicates_keep_unused_input_observations", "assertion `left == right` failed",
+        (("crates/norn-core/src/predicate.rs", "self.code.right.load(inputs)?",
+          "self.code.left.load(inputs)?"),)),
+    "grant-unknown-name": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", "let Some(&id) = self.names.get(query.capability) else {\n            return false;\n        };",
+          "let id = self.names.get(query.capability).copied().unwrap_or(0);"),)),
+    "merge-permission-sets": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", "                    ids.clear();",
+          ""),)),
+    "drop-session-from-grant": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", "&& self.agent_session_id.as_deref() == query.agent_session_id",
+          ""),)),
+    "drop-scope-from-grant": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", "&& self.scope == *scope",
+          ""),)),
+    "drop-binding-from-grant": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", "&& self.binding.as_ref() == query.binding",
+          ""),)),
+    "drop-subject-from-grant": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", "&& self.subject_id == query.subject_id",
+          ""),)),
+    "ignore-marking-overflow": (
+        "labels", "normalization_keeps_exactly_the_uncovered_paths", "assertion `left == right` failed",
+        (("crates/norn-checker/src/ifc/v2/lattice.rs", "if label.overflow.is_empty() {",
+          "if true {"),)),
+    "ignore-marking-parents": (
+        "labels", "normalization_keeps_exactly_the_uncovered_paths", "assertion `left == right` failed",
+        (("crates/norn-checker/src/ifc/v2/lattice.rs", "super::normalize_core::normalize_bits(label.bits, &self.closure)",
+          "label.bits"),)),
+    "drop-marking-locality": (
+        "labels", "normalization_keeps_exactly_the_uncovered_paths", "assertion `left == right` failed",
+        (("crates/norn-checker/src/ifc/v2/lattice.rs", "                local_only: label.local_only,\n                integrity: label.integrity,",
+          "                local_only: false,\n                integrity: label.integrity,"),)),
     "ignore-caller-limit": (
         "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
         (("crates/norn-core/src/eval.rs", "core.budget().min(limit),\n        tzdb,",
@@ -273,8 +328,8 @@ ENGINE_RUNTIME = {
           ".binary_search(path).map(|i| if i == 0 { 2 } else if i == 2 { 0 } else { i })"),)),
     "swap-value-binding": (
         "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
-        (("crates/norn-core/src/eval/inputs.rs", "dense_reads.get_mut(index)",
-          "dense_reads.get_mut(if index == 0 { 2 } else if index == 2 { 0 } else { index })"),)),
+        (("crates/norn-core/src/eval/inputs.rs", ".get_mut(index)",
+          ".get_mut(if index == 0 { 2 } else if index == 2 { 0 } else { index })"),)),
     "observe-presence-as-read": (
         "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
         (("crates/norn-core/src/vm.rs", "executed.mark_exists(read_id);",

@@ -607,3 +607,44 @@ fn signed_comparisons_charge_both_operands() {
         }
     });
 }
+
+#[test]
+fn ordered_input_slots_reject_wrong_missing_and_repeated_values() {
+    use norn_core::ContractError;
+    let core = admit_core(
+        source(vec![
+            read(3, "a", CoreType::Bool),
+            read(1, "b", opt(CoreType::Bool)),
+            read(12, "c", int(0, 5)),
+        ]),
+        &env(10),
+    )
+    .unwrap();
+    let (a, b, c) = (row("a"), row("b"), row("c"));
+    super::super::check_property(0_i64..=5, |x| {
+        let first = (&a, Value::Bool(x == 0));
+        let last = (&c, Value::Int(x));
+        let inputs = |values| ValidatedInputs::from_ordered_reads(&core, vec![], values);
+        let valid = inputs(vec![first.clone(), last.clone()]).unwrap();
+        assert_eq!(
+            eval(&core, &valid).unwrap().exit,
+            EvalExit::Value(Value::Int(x))
+        );
+        assert_eq!(
+            inputs(vec![first.clone()]),
+            Err(ContractError::MissingRead(c.clone()))
+        );
+        assert_eq!(
+            inputs(vec![last.clone(), first.clone()]),
+            Err(ContractError::UnexpectedRead(a.clone()))
+        );
+        assert_eq!(
+            inputs(vec![first.clone(), first.clone(), last.clone()]),
+            Err(ContractError::UnexpectedRead(a.clone()))
+        );
+        assert_eq!(
+            inputs(vec![first, (&b, Value::Int(x)), last]),
+            Err(ContractError::ReadValue(b.clone()))
+        );
+    });
+}
