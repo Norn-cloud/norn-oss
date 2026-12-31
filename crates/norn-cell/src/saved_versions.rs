@@ -474,7 +474,7 @@ impl<E: SqlEngine> Writer<'_, E> {
         encode_payload_with_conn(
             self.conn,
             &canonical_json(rest)?,
-            Some(self.model.pack_dictionary()),
+            Some(self.model.journal_dictionary()),
         )
     }
 

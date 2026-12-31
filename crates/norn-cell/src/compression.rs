@@ -12,6 +12,7 @@ const MAGIC_PLAIN: &[u8; 4] = b"\x00NC1";
 const MAGIC_DICT: &[u8; 4] = b"\x00NC2";
 
 const MIN_COMPRESS_BYTES: usize = 512;
+const MIN_JOURNAL_BYTES: usize = 64;
 const MIN_SAVINGS_BYTES: usize = 16;
 const MAX_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DICT_BYTES: usize = 16 * 1024;
@@ -22,6 +23,27 @@ const HASH_SIZE: usize = 1_usize << HASH_BITS;
 const HASH_MASK: usize = HASH_SIZE - 1;
 const DICT_ID_MASK: u64 = 0x001F_FFFF_FFFF_FFFF;
 const DICT_CACHE_CAP: usize = 64;
+const JOURNAL_TEXT: &str = concat!(
+    r#"{"actOn":{"batch":{"markingReferenceReads":[{"expected":1,"key":{"key":"","#,
+    r#""objectType":""}}],"markingValueReads":[{"expected":1,"key":{"key":"","#,
+    r#""objectType":""}}],"markingWriteReads":[[{"key":"","objectType":""},"",[]],[{"key":"","#,
+    r#""objectType":""},"",[]]],"scope":"","writes":[{"put":{"key":"","objectType":"","#,
+    r#""values":{"":""}}},{"put":{"key":"","objectType":"norn.ActionCall","values":{"key":"","#,
+    r#""lineage":["norn.ActionCall"],"modelHash":"","objectType":"norn.ActionCall","#,
+    r#""rootType":"norn.ActionCall","scope":"","values":{"actionArtifactId":"","actionId":"","#,
+    r#""actionVersion":"1.0.0","actor":"","claimDeltaDigest":"sha256:","derivedValues":[],"#,
+    r#""effectKind":"v2","effectiveInput":null,"from":"","input":{"ids":{"":""},"#,
+    r#""input":{"":""}},"object":{"key":"","objectType":""},"parameterPins":null,"#,
+    r#""preconditionOutcomes":[],"principalInputs":null,"rowOperations":[],"ruleBinding":null,"#,
+    r#""to":"","trace":null,"transition":"","turn":""}}}]},"contextId":2,"nornExportJournal":2,"#,
+    r#""previous":"","storageVersion":14},"version":1,"world":"main"}{"commitSeq":1,"#,
+    r#""definitionsVersion":2,"enqueued":[],"eventCount":0,"firstEventSeq":3,"#,
+    r#""idempotencyKey":"","ledgerHead":"","logicalTime":17,"requestHash":"","scheduled":[],"#,
+    r#""world":"main","written":[{"key":"","objectType":"","snapshotSha256":"","version":1},"#,
+    r#"{"key":"","objectType":"norn.ActionCall","snapshotSha256":"","#,
+    r#""version":1}]}{"":{"actedOn":"00000000000000000001","given":"--------------------","#,
+    r#""objectId":"","objectType":"","written":{"":1}}}"#
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PayloadLimit(usize);
@@ -54,6 +76,7 @@ impl PayloadLimit {
 pub(crate) struct PackDictionary {
     pub(crate) id: i64,
     pub(crate) bytes: Arc<[u8]>,
+    pub(crate) shortest: usize,
 }
 
 static DICT_CACHE: OnceLock<Mutex<Vec<PackDictionary>>> = OnceLock::new();
@@ -163,11 +186,21 @@ pub(crate) fn build_pack_dictionary(model: &Model) -> PackDictionary {
     append_bounded(&mut buf, model.model_hash().as_bytes());
     append_bounded(&mut buf, model.ddl_hash().as_bytes());
 
-    let id = dict_id_for_bytes(&buf);
+    kept_dictionary(buf, MIN_COMPRESS_BYTES)
+}
 
+pub(crate) fn build_journal_dictionary(pack: &PackDictionary) -> PackDictionary {
+    let mut buf = Vec::with_capacity(MAX_DICT_BYTES);
+    append_bounded(&mut buf, JOURNAL_TEXT.as_bytes());
+    append_bounded(&mut buf, &pack.bytes);
+    kept_dictionary(buf, MIN_JOURNAL_BYTES)
+}
+
+fn kept_dictionary(buf: Vec<u8>, shortest: usize) -> PackDictionary {
     let dict = PackDictionary {
-        id,
+        id: dict_id_for_bytes(&buf),
         bytes: Arc::from(buf.into_boxed_slice()),
+        shortest,
     };
     cache_put(&dict);
     dict
@@ -222,6 +255,7 @@ fn load_pack_dictionary<E: SqlEngine>(conn: &E, dict_id: i64) -> Result<Arc<[u8]
     let dict = PackDictionary {
         id: dict_id,
         bytes: Arc::from(raw.into_boxed_slice()),
+        shortest: MIN_COMPRESS_BYTES,
     };
     cache_put(&dict);
     Ok(dict.bytes)
@@ -234,7 +268,7 @@ pub(crate) fn encode_payload(
 ) -> Result<SqlValue, CellError> {
     let input = canonical_utf8.as_bytes();
     limit.admit(input.len())?;
-    if input.len() < MIN_COMPRESS_BYTES {
+    if input.len() < dict.map_or(MIN_COMPRESS_BYTES, |d| d.shortest) {
         return Ok(SqlValue::Text(canonical_utf8.to_owned()));
     }
     let compressed = match dict {
@@ -620,6 +654,7 @@ mod tests {
             let dict = PackDictionary {
                 id: 42,
                 bytes: Arc::from(drawn_text(&tc, draw(&tc, 0..600_usize)).into_bytes()),
+                shortest: draw(&tc, 0..600_usize),
             };
             let chosen = (draw(&tc, 0..2_u8) == 0).then_some(&dict);
             match encode_payload(&text, chosen, limit) {
@@ -649,6 +684,7 @@ mod tests {
         let dict = PackDictionary {
             id: 42,
             bytes: Arc::clone(&dict_bytes),
+            shortest: MIN_COMPRESS_BYTES,
         };
         let cases: &[String] = &[
             String::new(),

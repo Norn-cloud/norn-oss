@@ -747,7 +747,7 @@ pub(crate) fn record<E: SqlEngine>(
     let stored_record = crate::compression::encode_payload_with_conn(
         engine,
         &compact_json,
-        Some(model.pack_dictionary()),
+        Some(model.journal_dictionary()),
     )?;
     let cseq_sql = to_i64(commit_seq, "commit_seq")?;
     engine.execute_ref(
