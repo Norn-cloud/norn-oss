@@ -83,15 +83,21 @@ impl Command {
             let child = format!("{path} {name}");
             if let Some(new) = self.subcommands.get(name) {
                 new.compare(cmd, &child, retired, out);
-            } else if !child
-                .strip_prefix("norn ")
-                .is_some_and(|name| retired.entry(&format!("cli {name}")))
-            {
-                out.push(violation(
-                    "cli-contract",
-                    format!("{PATH}: removed {child}"),
-                ));
+            } else {
+                cmd.removed(&child, retired, out);
             }
+        }
+    }
+
+    fn removed(&self, path: &str, retired: &Retirements, out: &mut Vec<Violation>) {
+        if !path
+            .strip_prefix("norn ")
+            .is_some_and(|name| retired.entry(&format!("cli {name}")))
+        {
+            out.push(violation("cli-contract", format!("{PATH}: removed {path}")));
+        }
+        for (name, cmd) in &self.subcommands {
+            cmd.removed(&format!("{path} {name}"), retired, out);
         }
     }
 }

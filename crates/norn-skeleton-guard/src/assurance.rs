@@ -63,6 +63,9 @@ struct Review {
 }
 
 pub(crate) fn retirements(root: &Path) -> Result<Retirements, String> {
+    if !crate::retirements::present(root, CONTRACTS)? {
+        return Ok(Retirements::default());
+    }
     Ok(Contracts::parse(&read(&root.join(CONTRACTS))?)?.retired)
 }
 

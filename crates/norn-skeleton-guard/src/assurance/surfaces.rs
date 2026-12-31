@@ -24,6 +24,8 @@ type Operations = BTreeMap<String, String>;
 pub(super) struct Inventory {
     pub(super) entries: BTreeMap<String, String>,
     pub(super) dispatch_sites: BTreeMap<String, BTreeSet<String>>,
+    #[serde(skip)]
+    pub(super) dispatches: Vec<route_authz::Dispatch>,
     pub(super) commands: BTreeSet<String>,
     pub(super) client: Operations,
     pub(super) legacy_client: Operations,
@@ -240,12 +242,30 @@ pub(super) fn wasm_file(
     Ok(())
 }
 
+fn renames_actor(tree: &syn::UseTree) -> bool {
+    match tree {
+        syn::UseTree::Path(path) => renames_actor(&path.tree),
+        syn::UseTree::Group(group) => group.items.iter().any(renames_actor),
+        syn::UseTree::Rename(new) => {
+            (new.ident == "Actor" || new.ident == "Handler") && new.rename != "_"
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn actor_file(
     path: &str,
     file: &syn::File,
     inventory: &mut Inventory,
 ) -> Result<(), String> {
     for item in &file.items {
+        if let Item::Use(import) = item
+            && renames_actor(&import.tree)
+        {
+            return Err(format!(
+                "{path}: an actor trait is imported under another name"
+            ));
+        }
         let Item::Impl(i) = item else { continue };
         let Some((_, interface, _)) = &i.trait_ else {
             continue;
@@ -295,6 +315,9 @@ fn dispatch(inventory: &mut Inventory, routes: &Routes, graph: &ModuleGraph<'_>)
         let Some(file) = graph.file(path) else {
             continue;
         };
+        inventory
+            .dispatches
+            .extend(file.facts.route_dispatches.iter().cloned());
         for site in &file.facts.route_dispatches {
             for (method, template) in routes.keys() {
                 if site.method.as_ref().is_none_or(|m| m == method)

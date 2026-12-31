@@ -187,6 +187,8 @@ impl Contracts {
             self.layers.values().flat_map(|layer| &layer.units),
         );
         self.retired
+            .dispatched(&inventory.dispatches, inventory.entries.keys(), findings);
+        self.retired
             .remaining(&now, |path| present(root, path), findings)
     }
 
@@ -323,18 +325,16 @@ impl Contracts {
             }
         }
         for (id, feature) in &old.features {
-            let entries = |kept: Option<&Names>| {
-                feature.entries.iter().all(|entry| {
-                    kept.is_some_and(|names| names.contains(entry)) || self.retired.entry(entry)
-                })
-            };
             let Some(new) = self.features.get(id) else {
-                if !self.retired.feature(id) || !entries(None) {
+                if !self.retired.feature(id, &feature.entries) {
                     reject(id);
                 }
                 continue;
             };
-            if !(entries(Some(&new.entries))
+            if !(feature
+                .entries
+                .iter()
+                .all(|entry| new.entries.contains(entry) || self.retired.entry(entry))
                 && feature.layers.is_subset(&new.layers)
                 && feature.profiles.is_subset(&new.profiles)
                 && feature.role == new.role

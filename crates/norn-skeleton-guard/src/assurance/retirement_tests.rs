@@ -7,6 +7,7 @@ use crate::Violation;
 use crate::baseline_shrink::git;
 use crate::cli_compat;
 use crate::retirements::{Retirement, Retirements};
+use crate::route_authz::Dispatch;
 
 const SPEC: &str = include_str!("../../../../verification/engine/contracts.toml");
 const OPENAPI: &str = include_str!("../../../../sdks/openapi/norn-api.openapi.json");
@@ -89,6 +90,13 @@ fn every_feature_leaves_only_with_a_complete_record() -> Result<(), String> {
             new.retired = retired(partial);
             assert_eq!(regressions(&old, &new), 1, "{id} without {entry}");
         }
+        let mut split = full.clone();
+        split.entries.clear();
+        new.retired = Retirements(BTreeMap::from([
+            ("feature".to_owned(), split),
+            ("entries".to_owned(), record(&feature.entries)),
+        ]));
+        assert_eq!(regressions(&old, &new), 1, "{id} in two records");
         full.features.clear();
         new.retired = retired(full);
         assert_eq!(regressions(&old, &new), 1, "{id} not named");
@@ -115,6 +123,32 @@ fn a_retired_entry_is_gone_from_every_feature_and_from_the_code() -> Result<(), 
             let mut inventory = Inventory::default();
             inventory.entries.insert(entry.clone(), "code".to_owned());
             assert_eq!(remaining(&new, &inventory)?, 1, "{entry} in the code");
+            if let Some((method, rest)) = entry.split_once(" /") {
+                let path = format!("/{}", rest.split(' ').next().ok_or("path")?);
+                for (method, path) in [
+                    (Some(method.to_owned()), path.clone()),
+                    (None, path.replace(['{', '}'], "")),
+                ] {
+                    let site = Dispatch {
+                        line: 1,
+                        method,
+                        path: path.clone(),
+                    };
+                    let mut inventory = Inventory {
+                        dispatches: vec![site],
+                        ..Inventory::default()
+                    };
+                    assert_eq!(remaining(&new, &inventory)?, 1, "{entry} answered");
+                    let sibling = format!("HEAD {path} CellAuthz Reads");
+                    let shared = inventory
+                        .dispatches
+                        .iter()
+                        .any(|site| site.method.is_none());
+                    inventory.entries.insert(sibling, "code".to_owned());
+                    let expected = usize::from(!shared);
+                    assert_eq!(remaining(&new, &inventory)?, expected, "{entry} shared");
+                }
+            }
             let target = new
                 .features
                 .iter_mut()
@@ -262,6 +296,11 @@ fn every_client_operation_leaves_only_with_its_route() -> Result<(), String> {
             new.retired = retired(record([half]));
             assert_eq!(lost(&new, &inventory), 1, "{route} with only {half}");
         }
+        new.retired = Retirements(BTreeMap::from([
+            ("client".to_owned(), record([&sdk])),
+            ("server".to_owned(), record([*server])),
+        ]));
+        assert_eq!(lost(&new, &inventory), 1, "{route} in two records");
         new.retired = retired(record([&sdk, *server]));
         assert_eq!(lost(&new, &inventory), 0, "{route}");
         inventory.client.insert(route.clone(), "other".to_owned());
@@ -291,7 +330,12 @@ fn every_command_leaves_only_with_its_record() -> Result<(), String> {
     let mut commands = Vec::new();
     command_paths(&snapshot, "", &mut commands);
     assert!(commands.len() > 20);
-    for path in commands {
+    for path in &commands {
+        let below: Vec<_> = commands
+            .iter()
+            .filter(|other| other.starts_with(&format!("{path}/")))
+            .map(|other| format!("cli{}", other.replace("/subcommands/", " ")))
+            .collect();
         let (parent, name) = path.rsplit_once('/').ok_or("command path")?;
         let mut changed = snapshot.clone();
         changed
@@ -302,9 +346,13 @@ fn every_command_leaves_only_with_its_record() -> Result<(), String> {
         let new: cli_compat::Command = serde_json::from_value(changed).map_err(text)?;
         let entry = format!("cli{}", path.replace("/subcommands/", " "));
         for (records, expected) in [
-            (Retirements::default(), 1),
-            (retired(record([&format!("{entry}-other")])), 1),
-            (retired(record([&entry])), 0),
+            (Retirements::default(), below.len().saturating_add(1)),
+            (
+                retired(record([&format!("{entry}-other")])),
+                below.len().saturating_add(1),
+            ),
+            (retired(record([&entry])), below.len()),
+            (retired(record(below.iter().chain([&entry]))), 0),
         ] {
             let mut out = Vec::new();
             new.compare(&old, "norn", &records, &mut out);
@@ -451,9 +499,8 @@ fn the_review_repeats_every_record_as_written() -> Result<(), String> {
 fn the_snapshots_shrink_only_with_a_record() -> Result<(), String> {
     let text = |error: serde_json::Error| error.to_string();
     let io = |error: std::io::Error| error.to_string();
-    let manifest: serde_json::Value = serde_json::from_str(MANIFEST).map_err(text)?;
-    let snapshot: serde_json::Value = serde_json::from_str(CLI).map_err(text)?;
-    let mut smaller = manifest.clone();
+    let mut smaller: serde_json::Value = serde_json::from_str(MANIFEST).map_err(text)?;
+    let mut fewer: serde_json::Value = serde_json::from_str(CLI).map_err(text)?;
     let modules = smaller
         .get_mut("modules")
         .and_then(serde_json::Value::as_array_mut)
@@ -462,7 +509,6 @@ fn the_snapshots_shrink_only_with_a_record() -> Result<(), String> {
         .pop()
         .and_then(|name| name.as_str().map(str::to_owned))
         .ok_or("module")?;
-    let mut fewer = snapshot.clone();
     let commands = fewer
         .get_mut("subcommands")
         .and_then(serde_json::Value::as_object_mut)
@@ -482,7 +528,7 @@ fn the_snapshots_shrink_only_with_a_record() -> Result<(), String> {
         crate::soundness_guards::VERUS_MANIFEST_PATH,
     ];
     let [contracts, cli, verus] = names;
-    write(contracts, SPEC)?;
+    write("README.md", "")?;
     write(cli, CLI)?;
     write(verus, MANIFEST)?;
     git(root, &["init", "-q"])?;
@@ -492,6 +538,7 @@ fn the_snapshots_shrink_only_with_a_record() -> Result<(), String> {
     git(root, &[author.as_slice(), commit.as_slice()].concat())?;
     write(cli, &fewer.to_string())?;
     write(verus, &smaller.to_string())?;
+    assert_eq!(crate::baseline_shrink::check(root, "HEAD")?.len(), 2);
     let head = "[retired.example]\napproval = \"#12\"\nreason = \"Not used\"\n";
     let both = format!("{head}paths = [{unit:?}]\n");
     for (record, expected) in [
@@ -506,6 +553,23 @@ fn the_snapshots_shrink_only_with_a_record() -> Result<(), String> {
         write(contracts, &format!("{SPEC}\n{record}"))?;
         let found = crate::baseline_shrink::check(root, "HEAD")?;
         assert_eq!(found.len(), expected, "{record}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_actor_trait_keeps_its_name() -> Result<(), String> {
+    for name in ["Actor", "Handler"] {
+        for (import, accepted) in [
+            (format!("use rivetkit::{name};"), true),
+            (format!("use rivetkit::{name} as _;"), true),
+            (format!("use rivetkit::{name} as Other;"), false),
+            (format!("use rivetkit::{{Action, {name} as Other}};"), false),
+        ] {
+            let file = syn::parse_file(&import).map_err(|error| error.to_string())?;
+            let found = surfaces::actor_file("actors", &file, &mut Inventory::default());
+            assert_eq!(found.is_ok(), accepted, "{import}");
+        }
     }
     Ok(())
 }

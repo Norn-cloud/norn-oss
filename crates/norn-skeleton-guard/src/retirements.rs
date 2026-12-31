@@ -5,6 +5,7 @@ use std::path::{Component, Path};
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::route_authz::{Dispatch, template_matches};
 use crate::{Violation, violation};
 
 const RULE: &str = "retired-surface";
@@ -53,6 +54,7 @@ pub(crate) enum Item<'a> {
 pub(crate) struct Surface {
     features: Names,
     entries: Names,
+    keys: Names,
     units: Names,
 }
 
@@ -132,9 +134,11 @@ impl Surface {
         entries: impl Iterator<Item = &'a String>,
         units: impl Iterator<Item = &'a String>,
     ) -> Self {
+        let entries: Names = entries.cloned().collect();
         Self {
             features: features.cloned().collect(),
-            entries: entries.map(|entry| key(entry)).collect(),
+            keys: entries.iter().map(|entry| key(entry)).collect(),
+            entries,
             units: units.cloned().collect(),
         }
     }
@@ -146,7 +150,7 @@ impl Surface {
     ) -> Result<bool, String> {
         Ok(match item {
             Item::Feature(id) => self.features.contains(id),
-            Item::Entry(entry) => self.entries.contains(&key(entry)),
+            Item::Entry(entry) => self.keys.contains(&key(entry)),
             Item::Unit(unit) => self.units.contains(unit),
             Item::Path(name) => path(name)?,
         })
@@ -214,8 +218,10 @@ impl Retirements {
         Ok(())
     }
 
-    pub(crate) fn feature(&self, id: &str) -> bool {
-        self.0.values().any(|record| record.features.contains(id))
+    pub(crate) fn feature(&self, id: &str, entries: &Names) -> bool {
+        self.0
+            .values()
+            .any(|record| record.features.contains(id) && entries.is_subset(&record.entries))
     }
 
     pub(crate) fn entry(&self, entry: &str) -> bool {
@@ -223,16 +229,49 @@ impl Retirements {
     }
 
     pub(crate) fn operation(&self, route: &str, id: &str) -> bool {
-        self.entry(&format!("sdk {id}"))
-            && self
-                .0
-                .values()
-                .flat_map(|record| &record.entries)
-                .any(|entry| {
+        self.0.values().any(|record| {
+            record.entries.contains(&format!("sdk {id}"))
+                && record.entries.iter().any(|entry| {
                     entry
                         .strip_prefix(route)
                         .is_some_and(|rest| rest.starts_with(' '))
                 })
+        })
+    }
+
+    pub(crate) fn dispatched<'a>(
+        &self,
+        sites: &[Dispatch],
+        current: impl Iterator<Item = &'a String> + Clone,
+        out: &mut Vec<Violation>,
+    ) {
+        let parts = |entry: &str| {
+            let mut words = entry.split(' ');
+            words
+                .next()
+                .map(str::to_owned)
+                .zip(words.next().map(str::to_owned))
+        };
+        let answers = |site: &Dispatch, method: &str| {
+            site.method.as_deref().is_none_or(|name| name == method)
+        };
+        for (id, record) in &self.0 {
+            for (method, template) in record.entries.iter().filter_map(|entry| parts(entry)) {
+                for site in sites.iter().filter(|site| {
+                    answers(site, &method)
+                        && template_matches(&template, &site.path)
+                        && !current
+                            .clone()
+                            .filter_map(|entry| parts(entry))
+                            .any(|(method, path)| answers(site, &method) && path == site.path)
+                }) {
+                    out.push(violation(
+                        RULE,
+                        format!("{id}: the code still answers {method} {}", site.path),
+                    ));
+                }
+            }
+        }
     }
 
     pub(crate) fn unit(&self, unit: &str) -> bool {
@@ -277,7 +316,13 @@ impl Retirements {
                 let problem = match &known {
                     Some(known) if known.contains(&item) => continue,
                     Some(_) => "was added to an approved record",
-                    None if base.has(item, &mut in_base)? => continue,
+                    None if match item {
+                        Item::Entry(entry) => base.entries.contains(entry),
+                        _ => base.has(item, &mut in_base)?,
+                    } =>
+                    {
+                        continue;
+                    }
                     None => "is not in the comparison base",
                 };
                 out.push(violation(RULE, format!("{id}: {item:?} {problem}")));
