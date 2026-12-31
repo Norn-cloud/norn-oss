@@ -372,11 +372,12 @@ pub fn query_kept_view(
     (limit, retention_limit): (Option<u32>, usize),
     total: impl Fn(Option<&str>, &BTreeSet<usize>) -> Option<KeptTotal>,
 ) -> Result<ViewRows, ViewError> {
+    let admitted = super::cached_view_plan(view)?;
     let limit = validate_limit(view, limit)?;
     if retention_limit == 0 {
         return Err(ViewError::GroupLimit);
     }
-    let mut plan = Prepared::new(view)?;
+    let mut plan = Prepared::from_parts(view, admitted.read_properties())?;
     plan.properties.insert(PropertyId(KEPT_ROW.to_owned()));
     let (version, label, rows) = plan.rows(bus, bus.scope_key(), clearance, declassify)?;
     let mut groups = BTreeMap::new();
@@ -402,7 +403,7 @@ pub fn query_kept_view(
         limit: retention_limit,
     }
     .project(&plan)?;
-    finish(view, rows, limit, version, label)
+    finish(view, admitted.order_keys(), rows, limit, version, label)
 }
 
 enum Accumulator {
