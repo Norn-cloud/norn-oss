@@ -33,6 +33,16 @@ macro_rules! forward_engine_metadata {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const LETTERS: [(&str, bool); 6] = [
+    ("a", true),
+    ("\u{e9}", true),
+    ("e\u{301}", false),
+    ("\u{c5}", true),
+    ("\u{212b}", false),
+    ("A\u{30a}", false),
+];
+
+#[cfg(not(target_arch = "wasm32"))]
 fn hegel_cases(cases: u64) -> hegel::Settings {
     norn_testkit::hegel_settings(cases)
 }
