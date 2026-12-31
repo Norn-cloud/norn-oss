@@ -910,11 +910,17 @@ struct MarkingSources<'a> {
 fn effective_property_markings(
     name: &str,
     obj: &EffectiveObjectType,
-    prop_id: &PropertyId,
+    prop: &crate::EffectiveProperty,
     object_markings: &[MarkingId],
     sources: &MarkingSources<'_>,
     interner: &mut MarkingInterner,
 ) -> Vec<MarkingId> {
+    let prop_id = &prop.id;
+    if !sources.include_carried {
+        let saved = interner.intern_all(object_markings.iter().chain(prop.markings.iter()));
+        let closed = effective_marking_closure(&saved, &[], &[], &[], &[], false, &[]);
+        return interner.resolve(&closed);
+    }
     let direct_prop = interner.intern_all(
         object_markings.iter().chain(
             sources
@@ -1052,12 +1058,16 @@ fn build_effective_markings(
                 .filter_map(|anc| sources.objects.get(anc.as_str()))
                 .flat_map(|def| def.markings.iter()),
         );
-        let iface_obj = interner.intern_all(
-            obj.interfaces
-                .iter()
-                .filter_map(|iface| sources.interfaces.get(iface.as_str()))
-                .flat_map(|def| def.markings.iter()),
-        );
+        let iface_obj = if sources.include_carried {
+            interner.intern_all(
+                obj.interfaces
+                    .iter()
+                    .filter_map(|iface| sources.interfaces.get(iface.as_str()))
+                    .flat_map(|def| def.markings.iter()),
+            )
+        } else {
+            Vec::new()
+        };
         let carried_obj = interner.intern_all(
             sources
                 .carried
@@ -1080,7 +1090,7 @@ fn build_effective_markings(
             let resolved = effective_property_markings(
                 name,
                 obj,
-                &prop.id,
+                prop,
                 &object_markings,
                 &sources,
                 &mut interner,
@@ -1232,6 +1242,52 @@ fn collect_admitted_rule(
     })
 }
 
+fn collect_effect_rules(
+    action_id: &str,
+    aliases: &BTreeSet<String>,
+    ext: &Value,
+    action_obj: &serde_json::Map<String, Value>,
+    rules: &mut Vec<AdmittedActionRule>,
+) -> Result<(), AdmittedWorldError> {
+    if let Some(link_writes) = action_obj.get("linkWrites").and_then(Value::as_array) {
+        for link in link_writes {
+            if let Some(raw_rule) = link.get("rule") {
+                rules.push(collect_admitted_rule(action_id, aliases, raw_rule)?);
+            }
+        }
+    }
+    if let Some(transfers) = action_obj.get("transfers").and_then(Value::as_array) {
+        for transfer in transfers {
+            if let Some(raw_rule) = transfer.get("amount") {
+                rules.push(collect_admitted_rule(action_id, aliases, raw_rule)?);
+            }
+        }
+    }
+    for key in ["commands", "timers"] {
+        if let Some(entries) = ext.get(key).and_then(Value::as_array) {
+            for entry in entries {
+                if let Some(payload_map) = entry.get("payload").and_then(Value::as_object) {
+                    for raw_rule in payload_map.values() {
+                        rules.push(collect_admitted_rule(action_id, aliases, raw_rule)?);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(qty_effects) = ext.get("quantityEffects").and_then(Value::as_array) {
+        for effect in qty_effects {
+            if let Some(params) = effect.get("parameters").and_then(Value::as_object) {
+                for param in params.values() {
+                    if let Some(raw_rule) = param.get("amount") {
+                        rules.push(collect_admitted_rule(action_id, aliases, raw_rule)?);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn collect_action(
     action_id: &str,
     ext: &Value,
@@ -1258,6 +1314,7 @@ fn collect_action(
             }
         }
     }
+    collect_effect_rules(action_id, &aliases, ext, action_obj, &mut rules)?;
 
     let confidential_outcome =
         match ConfidentialOutcome::parse_serde_value(action_obj.get("confidentialOutcome")) {
@@ -1334,6 +1391,12 @@ fn collect_actions_and_views(
                     ))
                 })?;
                 let view_id = view.view_id.clone();
+                if views_map.contains_key(&view_id) || withheld_map.contains_key(&view_id) {
+                    return Err(AdmittedWorldError::EffectiveModel(format!(
+                        "{}: duplicate viewId `{view_id}`",
+                        artifact.artifact_id
+                    )));
+                }
                 match admit_view_plan(&view) {
                     Ok(plan) => {
                         views_map.insert(view_id, plan);
@@ -1410,6 +1473,20 @@ fn collect_observation_ingress(
     all: &[ArtifactEnvelope],
     effective_objects: &BTreeMap<String, EffectiveObjectType>,
 ) -> BTreeMap<String, ObservationIngress> {
+    let artifact_to_object: BTreeMap<&str, &str> = all
+        .iter()
+        .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
+        .filter_map(|artifact| {
+            let name = artifact
+                .payload
+                .as_object_map()
+                .get("objectType")
+                .and_then(norn_ir::JsonValue::as_object)
+                .and_then(|obj| obj.get("name"))
+                .and_then(norn_ir::JsonValue::as_str)?;
+            Some((artifact.artifact_id.as_str(), name))
+        })
+        .collect();
     let mut mapped = BTreeSet::<String>::new();
     for artifact in all {
         if artifact.kind() != ArtifactKind::Mapping {
@@ -1419,6 +1496,31 @@ fn collect_observation_ingress(
         for key in ["targetObjectType", "objectType", "targetType"] {
             if let Some(name) = obj.get(key).and_then(norn_ir::JsonValue::as_str) {
                 mapped.insert(name.to_owned());
+            }
+        }
+        if let Some(maps) = obj.get("maps").and_then(norn_ir::JsonValue::as_array) {
+            for entry in maps {
+                let Some(target) = entry
+                    .as_object()
+                    .and_then(|item| item.get("target"))
+                    .and_then(norn_ir::JsonValue::as_object)
+                else {
+                    continue;
+                };
+                if let Some(entity_ref) = target.get("entity").and_then(norn_ir::JsonValue::as_str)
+                {
+                    if let Some(&resolved) = artifact_to_object.get(entity_ref) {
+                        mapped.insert(resolved.to_owned());
+                    } else if effective_objects.contains_key(entity_ref) {
+                        mapped.insert(entity_ref.to_owned());
+                    }
+                }
+                if let Some(object_type) = target
+                    .get("objectType")
+                    .and_then(norn_ir::JsonValue::as_str)
+                {
+                    mapped.insert(object_type.to_owned());
+                }
             }
         }
     }

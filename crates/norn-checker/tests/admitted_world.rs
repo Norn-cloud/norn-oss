@@ -260,8 +260,39 @@ fn admitted_world_propagates_whole_object_markings_to_every_property_in_both_mod
                 }
             }),
         );
+        let iface = envelope(
+            "demo.Tagged.entity",
+            "entity",
+            &json!({
+                "entityVersion": "2.0",
+                "interface": {
+                    "name": "demo.Tagged",
+                    "properties": [
+                        { "id": "tag", "type": { "kind": "text" }, "markings": [marking] }
+                    ]
+                }
+            }),
+        );
+        let impl_obj = envelope(
+            "demo.Plain.entity",
+            "entity",
+            &json!({
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": "demo.Plain",
+                    "implements": ["demo.Tagged"],
+                    "properties": [
+                        { "id": "tag", "type": { "kind": "text" } }
+                    ]
+                }
+            }),
+        );
         let Some(sources) = must_ok(
-            ReceiptSources::from_decoded(vec![catalog, record], Vec::new(), BTreeMap::new()),
+            ReceiptSources::from_decoded(
+                vec![catalog, record, iface, impl_obj],
+                Vec::new(),
+                BTreeMap::new(),
+            ),
             "decode sources",
         ) else {
             return;
@@ -291,6 +322,29 @@ fn admitted_world_propagates_whole_object_markings_to_every_property_in_both_mod
             assert_eq!(
                 entry.markings_for_property(&PropertyId("note".to_owned())),
                 &expected
+            );
+            let Some(plain_eff) = must_some(
+                world.effective_objects().get("demo.Plain"),
+                "demo.Plain object",
+            ) else {
+                return;
+            };
+            let Some(plain_markings) = must_some(
+                world.effective_type_markings().get("demo.Plain"),
+                "demo.Plain markings",
+            ) else {
+                return;
+            };
+            let mut expected_tag = plain_eff
+                .properties
+                .iter()
+                .find(|prop| prop.id.as_str() == "tag")
+                .map_or_else(Vec::new, |prop| prop.markings.clone());
+            expected_tag.sort();
+            expected_tag.dedup();
+            assert_eq!(
+                plain_markings.markings_for_property(&PropertyId("tag".to_owned())),
+                expected_tag.as_slice()
             );
         }
     });
