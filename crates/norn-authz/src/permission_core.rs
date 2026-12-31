@@ -164,6 +164,13 @@ impl Permissions {
             ==> result == listed(ids, query),
     ))]
     pub(crate) fn allows(&self, query: u64) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall |ids: Seq<u64>| #[trigger] represents(self.bits, self.overflow@, ids)
+                implies member(self.bits, self.overflow@, query) == listed(ids, query) by {
+                assert(member(self.bits, self.overflow@, query) == listed(ids, query));
+            }
+        }
         if query < 64 {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -178,6 +185,8 @@ impl Permissions {
             invariant
                 query >= 64,
                 index <= self.overflow.len(),
+                forall |ids: Seq<u64>| #[trigger] represents(self.bits, self.overflow@, ids)
+                    ==> member(self.bits, self.overflow@, query) == listed(ids, query),
                 forall |i: int| 0 <= i < index ==> #[trigger] self.overflow@[i] != query,
             decreases self.overflow.len() - index,
         ))]
