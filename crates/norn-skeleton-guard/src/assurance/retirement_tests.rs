@@ -4,12 +4,14 @@ use std::path::Path;
 use super::contracts::Contracts;
 use super::surfaces::{self, Inventory};
 use crate::Violation;
+use crate::baseline_shrink::git;
 use crate::cli_compat;
 use crate::retirements::{Retirement, Retirements};
 
 const SPEC: &str = include_str!("../../../../verification/engine/contracts.toml");
 const OPENAPI: &str = include_str!("../../../../sdks/openapi/norn-api.openapi.json");
 const CLI: &str = include_str!("../../../norn-cli/cli.contract.json");
+const MANIFEST: &str = include_str!("../../verus-manifest.json");
 const GONE: &str = "crates/removed-by-the-test";
 
 fn record<'a>(entries: impl IntoIterator<Item = &'a String>) -> Retirement {
@@ -24,6 +26,12 @@ fn record<'a>(entries: impl IntoIterator<Item = &'a String>) -> Retirement {
 
 fn retired(record: Retirement) -> Retirements {
     Retirements(BTreeMap::from([("test".to_owned(), record)]))
+}
+
+fn spec() -> Result<Contracts, String> {
+    let mut contracts = Contracts::parse(SPEC)?;
+    contracts.retired = Retirements::default();
+    Ok(contracts)
 }
 
 fn regressions(old: &Contracts, new: &Contracts) -> usize {
@@ -54,10 +62,10 @@ fn remaining(contracts: &Contracts, inventory: &Inventory) -> Result<usize, Stri
 
 #[test]
 fn every_feature_leaves_only_with_a_complete_record() -> Result<(), String> {
-    let old = Contracts::parse(SPEC)?;
+    let old = spec()?;
     let mut removable = 0_usize;
     for (id, feature) in &old.features {
-        let mut new = Contracts::parse(SPEC)?;
+        let mut new = spec()?;
         new.features.remove(id).ok_or("feature")?;
         assert_eq!(regressions(&old, &new), 1, "{id}");
         let mut full = record(&feature.entries);
@@ -91,10 +99,10 @@ fn every_feature_leaves_only_with_a_complete_record() -> Result<(), String> {
 
 #[test]
 fn a_retired_entry_is_gone_from_every_feature_and_from_the_code() -> Result<(), String> {
-    let old = Contracts::parse(SPEC)?;
+    let old = spec()?;
     for (id, feature) in &old.features {
         for entry in &feature.entries {
-            let mut new = Contracts::parse(SPEC)?;
+            let mut new = spec()?;
             new.retired = retired(record([entry]));
             if new.retired.validate().is_err() {
                 continue;
@@ -124,10 +132,10 @@ fn a_retired_entry_is_gone_from_every_feature_and_from_the_code() -> Result<(), 
 
 #[test]
 fn every_proof_module_leaves_only_with_its_record() -> Result<(), String> {
-    let old = Contracts::parse(SPEC)?;
+    let old = spec()?;
     for (id, layer) in &old.layers {
         for unit in &layer.units {
-            let mut new = Contracts::parse(SPEC)?;
+            let mut new = spec()?;
             let changed = new.layers.get_mut(id).ok_or("layer")?;
             changed.units.remove(unit);
             changed
@@ -146,6 +154,22 @@ fn every_proof_module_leaves_only_with_its_record() -> Result<(), String> {
             }
             assert_eq!(regressions(&old, &new), 0, "{unit}");
             assert_eq!(remaining(&new, &Inventory::default())?, 1, "{unit} on disk");
+            for (surface, expected) in [(old.surface(), 0), (new.surface(), 1)] {
+                let mut out = Vec::new();
+                new.retired.compare(
+                    &Retirements::default(),
+                    &surface,
+                    &new.surface(),
+                    |_| Ok(true),
+                    |_| Ok(false),
+                    &mut out,
+                )?;
+                assert_eq!(out.len(), expected, "{unit} in the base");
+            }
+            let mut out = Vec::new();
+            new.retired
+                .remaining(&old.surface(), |_| Ok(false), &mut out)?;
+            assert_eq!(out.len(), 1, "{unit} still registered");
         }
     }
     Ok(())
@@ -153,12 +177,13 @@ fn every_proof_module_leaves_only_with_its_record() -> Result<(), String> {
 
 #[test]
 fn a_caller_leaves_a_kept_proof_only_with_its_deleted_file() -> Result<(), String> {
-    let old = Contracts::parse(SPEC)?;
+    let old = spec()?;
+    let mut unnamed = 0_usize;
     for (id, layer) in &old.layers {
         for (binding, sites) in layer.callers.iter().filter(|(_, sites)| sites.len() > 1) {
             for site in sites {
                 let (file, _) = site.split_once("::").ok_or("caller")?;
-                let mut new = Contracts::parse(SPEC)?;
+                let mut new = spec()?;
                 let changed = new.layers.get_mut(id).ok_or("layer")?;
                 let kept = changed.callers.get_mut(binding).ok_or("binding")?;
                 kept.remove(site);
@@ -172,9 +197,28 @@ fn a_caller_leaves_a_kept_proof_only_with_its_deleted_file() -> Result<(), Strin
                 changed.sources.insert(file.to_owned());
                 assert_eq!(regressions(&old, &new), 1, "{site} still a source");
                 changed_binding_is_refused(&old, new, id, binding)?;
+                let folder = |site: &String| site.split_once("::").map(|(path, _)| path.to_owned());
+                let Some(second) = sites.iter().find(|other| {
+                    sites.len() > 2 && folder(other).is_some_and(|path| path != file)
+                }) else {
+                    continue;
+                };
+                unnamed = unnamed.saturating_add(1);
+                let mut new = spec()?;
+                let changed = new.layers.get_mut(id).ok_or("layer")?;
+                let kept = changed.callers.get_mut(binding).ok_or("binding")?;
+                kept.remove(site);
+                kept.remove(second);
+                changed.sources.remove(file);
+                changed.sources.remove(&folder(second).ok_or("caller")?);
+                let mut deletion = record([]);
+                deletion.paths.insert(file.to_owned());
+                new.retired = retired(deletion);
+                assert_eq!(regressions(&old, &new), 1, "{second} is not named");
             }
         }
     }
+    assert!(unnamed > 0);
     Ok(())
 }
 
@@ -193,7 +237,7 @@ fn changed_binding_is_refused(
 #[test]
 fn every_client_operation_leaves_only_with_its_route() -> Result<(), String> {
     let (old, writes) = surfaces::api(OPENAPI)?;
-    let contracts = Contracts::parse(SPEC)?;
+    let contracts = spec()?;
     let entries: Vec<_> = contracts
         .features
         .values()
@@ -206,7 +250,7 @@ fn every_client_operation_leaves_only_with_its_route() -> Result<(), String> {
             ..Inventory::default()
         };
         inventory.client.remove(route);
-        let mut new = Contracts::parse(SPEC)?;
+        let mut new = spec()?;
         let lost = |new: &Contracts, now: &Inventory| new.lost_operations(&old, &writes, now).len();
         assert_eq!(lost(&new, &inventory), 1, "{route}");
         let sdk = format!("sdk {operation}");
@@ -272,24 +316,20 @@ fn every_command_leaves_only_with_its_record() -> Result<(), String> {
 
 #[test]
 fn a_record_names_what_the_base_had_and_stays_until_it_returns() -> Result<(), String> {
-    let base = Contracts::parse(SPEC)?;
+    let base = spec()?;
     for (id, feature) in &base.features {
         let mut full = record(&feature.entries);
         full.features.insert(id.clone());
-        let mut new = Contracts::parse(SPEC)?;
+        let mut new = spec()?;
         new.features.remove(id).ok_or("feature")?;
         new.retired = retired(full.clone());
         if new.retired.validate().is_err() {
             continue;
         }
         let items = feature.entries.len().saturating_add(1);
-        let mut later = Contracts::parse(SPEC)?;
+        let mut later = spec()?;
         later.features.remove(id).ok_or("feature")?;
-        assert_eq!(
-            history(&new, &later)?.len(),
-            items.saturating_add(1),
-            "{id} forgotten"
-        );
+        assert_eq!(history(&new, &later)?.len(), items, "{id} forgotten");
         later.retired = new.retired.clone();
         assert_eq!(history(&new, &later)?, Vec::new(), "{id} kept");
         later.retired = Retirements(BTreeMap::from([("other".to_owned(), full.clone())]));
@@ -298,19 +338,27 @@ fn a_record_names_what_the_base_had_and_stays_until_it_returns() -> Result<(), S
         reworded.approval = "#2".to_owned();
         later.retired = retired(reworded);
         assert_eq!(history(&new, &later)?.len(), 1, "{id} approval");
-        let mut without = Contracts::parse(SPEC)?;
+        let mut without = spec()?;
         without.features.remove(id).ok_or("feature")?;
         assert_eq!(
             history(&without, &new)?.len(),
             items,
             "{id} was never there"
         );
-        let mut returned = Contracts::parse(SPEC)?;
-        let mut path = full;
-        path.features.clear();
-        path.entries.clear();
-        returned.retired = retired(path);
+        let returned = spec()?;
         assert_eq!(history(&new, &returned)?, Vec::new(), "{id} returned");
+        let mut other_path = full.clone();
+        other_path.paths = ["crates/never-there".to_owned()].into();
+        new.retired = retired(other_path);
+        assert_eq!(history(&base, &new)?.len(), 1, "{id} path never there");
+        for entry in &feature.entries {
+            let mut first = full.clone();
+            first.entries.remove(entry);
+            let mut earlier = spec()?;
+            earlier.retired = retired(first);
+            later.retired = retired(full.clone());
+            assert_eq!(history(&earlier, &later)?.len(), 1, "{entry} added later");
+        }
     }
     Ok(())
 }
@@ -353,6 +401,8 @@ entries = ["cli gone", "GET /v1/gone CellAuthz Reads", "sdk gone", "actor Gone.c
         ("GET /v1", "TRACE /v1"),
         ("GET /v1", "GET v1"),
         ("reason =", "note = \"x\"\nreason ="),
+        ("reason =", "features = []\nreason ="),
+        ("[\"crates/gone/src/lib.rs\"]", "[]"),
     ] {
         let changed = good.replacen(from, to, 1);
         assert_ne!(changed, good);
@@ -388,7 +438,74 @@ fn the_review_repeats_every_record_as_written() -> Result<(), String> {
         let written: serde_json::Value = toml::from_str(&text).map_err(|e| e.to_string())?;
         let review = serde_json::to_value(Contracts::parse(&format!("{SPEC}\n{text}"))?)
             .map_err(|e| e.to_string())?;
-        assert_eq!(review.get("retired"), written.get("retired"), "{text}");
+        assert_eq!(
+            review.pointer("/retired/example"),
+            written.pointer("/retired/example"),
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_snapshots_shrink_only_with_a_record() -> Result<(), String> {
+    let text = |error: serde_json::Error| error.to_string();
+    let io = |error: std::io::Error| error.to_string();
+    let manifest: serde_json::Value = serde_json::from_str(MANIFEST).map_err(text)?;
+    let snapshot: serde_json::Value = serde_json::from_str(CLI).map_err(text)?;
+    let mut smaller = manifest.clone();
+    let modules = smaller
+        .get_mut("modules")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("modules")?;
+    let unit = modules
+        .pop()
+        .and_then(|name| name.as_str().map(str::to_owned))
+        .ok_or("module")?;
+    let mut fewer = snapshot.clone();
+    let commands = fewer
+        .get_mut("subcommands")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("commands")?;
+    let command = commands.keys().next().cloned().ok_or("command")?;
+    commands.remove(&command);
+    let folder = tempfile::tempdir().map_err(io)?;
+    let root = folder.path();
+    let write = |path: &str, content: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().ok_or("folder")?).map_err(io)?;
+        std::fs::write(path, content).map_err(io)
+    };
+    let names = [
+        super::CONTRACTS,
+        cli_compat::PATH,
+        crate::soundness_guards::VERUS_MANIFEST_PATH,
+    ];
+    let [contracts, cli, verus] = names;
+    write(contracts, SPEC)?;
+    write(cli, CLI)?;
+    write(verus, MANIFEST)?;
+    git(root, &["init", "-q"])?;
+    git(root, &["add", "-A"])?;
+    let author = ["-c", "user.name=test", "-c", "user.email=test@invalid"];
+    let commit = ["-c", "commit.gpgsign=false", "commit", "-qm", "base"];
+    git(root, &[author.as_slice(), commit.as_slice()].concat())?;
+    write(cli, &fewer.to_string())?;
+    write(verus, &smaller.to_string())?;
+    let head = "[retired.example]\napproval = \"#12\"\nreason = \"Not used\"\n";
+    let both = format!("{head}paths = [{unit:?}]\n");
+    for (record, expected) in [
+        (String::new(), 2),
+        (format!("{both}entries = [\"cli {command}\"]\n"), 1),
+        (format!("{both}units = [{unit:?}]\n"), 1),
+        (
+            format!("{both}units = [{unit:?}]\nentries = [\"cli {command}\"]\n"),
+            0,
+        ),
+    ] {
+        write(contracts, &format!("{SPEC}\n{record}"))?;
+        let found = crate::baseline_shrink::check(root, "HEAD")?;
+        assert_eq!(found.len(), expected, "{record}");
     }
     Ok(())
 }

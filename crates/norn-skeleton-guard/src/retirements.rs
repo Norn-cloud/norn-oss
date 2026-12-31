@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Component, Path};
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{Violation, violation};
 
@@ -16,11 +17,23 @@ pub(crate) struct Retirement {
     pub(crate) approval: String,
     pub(crate) reason: String,
     pub(crate) paths: Names,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "listed",
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
     pub(crate) features: Names,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "listed",
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
     pub(crate) entries: Names,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "listed",
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
     pub(crate) units: Names,
 }
 
@@ -41,6 +54,14 @@ pub(crate) struct Surface {
     features: Names,
     entries: Names,
     units: Names,
+}
+
+fn listed<'de, D: Deserializer<'de>>(source: D) -> Result<Names, D::Error> {
+    let names = Names::deserialize(source)?;
+    if names.is_empty() {
+        return Err(D::Error::custom("leave out an empty list"));
+    }
+    Ok(names)
 }
 
 fn route(entry: &str) -> Option<String> {
@@ -251,19 +272,15 @@ impl Retirements {
         out: &mut Vec<Violation>,
     ) -> Result<(), String> {
         for (id, record) in &self.0 {
-            let known: BTreeSet<_> = old
-                .0
-                .get(id)
-                .into_iter()
-                .flat_map(Retirement::items)
-                .collect();
-            for item in record.items().filter(|item| !known.contains(item)) {
-                if !base.has(item, &mut in_base)? {
-                    out.push(violation(
-                        RULE,
-                        format!("{id}: the comparison base has no {item:?}"),
-                    ));
-                }
+            let known: Option<BTreeSet<_>> = old.0.get(id).map(|record| record.items().collect());
+            for item in record.items() {
+                let problem = match &known {
+                    Some(known) if known.contains(&item) => continue,
+                    Some(_) => "was added to an approved record",
+                    None if base.has(item, &mut in_base)? => continue,
+                    None => "is not in the comparison base",
+                };
+                out.push(violation(RULE, format!("{id}: {item:?} {problem}")));
             }
         }
         for (id, record) in &old.0 {
@@ -276,8 +293,11 @@ impl Retirements {
                     format!("{id}: the recorded approval or reason changed"),
                 ));
             }
-            let kept: BTreeSet<_> = kept.into_iter().flat_map(Retirement::items).collect();
-            for item in record.items().filter(|item| !kept.contains(item)) {
+            let items: BTreeSet<_> = kept.into_iter().flat_map(Retirement::items).collect();
+            for item in record.items().filter(|item| !items.contains(item)) {
+                if kept.is_none() && matches!(item, Item::Path(_)) {
+                    continue;
+                }
                 if !now.has(item, &mut on_disk)? {
                     out.push(violation(
                         RULE,

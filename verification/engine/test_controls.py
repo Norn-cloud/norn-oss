@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import controls
+import impact
 from controls import (
     BRIDGES,
     COMPOSITIONS,
@@ -173,6 +174,22 @@ class FormalManifestTests(unittest.TestCase):
             material, mutants = bridge_material(key)
             self.assertEqual(material["implementation_correspondence"], "structural", key)
             self.assertEqual(len(material["rejected_mutants"]), len(mutants), key)
+
+
+class RetiredObligationTests(unittest.TestCase):
+    def test_pins_leave_only_with_their_retired_module(self):
+        pins = impact.parse_obligations((ROOT / impact.OBLIGATIONS).read_text())
+        layers = impact.tomllib.loads((ROOT / impact.SPEC).read_text())["layers"]
+        for module in pins:
+            after = {name: value for name, value in pins.items() if name != module}
+            record = {"retired": {"example": {"units": [module]}}}
+            with self.assertRaises(ValueError):
+                impact.changed_obligation_domains(pins, after, layers, impact.retired_units({}))
+            self.assertEqual(
+                impact.changed_obligation_domains(pins, after, layers, impact.retired_units(record)), set())
+            fewer = {**pins, module: dict(list(pins[module].items())[1:])}
+            with self.assertRaises(ValueError):
+                impact.changed_obligation_domains(pins, fewer, layers, impact.retired_units(record))
 
 
 if __name__ == "__main__":
