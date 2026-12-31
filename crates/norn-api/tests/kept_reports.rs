@@ -269,7 +269,7 @@ fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
     Ok(())
 }
 
-fn check(items: &[Item], tools: Tools) -> Result<(), Failure> {
+fn check(items: &[Item], tools: Tools, limit: Option<u32>) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("shelf.sqlite");
     store(&path, items, tools)?;
@@ -282,9 +282,12 @@ fn check(items: &[Item], tools: Tools) -> Result<(), Failure> {
         base_artifacts: &[],
         app_artifacts: &[],
     };
-    let runtime =
+    let mut runtime =
         CellRuntime::open_engine(engine, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs, None)
             .map_err(|error| format!("{error:?}"))?;
+    if let Some(limit) = limit {
+        runtime.scan_at_most(limit);
+    }
     let answers = || {
         let mut answers = Vec::new();
         for role in ROLES {
@@ -350,6 +353,9 @@ fn a_kept_report_tells_what_the_records_tell_and_reads_none(tc: hegel::TestCase)
         1 => Tools::Shown,
         _ => Tools::ShownByGrade,
     };
-    let checked = check(&items, tools).map_err(|error| error.to_string());
-    assert_eq!(checked, Ok(()), "{tools:?} {items:?}");
+    let limit = tc
+        .draw(gs::booleans())
+        .then(|| tc.draw(crate::ints(1_u32, 14)));
+    let checked = check(&items, tools, limit).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{tools:?} {limit:?} {items:?}");
 }

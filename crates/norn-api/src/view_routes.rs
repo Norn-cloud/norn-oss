@@ -865,7 +865,8 @@ fn run_datafusion_view<E: SqlEngine>(
     }
     let open = open_columns(view, &closed);
     let grouped = norn_olap_datafusion::v2_view::grouped(view);
-    let (mut paged, mut budget, mut kept) = (None, pages::Budget::new(), 0_usize);
+    let (mut paged, mut budget, mut kept) =
+        (None, pages::Budget::within(host.scanned_records), 0_usize);
     let mut reduce = |rows: &[pages::SourceRow], examined, version| {
         budget.charge_records(examined)?;
         if let Some(read) = reading.opening {

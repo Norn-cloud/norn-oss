@@ -168,7 +168,7 @@ pub(super) fn read_kept<E: SqlEngine>(
     }
     let examined =
         usize::try_from(tally.examined()).map_err(|_error| pages::aggregate_bound_exceeded())?;
-    let mut budget = pages::Budget::new();
+    let mut budget = pages::Budget::within(reading.host.scanned_records);
     budget.charge_records(examined)?;
     for (row, (values, _)) in tally.rows().iter().enumerate() {
         let records = tally

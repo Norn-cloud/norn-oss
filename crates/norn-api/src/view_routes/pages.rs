@@ -78,6 +78,13 @@ impl Budget {
         }
     }
 
+    pub(super) fn within(record_limit: u32) -> Self {
+        Self {
+            record_limit,
+            ..Self::new()
+        }
+    }
+
     pub(super) fn charge_records(&mut self, count: usize) -> Result<(), Refusal> {
         self.examined = self
             .examined

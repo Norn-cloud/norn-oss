@@ -55,6 +55,7 @@ pub(crate) struct Buckets {
 pub(crate) struct Kept {
     pub(crate) examined: u64,
     groups: BTreeMap<Arc<RecordGroup>, Option<Arc<Buckets>>>,
+    size: usize,
     room: usize,
     pub(crate) too_large: bool,
 }
@@ -296,11 +297,12 @@ impl Kept {
             .map(|(group, buckets)| (group.as_ref(), buckets.as_deref()))
     }
 
-    fn size(&self) -> usize {
-        self.groups
-            .values()
-            .map(|buckets| buckets.as_ref().map_or(1, |buckets| buckets.places.len()))
-            .sum()
+    fn size_of(&self, group: &RecordGroup) -> usize {
+        self.groups.get(group).map_or(0, |buckets| {
+            buckets
+                .as_ref()
+                .map_or(1, |buckets| buckets.shown.len().max(1))
+        })
     }
 
     fn write(&mut self, plan: &TallyPlan, before: Option<&Place>, after: Option<&Place>) -> bool {
@@ -325,6 +327,24 @@ impl Kept {
         if self.too_large {
             return true;
         }
+        let others = self.size.saturating_sub(self.size_of(group));
+        let written = self.write_group(plan, group, before, after);
+        self.size = others.saturating_add(self.size_of(group));
+        if self.size > self.room {
+            self.groups.clear();
+            self.size = 0;
+            self.too_large = true;
+        }
+        written
+    }
+
+    fn write_group(
+        &mut self,
+        plan: &TallyPlan,
+        group: &RecordGroup,
+        before: Option<&Place>,
+        after: Option<&Place>,
+    ) -> bool {
         if !self.groups.contains_key(group) {
             let empty = Buckets {
                 places: HashMap::new(),
@@ -346,10 +366,6 @@ impl Kept {
         let written = kept.write(before, after);
         if kept.places.is_empty() {
             self.groups.remove(group);
-        }
-        if self.size() > self.room {
-            self.groups.clear();
-            self.too_large = true;
         }
         written
     }
@@ -497,35 +513,39 @@ impl<E: SqlEngine> HostStore<E> {
         if reader.active_definitions_identity()?.as_ref() != definitions {
             return Ok(());
         }
-        let mut told = BTreeSet::new();
-        let plans = plans
-            .into_iter()
-            .filter(|plan| {
-                counted_type(&plan.object_type)
-                    && self.model.has_type(&plan.object_type)
-                    && told.insert(plan.clone())
-            })
-            .take(TALLIES)
-            .collect::<Vec<_>>();
-        let room = BUCKETS.checked_div(plans.len()).unwrap_or_default();
-        let mut states = BTreeMap::<String, Root>::new();
+        let mut taken = BTreeMap::<String, BTreeSet<TallyPlan>>::new();
+        let mut count = 0_usize;
         for plan in plans {
-            let root = states
-                .entry(reader.root_type(&plan.object_type)?.to_owned())
-                .or_insert_with(|| Root {
-                    tallies: BTreeMap::new(),
-                    filled: Filled::Until(None),
-                });
-            if root.tallies.len() < TALLIES_PER_TYPE {
-                let kept = Kept {
-                    examined: 0,
-                    groups: BTreeMap::new(),
-                    room,
-                    too_large: false,
-                };
-                root.tallies.insert(Arc::new(plan), Arc::new(kept));
+            if count == TALLIES
+                || !counted_type(&plan.object_type)
+                || !self.model.has_type(&plan.object_type)
+            {
+                continue;
+            }
+            let root = reader.root_type(&plan.object_type)?.to_owned();
+            let taken = taken.entry(root).or_default();
+            if taken.len() < TALLIES_PER_TYPE && taken.insert(plan) {
+                count = count.saturating_add(1);
             }
         }
+        let kept = Arc::new(Kept {
+            examined: 0,
+            groups: BTreeMap::new(),
+            size: 0,
+            room: BUCKETS.checked_div(count).unwrap_or_default(),
+            too_large: false,
+        });
+        let states = taken
+            .into_iter()
+            .map(|(name, plans)| {
+                let tallies = plans
+                    .into_iter()
+                    .map(|plan| (Arc::new(plan), Arc::clone(&kept)))
+                    .collect();
+                let filled = Filled::Until(None);
+                (name, Root { tallies, filled })
+            })
+            .collect();
         let mut kept = self.kept_tallies.borrow_mut();
         kept.planned = true;
         kept.follows = true;
@@ -706,5 +726,72 @@ impl<E: SqlEngine> HostStore<E> {
             "CELL-KEPT-TALLY-1",
             format_args!("kept totals could not follow the records and start again: {error}"),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hegel_support::{TestCase, assert_hegel, draw};
+
+    fn a_tally_holds_no_more_than_its_room(tc: &TestCase) {
+        let plan = TallyPlan {
+            object_type: "desk.Paper".to_owned(),
+            keys: BTreeSet::from(["code".to_owned()]),
+            sums: BTreeMap::from([("hours".to_owned(), None)]),
+            marked: BTreeSet::new(),
+        };
+        let mut kept = Kept {
+            examined: 0,
+            groups: BTreeMap::new(),
+            size: 0,
+            room: draw(tc, 1..200_usize),
+            too_large: false,
+        };
+        let mut stored = Vec::<Place>::new();
+        for _ in 0..draw(tc, 1..12_usize) {
+            let adds = draw(tc, 0..3_u8) != 0;
+            for _ in 0..draw(tc, 1..80_usize) {
+                let before = (!adds && !stored.is_empty())
+                    .then(|| stored.swap_remove(draw(tc, 0..stored.len())));
+                let after = adds.then(|| {
+                    let bytes = if draw(tc, 0..40_u8) == 0 {
+                        BUCKET_BYTES
+                    } else {
+                        0
+                    };
+                    let code = format!("{}{}", "c".repeat(bytes), draw(tc, 0..90_u8));
+                    let values = [("code".to_owned(), RuntimeValue::from(code.as_str()))];
+                    Place {
+                        group: RecordGroup {
+                            object_type: plan.object_type.clone(),
+                            scope: draw(tc, 0..6_u8).to_string(),
+                            markings: BTreeSet::new(),
+                        },
+                        bucket: Arc::new(Bucket {
+                            values: values.into_iter().collect(),
+                            ..Bucket::default()
+                        }),
+                        amounts: BTreeMap::from([("hours".to_owned(), Some(1))]),
+                    }
+                });
+                assert!(kept.write(&plan, before.as_ref(), after.as_ref()));
+                stored.extend(after);
+                let held = kept.groups().map(|(_, buckets)| {
+                    buckets.map_or(1, |buckets| {
+                        assert_eq!(buckets.lists.records.len(), buckets.shown.len());
+                        buckets.lists.records.len()
+                    })
+                });
+                assert_eq!(kept.size, held.sum::<usize>());
+                assert!(kept.size <= kept.room);
+                assert!(!kept.too_large || kept.groups.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_tally_never_holds_more_than_its_room() {
+        assert_hegel(48, |tc| a_tally_holds_no_more_than_its_room(&tc));
     }
 }

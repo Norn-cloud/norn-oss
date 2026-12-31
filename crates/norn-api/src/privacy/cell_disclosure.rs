@@ -73,6 +73,7 @@ pub(crate) fn kept_total<E: SqlEngine>(
         .map_err(disclosure_refusal)
 }
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 pub(crate) fn permitted_tally<E: SqlEngine>(
     host: &DevHost<E>,
     store: &HostStore<E>,

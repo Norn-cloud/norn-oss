@@ -44,6 +44,8 @@ pub struct DevHost<E: SqlEngine> {
     view_results: Mutex<CachedViewResults>,
     compiled_pack: RwLock<Option<Arc<crate::pack_registry::CompiledPack>>>,
     scenario: bool,
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    pub(crate) scanned_records: u32,
     door: door::Door,
     pub(crate) timers: crate::timer_service::TimerPolicy,
     #[cfg(not(target_arch = "wasm32"))]
@@ -204,6 +206,10 @@ impl<E: SqlEngine> DevHost<E> {
             view_results: Mutex::new(CachedViewResults::default()),
             compiled_pack: RwLock::new(None),
             scenario,
+            #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+            scanned_records: norn_ir::ResourceLimitProfile::norn_limits_v1()
+                .question_limits()
+                .max_scanned_records,
             door: door::Door::new(Arc::default()),
             timers: crate::timer_service::TimerPolicy::default(),
             #[cfg(not(target_arch = "wasm32"))]
