@@ -111,7 +111,8 @@ impl RestoreError {
                 "the scratch directory can't be written or read".to_owned()
             }
             Self::Cell(
-                CellError::StoreFormat { .. }
+                CellError::StorageBusy
+                | CellError::StoreFormat { .. }
                 | CellError::EngineDowngrade { .. }
                 | CellError::EngineUnknownVersion { .. }
                 | CellError::EngineUpgradeUnsupported { .. },
@@ -148,7 +149,7 @@ impl RestoreError {
             self,
             Self::File(_)
                 | Self::TargetExists(_)
-                | Self::Cell(CellError::Sqlite(_) | CellError::Engine(_))
+                | Self::Cell(CellError::Sqlite(_) | CellError::StorageBusy | CellError::Engine(_))
         )
     }
 }

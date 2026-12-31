@@ -228,6 +228,7 @@ mod tests {
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
+    use norn_checker::object_types::codes::LINK_PROPERTY_NEEDS_DEFAULT;
     use norn_checker::v2_ext::codes::{DECISION_MARKED, IFC_FLOW, MARKING_UNKNOWN};
     use norn_checker::{
         DiagnosticsDigest, EntityArtifactSetContext, ReceiptSources,
@@ -316,6 +317,7 @@ mod tests {
                 || checked.diagnostics.iter().all(|finding| MARKED_PARTS
                     .iter()
                     .chain(WITHOUT_EFFECT.iter())
+                    .chain([&LINK_PROPERTY_NEEDS_DEFAULT])
                     .any(|code| finding.code == *code))
         );
         let mut receipt = checked.receipt;
@@ -1376,7 +1378,8 @@ mod tests {
         let cardinality = json!({"from": "many", "required": false, "to": "one"});
         found(&mut pack, id, "/payload/objectType")?["links"] = json!([
             {"id": "held", "target": "depot.Mandate", "cardinality": cardinality,
-             "properties": [{"id": "since", "type": {"kind": "ref", "name": "depot.stamp"}}]}
+             "properties": [{"id": "since", "type": {"kind": "ref", "name": "depot.stamp"},
+                "constraints": {"nullable": true}}]}
         ]);
         pack.push(stamps(version, &[]));
         let mut sealed = found(&mut pack, "depot.markings.entity", "/payload/markings/0")?.clone();
@@ -1527,6 +1530,50 @@ mod tests {
             .find(|artifact| artifact.get("artifactId") == Some(&json!("depot.Crate.entity")))
             .ok_or("no crate")?;
         named(fixed, &[], &["depot.Crate", "depot.Barrel"])
+    }
+
+    fn a_link_field_without_a_value_keeps_running(kind: &str) -> Test {
+        let pack = |version: &str, default: Option<&str>| -> Test<Vec<Value>> {
+            let mut pack = pack(version, &[]);
+            let mut field = json!({"id": "since", "type": {"kind": kind}});
+            if let (Some(default), Some(field)) = (default, field.as_object_mut()) {
+                let _absent = field.insert("default".to_owned(), json!(default));
+            }
+            found(&mut pack, "demo.Item.entity", "/payload/objectType")?["links"] = json!([
+                {"id": "held", "target": "demo.Item", "properties": [field],
+                 "cardinality": {"from": "many", "required": false, "to": "many"}}
+            ]);
+            Ok(pack)
+        };
+        let unfit = (kind == "integer").then_some("none");
+        let refused = |directory: &tempfile::TempDir, version: &str| -> Test {
+            let told = opened(directory, &pack(version, unfit)?)?.err();
+            let told = told.ok_or("a new field without a value was installed")?;
+            let mut codes = told.diagnostics.iter().map(|told| told.code.as_str());
+            assert!(codes.any(|code| code == LINK_PROPERTY_NEEDS_DEFAULT));
+            Ok(())
+        };
+        refused(&tempfile::tempdir()?, "1.0.0")?;
+        let directory = tempfile::tempdir()?;
+        let installed = pack("1.0.0", unfit)?;
+        stored_as_installed(&directory, &installed)?;
+        drop(said(opened(&directory, &installed)?)?);
+        let other = json!({"name": "demo.Other", "properties": []});
+        drop(said(opened(
+            &directory,
+            &[entity("demo.Other.entity", &other)],
+        )?)?);
+        refused(&directory, "1.0.1")?;
+        drop(said(opened(&directory, &pack("1.0.2", Some("7"))?)?)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_store_with_a_link_field_that_nothing_fills_still_starts() -> Test {
+        norn_testkit::finite::check_oracle(
+            ["text", "integer"],
+            a_link_field_without_a_value_keeps_running,
+        )
     }
 
     fn a_shared_type_gains_no_marking(mut stored: Vec<Value>) -> Test {

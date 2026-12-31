@@ -18,7 +18,7 @@ use crate::http_server::{
 };
 use crate::local_cell::{LocalCell, NativeEngine};
 use crate::principal::enterprise::{Client, Directory, Session, strict_json};
-use crate::refusal::Refusal;
+use crate::refusal::{Refusal, codes::CELL_BUSY};
 use crate::scope::{CellScope, ScopeQuery};
 use operation::{Action, Intent};
 
@@ -314,7 +314,12 @@ impl DriveHost {
 
     fn handle(&self, request: &HttpRequest) -> HttpResponse {
         let mut response = self.route(request).unwrap_or_else(|error| {
-            if error.status >= 500 && error.code != "drive.busy" {
+            if error.status >= 500
+                && !matches!(
+                    error.code.as_str(),
+                    "drive.busy" | "action.receipt_unavailable" | CELL_BUSY
+                )
+            {
                 HttpResponse::refusal(&denied())
             } else {
                 HttpResponse::refusal(&error)

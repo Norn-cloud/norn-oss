@@ -53,6 +53,7 @@ decls! {
     "object_type.validation.link_override_target_mismatch", T3, Error, "link {link} overrides the one {owner} declares with a target that is not {target} or a narrowing of it; an override may only narrow", "0.1.0";
     "object_type.validation.link_override_widens_cardinality", T3, Error, "link {link} overrides the one {owner} declares with a wider cardinality; an override may only narrow (many to one, optional to required)", "0.1.0";
     "object_type.validation.link_property_markings_unsupported", T3, Error, "marked link properties require edge classification, which is not supported", "0.1.0";
+    "object_type.validation.link_property_needs_default", T3, Error, "field {property} of link {link} needs a value, and nothing gives a link field a value; make it nullable or give it a default of its type", "0.2.0";
     "object_type.validation.link_property_protection_unsupported", T3, Error, "protected link properties require sealed link authority, which is not supported", "0.2.0";
     "object_type.validation.member_id_conflict", T3, Error, "{member} {id} takes the id of the {other} on {type}; properties, links, and inverse roles share one member name space", "0.1.0";
     "object_type.validation.missing_interface_link", T3, Error, "interface {interface} requires link {link}, which the type neither declares nor inherits", "0.1.0";

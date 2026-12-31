@@ -22,6 +22,9 @@ mod held_texts;
 mod kept_counts;
 #[path = "../tests/ledger_export.rs"]
 mod ledger_export;
+#[cfg(feature = "native")]
+#[path = "../tests/link_fields.rs"]
+mod link_fields;
 #[path = "../tests/marked_links.rs"]
 mod marked_links;
 #[path = "../tests/markings.rs"]
