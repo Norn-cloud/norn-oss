@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use norn_api::CellRuntime;
@@ -15,6 +15,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::alarm::HandedOver;
 use crate::config::{DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR};
 use crate::engine::RivetEngine;
+use crate::live::Live;
 
 const MAX_CONCURRENT_EXTRA_TURNS: usize = MAX_CONCURRENT_CELL_OPS / 4;
 const MAX_KEPT_HISTORIES: usize = 4_096;
@@ -25,9 +26,14 @@ pub struct Slot {
     pub runtime: Option<CellRuntime<RivetEngine>>,
     db: SqliteDb,
     handle: Handle,
+    live: Weak<Live>,
 }
 
 impl Slot {
+    pub(crate) fn tell_when_counted(&mut self, live: &Arc<Live>) {
+        self.live = Arc::downgrade(live);
+    }
+
     #[must_use]
     #[doc = "`pub fn open_engine(&self) -> RivetEngine`"]
     pub fn open_engine(&self) -> RivetEngine {
@@ -126,11 +132,15 @@ impl Kept for Slot {
     fn turn(&self, waited: Duration) -> Option<ProofStep> {
         let runtime = self.runtime.as_ref()?;
         let _advanced = runtime.advance_clock_to(crate::actor::now_ms());
-        Some(
-            runtime
-                .prove_next_records(waited)
-                .unwrap_or(ProofStep::Paced),
-        )
+        let step = runtime
+            .prove_next_records(waited)
+            .unwrap_or(ProofStep::Paced);
+        if step == ProofStep::Counted
+            && let Some(live) = self.live.upgrade()
+        {
+            live.counted();
+        }
+        Some(step)
     }
 
     fn close(&mut self) {
@@ -155,6 +165,7 @@ impl CellThread {
             runtime: None,
             db,
             handle,
+            live: Weak::new(),
         };
         let begun = Instant::now();
         let clock = Arc::new(move || begun.elapsed());

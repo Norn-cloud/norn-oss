@@ -5023,7 +5023,7 @@
         "properties": {
           "approximate": {
             "type": "boolean",
-            "description": "The count is a lower bound: the collection is larger than one scan."
+            "description": "The count is a lower bound: the collection is larger than one scan, or\nits records are still being counted after an install or an opening."
           },
           "count": {
             "type": "integer",
