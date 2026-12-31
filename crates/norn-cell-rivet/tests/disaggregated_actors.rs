@@ -10,7 +10,7 @@
 use crate::signed;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Result;
 use http::{HeaderMap, StatusCode};
@@ -24,167 +24,18 @@ use norn_cell_rivet::analytics_actor::{
 use norn_cell_rivet::blob_store::{
     BlobError, DisaggregatedBlobStore, InMemoryBlobStore, LocalFsBlobStore,
 };
-use norn_cell_rivet::git_actor::{
-    CellGovernanceBridge, GitRepoConfig, GitRepoService, parse_governance_action_response,
-};
 use norn_cell_rivet::router::{RouteTarget, parse_route_target};
 use norn_cell_rivet::search_actor::{
     SEARCH_DEFAULT_CACHE_BYTES, SearchActorService, SearchCompactRequest, SearchIndexRequest,
     SearchQueryRequest, SearchTombstone,
 };
-use norn_cell_rivet::services::{GitHosting, StorageServices};
-use norn_git_lake::GitLakeError;
-use norn_git_lake::hash::{GitHashFormat, GitObjectKind, GitOid};
-use norn_git_lake::manifest::{PushJudgmentRequest, PushPolicyDecision};
-use norn_git_lake::pack::{GitObject, PackLimits, build_pack, parse_pack};
-use norn_git_lake::pktline::{GitService, PktLine, encode_pkt_line, read_pkt_line};
-
-#[derive(Debug)]
-struct ToggleGovernanceBridge {
-    allow: AtomicBool,
-    calls: AtomicU64,
-    locked: AtomicBool,
-    cell: Option<norn_cell_rivet::git_actor::RivetCellGovernanceBridge>,
-}
-
-impl ToggleGovernanceBridge {
-    fn new(allow: bool) -> Self {
-        Self {
-            allow: AtomicBool::new(allow),
-            calls: AtomicU64::new(0),
-            locked: AtomicBool::new(false),
-            cell: None,
-        }
-    }
-
-    fn set_allowed(&self, allow: bool) {
-        self.allow.store(allow, Ordering::SeqCst);
-    }
-
-    fn call_count(&self) -> u64 {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
-#[async_trait::async_trait]
-impl CellGovernanceBridge for ToggleGovernanceBridge {
-    async fn publication_guard(
-        &self,
-        _scope: &CellScope,
-        _req: &PushJudgmentRequest,
-        _forced: &std::collections::BTreeSet<String>,
-        _auth_headers: &HeaderMap,
-    ) -> Result<Box<dyn Send>, String> {
-        if self.locked.load(Ordering::SeqCst) {
-            return Err("branch locked after judgment".to_owned());
-        }
-        Ok(Box::new(()))
-    }
-
-    async fn judge_git_push(
-        &self,
-        scope: &CellScope,
-        req: &PushJudgmentRequest,
-        forced: &std::collections::BTreeSet<String>,
-        auth_headers: &HeaderMap,
-    ) -> Result<PushPolicyDecision, String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if let Some(cell) = &self.cell {
-            return cell.judge_git_push(scope, req, forced, auth_headers).await;
-        }
-        if self.allow.load(Ordering::SeqCst) {
-            Ok(PushPolicyDecision::allow(Some(
-                "receipt-git-allow-001".to_owned(),
-            )))
-        } else {
-            Ok(PushPolicyDecision::deny(
-                "policy.branch_protected",
-                "direct push to refs/heads/main is refused by cell policy",
-            ))
-        }
-    }
-}
+use norn_cell_rivet::services::StorageServices;
 
 fn demo_scope() -> CellScope {
     CellScope {
         org_id: "org_acme".to_owned(),
         environment_id: "prod".to_owned(),
     }
-}
-
-fn make_git_commit(
-    filename: &str,
-    content: &[u8],
-    parent: Option<&GitOid>,
-    message: &str,
-) -> Result<(GitObject, GitObject, GitObject)> {
-    let blob = GitObject::new(GitHashFormat::Sha1, GitObjectKind::Blob, content.to_vec());
-    let mut tree_body = format!("100644 {filename}\0").into_bytes();
-    tree_body.extend_from_slice(&blob.oid.to_raw_bytes()?);
-    let tree = GitObject::new(GitHashFormat::Sha1, GitObjectKind::Tree, tree_body);
-    let parent_line = parent.map_or_else(String::new, |p| format!("parent {p}\n"));
-    let commit_body = format!(
-        "tree {}\n{parent_line}author Norn <norn@example.com> 1700000000 +0000\ncommitter Norn <norn@example.com> 1700000000 +0000\n\n{message}\n",
-        tree.oid
-    )
-    .into_bytes();
-    let commit = GitObject::new(GitHashFormat::Sha1, GitObjectKind::Commit, commit_body);
-    Ok((blob, tree, commit))
-}
-
-fn make_receive_pack_body(
-    old_oid: &GitOid,
-    new_oid: &GitOid,
-    ref_name: &str,
-    objects: &[GitObject],
-) -> Result<Vec<u8>> {
-    let built = build_pack(GitHashFormat::Sha1, objects)?;
-    let cmd = format!("{old_oid} {new_oid} {ref_name}\0report-status\n");
-    let mut body = encode_pkt_line(cmd.as_bytes())?;
-    body.extend_from_slice(b"0000");
-    body.extend_from_slice(&built.pack_bytes);
-    Ok(body)
-}
-
-fn make_upload_pack_body(wants: &[&GitOid], haves: &[&GitOid]) -> Result<Vec<u8>> {
-    let mut body = Vec::new();
-    for (idx, want) in wants.iter().enumerate() {
-        let line = if idx == 0 {
-            format!("want {want} side-band-64k\n")
-        } else {
-            format!("want {want}\n")
-        };
-        body.extend_from_slice(&encode_pkt_line(line.as_bytes())?);
-    }
-    body.extend_from_slice(b"0000");
-    for have in haves {
-        body.extend_from_slice(&encode_pkt_line(format!("have {have}\n").as_bytes())?);
-    }
-    body.extend_from_slice(&encode_pkt_line(b"done\n")?);
-    Ok(body)
-}
-
-fn extract_sideband_pack(response: &[u8]) -> Result<Vec<u8>> {
-    let mut pos = 0_usize;
-    let (nak, consumed) = read_pkt_line(response)?;
-    assert_eq!(nak, PktLine::Data(b"NAK\n".to_vec()));
-    pos = pos.saturating_add(consumed);
-
-    let mut pack_bytes = Vec::new();
-    while pos < response.len() {
-        let (frame, step) = read_pkt_line(&response[pos..])?;
-        pos = pos.saturating_add(step);
-        match frame {
-            PktLine::Flush => break,
-            PktLine::Delim => {}
-            PktLine::Data(chunk) => {
-                if chunk.first() == Some(&1_u8) {
-                    pack_bytes.extend_from_slice(&chunk[1..]);
-                }
-            }
-        }
-    }
-    Ok(pack_bytes)
 }
 
 fn make_search_doc(
@@ -224,29 +75,6 @@ fn make_snapshot_pin(scope: &CellScope, commit_seq: u64) -> SnapshotPin {
 
 #[test]
 fn router_parses_specialized_actor_targets_and_rejects_traversal() {
-    let git_info = parse_route_target(
-        "/git/org_acme/prod/core-repo/info/refs",
-        "service=git-upload-pack",
-    )
-    .expect("valid git info/refs route");
-    assert_eq!(
-        git_info,
-        RouteTarget::GitRepo {
-            scope: demo_scope(),
-            repo_id: "core-repo".to_owned(),
-        }
-    );
-
-    let git_push = parse_route_target("/git/org_acme/prod/core-repo/git-receive-pack", "")
-        .expect("valid git receive-pack route");
-    assert_eq!(
-        git_push,
-        RouteTarget::GitRepo {
-            scope: demo_scope(),
-            repo_id: "core-repo".to_owned(),
-        }
-    );
-
     let search = parse_route_target("/v2/search/query", "orgId=org_acme&environmentId=prod")
         .expect("valid search query route");
     assert_eq!(search, RouteTarget::Search(demo_scope()));
@@ -286,16 +114,7 @@ fn router_parses_specialized_actor_targets_and_rejects_traversal() {
     for path in ["/v2/search/index", "/v2/analytics/range"] {
         assert!(parse_route_target(path, "orgId=manifest.json&environmentId=prod").is_err());
     }
-    for bad_path in [
-        "/git/org_acme/manifest.json/core/info/refs",
-        "/git/org_acme/prod/../escape/info/refs",
-        "/git/../escape/prod/repo/info/refs",
-        "/git/org_acme/prod/repo/../escape",
-        "/git/org_acme/prod/manifest.json/info/refs",
-        "/git/org_acme/prod/%2e%2e/info/refs",
-        "/v2/search/../escape",
-        "/v2/analytics/../escape",
-    ] {
+    for bad_path in ["/v2/search/../escape", "/v2/analytics/../escape"] {
         assert!(
             parse_route_target(bad_path, "orgId=org_acme&environmentId=prod").is_err(),
             "expected traversal path `{bad_path}` to be rejected"
@@ -322,7 +141,6 @@ async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()
         StorageServices {
             analytics: true,
             search: true,
-            git: GitHosting::Governed,
             agents: true,
         },
     ));
@@ -346,205 +164,6 @@ async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()
             assert_eq!(Arc::clone(host).serve(request).await.status(), status);
         }
     }
-    for (method, tail) in [
-        ("GET", "info/refs"),
-        ("POST", "git-upload-pack"),
-        ("POST", "git-receive-pack"),
-        ("POST", "compact"),
-    ] {
-        for (host, status) in [
-            (&router, StatusCode::NOT_FOUND),
-            (&enabled, StatusCode::FORBIDDEN),
-        ] {
-            let req = http::Request::builder()
-                .method(method)
-                .uri(format!("/git/org_acme/prod/core-repo/{tail}"))
-                .body(axum::body::Body::empty())?;
-            assert_eq!(Arc::clone(host).serve(req).await.status(), status);
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn governance_response_parser_is_strictly_fail_closed() {
-    let allowed = parse_governance_action_response(
-        StatusCode::OK,
-        br#"{"ok":true,"output":{"receipt":{"verdict":"allowed"}},"receiptHash":"rcpt-1"}"#,
-    );
-    assert!(allowed.allowed);
-    assert_eq!(allowed.receipt_hash.as_deref(), Some("rcpt-1"));
-
-    for forged in [
-        r#"{"allowed":true}"#,
-        r#"{"ok":true,"output":{"allowed":true},"receiptHash":"fake"}"#,
-        r#"{"ok":true,"output":{"receipt":{"verdict":"allowed"}}}"#,
-    ] {
-        assert!(!parse_governance_action_response(StatusCode::OK, forged.as_bytes()).allowed);
-    }
-    let missing_explicit_allow =
-        parse_governance_action_response(StatusCode::OK, br#"{"ok":true,"output":{}}"#);
-    assert!(!missing_explicit_allow.allowed);
-
-    let denied_output = parse_governance_action_response(
-        StatusCode::OK,
-        br#"{"ok":true,"output":{"allowed":false,"refusalCode":"policy.deny","reason":"blocked"}}"#,
-    );
-    assert!(!denied_output.allowed);
-    assert_eq!(denied_output.refusal_code.as_deref(), Some("policy.deny"));
-
-    let forbidden = parse_governance_action_response(
-        StatusCode::FORBIDDEN,
-        br#"{"ok":false,"refusal":{"code":"authz.denied","explanation":"forbidden"}}"#,
-    );
-    assert!(!forbidden.allowed);
-    assert_eq!(forbidden.refusal_code.as_deref(), Some("authz.denied"));
-
-    let non_json = parse_governance_action_response(StatusCode::OK, b"not-json");
-    assert!(!non_json.allowed);
-}
-
-#[tokio::test]
-async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Result<()> {
-    let memory = Arc::new(InMemoryBlobStore::new());
-    let store: Arc<dyn DisaggregatedBlobStore> = Arc::<InMemoryBlobStore>::clone(&memory);
-    let bridge = Arc::new(ToggleGovernanceBridge::new(false));
-    let bridge_dyn: Arc<dyn CellGovernanceBridge> = Arc::<ToggleGovernanceBridge>::clone(&bridge);
-    let config = GitRepoConfig::new("org_acme", "prod", "app-repo");
-    let service = GitRepoService::new(Arc::clone(&store), config, bridge_dyn);
-
-    let empty_text = String::from_utf8(service.info_refs(GitService::ReceivePack).await?)?;
-    assert!(empty_text.contains("# service=git-receive-pack"));
-    assert!(empty_text.contains("capabilities^{}"));
-    assert!(empty_text.contains("no-thin"));
-
-    let zero = GitOid::zero(GitHashFormat::Sha1);
-    let (blob1, tree1, commit1) = make_git_commit("README.md", b"v1\n", None, "first")?;
-    let commit1_oid = commit1.oid.clone();
-    let (_, _, orphan) = make_git_commit("unused", b"unreachable", None, "orphan")?;
-    let orphan_oid = orphan.oid.clone();
-    let push1_body = make_receive_pack_body(
-        &zero,
-        &commit1_oid,
-        "refs/heads/main",
-        &[blob1, tree1, commit1, orphan],
-    )?;
-
-    let denied = service
-        .receive_pack("alice", &push1_body, &HeaderMap::new())
-        .await?;
-    assert!(!denied.applied);
-    assert_eq!(memory.write_count(), 0);
-    assert_eq!(denied.generation, 0);
-    assert_eq!(bridge.call_count(), 1);
-    let manifest_after_deny = service.load_manifest().await?;
-    assert_eq!(manifest_after_deny.generation, 0);
-    assert!(
-        manifest_after_deny.refs.is_empty(),
-        "denied push must not commit any refs"
-    );
-    assert!(
-        manifest_after_deny.layers.is_empty(),
-        "denied push must not stage any pack layers"
-    );
-
-    bridge.set_allowed(true);
-    bridge.locked.store(true, Ordering::SeqCst);
-    let stopped = service
-        .receive_pack("alice", &push1_body, &HeaderMap::new())
-        .await?;
-    assert!(!stopped.applied);
-    assert_eq!(
-        stopped.decision.refusal_code.as_deref(),
-        Some("governance.publication_refused")
-    );
-    assert_eq!(memory.write_count(), 0);
-    bridge.locked.store(false, Ordering::SeqCst);
-    let applied1 = service
-        .receive_pack("alice", &push1_body, &HeaderMap::new())
-        .await?;
-    assert!(applied1.applied);
-    assert_eq!(applied1.generation, 1);
-    assert!(!service.load_manifest().await?.contains_object(&orphan_oid));
-    assert!(applied1.layer_id.is_some());
-    let nested = make_receive_pack_body(&zero, &commit1_oid, "refs/heads/main/topic", &[])?;
-    assert!(matches!(
-        service
-            .receive_pack("alice", &nested, &HeaderMap::new())
-            .await,
-        Err(GitLakeError::Protocol(_))
-    ));
-
-    let stale_err = service
-        .receive_pack("alice", &push1_body, &HeaderMap::new())
-        .await
-        .expect_err("stale old_oid must fail with RefConflict");
-    assert!(matches!(stale_err, GitLakeError::RefConflict { .. }));
-
-    let (blob2, tree2, commit2) =
-        make_git_commit("README.md", b"v2\n", Some(&commit1_oid), "second")?;
-    let commit2_oid = commit2.oid.clone();
-    let push2_body = make_receive_pack_body(
-        &commit1_oid,
-        &commit2_oid,
-        "refs/heads/main",
-        &[blob2, tree2, commit2],
-    )?;
-    let applied2 = service
-        .receive_pack("alice", &push2_body, &HeaderMap::new())
-        .await?;
-    assert!(applied2.applied);
-    assert_eq!(applied2.generation, 2);
-
-    assert_git_upload_compact_and_cold_restart(&service, &commit1_oid, &commit2_oid).await?;
-    Ok(())
-}
-
-async fn assert_git_upload_compact_and_cold_restart(
-    service: &GitRepoService,
-    commit1_oid: &GitOid,
-    commit2_oid: &GitOid,
-) -> Result<()> {
-    let clone_req = make_upload_pack_body(&[commit2_oid], &[])?;
-    let clone_pack = extract_sideband_pack(&service.upload_pack(&clone_req).await?)?;
-    assert_eq!(
-        parse_pack(GitHashFormat::Sha1, &clone_pack, &PackLimits::default())?.len(),
-        6
-    );
-
-    let incr_req = make_upload_pack_body(&[commit2_oid], &[commit1_oid])?;
-    let mut negotiation = incr_req.clone();
-    negotiation.truncate(
-        negotiation
-            .len()
-            .saturating_sub(encode_pkt_line(b"done\n")?.len()),
-    );
-    negotiation.extend_from_slice(b"0000");
-    assert_eq!(
-        service.upload_pack(&negotiation).await?,
-        encode_pkt_line(b"NAK\n")?
-    );
-    let incr_pack = extract_sideband_pack(&service.upload_pack(&incr_req).await?)?;
-    assert_eq!(
-        parse_pack(GitHashFormat::Sha1, &incr_pack, &PackLimits::default())?.len(),
-        3
-    );
-
-    let compacted = service
-        .compact(2)
-        .await?
-        .expect("compaction should run for 2 L0 layers");
-    assert_eq!(compacted.compacted_layer_count, 2);
-    assert_eq!(compacted.object_count, 6);
-    assert_eq!(compacted.generation, 3);
-
-    service.cache().wipe();
-    assert_eq!(service.cache().stats().cached_bytes, 0);
-    let cold_pack = extract_sideband_pack(&service.upload_pack(&clone_req).await?)?;
-    assert_eq!(
-        parse_pack(GitHashFormat::Sha1, &cold_pack, &PackLimits::default())?.len(),
-        6
-    );
     Ok(())
 }
 
@@ -1275,35 +894,8 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
     if path.ends_with("/v2/search/projections") {
         return projection_fixture(request).await;
     }
-    if path.ends_with("/v2/cell/admission") {
-        return axum::Json(json!({}));
-    }
-    let bytes = axum::body::to_bytes(request.into_body(), 65536)
-        .await
-        .unwrap();
-    let msg: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let ids = &msg["ids"];
-    let input = &msg["input"];
-    assert_eq!(ids["repo"], "core");
-    assert_eq!(ids["rule"], "main-rule");
-    assert_eq!(ids["receipt"], input["receipt_id"]);
-    assert_eq!(ids["receipt"], msg["idempotencyKey"]);
-    let protected = ids.get("pr").is_some();
-    let action = if protected {
-        "code.judge_git_push"
-    } else {
-        "code.judge_direct_git_push"
-    };
-    assert!(path.contains(&format!("/v2/actions/{action}")));
-    assert_eq!(msg["actionId"], action);
-    assert_eq!(input["is_force_push"], protected);
-    if path.ends_with("/preflight") {
-        return axum::Json(json!({"ok":true}));
-    }
-    axum::Json(json!({"ok":true,"receiptHash":"hash","output":{"receipt":{
-        "verdict":"allowed","id":ids["receipt"],"actor_id":"user:alice","pull_request_id":ids["pr"],
-        "ref_name":input["ref_name"],"old_oid":input["old_oid"],"new_oid":input["new_oid"]
-    }}}))
+    assert!(path.ends_with("/v2/cell/admission"));
+    axum::Json(json!({}))
 }
 
 #[tokio::test]
@@ -1316,10 +908,9 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     let services = StorageServices {
         analytics: false,
         search: true,
-        git: GitHosting::Governed,
         agents: true,
     };
-    let (client, server, issue) =
+    let (_, server, issue) =
         signed::install(axum::Router::new().fallback(cell_fixture), services).await?;
     let mut headers = HeaderMap::new();
     headers.insert("x-opaque", http::HeaderValue::from_bytes(&[0x80])?);
@@ -1355,34 +946,10 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
         );
     }
     headers.insert("authorization", issue("member").parse()?);
-    assert_member_storage_reads(&headers).await?;
     assert_governed_search(&headers, &issue).await?;
     assert_hybrid_count_beyond_fusion_window(&headers, &issue).await?;
     assert_search_non_interference_warm_revocation_and_compaction(&headers, &issue).await?;
-    let outcome = assert_cell_push_fencing(client, headers).await;
     server.abort();
-    outcome
-}
-
-async fn assert_member_storage_reads(headers: &HeaderMap) -> Result<()> {
-    use norn_cell_rivet::access;
-    let git_target = RouteTarget::GitRepo {
-        scope: demo_scope(),
-        repo_id: "core-repo".to_owned(),
-    };
-    for (query, expected) in [
-        ("service=git-upload-pack", true),
-        ("orgId=other", false),
-        ("environmentId=dev", false),
-    ] {
-        let uri = format!("/git/org_acme/prod/core-repo/info/refs?{query}").parse()?;
-        assert_eq!(
-            access::authorize(&git_target, &http::Method::GET, &uri, headers)
-                .await
-                .is_some(),
-            expected
-        );
-    }
     Ok(())
 }
 
@@ -1526,66 +1093,5 @@ async fn assert_partial_field_search(
         .await?;
     assert_eq!(whole_document.total_hits, 0);
 
-    Ok(())
-}
-
-async fn assert_cell_push_fencing(
-    client: rivetkit::client::Client,
-    mut headers: HeaderMap,
-) -> Result<()> {
-    use norn_cell_rivet::git_actor::RivetCellGovernanceBridge;
-    let store = Arc::new(InMemoryBlobStore::new());
-    let without_slot = GitRepoService::new(
-        Arc::<InMemoryBlobStore>::clone(&store),
-        GitRepoConfig::new("org_acme", "prod", "core"),
-        Arc::new(RivetCellGovernanceBridge::new(client.clone())),
-    );
-    let git = GitRepoService::new(
-        Arc::<InMemoryBlobStore>::clone(&store),
-        GitRepoConfig::new("org_acme", "prod", "core"),
-        Arc::new(ToggleGovernanceBridge {
-            cell: Some(RivetCellGovernanceBridge::new(client)),
-            ..ToggleGovernanceBridge::new(true)
-        }),
-    );
-    let mut old = GitOid::zero(GitHashFormat::Sha1);
-    for (msg, binding) in [
-        (
-            "initial",
-            r#"[{"ref_name":"refs/heads/main","rule":"main-rule"}]"#,
-        ),
-        (
-            "rewrite",
-            r#"[{"ref_name":"refs/heads/main","rule":"main-rule","pr":"merged"}]"#,
-        ),
-    ] {
-        let (blob, tree, commit) = make_git_commit("README", b"data", None, msg)?;
-        let new = commit.oid.clone();
-        let body = make_receive_pack_body(&old, &new, "refs/heads/main", &[blob, tree, commit])?;
-        let before = store.write_count();
-        headers.remove("x-norn-git-bindings");
-        assert!(
-            !git.receive_pack("user:alice", &body, &headers)
-                .await?
-                .applied
-        );
-        headers.insert("x-norn-git-bindings", binding.parse()?);
-        assert!(!git.receive_pack("mallory", &body, &headers).await?.applied);
-        let blocked = without_slot
-            .receive_pack("user:alice", &body, &headers)
-            .await?;
-        assert_eq!(
-            blocked.decision.refusal_code.as_deref(),
-            Some("governance.publication_refused")
-        );
-        assert!(!blocked.applied);
-        assert_eq!(store.write_count(), before);
-        assert!(
-            git.receive_pack("user:alice", &body, &headers)
-                .await?
-                .applied
-        );
-        old = new;
-    }
     Ok(())
 }

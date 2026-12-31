@@ -1047,15 +1047,6 @@ profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "authority"]
 entries = ["POST /v2/search/index CellAuthz Commits", "POST /v2/search/query CellAuthz Reads", "POST /v2/search/compact CellAuthz Commits", "GET /v2/search/manifest CellAuthz Reads"]
 
-[features.repository]
-role = "Authorized repository reader or writer"
-when = "Organization, environment, repository, and requested refs are bound to the caller"
-success = "Fetch, update, or compact only the authorized repository"
-forbid = "Disclosure of unreachable objects, foreign refs, or another repository's data"
-profiles = ["cell", "hosted"]
-layers = ["delivery", "durable"]
-entries = ["GET /git/{org}/{env}/{repo}/info/refs CellAuthz Reads", "POST /git/{org}/{env}/{repo}/git-upload-pack CellAuthz Reads", "POST /git/{org}/{env}/{repo}/git-receive-pack CellAuthz Commits", "POST /git/{org}/{env}/{repo}/compact CellAuthz Commits"]
-
 [features.browser-check]
 role = "Browser pack author or reviewer"
 when = "The artifact set, optional base, and checker context are valid"
@@ -1117,7 +1108,7 @@ success = "Recover committed work, service requests, and retain unfinished work 
 forbid = "Reusing stale authority, acknowledging unflushed work, or losing pending effects on handoff"
 profiles = ["hosted"]
 layers = ["external", "delivery", "derived", "durable"]
-entries = ["actor CellActor.create", "actor CellActor.on_start", "actor CellActor.on_sleep", "actor CellActor.on_fetch_response", "actor CellActor.on_websocket", "actor CellActor.handle", "actor AnalyticsActor.create", "actor AnalyticsActor.on_fetch_response", "actor SearchActor.create", "actor SearchActor.on_fetch_response", "actor GitRepoActor.create", "actor GitRepoActor.on_fetch_response"]
+entries = ["actor CellActor.create", "actor CellActor.on_start", "actor CellActor.on_sleep", "actor CellActor.on_fetch_response", "actor CellActor.on_websocket", "actor CellActor.handle", "actor AnalyticsActor.create", "actor AnalyticsActor.on_fetch_response", "actor SearchActor.create", "actor SearchActor.on_fetch_response"]
 
 [features.screen]
 role = "Authorized Studio operator"
@@ -1163,3 +1154,10 @@ forbid = "Summing unsupported quantities, exposing hidden rows, or presenting a 
 profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "authority", "execution", "simulation"]
 entries = ["sdk query_view", "sdk lookup_view", "sdk query_decision", "sdk evaluate_goal"]
+
+[retired.git-hosting]
+approval = "#949"
+reason = "Norn no longer hosts Git repositories"
+paths = ["crates/norn-cell-rivet/src/git_actor.rs", "crates/norn-git-lake"]
+features = ["repository"]
+entries = ["GET /git/{org}/{env}/{repo}/info/refs CellAuthz Reads", "POST /git/{org}/{env}/{repo}/compact CellAuthz Commits", "POST /git/{org}/{env}/{repo}/git-receive-pack CellAuthz Commits", "POST /git/{org}/{env}/{repo}/git-upload-pack CellAuthz Reads", "actor GitRepoActor.create", "actor GitRepoActor.on_fetch_response"]

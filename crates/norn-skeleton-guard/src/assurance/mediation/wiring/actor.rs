@@ -169,7 +169,7 @@ fn binds_disclosed_record(file: &syn::File) -> bool {
             "{PROJECTIONS}?orgId={}&environmentId={}",
             scope.org_id, scope.environment_id
         );
-        let auth = crate::git_actor::build_governance_headers(headers, scope);
+        let auth = build_governance_headers(headers, scope);
         let scope_key = scope.key();
         let candidates: Vec<_> = latest
             .into_iter()

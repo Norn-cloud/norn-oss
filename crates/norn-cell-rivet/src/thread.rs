@@ -1,7 +1,6 @@
-use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use norn_api::CellRuntime;
@@ -30,38 +29,6 @@ impl Slot {
     pub fn open_engine(&self) -> RivetEngine {
         RivetEngine::new(self.db.clone(), self.handle.clone())
     }
-}
-
-type LocalSlots = BTreeMap<String, Weak<Mutex<Slot>>>;
-
-fn local_slots() -> &'static std::sync::Mutex<LocalSlots> {
-    static SLOTS: OnceLock<std::sync::Mutex<LocalSlots>> = OnceLock::new();
-    SLOTS.get_or_init(std::sync::Mutex::default)
-}
-
-pub(crate) async fn lock_for_publication(
-    scope: &norn_api::scope::CellScope,
-    check: impl FnOnce(&CellRuntime<RivetEngine>) -> bool + Send + 'static,
-) -> Option<tokio::sync::OwnedMutexGuard<Slot>> {
-    let slot = local_slots()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&scope.key())
-        .and_then(Weak::upgrade)?;
-    let guard = slot.lock_owned().await;
-    if guard.runtime.as_ref()?.scope() != scope {
-        return None;
-    }
-    let permit = Arc::clone(global_workers()).acquire_owned().await.ok()?;
-    tokio::task::spawn_blocking(move || {
-        let _worker = permit;
-        let runtime = guard.runtime.as_ref()?;
-        let _advanced = runtime.advance_clock_to(crate::actor::now_ms());
-        check(runtime).then_some(guard)
-    })
-    .await
-    .ok()
-    .flatten()
 }
 
 fn global_workers() -> &'static Arc<Semaphore> {
@@ -214,7 +181,6 @@ impl CellThread {
             .acquire_owned()
             .await
             .map_err(|_closed| CellGone::Stopped)?;
-        let owner = Arc::downgrade(&self.slot);
         let prover = (
             Arc::downgrade(&self.slot),
             Arc::clone(&self.proving),
@@ -244,10 +210,6 @@ impl CellThread {
                         tracing::warn!("{line}");
                     }
                 }
-                local_slots()
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(runtime.scope().key(), owner);
             }
             if slot
                 .runtime
@@ -269,16 +231,9 @@ impl CellThread {
 
     #[doc = "`pub async fn evict_and_shrink(&self, _handed: &HandedOver)`"]
     pub async fn evict_and_shrink(&self, _handed: &HandedOver) {
-        let owner = Arc::downgrade(&self.slot);
         let _ignored = self
             .call(move |slot| {
                 if let Some(runtime) = slot.runtime.take() {
-                    let mut slots = local_slots().lock().unwrap_or_else(PoisonError::into_inner);
-                    let key = runtime.scope().key();
-                    if slots.get(&key).is_some_and(|weak| weak.ptr_eq(&owner)) {
-                        slots.remove(&key);
-                    }
-                    drop(slots);
                     runtime.shrink_memory();
                     drop(runtime);
                 }

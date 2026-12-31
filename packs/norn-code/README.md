@@ -56,9 +56,9 @@ Typed separation-of-duties declarations verified at admission:
 5. `independentActor` on `code.unlock_branch` (`resource: code.BranchRule`, `binding: "rule"`, `actorFields: ["created_by"]`): restoring authority (`locked` -> `active`) requires an actor independent of the rule creator.
 6. `emergencyStop` on `code.close_own_pull_request` and `code.close_pull_request` (`resource: code.PullRequest`, `binding: "pr"`, `lifecycle: "status"`): terminal cancellation (`draft` | `open` | `approved` -> `closed`).
 
-## `GitRepoActor` <-> `CellActor` Integration Contract (`code.judge_git_push` / `code.judge_direct_git_push`)
+## Contract for an external Git host (`code.judge_git_push` / `code.judge_direct_git_push`)
 
-This section specifies the required host-adapter contract for evaluating Git ref updates against `CellActor` `/v2/actions` before staging pack layers or advancing Git refs during `git-receive-pack`:
+Norn does not host Git repositories. An external Git host that uses this pack has to ask the cell through `/v2/actions` before it stores pushed objects or moves a ref:
 
 - **PR-protected branches (`code.judge_git_push`)**:
   - **Bindings (`ids`)**: `repo` (`code.Repository`), `rule` (`code.BranchRule`, unique per `(repo_id, ref_name)`), `pr` (`code.PullRequest`).
@@ -73,5 +73,5 @@ This section specifies the required host-adapter contract for evaluating Git ref
 - **Refusal audit logging**:
   - Use `code.record_push_refusal` (binds `repo`, records `pull_request_id: null`) for standalone push refusals and `code.record_pr_push_refusal` (binds `repo` and `pr`, verifying `pr.repo.id === repo.id`) for PR-associated push refusals.
 - **Outcome mapping**:
-  - **Commit**: `CellActor` commits the immutable `code.PushReceipt` (`verdict: "allowed"`) and returns its commit receipt hash -> `PushPolicyDecision::allow(Some(receipt_hash))`.
-  - **Refusal**: `CellActor` returns a structured `norn/refusal@2` refusal -> `PushPolicyDecision::deny(refusal_code, reason)`.
+  - **Commit**: the cell commits the immutable `code.PushReceipt` (`verdict: "allowed"`) and returns its commit receipt hash. The host may then move the ref.
+  - **Refusal**: the cell returns a structured `norn/refusal@2` refusal. The host refuses the push with its code and reason.

@@ -359,8 +359,7 @@ pub(crate) fn holds(value: &Value, wanted: i64) -> bool {
 
 const DEFINING: [&str; 3] = ["/definitions ", "/v1/defs", "/v1/labels"];
 const FIXED: &str = "/v1/openapi.json";
-const OUTSIDE_THIS_RUNTIME: [&str; 7] = [
-    "/git/",
+const OUTSIDE_THIS_RUNTIME: [&str; 6] = [
     "/v1/drive/",
     "/v1/guest/",
     "/v1/subscribe",
@@ -450,9 +449,6 @@ fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<
                 ("{viewId}", "treasury.all"),
                 ("{goalId}", "treasury.balance_goal"),
                 ("{actionId}", "treasury.disburse"),
-                ("{org}", "org_demo"),
-                ("{env}", "dev"),
-                ("{repo}", "main"),
                 ("{id}", "v1"),
             ]
             .into_iter()

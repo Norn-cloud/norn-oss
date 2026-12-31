@@ -17,11 +17,10 @@ operator choice.
 | `NORN_ANALYTICS_ENABLED=true` | Analytics | `/v2/analytics/` |
 | `NORN_SEARCH_ENABLED=true` | Search | `/v2/search/` |
 | `NORN_AGENTS_ENABLED=true` | Agent | `/v2/agents/` |
-| `NORN_GIT_HOSTING_ENABLED=true` | Git repository | `/git/` |
 
 Each switch accepts only true or false. An omitted switch is off. A disabled
 route returns 404 before scope parsing or actor lookup. Enabling one service
-leaves the others off. Only Git hosting installs the Git governance bridge.
+leaves the others off.
 
 **Upgrading an existing runner** requires setting the corresponding switches
 for any search or analytics endpoints you want to keep. A lake directory alone
@@ -66,24 +65,6 @@ already due is ready at once. Workers claim ready
 work with their current credentials. No credentials are persisted. Proposals
 remain in the actor ledger until separately reviewed. Recording a proposal
 never publishes it to a room or merges a fork.
-
-When enabled, Git requires a readable, unarchived `code.Repository` and the admitted
-`norn-code` pack. Pushes require member, admin or owner. Supply one binding
-per updated ref with Git's `http.extraHeader` option, for example
-
-```sh
-git -c 'http.extraHeader=x-norn-git-bindings: [{"ref_name":"refs/heads/main","rule":"rule-1","pr":"pr-1"}]' push origin main
-```
-
-Omit `pr` only for a direct push. The cell checks the rule against the repo
-and ref, and checks a supplied merged PR against the proposed head. The server
-computes ancestry. All refs must pass preflight and return matching committed
-judgments before any pack is staged. For pushes, place the repository actor
-and its owning cell on the same runner. The runner repeats every preflight
-under the cell worker lock and holds it through the manifest update. If the
-cell has moved or gone to sleep, the push fails closed. Judgment receipts
-record policy decisions.
-A later refusal or manifest conflict can still prevent the batch from landing.
 
 ## Opening a cell
 

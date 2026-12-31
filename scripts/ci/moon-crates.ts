@@ -52,7 +52,7 @@ export const CRATE_FILE_GROUPS: Readonly<Record<string, FileGroupSpec>> = {
     roots: [
       "norn-canonical", "norn-ir", "norn-cert", "norn-core", "norn-expr", "norn-checker",
       "norn-datalog", "norn-authz", "norn-kernel", "norn-builtins", "norn-projections", "norn-linkage",
-      "norn-api", "norn-cell", "norn-git-lake", "norn-checker-wasm", "norn-cell-wasm",
+      "norn-api", "norn-cell", "norn-checker-wasm", "norn-cell-wasm",
     ],
     includeRootDev: false,
     extra: [],
@@ -92,7 +92,7 @@ export const CRATE_FILE_GROUPS: Readonly<Record<string, FileGroupSpec>> = {
     extra: [],
   },
   "crates-rivet": {
-    roots: ["norn-api", "norn-cell", "norn-git-lake"],
+    roots: ["norn-api", "norn-cell"],
     includeRootDev: false,
     extra: [
       "/crates/norn-cell-rivet/**/*",

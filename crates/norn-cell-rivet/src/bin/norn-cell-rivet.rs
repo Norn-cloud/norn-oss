@@ -9,10 +9,9 @@ use norn_api::http_server::install_post_quantum_tls_provider;
 use norn_cell_rivet::actor::{install_live_updates, install_resolver};
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
-use norn_cell_rivet::git_actor::{RivetCellGovernanceBridge, install_governance_bridge};
 use norn_cell_rivet::readiness::Probe;
 use norn_cell_rivet::router::{Router, app};
-use norn_cell_rivet::services::{GitHosting, StorageServices, switch};
+use norn_cell_rivet::services::{StorageServices, switch};
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
 
@@ -93,9 +92,6 @@ async fn main() -> Result<()> {
         norn_cell_rivet::access::install(resolver, client.clone(), services)?;
         let store = LocalFsBlobStore::open(dir.clone()).context("open NORN_LAKE_DIR")?;
         install_blob_store(Arc::new(store))?;
-        if services.git == GitHosting::Governed {
-            install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
-        }
     }
     let live_updates = switch(
         "NORN_LIVE_UPDATES_ENABLED",

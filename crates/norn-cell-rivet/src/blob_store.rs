@@ -196,15 +196,6 @@ pub struct InMemoryBlobStore {
 
 impl InMemoryBlobStore {
     #[must_use]
-    #[doc = "`pub fn write_count(&self) -> u64`"]
-    pub fn write_count(&self) -> u64 {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .next_version
-    }
-
-    #[must_use]
     #[doc = "`pub fn new() -> Self`"]
     pub fn new() -> Self {
         Self::default()
@@ -992,7 +983,7 @@ impl DisposableByteCache {
         self.put_block_verified(BlockKey::whole(key, expected_sha256), bytes)
     }
 
-    pub(crate) fn put_block_verified(&self, key: BlockKey, bytes: &[u8]) -> Result<(), BlobError> {
+    fn put_block_verified(&self, key: BlockKey, bytes: &[u8]) -> Result<(), BlobError> {
         if sha256_hex(bytes) != key.digest.as_ref() {
             return Err(BlobError::Internal(format!(
                 "cache insert digest mismatch for `{}`",
@@ -1139,44 +1130,6 @@ pub(crate) fn parse_tenant_actor_key(
         org_id,
         environment_id,
     })
-}
-
-pub(crate) fn parse_repo_actor_key(
-    key: &rivetkit::ActorKey,
-) -> Result<(norn_api::scope::CellScope, String), String> {
-    let parts = collect_actor_key_parts(key)?;
-    let (org_id, environment_id, repo_id) = match parts.as_slice() {
-        [combined] => {
-            let mut split = combined.split('/');
-            let Some(org) = split.next() else {
-                return Err("git actor key missing org_id".to_owned());
-            };
-            let Some(env) = split.next() else {
-                return Err("git actor key missing environment_id".to_owned());
-            };
-            let Some(repo) = split.next() else {
-                return Err("git actor key missing repo_id".to_owned());
-            };
-            if split.next().is_some() {
-                return Err(format!(
-                    "unexpected extra segments in git actor key `{combined}`"
-                ));
-            }
-            (org.to_owned(), env.to_owned(), repo.to_owned())
-        }
-        [org, env, repo] => (org.clone(), env.clone(), repo.clone()),
-        _ => return Err("git actor key must have format `{org}/{env}/{repo}`".to_owned()),
-    };
-    validate_safe_segment("org_id", &org_id).map_err(|err| err.to_string())?;
-    validate_safe_segment("environment_id", &environment_id).map_err(|err| err.to_string())?;
-    validate_safe_segment("repo_id", &repo_id).map_err(|err| err.to_string())?;
-    Ok((
-        norn_api::scope::CellScope {
-            org_id,
-            environment_id,
-        },
-        repo_id,
-    ))
 }
 
 fn collect_actor_key_parts(key: &rivetkit::ActorKey) -> Result<Vec<String>, String> {

@@ -464,34 +464,6 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
         authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
     },
-    RouteMeta {
-        method: "GET",
-        template: "/git/{org}/{env}/{repo}/info/refs",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Reads,
-    },
-    RouteMeta {
-        method: "POST",
-        template: "/git/{org}/{env}/{repo}/git-upload-pack",
-        max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Reads,
-    },
-    RouteMeta {
-        method: "POST",
-        template: "/git/{org}/{env}/{repo}/git-receive-pack",
-        max_body_bytes: DISAGGREGATED_BULK_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Commits,
-    },
-    RouteMeta {
-        method: "POST",
-        template: "/git/{org}/{env}/{repo}/compact",
-        max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Commits,
-    },
 ];
 
 #[must_use]

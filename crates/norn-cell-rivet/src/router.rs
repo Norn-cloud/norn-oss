@@ -16,7 +16,6 @@ use serde_json::json;
 use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key, live_updates};
 use crate::agent_actor::AGENT_ACTOR;
 use crate::analytics_actor::ANALYTICS_ACTOR;
-use crate::git_actor::{GIT_REPO_ACTOR, git_repo_key};
 use crate::live_route::{Asked, Opening, asked, relay};
 use crate::search_actor::SEARCH_ACTOR;
 use crate::services::{ActorKind, StorageServices};
@@ -33,13 +32,6 @@ pub enum RouteTarget {
     Search(CellScope),
     #[doc = "`Agent(CellScope)`"]
     Agent(CellScope),
-    #[doc = "`GitRepo`"]
-    GitRepo {
-        #[doc = "`scope: CellScope`"]
-        scope: CellScope,
-        #[doc = "`repo_id: String`"]
-        repo_id: String,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +59,6 @@ pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteE
         ActorKind::Search => RouteTarget::Search,
         ActorKind::Analytics => RouteTarget::Analytics,
         ActorKind::Agent => RouteTarget::Agent,
-        ActorKind::Git => return parse_git_route_target(path),
     };
     let scope = resolve_scope(query).map_err(|message| RouteError {
         code: "request.invalid",
@@ -399,64 +390,7 @@ fn resolve_actor_dispatch(
         RouteTarget::Analytics(scope) => (ANALYTICS_ACTOR, cell_key(scope), scope.clone(), limit),
         RouteTarget::Agent(scope) => (AGENT_ACTOR, cell_key(scope), scope.clone(), limit),
         RouteTarget::Search(scope) => (SEARCH_ACTOR, cell_key(scope), scope.clone(), limit),
-        RouteTarget::GitRepo { scope, repo_id } => (
-            GIT_REPO_ACTOR,
-            git_repo_key(scope, repo_id),
-            scope.clone(),
-            limit,
-        ),
     }
-}
-
-fn parse_git_route_target(path: &str) -> Result<RouteTarget, RouteError> {
-    validate_route_path(path)?;
-    let Some(tail) = path.strip_prefix("/git/") else {
-        return Err(RouteError {
-            code: "route.invalid_git_path",
-            message: "git routes must use /git/{org}/{env}/{repo}/...".to_owned(),
-        });
-    };
-    let mut segments = tail.split('/');
-    let (Some(org), Some(env), Some(repo)) = (segments.next(), segments.next(), segments.next())
-    else {
-        return Err(RouteError {
-            code: "route.invalid_git_path",
-            message: "git routes require /{org}/{env}/{repo} path segments".to_owned(),
-        });
-    };
-    if !safe_route_segment(org, 128) {
-        return Err(RouteError {
-            code: "route.invalid_scope",
-            message: format!("invalid git org segment `{org}`"),
-        });
-    }
-    if !safe_route_segment(env, 64) {
-        return Err(RouteError {
-            code: "route.invalid_scope",
-            message: format!("invalid git environment segment `{env}`"),
-        });
-    }
-    if !safe_route_segment(repo, 128) {
-        return Err(RouteError {
-            code: "route.invalid_repo",
-            message: format!("invalid git repo segment `{repo}`"),
-        });
-    }
-    for extra in segments {
-        if extra.is_empty() || extra == "." || extra == ".." {
-            return Err(RouteError {
-                code: "route.invalid_path",
-                message: format!("disallowed path segment in `{path}`"),
-            });
-        }
-    }
-    Ok(RouteTarget::GitRepo {
-        scope: CellScope {
-            org_id: org.to_owned(),
-            environment_id: env.to_owned(),
-        },
-        repo_id: repo.to_owned(),
-    })
 }
 
 fn arrives_unchanged(path: &str) -> bool {
