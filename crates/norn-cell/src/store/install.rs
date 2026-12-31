@@ -63,6 +63,11 @@ impl<E: SqlEngine> HostStore<E> {
         self.conn
             .read_snapshot(|| DefinitionSnapshot::capture(&self.conn, &self.model, context))
     }
+
+    pub fn snapshot_holds(&self, snapshot: &DefinitionSnapshot) -> Result<bool, CellError> {
+        let now = self.definition_snapshot(&snapshot.context)?;
+        Ok(now == *snapshot)
+    }
 }
 
 pub fn readable_dates(artifacts: &[ArtifactEnvelope]) -> Result<(), CellError> {

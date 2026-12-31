@@ -711,9 +711,9 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
     plan: &MigrationPlan,
     added: &dyn AddedDefaults,
 ) -> Result<(), CellError> {
-    let drop_tbl = |name: &str| {
-        engine.execute_batch(&format!("DROP TABLE IF EXISTS {}", quote_identifier(name)))
-    };
+    let run = |sql: String| engine.execute_batch(&sql);
+    let drop_tbl = |name: &str| run(format!("DROP TABLE IF EXISTS {}", quote_identifier(name)));
+    run(crate::identity::forget_other_rules(candidate)?)?;
     for t in &previous.schema().link_tables {
         if candidate
             .schema()
