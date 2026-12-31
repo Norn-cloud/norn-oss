@@ -102,7 +102,7 @@ fn switching(stored: &Path, switch: Option<Switch>) -> Result<Counted, Failure> 
     Ok((runtime, reads))
 }
 
-fn answered<E: SqlEngine>(
+pub(crate) fn answered<E: SqlEngine>(
     runtime: &CellRuntime<E>,
     verb: &str,
     artifacts: &[Value],
@@ -143,7 +143,7 @@ fn asked_and_told(
     }
 }
 
-fn documents() -> Result<Vec<Value>, Failure> {
+pub(crate) fn documents() -> Result<Vec<Value>, Failure> {
     Ok(serde_json::from_str(include_str!(
         "fixtures/later_markings.json"
     ))?)
@@ -167,7 +167,7 @@ fn named<'a>(documents: &'a [Value], id: &str) -> Result<&'a Value, Failure> {
     Ok(found.ok_or("no such document")?)
 }
 
-fn installed(stored: &Path, sets: &[Vec<Value>]) -> Result<(), Failure> {
+pub(crate) fn installed(stored: &Path, sets: &[Vec<Value>]) -> Result<(), Failure> {
     let mut store = kept(stored)?;
     let head = store.read().head_commit_seq()?;
     for (set, tick) in sets.iter().zip(head.saturating_mul(10)..) {
@@ -184,7 +184,7 @@ fn installed(stored: &Path, sets: &[Vec<Value>]) -> Result<(), Failure> {
     Ok(())
 }
 
-fn card_saved_and_removed(stored: &Path) -> Result<(), Failure> {
+pub(crate) fn card_saved_and_removed(stored: &Path) -> Result<(), Failure> {
     let saved = put_row(
         "sample.Card",
         "c1",
@@ -362,7 +362,7 @@ fn a_plan_after_a_save_looks_at_the_new_records_only() -> Result<(), Failure> {
     Ok(())
 }
 
-fn more(held: &[Value], number: usize) -> Result<Vec<Value>, Failure> {
+pub(crate) fn more(held: &[Value], number: usize) -> Result<Vec<Value>, Failure> {
     let mut held = held.to_vec();
     let carded = named(&held, "sample.Carded.entity")?;
     let added = renamed(carded, "Carded", &format!("More{number}"))?;
