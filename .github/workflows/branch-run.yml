@@ -1,58 +1,30 @@
-name: Branch run
-run-name: one test ${{ inputs.package }} ${{ inputs.filter }} ${{ inputs.sha }}
+run-name: trial cases ${{ inputs.part }}
 on:
   workflow_dispatch:
     inputs:
-      sha:
-        description: Full pushed commit to test
+      part:
+        description: Name of this part
         type: string
         required: true
-      package:
-        description: Crate to test
-        type: string
-        default: norn-cell
-      target:
-        description: Test target of the crate, or lib for its unit tests
-        type: string
-        default: suites
-      filter:
-        description: Part of the test name, such as a module
+      list:
+        description: Cases as name=commit=test filter, separated by spaces
         type: string
         required: true
-      features:
-        description: Cargo features to turn on, separated by commas
-        type: string
-        default: ""
-      cases:
-        description: Number of cases each property test draws, or empty for its own number
-        type: string
-        default: ""
-      seed:
-        description: Seed for the drawn cases, or empty for the usual ones
-        type: string
-        default: ""
 permissions: {}
 concurrency:
-  group: one-test-${{ inputs.sha }}-${{ inputs.package }}-${{ inputs.target }}-${{ inputs.filter }}-${{ inputs.features }}-${{ inputs.cases }}-${{ inputs.seed }}
+  group: trial-cases-${{ inputs.part }}
   cancel-in-progress: true
 jobs:
   run:
-    name: one test
-    if: ${{ inputs.target != 'kernel_trace' && inputs.target != 'generated' && inputs.target != 'doc' && inputs.target != 'disk' && inputs.target != 'features' }}
+    name: trial cases
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.cases != '' && 90 || 45 }}
+    timeout-minutes: 180
     permissions:
-      contents: read # Check out the commit.
+      contents: read # Check out the commits.
     env:
-      SHA: ${{ inputs.sha }}
-      PACKAGE: ${{ inputs.package }}
-      TARGET: ${{ inputs.target }}
-      FILTER: ${{ inputs.filter }}
-      FEATURES: ${{ inputs.features }}
-      CASES: ${{ inputs.cases }}
-      SEED: ${{ inputs.seed }}
+      LIST: ${{ inputs.list }}
       RUSTUP_TOOLCHAIN: 1.100.0
-      CARGO_INCREMENTAL: "0"
+      CARGO_INCREMENTAL: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_TERM_COLOR: never
@@ -60,324 +32,23 @@ jobs:
       - name: Check the request
         run: |
           set -euo pipefail
-          [[ $SHA =~ ^[0-9a-f]{40}$ ]]
-          [[ $PACKAGE =~ ^[a-z][a-z0-9-]*$ ]]
-          [[ $TARGET =~ ^[a-z][a-z0-9_-]*$ ]]
-          [[ $FILTER =~ ^[A-Za-z0-9_:]+$ ]]
-          [[ -z $FEATURES || $FEATURES =~ ^[a-z][a-z0-9,-]*$ ]]
-          [[ -z $CASES || $CASES =~ ^[1-9][0-9]{0,4}$ ]]
-          [[ -z $SEED || $SEED =~ ^[1-9][0-9]{0,8}$ ]]
+          for item in $LIST; do [[ $item =~ ^[a-z0-9-]+=[0-9a-f]{40}=[A-Za-z0-9_:]+$ ]]; done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.sha }}
+          fetch-depth: 1
           persist-credentials: false
-      - name: Lint, document and test the hosted cell crate
-        if: ${{ inputs.package == 'norn-cell-rivet' }}
-        working-directory: crates/norn-cell-rivet
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo doc --locked --no-deps
-          cargo test --locked
-      - name: Run the matching tests
-        if: ${{ inputs.package != 'norn-cell-rivet' }}
+      - name: Run the cases
         run: |
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          target=(--test "$TARGET")
-          if [[ $TARGET == lib ]]; then target=(--lib); fi
-          if [[ $TARGET == bins ]]; then target=(--bins); fi
-          if [[ -n $FEATURES ]]; then target+=(--features "$FEATURES"); fi
-          if [[ -n $CASES ]]; then export HEGEL_TEST_CASES="$CASES"; fi
-          if [[ -n $SEED ]]; then export HEGEL_SEED="$SEED"; fi
-          if [[ $PACKAGE == norn-skeleton-guard ]]; then
-            cd crates/norn-skeleton-guard
-          fi
-          cargo test --locked -p "$PACKAGE" "${target[@]}" -- "$FILTER" 2>&1 | tee "$RUNNER_TEMP/log"
-          grep -qE '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/log" || { echo "No test matches $FILTER"; exit 1; }
-          if [[ $PACKAGE == norn-skeleton-guard ]]; then
-            rustup component add clippy rustfmt --toolchain "$RUSTUP_TOOLCHAIN"
-            cargo fmt --check
-            cargo clippy --locked --all-targets -- -D warnings
-          fi
-  doc:
-    name: documentation
-    if: ${{ inputs.target == 'doc' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read # Check out the commit.
-    env:
-      SHA: ${{ inputs.sha }}
-      RUSTUP_TOOLCHAIN: 1.100.0
-      RUSTDOCFLAGS: -D warnings
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_TERM_COLOR: never
-    steps:
-      - name: Check the request
-        run: '[[ $SHA =~ ^[0-9a-f]{40}$ ]]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.sha }}
-          persist-credentials: false
-      - name: Document the workspace
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          cargo doc --locked --workspace --no-deps
-  features:
-    name: packages and features
-    if: ${{ inputs.target == 'features' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read # Check out the commit.
-    env:
-      SHA: ${{ inputs.sha }}
-      RUSTUP_TOOLCHAIN: 1.100.0
-      CARGO_TERM_COLOR: never
-      SELECTED: norn-api norn-authoring norn-authz norn-builtins norn-canonical norn-cell norn-cell-wasm norn-cert norn-checker norn-checker-wasm norn-cli norn-core norn-datalog norn-expr norn-ir norn-kernel norn-match norn-mc norn-olap-datafusion norn-projections norn-testkit norn-tests-core norn-tests-runtime norn-ui-checker
-    steps:
-      - name: Check the request
-        run: '[[ $SHA =~ ^[0-9a-f]{40}$ ]]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.sha }}
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-          no-cache: true
-      - name: Install the script packages
-        working-directory: tools/norn-ts
-        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
-      - name: Compare the packages and features of both sets
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          list() {
-            NORN_CI_CRATES="$2" bun scripts/ci/affected.ts cargo-args --shard shard-2 > "$RUNNER_TEMP/$1.args"
-            mapfile -t args < "$RUNNER_TEMP/$1.args"
-            echo "$1: ${args[*]}"
-            cargo tree --locked "${args[@]}" -e normal,build,dev --prefix none -f '{p} [{f}]' > "$RUNNER_TEMP/$1.tree"
-            sed -E 's/ \(\*\)$//' "$RUNNER_TEMP/$1.tree" | sort -u > "$RUNNER_TEMP/$1.txt"
-            echo "$1: $(grep -c . "$RUNNER_TEMP/$1.txt") packages with features, $(cut -d ' ' -f 1,2 "$RUNNER_TEMP/$1.txt" | sort -u | grep -c .) packages"
-          }
-          list selected "$SELECTED"
-          list whole ""
-          [[ -s $RUNNER_TEMP/selected.txt && -s $RUNNER_TEMP/whole.txt ]]
-          echo "DIFFERENCE, < only selected, > only whole"
-          diff "$RUNNER_TEMP/selected.txt" "$RUNNER_TEMP/whole.txt" || [[ $? == 1 ]]
-          echo "END"
-  disk:
-    name: disk ${{ matrix.order }} ${{ matrix.round }}
-    if: ${{ inputs.target == 'disk' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        order: [remove, keep]
-        round: [1, 2, 3]
-    permissions:
-      contents: read # Check out the commit.
-    env:
-      SHA: ${{ inputs.sha }}
-      ORDER: ${{ matrix.order }}
-      RUSTUP_TOOLCHAIN: 1.100.0
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_TERM_COLOR: never
-    steps:
-      - name: Check the request
-        run: '[[ $SHA =~ ^[0-9a-f]{40}$ ]]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.sha }}
-          persist-credentials: false
-      - name: Build the tests
-        run: |
-          set -euo pipefail
-          lscpu | grep -E 'Model name|^CPU\(s\)|MHz|L3'
-          df -h /
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          cargo test --locked --no-run -p norn-api --features native,datafusion,http-server
-      - name: Time the tests twice before and twice after
-        run: |
-          set -euo pipefail
-          timed() {
-            sync
-            local from=$(date +%s%3N)
-            cargo test --locked -p norn-api --features native,datafusion,http-server --lib --test suites > "$RUNNER_TEMP/log" 2>&1 || { tail -60 "$RUNNER_TEMP/log"; exit 1; }
-            echo "TIMED $ORDER $1 $(( $(date +%s%3N) - from )) ms $(grep -c '^test .* ok$' "$RUNNER_TEMP/log") tests"
-          }
-          timed warmup
-          timed before-1
-          timed before-2
-          if [[ $ORDER == remove ]]; then
-            from=$(date +%s)
-            sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-            echo "removed in $(( $(date +%s) - from )) s"
-          else
-            sleep 90
-          fi
-          df -h /
-          timed after-1
-          timed after-2
-  trace:
-    name: kernel trace
-    if: ${{ inputs.target == 'kernel_trace' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read # Check out the commit.
-    env:
-      SHA: ${{ inputs.sha }}
-      RUSTUP_TOOLCHAIN: 1.100.0
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_TERM_COLOR: never
-      RUSTFLAGS: --cfg kernel_trace
-    steps:
-      - name: Check the request
-        run: '[[ $SHA =~ ^[0-9a-f]{40}$ ]]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.sha }}
-          persist-credentials: false
-      - name: Install pinned Spock
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/spock"
-          mkdir "$dir"
-          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.20.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
-          echo "1a340d6e62b2861c67018a0dba00c7e1afe1aaca6a65d5e81927e3b14e1d0151  $dir/spock.tgz" | sha256sum -c -
-          tar -xzf "$dir/spock.tgz" -C "$dir" spock
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - name: Replay approval and definition changes against their models
-        run: |
-          set -euo pipefail
-          cat > "$RUNNER_TEMP/trace.mjs" <<'SCRIPT'
-          import assert from "node:assert/strict"
-          import { spawnSync } from "node:child_process"
-          import { join } from "node:path"
-          const spock = process.argv[2]
-          const run = (bin, args, input, cwd) => {
-            const result = spawnSync(bin, args, { cwd, input, encoding: "utf8", maxBuffer: 64 << 20 })
-            if (result.error) throw result.error
-            assert.equal(result.status, 0, [bin, ...args, result.stderr.slice(-6000), result.stdout.slice(-3000)].join("\n"))
-            return result.stdout.trim()
-          }
-          const DRIVERS = [
-            { pkg: "norn-kernel", target: ["--test", "suites"], test: "action_commit::approval_trace::trace_approval", model: "approval", all: true,
-              paths: [["grant", "retry"], ["grant", "rewrite", "retry", "renew", "retry"]] },
-            { pkg: "norn-cell", target: ["--lib"], test: "suites::markings::migration_trace::trace_migration", model: "visibility", all: false,
-              paths: [["populate", "add"], ["add", "populate", "widen", "tighten"], ["add", "widen", "populate", "tighten"], ["add", "widen", "tighten"], ["add", "tighten", "add"]] },
-          ]
-          let failed = 0
-          for (const { pkg, target, test, model, all, paths } of DRIVERS) {
-            try {
-              const built = run("cargo", ["test", "--locked", "--no-run", "--message-format=json-render-diagnostics", "-p", pkg, ...target])
-              const files = built.split("\n").map(line => JSON.parse(line)).filter(m => m.executable && m.profile.test).map(m => m.executable)
-              assert.equal(files.length, 1)
-              for (const path of paths) {
-                const steps = path.map(action => ({ action, args: [] }))
-                const input = [{ action: "init", args: [] }, ...steps].map(s => JSON.stringify(s)).join("\n") + "\n"
-                const text = run(files[0], [test, "--exact", "--nocapture", "--test-threads=1"], input, join(process.cwd(), "crates", pkg))
-                assert.match(text, /test result: ok\. 1 passed; 0 failed; 0 ignored/)
-                const states = text.split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line))
-                assert.equal(states.length, path.length + 1)
-                const lines = states.map((state, i) => JSON.stringify({ ...steps[i - 1], state })).join("\n") + "\n"
-                const report = JSON.parse(run(spock, ["trace", `verification/kernel-v2/models/${model}.spock`, "-", "--model", model, "--json",
-                  ...(all ? ["--require-all-fields"] : []), "--require-actions", [...new Set(path)].join(",")], lines))
-                assert.equal(report.outcome.kind, "matches", JSON.stringify(report))
-                assert.equal(report.matched, states.length)
-                console.log("matches", test, path.join(" "), JSON.stringify(states.at(-1)))
-              }
-            } catch (error) {
-              failed += 1
-              console.log("FAILED", test, String(error?.message ?? error).slice(0, 8000))
-            }
-          }
-          process.exit(failed)
-          SCRIPT
-          node "$RUNNER_TEMP/trace.mjs" "$RUNNER_TEMP/spock/spock"
-      - name: Replay kernel and host observations against Spock
-        if: ${{ !cancelled() }}
-        run: node verification/kernel-v2/conformance.mjs "$RUNNER_TEMP/spock/spock"
-  generated:
-    name: generated files
-    if: ${{ inputs.target == 'generated' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read # Check out the commit.
-    env:
-      SHA: ${{ inputs.sha }}
-      RUSTUP_TOOLCHAIN: 1.100.0
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_TERM_COLOR: never
-    steps:
-      - name: Check the request
-        run: '[[ $SHA =~ ^[0-9a-f]{40}$ ]]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.sha }}
-          persist-credentials: false
-      - name: Write the schemas and the CLI contract again
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          NORN_IR_UPDATE_PAYLOAD_SCHEMAS=1 cargo test --locked -p norn-ir --test suites -- schema_is_checked_in_and_current schemas_are_checked_in_and_current
-          cp crates/norn-ir/schema/artifact_envelope.schema.json sdks/openapi/norn-ir.schemas.json
-          NORN_BLESS=1 cargo test --locked -p norn-cli --bins -- the_cli_contract_matches_its_snapshot
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-          no-cache: true
-      - name: Write the API description and its client types again
-        run: |
-          set -euo pipefail
-          cargo run --locked -p norn-cli --bin norn -- openapi > "$RUNNER_TEMP/openapi.json"
-          cp "$RUNNER_TEMP/openapi.json" sdks/openapi/norn-api.openapi.json
-          cd packages/norn-sdk
-          bun install --frozen-lockfile --ignore-scripts --backend copyfile
-          bun run generate
-      - name: Print the envelope schema as the types describe it
-        run: |
-          set -euo pipefail
-          mkdir -p crates/norn-ir/examples "$RUNNER_TEMP/out"
-          cat > crates/norn-ir/examples/print_envelope.rs <<'RUST'
-          fn main() {
-              let schema = schemars::schema_for!(norn_ir::ArtifactEnvelope);
-              print!("{}", norn_canonical::canonical_json_pretty_of(&schema).expect("canonical"));
-          }
-          RUST
-          cargo run --locked -p norn-ir --example print_envelope > "$RUNNER_TEMP/out/artifact_envelope.printed.json"
-          rm crates/norn-ir/examples/print_envelope.rs
-          diff -u crates/norn-ir/schema/artifact_envelope.schema.json "$RUNNER_TEMP/out/artifact_envelope.printed.json" > "$RUNNER_TEMP/out/artifact_envelope.diff" || true
-          wc -l "$RUNNER_TEMP/out/artifact_envelope.diff"
-      - name: Compare the written files with their tests
-        run: |
-          set -euo pipefail
-          cargo test --locked -p norn-ir --test suites -- schema_is_checked_in_and_current schemas_are_checked_in_and_current 2>&1 | tee "$RUNNER_TEMP/log"
-          cargo test --locked -p norn-cli --bins -- the_cli_contract_matches_its_snapshot 2>&1 | tee -a "$RUNNER_TEMP/log"
-          [[ $(grep -cE '^test result: ok\. [1-9]' "$RUNNER_TEMP/log") == 2 ]]
-          git diff --stat
-          git diff --binary > "$RUNNER_TEMP/out/generated.patch"
-          sha256sum "$RUNNER_TEMP/out/generated.patch"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: generated
-          path: ${{ runner.temp }}/out
-          retention-days: 7
-          if-no-files-found: error
+          for item in $LIST; do
+            IFS='=' read -r name sha filter <<< "$item"
+            git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$sha"
+            git checkout -q --force "$sha"
+            package=(-p norn-api --lib --features native,http-server)
+            if [[ $filter == kept_counts* ]]; then package=(-p norn-cell --lib --features native); fi
+            echo "=== CASE $name $sha"
+            code=0
+            timeout 25m cargo test --locked "${package[@]}" -- "$filter" 2>&1 || code=$?
+            echo "=== END $name code $code"
+          done
