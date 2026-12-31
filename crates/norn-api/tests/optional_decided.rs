@@ -33,11 +33,12 @@ enum Reason {
     Unique,
     Computed,
     Overlap,
+    Alone,
     Again,
     Target,
 }
 
-const REASONS: [Reason; 13] = [
+const REASONS: [Reason; 14] = [
     Reason::Nothing,
     Reason::Apart,
     Reason::Judged,
@@ -49,6 +50,7 @@ const REASONS: [Reason; 13] = [
     Reason::Unique,
     Reason::Computed,
     Reason::Overlap,
+    Reason::Alone,
     Reason::Again,
     Reason::Target,
 ];
@@ -61,7 +63,7 @@ impl Reason {
             Self::Named | Self::Shown | Self::Narrower | Self::Unique | Self::Computed => {
                 field == COPIED
             }
-            Self::Requester | Self::State | Self::Again => field == LABEL,
+            Self::Requester | Self::State | Self::Alone | Self::Again => field == LABEL,
         }
     }
 
@@ -78,6 +80,7 @@ impl Reason {
             | Self::State
             | Self::Unique
             | Self::Overlap
+            | Self::Alone
             | Self::Again
             | Self::Target => Written::Kept,
         }
@@ -113,6 +116,8 @@ fn extended(mut documents: Vec<Value>, status: &[&str]) -> Result<Vec<Value>, Fa
     let fields = fields.as_array_mut().ok_or("no fields")?;
     fields.push(json!({"id": "status", "type": {"kind": "text"},
         "constraints": {"nullable": true}, "markings": status}));
+    fields.push(json!({"id": "room", "type": {"kind": "text"},
+        "constraints": {"nullable": true}}));
     fields.push(
         json!({"id": "twin", "type": {"kind": "integer"}, "computed": {
             "params": [], "body": {"result": 0, "lets": [{
@@ -123,6 +128,7 @@ fn extended(mut documents: Vec<Value>, status: &[&str]) -> Result<Vec<Value>, Fa
     );
     let form = found(&mut documents, CASE_ENTITY, FORM)?;
     form["object"]["properties"]["status"] = json!({"type": text});
+    form["object"]["properties"]["room"] = json!({"type": text});
     form["object"]["properties"]["twin"] = json!({"type": whole});
     Ok(documents)
 }
@@ -211,9 +217,14 @@ fn asking(reason: Reason, (guarded, linked): (bool, bool), hidden: bool) -> Resu
     if reason == Reason::Unique {
         form["unique"] = json!([{"binding": "case", "fields": ["copied"]}]);
     }
-    if reason == Reason::Overlap {
+    if matches!(reason, Reason::Overlap | Reason::Alone) {
+        let partition = if reason == Reason::Alone {
+            "room"
+        } else {
+            "copied"
+        };
         form["noOverlap"] = json!([{
-            "binding": "case", "partition": ["copied"], "start": "label", "end": "status"
+            "binding": "case", "partition": [partition], "start": "label", "end": "status"
         }]);
     }
     if reason == Reason::Requester {
@@ -317,6 +328,7 @@ fn a_result_is_marked_by_what_decided_it(value: i64) -> Result<(), Failure> {
                         | Reason::Unique
                         | Reason::Computed
                         | Reason::Overlap
+                        | Reason::Alone
                         | Reason::Again => NO_FIELD,
                     };
                     if reason == Reason::Shown {
@@ -328,7 +340,7 @@ fn a_result_is_marked_by_what_decided_it(value: i64) -> Result<(), Failure> {
                     yard.judged = NO_FIELD;
                     yard.shown_before = SeenRecords::NotGiven;
                     let named = fields.iter().any(|field| reason.reads(*field));
-                    let always = matches!(reason, Reason::Judged | Reason::Overlap);
+                    let always = matches!(reason, Reason::Judged | Reason::Overlap | Reason::Alone);
                     let target = linked && reason == Reason::Target;
                     let decided = named || always || target;
                     if linked && decided {
