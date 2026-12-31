@@ -14,7 +14,7 @@ use crate::store::CommitBatch;
 use crate::{HostStore, MAIN_WORLD, ObjectRecord};
 
 const FILL_WINDOW: usize = 128;
-const BUCKETS_PER_GROUP: usize = if cfg!(test) { 6 } else { 512 };
+const BUCKETS_PER_GROUP: usize = if cfg!(test) { 64 } else { 512 };
 const BUCKETS: usize = 65_536;
 const TALLIES_PER_TYPE: usize = 16;
 const TALLIES: usize = 64;

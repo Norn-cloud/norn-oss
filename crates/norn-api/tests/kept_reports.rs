@@ -139,12 +139,16 @@ fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
     item["payload"]["objectType"]["properties"]
         .as_array_mut()
         .ok_or("no properties")?
-        .push(
+        .extend([
+            json!({"id": "weight", "type": {"kind": "decimal", "scale": 2},
+            "constraints": {"min": "0.00", "max": "1000.00"}}),
             json!({"id": "price", "type": {"kind": "decimal", "scale": 2},
             "constraints": {"nullable": true, "min": "-1000.00", "max": "1000.00"}}),
-        );
+        ]);
     let extension = &mut item["payload"]["extensions"][EXTENSION];
     let price = json!({"kind": "decimal", "scale": 2, "lo": "-1000.00", "hi": "1000.00"});
+    let weight = json!({"kind": "decimal", "scale": 2, "lo": "0.00", "hi": "1000.00"});
+    extension["object"]["properties"]["weight"] = json!({"type": weight});
     extension["object"]["properties"]["price"] =
         json!({"type": {"kind": "option", "inner": price}});
     let views = extension["views"].as_array_mut().ok_or("no views")?;
@@ -173,7 +177,7 @@ fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
     let lowest = column("lowest", &grade, Some("min"), Some("grade"));
     let highest = column("highest", &grade, Some("max"), Some("grade"));
     let middle = column("middle", &mean, Some("avg"), Some("grade"));
-    let average = column("average", &mean, Some("avg"), Some("price"));
+    let average = column("average", &mean, Some("avg"), Some("weight"));
     let prices = column("prices", &sum, Some("sum"), Some("price"));
     let costs = column("costs", &wide, Some("sum"), Some("cost"));
     let cheapest = column("cheapest", &grade, Some("min"), Some("cost"));
@@ -212,6 +216,7 @@ struct Item {
     price: Option<i64>,
     marked: bool,
     tool: bool,
+    weighed: bool,
 }
 
 fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
@@ -228,14 +233,21 @@ fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
                 };
                 RuntimeValue::from(price)
             });
+            let weight = if item.weighed {
+                RuntimeValue::from(format!("{}.5", item.grade))
+            } else {
+                RuntimeValue::Null
+            };
             let label = LABELS.get(item.label).copied().unwrap_or_default();
             let fields = [
                 ("label", label.into()),
                 ("grade", grade.into()),
                 ("cost", item.grade.into()),
                 ("price", price),
+                ("weight", weight),
             ];
-            put_row(if item.tool { TOOL } else { ITEM }, &id, fields)
+            let object_type = if item.tool { TOOL } else { ITEM };
+            put_row(object_type, &id, fields)
         };
         if item.marked {
             rows.push((row(9_i64.saturating_sub(item.grade)), false));
@@ -246,7 +258,7 @@ fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
         ("label", "base".into()),
         ("grade", 0_i64.into()),
         ("cost", 7_i64.into()),
-        ("price", "1.20".into()),
+        ("weight", "1.20".into()),
     ];
     rows.insert(0, (put_row(ITEM, "base", base), false));
     for (tick, (row, marked)) in (1_u64..).zip(rows) {
@@ -334,6 +346,7 @@ fn a_kept_report_tells_what_the_records_tell_and_reads_none(tc: hegel::TestCase)
             price: priced.then(|| tc.draw(crate::ints(0_i64, 9_999))),
             marked: tc.draw(crate::ints(0_u8, 7)) == 0,
             tool: tc.draw(crate::ints(0_u8, 2)) == 0,
+            weighed: tc.draw(crate::ints(0_u8, 7)) != 0,
         })
         .collect();
     let tools = match tc.draw(crate::ints(0_u8, 2)) {

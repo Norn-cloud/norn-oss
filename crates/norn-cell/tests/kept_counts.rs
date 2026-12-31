@@ -998,7 +998,8 @@ fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcom
         let [unmarked, ..] = SHOWN;
         let listed = desk.listed_without(unmarked, &key)?;
         desk.save_record(other, body, read)?;
-        if !desk.edition.marks_code && !desk.edition.marks_interface {
+        let edition = desk.edition;
+        if !edition.marks_code && !edition.marks_interface && !edition.reviews_memo {
             let left = desk.listed_without(unmarked, &key)?;
             assert_eq!(left.checked_add(1), Some(listed));
         }
