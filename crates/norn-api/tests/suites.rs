@@ -75,6 +75,8 @@ mod optional_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod outcome_choice;
 mod read_authority;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+mod retired_drive_store;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal_expected_version;
 #[cfg(not(target_arch = "wasm32"))]

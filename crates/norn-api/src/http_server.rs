@@ -3,12 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
-use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::routing::any;
+use http::{HeaderMap, HeaderValue, StatusCode};
 use norn_cell::engine::SqlEngine;
 #[cfg(test)]
 use norn_kernel::authz::ActorKind;
@@ -733,18 +728,6 @@ fn extract_header_actor(req: &HttpRequest) -> Result<Option<LocalActor>, Refusal
     }
 }
 
-pub(crate) trait WireHost: Send + Sync + 'static {
-    const STRICT_TEXT_HEADERS: bool;
-    const MAX_BODY_BYTES: usize = usize::MAX;
-    fn respond(&self, request: &HttpRequest) -> HttpResponse;
-}
-
-pub(crate) fn wire_router<H: WireHost>(state: Arc<H>) -> Router {
-    Router::new()
-        .fallback(any(axum_dispatch::<H>))
-        .with_state(state)
-}
-
 pub fn validate_reveal_headers(
     method: &str,
     path: &str,
@@ -760,69 +743,6 @@ pub fn validate_reveal_headers(
         }
     }
     Ok(())
-}
-
-async fn axum_dispatch<H: WireHost>(State(state): State<Arc<H>>, request: Request) -> Response {
-    let method = request.method().as_str().to_owned();
-    let path = request.uri().path().to_owned();
-    let query = request.uri().query().unwrap_or_default().to_owned();
-    if let Err(refusal) = validate_reveal_headers(&method, &path, request.headers()) {
-        return into_axum_response(HttpResponse::refusal(&refusal));
-    }
-    let max_body = route_table::http_body_bytes(&method, &path).min(H::MAX_BODY_BYTES);
-    let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (name, value) in request.headers() {
-        if let Ok(text) = value.to_str() {
-            headers
-                .entry(name.as_str().to_ascii_lowercase())
-                .or_default()
-                .push(text.to_owned());
-        } else if H::STRICT_TEXT_HEADERS {
-            return StatusCode::BAD_REQUEST.into_response();
-        }
-    }
-    let body_bytes: Bytes = match axum::body::to_bytes(request.into_body(), max_body).await {
-        Ok(bytes) => bytes,
-        Err(_err) => {
-            let refusal = Refusal::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request.body_too_large",
-                "request body exceeds limit",
-                format!("maximum allowed body is {max_body} bytes"),
-            );
-            return into_axum_response(HttpResponse::refusal(&refusal));
-        }
-    };
-    let Ok(body) = String::from_utf8(Vec::from(body_bytes)) else {
-        return into_axum_response(HttpResponse::refusal(&Refusal::invalid(
-            "request body must be valid UTF-8",
-        )));
-    };
-    let http_req = HttpRequest {
-        method,
-        path,
-        query,
-        headers,
-        body,
-    };
-    let resp = tokio::task::spawn_blocking(move || state.respond(&http_req))
-        .await
-        .unwrap_or_else(|_| HttpResponse::refusal(&Refusal::host("handler panicked")));
-    into_axum_response(resp)
-}
-
-fn into_axum_response(resp: HttpResponse) -> Response {
-    let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let mut header_map = HeaderMap::new();
-    for (k, v) in resp.headers {
-        if let (Ok(name), Ok(val)) = (
-            HeaderName::from_bytes(k.as_bytes()),
-            HeaderValue::from_str(&v),
-        ) {
-            header_map.append(name, val);
-        }
-    }
-    (status, header_map, resp.body).into_response()
 }
 
 #[allow(

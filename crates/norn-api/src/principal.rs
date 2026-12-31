@@ -791,9 +791,6 @@ impl TestHostIssuer {
     }
 }
 
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-pub(crate) mod enterprise;
-
 #[cfg(test)]
 #[path = "principal_tests.rs"]
 mod tests;

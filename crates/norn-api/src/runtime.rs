@@ -1,8 +1,6 @@
 mod activity;
 #[cfg(all(test, feature = "native"))]
 mod changes;
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-pub mod drive;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
 mod shown;
@@ -316,7 +314,7 @@ fn require_ordinary_cell<E: SqlEngine>(engine: &E) -> Result<(), Refusal> {
         .is_some()
     {
         return Err(Refusal::invalid(
-            "this cell requires its bound enterprise source",
+            "this store belongs to the removed `norn serve drive` and can't be opened by this version",
         ));
     }
     Ok(())
