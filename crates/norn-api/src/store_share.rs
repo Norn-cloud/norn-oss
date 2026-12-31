@@ -195,8 +195,7 @@ impl<S: Kept> Background<S> {
         }
     }
 
-    async fn run(self, proving: Proving) {
-        let _proving = proving;
+    async fn run(self, mut proving: Proving) {
         loop {
             let Some(store) = self.owner.upgrade() else {
                 return;
@@ -204,9 +203,10 @@ impl<S: Kept> Background<S> {
             let asked = (self.clock)();
             let mut held = store.lock_owned().await;
             let waited = (self.clock)().saturating_sub(asked);
-            let step = if let Some(early) = held.share.early.take() {
+            let next = if let Some(early) = held.share.early.take() {
+                let next = early.ended.map(|step| (step, proving));
                 drop(held);
-                early.ended
+                next
             } else {
                 let clock = Arc::clone(&self.clock);
                 let Ok(worker) = Arc::clone(&self.workers).acquire_owned().await else {
@@ -215,19 +215,23 @@ impl<S: Kept> Background<S> {
                 tokio::task::spawn_blocking(move || {
                     let _worker = worker;
                     held.work(waited, Turn::Own, &clock)
+                        .map(|step| (step, proving))
                 })
                 .await
                 .ok()
                 .flatten()
             };
+            let Some((step, kept)) = next else {
+                return;
+            };
+            proving = kept;
             let pause = match step {
-                Some(ProofStep::More | ProofStep::Counted) => {
+                ProofStep::More | ProofStep::Counted => {
                     tokio::task::yield_now().await;
                     continue;
                 }
-                Some(ProofStep::Paced) => PACE,
-                Some(ProofStep::Rested) => REST,
-                None => return,
+                ProofStep::Paced => PACE,
+                ProofStep::Rested => REST,
             };
             let _woken = tokio::time::timeout(pause, self.wake.notified()).await;
         }

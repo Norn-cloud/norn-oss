@@ -363,14 +363,20 @@ impl World {
     }
 
     fn let_others_settle(&self) {
+        let running = self
+            .line()
+            .is_some_and(|line| line.proving.load(Ordering::Acquire));
+        let mut state = self.state();
+        let stopped = state.background == Loop::Gone;
+        state.expect(
+            !(stopped && running),
+            "the background work stopped and still counted as running",
+        );
+        drop(state);
         self.settle("the line did not settle", |state, line| {
             let taken = PLACES.saturating_sub(line.pending.available_permits());
-            let ended = !line.proving.load(Ordering::Acquire);
             let over = matches!(state.background, Loop::Paused { until } if self.slept() >= until);
-            taken == state.waiting()
-                && !over
-                && state.background != Loop::Due
-                && (state.background != Loop::Gone || ended)
+            taken == state.waiting() && !over && state.background != Loop::Due
         });
     }
 
