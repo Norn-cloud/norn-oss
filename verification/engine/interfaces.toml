@@ -99,7 +99,6 @@ durable = [
 "crates/norn-core/src" = "execution"
 "crates/norn-datalog/src" = "derived"
 "crates/norn-expr/src" = "execution"
-"crates/norn-git-lake/src" = "derived"
 "crates/norn-ir/src" = "source"
 "crates/norn-kernel/src" = "commit"
 "crates/norn-kernel/src/action_commit/ifc_core.rs" = "authority"

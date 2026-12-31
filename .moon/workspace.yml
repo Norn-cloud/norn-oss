@@ -26,7 +26,6 @@ projects:
   norn-core: "crates/norn-core"
   norn-datalog: "crates/norn-datalog"
   norn-expr: "crates/norn-expr"
-  norn-git-lake: "crates/norn-git-lake"
   norn-ir: "crates/norn-ir"
   norn-kernel: "crates/norn-kernel"
   norn-linkage: "crates/norn-linkage"

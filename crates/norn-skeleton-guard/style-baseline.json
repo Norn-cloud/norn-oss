@@ -170,7 +170,6 @@
       "crates/norn-core/tests/suites.rs": 3,
       "crates/norn-datalog/tests/contract.rs": 1,
       "crates/norn-datalog/tests/exec.rs": 1,
-      "crates/norn-git-lake/src/tests.rs": 1,
       "crates/norn-ir/tests/osi.rs": 1,
       "crates/norn-ir/tests/runtime_values.rs": 1,
       "crates/norn-ir/tests/suites.rs": 1,
@@ -225,7 +224,6 @@
       "crates/norn-core/src/tzdb.rs": 1,
       "crates/norn-core/tests/suites.rs": 4,
       "crates/norn-datalog/tests/exec.rs": 1,
-      "crates/norn-git-lake/src/tests.rs": 1,
       "crates/norn-ir/tests/osi.rs": 1,
       "crates/norn-kernel/src/normative.rs": 1,
       "crates/norn-match/tests/suites.rs": 1,
@@ -264,7 +262,6 @@
       "crates/norn-checker/tests/core_units.rs": 1,
       "crates/norn-checker/tests/support/core_preservation_fixtures.rs": 1,
       "crates/norn-core/tests/suites.rs": 3,
-      "crates/norn-git-lake/src/tests.rs": 1,
       "crates/norn-ir/tests/runtime_values.rs": 1,
       "crates/norn-ir/tests/suites.rs": 1,
       "crates/norn-match/tests/suites.rs": 1,
@@ -309,7 +306,6 @@
       "crates/norn-core/src/tzdb.rs": 1,
       "crates/norn-core/tests/suites.rs": 4,
       "crates/norn-datalog/tests/exec.rs": 1,
-      "crates/norn-git-lake/src/tests.rs": 1,
       "crates/norn-kernel/tests/outbox_ledger.rs": 1,
       "crates/norn-match/tests/suites.rs": 1,
       "crates/norn-mc/tests/suites.rs": 1
@@ -745,8 +741,6 @@
     ],
     "crates/norn-cell-rivet/tests/disaggregated_actors.rs": [
       "analytics_actor_service_verified_range_reads_and_pin_safe_gc",
-      "git_repo_service_end_to_end_governance_cas_fetch_and_compaction",
-      "governance_response_parser_is_strictly_fail_closed",
       "local_fs_blob_store_cas_and_range_reads",
       "router_parses_specialized_actor_targets_and_rejects_traversal",
       "scoped_storage_authority_and_cell_judgments",
@@ -1494,19 +1488,6 @@
     "crates/norn-datalog/tests/exec.rs": [
       "interleaved_deltas_preserve_secondary_lookups_and_exact_work",
       "marking_masks_match_sparse_closure_and_budget_boundaries"
-    ],
-    "crates/norn-git-lake/src/tests.rs": [
-      "concurrent_push_cas_conflict_returns_ref_conflict",
-      "corrupt_pack_layer_is_refused_with_digest_mismatch",
-      "delta_copy_oom_bomb_is_rejected_before_allocation",
-      "lsm_compaction_and_cold_restart_after_cache_wipe",
-      "manifest_path_traversal_and_cross_tenant_layer_escape_are_rejected",
-      "nist_sha1_vectors_and_git_object_oids",
-      "pack_v2_roundtrip_with_ofs_delta_and_ref_delta",
-      "push_policy_judge_refusal_leaves_manifest_unchanged",
-      "smart_http_incremental_fetch_negotiates_haves",
-      "smart_http_push_and_full_clone",
-      "zlib_roundtrip_stored_fixed_and_dynamic_huffman"
     ],
     "crates/norn-ir/src/access_scope.rs": [
       "a_rule_scopes_rows_by_its_conditions_alone",

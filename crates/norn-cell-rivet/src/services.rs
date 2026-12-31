@@ -8,20 +8,8 @@ pub struct StorageServices {
     pub analytics: bool,
     #[doc = "`pub search: bool`"]
     pub search: bool,
-    #[doc = "`pub git: GitHosting`"]
-    pub git: GitHosting,
     #[doc = "`pub agents: bool`"]
     pub agents: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[doc = "`pub enum GitHosting`"]
-pub enum GitHosting {
-    #[default]
-    #[doc = "`Disabled`"]
-    Disabled,
-    #[doc = "`Governed`"]
-    Governed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,8 +21,6 @@ pub enum ActorKind {
     Analytics,
     #[doc = "`Search`"]
     Search,
-    #[doc = "`Git`"]
-    Git,
     #[doc = "`Agent`"]
     Agent,
 }
@@ -46,7 +32,6 @@ impl ActorKind {
             (Some("v2"), Some("analytics")) => Self::Analytics,
             (Some("v2"), Some("search")) => Self::Search,
             (Some("v2"), Some("agents")) => Self::Agent,
-            (Some("git"), _) => Self::Git,
             _ => Self::Cell,
         }
     }
@@ -72,11 +57,6 @@ impl StorageServices {
         Ok(Self {
             analytics: flag("NORN_ANALYTICS_ENABLED")?,
             search: flag("NORN_SEARCH_ENABLED")?,
-            git: if flag("NORN_GIT_HOSTING_ENABLED")? {
-                GitHosting::Governed
-            } else {
-                GitHosting::Disabled
-            },
             agents: flag("NORN_AGENTS_ENABLED")?,
         })
     }
@@ -108,7 +88,6 @@ impl StorageServices {
             ActorKind::Cell => true,
             ActorKind::Analytics => self.analytics,
             ActorKind::Search => self.search,
-            ActorKind::Git => matches!(self.git, GitHosting::Governed),
             ActorKind::Agent => self.agents,
         }
     }
@@ -119,7 +98,6 @@ impl StorageServices {
             ActorKind::Cell,
             ActorKind::Analytics,
             ActorKind::Search,
-            ActorKind::Git,
             ActorKind::Agent,
         ]
         .into_iter()
