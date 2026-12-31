@@ -246,6 +246,47 @@ KERNEL_LIMITS = "crates/norn-kernel/src/limits.rs"
 PACK_LOCK_STORE = "crates/norn-pack-lock/src/store.rs"
 PACK_LOCK_MOD = "crates/norn-pack-lock/src/lib.rs"
 ENGINE_RUNTIME = {
+    "skip-predicate-dispatch": (
+        "direct", "direct_predicates_keep_unused_input_observations", "direct observation missing",
+        (("crates/norn-core/src/eval.rs", "predicate.evaluate(inputs, budget)",
+          "predicate.evaluate(inputs, budget).filter(|_| false)"),)),
+    "accept-optional-input": (
+        "direct", "direct_predicates_keep_unused_input_observations", "unsupported direct predicate",
+        (("crates/norn-core/src/predicate.rs", "let CoreType::Int(range) = &binding.ty else {\n                return None;\n            };",
+          "let ty = if let CoreType::Option { inner } = &binding.ty { inner.as_ref() } else { &binding.ty };\n            let CoreType::Int(range) = ty else { return None; };"),)),
+    "skip-intermediate-operation": (
+        "direct", "direct_predicates_keep_unused_input_observations", "unsupported direct predicate",
+        (("crates/norn-core/src/predicate.rs", "            } else {\n                return None;\n            };\n            sources.push",
+          "            } else {\n                Operand::Literal(0)\n            };\n            sources.push"),)),
+    "accept-narrow-parameter": (
+        "direct", "direct_predicates_keep_unused_input_observations", "unsupported direct predicate",
+        (("crates/norn-core/src/predicate.rs", "if program.params.get(*param)?.ty != binding.ty {",
+          "if false {"),)),
+    "accept-narrow-literal": (
+        "direct", "direct_predicates_keep_unused_input_observations", "unsupported direct predicate",
+        (("crates/norn-core/src/predicate.rs", "if !(range.lo..=range.hi).contains(value) {",
+          "if false {"),)),
+    "reuse-first-grant": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", ".get(pos)",
+          ".get(0)"),)),
+    "drop-marking-level": (
+        "labels", "normalization_keeps_exactly_the_uncovered_paths", "assertion `left == right` failed",
+        (("crates/norn-checker/src/ifc/v2/lattice.rs", "level: label.level,\n                overflow: BTreeSet::new(),",
+          "level: 0,\n                overflow: BTreeSet::new(),"),)),
+    "reverse-comparison-operands": (
+        "direct", "direct_predicates_keep_unused_input_observations", "assertion `left == right` failed",
+        (("crates/norn-core/src/predicate.rs", "&sources, lhs.raw(), rhs.raw(), relation",
+          "&sources, rhs.raw(), lhs.raw(), relation"),)),
+    "inflate-comparison-budget": (
+        "direct", "direct_predicates_keep_unused_input_observations", "plan.evaluate(&data, 9).is_none()",
+        (("crates/norn-core/src/predicate.rs", "            budget,",
+          "            u64::MAX,"),)),
+
+    "allow-repeated-ordered-path": (
+        "observations", "ordered_input_slots_reject_wrong_missing_and_repeated_values", "assertion `left == right` failed",
+        (("crates/norn-core/src/eval/inputs.rs", "prev.borrow() >= path",
+          "prev.borrow() > path"),)),
     "decline-direct-predicate": (
         "direct", "direct_predicates_keep_unused_input_observations", "direct comparison expected",
         (("crates/norn-core/src/predicate.rs", "let full = complete?;",

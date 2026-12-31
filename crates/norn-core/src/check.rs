@@ -1186,7 +1186,7 @@ mod tests {
                     },
                 },
             ];
-            let admitted = admit_core(program(lets.clone(), 18), &core_env())
+            let mut admitted = admit_core(program(lets.clone(), 18), &core_env())
                 .unwrap_or_else(|_| unreachable!("typed signed comparison"));
             let Some(plan) = &admitted.compiled().predicate else {
                 unreachable!("direct comparison expected")
@@ -1207,7 +1207,75 @@ mod tests {
             assert_eq!(report.fuel_used, 10);
             assert_eq!(report.executed_reads.reads, expected);
             assert!(report.executed_reads.exists.is_empty());
-            assert_eq!(crate::eval(&admitted, &data), Ok(report));
+            let owned = norn_ir::v2::core::Footprint::from(report.executed_reads.clone());
+            let Ok(serialized) = serde_json::to_value(report.executed_reads.as_ref()) else {
+                unreachable!("serializable observation")
+            };
+            assert_eq!(
+                serde_json::from_value::<norn_ir::v2::core::Footprint>(serialized).ok(),
+                Some(owned.clone())
+            );
+            assert_eq!(crate::ExecutedReads::from(owned), report.executed_reads);
+            admitted.compiled.complete = None;
+            let Ok(actual) = crate::eval(&admitted, &data) else {
+                unreachable!("validated comparison")
+            };
+            assert_eq!(actual, report);
+            assert!(
+                std::ptr::eq(
+                    actual.executed_reads.as_ref(),
+                    report.executed_reads.as_ref()
+                ),
+                "direct observation missing"
+            );
+            for variant in 0..5 {
+                let mut candidate = program(lets.clone(), 18);
+                let Some(unused) = candidate.body.lets.get_mut(1) else {
+                    unreachable!("unused binding")
+                };
+                match variant {
+                    0 => {
+                        unused.ty = CoreType::Option {
+                            inner: Box::new(unused.ty.clone()),
+                        }
+                    }
+                    1 => {
+                        unused.op = Op::Bin {
+                            fun: BinOp::Add,
+                            lhs: vid(12),
+                            rhs: vid(12),
+                        }
+                    }
+                    2 => {
+                        let Ok(param) = candidate.params.push(norn_ir::v2::core::Param {
+                            name: "value".into(),
+                            ty: unused.ty.clone(),
+                        }) else {
+                            unreachable!("first parameter")
+                        };
+                        unused.op = Op::Param { param };
+                        unused.ty = CoreType::Int(IntRange { lo: 0, hi: 1 });
+                    }
+                    3 => {
+                        unused.ty = CoreType::Bool;
+                        unused.op = Op::Exists {
+                            path: path("ignored"),
+                        };
+                    }
+                    _ => {
+                        unused.op = Op::Const {
+                            value: Literal::Int(2),
+                        };
+                        unused.ty = CoreType::Int(IntRange { lo: 0, hi: 1 });
+                    }
+                }
+                let fallback = admit_core(candidate, &core_env())
+                    .unwrap_or_else(|_| unreachable!("typed fallback"));
+                assert!(
+                    fallback.compiled().predicate.is_none(),
+                    "unsupported direct predicate"
+                );
+            }
             let other = admit_core(program(lets, 4), &core_env())
                 .unwrap_or_else(|_| unreachable!("read result"));
             assert!(other.compiled().predicate.is_none());

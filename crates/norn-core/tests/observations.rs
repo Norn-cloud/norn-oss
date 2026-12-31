@@ -338,7 +338,7 @@ fn complete_observations_require_both_components() {
                     let a = lane % 2 == 0;
                     let b = lane < 4;
                     let mut values = BTreeMap::from([(row("a"), Value::Bool(a))]);
-                    if b {
+                    if probe == "b" && b {
                         values.insert(row("b"), Value::Bool(false));
                     }
                     let data = ValidatedInputs::new(&core, vec![], values).unwrap();
@@ -614,6 +614,7 @@ fn ordered_input_slots_reject_wrong_missing_and_repeated_values() {
     let core = admit_core(
         source(vec![
             read(3, "a", CoreType::Bool),
+            bind(14, CoreType::Bool, Op::Exists { path: row("a") }),
             read(1, "b", opt(CoreType::Bool)),
             read(12, "c", int(0, 5)),
         ]),

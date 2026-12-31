@@ -78,6 +78,33 @@ impl ExecutedReads {
     }
 }
 
+impl From<Footprint> for ExecutedReads {
+    fn from(paths: Footprint) -> Self {
+        Self(ReadStorage::Owned(paths))
+    }
+}
+
+impl From<ExecutedReads> for Footprint {
+    fn from(paths: ExecutedReads) -> Self {
+        match paths.0 {
+            ReadStorage::Owned(value) => value,
+            ReadStorage::Shared(value) => Arc::unwrap_or_clone(value),
+        }
+    }
+}
+
+impl AsRef<Footprint> for ExecutedReads {
+    fn as_ref(&self) -> &Footprint {
+        self
+    }
+}
+
+impl PartialEq<ExecutedReads> for Footprint {
+    fn eq(&self, other: &ExecutedReads) -> bool {
+        other == self
+    }
+}
+
 impl std::ops::Deref for ExecutedReads {
     type Target = Footprint;
 
@@ -193,12 +220,12 @@ impl ExecutedMask {
             && self.reads_hi.is_empty()
             && self.exists_hi.is_empty()
         {
-            return ExecutedReads(ReadStorage::Owned(Footprint::default()));
+            return Footprint::default().into();
         }
         let mut out = Footprint::default();
         collect_mask_paths(self.reads_lo, &self.reads_hi, read_paths, &mut out.reads);
         collect_mask_paths(self.exists_lo, &self.exists_hi, read_paths, &mut out.exists);
-        ExecutedReads(ReadStorage::Owned(out))
+        out.into()
     }
 }
 
