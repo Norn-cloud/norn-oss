@@ -196,8 +196,7 @@ impl State {
     }
 
     fn waiting(&self) -> usize {
-        let asks = self.queue.iter().filter(|who| matches!(who, Who::Ask(_)));
-        asks.count()
+        self.in_line().len()
     }
 
     fn in_line(&self) -> Vec<Who> {
@@ -848,11 +847,8 @@ async fn runs_by_the_rules(day: Day) -> Vec<String> {
     }
     let mut state = world.state();
     state.nothing_owed();
-    let (asks, waits, plans) = (state.waiting(), state.in_line(), state.plans.len());
-    state.expect(
-        asks == 0 && waits.is_empty(),
-        "a request was never answered",
-    );
+    let (waiting, plans) = (state.waiting(), state.plans.len());
+    state.expect(waiting == 0, "a request was never answered");
     state.expect(plans == 0, "the background work did not finish");
     let mut faults = std::mem::take(&mut state.faults);
     let found = turns_follow_the_rules(&state.history);

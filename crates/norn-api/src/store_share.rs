@@ -1,4 +1,3 @@
-use std::ops::{Deref, DerefMut};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
@@ -87,23 +86,9 @@ impl Share {
 }
 
 #[derive(Debug)]
-pub struct Held<S> {
+struct Held<S> {
     kept: S,
     share: Share,
-}
-
-impl<S> Deref for Held<S> {
-    type Target = S;
-
-    fn deref(&self) -> &S {
-        &self.kept
-    }
-}
-
-impl<S> DerefMut for Held<S> {
-    fn deref_mut(&mut self) -> &mut S {
-        &mut self.kept
-    }
 }
 
 impl<S: Kept> Held<S> {
@@ -118,7 +103,7 @@ impl<S: Kept> Held<S> {
     }
 }
 
-pub type Store<S> = Arc<Mutex<Held<S>>>;
+type Store<S> = Arc<Mutex<Held<S>>>;
 pub type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
 
 #[derive(Debug, Clone)]
