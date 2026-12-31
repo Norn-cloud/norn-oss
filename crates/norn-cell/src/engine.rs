@@ -263,6 +263,11 @@ pub trait SqlEngine {
             ReadIsolation::Revisioned => None,
         })
     }
+    fn outside_writes(&self) -> Result<Option<(u64, u64)>, CellError> {
+        Ok(self
+            .external_data_version()?
+            .map(|version| (version, version)))
+    }
     fn admitted(&self) -> Result<(), CellError> {
         Ok(())
     }
@@ -640,14 +645,21 @@ mod native {
             reader::rows_changed(&self.conn, self.rebuilt.replace(false), before)
         }
 
-        fn notice_outside_writes(&self) -> Result<(), CellError> {
-            let (now, outside) = reader::outside_change(&self.conn, self.seen.get(), 0)?;
-            if outside {
-                self.state
-                    .changed_outside(reader::fresh_number(&self.conn)?);
+        fn notice_outside_writes(&self) -> Result<(i64, u64), CellError> {
+            self.notice_since(self.state.opened(), 0)
+        }
+
+        fn notice_since(&self, before: u64, changes: u64) -> Result<(i64, u64), CellError> {
+            let (now, outside) = reader::outside_change(&self.conn, self.seen.get(), changes)?;
+            let opened = if outside {
+                reader::fresh_number(&self.conn)?
+            } else {
+                before
+            };
+            if !outside || self.state.changed_outside(before, opened) {
+                self.seen.set(Some((now, changes)));
             }
-            self.seen.set(Some((now, 0)));
-            Ok(())
+            Ok((now, opened))
         }
 
         fn backup_into(&self, dst: &mut Connection, label: &str) -> Result<(), CellError> {
@@ -965,14 +977,10 @@ mod native {
             }
             let _turn = self.state.opening();
             let opened = || -> Result<(u64, u64), CellError> {
+                let before = self.state.opened();
                 let changes = reader::begin(&self.conn, &self.state, &self.began)?;
-                let (now, outside) = reader::outside_change(&self.conn, self.seen.get(), changes)?;
-                if outside {
-                    self.state
-                        .changed_outside(reader::fresh_number(&self.conn)?);
-                }
-                self.seen.set(Some((now, changes)));
-                Ok(self.state.revision())
+                let (_, opened) = self.notice_since(before, changes)?;
+                Ok((changes, opened))
             }();
             match opened {
                 Ok(revision) => {
@@ -1041,8 +1049,8 @@ mod native {
             if !self.conn.is_autocommit() && !self.reading.get() {
                 return Ok(None);
             }
-            self.notice_outside_writes()?;
-            Ok(Some(self.state.revision()))
+            let (_, opened) = self.notice_outside_writes()?;
+            Ok(Some((self.state.changes(), opened)))
         }
         fn shrink_memory(&self) {
             if self.conn.is_autocommit() {
@@ -1054,8 +1062,18 @@ mod native {
             if let Some((_, opened)) = self.held.get() {
                 return Ok(Some(opened));
             }
-            self.notice_outside_writes()?;
-            Ok(Some(self.state.revision().1))
+            let (_, opened) = self.notice_outside_writes()?;
+            Ok(Some(opened))
+        }
+        fn outside_writes(&self) -> Result<Option<(u64, u64)>, CellError> {
+            let _c = StatementCount::start(&self.conn, &[]);
+            if let Some((_, opened)) = self.held.get() {
+                return Ok(Some((opened, opened)));
+            }
+            let (seen, opened) = self.notice_outside_writes()?;
+            let seen = u64::try_from(seen)
+                .map_err(|_neg| CellError::OutOfRange("SQLite cache revision"))?;
+            Ok(Some((seen, opened)))
         }
         fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
             let _c = StatementCount::start(&self.conn, params);

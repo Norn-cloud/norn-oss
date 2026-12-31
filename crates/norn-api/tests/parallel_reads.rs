@@ -10,6 +10,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use hegel::generators as gs;
 use norn_api::authz::ReadCapability;
@@ -458,8 +459,8 @@ fn totals_beside_the_saves(cell: &LocalCell) -> (usize, Vec<Value>) {
 }
 
 fn finish_counting(cell: &LocalCell) {
-    let rested =
-        (0..256).any(|_| cell.prove_next_records().unwrap() == norn_cell::ProofStep::Rested);
+    let rested = (0..256)
+        .any(|_| cell.prove_next_records(Duration::ZERO).unwrap() == norn_cell::ProofStep::Rested);
     assert!(rested, "the count did not finish");
 }
 
@@ -493,7 +494,7 @@ fn a_total_beside_the_saves_is_the_total_of_the_saves(tc: hegel::TestCase) {
             }
             1 => finish_counting(&cell),
             2 => {
-                let _step = cell.prove_next_records().unwrap();
+                let _step = cell.prove_next_records(Duration::ZERO).unwrap();
             }
             3 | 4 if notes > 0 => {
                 let note = format!("n{}", value % notes);

@@ -234,6 +234,10 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
         self.live()?;
         self.inner.external_data_version()
     }
+    fn outside_writes(&self) -> Result<Option<(u64, u64)>, CellError> {
+        self.live()?;
+        self.inner.outside_writes()
+    }
 
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         struct Guard<'a, S: SqlEngine>(&'a FaultEngine<S>);

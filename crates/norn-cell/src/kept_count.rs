@@ -85,6 +85,7 @@ struct Root {
 #[derive(Debug, Default)]
 pub(crate) struct KeptCounts {
     external: Option<u64>,
+    opened: Option<u64>,
     rules: String,
     at: Option<CountedAt>,
     roots: BTreeMap<String, Root>,
@@ -472,17 +473,23 @@ impl<E: SqlEngine> HostStore<E> {
     }
 
     fn refresh_kept_counts(&self, commit: u64) -> Result<CountedAt, CellError> {
-        let external = self.conn.external_data_version()?;
+        let (external, opened) = self.conn.outside_writes()?.unzip();
         let rules = self.counting_rules()?;
         let now = CountedAt {
             commit,
             definitions: active_definition_version(&self.conn)?,
             storage: crate::engine_release::STORAGE_VERSION,
         };
-        let (untouched, finished) = {
-            let kept = self.kept_counts.borrow();
-            (kept.untouched(external, &rules, now), kept.finished)
+        let (untouched, finished, renamed) = {
+            let mut kept = self.kept_counts.borrow_mut();
+            let untouched = kept.untouched(external, &rules, now);
+            let renamed = untouched && kept.opened != opened;
+            kept.opened = opened;
+            (untouched, kept.finished, renamed)
         };
+        if renamed {
+            self.show_counts();
+        }
         if !(untouched && finished) {
             let shown = self
                 .shown_counts
@@ -497,6 +504,7 @@ impl<E: SqlEngine> HostStore<E> {
             };
             let mut fresh = KeptCounts {
                 external,
+                opened,
                 rules,
                 at: Some(now),
                 roots,
@@ -792,7 +800,8 @@ impl<E: SqlEngine> HostStore<E> {
                 (name.clone(), shown)
             });
             Arc::new(KeptCounts {
-                external: kept.external,
+                external: kept.opened,
+                opened: kept.opened,
                 rules: kept.rules.clone(),
                 at: kept.at,
                 roots: roots.collect(),

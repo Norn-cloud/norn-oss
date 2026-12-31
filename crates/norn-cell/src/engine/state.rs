@@ -43,15 +43,17 @@ impl StoreState {
         self.changes.fetch_add(1, Ordering::AcqRel);
     }
 
-    pub(crate) fn changed_outside(&self, opened: u64) {
-        self.opened.store(opened, Ordering::Release);
+    pub(crate) fn opened(&self) -> u64 {
+        self.opened.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn changed_outside(&self, before: u64, opened: u64) -> bool {
+        self.opened
+            .compare_exchange(before, opened, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
     }
 
     pub(crate) fn changes(&self) -> u64 {
         self.changes.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn revision(&self) -> (u64, u64) {
-        (self.changes(), self.opened.load(Ordering::Acquire))
     }
 }
