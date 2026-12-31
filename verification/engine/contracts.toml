@@ -415,6 +415,12 @@ unit = "crates/norn-cell/src/history_selection.rs"
 law = "retention"
 guard = "crate::history_selection::storage_root"
 
+[mediation."crates/norn-cell/src/record_proof.rs::HostReader::record_after -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
 [mediation."crates/norn-cell/src/record_proof.rs::HostReader::with_hashes -> query"]
 layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
