@@ -2173,4 +2173,5 @@ jobs:
           retention-days: 7
       - name: Exercise all source witnesses
         if: always()
-        run: cargo test --locked -p norn-tests-core --test suites norn_core::soundness::observations::
+        run: |
+          cargo test --locked -p norn-tests-core --test suites norn_core::soundness::observations::
