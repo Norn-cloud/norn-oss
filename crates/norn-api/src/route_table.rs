@@ -31,62 +31,6 @@ pub struct RouteMeta {
 
 pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
-        method: "POST",
-        template: "/v1/guest/proposals:preflight",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Reads,
-    },
-    RouteMeta {
-        method: "POST",
-        template: "/v1/guest/proposals",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Commits,
-    },
-    RouteMeta {
-        method: "POST",
-        template: "/v1/guest/proposals:review",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Reads,
-    },
-    RouteMeta {
-        method: "POST",
-        template: "/v1/guest/proposals:publish",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Commits,
-    },
-    RouteMeta {
-        method: "GET",
-        template: "/v1/guest/access",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Reads,
-    },
-    RouteMeta {
-        method: "GET",
-        template: "/v1/guest/audit",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Reads,
-    },
-    RouteMeta {
-        method: "POST",
-        template: "/v1/guest/grants",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Commits,
-    },
-    RouteMeta {
-        method: "POST",
-        template: "/v1/guest/evidence",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Commits,
-    },
-    RouteMeta {
         method: "GET",
         template: "/healthz",
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
@@ -200,13 +144,6 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     },
     RouteMeta {
         method: "GET",
-        template: "/v1/drive/item",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Reads,
-    },
-    RouteMeta {
-        method: "GET",
         template: "/v1/objects/{type}",
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
@@ -285,27 +222,6 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/goals/{goalId}/evaluate",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Reads,
-    },
-    RouteMeta {
-        method: "POST",
-        template: "/v1/issues/report",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Commits,
-    },
-    RouteMeta {
-        method: "GET",
-        template: "/v1/issues",
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        authz: AuthzPolicy::CellAuthz,
-        effect: RouteEffect::Reads,
-    },
-    RouteMeta {
-        method: "GET",
-        template: "/v1/issues/{id}",
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
@@ -514,8 +430,7 @@ impl Installing {
 
 #[must_use]
 pub fn installing(method: &str, path: &str) -> Option<Installing> {
-    const INSTALLS: [&str; 2] = ["/v1/cell/definitions:apply", "/v1/guest/proposals:publish"];
-    (method == "POST" && INSTALLS.contains(&path)).then_some(Installing(()))
+    (method == "POST" && path == "/v1/cell/definitions:apply").then_some(Installing(()))
 }
 
 #[must_use]

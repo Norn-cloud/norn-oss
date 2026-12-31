@@ -112,6 +112,25 @@ fn signed_tokens_match_the_role_and_accountability_model(tc: hegel::TestCase) {
     }
 }
 
+#[hegel::test(crate::hegel_cases(48))]
+fn a_token_that_names_a_guest_signs_nobody_in(tc: hegel::TestCase) {
+    let role = tc.draw(gs::from_regex("member|viewer|owner|admin"));
+    let grant = json!({
+        "grantId": tc.draw(gs::from_regex("[a-z0-9-]{0,12}")),
+        "generation": tc.draw(crate::ints::<u64>(0, 9)),
+        "revision": tc.draw(crate::ints::<u64>(0, 9)),
+    });
+    let ordinary = claims("user", &role, "password");
+    assert!(resolve(&token(&ordinary)).is_ok());
+    for named in [grant, json!(null), json!({}), json!(true)] {
+        for role in [role.as_str(), "guest"] {
+            let mut body = claims("user", role, "password");
+            body["norn"]["guest"] = named.clone();
+            assert!(resolve(&token(&body)).is_err(), "{body}");
+        }
+    }
+}
+
 #[hegel::test(crate::hegel_cases(24))]
 fn tampered_claims_and_signatures_are_indistinguishable(tc: hegel::TestCase) {
     let other = tc.draw(gs::from_regex("foreign_[a-z]{1,14}"));

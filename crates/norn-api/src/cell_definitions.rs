@@ -1084,7 +1084,6 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
     actor: Option<&str>,
     checked: CheckedChange,
     now_ms: u64,
-    publication: Option<crate::guest::Publication<'_>>,
 ) -> Result<DefinitionsApplied, Refusal> {
     authorize_write(host, scope, actor)?;
     let CheckedChange { candidate, guard } = checked;
@@ -1098,32 +1097,11 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
     } = candidate;
     input.installed_at = now_ms.max(active.installed_at.saturating_add(1));
     guard.check_dates(&input.canonical_set, input.installed_at)?;
-    let mut snapshot = guard
-        .snapshot
-        .as_ref()
-        .map(norn_cell::store::guest::DefinitionReview::from);
-    if let Some(publication) = publication {
-        if plan.unchanged {
-            return Err(stale_snapshot());
-        }
-        let (review, event) = publication.attach(snapshot.ok_or_else(stale_snapshot)?);
-        snapshot = Some(review);
-        let diff = input
-            .diff
-            .as_object_mut()
-            .ok_or_else(|| Refusal::host("invalid definitions diff"))?;
-        diff.insert(
-            "guestPublication".into(),
-            serde_json::json!({
-                "scope": host.scope().key(), "data":event
-            }),
-        );
-    }
     let change = DefinitionInstall {
         model: &model,
         input,
         disclosure_catalog: disclosure_catalog.as_ref(),
-        snapshot,
+        snapshot: guard.snapshot.as_ref(),
         members,
     };
     let installed = change
@@ -1180,7 +1158,7 @@ struct DefinitionInstall<'a> {
     model: &'a Model,
     input: InstalledDefinitionInput,
     disclosure_catalog: Option<&'a norn_checker::EffectiveCatalog>,
-    snapshot: Option<norn_cell::store::guest::DefinitionReview<'a>>,
+    snapshot: Option<&'a norn_cell::store::DefinitionSnapshot>,
     members: Members,
 }
 
@@ -1199,10 +1177,10 @@ impl DefinitionInstall<'_> {
         if unchanged {
             let cell = host.cell()?;
             still_active(cell.owner())?;
-            if let Some(review) = &self.snapshot
+            if let Some(snapshot) = self.snapshot
                 && !cell
                     .owner()
-                    .snapshot_holds(review.snapshot())
+                    .snapshot_holds(snapshot)
                     .map_err(Refusal::from_compute)?
             {
                 return Err(stale_snapshot());

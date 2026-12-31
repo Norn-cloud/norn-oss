@@ -16,9 +16,8 @@ use rsa::signature::SignatureEncoding as _;
 use serde::Deserialize;
 
 use crate::{
-    guest::{GuestBinding, Session},
     refusal::{Refusal, codes},
-    scope::{CellScope, ScopeQuery},
+    scope::CellScope,
 };
 
 pub const TIMER_ROLE: &str = "norn.timer";
@@ -319,75 +318,6 @@ struct NornClaims {
     domain_roles: Vec<String>,
     #[serde(default)]
     attributes: BTreeMap<String, ClaimAttribute>,
-    #[serde(default, deserialize_with = "present_guest")]
-    guest: Option<GuestBinding>,
-}
-
-fn present_guest<'de, D: serde::Deserializer<'de>>(
-    input: D,
-) -> Result<Option<GuestBinding>, D::Error> {
-    GuestBinding::deserialize(input).map(Some)
-}
-
-struct SignedIdentity {
-    custom: CustomClaims,
-    issued_at: u64,
-    expires_at: u64,
-    not_before: Option<u64>,
-}
-
-pub(crate) struct GuestCredential {
-    signed: SignedIdentity,
-    customer: Option<Principal>,
-}
-
-impl GuestCredential {
-    pub(crate) fn binding(&self) -> Option<&GuestBinding> {
-        self.signed.custom.norn.guest.as_ref()
-    }
-
-    pub(crate) fn customer(&self) -> Option<&Principal> {
-        self.customer.as_ref()
-    }
-
-    pub(crate) fn subject(&self) -> &str {
-        &self.signed.custom.sub
-    }
-
-    pub(crate) fn issuer(&self) -> &str {
-        &self.signed.custom.iss
-    }
-
-    pub(crate) fn issued_at(&self) -> u64 {
-        self.signed.issued_at
-    }
-
-    pub(crate) fn expires_at(&self) -> u64 {
-        self.signed.expires_at
-    }
-
-    pub(crate) fn session<'a>(
-        &'a self,
-        scope: &'a CellScope,
-        query: &'a ScopeQuery,
-        now: u64,
-    ) -> Session<'a> {
-        let norn = &self.signed.custom.norn;
-        Session {
-            org: &scope.org_id,
-            environment: &scope.environment_id,
-            signed_org: &norn.org,
-            signed_environment: norn.env.as_deref(),
-            requested_org: query.org_id.as_deref(),
-            requested_environment: query.environment_id.as_deref(),
-            role: &norn.role,
-            guest: self.binding().map(GuestBinding::version),
-            accountable: norn.accountable_person.as_deref(),
-            issued_at: self.issued_at(),
-            now,
-            expires_at: self.expires_at(),
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -533,50 +463,11 @@ impl TokenVerifier {
     }
 
     pub fn principal(&self, token: &str, cell: &CellScope, now: u64) -> Result<Principal, Refusal> {
-        let signed = self.verify(token, cell, now).ok_or_else(denied)?;
-        self.principal_from_claims(&signed.custom)
-            .ok_or_else(denied)
+        let claims = self.verify(token, cell, now).ok_or_else(denied)?;
+        self.principal_from_claims(&claims).ok_or_else(denied)
     }
 
-    pub(crate) fn guest_credential(
-        &self,
-        token: &str,
-        cell: &CellScope,
-        now: u64,
-    ) -> Option<GuestCredential> {
-        let signed = self.verify(token, cell, now)?;
-        let custom = &signed.custom;
-        let norn = &custom.norn;
-        if signed.issued_at > now
-            || signed.expires_at <= now
-            || signed.not_before.is_some_and(|at| at > now)
-            || norn.env.is_none()
-            || norn.kind != "user"
-            || !matches!(norn.amr.as_str(), "password" | "magic_link" | "oauth")
-            || !crate::guest::valid_subject(&custom.sub)
-        {
-            return None;
-        }
-        let customer = match &norn.guest {
-            Some(binding)
-                if norn.role == "guest"
-                    && norn.domain_roles.is_empty()
-                    && norn.attributes.is_empty()
-                    && norn.accountable_person.is_none()
-                    && norn.responsible_person.is_none()
-                    && binding.generation > 0
-                    && binding.revision > 0
-                    && crate::guest::valid_id(&binding.grant_id) =>
-            {
-                None
-            }
-            Some(_) => return None,
-            None => Some(self.principal_from_claims(custom)?),
-        };
-        Some(GuestCredential { signed, customer })
-    }
-
-    fn verify(&self, token: &str, cell: &CellScope, now: u64) -> Option<SignedIdentity> {
+    fn verify(&self, token: &str, cell: &CellScope, now: u64) -> Option<CustomClaims> {
         let untrusted = UntrustedToken::new(token).ok()?;
         let header_alg = untrusted.algorithm();
         if header_alg.eq_ignore_ascii_case("none") {
@@ -635,19 +526,11 @@ impl TokenVerifier {
             None if self.require_env => return None,
             Some(_) | None => {}
         }
-        Some(SignedIdentity {
-            custom,
-            issued_at: iat,
-            expires_at: exp,
-            not_before: nbf,
-        })
+        Some(custom)
     }
 
     fn principal_from_claims(&self, custom: &CustomClaims) -> Option<Principal> {
         let norn = &custom.norn;
-        if norn.guest.is_some() {
-            return None;
-        }
         let (actor_kind, prefix) = match norn.kind.as_str() {
             "user" => (ActorKind::User, "user"),
             "service" => (ActorKind::Service, "service"),
@@ -790,9 +673,6 @@ impl TestHostIssuer {
         format!("{head}.{body}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
     }
 }
-
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-pub(crate) mod enterprise;
 
 #[cfg(test)]
 #[path = "principal_tests.rs"]

@@ -7,7 +7,7 @@ import { connectors } from "../exact/connectors.ts"
 import { workspace } from "../exact/dashboard.ts"
 import { mountedWork, ordinary, sampleOrigin, studioIdentity, trySample } from "../exact/operations.ts"
 import { reportKeeper, shownReport } from "../exact/shown-reports.ts"
-import { createWorkspaceTab, organizationProfile, probeGuestAccess, sessionResult } from "../exact/workspace-context.ts"
+import { createWorkspaceTab, organizationProfile, sessionResult } from "../exact/workspace-context.ts"
 import type { Send } from "../exact/work-session.ts"
 
 const origin = "https://studio.example.test"
@@ -229,40 +229,6 @@ test("unversioned discovery keeps legacy activation and checks the account again
   expect(calls.filter(c => c.method === "POST").map(c => c.path)).toEqual(["/api/workspaces/two/activate"])
   expect(calls.every(call => !call.headers.has(header))).toBe(true)
   expect(state.active).toBe("two")
-})
-
-test("guest access is explicit, scoped, uncached and has a single unavailable state", async () => {
-  const now = Math.floor(Date.now() / 1000)
-  const proposal = { kind: "proposal", artifactId: "archive.Record.entity", viewId: "archive.summary", version: 2 }
-  const grant = { orgId: "org_demo", environmentId: "staging", grantId: "review-1", generation: 1, revision: 1, expiresAt: now + 60,
-    scope: proposal }
-  const evidence = { kind: "evidence", objectType: "archive.Record", objectId: "entry-1", version: 1, fields: ["reference"] }
-  const unavailable = { available: false, reason: "unavailable" }
-  let calls = 0
-  const probe = (body: unknown, status = 200, orgId = grant.orgId, environmentId = grant.environmentId) => probeGuestAccess(async (path, init) => {
-    calls++
-    expect(path).toBe("/v1/guest/access?orgId=" + encodeURIComponent(orgId) + "&environmentId=" + encodeURIComponent(environmentId))
-    expect(init).toMatchObject({ method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error" })
-    expect(new Headers(init.headers).get("cache-control")).toBe("no-store")
-    return Response.json(body, { status })
-  }, orgId, environmentId)
-  expect(await probe(grant)).toEqual({ available: true, ...grant })
-  expect(await probe({ ...grant, scope: evidence, revision: 4 })).toEqual({ available: true, ...grant, scope: evidence, revision: 4 })
-  expect(calls).toBe(2)
-  expect(await probe({ ...grant, environmentId: "prod" }, 200, grant.orgId, "prod")).toEqual(unavailable)
-  expect(await probe({ ...grant, environmentId: "prod", scope: evidence }, 200, grant.orgId, "prod"))
-    .toEqual({ available: true, ...grant, environmentId: "prod", scope: evidence })
-  for (const status of [400, 401, 403, 404, 500]) expect(await probe(grant, status)).toEqual(unavailable)
-  for (const invalid of [{ orgId: "other" }, { environmentId: "other" }, { grantId: "" }, { expiresAt: now },
-    { expiresAt: now - 1 }, { generation: 0 }, { revision: -1 }, { generation: 1.5 }, { revision: "3" },
-    { scope: null }, { scope: {} },
-    { scope: { kind: "proposal", artifactId: "archive.Record.entity", viewId: "archive.summary" } },
-    { scope: { ...proposal, version: 0 } }, { scope: { ...proposal, version: -1 } }, { scope: { ...proposal, version: 1.5 } },
-    { scope: { ...proposal, version: "2" } },
-    { scope: { ...evidence, fields: [1] } }])
-    expect(await probe({ ...grant, ...invalid })).toEqual(unavailable)
-  expect(await probeGuestAccess(async () => new Response("{"), "org_demo", "staging")).toEqual(unavailable)
-  expect(await probeGuestAccess(async () => { throw Error("offline") }, "org_demo", "staging")).toEqual(unavailable)
 })
 
 function contractShapeKeys(file: string, name: string) {

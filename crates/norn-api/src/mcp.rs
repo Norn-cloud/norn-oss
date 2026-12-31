@@ -579,26 +579,6 @@ pub fn post_message(
     session.handle(message, backend)
 }
 
-pub const ISSUE_MCP_INSTRUCTIONS: &str = "Use report_issue with a prior receiptId to flag silent tool breakage or dead-end refusals without free text.";
-
-pub const ISSUE_RUNTIME_GUIDANCE: &[(&str, &str, &str)] = &[
-    (
-        crate::issue_routes::codes::RECEIPT_UNKNOWN,
-        "The supplied receiptId does not match a persisted receipt bound to your scope and principal.",
-        "Pass the exact opaque receipt handle returned by a prior call you executed in this workspace.",
-    ),
-    (
-        crate::issue_routes::codes::RATE_LIMITED,
-        "You exceeded the per-principal issue reporting rate limit for the current window.",
-        "Do not retry in a tight loop; wait for the window to elapse before reporting another distinct issue.",
-    ),
-    (
-        crate::issue_routes::codes::ISSUE_NOT_FOUND,
-        "No visible issue matches that issueId in this workspace.",
-        "List visible issues with GET /v1/issues first.",
-    ),
-];
-
 pub(crate) const CAPACITY_TOOL: &str = "norn_plan_capacity";
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -616,67 +596,4 @@ pub(crate) fn capacity_tool() -> Result<McpTool, Refusal> {
         "inputSchema": schemars::schema_for!(CapacityRequest),
         "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
     })).map_err(Refusal::host)
-}
-
-pub fn report_issue_tool() -> Result<McpTool, Refusal> {
-    use crate::issue_routes::{
-        MAX_ARTIFACT_ID_BYTES, MAX_CALLER_MODEL_BYTES, MAX_RECEIPT_ID_BYTES, MAX_TOOL_BYTES,
-        REPORT_ISSUE_TOOL,
-    };
-    serde_json::from_value(serde_json::json!({
-        "name": REPORT_ISSUE_TOOL,
-        "title": "Report a governed tool or policy issue",
-        "description": "Flag a silent tool failure, broken output, missing access, contradictory instruction, or dead-end refusal bound to a prior Norn receipt handle. Strictly structured: no free-text body is accepted; context (session, definitions version, model hash, refusal code) is resolved server-side from receiptId.",
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["category", "receiptId"],
-            "properties": {
-                "category": {
-                    "type": "string",
-                    "enum": [
-                        "tool_garbage",
-                        "missing_access",
-                        "contradictory_instructions",
-                        "unexpected_refusal",
-                        "stale_or_missing_data",
-                        "latency_or_timeout",
-                        "other"
-                    ],
-                    "description": "Structured failure category."
-                },
-                "receiptId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": MAX_RECEIPT_ID_BYTES,
-                    "description": "Required opaque receipt correlation handle from the prior persisted Norn call."
-                },
-                "tool": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": MAX_TOOL_BYTES,
-                    "description": "Optional tool identifier when not already pinned by the receipt."
-                },
-                "artifactId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": MAX_ARTIFACT_ID_BYTES,
-                    "description": "Optional Norn artifact identifier when not already pinned by the receipt."
-                },
-                "callerModel": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": MAX_CALLER_MODEL_BYTES,
-                    "description": "Optional caller LLM identifier (stored strictly separately from Norn's server-resolved modelHash)."
-                }
-            }
-        },
-        "annotations": {
-            "readOnlyHint": false,
-            "destructiveHint": false,
-            "idempotentHint": true,
-            "openWorldHint": false
-        }
-    }))
-    .map_err(Refusal::host)
 }
