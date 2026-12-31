@@ -1,9 +1,9 @@
-use crate::actor::{CELL_ACTOR, cell_key, now_ms};
+use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key, now_ms};
 use crate::blob_store::{collect_body, json_refusal_rivet_response};
 use crate::router::{RouteTarget, parse_route_target, scope_part};
 use crate::services::{ActorKind, StorageServices};
 use anyhow::{Result, anyhow};
-use http::{HeaderMap, Method, StatusCode, Uri};
+use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use norn_api::authz::{AccessRequest, Authorizer, Operation};
 use norn_api::http_server::PrincipalResolver;
 use norn_api::objects::NornQueriedRecord;
@@ -61,17 +61,6 @@ pub async fn authorize(
         RouteTarget::Analytics(scope) | RouteTarget::Search(scope) | RouteTarget::Agent(scope) => {
             scope
         }
-        RouteTarget::GitRepo { scope, .. } => {
-            let params = norn_api::runtime::parse_query(query);
-            if params.get("orgId").is_some_and(|id| id != &scope.org_id)
-                || params
-                    .get("environmentId")
-                    .is_some_and(|id| id != &scope.environment_id)
-            {
-                return None;
-            }
-            scope
-        }
     };
     let operation = match route.template {
         "/v2/agents/register"
@@ -86,20 +75,14 @@ pub async fn authorize(
             roles: vec!["member".into(), "admin".into(), "owner".into()],
             law: None,
         },
-        "/v2/search/query"
-        | "/git/{org}/{env}/{repo}/info/refs"
-        | "/git/{org}/{env}/{repo}/git-upload-pack" => Operation::QueryStorage,
-        "/git/{org}/{env}/{repo}/git-receive-pack" => {
-            Operation::CallAction(crate::git_actor::GIT_GOVERNANCE_ACTION.to_owned())
-        }
+        "/v2/search/query" => Operation::QueryStorage,
         "/v2/agents/status"
         | "/v2/analytics/manifest"
         | "/v2/analytics/segments"
         | "/v2/analytics/gc"
         | "/v2/search/index"
         | "/v2/search/compact"
-        | "/v2/search/manifest"
-        | "/git/{org}/{env}/{repo}/compact" => Operation::ManageStorage,
+        | "/v2/search/manifest" => Operation::ManageStorage,
         _ => return None,
     };
     let mut request = HttpRequest {
@@ -161,39 +144,22 @@ pub(crate) async fn admit(
     let actor = authorize(target, req.method(), req.uri(), req.headers())
         .await
         .ok_or_else(deny)?;
-    let ended =
-        |message: &str| Box::new(json_refusal_rivet_response(403, NO_ACTIVE_ACCESS, message));
-    if let RouteTarget::GitRepo { scope, repo_id } = target {
-        let Some(row) = read_object(scope, req.headers(), "code.Repository", repo_id)
-            .await
-            .map_err(|()| deny())?
-        else {
-            return Err(match admission(scope, req.headers()).await {
-                Admission::Ended(message) => ended(&message),
-                Admission::Open | Admission::Denied | Admission::Unanswered => deny(),
-            });
-        };
-        if row
-            .values
-            .as_ref()
-            .and_then(|values| values.get("archived"))
-            .is_none_or(|archived| archived.as_bool() != Some(false))
-        {
-            return Err(deny());
+    match admission(scope_of(target), req.headers()).await {
+        Admission::Open => {}
+        Admission::Ended(message) => {
+            return Err(Box::new(json_refusal_rivet_response(
+                403,
+                NO_ACTIVE_ACCESS,
+                &message,
+            )));
         }
-    } else {
-        let scope = scope_of(target);
-        match admission(scope, req.headers()).await {
-            Admission::Open => {}
-            Admission::Ended(message) => return Err(ended(&message)),
-            Admission::Denied => return Err(deny()),
-            Admission::Unanswered => {
-                return Err(Box::new(json_refusal_rivet_response(
-                    503,
-                    "host.unavailable",
-                    "The company's data can't be reached right now. Try again.",
-                )));
-            }
+        Admission::Denied => return Err(deny()),
+        Admission::Unanswered => {
+            return Err(Box::new(json_refusal_rivet_response(
+                503,
+                "host.unavailable",
+                "The company's data can't be reached right now. Try again.",
+            )));
         }
     }
     let bound = norn_api::route_table::max_body_bytes(req.method().as_str(), req.uri().path());
@@ -255,8 +221,7 @@ const fn scope_of(target: &RouteTarget) -> &CellScope {
         RouteTarget::Cell(scope)
         | RouteTarget::Analytics(scope)
         | RouteTarget::Search(scope)
-        | RouteTarget::Agent(scope)
-        | RouteTarget::GitRepo { scope, .. } => scope,
+        | RouteTarget::Agent(scope) => scope,
     }
 }
 
@@ -271,6 +236,30 @@ fn cell_handle(scope: &CellScope) -> Result<ActorHandle, ()> {
         .map_err(|_err| ())
 }
 
+fn build_governance_headers(auth_headers: &HeaderMap, scope: &CellScope) -> HeaderMap {
+    let mut out = HeaderMap::new();
+    for (name, value) in auth_headers {
+        if matches!(
+            name.as_str(),
+            "authorization"
+                | "x-norn-dev-token"
+                | "x-norn-actor"
+                | "x-norn-roles"
+                | "x-norn-represents-type"
+                | "x-norn-represents-key"
+        ) {
+            out.append(name.clone(), value.clone());
+        }
+    }
+    out.insert("content-type", HeaderValue::from_static("application/json"));
+    if let Ok(cell_val) =
+        HeaderValue::from_str(&serde_json::json!([scope.org_id, scope.environment_id]).to_string())
+    {
+        out.insert(CELL_HEADER, cell_val);
+    }
+    out
+}
+
 async fn admission(scope: &CellScope, headers: &HeaderMap) -> Admission {
     if !scope_part(&scope.org_id, 128) || !scope_part(&scope.environment_id, 64) {
         return Admission::Denied;
@@ -282,7 +271,7 @@ async fn admission(scope: &CellScope, headers: &HeaderMap) -> Admission {
         "{ADMISSION}?orgId={}&environmentId={}",
         scope.org_id, scope.environment_id
     );
-    let auth = crate::git_actor::build_governance_headers(headers, scope);
+    let auth = build_governance_headers(headers, scope);
     let Ok(response) = handle.fetch(&path, Method::GET, auth, None).await else {
         return Admission::Unanswered;
     };
@@ -371,7 +360,7 @@ pub(crate) async fn search_disclosures(
         "{PROJECTIONS}?orgId={}&environmentId={}",
         scope.org_id, scope.environment_id
     );
-    let auth = crate::git_actor::build_governance_headers(headers, scope);
+    let auth = build_governance_headers(headers, scope);
     let scope_key = scope.key();
     let candidates: Vec<_> = latest
         .into_iter()
@@ -491,7 +480,7 @@ async fn read_projection(
         .fetch(
             &path,
             Method::GET,
-            crate::git_actor::build_governance_headers(headers, scope),
+            build_governance_headers(headers, scope),
             None,
         )
         .await

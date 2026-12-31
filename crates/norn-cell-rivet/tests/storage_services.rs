@@ -17,10 +17,9 @@ use rivetkit::client::{Client, ClientConfig};
 use rivetkit::{EngineSpawnMode, ServeConfig, ServerlessRequest};
 use tokio_util::sync::CancellationToken;
 
-const FLAGS: [(&str, ActorKind); 4] = [
+const FLAGS: [(&str, ActorKind); 3] = [
     ("NORN_ANALYTICS_ENABLED", ActorKind::Analytics),
     ("NORN_SEARCH_ENABLED", ActorKind::Search),
-    ("NORN_GIT_HOSTING_ENABLED", ActorKind::Git),
     ("NORN_AGENTS_ENABLED", ActorKind::Agent),
 ];
 
@@ -118,12 +117,11 @@ async fn registry_and_routes_select_the_same_independent_services() -> Result<()
     );
     for analytics in [false, true] {
         for search in [false, true] {
-            for (git, agents) in [(false, false), (false, true), (true, false), (true, true)] {
+            for agents in [false, true] {
                 let services = StorageServices::from_lookup(|name| match name {
                     "NORN_ANALYTICS_ENABLED" => Some(analytics.to_string().into()),
                     "NORN_SEARCH_ENABLED" => Some(search.to_string().into()),
                     "NORN_AGENTS_ENABLED" => Some(agents.to_string().into()),
-                    "NORN_GIT_HOSTING_ENABLED" => Some(git.to_string().into()),
                     _ => None,
                 })
                 .map_err(anyhow::Error::msg)?;
@@ -138,7 +136,6 @@ async fn registry_and_routes_select_the_same_independent_services() -> Result<()
                 for (kind, enabled, prefix) in [
                     ("analytics", analytics, "/v2/analytics/"),
                     ("search", search, "/v2/search/"),
-                    ("git_repo", git, "/git/"),
                     ("agent", agents, "/v2/agents/"),
                 ] {
                     let status = if enabled {
@@ -163,14 +160,12 @@ async fn registry_and_routes_select_the_same_independent_services() -> Result<()
                         "{prefix}"
                     );
                     for spec in endpoints {
-                        let path = spec
-                            .template
-                            .replace("{org}/{env}/{repo}", "org_acme/prod/core-repo");
+                        let path = spec.template;
                         let scoped = format!("{path}?orgId=org_acme&environmentId=prod");
                         check_route(&router, spec.method, &scoped, status).await?;
                         if !enabled {
-                            check_route(&router, spec.method, &path, StatusCode::NOT_FOUND).await?;
-                            check_route(&router, "OPTIONS", &path, StatusCode::NOT_FOUND).await?;
+                            check_route(&router, spec.method, path, StatusCode::NOT_FOUND).await?;
+                            check_route(&router, "OPTIONS", path, StatusCode::NOT_FOUND).await?;
                         }
                     }
                 }
@@ -231,7 +226,6 @@ async fn analytics_only_authorizes_administrators_and_leaves_other_services_unav
             (Method::POST, "/v2/analytics/range"),
             (Method::POST, "/v2/search/query"),
             (Method::GET, "/v2/agents/status"),
-            (Method::GET, "/git/org_acme/prod/core-repo/info/refs"),
         ] {
             let query = "orgId=org_acme&environmentId=prod";
             let uri: Uri = format!("{path}?{query}").parse()?;

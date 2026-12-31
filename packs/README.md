@@ -7,7 +7,7 @@ The [root index](../norn-packs.json) lists typed sources you can copy and change
 | [purchase-requests](../fixtures/examples/purchase-requests) | Create a supplier, submit a request and require an independent decision | The ERPNext snapshot is sample input. There is no live connector. |
 | [studio-ui](studio-ui) | Inspect and adapt the Studio shell declarations | The shared renderer supplies the signed-in session and bindings. |
 | [lake-intent](lake-intent/src) | Propose and review evidence | Only the typed domain is copied. External inference and media adapters require separate configuration. |
-| [norn-code](norn-code) | Model repository policy and review | Installing the pack leaves Git hosting disabled. |
+| [norn-code](norn-code) | Model repository policy and review | The engine hosts no Git repositories. |
 
 ## Copy and review
 

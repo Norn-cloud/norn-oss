@@ -2256,7 +2256,6 @@ dependencies = [
  "norn-api",
  "norn-canonical",
  "norn-cell",
- "norn-git-lake",
  "norn-kernel",
  "rivet-envoy-protocol",
  "rivetkit",
@@ -2337,18 +2336,6 @@ name = "norn-expr"
 version = "0.1.0"
 dependencies = [
  "norn-core",
-]
-
-[[package]]
-name = "norn-git-lake"
-version = "0.1.0"
-dependencies = [
- "hex",
- "norn-canonical",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "thiserror 2.0.20",
 ]
 
 [[package]]
