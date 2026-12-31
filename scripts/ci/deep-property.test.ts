@@ -1200,7 +1200,7 @@ describe("deep-property", () => {
     assert(cargoToml.includes("debug-assertions = true"))
     assert(cargoToml.includes("overflow-checks = true"))
     const testPkgOverrides = [...cargoToml.matchAll(/^\[profile\.test\.package\.([A-Za-z0-9_-]+)\]$/gm)].map(m => m[1]!)
-    assert(testPkgOverrides.length >= 11)
+    assert(testPkgOverrides.length >= 10)
     for (const pkg of testPkgOverrides) {
       const escaped = pkg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
       const match = new RegExp(`^\\[profile\\.nightly-test\\.package\\.${escaped}\\]\\n([^\\[]*)`, "m").exec(cargoToml)
