@@ -222,38 +222,6 @@ pub(crate) fn collection<'h, E: SqlEngine>(
     Ok((epoch, actor.to_owned()))
 }
 
-fn uniform_row<'h, E: SqlEngine>(
-    host: &'h DevHost<E>,
-    scope: &ScopeQuery,
-    actor: Option<&str>,
-    object_type: &str,
-    access: &dyn ObjectAccess,
-) -> Result<(std::sync::RwLockReadGuard<'h, ()>, String, ObjectRecord), Refusal> {
-    let (epoch, actor) = collection(host, scope, actor, object_type, access)?;
-    let every = ObjectRecord {
-        object_type: object_type.to_owned(),
-        id: norn_cell::compute::ALL_MEMBERS.to_owned(),
-        scope: host.scope().key(),
-        version: 0,
-        values: std::collections::BTreeMap::new(),
-    };
-    Ok((epoch, actor, every))
-}
-
-pub fn uniform_gate<E: SqlEngine>(
-    host: &DevHost<E>,
-    scope: &ScopeQuery,
-    actor: Option<&str>,
-    object_type: &str,
-    access: &dyn ObjectAccess,
-) -> Result<bool, Refusal> {
-    let (_epoch, actor, every) = uniform_row(host, scope, actor, object_type, access)?;
-    if !permitted(host, access, &actor, &every, Population) {
-        return Err(read_denied());
-    }
-    Ok(permitted(host, access, &actor, &every, Values))
-}
-
 pub fn get_object_page<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
