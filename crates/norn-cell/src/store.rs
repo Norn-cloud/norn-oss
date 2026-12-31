@@ -2450,7 +2450,7 @@ impl<E: SqlEngine> HostStore<E> {
                 {
                     self.transparency.borrow_mut().push(&receipt.hash);
                     let follows = self.tail.borrow().commits.checked_add(1);
-                    if follows == Some(receipt.body.commit_seq)
+                    if follows.is_some()
                         && let Some(seq) = crate::history_selection::receipt_last_sequence(
                             receipt.body.first_event_seq,
                             receipt.body.event_count,
