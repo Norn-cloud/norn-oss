@@ -479,6 +479,15 @@ impl Refusal {
             )
             .with_category(RefusalCategory::Conflict);
         }
+        if matches!(error, norn_cell::CellError::RecordIdForm { .. }) {
+            return Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "action.write.id_form",
+                "the id of a new record uses separate characters for its accents",
+                "send the id in Unicode Normalization Form C",
+            )
+            .with_category(RefusalCategory::Invalid);
+        }
         if matches!(error, norn_cell::CellError::LastKeeper) {
             return Self::new(
                 StatusCode::CONFLICT,
@@ -569,6 +578,7 @@ impl Refusal {
             norn_cell::CellError::UniqueConflict
                 | norn_cell::CellError::LastKeeper
                 | norn_cell::CellError::MissingValue { .. }
+                | norn_cell::CellError::RecordIdForm { .. }
         ) || host_error.payload_limit().is_some()
         {
             return Some(Self::from_cell_error(host_error));

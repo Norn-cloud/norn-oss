@@ -114,11 +114,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let Some(prior) = &snapshot.values else {
             return Ok(false);
         };
-        if snapshot.lineage != self.model.chain(&record.object_type)?
-            || !prior
-                .iter()
-                .all(|(name, value)| record.values.get(name) == Some(value))
-        {
+        if snapshot.lineage != self.model.chain(&record.object_type)? {
+            return Ok(false);
+        }
+        let live = prior
+            .keys()
+            .filter_map(|name| record.values.get_key_value(name))
+            .collect::<BTreeMap<_, _>>();
+        if self.snapshot_hash_under(world, record, &snapshot.model_hash, live)? != commitment {
             return Ok(false);
         }
         let columns = self.model.columns(&record.object_type)?;

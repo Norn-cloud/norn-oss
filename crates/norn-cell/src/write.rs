@@ -106,6 +106,15 @@ struct PreparedPut {
     kept_empty: BTreeSet<String>,
 }
 
+fn accept_new_id(object_type: &str, key: &str) -> Result<(), CellError> {
+    if key.is_ascii() || norn_ir::canonical::nfc(key) == key {
+        return Ok(());
+    }
+    Err(CellError::RecordIdForm {
+        object_type: object_type.to_owned(),
+    })
+}
+
 pub(crate) struct Writer<'a, E: SqlEngine> {
     pub(crate) conn: &'a E,
     pub(crate) model: &'a Model,
@@ -666,6 +675,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     if self.reader().root_row(self.world, ty, key)?.is_some() {
                         return Err(self.obj_missing(ty, key));
                     }
+                    accept_new_id(ty, key)?;
                     concrete = self.reader().deleted_type(
                         self.world,
                         self.recorded,
@@ -807,6 +817,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         raw_values: &BTreeMap<String, Value>,
         prepared: Option<&PreparedPut>,
     ) -> Result<(), CellError> {
+        accept_new_id(object_type, key)?;
         for name in raw_values.keys() {
             self.model.column(object_type, name)?;
         }
