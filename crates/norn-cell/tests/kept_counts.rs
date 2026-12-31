@@ -375,8 +375,10 @@ impl Desk {
     }
 
     fn damage_saved(&mut self, tc: &TestCase) -> Outcome<()> {
-        let change = match draw(tc, 0..3_u8) {
+        let change = match draw(tc, 0..5_u8) {
             0 => "DELETE FROM _norn_meta WHERE key = 'count:type:desk.Paper'",
+            2 => "UPDATE _norn_meta SET value = x'ff' WHERE key LIKE 'count:%'",
+            3 => "UPDATE _norn_meta SET value = CAST(x'ff' AS TEXT) WHERE key LIKE 'count:%'",
             1 => "UPDATE _norn_meta SET value = replace(value, '1', '2') WHERE key LIKE 'count:%'",
             _ => "DELETE FROM _norn_meta WHERE key = 'count:head'",
         };
@@ -943,6 +945,66 @@ fn reported(error: CellError) -> Outcome<usize> {
         .next()
         .ok_or("reported records")?
         .parse()?)
+}
+
+fn lost_rows_are_reported(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
+    let some = |most: usize| {
+        (0..draw(tc, 0..most))
+            .map(|_| draw(tc, 0..SEEDED))
+            .collect::<BTreeSet<_>>()
+    };
+    let deleted = some(20);
+    let lost = some(20);
+    let lost = lost.difference(&deleted).collect::<Vec<_>>();
+    if !deleted.is_empty() {
+        let rows = deleted
+            .iter()
+            .map(|record| delete_row(Desk::kind(*record), desk.id(*record)))
+            .collect();
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+    }
+    desk.change_definitions(Change::AddField)?;
+    let [papers, _, id] = paper_body(&desk)?;
+    let other = NativeEngine::open(&desk.path, Desk::options())?;
+    other.execute_batch("PRAGMA foreign_keys = OFF")?;
+    let as_deleted = format!(
+        r#"UPDATE "{FACT_VALUES}" SET snapshot = (
+            SELECT snapshot FROM "{FACT_VALUES}" WHERE id = ?2 ORDER BY version DESC LIMIT 1)
+        WHERE id = ?1"#
+    );
+    for record in &lost {
+        let key = SqlValue::from(desk.id(**record));
+        other.execute(
+            &format!("DELETE FROM {papers} WHERE {id} = ?1"),
+            std::slice::from_ref(&key),
+        )?;
+        if let Some(deleted) = deleted.first().filter(|_| draw(tc, 0..2_u8) == 0) {
+            other.execute(&as_deleted, &[key, SqlValue::from(desk.id(*deleted))])?;
+        }
+    }
+    let now = desk.clock;
+    let store = desk.store()?;
+    let mut found = 0_usize;
+    for _ in 0..TURNS_TO_FINISH {
+        match store.prove_next_records(now, &|| Duration::ZERO) {
+            Ok(Portion::Last(ProofStep::Rested)) => break,
+            Ok(_) => {}
+            Err(error) => found = found.saturating_add(reported(error)?),
+        }
+    }
+    assert!(!store.has_unproven_records());
+    assert_eq!(found, lost.len(), "{lost:?} {deleted:?}");
+    Ok(())
+}
+
+#[test]
+fn a_record_whose_row_is_lost_is_reported_and_a_deleted_one_is_not() {
+    assert_hegel(24, |tc| {
+        lost_rows_are_reported(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 fn every_older_record_is_checked_once(tc: &TestCase) -> Outcome<()> {

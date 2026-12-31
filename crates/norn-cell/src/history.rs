@@ -389,6 +389,28 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(first.is_none_or(|(_, snapshot, _)| snapshot.values.is_some()))
     }
 
+    pub(crate) fn was_deleted_last(
+        &self,
+        world: &str,
+        root: &str,
+        key: &str,
+    ) -> Result<bool, CellError> {
+        let query = SnapshotQuery {
+            world,
+            root,
+            object_type: root,
+            key,
+            version: self.version(world, root, key)?,
+        };
+        let (commit, snapshot, hash) = self
+            .load_snapshot_row(&query)?
+            .ok_or_else(unproven_snapshot)?;
+        let key = &norn_ir::canonical::nfc(key);
+        let receipted = SnapshotQuery { key, ..query };
+        let (snapshot, _) = self.verify_snapshot(&receipted, commit, snapshot, &hash)?;
+        Ok(snapshot.values.is_none())
+    }
+
     fn load_snapshot_row(
         &self,
         query: &SnapshotQuery<'_>,

@@ -478,7 +478,7 @@ impl<E: SqlEngine> HostStore<E> {
         };
         let untouched = self.kept_counts.borrow().untouched(external, &rules, now);
         if !untouched {
-            let (roots, saved) = self.saved_counts(now, &rules)?.unwrap_or_default();
+            let (roots, saved) = self.saved_counts(now, &rules).unwrap_or_default();
             let mut fresh = KeptCounts {
                 external,
                 rules,
@@ -497,44 +497,37 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(now)
     }
 
-    fn saved_counts(&self, now: CountedAt, rules: &str) -> Result<Option<SavedCounts>, CellError> {
-        let Some(key) = self.conn.checkpoint_key() else {
-            return Ok(None);
-        };
+    fn saved_counts(&self, now: CountedAt, rules: &str) -> Option<SavedCounts> {
+        let key = self.conn.checkpoint_key()?;
         let rows = self.conn.query(
             &format!(
                 "SELECT \"key\", \"value\" FROM \"{META}\" WHERE \"key\" >= 'count:' AND \"key\" < 'count;'"
             ),
             params![],
-        )?;
+        );
         let mut rows = rows
+            .ok()?
             .into_iter()
             .map(SqlRow)
-            .map(|row| Ok((row.get(0)?, row.get(1)?)))
-            .collect::<Result<BTreeMap<String, String>, CellError>>()?;
-        let Some(head) = rows
+            .map(|row| Some((row.get(0).ok()?, row.get(1).ok()?)))
+            .collect::<Option<BTreeMap<String, String>>>()?;
+        let head = rows
             .remove(HEAD)
             .and_then(|text| unseal(key, &text))
-            .and_then(|(payload, _)| serde_json::from_str::<SavedHead>(&payload).ok())
-        else {
-            return Ok(None);
-        };
+            .and_then(|(payload, _)| serde_json::from_str::<SavedHead>(&payload).ok())?;
         let kept = CountedAt {
             commit: head.commit,
             definitions: head.definitions,
             storage: head.storage,
         };
         if !crate::count_groups::counted_now(kept, now) || head.rules != rules {
-            return Ok(None);
+            return None;
         }
         let mut roots = BTreeMap::new();
         let mut saved = Seals::new();
         if let Some(text) = rows.remove(EMPTY) {
-            let Some((names, tag)) = unseal(key, &text).and_then(|(payload, tag)| {
-                Some((serde_json::from_str::<Vec<String>>(&payload).ok()?, tag))
-            }) else {
-                return Ok(None);
-            };
+            let (payload, tag) = unseal(key, &text)?;
+            let names = serde_json::from_str::<Vec<String>>(&payload).ok()?;
             for name in names {
                 let state = Root {
                     ready: Some(Groups::new()),
@@ -545,14 +538,10 @@ impl<E: SqlEngine> HostStore<E> {
             saved.insert(EMPTY.to_owned(), tag);
         }
         for (slot, text) in rows {
-            let read = unseal(key, &text).and_then(|(payload, tag)| {
-                Some((serde_json::from_str::<SavedRoot>(&payload).ok()?, tag))
-            });
-            let Some(((root, checked, groups), tag)) = read else {
-                return Ok(None);
-            };
+            let (payload, tag) = unseal(key, &text)?;
+            let (root, checked, groups) = serde_json::from_str::<SavedRoot>(&payload).ok()?;
             if slot.strip_prefix(TYPE_PREFIX) != Some(root.as_str()) {
-                return Ok(None);
+                return None;
             }
             let state = Root {
                 ready: Some(groups.into_iter().collect()),
@@ -562,7 +551,7 @@ impl<E: SqlEngine> HostStore<E> {
             saved.insert(root.clone(), tag);
             roots.insert(root, state);
         }
-        Ok((head.types == sealed_types(&saved)).then_some((roots, saved)))
+        (head.types == sealed_types(&saved)).then_some((roots, saved))
     }
 
     pub(crate) fn groups_before_write(
