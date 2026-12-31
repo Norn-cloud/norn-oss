@@ -475,7 +475,8 @@ entries = ["cli gone", "GET /v1/gone CellAuthz Reads", "sdk gone", "actor Gone.c
     }
     let twice = format!("{SPEC}{good}{}", good.replace("example", "second"));
     assert!(Contracts::parse(&twice).is_err());
-    assert!(Contracts::parse(&format!("{SPEC}\n[retired]\n")).is_err());
+    let empty = toml::Value::Table(toml::Table::new());
+    assert!(crate::retirements::recorded(empty).is_err());
     Ok(())
 }
 
@@ -634,6 +635,10 @@ fn a_new_broader_route_takes_over_no_retired_one() -> Result<(), String> {
                 .count();
             assert!(expected > 0);
             assert_eq!(history(&before, &after)?.len(), expected, "{entry} widened");
+            let mut approved = spec()?;
+            approved.features.remove(id).ok_or("feature")?;
+            approved.retired = retired(full.clone());
+            assert_eq!(history(&approved, &after)?.len(), expected, "{entry} later");
             widen(&mut before)?;
             assert_eq!(history(&before, &after)?, Vec::new(), "{entry} was broad");
         }

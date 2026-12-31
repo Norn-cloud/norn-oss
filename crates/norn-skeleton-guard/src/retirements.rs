@@ -337,7 +337,9 @@ impl Retirements {
         for (id, record) in &self.0 {
             let known: Option<BTreeSet<_>> = old.0.get(id).map(|record| record.items().collect());
             for item in record.items() {
+                let widened = matches!(item, Item::Entry(entry) if now.widened(base, entry));
                 let problem = match &known {
+                    _ if widened => "is answered by a new broader route",
                     Some(known) if known.contains(&item) => continue,
                     Some(_) => "was added to an approved record",
                     None if match item {
@@ -347,10 +349,7 @@ impl Retirements {
                         }
                     } =>
                     {
-                        if !matches!(item, Item::Entry(entry) if now.widened(base, entry)) {
-                            continue;
-                        }
-                        "is answered by a new broader route"
+                        continue;
                     }
                     None => "is not in the comparison base",
                 };
