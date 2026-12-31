@@ -46,6 +46,20 @@ const LETTERS: [(&str, bool); 6] = [
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
+fn letters() -> impl hegel::generators::PrintableGenerator<Vec<(&'static str, bool)>> {
+    use hegel::generators as gs;
+    gs::vecs(gs::sampled_from(LETTERS.to_vec()))
+        .min_size(1)
+        .max_size(3)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn joined(letters: &[(&str, bool)]) -> String {
+    let letters = letters.iter().map(|(letter, _)| *letter);
+    letters.collect::<Vec<_>>().join("-")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn hegel_cases(cases: u64) -> hegel::Settings {
     norn_testkit::hegel_settings(cases)
 }

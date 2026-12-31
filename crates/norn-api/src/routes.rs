@@ -237,7 +237,7 @@ pub fn object_counts<E: SqlEngine>(
                 &object_type,
                 &first_page,
                 access,
-                bound,
+                (bound, usize::MAX),
             )
             .ok()?;
             let total = page.total?;

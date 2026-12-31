@@ -108,9 +108,7 @@ impl NornViewsRevealRequest {
         }
         let request: Self =
             serde_json::from_str(body).map_err(|error| Refusal::invalid(error.to_string()))?;
-        if request.idempotency_key.is_empty() || request.idempotency_key.len() > 128 {
-            return Err(Refusal::invalid("idempotencyKey must be 1..=128 bytes"));
-        }
+        crate::privacy::accept_key(&request.idempotency_key)?;
         let purpose = request.purpose.as_str();
         if purpose.trim().is_empty()
             || purpose.chars().count() > MAX_PURPOSE_CHARS
@@ -277,7 +275,7 @@ fn record<E: SqlEngine>(
             .collect(),
         snapshot_version,
         actor,
-        purpose: request.purpose.clone(),
+        purpose: norn_ir::canonical::nfc(&request.purpose),
         revealed_at: 0,
     };
     let key = format!("reports:{}:{}", opened.actor, request.idempotency_key);

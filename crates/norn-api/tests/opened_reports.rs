@@ -350,6 +350,154 @@ fn a_report_opens_for_those_who_may_and_tells_nobody_else_of_a_hidden_record(tc:
     assert_eq!(checked, Ok(()), "{named} {vaults:?}");
 }
 
+fn told_page(
+    runtime: &CellRuntime<NativeEngine>,
+    limit: usize,
+    after: Option<&str>,
+) -> Result<(Value, Option<String>), Failure> {
+    let request = HttpRequest {
+        method: "GET".to_owned(),
+        path: format!("/v1/objects/{VAULT}"),
+        query: after.map_or_else(
+            || format!("orgId=org_demo&environmentId=dev&limit={limit}"),
+            |after| format!("orgId=org_demo&environmentId=dev&limit={limit}&after={after}"),
+        ),
+        ..HttpRequest::default()
+    };
+    let actor = LocalActor::new("operator@demo", vec!["operator".to_owned()]);
+    let answer = runtime.dispatch(&request, Some(&actor));
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let mut page: Value = serde_json::from_str(&answer.body)?;
+    let next = page.as_object_mut().and_then(|page| page.remove("next"));
+    let next = next.and_then(|next| next.as_str().map(str::to_owned));
+    Ok((page, next))
+}
+
+fn first_totals(open: usize, hidden_every: Option<usize>, limit: usize) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let mut rows = Vec::new();
+    let mut shown = Vec::new();
+    let mut place = 0_usize;
+    while shown.len() < open {
+        let id = format!("v-{place:04}");
+        let hidden = hidden_every.is_some_and(|every| place.is_multiple_of(every));
+        if !hidden {
+            shown.push(id.clone());
+        }
+        rows.push((id, hidden));
+        place = place.saturating_add(1);
+    }
+    for _ in 0..hidden_every.unwrap_or_default() {
+        rows.push((format!("v-{place:04}"), true));
+        place = place.saturating_add(1);
+    }
+    let filled = |name: &str, with_hidden: bool| {
+        let path = directory.path().join(name);
+        drop(opened(&path, &documents(false)?)?);
+        let rows = rows.iter().filter(|(_, hidden)| with_hidden || !hidden);
+        let rows = rows.map(|(id, hidden)| {
+            let values = [("label", id.as_str().into()), ("balance", 7_i64.into())];
+            put_row(if *hidden { CHEST } else { VAULT }, id, values)
+        });
+        let rows: Vec<_> = rows.collect();
+        if !rows.is_empty() {
+            let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(1);
+            let batch = writes(demo_scope().key(), time, rows);
+            drop(commit_owned(kept(&path)?, &batch)?);
+        }
+        opened(&path, &[])
+    };
+    let (full, plain) = (filled("full.sqlite", true)?, filled("plain.sqlite", false)?);
+    let most = limit.saturating_add(1).max(256);
+    let (page, next) = told_page(&full, limit, None)?;
+    let (same, _) = told_page(&plain, limit, None)?;
+    assert_eq!(page, same);
+    assert_eq!(
+        page["total"],
+        json!({"count": open.min(most), "approximate": open >= most})
+    );
+    assert_eq!(page["quarantineCount"], json!(0));
+    assert_eq!(next.is_some(), open > limit);
+    let ids = |page: &Value| -> Vec<String> {
+        let records = page["records"].as_array().into_iter().flatten();
+        let ids = records.filter_map(|record| record["id"].as_str());
+        ids.map(str::to_owned).collect()
+    };
+    let mut following = shown.chunks(limit);
+    assert_eq!(ids(&page), following.next().unwrap_or_default());
+    if let Some(next) = next {
+        let (second, _) = told_page(&full, limit, Some(&next))?;
+        assert_eq!(ids(&second), following.next().unwrap_or_default());
+    }
+    let counted = (0..10_000).any(|_| {
+        let step = full.prove_next_records(std::time::Duration::ZERO, 0);
+        matches!(step, Ok(norn_cell::ProofStep::Counted))
+    });
+    assert!(counted, "the count did not finish");
+    let (mut last, more) = told_page(&full, limit, None)?;
+    assert_eq!(last["total"], json!({"count": open, "approximate": false}));
+    last["total"] = page["total"].clone();
+    assert_eq!((last, more.is_some()), (page, open > limit));
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(16))]
+fn a_first_total_is_exact_or_says_at_least_and_tells_nobody_of_a_hidden_record(
+    tc: hegel::TestCase,
+) {
+    let open = if tc.draw(gs::booleans()) {
+        tc.draw(crate::ints(0_usize, 9))
+    } else {
+        tc.draw(crate::ints(250_usize, 262))
+    };
+    let hidden = tc
+        .draw(gs::booleans())
+        .then(|| tc.draw(crate::ints(2_usize, 6)));
+    let limit = tc.draw(gs::sampled_from(vec![1_usize, 7, 50, 200]));
+    let checked = first_totals(open, hidden, limit).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{open} {hidden:?} {limit}");
+}
+
+fn report_keys_are_kept_as_given_or_refused(
+    asked: &[Vec<(&'static str, bool)>],
+) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("full.sqlite");
+    store(&path, false, &[("vault".to_owned(), Kept::Open)])?;
+    let runtime = opened(&path, &[])?;
+    let mut expected = std::collections::BTreeSet::new();
+    for letters in asked {
+        let key = crate::joined(letters);
+        let accepted = letters.iter().all(|(_, accepted)| *accepted);
+        let body = json!({
+            "views": [{"viewId": "treasury.labels"}], "purpose": "re\u{301}vision", "idempotencyKey": key
+        });
+        let before = runtime.head_commit_seq();
+        let (status, answer) = told(&runtime, "auditor", REVEAL, Some(&body));
+        assert_eq!(status, if accepted { 200 } else { 400 }, "{answer}");
+        assert_eq!(runtime.head_commit_seq() != before, accepted, "{key:?}");
+        if accepted {
+            expected.insert(format!("reports:auditor@demo:{key}"));
+        }
+    }
+    drop(runtime);
+    let receipts = kept(&path)?.read().receipts_after(0, 256)?;
+    let keys = receipts.into_iter().filter_map(|r| r.body.idempotency_key);
+    let keys = keys.filter(|key| key.starts_with("reports:") && !key.starts_with("reports::"));
+    assert_eq!(keys.collect::<std::collections::BTreeSet<_>>(), expected);
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn an_opened_report_keeps_its_key_as_given_or_is_refused(tc: hegel::TestCase) {
+    let asked: Vec<_> = (0..tc.draw(crate::ints(1_u8, 5)))
+        .map(|_| tc.draw(crate::letters()))
+        .collect();
+    let checked = report_keys_are_kept_as_given_or_refused(&asked);
+    let checked = checked.map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{asked:?}");
+}
+
 pub(crate) const ITEM: &str = "shelf.Item";
 const REPORTS: [&str; 5] = ["shown", "high", "ordered", "grouped", "total"];
 

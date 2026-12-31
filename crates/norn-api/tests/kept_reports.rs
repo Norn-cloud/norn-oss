@@ -59,7 +59,7 @@ impl SqlEngine for Watched {
 
 pub(crate) fn fill<E: SqlEngine>(runtime: &CellRuntime<E>) -> Result<(), Failure> {
     for _ in 0..STEPS {
-        let step = runtime.prove_next_records(Duration::ZERO);
+        let step = runtime.prove_next_records(Duration::ZERO, 0);
         if step.map_err(|refusal| refusal.message)? == ProofStep::Rested {
             return Ok(());
         }
@@ -72,7 +72,7 @@ fn follow<E: SqlEngine>(runtime: &CellRuntime<E>, may_fail: bool) -> Result<(), 
         if runtime.next_proof_turn().is_none() {
             return Ok(());
         }
-        match runtime.prove_next_records(Duration::ZERO) {
+        match runtime.prove_next_records(Duration::ZERO, 0) {
             Err(refusal) if !may_fail => return Err(refusal.message.into()),
             Ok(_) | Err(_) => {}
         }
