@@ -54,6 +54,7 @@ const ADDED_FIELDS: usize = 20;
 const TURNS_TO_FINISH: usize = 2_048;
 const QUICK: Duration = Duration::from_millis(20);
 const OVER_A_DAY_MS: u64 = 86_400_001;
+const OVER_AN_HOUR_MS: u64 = 3_600_001;
 const DAMAGE: [&str; 8] = [
     "INSERT OR IGNORE INTO _norn_marking_snapshot
             (world, object_type, id, version, is_current, nonempty_slots)
@@ -938,11 +939,7 @@ fn renew(desk: &mut Desk, tc: &TestCase, few_left: bool) -> Outcome<BTreeSet<usi
     Ok(renewed)
 }
 
-fn alter(desk: &Desk, tc: &TestCase) -> Outcome<BTreeSet<usize>> {
-    let altered = (0..draw(tc, 1..40_usize))
-        .map(|_| draw(tc, 0..RECORDS))
-        .chain([SEEDED.saturating_sub(1)])
-        .collect::<BTreeSet<_>>();
+fn paper_body(desk: &Desk) -> Outcome<[String; 3]> {
     let model = model(desk.edition)?;
     let papers = model.schema().object_table(PAPER).ok_or("the papers")?;
     let body = papers
@@ -951,12 +948,16 @@ fn alter(desk: &Desk, tc: &TestCase) -> Outcome<BTreeSet<usize>> {
         .find(|column| column.property.as_str() == "body")
         .and_then(|column| column.column.as_deref())
         .ok_or("the body")?;
-    let alter = format!(
-        "UPDATE {} SET {} = 'altered' WHERE {} = ?1",
-        quote_identifier(&papers.table),
-        quote_identifier(body),
-        quote_identifier(ID_COLUMN)
-    );
+    Ok([papers.table.as_str(), body, ID_COLUMN].map(quote_identifier))
+}
+
+fn alter(desk: &Desk, tc: &TestCase) -> Outcome<BTreeSet<usize>> {
+    let altered = (0..draw(tc, 1..40_usize))
+        .map(|_| draw(tc, 0..RECORDS))
+        .chain([SEEDED.saturating_sub(1)])
+        .collect::<BTreeSet<_>>();
+    let [papers, body, id] = paper_body(desk)?;
+    let alter = format!("UPDATE {papers} SET {body} = 'altered' WHERE {id} = ?1");
     let other = NativeEngine::open(&desk.path, Desk::options())?;
     for record in &altered {
         other.execute(&alter, &[SqlValue::from(desk.id(*record))])?;
@@ -1237,7 +1238,8 @@ fn older_records_are_those_of_a_full_query(tc: &TestCase) -> Outcome<()> {
                 break;
             };
             let script = Script::drawn(tc, slow);
-            let (rows, next) = reader.records_before_release(root, &from, &|| script.next())?;
+            let place = Place::new(root.to_owned(), from.clone());
+            let (rows, next) = reader.records_before_release(&place, &|| script.next())?;
             assert_eq!(next, searched_until(&records, &older, &from, &script));
             found.extend(rows.into_iter().map(|row| {
                 vec![
@@ -1369,15 +1371,14 @@ fn one_portion(
 ) -> Outcome<bool> {
     let (rows, next) = store
         .read()
-        .records_before_release(&place.root, &place.after, &|| script.next())?;
+        .records_before_release(place, &|| script.next())?;
     let searched = script.read.replace(0);
     let given = store.prove_next_records(now, &|| script.next());
     let after = store.record_proofs.borrow().place();
     let at = |after: String, stopped| {
         Some(Place {
-            root: place.root.clone(),
-            after,
             stopped,
+            ..Place::new(place.root.clone(), after)
         })
     };
     let more = if again {
@@ -1437,18 +1438,14 @@ fn a_portion_stops_or_moves_on(tc: &TestCase) -> Outcome<()> {
         }
         store.read().refresh_record_proofs()?;
         let place = store.record_proofs.borrow().place();
-        let place = place.unwrap_or_else(|| Place {
-            root: PAPER.to_owned(),
-            after: String::new(),
-            stopped: 0,
-        });
+        let place = place.unwrap_or_else(|| Place::new(PAPER.to_owned(), String::new()));
         let names = altered.iter().map(|record| record_id(*record, false));
         let names = names.collect::<BTreeSet<_>>();
         let wrong = names.iter().map(String::as_str).collect();
         if place.root == PAPER {
             let (rows, _) = store
                 .read()
-                .records_before_release(PAPER, &place.after, &|| Duration::ZERO)?;
+                .records_before_release(&place, &|| Duration::ZERO)?;
             checks_a_part_of_the_rows(tc, store, &rows, &wrong)?;
         }
         let script = Script::drawn(tc, slow);
@@ -1476,6 +1473,322 @@ fn a_portion_stops_or_moves_on(tc: &TestCase) -> Outcome<()> {
 fn a_portion_stops_after_slow_reads_and_moves_on_exactly_as_far_as_it_checked() {
     assert_hegel(24, |tc| {
         a_portion_stops_or_moves_on(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
+struct Damage {
+    set: String,
+    id: SqlValue,
+    was: SqlValue,
+}
+
+impl Damage {
+    fn done(desk: &mut Desk, record: usize, kind: u8) -> Outcome<Self> {
+        let facts = |column: &str| [FACT_VALUES, column, "id"].map(quote_identifier);
+        let [table, column, key] = match kind {
+            0 => paper_body(desk)?,
+            1 => facts("hash"),
+            _ => facts("commit_seq"),
+        };
+        let id = SqlValue::from(desk.id(record));
+        let store = desk.store()?;
+        let was = store
+            .conn
+            .query(
+                &format!("SELECT {column} FROM {table} WHERE {key} = ?1"),
+                std::slice::from_ref(&id),
+            )?
+            .pop()
+            .and_then(|mut row| row.pop())
+            .ok_or("a stored value")?;
+        let set = format!("UPDATE {table} SET {column} = ?2 WHERE {key} = ?1");
+        store
+            .conn
+            .execute(&set, &[id.clone(), SqlValue::Blob(vec![255])])?;
+        Ok(Self { set, id, was })
+    }
+
+    fn undone(self, desk: &mut Desk) -> Outcome<()> {
+        let store = desk.store()?;
+        store.conn.execute(&self.set, &[self.id, self.was])?;
+        Ok(())
+    }
+}
+
+type Read = Result<(Checked, Option<String>), CellError>;
+
+#[derive(Default)]
+struct Unchecked {
+    waiting: BTreeSet<usize>,
+    damaged: BTreeMap<usize, Damage>,
+    passed: Vec<Damage>,
+    lost: Option<usize>,
+    left_out: bool,
+}
+
+impl Unchecked {
+    fn drawn(
+        desk: &mut Desk,
+        tc: &TestCase,
+        older: &[usize],
+        altered: &BTreeSet<usize>,
+    ) -> Outcome<Self> {
+        let mut left = Self {
+            waiting: altered.clone(),
+            ..Self::default()
+        };
+        if draw(tc, 0..4_u8) == 0 {
+            let kind = draw(tc, 0..3_u8);
+            for record in older {
+                left.damaged
+                    .insert(*record, Damage::done(desk, *record, kind)?);
+            }
+            left.waiting.clear();
+            return Ok(left);
+        }
+        let mut at = 0_usize;
+        for _ in 0..draw(tc, 0..12_usize) {
+            at = if draw(tc, 0..2_u8) == 0 {
+                at.saturating_add(1)
+            } else {
+                draw(tc, 0..older.len())
+            };
+            if let Some(record) = older.get(at)
+                && !left.damaged.contains_key(record)
+            {
+                let damage = Damage::done(desk, *record, draw(tc, 0..3_u8))?;
+                left.damaged.insert(*record, damage);
+                left.waiting.remove(record);
+            }
+        }
+        Ok(left)
+    }
+
+    fn lose(&mut self, desk: &mut Desk, record: usize) -> Outcome<()> {
+        if self.damaged.contains_key(&record) {
+            return Ok(());
+        }
+        let lose = format!(
+            r#"UPDATE "{VERSIONS}" SET id = CAST(?2 AS TEXT) WHERE world = ?3 AND root_type = ?4 AND id = ?1"#
+        );
+        let asked = [
+            SqlValue::from(desk.id(record)),
+            SqlValue::Blob([desk.id(record).as_bytes(), &[255]].concat()),
+            SqlValue::from(MAIN_WORLD),
+            SqlValue::from(PAPER),
+        ];
+        desk.store()?.conn.execute(&lose, &asked)?;
+        self.waiting.remove(&record);
+        self.lost = Some(record);
+        Ok(())
+    }
+
+    fn goes_to(&self, place: &Place, read: Read) -> Option<Place> {
+        let on = |after| Place {
+            rows: place.rows.saturating_mul(2).min(256),
+            ..Place::new(place.root.clone(), after)
+        };
+        let failed = place.failed.saturating_add(1);
+        let unread = place.unread.saturating_add(1);
+        match read {
+            Ok((Checked::Stopped, _)) => Some(Place {
+                stopped: place.stopped.saturating_add(1),
+                ..place.clone()
+            }),
+            Ok((Checked::Until { last, .. }, _)) => Some(on(last)),
+            Ok((Checked::All(_), next)) => next.map(on),
+            Err(_) if place.rows > 1 => Some(Place {
+                rows: place.rows / 2,
+                ..place.clone()
+            }),
+            Err(_) if failed < 3 => Some(Place {
+                failed,
+                ..place.clone()
+            }),
+            Err(_) if unread == 32 => None,
+            Err(_) => {
+                let first = self.damaged.keys().next();
+                let first = first.filter(|first| self.lost.is_none_or(|lost| **first < lost));
+                first.map(|record| Place {
+                    rows: 1,
+                    unread,
+                    ..Place::new(place.root.clone(), record_id(*record, false))
+                })
+            }
+        }
+    }
+
+    fn told(&mut self, place: &Place, after: Option<&Place>, error: CellError) -> Outcome<()> {
+        let CellError::InvariantViolation {
+            id: "CELL-RECORD-PROOF-1",
+            detail,
+        } = &error
+        else {
+            assert!(place.rows > 1 || place.failed < 2, "{error}");
+            return Ok(());
+        };
+        if !detail.contains("cannot be read") {
+            let after = after.filter(|after| after.root == place.root);
+            for _ in 0..reported(error)? {
+                let record = self.waiting.pop_first().ok_or("a record told twice")?;
+                let id = record_id(record, false);
+                assert!(id > place.after && after.is_none_or(|after| id <= after.after));
+            }
+            return Ok(());
+        }
+        assert!(!detail.contains("r0"), "{detail}");
+        self.left_out = true;
+        assert_eq!((place.rows, place.failed), (1, 2));
+        if detail.starts_with("1 ") {
+            let (_, damage) = self.damaged.pop_first().ok_or("a readable record")?;
+            self.passed.push(damage);
+        } else {
+            let lost = self.lost.take();
+            let ahead = [self.waiting.first(), self.damaged.keys().next()];
+            let ahead = ahead.into_iter().flatten().min();
+            let reached = lost.is_some_and(|lost| ahead.is_none_or(|ahead| *ahead > lost));
+            assert!(reached || place.unread == 31, "too early for the rest");
+            self.waiting.clear();
+            self.passed
+                .extend(std::mem::take(&mut self.damaged).into_values());
+        }
+        Ok(())
+    }
+
+    fn lies_ahead_of(&self, after: Option<&Place>) -> bool {
+        let first = [
+            self.waiting.first(),
+            self.damaged.keys().next(),
+            self.lost.as_ref(),
+        ];
+        let first = first.into_iter().flatten().min();
+        let after = after.filter(|after| after.root == PAPER);
+        after.map_or_else(
+            || first.is_none(),
+            |after| first.is_none_or(|first| record_id(*first, false) > after.after),
+        )
+    }
+
+    fn one_turn(&mut self, tc: &TestCase, desk: &mut Desk, slow: u8) -> Outcome<bool> {
+        let now = desk.clock;
+        let store = desk.store()?;
+        let reader = store.read();
+        reader.refresh_record_proofs()?;
+        let place = store.record_proofs.borrow().place();
+        let place = place.unwrap_or_else(|| Place::new(PAPER.to_owned(), String::new()));
+        let script = Script::drawn(tc, slow);
+        let read = reader
+            .records_before_release(&place, &|| script.next())
+            .and_then(|(rows, next)| {
+                let may_stop = place.stopped < 2;
+                let checked =
+                    reader.prove_afresh(&place.root, &rows, may_stop, &|| script.next())?;
+                Ok((checked, next))
+            });
+        script.read.set(0);
+        let given = store.prove_next_records(now, &|| script.next());
+        let after = store.record_proofs.borrow().place();
+        assert!(given.is_err() || read.is_ok(), "a failed read went unsaid");
+        let next_type =
+            || (place.root == PAPER).then(|| Place::new(SOURCE.to_owned(), String::new()));
+        assert_eq!(after, self.goes_to(&place, read).or_else(next_type));
+        if let Err(error) = given {
+            self.told(&place, after.as_ref(), error)?;
+        }
+        assert!(self.lies_ahead_of(after.as_ref()), "a record left out");
+        Ok(after.is_none())
+    }
+
+    fn one_round(
+        &mut self,
+        tc: &TestCase,
+        desk: &mut Desk,
+        altered: &BTreeSet<usize>,
+    ) -> Outcome<()> {
+        let slow = *[0, 4, 16].get(draw(tc, 0..3_usize)).ok_or("slow")?;
+        let mut repairs = draw(tc, 0..6_usize);
+        for _ in 0..TURNS_TO_FINISH {
+            if self.one_turn(tc, desk, slow)? {
+                return Ok(());
+            }
+            if repairs > 0 && draw(tc, 0..8_u8) == 0 {
+                repairs = repairs.saturating_sub(1);
+                if let Some((record, damage)) = self.damaged.pop_first() {
+                    damage.undone(desk)?;
+                    self.waiting.extend(altered.get(&record));
+                }
+            }
+        }
+        Err("the check did not finish".into())
+    }
+}
+
+fn rests_after(desk: &mut Desk, pause: u64) -> Outcome<bool> {
+    let later = desk.clock.saturating_add(pause);
+    let store = desk.store()?;
+    for _ in 0..STEPS_TO_FINISH {
+        if store.count_next_records(later)?.is_none() {
+            break;
+        }
+    }
+    let step = store.prove_next_records(later, &|| Duration::ZERO);
+    Ok(matches!(step, Ok(Portion::Last(ProofStep::Rested))))
+}
+
+fn a_failed_read_costs_no_other_record_its_check(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
+    desk.change_definitions(Change::AddField)?;
+    let few_left = draw(tc, 0..2_u8) == 0;
+    let renewed = renew(&mut desk, tc, few_left)?;
+    let older = (0..SEEDED).filter(|record| !renewed.contains(record));
+    let older = older.collect::<Vec<_>>();
+    if older.is_empty() {
+        return Ok(());
+    }
+    let mut altered = alter(&desk, tc)?;
+    altered.retain(|record| older.contains(record));
+    desk.count_all()?;
+    let mut left = Unchecked::drawn(&mut desk, tc, &older, &altered)?;
+    if draw(tc, 0..3_u8) == 0 {
+        let record = *older.get(draw(tc, 0..older.len())).ok_or("a record")?;
+        left.lose(&mut desk, record)?;
+        if left.lost.is_some() {
+            altered.remove(&record);
+        }
+    }
+    let lost = left.lost;
+    left.one_round(tc, &mut desk, &altered)?;
+    assert!(rests_after(&mut desk, OVER_AN_HOUR_MS.saturating_sub(2))?);
+    if !left.left_out {
+        assert!(rests_after(&mut desk, OVER_A_DAY_MS.saturating_sub(2))?);
+        return Ok(());
+    }
+    for damage in std::mem::take(&mut left.passed) {
+        damage.undone(&mut desk)?;
+    }
+    desk.clock = desk.clock.saturating_add(OVER_AN_HOUR_MS);
+    left = Unchecked {
+        waiting: altered.clone(),
+        lost,
+        ..Unchecked::default()
+    };
+    left.one_round(tc, &mut desk, &altered)?;
+    let pause = if lost.is_some() {
+        OVER_AN_HOUR_MS.saturating_mul(2)
+    } else {
+        OVER_A_DAY_MS
+    };
+    assert!(rests_after(&mut desk, pause.saturating_sub(3))?);
+    assert!(!rests_after(&mut desk, pause)?);
+    Ok(())
+}
+
+#[test]
+fn a_record_that_cannot_be_read_is_reported_and_every_other_one_is_checked() {
+    assert_hegel(24, |tc| {
+        a_failed_read_costs_no_other_record_its_check(&tc)
+            .unwrap_or_else(|error| panic!("{error}"));
     });
 }
 

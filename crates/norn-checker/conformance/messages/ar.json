@@ -2357,6 +2357,10 @@
       "message": "خصائص الروابط الموسومة تتطلب تصنيف الحواف، وهو غير مدعوم",
       "review": "needs_review"
     },
+    "object_type.validation.link_property_needs_default": {
+      "message": "الحقل {$property} في الرابط {$link} يحتاج إلى قيمة، ولا شيء يعطي حقول الروابط قيمًا؛ اجعله يقبل الفراغ أو أعطه قيمة افتراضية من نوعه",
+      "review": "needs_review"
+    },
     "object_type.validation.link_property_protection_unsupported": {
       "message": "خصائص الروابط المحمية تتطلب صلاحية روابط مختومة، وهي غير مدعومة",
       "review": "needs_review"

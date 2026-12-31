@@ -196,15 +196,6 @@ pub struct InMemoryBlobStore {
 
 impl InMemoryBlobStore {
     #[must_use]
-    #[doc = "`pub fn write_count(&self) -> u64`"]
-    pub fn write_count(&self) -> u64 {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .next_version
-    }
-
-    #[must_use]
     #[doc = "`pub fn new() -> Self`"]
     pub fn new() -> Self {
         Self::default()
@@ -982,29 +973,6 @@ impl DisposableByteCache {
         None
     }
 
-    #[doc = "`pub fn put_verified(&self, key: &str, expected_sha256: &str, bytes: &[u8]) -> Result<(), BlobError>`\n\n# Errors\n\n`Result<(), BlobError>`"]
-    pub fn put_verified(
-        &self,
-        key: &str,
-        expected_sha256: &str,
-        bytes: &[u8],
-    ) -> Result<(), BlobError> {
-        self.put_block_verified(BlockKey::whole(key, expected_sha256), bytes)
-    }
-
-    pub(crate) fn put_block_verified(&self, key: BlockKey, bytes: &[u8]) -> Result<(), BlobError> {
-        if sha256_hex(bytes) != key.digest.as_ref() {
-            return Err(BlobError::Internal(format!(
-                "cache insert digest mismatch for `{}`",
-                key.object
-            )));
-        }
-        if u64::try_from(bytes.len()).is_ok_and(|size| size < self.max_bytes) {
-            self.insert(key, Arc::from(bytes));
-        }
-        Ok(())
-    }
-
     #[doc = "`pub fn put(&self, key: &str, bytes: &[u8])`"]
     pub fn put(&self, key: &str, bytes: &[u8]) {
         if u64::try_from(bytes.len()).is_ok_and(|size| size < self.max_bytes) {
@@ -1139,44 +1107,6 @@ pub(crate) fn parse_tenant_actor_key(
         org_id,
         environment_id,
     })
-}
-
-pub(crate) fn parse_repo_actor_key(
-    key: &rivetkit::ActorKey,
-) -> Result<(norn_api::scope::CellScope, String), String> {
-    let parts = collect_actor_key_parts(key)?;
-    let (org_id, environment_id, repo_id) = match parts.as_slice() {
-        [combined] => {
-            let mut split = combined.split('/');
-            let Some(org) = split.next() else {
-                return Err("git actor key missing org_id".to_owned());
-            };
-            let Some(env) = split.next() else {
-                return Err("git actor key missing environment_id".to_owned());
-            };
-            let Some(repo) = split.next() else {
-                return Err("git actor key missing repo_id".to_owned());
-            };
-            if split.next().is_some() {
-                return Err(format!(
-                    "unexpected extra segments in git actor key `{combined}`"
-                ));
-            }
-            (org.to_owned(), env.to_owned(), repo.to_owned())
-        }
-        [org, env, repo] => (org.clone(), env.clone(), repo.clone()),
-        _ => return Err("git actor key must have format `{org}/{env}/{repo}`".to_owned()),
-    };
-    validate_safe_segment("org_id", &org_id).map_err(|err| err.to_string())?;
-    validate_safe_segment("environment_id", &environment_id).map_err(|err| err.to_string())?;
-    validate_safe_segment("repo_id", &repo_id).map_err(|err| err.to_string())?;
-    Ok((
-        norn_api::scope::CellScope {
-            org_id,
-            environment_id,
-        },
-        repo_id,
-    ))
 }
 
 fn collect_actor_key_parts(key: &rivetkit::ActorKey) -> Result<Vec<String>, String> {
@@ -1314,21 +1244,21 @@ mod cache_tests {
     fn identical_objects_are_isolated_by_tenant_repository_backend_range_and_digest() {
         let pool = Arc::new(SharedByteCache::new(4096, 2048));
         let backend = Arc::<StorageScope>::default();
-        let scoped = |org: &str, env: &str, namespace, repo: &str, store| {
+        let scoped = |org: &str, env: &str, namespace, index: &str, store| {
             pool.scoped(
                 namespace,
                 &CellScope {
                     org_id: org.into(),
                     environment_id: env.into(),
                 },
-                repo,
+                index,
                 store,
                 2048,
             )
         };
-        let a = scoped("a", "dev", "git", "one", Arc::clone(&backend));
-        let replica = scoped("a", "dev", "git", "one", Arc::clone(&backend));
-        let b = scoped("b", "dev", "git", "one", Arc::clone(&backend));
+        let a = scoped("a", "dev", "search", "one", Arc::clone(&backend));
+        let replica = scoped("a", "dev", "search", "one", Arc::clone(&backend));
+        let b = scoped("b", "dev", "search", "one", Arc::clone(&backend));
         let digest = sha256_hex(b"ok");
         let key = || BlockKey::range("same", 0, 2, &digest);
         let payload = Arc::<[u8]>::from(&b"ok"[..]);
@@ -1340,10 +1270,10 @@ mod cache_tests {
         );
         for isolated in [
             &b,
-            &scoped("a", "prod", "git", "one", Arc::clone(&backend)),
+            &scoped("a", "prod", "search", "one", Arc::clone(&backend)),
             &scoped("a", "dev", "lake", "one", Arc::clone(&backend)),
-            &scoped("a", "dev", "git", "two", backend),
-            &scoped("a", "dev", "git", "one", Arc::default()),
+            &scoped("a", "dev", "search", "two", backend),
+            &scoped("a", "dev", "search", "one", Arc::default()),
         ] {
             assert!(isolated.shared_verified(&key()).is_none());
         }
@@ -1374,12 +1304,12 @@ mod cache_tests {
     fn verification_releases_the_pool_and_rejects_only_the_corrupt_generation() {
         let pool = Arc::new(SharedByteCache::new(4096, 2048));
         let cache = pool.scoped(
-            "git",
+            "search",
             &CellScope {
                 org_id: "a".into(),
                 environment_id: "dev".into(),
             },
-            "repo",
+            "index",
             Arc::default(),
             2048,
         );
@@ -1408,16 +1338,16 @@ mod cache_tests {
         const QUOTA: u64 = 20 * 512;
         let pool = Arc::new(SharedByteCache::new(BUDGET, QUOTA));
         let mut tenants = Vec::new();
-        let payload = [7_u8; 178];
+        let payload = [7_u8; 174];
         let digest = sha256_hex(&payload);
         for id in 0..10 {
             let cache = pool.scoped(
-                "git",
+                "search",
                 &CellScope {
                     org_id: id.to_string(),
                     environment_id: "dev".into(),
                 },
-                "repo",
+                "index",
                 Arc::default(),
                 QUOTA,
             );
@@ -1473,14 +1403,14 @@ mod cache_tests {
                     org_id: org.into(),
                     environment_id: "dev".into(),
                 },
-                "repo",
+                "index",
                 Arc::default(),
                 1024,
             )
         };
-        let a = scoped("a", "git");
+        let a = scoped("a", "lake");
         let search = scoped("a", "search");
-        let b = scoped("b", "git");
+        let b = scoped("b", "lake");
         b.put("pinned", b"b");
         for n in 0..100 {
             a.put(&format!("item-{n}"), b"");

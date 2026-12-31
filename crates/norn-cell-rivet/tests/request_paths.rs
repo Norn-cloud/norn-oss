@@ -9,12 +9,18 @@ use anyhow::{Context as _, Result};
 use axum::extract::Request;
 use norn_api::route_table::ROUTE_TABLE;
 use norn_cell_rivet::router::{Router, app};
-use norn_cell_rivet::services::{GitHosting, StorageServices};
+use norn_cell_rivet::services::StorageServices;
 use rivetkit::client::{Client, ClientConfig};
 use serde_json::{Value, json};
 
 const ADMISSION: &str = "/v2/cell/admission";
 const PROJECTIONS: &str = "/v2/search/projections";
+const RETIRED: [&str; 4] = [
+    "/git/o/e/r/info/refs",
+    "/git/o/e/r/git-upload-pack",
+    "/git/o/e/r/git-receive-pack",
+    "/git/o/e/r/compact",
+];
 const SCOPE: &str = "orgId=o&environmentId=e";
 const NOT_PLAIN: &str = "the path is not in its plain form";
 const RESERVED: &str = "are reserved";
@@ -69,7 +75,6 @@ const fn every_service() -> StorageServices {
     StorageServices {
         analytics: true,
         search: true,
-        git: GitHosting::Governed,
         agents: true,
     }
 }
@@ -79,12 +84,12 @@ async fn a_route_is_known_by_its_plain_path_only() -> Result<()> {
     let address = start(every_service()).await?;
     tokio::task::spawn_blocking(move || -> Result<()> {
         let templates = ROUTE_TABLE.iter().map(|route| route.template);
-        for template in templates.chain([ADMISSION, PROJECTIONS]) {
+        for template in templates.chain([ADMISSION, PROJECTIONS]).chain(RETIRED) {
             let path = template.replace(['{', '}'], "");
             let (status, body) = ask(address, "GET", &format!("{path}?{SCOPE}"))?;
             if ["/healthz", "/readyz"].contains(&path.as_str()) {
                 assert_eq!(status, if path == "/healthz" { 200 } else { 503 });
-            } else if ["/v2/analytics/", "/v2/search/", "/v2/agents/", "/git/"]
+            } else if ["/v2/analytics/", "/v2/search/", "/v2/agents/"]
                 .iter()
                 .any(|service| path.starts_with(service))
             {

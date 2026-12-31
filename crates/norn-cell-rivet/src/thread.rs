@@ -1,17 +1,16 @@
-use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use norn_api::CellRuntime;
 use norn_api::http_server::PrincipalResolver;
 #[doc = "`pub use norn_api::store_share::CellGone`"]
 pub use norn_api::store_share::CellGone;
-use norn_api::store_share::{Announced, Held, Kept, Line, Workers, lock_and_check};
+use norn_api::store_share::{Announced, Kept, Line, Workers};
 use norn_cell::engine::SqlEngine as _;
 use norn_cell::{CheckedHistories, CheckedHistory, ProofStep};
 use rivetkit::SqliteDb;
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::alarm::HandedOver;
 use crate::config::{DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR};
@@ -58,35 +57,6 @@ fn histories() -> std::sync::MutexGuard<'static, CheckedHistories> {
     static HISTORIES: std::sync::Mutex<CheckedHistories> =
         std::sync::Mutex::new(CheckedHistories::at_most(MAX_KEPT_HISTORIES));
     HISTORIES.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-type LocalSlots = BTreeMap<String, Weak<Mutex<Held<Slot>>>>;
-
-fn local_slots() -> &'static std::sync::Mutex<LocalSlots> {
-    static SLOTS: OnceLock<std::sync::Mutex<LocalSlots>> = OnceLock::new();
-    SLOTS.get_or_init(std::sync::Mutex::default)
-}
-
-pub(crate) async fn lock_for_publication(
-    scope: &norn_api::scope::CellScope,
-    check: impl FnOnce(&CellRuntime<RivetEngine>) -> bool + Send + 'static,
-) -> Option<OwnedMutexGuard<Held<Slot>>> {
-    let slot = local_slots()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&scope.key())
-        .and_then(Weak::upgrade)?;
-    let known = |slot: &Slot| {
-        let runtime = slot.runtime.as_ref();
-        runtime.is_some_and(|runtime| runtime.scope() == scope)
-    };
-    let check = move |slot: &Slot| {
-        slot.runtime.as_ref().is_some_and(|runtime| {
-            let _advanced = runtime.advance_clock_to(crate::actor::now_ms());
-            check(runtime)
-        })
-    };
-    lock_and_check(slot, Arc::clone(global_workers()), known, check).await
 }
 
 fn global_workers() -> &'static Arc<Semaphore> {
@@ -205,7 +175,6 @@ impl CellThread {
         &self,
         f: impl FnOnce(&mut Slot) -> T + Send + 'static,
     ) -> Result<T, CellGone> {
-        let owner = self.line.owner();
         let resolver = Arc::clone(&self.resolver);
         let then = move |slot: &Slot, opening: bool| {
             let Some(runtime) = slot.runtime.as_ref().filter(|_| opening) else {
@@ -226,10 +195,6 @@ impl CellThread {
                     tracing::warn!("{line}");
                 }
             }
-            local_slots()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(runtime.scope().key(), owner);
         };
         self.line.call(f, then).await
     }
@@ -252,16 +217,9 @@ impl CellThread {
 
     #[doc = "`pub async fn evict_and_shrink(&self, _handed: &HandedOver)`"]
     pub async fn evict_and_shrink(&self, _handed: &HandedOver) {
-        let owner = self.line.owner();
         let _ignored = self
             .call_announced(move |slot| {
                 let history = slot.runtime.take().and_then(|runtime| {
-                    let mut slots = local_slots().lock().unwrap_or_else(PoisonError::into_inner);
-                    let key = runtime.scope().key();
-                    if slots.get(&key).is_some_and(|weak| weak.ptr_eq(&owner)) {
-                        slots.remove(&key);
-                    }
-                    drop(slots);
                     runtime.shrink_memory();
                     runtime.checked_history()
                 });

@@ -4713,6 +4713,14 @@
       "tier": "T3"
     },
     {
+      "code": "object_type.validation.link_property_needs_default",
+      "fix": "Set constraints.nullable to true on the link's field, or give the field a default of its type. On an installed link, give it a default.",
+      "message": "field {property} of link {link} needs a value, and nothing gives a link field a value; make it nullable or give it a default of its type",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T3"
+    },
+    {
       "code": "object_type.validation.link_property_protection_unsupported",
       "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again.",
       "message": "protected link properties require sealed link authority, which is not supported",

@@ -49,7 +49,6 @@ Statuses were reviewed at [`077b74e1a`](https://github.com/Norn-cloud/norn-oss/c
 | Analytics | Wired / Needs Polish | Sampled | Off by default, `/v2/analytics/` |
 | Search | Wired / Needs Polish | Sampled | Off by default, `/v2/search/`. Checks live documents in batches (#762) |
 | Agent | Wired / Needs Polish | Runtime enforced, sampled. Lease recovery is modelled in Spock | Off by default, `/v2/agents/`. Leases, renewal, handoff, revocation and proposals work, and Studio watcher jobs can use them (#761). Nothing publishes without a person. Live failover is untested |
-| Git | Wired / Needs Polish | Sampled | Off by default, `/git/` |
 | Solver | Planned | None | No actor exists |
 
 ## Data science, optimisation and mining

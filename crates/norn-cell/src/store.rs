@@ -461,7 +461,7 @@ store_meta_types! {
     pub enum CommitPoint { Begun, FactsApplied, LinksApplied, EventsAppended, EffectsEnqueued, ReceiptWritten, Committed }
     #[derive(Debug)] pub enum GuardedError<X> { Guard(X), Store(CellError) }
     impl<X> From<CellError> for GuardedError<X> { fn from(e: CellError) -> Self { Self::Store(e) } }
-    #[cfg(feature = "native")] impl<X> From<rusqlite::Error> for GuardedError<X> { fn from(e: rusqlite::Error) -> Self { Self::Store(CellError::Sqlite(e)) } }
+    #[cfg(feature = "native")] impl<X> From<rusqlite::Error> for GuardedError<X> { fn from(e: rusqlite::Error) -> Self { Self::Store(CellError::from(e)) } }
 }
 
 impl ReceiptBody {

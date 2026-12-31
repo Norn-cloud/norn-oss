@@ -105,6 +105,9 @@ impl Drop for KeptSight {
 
 impl<E: SqlEngine> HostStore<E> {
     pub fn keep_sight(&self, sight: ActionSight) -> Result<KeptSight, CellError> {
+        if matches!(&sight.records, Err(reason) if reason == "cell.busy") {
+            return Err(CellError::StorageBusy);
+        }
         self.action_sight.lock().map_err(poisoned)?.replace(sight);
         Ok(KeptSight(Arc::clone(&self.action_sight)))
     }

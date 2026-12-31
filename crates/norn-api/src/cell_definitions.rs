@@ -210,6 +210,9 @@ fn preflight_refusal(error: CellError) -> Refusal {
     if let Some(limit) = error.payload_limit() {
         return too_large(limit);
     }
+    if matches!(error, CellError::StorageBusy) {
+        return Refusal::storage_busy();
+    }
     if let CellError::DefinitionVersionConflict { expected, actual } = &error {
         return conflict(
             "defs.stale",
