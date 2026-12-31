@@ -450,6 +450,7 @@ pub fn checkpoint_json(checkpoint: &Checkpoint) -> Result<String, CellError> {
 
 impl<E: SqlEngine> HostStore<E> {
     pub(crate) fn refresh_transparency(&self) -> Result<(), CellError> {
+        self.forget_checked_history();
         self.transparency.replace(load(&self.conn)?);
         Ok(())
     }

@@ -87,9 +87,20 @@ A later refusal or manifest conflict can still prevent the batch from landing.
 
 ## Opening a cell
 
-A hosted cell checks its whole history each time it opens. It takes no
-checkpoint key: `NORN_CHECKPOINT_KEY` has no effect, and the start log says so
-when it is set.
+A hosted cell checks its whole history when a server process first opens it.
+When the cell goes to sleep, the process remembers in its own memory the last
+save it checked. If the cell wakes in the same process and that is still its
+last save, the cell checks this save and its active definitions, and not the
+saves before them. In every other case it checks its whole history again: in a
+new process, after a save by another server, when what it checks on waking
+differs from what it remembers, or when the process has 4,096 more recently
+used cells to remember.
+
+Nothing of this is stored with the cell. After restoring or editing the storage
+of a cell under a running server, restart the server.
+
+A hosted cell takes no checkpoint key: `NORN_CHECKPOINT_KEY` has no effect, and
+the start log says so when it is set.
 
 ## Live updates
 
