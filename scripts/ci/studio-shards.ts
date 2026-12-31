@@ -1,38 +1,40 @@
-import { join, resolve } from "node:path"
+import { join, posix, resolve } from "node:path"
 import {
   type AppError,
   Effect,
   ScriptError,
   currentProcess,
+  lstatSync,
   readdirSync,
   runMain,
   writeLine,
 } from "./lib/runtime.ts"
 
 const SHARD_SPEC_RE = /^([1-9]\d*)\/([1-9]\d*)$/
+const SKIP_DIRS = new Set(["node_modules", "dist", ".git"])
 
 export const STUDIO_TEST_WEIGHTS: Readonly<Record<string, number>> = {
-  "work-import.test.ts": 53,
-  "goals.test.ts": 36,
-  "interface-admission.test.ts": 30,
-  "operations-release.test.ts": 27,
-  "screen-admission.test.ts": 23,
-  "view-review-native.test.ts": 21,
-  "studio-live-assembly.test.ts": 14,
-  "managed-reports.test.ts": 14,
-  "studio-native-failure.test.ts": 10,
-  "studio-rooms.test.ts": 9,
-  "page-authoring.test.ts": 8,
-  "binding-admission.test.ts": 8,
-  "studio-crdt-forks-views.test.ts": 8,
-  "studio-publish-busy.test.ts": 7,
-  "installed-reports.test.ts": 6,
-  "view-impact.test.ts": 5,
-  "view-page-pack.test.ts": 5,
-  "work-assignment-native.test.ts": 4,
-  "agent-catalog.test.ts": 4,
-  "operations-host.test.ts": 4,
-  "studio-board-bots.test.ts": 4,
+  "test/work-import.test.ts": 53,
+  "test/goals.test.ts": 36,
+  "test/interface-admission.test.ts": 30,
+  "test/operations-release.test.ts": 27,
+  "test/screen-admission.test.ts": 23,
+  "test/view-review-native.test.ts": 21,
+  "test/studio-live-assembly.test.ts": 14,
+  "test/managed-reports.test.ts": 14,
+  "test/studio-native-failure.test.ts": 10,
+  "test/studio-rooms.test.ts": 9,
+  "test/page-authoring.test.ts": 8,
+  "test/binding-admission.test.ts": 8,
+  "test/studio-crdt-forks-views.test.ts": 8,
+  "test/studio-publish-busy.test.ts": 7,
+  "test/installed-reports.test.ts": 6,
+  "test/view-impact.test.ts": 5,
+  "test/view-page-pack.test.ts": 5,
+  "test/work-assignment-native.test.ts": 4,
+  "test/agent-catalog.test.ts": 4,
+  "test/operations-host.test.ts": 4,
+  "test/studio-board-bots.test.ts": 4,
 }
 
 export function parseShardSpec(spec: string): Effect.Effect<{ readonly index: number; readonly total: number }, ScriptError> {
@@ -46,6 +48,34 @@ export function parseShardSpec(spec: string): Effect.Effect<{ readonly index: nu
     return Effect.fail(new ScriptError({ message: `shard index ${index} out of bounds for total ${total}`, exitCode: 2 }))
   }
   return Effect.succeed({ index, total })
+}
+
+export function discoverStudioTests(rootDir: string): Effect.Effect<readonly string[], ScriptError> {
+  return Effect.try({
+    try: () => {
+      const root = resolve(rootDir)
+      const out: string[] = []
+      const walk = (absDir: string, relDir: string): void => {
+        const names = readdirSync(absDir).sort((a, b) => a.localeCompare(b))
+        for (const name of names) {
+          const absPath = join(absDir, name)
+          const st = lstatSync(absPath, { throwIfNoEntry: false })
+          if (!st || st.isSymbolicLink()) continue
+          const relPath = relDir ? posix.join(relDir, name) : name
+          if (st.isDirectory()) {
+            if (!SKIP_DIRS.has(name)) {
+              walk(absPath, relPath)
+            }
+          } else if (st.isFile() && name.endsWith(".test.ts")) {
+            out.push(relPath)
+          }
+        }
+      }
+      walk(root, "")
+      return out.sort((a, b) => a.localeCompare(b))
+    },
+    catch: cause => new ScriptError({ message: `failed to discover tests under ${rootDir}: ${String(cause)}`, exitCode: 1 }),
+  })
 }
 
 export function assignStudioShards(
@@ -78,17 +108,13 @@ export function assignStudioShards(
 export function selectStudioShard(
   dir: string,
   spec: string,
-  prefix: string = "test",
+  prefix: string = "",
   exclude: readonly string[] = [],
 ): Effect.Effect<readonly string[], AppError> {
   return Effect.gen(function* () {
     const { index, total } = yield* parseShardSpec(spec)
-    const entries = yield* Effect.try({
-      try: () => readdirSync(resolve(dir)),
-      catch: cause => new ScriptError({ message: `failed to read ${dir}: ${String(cause)}`, exitCode: 1 }),
-    })
     const excluded = new Set(exclude)
-    const allTestFiles = entries.filter(name => name.endsWith(".test.ts")).sort((a, b) => a.localeCompare(b))
+    const allTestFiles = yield* discoverStudioTests(dir)
     const missingExcluded = [...excluded].filter(name => !allTestFiles.includes(name)).sort()
     if (missingExcluded.length > 0) {
       return yield* Effect.fail(new ScriptError({ message: `unknown studio test exclusions: ${missingExcluded.join(", ")}`, exitCode: 1 }))
@@ -98,15 +124,15 @@ export function selectStudioShard(
       return yield* Effect.fail(new ScriptError({ message: `no *.test.ts files found in ${dir}`, exitCode: 1 }))
     }
     const shards = assignStudioShards(testFiles, total)
-    return shards[index - 1]!.map(file => (prefix ? join(prefix, file) : file))
+    return shards[index - 1]!.map(file => (prefix ? posix.join(prefix, file) : file))
   })
 }
 
 function runCli(argv: readonly string[]): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
     let shardSpec = ""
-    let dir = "test"
-    let prefix = "test"
+    let dir = "."
+    let prefix = ""
     const exclude: string[] = []
     for (let i = 0; i < argv.length; i += 1) {
       const arg = argv[i]!

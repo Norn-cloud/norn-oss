@@ -18,7 +18,13 @@ import {
   shardExpectedPath,
   shardRecordPath,
 } from "./test-report.ts"
-import { parseNextestListIds, parseNextestShard } from "./rust-nextest.ts"
+import {
+  buildNextestBuildArgs,
+  buildNextestListArgs,
+  buildNextestRunArgs,
+  parseNextestListIds,
+  parseNextestShard,
+} from "./rust-nextest.ts"
 import { withTempDir, writeFileText } from "./lib/runtime.ts"
 import { REPO, scanWorkspaceTests } from "./test-tiers.ts"
 
@@ -171,6 +177,14 @@ describe("tests run and left out", () => {
         assert.deepEqual(parsedList, ["norn-api::suites alpha", "norn-api::suites delta"])
         assert.deepEqual(yield* parseNextestShard("2/3"), { index: 2, total: 3 })
         assert.equal(yield* parseNextestShard(""), null)
+        const fakePlan = { scope: ["--workspace"], activePackages: ["norn-api"], packageFilter: "package(=norn-api)" }
+        const listCmd = buildNextestListArgs("shard-2", fakePlan, null)
+        assert(listCmd.includes("list") && listCmd.includes("--message-format") && listCmd.includes("json"))
+        assert(!listCmd.some(arg => arg.startsWith("--no-tests")), "nextest list must not pass --no-tests")
+        const buildCmd = buildNextestBuildArgs("shard-2", fakePlan, null)
+        assert(buildCmd.includes("--no-run") && buildCmd.includes("--no-tests=fail"))
+        const partRunCmd = buildNextestRunArgs("shard-2", fakePlan, null, { index: 2, total: 3 })
+        assert(partRunCmd.includes("--no-tests=pass") && partRunCmd.includes("--partition") && partRunCmd.includes("hash:2/3"))
 
         yield* withTempDir("sharded-report-", root =>
           Effect.gen(function* () {

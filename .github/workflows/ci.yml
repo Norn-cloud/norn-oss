@@ -76,11 +76,11 @@ jobs:
           studio_paths=(
             apps/studio .ael/ui.k packs
             packages/norn-sdk/src packages/norn-sdk/package.json packages/norn-sdk/bun.lock
-            tools/norn-ts/src tools/norn-ts/package.json tools/norn-ts/bun.lock
+            tools/norn-ts/src tools/norn-ts/package.json tools/norn-ts/bun.lock tools/norn-ts/tsconfig.json tools/norn-ts/test/property.ts
             registry sdks/openapi
             crates/norn-ir/schema crates/norn-cli/tests/fixtures/v2/weighted_goal.ts
             fixtures/demo/explorer fixtures/examples/studio-rebuild
-            scripts/tools/install-exact.py scripts/ci/studio-shards.ts .github/workflows/ci.yml
+            scripts/tools/install-exact.py scripts/ci/studio-shards.ts scripts/ci/lib/runtime.ts .github/workflows/ci.yml
           )
           if [[ $EVENT_NAME == workflow_dispatch || ( $EVENT_NAME == push && $REF_NAME == refs/heads/main ) ]]; then
             studio=true
@@ -890,7 +890,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/cli"
           released=$(git merge-base "$BASE" origin/main || echo "$BASE")
-          published_tags=$(gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft --jq '.[] | select(.isDraft == false and (.tagName | startswith("cli-"))) | .tagName' || true)
+          published_tags=$(gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,isDraft --jq '.[] | select(.isDraft == false and (.tagName | startswith("cli-"))) | .tagName' || true)
           for commit in $(git rev-list --first-parent -n 200 "$released"); do
             if [[ -n $published_tags ]] && ! grep -Fxq "cli-$commit" <<< "$published_tags"; then
               continue
@@ -951,7 +951,7 @@ jobs:
         working-directory: apps/studio
         env:
           PART: ${{ matrix.part }}
-        run: bash scripts/test-studio.sh --shard "${PART#tests-}/3" --exclude goals.test.ts --exclude studio-native-failure.test.ts --exclude work-import.test.ts
+        run: bash scripts/test-studio.sh --shard "${PART#tests-}/3" --exclude test/goals.test.ts --exclude test/studio-native-failure.test.ts --exclude test/work-import.test.ts
 
   assurance:
     name: engine assurance

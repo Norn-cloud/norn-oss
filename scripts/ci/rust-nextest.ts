@@ -158,7 +158,7 @@ export function buildNextestListArgs(
 ): readonly [string, ...string[]] {
   const nextestProfile = shard === "shard-2" ? "ci" : "ci-rest-1"
   const effectiveFilter = combineNextestFilters(plan.packageFilter, tierFilter)
-  const listArgs = ["--message-format", "json", "--no-tests=fail"]
+  const listArgs = ["--message-format", "json"]
   if (effectiveFilter !== null) {
     listArgs.push("-E", effectiveFilter)
   }
@@ -280,8 +280,13 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
         const partition = shard === "shard-2" ? yield* parseNextestShard(baseEnv.NORN_NEXTEST_SHARD) : null
         const junit = join(targetDir, "nextest", nextestProfile, "junit.xml")
         yield* removePath(junit)
+        const buildCode = yield* runInherit(buildNextestBuildArgs(shard, plan, tierFilter), { cwd, env })
+        if (buildCode !== 0) {
+          return buildCode
+        }
+        const runEnv = stripCacheCredentials(env)
         if (partition !== null) {
-          const listRes = yield* runCapture(buildNextestListArgs(shard, plan, tierFilter), { cwd, env })
+          const listRes = yield* runCapture(buildNextestListArgs(shard, plan, tierFilter), { cwd, env: runEnv })
           if (listRes.exitCode !== 0) {
             if (listRes.stderr) yield* writeLine(listRes.stderr)
             return listRes.exitCode
@@ -295,14 +300,9 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
             expectedFile,
             JSON.stringify({ shard: partition.index, total: partition.total, tests: expectedIds }),
           )
-        } else {
-          const buildCode = yield* runInherit(buildNextestBuildArgs(shard, plan, tierFilter), { cwd, env })
-          if (buildCode !== 0) {
-            return buildCode
-          }
         }
         const cmd = buildNextestRunArgs(shard, plan, tierFilter, partition)
-        const code = yield* runInherit(cmd, { cwd, env: stripCacheCredentials(env) })
+        const code = yield* runInherit(cmd, { cwd, env: runEnv })
         if (partition !== null) {
           const outPath = yield* shardRecordPath(cwd, "rust:tests-2", partition.index, partition.total)
           if (isRegularFile(junit)) {

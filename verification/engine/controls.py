@@ -478,6 +478,8 @@ def _cargo_test_command(cargo_args, target_dir, *, profile=None, tests=None, no_
 
 
 CACHE_CREDENTIAL_ENV_KEYS = (
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",

@@ -2718,30 +2718,48 @@ describe("GraphDrift", () => {
           { runs: 100 },
         )
 
-        const studioDir = join(REPO, "apps/studio/test")
-        const s1 = yield* selectStudioShard(studioDir, "1/3", "test")
-        const s2 = yield* selectStudioShard(studioDir, "2/3", "test")
-        const s3 = yield* selectStudioShard(studioDir, "3/3", "test")
+        const studioRoot = join(REPO, "apps/studio")
+        const s1 = yield* selectStudioShard(studioRoot, "1/3")
+        const s2 = yield* selectStudioShard(studioRoot, "2/3")
+        const s3 = yield* selectStudioShard(studioRoot, "3/3")
         const all = [...s1, ...s2, ...s3]
         assert(s1.length > 0 && s2.length > 0 && s3.length > 0)
         assert.equal(new Set(all).size, all.length)
 
-        const authoringCovered = ["goals.test.ts", "studio-native-failure.test.ts", "work-import.test.ts"] as const
+        const trackedRes = yield* runCapture(["git", "ls-files", "apps/studio"], { cwd: REPO })
+        assert.equal(trackedRes.exitCode, 0)
+        const trackedStudioTests = trackedRes.stdout
+          .split(/\r?\n/)
+          .filter(line => line.endsWith(".test.ts"))
+          .map(line => line.slice("apps/studio/".length))
+          .sort((a, b) => a.localeCompare(b))
+        for (const tracked of trackedStudioTests) {
+          assert(all.includes(tracked), `studio shard discovery missed tracked test ${tracked}`)
+        }
+        assert(all.includes("exact/expression.test.ts"))
+        assert(all.includes("scripts/studio-actions.test.ts"))
+        assert(all.includes("scripts/studio-expression-admission.test.ts"))
+
+        const authoringCovered = [
+          "test/goals.test.ts",
+          "test/studio-native-failure.test.ts",
+          "test/work-import.test.ts",
+        ] as const
         const studioPkg = JSON.parse(readFileSync(join(REPO, "apps/studio/package.json"), "utf8")) as {
           scripts?: Record<string, string>
         }
         const checkAuthoring = studioPkg.scripts?.["check:authoring"] ?? ""
         for (const file of authoringCovered) {
-          assert(checkAuthoring.includes(`test/${file}`), `check:authoring must run test/${file}`)
+          assert(checkAuthoring.includes(file), `check:authoring must run ${file}`)
         }
-        const e1 = yield* selectStudioShard(studioDir, "1/3", "test", authoringCovered)
-        const e2 = yield* selectStudioShard(studioDir, "2/3", "test", authoringCovered)
-        const e3 = yield* selectStudioShard(studioDir, "3/3", "test", authoringCovered)
-        const unionWithCovered = [...e1, ...e2, ...e3, ...authoringCovered.map(f => `test/${f}`)].sort((a, b) =>
+        const e1 = yield* selectStudioShard(studioRoot, "1/3", "", authoringCovered)
+        const e2 = yield* selectStudioShard(studioRoot, "2/3", "", authoringCovered)
+        const e3 = yield* selectStudioShard(studioRoot, "3/3", "", authoringCovered)
+        const unionWithCovered = [...e1, ...e2, ...e3, ...authoringCovered].sort((a, b) =>
           a.localeCompare(b),
         )
         assert.deepEqual(unionWithCovered, [...all].sort((a, b) => a.localeCompare(b)))
-        assert(Result.isFailure(yield* Effect.result(selectStudioShard(studioDir, "1/3", "test", ["missing.test.ts"]))))
+        assert(Result.isFailure(yield* Effect.result(selectStudioShard(studioRoot, "1/3", "", ["test/missing.test.ts"]))))
       }),
     ))
 

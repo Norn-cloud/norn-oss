@@ -8,7 +8,7 @@ bash scripts/exact-studio.sh operations
 if [[ ${1:-} == --shard && $# -ge 2 ]]; then
   shard="$2"
   shift 2
-  shard_args=(--shard "$shard" --dir test --prefix test)
+  shard_args=(--shard "$shard" --dir .)
   while [[ ${1:-} == --exclude && $# -ge 2 ]]; do
     shard_args+=(--exclude "$2")
     shift 2
