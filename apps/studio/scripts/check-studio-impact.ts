@@ -87,11 +87,36 @@ for (const page of [
   {...snapshot,records:[{...visible,withheldProperties:["name"]}]},
   {...snapshot,records:[{...visible,withheld:true}]},
   {...snapshot,records:[{...visible,suppressed:true}]},
-  {...snapshot,total:{count:1,approximate:true}},
   {...snapshot,quarantineCount:1},
 ]) {
   const result=await readRows(async ()=>JSON.stringify(page),scope,objectType,undefined,true)
   assert(result.incomplete)
 }
+const held=[{},{withheld:true},{suppressed:true},{withheldProperties:["name"]},{masked:{name:{revealable:true}}}]
+for (const pages of [1,2,3]) for (const last of [true,false]) for (const approximate of [true,false]) for (const count of [0,1,2,3,4])
+  for (const at of [0,1,2]) for (const mark of held) for (const quarantineCount of [0,1]) for (const unmasked of [true,false]) {
+    let page=0
+    const read=async ()=>{
+      const records=page<pages ? [{...visible,id:"r"+page,...(page===at ? mark : {})}] : []
+      page++
+      return JSON.stringify({objectType,records,total:{count,approximate},quarantineCount:page-1===at ? quarantineCount : 0,
+        next:page<pages || !last ? "after-"+page : null})
+    }
+    const result=await readRows(read,scope,objectType,undefined,unmasked).catch(()=>undefined)
+    const ends=last && (approximate ? count<=pages : count===pages)
+    assert.equal(result!==undefined,ends)
+    if (!result) continue
+    const hides=at<pages && (quarantineCount>0 || (Object.keys(mark).length>0 && (unmasked || !("masked" in mark))))
+    assert.equal(result.incomplete,hides)
+    assert.equal(result.approximate,approximate)
+    const gone="withheld" in mark || "suppressed" in mark ? at : -1
+    assert.deepEqual(result.rows.map(row=>row.id),[..."012"].slice(0,pages).filter(id=>Number(id)!==gone).map(id=>"r"+id))
+  }
+const endless=()=>{
+  let page=0
+  return async ()=>JSON.stringify({...snapshot,records:[{...visible,id:"r"+page++}],total:{count:1,approximate:true},next:"after-"+page})
+}
+await assert.rejects(readRows(endless(),scope,objectType),/Too many records/)
+assert((await readRows(endless(),scope,objectType,"west")).incomplete)
 await assert.rejects(readRows(async ()=>JSON.stringify(snapshot),"other/dev",objectType,undefined,true),/outside collection/)
 process.stdout.write("Studio release impact checks passed for schema, access, rules, routes, history, mappings, privacy, and bounds.\n")
