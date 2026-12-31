@@ -722,10 +722,10 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
 fn totals_in_scopes_written_alike(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
-    let unbound = draw(tc, 3..8_usize);
+    let unbound = draw(tc, 3..9_usize);
     for round in 0..unbound.saturating_add(draw(tc, 2..5_usize)) {
         if round <= unbound {
-            desk.scope = *READER_SCOPES
+            desk.scope = *[SCOPE, SCOPE, ALIKE_SCOPE]
                 .get(round)
                 .or_else(|| READER_SCOPES.get(draw(tc, 0..READER_SCOPES.len())))
                 .ok_or("scope")?;
@@ -744,7 +744,7 @@ fn totals_in_scopes_written_alike(tc: &TestCase) -> Outcome<()> {
         let batch = desk.batch(rows);
         let _written = desk.store()?.commit(&batch)?;
         let _counted = desk.same_as_full_count()?;
-        if round == 1 || draw(tc, 0..3_u8) != 0 {
+        if round == 0 || draw(tc, 0..3_u8) != 0 {
             desk.count_all()?;
             let _counted = desk.same_as_full_count()?;
         }
