@@ -95,12 +95,12 @@ entries = ["GET /v1/example CellAuthz Reads", "sdk get_example", "cli example"]
 units = ["crates/norn-api/src/example.rs"]
 ```
 
-`approval` is the issue or pull request that approved the removal. `paths` are the deleted files or folders. Name a folder only if nothing new may be put there. A feature needs all its entries in the same record. An operation needs its route and its `sdk` entry in one record, a command needs all its subcommands, and a proof module has to lie in a deleted path. The guard reads the same record for the feature contracts, the command snapshot, the OpenAPI client, the Verus manifest and the pinned postconditions.
+`approval` is the issue or pull request that approved the removal. `paths` are the deleted files or folders. Name a folder only if nothing new may be put there. A feature needs all its entries in the same record. An operation needs its route and its `sdk` entry in one record, a command needs all its subcommands in one record, and a proof module has to lie in a deleted path. The guard reads the same record for the feature contracts, the command snapshot, the OpenAPI client, the Verus manifest and the pinned postconditions.
 
 - Everything in the record has to exist in the comparison base and be gone now, from the contracts and from the code. A route also counts as still there under another access class or with a renamed parameter.
-- The record stays unchanged. It can lose an item only when that item is back, and it can't gain one. A further removal needs its own record.
+- The record stays unchanged. It can lose an item only when that item is back, and it can't gain one. A further removal needs its own record. When only a part returns, put it in a new file.
 - A caller of a kept proof can go when its file is deleted. Each registered function of a kept proof keeps at least one caller. Naming a file in `paths` therefore approves losing every caller in it.
-- "Gone from the code" means the route table, the literal route dispatches, the command list, the client and the hosted actors. A dispatch that still answers a retired route counts, even under a broader route. A hand-written path prefix isn't found, so review the deleted files too.
+- "Gone from the code" means the route table, the literal route dispatches, the command list, the client and the hosted actors. A dispatch that still answers a retired route counts, even under a broader route. A new broader route can't take over a retired one. The guard doesn't find a hand-written path prefix or a path held in a constant, and it can't tell which method answers when a kept route has the same path. Name the file with the handler in `paths` and review it.
 - Screens, MCP tools, browser exports and Spock models can't be retired this way.
 
 The guard can't tell if the approval covers the removal. A reviewer has to read it.

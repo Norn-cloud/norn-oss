@@ -84,20 +84,22 @@ impl Command {
             if let Some(new) = self.subcommands.get(name) {
                 new.compare(cmd, &child, retired, out);
             } else {
-                cmd.removed(&child, retired, out);
+                let mut names = BTreeSet::new();
+                cmd.names(&child, &mut names);
+                if !retired.command(&names) {
+                    out.push(violation(
+                        "cli-contract",
+                        format!("{PATH}: removed {child}"),
+                    ));
+                }
             }
         }
     }
 
-    fn removed(&self, path: &str, retired: &Retirements, out: &mut Vec<Violation>) {
-        if !path
-            .strip_prefix("norn ")
-            .is_some_and(|name| retired.entry(&format!("cli {name}")))
-        {
-            out.push(violation("cli-contract", format!("{PATH}: removed {path}")));
-        }
+    fn names(&self, path: &str, out: &mut BTreeSet<String>) {
+        out.insert(path.replacen("norn", "cli", 1));
         for (name, cmd) in &self.subcommands {
-            cmd.removed(&format!("{path} {name}"), retired, out);
+            cmd.names(&format!("{path} {name}"), out);
         }
     }
 }

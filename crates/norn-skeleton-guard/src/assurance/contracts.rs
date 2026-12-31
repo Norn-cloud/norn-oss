@@ -63,7 +63,11 @@ pub(super) struct Contracts {
     pub(super) layers: BTreeMap<String, Layer>,
     #[serde(default)]
     pub(super) mediation: BTreeMap<String, Mediation>,
-    #[serde(default, skip_serializing_if = "Retirements::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "crate::retirements::recorded",
+        skip_serializing_if = "Retirements::is_empty"
+    )]
     pub(super) retired: Retirements,
 }
 

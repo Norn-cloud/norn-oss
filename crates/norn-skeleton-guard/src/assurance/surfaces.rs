@@ -258,8 +258,19 @@ pub(super) fn actor_file(
     file: &syn::File,
     inventory: &mut Inventory,
 ) -> Result<(), String> {
-    for item in &file.items {
+    actor_items(path, &file.items, inventory)
+}
+
+fn actor_items(path: &str, items: &[Item], inventory: &mut Inventory) -> Result<(), String> {
+    for item in items {
+        if let Item::Mod(module) = item
+            && production(&module.attrs)
+            && let Some((_, inner)) = &module.content
+        {
+            actor_items(path, inner, inventory)?;
+        }
         if let Item::Use(import) = item
+            && production(&import.attrs)
             && renames_actor(&import.tree)
         {
             return Err(format!(

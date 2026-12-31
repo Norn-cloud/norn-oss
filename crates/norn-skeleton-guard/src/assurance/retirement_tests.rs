@@ -347,12 +347,16 @@ fn every_command_leaves_only_with_its_record() -> Result<(), String> {
         let new: cli_compat::Command = serde_json::from_value(changed).map_err(text)?;
         let entry = format!("cli{}", path.replace("/subcommands/", " "));
         for (records, expected) in [
-            (Retirements::default(), below.len().saturating_add(1)),
+            (Retirements::default(), 1),
+            (retired(record([&format!("{entry}-other")])), 1),
+            (retired(record([&entry])), usize::from(!below.is_empty())),
             (
-                retired(record([&format!("{entry}-other")])),
-                below.len().saturating_add(1),
+                Retirements(BTreeMap::from([
+                    ("parent".to_owned(), record([&entry])),
+                    ("rest".to_owned(), record(&below)),
+                ])),
+                usize::from(!below.is_empty()),
             ),
-            (retired(record([&entry])), below.len()),
             (retired(record(below.iter().chain([&entry]))), 0),
         ] {
             let mut out = Vec::new();
@@ -466,6 +470,7 @@ entries = ["cli gone", "GET /v1/gone CellAuthz Reads", "sdk gone", "actor Gone.c
     }
     let twice = format!("{SPEC}{good}{}", good.replace("example", "second"));
     assert!(Contracts::parse(&twice).is_err());
+    assert!(Contracts::parse(&format!("{SPEC}\n[retired]\n")).is_err());
     Ok(())
 }
 
@@ -570,10 +575,62 @@ fn an_actor_trait_keeps_its_name() -> Result<(), String> {
             (format!("use rivetkit::{name} as _;"), true),
             (format!("use rivetkit::{name} as Other;"), false),
             (format!("use rivetkit::{{Action, {name} as Other}};"), false),
+            (
+                format!("mod inner {{ use rivetkit::{name} as Other; }}"),
+                false,
+            ),
+            (
+                format!("#[cfg(test)] mod inner {{ use rivetkit::{name} as Other; }}"),
+                true,
+            ),
         ] {
             let file = syn::parse_file(&import).map_err(|error| error.to_string())?;
             let found = surfaces::actor_file("actors", &file, &mut Inventory::default());
             assert_eq!(found.is_ok(), accepted, "{import}");
+        }
+        let inner = format!("mod inner {{ impl {name} for Moved {{ fn create() {{}} }} }}");
+        let file = syn::parse_file(&inner).map_err(|error| error.to_string())?;
+        let mut inventory = Inventory::default();
+        surfaces::actor_file("actors", &file, &mut inventory)?;
+        assert!(inventory.entries.contains_key("actor Moved.create"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_broader_route_takes_over_no_retired_one() -> Result<(), String> {
+    for (id, feature) in &spec()?.features {
+        let mut full = record(&feature.entries);
+        full.features.insert(id.clone());
+        for entry in feature.entries.iter().filter(|entry| entry.contains(" /")) {
+            let (method, rest) = entry.split_once(" /").ok_or("route")?;
+            let mut parts: Vec<_> = rest.split(' ').next().ok_or("path")?.split('/').collect();
+            *parts.last_mut().ok_or("segment")? = "{any}";
+            let broad = format!("{method} /{} CellAuthz Reads", parts.join("/"));
+            let widen = |contracts: &mut Contracts| -> Result<(), String> {
+                let (_, other) = contracts.features.iter_mut().next().ok_or("feature")?;
+                other.entries.insert(broad.clone());
+                Ok(())
+            };
+            let mut before = spec()?;
+            let mut after = spec()?;
+            after.features.remove(id).ok_or("feature")?;
+            after.retired = retired(full.clone());
+            widen(&mut after)?;
+            let expected = feature
+                .entries
+                .iter()
+                .filter_map(|entry| entry.split_once(" /"))
+                .filter(|(name, rest)| {
+                    let path = format!("/{}", rest.split(' ').next().unwrap_or_default());
+                    let template = format!("/{}", parts.join("/"));
+                    *name == method && crate::route_authz::template_matches(&template, &path)
+                })
+                .count();
+            assert!(expected > 0);
+            assert_eq!(history(&before, &after)?.len(), expected, "{entry} widened");
+            widen(&mut before)?;
+            assert_eq!(history(&before, &after)?, Vec::new(), "{entry} was broad");
         }
     }
     Ok(())

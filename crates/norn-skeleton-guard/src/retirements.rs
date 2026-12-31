@@ -85,6 +85,14 @@ fn route(entry: &str) -> Option<String> {
     Some(key)
 }
 
+fn target(entry: &str) -> Option<(&str, &str)> {
+    let mut words = entry.split(' ');
+    words
+        .next()
+        .zip(words.next())
+        .filter(|(_, path)| path.starts_with('/'))
+}
+
 fn key(entry: &str) -> String {
     route(entry).unwrap_or_else(|| entry.to_owned())
 }
@@ -143,6 +151,15 @@ impl Surface {
         }
     }
 
+    fn widened(&self, base: &Self, entry: &str) -> bool {
+        target(entry).is_some_and(|(method, path)| {
+            self.entries
+                .difference(&base.entries)
+                .filter_map(|new| target(new))
+                .any(|(name, template)| name == method && template_matches(template, path))
+        })
+    }
+
     fn has(
         &self,
         item: Item<'_>,
@@ -198,6 +215,14 @@ impl Retirement {
     }
 }
 
+pub(crate) fn recorded<'de, D: Deserializer<'de>>(source: D) -> Result<Retirements, D::Error> {
+    let records = Retirements::deserialize(source)?;
+    if records.is_empty() {
+        return Err(D::Error::custom("leave out an empty table"));
+    }
+    Ok(records)
+}
+
 impl Retirements {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -228,6 +253,12 @@ impl Retirements {
         self.0.values().any(|record| record.entries.contains(entry))
     }
 
+    pub(crate) fn command(&self, names: &Names) -> bool {
+        self.0
+            .values()
+            .any(|record| names.is_subset(&record.entries))
+    }
+
     pub(crate) fn operation(&self, route: &str, id: &str) -> bool {
         self.0.values().any(|record| {
             record.entries.contains(&format!("sdk {id}"))
@@ -245,25 +276,18 @@ impl Retirements {
         current: &BTreeMap<String, String>,
         out: &mut Vec<Violation>,
     ) {
-        let parts = |entry: &str| {
-            let mut words = entry.split(' ');
-            words
-                .next()
-                .map(str::to_owned)
-                .zip(words.next().map(str::to_owned))
-        };
         let answers = |site: &Dispatch, method: &str| {
             site.method.as_deref().is_none_or(|name| name == method)
         };
         for (id, record) in &self.0 {
-            for (method, template) in record.entries.iter().filter_map(|entry| parts(entry)) {
+            for (method, template) in record.entries.iter().filter_map(|entry| target(entry)) {
                 for site in sites.iter().filter(|site| {
-                    answers(site, &method)
-                        && template_matches(&template, &site.path)
+                    answers(site, method)
+                        && template_matches(template, &site.path)
                         && !current
                             .keys()
-                            .filter_map(|entry| parts(entry))
-                            .any(|(method, path)| answers(site, &method) && path == site.path)
+                            .filter_map(|entry| target(entry))
+                            .any(|(method, path)| answers(site, method) && path == site.path)
                 }) {
                     out.push(violation(
                         RULE,
@@ -323,7 +347,10 @@ impl Retirements {
                         }
                     } =>
                     {
-                        continue;
+                        if !matches!(item, Item::Entry(entry) if now.widened(base, entry)) {
+                            continue;
+                        }
+                        "is answered by a new broader route"
                     }
                     None => "is not in the comparison base",
                 };
