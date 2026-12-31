@@ -77,6 +77,7 @@ thread_local! {
     static UNREADABLE_INSTALL: Cell<u64> = const { Cell::new(0) };
     static EARLIER_LINK_ORDER: Cell<bool> = const { Cell::new(false) };
     static EARLIER_LINK_MARKINGS: Cell<bool> = const { Cell::new(false) };
+    static EARLIER_GUEST_RECORDS: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Switched {
@@ -97,6 +98,15 @@ impl Drop for Switched {
     fn drop(&mut self) {
         self.switch.set(self.before);
     }
+}
+
+pub(crate) fn earlier_guest_records() -> bool {
+    EARLIER_GUEST_RECORDS.with(Cell::get)
+}
+
+pub(crate) fn with_earlier_guest_records<T>(write: impl FnOnce() -> T) -> T {
+    let _switched = Switched::to(&EARLIER_GUEST_RECORDS, true);
+    write()
 }
 
 pub(crate) fn earlier_link_markings() -> bool {

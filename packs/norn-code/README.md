@@ -67,6 +67,9 @@ Norn does not host Git repositories. An external Git host that uses this pack ha
 - **Unprotected branches (`code.judge_direct_git_push`)**:
   - **Bindings (`ids`)**: `repo` (`code.Repository`), `rule` (`code.BranchRule`).
   - **Enforcement**: Refuses archived repositories, mismatched bindings, locked branches, disallowed force-pushes, and any rule enabling `require_pr`, `require_checks`, or `require_independent_review` (`code.pull_request_required`). Records an immutable `code.PushReceipt` with `pull_request_id: null`.
+- **Receipt and key** (shared by both judgment actions):
+  - The action creates the `code.PushReceipt`. Send its new ID both as `ids.receipt` and as `input.receipt_id`, and send an `idempotencyKey` with the request.
+  - A repeated key returns the earlier decision and checks nothing again. Use a new key and a new receipt ID for every new decision.
 - **Input (`input`)** (shared by both judgment actions):
   - `receipt_id`, `ref_name`, `old_oid`, `new_oid`, `is_force_push`, `reason`.
   - **Trusted `is_force_push` classification**: The Git adapter must derive `is_force_push` from trusted repository state for each ref update (for example, checking whether `old_oid` is an ancestor of `new_oid` in the repository graph), never from untrusted caller metadata. If the adapter cannot determine the classification, it must refuse the update fail-closed.
@@ -78,4 +81,4 @@ Norn does not host Git repositories. An external Git host that uses this pack ha
 - **What the host has to do itself**:
   - Get every ref in a push allowed before it stores any object. If one is refused, refuse the whole push.
   - Move a ref only if it still equals `old_oid`, and do it right after the receipt arrives.
-  - A receipt records a decision at one moment. If someone locks the branch between the receipt and the move, that push still lands. Ask `/preflight` again just before the move to keep this gap short. An external host can't close it completely.
+  - A receipt records a decision at one moment. If someone locks the branch between the receipt and the move, that push still lands. Ask `/preflight` again, with a new key and a new receipt ID, just before the move to keep this gap short. An external host can't close it completely.

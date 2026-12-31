@@ -620,7 +620,7 @@ pub fn query_decision<E: SqlEngine>(
     .map_err(for_a_plan)
 }
 
-pub(crate) fn plan_withheld() -> Refusal {
+fn plan_withheld() -> Refusal {
     Refusal::new(
         StatusCode::FORBIDDEN,
         "view.withheld",
@@ -629,7 +629,7 @@ pub(crate) fn plan_withheld() -> Refusal {
     )
 }
 
-pub(crate) fn for_a_plan(refusal: Refusal) -> Refusal {
+fn for_a_plan(refusal: Refusal) -> Refusal {
     if matches!(
         refusal.code.as_str(),
         "view.withheld" | "view.reveal_required"

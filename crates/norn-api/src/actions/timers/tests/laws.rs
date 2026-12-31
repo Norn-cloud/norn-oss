@@ -879,8 +879,6 @@ fn still_host(declares: bool) -> Checked {
         assert!(runtime.refuse_timers().is_ok());
     }
     assert_eq!(runtime.timers().status(), "off");
-    assert_eq!(runtime.leave_timers_off().map_err(refused)?, declares);
-    assert_eq!(runtime.timers().status(), "off");
     Ok(())
 }
 

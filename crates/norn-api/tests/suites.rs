@@ -74,8 +74,6 @@ mod catalog_counts;
 #[cfg(not(target_arch = "wasm32"))]
 mod earlier_reads;
 mod host_perimeter;
-#[cfg(not(target_arch = "wasm32"))]
-mod issues;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod kept_reports;
 #[cfg(not(target_arch = "wasm32"))]
@@ -83,6 +81,8 @@ mod later_markings;
 mod live_updates;
 #[cfg(not(target_arch = "wasm32"))]
 mod marked_links;
+#[cfg(not(target_arch = "wasm32"))]
+mod mcp_access;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod opened_reports;
 #[cfg(not(target_arch = "wasm32"))]
@@ -90,6 +90,8 @@ mod optional_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod outcome_choice;
 mod read_authority;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+mod retired_drive_store;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal_expected_version;
 #[cfg(not(target_arch = "wasm32"))]

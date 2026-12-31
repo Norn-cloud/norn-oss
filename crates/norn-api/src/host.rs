@@ -43,7 +43,6 @@ pub struct DevHost<E: SqlEngine> {
     views: Mutex<Option<CachedViews>>,
     view_results: Mutex<CachedViewResults>,
     compiled_pack: RwLock<Option<Arc<crate::pack_registry::CompiledPack>>>,
-    scenario: bool,
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     pub(crate) scanned_records: u32,
     door: door::Door,
@@ -187,7 +186,6 @@ impl<E: SqlEngine> DevHost<E> {
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
     ) -> Result<Self, Refusal> {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
-        let scenario = store.fork_pin().is_some();
         let authorizer: Arc<dyn Authorizer> = Arc::new(DenyAll);
         let mut cell = ActionCell::new(store, scope.key(), responder).map_err(Refusal::host)?;
         bind_result_authz(&mut cell, &scope, &authorizer);
@@ -205,7 +203,6 @@ impl<E: SqlEngine> DevHost<E> {
             views: Mutex::new(None),
             view_results: Mutex::new(CachedViewResults::default()),
             compiled_pack: RwLock::new(None),
-            scenario,
             #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
             scanned_records: norn_ir::ResourceLimitProfile::norn_limits_v1()
                 .question_limits()
@@ -221,11 +218,6 @@ impl<E: SqlEngine> DevHost<E> {
     pub(crate) fn with_clock(mut self, clock: Arc<crate::clock::ManualClock>) -> Self {
         self.door = door::Door::new(clock);
         self
-    }
-
-    #[must_use]
-    pub const fn is_scenario(&self) -> bool {
-        self.scenario
     }
 
     #[must_use]
@@ -800,10 +792,7 @@ impl<E: SqlEngine> DevHost<E> {
         input: InstalledDefinitionInput,
         expected_version: u64,
         check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
-        known: (
-            Option<norn_cell::store::guest::DefinitionReview<'_>>,
-            Members,
-        ),
+        known: (Option<&norn_cell::store::DefinitionSnapshot>, Members),
     ) -> Result<InstalledDefinitionSet, Refusal> {
         self.install_with_model(input, Some(expected_version), check, &[], known, |_, _| {
             Ok(model)
@@ -816,10 +805,7 @@ impl<E: SqlEngine> DevHost<E> {
         expected_version: Option<u64>,
         check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
-        (snapshot, mut members): (
-            Option<norn_cell::store::guest::DefinitionReview<'_>>,
-            Members,
-        ),
+        (snapshot, mut members): (Option<&norn_cell::store::DefinitionSnapshot>, Members),
         model: impl FnOnce(&str, Serving) -> Result<Model, Refusal>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
         let _epoch = self.definition_write()?;
