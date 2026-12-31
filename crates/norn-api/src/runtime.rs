@@ -236,6 +236,7 @@ fn provision_fresh_store<E: SqlEngine>(
         && let Ok(app) = decode_base_artifacts(app)
     {
         norn_cell::store::readable_dates(&[base, &app].concat()).map_err(Refusal::from_compute)?;
+        kernel_set::fits_with_base(turn, base, &app).map_err(kernel_refusal_to_refusal)?;
     }
     HostStore::provision_definitions(engine, model, &input, &scope.key())
         .map_err(crate::provision::provisioning_refusal)

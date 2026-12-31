@@ -6,7 +6,7 @@ use crate::object_query::ObjectQueryParams;
 use crate::policy::LocalActor;
 use crate::refusal::Refusal;
 use crate::scope::demo_scope;
-use norn_cell::{StoreOptions, engine::NativeEngine};
+use norn_cell::{HostStore, StoreOptions, engine::NativeEngine};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -171,6 +171,10 @@ fn a_first_start(padding: usize, limit: impl FnOnce(usize, usize) -> usize) -> T
         Err(refused) => {
             assert!(free.1.len() > limit, "{} at {limit}", free.1.len());
             assert_eq!((refused.status, refused.code), (413, SET_TOO_LARGE.into()));
+            let engine = NativeEngine::open(&path, StoreOptions::default())?;
+            let left = HostStore::read_active_definitions(&engine)?;
+            assert!(left.is_none(), "{left:?}");
+            drop(engine);
             assert_eq!(installed(&opened(&path, &pack)?)?, free);
         }
     }

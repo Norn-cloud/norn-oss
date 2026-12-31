@@ -3,6 +3,7 @@ import type { NativeRequest } from "./studio-compile.ts"
 import type { Preview } from "./studio-store.ts"
 
 export class DefinitionsBusy extends Error {}
+export class DefinitionsTooLarge extends Error {}
 
 export function cellRefusal(data: Readonly<Record<string,unknown>>, reviewed: boolean) {
   if (data.code === "defs.live_data_refused")
@@ -14,7 +15,7 @@ export function cellRefusal(data: Readonly<Record<string,unknown>>, reviewed: bo
   if (data.code === "defs.busy")
     return new DefinitionsBusy("A definition change is still being checked. Try again in a moment. Your draft is saved.")
   if (data.code === "defs.set_too_large")
-    return Error("This change would make the workspace's definitions too large. Make the change smaller and review it again. Your draft is saved.")
+    return new DefinitionsTooLarge("This change would make the workspace's definitions too large. Make the change smaller and review it again. Your draft is saved.")
   if (reviewed)
     return Error("The cell could not admit a snapshot-bound release. Check the installed version, access and model. Your draft is saved.")
   const cause = typeof data.message === "string" ? data.message.slice(0,480) : "Review the model and the installed data."
@@ -39,5 +40,5 @@ export async function recheckReview(previews: Map<string,Preview>, actor: string
 export function publicationFailure(previews: Map<string,Preview>, actor: string, error: unknown) {
   if (error instanceof DefinitionsBusy) return error
   previews.delete(actor)
-  return Error("Publication failed. Your saved draft is still available.")
+  return error instanceof DefinitionsTooLarge ? error : Error("Publication failed. Your saved draft is still available.")
 }

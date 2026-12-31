@@ -279,12 +279,23 @@ fn fits(turn: &Turn<'_>, bytes: usize, room: Room<'_>) -> Result<(), KernelRefus
     fits.then_some(()).ok_or(KernelRefusal::TooLarge(limit))
 }
 
-fn canonical_text(
-    artifacts: &[ArtifactEnvelope],
+pub(crate) fn fits_with_base(
+    turn: &Turn<'_>,
+    base: &[ArtifactEnvelope],
+    app: &[ArtifactEnvelope],
+) -> Result<(), KernelRefusal> {
+    let ids: BTreeSet<_> = base.iter().map(|own| &own.artifact_id).collect();
+    let added = app.iter().filter(|own| !ids.contains(&own.artifact_id));
+    let whole = canonical_text(base.iter().chain(added), |_, _, _| Ok(()))?;
+    fits(turn, whole.len(), Room::New)
+}
+
+fn canonical_text<'a>(
+    artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
     mut each: impl FnMut(usize, &ArtifactEnvelope, &RuntimeValue) -> Result<(), KernelRefusal>,
 ) -> Result<String, KernelRefusal> {
     let mut canonical_set = String::from("[");
-    for (index, artifact) in artifacts.iter().enumerate() {
+    for (index, artifact) in artifacts.into_iter().enumerate() {
         let value = encode_artifact_value(artifact)?;
         each(index, artifact, &value)?;
         if index > 0 {
