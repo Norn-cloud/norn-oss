@@ -407,10 +407,10 @@ pub(super) fn check(
         .iter()
         .filter(|held| matches!(at(held, "/mode").as_str(), Some("pin" | "consume")))
         .collect();
-    let names = held.iter().filter_map(|held| at(held, "/name").as_str());
+    let bound = held.iter().filter_map(|held| at(held, "/name").as_str());
     let known = Known {
         world,
-        bound: names.map(str::to_owned).collect(),
+        bound: bound.map(str::to_owned).collect(),
         aliases: aliases(action),
         outcome: world.catalog.join(&outcome, &world.whole_markings(&held)),
     };
