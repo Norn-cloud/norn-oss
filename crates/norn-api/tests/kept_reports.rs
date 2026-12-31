@@ -310,7 +310,10 @@ fn check(items: &[Item], tools: Tools) -> Result<(), Failure> {
                     "views": [{"viewId": format!("shelf.{report}")}], "purpose": "audit",
                     "idempotencyKey": format!("{time}-{role}-{report}")
                 });
-                let (status, answer) = told(&runtime, role, REVEAL, Some(&asked));
+                let (status, mut answer) = told(&runtime, role, REVEAL, Some(&asked));
+                for view in answer["views"].as_array_mut().into_iter().flatten() {
+                    view["snapshotVersion"].take();
+                }
                 (
                     role,
                     report,
