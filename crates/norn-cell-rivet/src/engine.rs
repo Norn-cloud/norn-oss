@@ -18,6 +18,7 @@ pub struct RivetEngine {
     runtime: Handle,
     active: RefCell<Option<SqliteTransaction>>,
     revision: WriteRevision,
+    history: RefCell<Option<norn_cell::CheckedHistory>>,
 }
 
 impl std::fmt::Debug for RivetEngine {
@@ -37,7 +38,13 @@ impl RivetEngine {
             runtime,
             active: RefCell::new(None),
             revision: WriteRevision::new(),
+            history: RefCell::new(None),
         }
+    }
+
+    pub(crate) fn resuming(self, history: Option<norn_cell::CheckedHistory>) -> Self {
+        self.history.replace(history);
+        self
     }
 
     fn block<T>(&self, future: impl Future<Output = anyhow::Result<T>>) -> Result<T, CellError> {
@@ -181,6 +188,10 @@ impl Drop for Active<'_> {
 impl SqlEngine for RivetEngine {
     fn platform_table_globs(&self) -> &'static [&'static str] {
         PLATFORM_TABLE_GLOBS
+    }
+
+    fn take_checked_history(&self) -> Option<norn_cell::CheckedHistory> {
+        self.history.take()
     }
 
     fn read_isolation(&self) -> ReadIsolation {

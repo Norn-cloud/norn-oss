@@ -20,7 +20,7 @@ use serde_json::{json, value::RawValue};
 use crate::actions::{ActionAnswer, ActionQuery};
 use crate::cell_definitions::{
     APPLY_PATH, ApplyOutcome, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions,
-    authorize_write, busy, plan_definitions,
+    authorize_write, busy, check_change, plan_definitions,
 };
 use crate::change_lock::{ChangeLock, Turn};
 use crate::clock::{Clock as _, ManualClock};
@@ -586,6 +586,11 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     #[must_use]
+    pub fn checked_history(&self) -> Option<norn_cell::CheckedHistory> {
+        self.host.cell().ok()?.owner().checked_history().ok()?
+    }
+
+    #[must_use]
     pub fn installs(&self) -> u64 {
         self.installs.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -669,12 +674,17 @@ impl<E: SqlEngine> CellRuntime<E> {
     ) -> Result<DefinitionsApplied, Refusal> {
         self.may_change_definitions(scope, actor)?;
         let turn = self.definition_turn()?;
-        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
-        let now_ms = self.clock_ms();
+        let checking = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let checked = with_actor(actor, || {
+            check_change(&self.host, scope, actor_id, body, self.clock_ms(), &turn)
+        })?;
+        drop(checking);
+        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let replaced = self.host.compiled_pack();
         let applied = with_actor(actor, || {
-            apply_definitions(&self.host, scope, actor_id, body, now_ms, &turn)
+            let now_ms = self.clock_ms();
+            apply_definitions(&self.host, scope, actor_id, checked, now_ms)
         })?;
         if applied.outcome == ApplyOutcome::Installed {
             self.installs

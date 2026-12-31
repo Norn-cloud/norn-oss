@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use norn_api::CellRuntime;
@@ -6,8 +6,8 @@ use norn_api::http_server::PrincipalResolver;
 #[doc = "`pub use norn_api::store_share::CellGone`"]
 pub use norn_api::store_share::CellGone;
 use norn_api::store_share::{Announced, Kept, Line, Workers};
-use norn_cell::ProofStep;
 use norn_cell::engine::SqlEngine as _;
+use norn_cell::{CheckedHistories, CheckedHistory, ProofStep};
 use rivetkit::SqliteDb;
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -17,6 +17,7 @@ use crate::config::{DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_P
 use crate::engine::RivetEngine;
 
 const MAX_CONCURRENT_EXTRA_TURNS: usize = MAX_CONCURRENT_CELL_OPS / 4;
+const MAX_KEPT_HISTORIES: usize = 4_096;
 
 #[doc = "`pub struct Slot`"]
 pub struct Slot {
@@ -30,8 +31,32 @@ impl Slot {
     #[must_use]
     #[doc = "`pub fn open_engine(&self) -> RivetEngine`"]
     pub fn open_engine(&self) -> RivetEngine {
+        self.engine().resuming(self.take_history())
+    }
+
+    fn engine(&self) -> RivetEngine {
         RivetEngine::new(self.db.clone(), self.handle.clone())
     }
+
+    fn actor_id(&self) -> Option<String> {
+        self.db.runtime_config().ok().map(|config| config.actor_id)
+    }
+
+    fn take_history(&self) -> Option<CheckedHistory> {
+        histories().take(&self.actor_id()?)
+    }
+
+    fn keep_history(&self, history: Option<CheckedHistory>) {
+        if let Some((actor, history)) = self.actor_id().zip(history) {
+            histories().keep(actor, history);
+        }
+    }
+}
+
+fn histories() -> std::sync::MutexGuard<'static, CheckedHistories> {
+    static HISTORIES: std::sync::Mutex<CheckedHistories> =
+        std::sync::Mutex::new(CheckedHistories::at_most(MAX_KEPT_HISTORIES));
+    HISTORIES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn global_workers() -> &'static Arc<Semaphore> {
@@ -194,12 +219,12 @@ impl CellThread {
     pub async fn evict_and_shrink(&self, _handed: &HandedOver) {
         let _ignored = self
             .call_announced(move |slot| {
-                if let Some(runtime) = slot.runtime.take() {
+                let history = slot.runtime.take().and_then(|runtime| {
                     runtime.shrink_memory();
-                    drop(runtime);
-                }
-                let engine = slot.open_engine();
-                engine.shrink_memory();
+                    runtime.checked_history()
+                });
+                slot.engine().shrink_memory();
+                slot.keep_history(history);
             })
             .await;
     }

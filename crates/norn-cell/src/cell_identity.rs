@@ -71,13 +71,18 @@ pub(crate) fn verify_records_after(
     after_commit: u64,
 ) -> Result<(), CellError> {
     let current = read(engine)?;
-    let mut ctx_cache = std::collections::BTreeMap::new();
+    let mut ahead = crate::export_journal::HistoryAhead::many();
     let mut cursor = crate::read::to_i64(after_commit, "commit sequence")?;
+    let last = crate::export_journal::last_read_together(
+        ("_norn_export_journal", "commit_seq"),
+        &["hash", "record"],
+        (r#""commit_seq" > ?1"#, "64"),
+    );
+    let page = format!(
+        r#"SELECT "commit_seq", "hash", "record" FROM "_norn_export_journal" WHERE "commit_seq" > ?1 AND "commit_seq" <= {last} ORDER BY "commit_seq""#
+    );
     loop {
-        let rows = engine.query_ref(
-            r#"SELECT "commit_seq", "hash", "record" FROM "_norn_export_journal" WHERE "commit_seq" > ?1 ORDER BY "commit_seq" LIMIT 64"#,
-            crate::engine::params_ref![cursor],
-        )?;
+        let rows = engine.query_ref(&page, crate::engine::params_ref![cursor])?;
         if rows.is_empty() {
             break;
         }
@@ -92,7 +97,7 @@ pub(crate) fn verify_records_after(
                 seq,
                 &stored_hash,
                 raw_record,
-                Some(&mut ctx_cache),
+                &mut ahead,
             )?;
             check_export_record_identity(&record, current.as_ref())?;
             cursor = seq_i64;

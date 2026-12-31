@@ -85,3 +85,5 @@ mod saved_text_answers;
 mod store_answers;
 #[cfg(not(target_arch = "wasm32"))]
 mod v2_actions;
+#[cfg(not(target_arch = "wasm32"))]
+mod woken_stores;

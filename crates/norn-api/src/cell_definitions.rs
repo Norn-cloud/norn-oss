@@ -1028,21 +1028,14 @@ pub(crate) fn plan_definitions<E: SqlEngine>(
     Ok(candidate.plan)
 }
 
-#[doc = " `POST /v1/cell/definitions:apply`: install the submission over the active"]
-#[doc = " definitions as the next version, compare-and-set on `expectedVersion`."]
-#[doc = ""]
-#[doc = " # Errors"]
-#[doc = " As [`plan_definitions`]; 400 without `expectedVersion`; 409 `defs.stale`"]
-#[doc = " when the active version is no longer the planned one."]
-#[utoipa::path(post, path = "/v1/cell/definitions:apply", operation_id = "apply_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "The definitions were installed, or already are the active set.", body = DefinitionsApplied), (status = 400, description = "The request was refused as invalid: no `expectedVersion`, a reserved or repeated artifact.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: the definitions changed since the plan (`defs.stale`), stored objects break the candidate laws (`defs.live_data_refused`), or the live data cannot be migrated.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`defs.busy`, retryable): a change of definitions is still being checked; nothing was changed.", body = Refusal)))]
-pub(crate) fn apply_definitions<E: SqlEngine>(
+pub(crate) fn check_change<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     body: &str,
     now_ms: u64,
     turn: &Turn<'_>,
-) -> Result<DefinitionsApplied, Refusal> {
+) -> Result<CheckedChange, Refusal> {
     authorize_write(host, scope, actor)?;
     let (candidate, guard) = candidate(
         host,
@@ -1054,14 +1047,47 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
         now_ms,
         turn,
     )?;
+    let expected = guard.expected_version.ok_or_else(|| {
+        guard.disclose(Refusal::invalid(
+            "an apply names the expectedVersion its plan was made against",
+        ))
+    })?;
+    if expected != candidate.active.version {
+        return Err(
+            guard.disclose(preflight_refusal(CellError::DefinitionVersionConflict {
+                expected: Some(expected),
+                actual: Some(candidate.active.version),
+            })),
+        );
+    }
+    Ok(CheckedChange { candidate, guard })
+}
+
+#[doc = " `POST /v1/cell/definitions:apply`: install the submission over the active"]
+#[doc = " definitions as the next version, compare-and-set on `expectedVersion`."]
+#[doc = ""]
+#[doc = " # Errors"]
+#[doc = " As [`plan_definitions`]; 400 without `expectedVersion`; 409 `defs.stale`"]
+#[doc = " when the active version is no longer the planned one."]
+#[utoipa::path(post, path = "/v1/cell/definitions:apply", operation_id = "apply_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "The definitions were installed, or already are the active set.", body = DefinitionsApplied), (status = 400, description = "The request was refused as invalid: no `expectedVersion`, a reserved or repeated artifact.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: the definitions changed since the plan (`defs.stale`), stored objects break the candidate laws (`defs.live_data_refused`), or the live data cannot be migrated.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`defs.busy`, retryable): a change of definitions is still being checked; nothing was changed.", body = Refusal)))]
+pub(crate) fn apply_definitions<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    checked: CheckedChange,
+    now_ms: u64,
+) -> Result<DefinitionsApplied, Refusal> {
     authorize_write(host, scope, actor)?;
+    let CheckedChange { candidate, guard } = checked;
     let Candidate {
         active,
         mut plan,
-        input,
+        mut input,
         model,
         disclosure_catalog,
     } = candidate;
+    input.installed_at = now_ms.max(active.installed_at.saturating_add(1));
+    guard.check_dates(&input.canonical_set, input.installed_at)?;
     let change = DefinitionInstall {
         model: &model,
         input,
@@ -1069,7 +1095,7 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
         snapshot: guard.snapshot.as_ref(),
     };
     let installed = change
-        .install_if_changed(host, &active, guard.expected_version, &plan, now_ms)
+        .install_if_changed(host, &active, plan.unchanged)
         .map_err(|error| guard.disclose(error))?;
     let Some(installed) = installed else {
         return Ok(DefinitionsApplied {
@@ -1094,6 +1120,11 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
     })
 }
 
+pub(crate) struct CheckedChange {
+    candidate: Candidate,
+    guard: review::Guard,
+}
+
 struct DefinitionInstall<'a> {
     model: &'a Model,
     input: InstalledDefinitionInput,
@@ -1103,34 +1134,35 @@ struct DefinitionInstall<'a> {
 
 impl DefinitionInstall<'_> {
     fn install_if_changed<E: SqlEngine>(
-        mut self,
+        self,
         host: &DevHost<E>,
         active: &InstalledDefinitionSet,
-        expected: Option<u64>,
-        plan: &DefinitionsPlan,
-        now_ms: u64,
+        unchanged: bool,
     ) -> Result<Option<InstalledDefinitionSet>, Refusal> {
-        let expected = expected.ok_or_else(|| {
-            Refusal::invalid("an apply names the expectedVersion its plan was made against")
-        })?;
-        if expected != active.version {
-            return Err(preflight_refusal(CellError::DefinitionVersionConflict {
-                expected: Some(expected),
-                actual: Some(active.version),
-            }));
-        }
-        if plan.unchanged {
+        let still_active = |store: &norn_cell::HostStore<E>| {
+            store
+                .check_active(active.version, active.commit_seq)
+                .map_err(preflight_refusal)
+        };
+        if unchanged {
+            let cell = host.cell()?;
+            still_active(cell.owner())?;
+            if let Some(snapshot) = self.snapshot
+                && !cell
+                    .owner()
+                    .snapshot_holds(snapshot)
+                    .map_err(Refusal::from_compute)?
+            {
+                return Err(stale_snapshot());
+            }
             return Ok(None);
         }
-        self.input.installed_at = now_ms.max(active.installed_at.saturating_add(1));
         host.install_reopened_definitions(
             self.model.clone(),
             self.input,
-            expected,
+            active.version,
             |store| {
-                store
-                    .check_active(active.version, active.commit_seq)
-                    .map_err(preflight_refusal)?;
+                still_active(store)?;
                 kernel_set::check_retained_disclosure(store, self.disclosure_catalog)
             },
             self.snapshot,
