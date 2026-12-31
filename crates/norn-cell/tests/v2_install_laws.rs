@@ -126,6 +126,20 @@ const ON_HAND: i64 = 2;
 const LOW: i64 = 1;
 const HIGH: i64 = 3;
 
+fn place<'a>(value: &'a mut Value, path: &str) -> Checked<&'a mut Value> {
+    value
+        .pointer_mut(path)
+        .ok_or_else(|| format!("nothing is stated at {path}").into())
+}
+
+fn put(value: &mut Value, key: &str, stated: Value) -> Checked<()> {
+    let fields = value
+        .as_object_mut()
+        .ok_or_else(|| format!("{key} has no place"))?;
+    fields.insert(key.to_owned(), stated);
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Beside {
     Nothing,
@@ -193,69 +207,78 @@ impl Stated {
     fn definitions(self, at: u64) -> Checked<(Model, InstalledDefinitionInput)> {
         let text = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
         let mut entities: Vec<Value> = serde_json::from_str(text)?;
-        entities.retain(|doc| doc["kind"] == "entity");
+        entities.retain(|doc| doc.get("kind") == Some(&json!("entity")));
         for doc in &mut entities {
-            doc["scope"] = json!({});
+            put(doc, "scope", json!({}))?;
         }
         let [bin, location] = entities.as_mut_slice() else {
             return Err("expected stock.Bin and inventory.Location".into());
         };
-        let object = &mut bin["payload"]["objectType"];
-        let mut law = object["invariants"][0]["rule"].take();
-        law["ruleId"] = json!(LAW);
-        object["invariants"] = json!([]);
+        let object = place(bin, "/payload/objectType")?;
+        let mut law = place(object, "/invariants/0/rule")?.take();
+        put(&mut law, "ruleId", json!(LAW))?;
+        put(object, "invariants", json!([]))?;
         if self.on_the_type {
-            object["markings"] = json!(["stock.restricted"]);
+            put(object, "markings", json!(["stock.restricted"]))?;
         }
         if self.on_a_field {
-            object["properties"][2]["markings"] = json!(["stock.restricted"]);
+            let field = place(object, "/properties/2")?;
+            put(field, "markings", json!(["stock.restricted"]))?;
         }
         let mut limited = law.clone();
-        limited["ruleId"] = json!("stock.bin.reserved_within_limit");
-        limited["program"]["body"]["lets"][1]["op"] =
+        let limit_id = json!("stock.bin.reserved_within_limit");
+        put(&mut limited, "ruleId", limit_id)?;
+        *place(&mut limited, "/program/body/lets/1/op")? =
             json!({"kind": "read-setting", "key": "stock.pick_limit"});
         let mut laws = vec![law, limited];
         match self.beside {
             Beside::Nothing | Beside::OtherLimit | Beside::OtherZone => {}
-            Beside::Reworded => object["description"] = json!("Where stock lies."),
-            Beside::Reordered => object["properties"]
+            Beside::Reworded => put(object, "description", json!("Where stock lies."))?,
+            Beside::Reordered => place(object, "/properties")?
                 .as_array_mut()
                 .ok_or("a type states its properties as a list")?
                 .reverse(),
             Beside::AnotherLaw => {
                 let mut second = laws.first().ok_or("one law is stated")?.clone();
-                second["ruleId"] = json!("stock.bin.reserved_is_covered");
+                let second_id = json!("stock.bin.reserved_is_covered");
+                put(&mut second, "ruleId", second_id)?;
                 laws.push(second);
             }
         }
         let mut object_types = norn_cell::kernel_record_types_recording_claim_deltas();
         object_types.push(from_value(object.clone())?);
-        let form = &mut bin["payload"]["extensions"]["norn.v2/1.0.0"];
-        form["laws"] = json!(laws);
+        let form = place(bin, "/payload/extensions/norn.v2~11.0.0")?;
+        put(form, "laws", json!(laws))?;
         if self.beside == Beside::OtherZone {
-            form["object"]["timezone"] = json!("America/New_York");
+            let zone = json!("America/New_York");
+            put(place(form, "/object")?, "timezone", zone)?;
         }
         let mut markings = location.clone();
-        markings["artifactId"] = json!("stock.markings.entity");
-        markings["name"] = json!("Markings");
-        markings["payload"] = json!({"entityVersion": "2.0", "markings": [{
+        let marking = json!({"entityVersion": "2.0", "markings": [{
             "id": "stock.restricted", "label": "Restricted", "severity": "high",
             "category": "restricted", "mask": {"kind": "redacted"}}]});
+        put(&mut markings, "artifactId", json!("stock.markings.entity"))?;
+        put(&mut markings, "name", json!("Markings"))?;
+        put(&mut markings, "payload", marking)?;
         let mut settings = Vec::new();
         for (index, (value, from, to)) in self.limits().into_iter().enumerate() {
             let mut setting = location.clone();
-            setting["artifactId"] = json!(format!("stock.pick_limit_{index}.setting"));
-            setting["kind"] = json!("setting");
-            setting["name"] = json!(format!("pick_limit_{index}"));
-            setting["payload"] = json!({
+            let setting_id = json!(format!("stock.pick_limit_{index}.setting"));
+            let name = json!(format!("pick_limit_{index}"));
+            put(&mut setting, "artifactId", setting_id)?;
+            put(&mut setting, "kind", json!("setting"))?;
+            put(&mut setting, "name", name)?;
+            let mut stated = json!({
                 "settingVersion": "0.1", "settingKey": "stock.pick_limit",
                 "valueType": "number", "value": value.to_string(), "effectiveFrom": from,
                 "review": {"state": "active"}, "scopeRequired": []});
             if let Some(to) = to {
-                setting["payload"]["effectiveTo"] = json!(to);
+                put(&mut stated, "effectiveTo", json!(to))?;
             }
+            put(&mut setting, "payload", stated)?;
             settings.push(setting);
         }
+        let interface = place(location, "/payload/interface")?.clone();
         let mut set = vec![bin.clone(), location.clone(), markings];
         set.extend(settings.iter().cloned());
         let artifacts: Vec<ArtifactEnvelope> = from_value(json!(set))?;
@@ -263,7 +286,7 @@ impl Stated {
             &ModelDefinitionSnapshot {
                 object_types,
                 property_types: Vec::new(),
-                interfaces: vec![from_value(location["payload"]["interface"].clone())?],
+                interfaces: vec![from_value(interface)?],
                 binding_indexes: Vec::new(),
                 law_artifacts: Vec::new(),
                 setting_artifacts: from_value(json!(settings))?,
