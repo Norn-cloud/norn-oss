@@ -1321,8 +1321,8 @@ jobs:
                  (.handoffs.evolution_source.rejected_mutants | length) == 9 and
                  (.handoffs.evolution_execution.queries | length) == 9 and
                  (.handoffs.evolution_execution.rejected_mutants | length) == 14 and
-                 (.controls | length) == 297 and
-                 (.modules | length) == 31' "$RUNNER_TEMP/controls.json"
+                 (.controls | length) == 301 and
+                 (.modules | length) == 32' "$RUNNER_TEMP/controls.json"
       - name: Record the Verus reports
         id: verus-digests
         if: ${{ !cancelled() && steps.verus.outcome != 'failure' && steps.formal-controls.outcome == 'success' }}
