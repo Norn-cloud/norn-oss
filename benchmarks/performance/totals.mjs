@@ -90,6 +90,15 @@ async function ask(reader, path, body) {
   }
 }
 
+async function settled() {
+  for (let turn = 0; turn < 100; turn++) {
+    const answer = await ask(READERS.at(-1), "/v1/objects/desk.Note" + query + "&limit=1&totalPending=true")
+    if (!answer.value.totalPending) return
+    await Bun.sleep(100)
+  }
+  throw new Error("the count did not finish")
+}
+
 async function check(at) {
   const found = {}
   for (const type of TYPES) {
@@ -97,8 +106,18 @@ async function check(at) {
       const path = "/v1/objects/desk." + type + query + "&limit=7"
       const quick = await ask(reader, path + "&totalPending=true")
       assert.equal(quick.status, 200, JSON.stringify(quick.value))
-      const first = await ask(reader, path)
+      let first = await ask(reader, path)
       assert.equal(first.status, 200, JSON.stringify(first.value))
+      if (first.value.total.approximate) {
+        done.lowerBounds++
+        assert.equal(first.value.total.count, 256)
+        const early = first
+        await settled()
+        first = await ask(reader, path)
+        assert.equal(first.status, 200, JSON.stringify(first.value))
+        assert.ok(first.value.total.count >= 256)
+        assert.deepEqual(first.value.records, early.value.records)
+      }
       if (quick.value.totalPending) {
         done.pending++
         assert.equal(quick.value.total ?? null, null)
@@ -136,7 +155,7 @@ function saved(change) {
   }
 }
 
-const done = { seed, rounds, writes: 0, refused: 0, checks: 0, restarts: 0, kills: 0, damaged: 0, changes: 0, repeated: 0, grants: 0, cut: 0, pending: 0, savedCounts: 0 }
+const done = { seed, rounds, writes: 0, refused: 0, checks: 0, restarts: 0, kills: 0, damaged: 0, changes: 0, repeated: 0, grants: 0, cut: 0, pending: 0, lowerBounds: 0, savedCounts: 0 }
 try {
   await boot("")
   const everyone = READERS.at(-1)
@@ -152,14 +171,6 @@ try {
     return ok
   }
   for (const label of LABELS) assert.ok(await act("keep_" + label, { ids: { made: "secret-" + label } }), JSON.stringify(done.lastRefusal))
-  const settled = async () => {
-    for (let turn = 0; turn < 100; turn++) {
-      const answer = await ask(everyone, "/v1/objects/desk.Note" + query + "&limit=1&totalPending=true")
-      if (!answer.value.totalPending) return
-      await Bun.sleep(100)
-    }
-    throw new Error("the count did not finish")
-  }
   const send = (key) => ask(everyone, "/v2/actions/desk.add_note" + query, { ids: { made: key }, input: { text: "plain" }, idempotencyKey: "cut-" + key })
   const cut = async () => {
     const keys = [id(), id()]
