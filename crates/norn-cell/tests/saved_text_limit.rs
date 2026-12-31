@@ -268,10 +268,12 @@ fn change_is_saved_exactly_when_it_reads_back(tc: &TestCase) -> Outcome<()> {
                 .len()
                 .max(model(edition)?.ddl_sql().len());
             let early = desk.check(edition)?;
-            assert_eq!(
-                early.err().and_then(|error| error.payload_limit()),
-                (set_or_tables > bytes).then_some(bytes)
-            );
+            if set_or_tables > bytes {
+                let refused = early.err().ok_or("a plan over the limit was accepted")?;
+                assert_eq!(refused.payload_limit(), Some(bytes));
+            } else {
+                early?;
+            }
         }
         desk = desk.reopen(limit)?;
     }
@@ -339,10 +341,14 @@ fn the_store_keeps_its_own_limit(over: usize) -> Outcome<()> {
         .and_then(|bytes| bytes.checked_add(over))
         .ok_or("a set of the chosen size")?;
     let installed = desk.apply(&Change::Install(Edition { label, ..FIRST }))?;
-    assert_eq!(
-        installed.err().and_then(|error| error.payload_limit()),
-        (over > 0).then_some(PRODUCTION_BYTES)
-    );
+    if over > 0 {
+        let refused = installed
+            .err()
+            .ok_or("a set over the limit was installed")?;
+        assert_eq!(refused.payload_limit(), Some(PRODUCTION_BYTES));
+    } else {
+        installed?;
+    }
     let _reopened = desk.reopen(PayloadLimit::default())?;
     Ok(())
 }
