@@ -63,6 +63,7 @@ pub struct DefinitionWork {
 struct EffectiveModel {
     links: BTreeMap<ObjectTypeName, Vec<norn_checker::EffectiveLink>>,
     object_types: BTreeMap<ObjectTypeName, EffectiveObjectType>,
+    within: BTreeMap<String, Vec<ObjectTypeName>>,
 }
 
 impl<'a> TypeCatalog<'a> {
@@ -163,6 +164,12 @@ impl<'a> TypeCatalog<'a> {
         self.effective_model().ok()?.object_types.get(object_type)
     }
 
+    pub(crate) fn types_within(&self, name: &ObjectTypeName) -> Option<Vec<&EffectiveObjectType>> {
+        let model = self.effective_model().ok()?;
+        let within = model.within.get(name.as_str())?.iter();
+        within.map(|held| model.object_types.get(held)).collect()
+    }
+
     pub(crate) fn stored_inputs(
         &self,
         object_type: &ObjectTypeName,
@@ -229,6 +236,10 @@ impl<'a> TypeCatalog<'a> {
         };
         let mut effective_model = EffectiveModel::default();
         for (_, (object_type, links)) in effective_object_types(&model, &context)? {
+            for owner in object_type.owners().collect::<BTreeSet<_>>() {
+                let within = effective_model.within.entry(owner.to_owned());
+                within.or_default().push(object_type.name.clone());
+            }
             effective_model
                 .links
                 .insert(object_type.name.clone(), links);

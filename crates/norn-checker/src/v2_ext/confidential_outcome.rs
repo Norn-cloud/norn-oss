@@ -428,7 +428,7 @@ fn check_comparisons(
     }
 }
 
-fn is_lifecycle_property(world: &World, object_type: &str, property: &str) -> bool {
+pub(super) fn is_lifecycle_property(world: &World, object_type: &str, property: &str) -> bool {
     let Some(object) = world.objects.get(object_type) else {
         return false;
     };
