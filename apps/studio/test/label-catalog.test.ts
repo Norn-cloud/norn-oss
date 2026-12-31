@@ -136,8 +136,24 @@ test("fetchLabelCatalog validates payloads, isolates scopes, prevents post-clear
   expect(await fetchLabelCatalog(async () => brokenStream, "/api/host", query, scopeKeyA, "en", 3)).toBeUndefined()
 
   clearLabelCatalogCache()
-  await expect(fetchLabelCatalog(async () => Response.json(sampleCatalog({ definitionsVersion: 4 })), "/api/host", query, scopeKeyA, "ar-EG", 3))
-    .rejects.toThrow("Label catalog version mismatch")
+  expect(
+    await fetchLabelCatalog(async () => Response.json(sampleCatalog({ definitionsVersion: 4 })), "/api/host", query, scopeKeyA, "ar-EG", 3),
+  ).toBeUndefined()
+  clearLabelCatalogCache()
+  expect(
+    await fetchLabelCatalog(async () => new Response("not-json"), "/api/host", query, scopeKeyA, "ar-EG", 3),
+  ).toBeUndefined()
+  clearLabelCatalogCache()
+  expect(
+    await fetchLabelCatalog(
+      async () => Response.json(sampleCatalog({ entries: { "objectType:shop.Order": { label: "bad\nlabel", review: "reviewed" } } })),
+      "/api/host",
+      query,
+      scopeKeyA,
+      "ar-EG",
+      3,
+    ),
+  ).toBeUndefined()
 
   expect(isValidLocaleTag("x-custom")).toBe(true)
   expect(isValidLocaleTag("i-default")).toBe(true)

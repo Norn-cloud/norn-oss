@@ -289,19 +289,18 @@ export async function fetchLabelCatalog(
     await response.body?.cancel().catch(() => {})
     return undefined
   }
-  let text: string
   try {
-    text = await response.text()
+    const text = await response.text()
+    const { document: doc } = readDocument<unknown>(text, "live")
+    const catalog = parseLabelCatalog(doc)
+    if (version !== undefined && catalog.definitionsVersion !== version) return undefined
+    const headerEtag = response.headers.get("etag")?.trim()
+    const etag = headerEtag && !unsafeText.test(headerEtag) ? headerEtag : catalog.etag
+    storeCachedCatalog(epoch, key, etag, catalog)
+    return catalog
   } catch {
     return undefined
   }
-  const { document: doc } = readDocument<unknown>(text, "live")
-  const catalog = parseLabelCatalog(doc)
-  if (version !== undefined && catalog.definitionsVersion !== version) throw Error("Label catalog version mismatch")
-  const headerEtag = response.headers.get("etag")?.trim()
-  const etag = headerEtag && !unsafeText.test(headerEtag) ? headerEtag : catalog.etag
-  storeCachedCatalog(epoch, key, etag, catalog)
-  return catalog
 }
 
 export async function fetchOptionalWorkLabels(
