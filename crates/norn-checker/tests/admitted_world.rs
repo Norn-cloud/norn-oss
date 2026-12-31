@@ -17,7 +17,8 @@ use crate::checker_fixture::{envelope, hegel, ints};
 
 #[track_caller]
 fn must_ok<T, E: std::fmt::Debug>(res: Result<T, E>, label: &str) -> Option<T> {
-    assert!(res.is_ok(), "{label}: {res:?}");
+    let err = res.as_ref().err();
+    assert!(err.is_none(), "{label}: {err:?}");
     res.ok()
 }
 
