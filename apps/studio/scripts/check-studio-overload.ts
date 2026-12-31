@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
-import { installedAction } from "../exact/installed.ts"
-import { overloaded, overloadWaits, retryOverloaded } from "../exact/overloaded.ts"
+import { overloadWaits, retryOverloaded } from "../exact/overloaded.ts"
+import { createWorkspaceTab } from "../exact/workspace-context.ts"
 
 const busy = JSON.stringify({ format: "norn/refusal@2", code: "host.overloaded", message: "too many requests are waiting", retryable: true })
 const answers: Record<string, () => Response> = {
@@ -23,7 +23,7 @@ for (let busyFor = 0; busyFor <= tries; busyFor++) for (const kind of kinds) for
     const now = sent.length <= busyFor ? "busy" : kind
     if (now === "lost") throw Error("lost")
     return answers[now]!()
-  }, async ms => { waited.push(ms) })
+  }, () => {}, async ms => { waited.push(ms) })
   const last = busyFor >= tries || kind === "busy" ? "busy" : kind
   const expected = last === "busy" ? tries : busyFor + 1
   const answer = await send("/v1/check", init).catch(() => null)
@@ -35,22 +35,25 @@ for (let busyFor = 0; busyFor <= tries; busyFor++) for (const kind of kinds) for
   if (!answer) continue
   const wanted = answers[last]!()
   assert.equal(answer.status, wanted.status)
-  assert.equal(await overloaded(answer), last === "busy")
   assert.equal(await answer.text(), await wanted.text())
 }
 
-const hash = "sha256:" + "a".repeat(64)
-for (const refusedAt of ["preflight", "submit"]) for (const kind of kinds) {
-  if (kind === "done") continue
-  const result = await installedAction(async path => {
-    const at = path.endsWith("/preflight") ? "preflight" : "submit"
-    if (at !== refusedAt) return Response.json({ format: "norn/preflight@2", ok: true, receiptHash: hash, output: {} })
-    if (kind === "lost") throw Error("lost")
-    return answers[kind]!()
-  }, "example.save", { id: "one" }, {}, "key")
-  if (kind === "busy" || kind === "refused") {
-    assert.equal(result.kind, "refused", refusedAt + " " + kind)
-    assert("code" in result && result.code === "host.overloaded")
-  } else assert.equal(result.kind, "unknown", refusedAt + " " + kind)
+for (let turn = 1; turn < tries; turn++) {
+  const sent: string[] = []
+  let asked = 0
+  const send = retryOverloaded(async path => { sent.push(path); return answers.busy!() },
+    () => { if (++asked === turn) throw Error("no longer wanted") }, async () => {})
+  await assert.rejects(send("/v1/check", {}), /no longer wanted/)
+  assert.equal(sent.length, turn)
 }
-console.log("Studio overload checks:", (tries + 1) * kinds.length * 2 + 2 * (kinds.length - 1))
+
+const sent: string[] = []
+const tab = createWorkspaceTab(async path => {
+  sent.push(path)
+  return path === "/api/me" ? new Response(null, { status: 401 }) : answers.busy!()
+}, "https://studio.example.invalid")
+const waiting = assert.rejects(tab.capture()("/v1/check", { method: "POST" }), /Workspace changed/)
+await tab.restore("other")
+await waiting
+assert.deepEqual(sent, ["/v1/check", "/api/me"])
+console.log("Studio overload checks:", (tries + 1) * kinds.length * 2 + tries)

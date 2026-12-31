@@ -1,5 +1,6 @@
 import { accountProfile, changeSession, legacyMemberships, signOut } from "./dashboard.ts"
 import { AccessEnded, recordInitials } from "./work-items.ts"
+import { retryOverloaded } from "./overloaded.ts"
 import type { Send } from "./work-session.ts"
 
 export type OrganizationOption = {
@@ -182,6 +183,11 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     if (version !== revision) throw new AccessEnded("Workspace changed")
   }
 
+  function ask(path: string, init: RequestInit) {
+    const version = revision
+    return retryOverloaded(transport, () => check(version))(path, init)
+  }
+
   async function checkError(response: Response, actor: string, version: number, account: boolean) {
     if (![400, 401, 403, 409].includes(response.status)) return
     const body: unknown = await response.clone().json().catch(() => null)
@@ -202,7 +208,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
         headers.set(name, value)
       }
     }
-    const response = await transport(path, { ...init, ...read, headers })
+    const response = await ask(path, { ...init, ...read, headers })
     check(version)
     await checkError(response, entry.actor, version, me)
     if (me && response.ok) {
@@ -232,7 +238,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
       const path = route(input)
       const bound = path === "/api/me" || ["/api/host/", "/api/connectors/", "/work/api/"].some(p => path.startsWith(p))
       if (bound && (switching || fence)) throw new AccessEnded(fence ? reasons[fence.reason] : "Workspace changing")
-      const response = bound && selected ? await scoped(path, init, selected, version) : await transport(path, init)
+      const response = bound && selected ? await scoped(path, init, selected, version) : await ask(path, init)
       check(version)
       return response
     }
@@ -242,7 +248,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     const [actor] = JSON.parse(pin)
     if (!valid(actor) || (selected && actor !== selected.actor) || (fence && actor !== fence.actor)) throw Error("Session changed")
     const version = revision
-    const response = await transport("/api/workspaces?contexts=1", { ...read, method: "GET" })
+    const response = await ask("/api/workspaces?contexts=1", { ...read, method: "GET" })
     if (selected || fence) await checkError(response, actor, version, true)
     if (response.status !== 200) throw Error("Workspace directory unavailable")
     const body: unknown = await response.json()
@@ -359,7 +365,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     if (selected && encodeTabMarker(selected) === persisted) return
     const marker = parseTabMarker(persisted, origin)
     if (!marker) {
-      const probe = await transport("/api/me", { ...read, method: "GET" }).catch(() => null)
+      const probe = await ask("/api/me", { ...read, method: "GET" }).catch(() => null)
       if (probe?.status === 401) { invalidate("session", "UNAUTHORIZED"); return }
       const body: unknown = probe?.ok ? await probe.json().catch(() => null) : null
       const actor = record(body) && record(body.user) && valid(body.user.id) ? body.user.id : "session"
@@ -369,7 +375,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     const version = ++revision
     switching = true
     try {
-      const response = await transport("/api/workspaces?contexts=1", { ...read, method: "GET" })
+      const response = await ask("/api/workspaces?contexts=1", { ...read, method: "GET" })
       check(version)
       if (response.status === 401) { invalidate(marker.actor, "UNAUTHORIZED"); return }
       if (response.status !== 200) { invalidate(marker.actor, "WORKSPACE_UNAVAILABLE"); return }
