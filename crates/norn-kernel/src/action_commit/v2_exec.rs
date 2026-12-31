@@ -358,7 +358,7 @@ where
     let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
     let declassify_clearance = resolve_clearance(call, authorizer, &labels, policy, true)?;
     let outcome_label =
-        confidential::resolve_outcome_label(&labels, decl.confidential_outcome.as_deref())?;
+        confidential::resolve_outcome_label(&labels, decl.confidential_outcome.as_ref())?;
     let outcome_clearance = if outcome_label
         .as_ref()
         .is_none_or(|l_out| authorizer.opens_outcome() && labels.flows_to(l_out, &clearance))

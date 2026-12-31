@@ -1043,6 +1043,62 @@
       "after": "false"
     },
     {
+      "name": "equate-null-and-redacted-mask-strength",
+      "law": "information-flow",
+      "module": "crates/norn-ir/src/marking_core.rs",
+      "function": "mask_strength",
+      "before": "MaskPolicyCore::Null => 4,",
+      "after": "MaskPolicyCore::Null => 3,"
+    },
+    {
+      "name": "invert-last-n-weakening",
+      "law": "information-flow",
+      "module": "crates/norn-ir/src/marking_core.rs",
+      "function": "mask_weakened_by",
+      "before": "new_count > old_count",
+      "after": "new_count < old_count"
+    },
+    {
+      "name": "invert-mask-join-strength",
+      "law": "information-flow",
+      "module": "crates/norn-ir/src/marking_core.rs",
+      "function": "join_strongest",
+      "before": "if mask_weakened_by(second, first)",
+      "after": "if mask_weakened_by(first, second)"
+    },
+    {
+      "name": "drop-unresolved-view-order-key",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/admitted_world_core.rs",
+      "function": "plan_order_keys",
+      "before": "let pos = find_u64(select_ids, col)?;",
+      "after": "let Some(pos) = find_u64(select_ids, col) else { return Some(out); };"
+    },
+    {
+      "name": "allow-ungrouped-view-read",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/admitted_world_core.rs",
+      "function": "validate_grouped_reads",
+      "before": "if !contains_u64(group_keys, col) {\n            return false;\n        }",
+      "after": "if !contains_u64(group_keys, col) {\n            return true;\n        }"
+    },
+    {
+      "name": "skip-interface-effective-markings",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/admitted_world_core.rs",
+      "function": "effective_marking_closure",
+      "before": "extend_unique(&mut out, iface);",
+      "after": "extend_unique(&mut out, &[]);"
+    },
+    {
+      "name": "skip-nonzero-view-hop-check",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/admitted_world_core.rs",
+      "function": "validate_zero_hops",
+      "before": "if hops != 0 {\n            return false;\n        }",
+      "after": "if hops != 0 {\n            return true;\n        }"
+    },
+    {
       "name": "approve-ungranted-name",
       "law": "information-flow",
       "module": "crates/norn-cell/src/review_subjects.rs",

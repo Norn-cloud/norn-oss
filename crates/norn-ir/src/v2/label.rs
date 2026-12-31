@@ -39,6 +39,30 @@ const fn default_untrusted_integrity() -> IntegrityLevel {
     IntegrityLevel::Untrusted
 }
 
+impl LabelSet {
+    #[must_use]
+    pub const fn bottom_trusted() -> Self {
+        Self {
+            level: 0,
+            bits: 0,
+            overflow: BTreeSet::new(),
+            local_only: false,
+            integrity: IntegrityLevel::Trusted,
+        }
+    }
+
+    #[must_use]
+    pub const fn public_untrusted() -> Self {
+        Self {
+            level: 0,
+            bits: 0,
+            overflow: BTreeSet::new(),
+            local_only: false,
+            integrity: IntegrityLevel::Untrusted,
+        }
+    }
+}
+
 #[doc = " A label resolved at commit time, tagged by `kind`."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
@@ -153,26 +177,114 @@ pub enum RowIndependence {
     Unknown,
 }
 
-#[doc = " Confidential atomic outcome markings for a typed v2 action."]
-#[doc = ""]
-#[doc = " When empty (the default), the action's commit-versus-refusal outcome is a"]
-#[doc = " public sink. When non-empty, the listed markings protect the commit/refusal"]
-#[doc = " bit: uncleared callers receive a uniform opaque acknowledgement while"]
-#[doc = " cleared principals observe the true outcome and affected state."]
-#[derive(
-    Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfidentialOutcomeParse {
+    Absent,
+    Valid(ConfidentialOutcome),
+    Invalid(&'static str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
 #[serde(transparent)]
-pub struct ConfidentialOutcome(pub Vec<MarkingId>);
+pub struct ConfidentialOutcome {
+    markings: Vec<MarkingId>,
+}
+
+impl<'de> Deserialize<'de> for ConfidentialOutcome {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let markings = Vec::<MarkingId>::deserialize(deserializer)?;
+        Self::try_new(markings).map_err(serde::de::Error::custom)
+    }
+}
 
 impl ConfidentialOutcome {
+    pub fn try_new(markings: Vec<MarkingId>) -> Result<Self, &'static str> {
+        if markings.is_empty() {
+            return Err("confidentialOutcome must carry at least one non-public marking");
+        }
+        if markings.iter().any(|id| id.as_str().trim().is_empty()) {
+            return Err("confidentialOutcome markings must be non-empty strings");
+        }
+        Ok(Self { markings })
+    }
+
+    #[must_use]
+    pub fn parse_json_value(raw: Option<&crate::JsonValue>) -> ConfidentialOutcomeParse {
+        let Some(raw) = raw else {
+            return ConfidentialOutcomeParse::Absent;
+        };
+        if matches!(raw, crate::JsonValue::Null) {
+            return ConfidentialOutcomeParse::Absent;
+        }
+        let crate::JsonValue::Array(items) = raw else {
+            return ConfidentialOutcomeParse::Invalid(
+                "confidentialOutcome must be an array of marking ids",
+            );
+        };
+        if items.is_empty() {
+            return ConfidentialOutcomeParse::Invalid(
+                "confidentialOutcome must carry at least one non-public marking",
+            );
+        }
+        let mut markings = Vec::with_capacity(items.len());
+        for item in items {
+            let crate::JsonValue::String(id) = item else {
+                return ConfidentialOutcomeParse::Invalid(
+                    "confidentialOutcome markings must be non-empty strings",
+                );
+            };
+            if id.trim().is_empty() {
+                return ConfidentialOutcomeParse::Invalid(
+                    "confidentialOutcome markings must be non-empty strings",
+                );
+            }
+            markings.push(MarkingId(id.clone()));
+        }
+        ConfidentialOutcomeParse::Valid(Self { markings })
+    }
+
+    #[must_use]
+    pub fn parse_serde_value(raw: Option<&serde_json::Value>) -> ConfidentialOutcomeParse {
+        let Some(raw) = raw else {
+            return ConfidentialOutcomeParse::Absent;
+        };
+        if raw.is_null() {
+            return ConfidentialOutcomeParse::Absent;
+        }
+        let Some(items) = raw.as_array() else {
+            return ConfidentialOutcomeParse::Invalid(
+                "confidentialOutcome must be an array of marking ids",
+            );
+        };
+        if items.is_empty() {
+            return ConfidentialOutcomeParse::Invalid(
+                "confidentialOutcome must carry at least one non-public marking",
+            );
+        }
+        let mut markings = Vec::with_capacity(items.len());
+        for item in items {
+            let Some(id) = item.as_str() else {
+                return ConfidentialOutcomeParse::Invalid(
+                    "confidentialOutcome markings must be non-empty strings",
+                );
+            };
+            if id.trim().is_empty() {
+                return ConfidentialOutcomeParse::Invalid(
+                    "confidentialOutcome markings must be non-empty strings",
+                );
+            }
+            markings.push(MarkingId(id.to_owned()));
+        }
+        ConfidentialOutcomeParse::Valid(Self { markings })
+    }
+
     #[must_use]
     pub const fn is_confidential(&self) -> bool {
-        !self.0.is_empty()
+        !self.markings.is_empty()
     }
 
     #[must_use]
     pub fn markings(&self) -> &[MarkingId] {
-        &self.0
+        &self.markings
     }
 }
