@@ -426,31 +426,3 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
 }
 
 export const sessionResult = ({ confirmed }: { confirmed: boolean }) => ({ confirmed })
-
-const positive = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0
-function guestScope(v: unknown, environmentId: string) {
-  if (!record(v)) return
-  if (v.kind === "proposal" && environmentId === "staging" && valid(v.artifactId) && valid(v.viewId) && positive(v.version))
-    return { kind: v.kind, artifactId: v.artifactId, viewId: v.viewId, version: v.version } as const
-  if (v.kind === "evidence" && valid(v.objectType) && valid(v.objectId) && positive(v.version) &&
-      Array.isArray(v.fields) && v.fields.length && v.fields.every(valid))
-    return { kind: v.kind, objectType: v.objectType, objectId: v.objectId, version: v.version, fields: v.fields } as const
-}
-
-export async function probeGuestAccess(send: Send, orgId: string, environmentId: string) {
-  const unavailable = { available: false, reason: "unavailable" } as const
-  if (!valid(orgId) || !valid(environmentId)) return unavailable
-  try {
-    const query = "orgId=" + encodeURIComponent(orgId) + "&environmentId=" + encodeURIComponent(environmentId)
-    const response = await send("/v1/guest/access?" + query, { ...read, method: "GET", headers: { "Cache-Control": "no-store" } })
-    if (response.status !== 200 || response.redirected) return unavailable
-    const body: unknown = await response.json()
-    if (!record(body) || body.orgId !== orgId || body.environmentId !== environmentId || !valid(body.grantId) ||
-        !positive(body.generation) || !positive(body.revision) || !positive(body.expiresAt) ||
-        body.expiresAt <= Math.floor(Date.now() / 1000)) return unavailable
-    const scope = guestScope(body.scope, environmentId)
-    if (!scope) return unavailable
-    return { available: true, orgId, environmentId, grantId: body.grantId, generation: body.generation,
-      revision: body.revision, expiresAt: body.expiresAt, scope } as const
-  } catch { return unavailable }
-}

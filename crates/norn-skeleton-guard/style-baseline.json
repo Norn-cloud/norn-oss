@@ -793,7 +793,6 @@
       "vector_dimension_mismatch_fails_closed"
     ],
     "crates/norn-cell/src/store/guest.rs": [
-      "guest_events_reserve_their_origin_and_recheck_authority_before_commit",
       "provisioning_cannot_supply_a_publication_receipt"
     ],
     "crates/norn-cell/src/transparency.rs": [
@@ -1323,20 +1322,6 @@
       "signed_upgrade_rechecks_required_fields_after_an_empty_plan",
       "wal_checkpoint_policy_and_sustained_writes_stay_bounded_without_stalling",
       "wal_checkpointer_requeues_when_passive_is_busy_or_incomplete"
-    ],
-    "crates/norn-cli/src/local/serve_tests/guest.rs": [
-      "a_named_field_retains_its_mask_and_the_guest_has_no_reveal_action",
-      "offline_expiry_and_clock_failures_are_enforced_locally",
-      "same_ids_are_cell_local_through_bulk_revocation_reissue_and_restart",
-      "signed_evidence_is_named_minimal_and_cannot_be_used_as_a_member",
-      "signed_guest_envelope_refuses_mixed_authority_services_and_untrusted_contexts"
-    ],
-    "crates/norn-cli/src/local/serve_tests/guest/proposals.rs": [
-      "expiry_at_the_publication_receipt_rolls_back_both_install_and_audit",
-      "only_an_exact_staging_view_change_can_be_submitted_under_a_live_preflight",
-      "reviewed_staging_submission_replays_after_restart_and_publishes_only_as_the_reviewer",
-      "revoking_after_review_fences_customer_publication_and_the_persisted_guest_retry",
-      "source_read_alone_cannot_sponsor_review_or_publish_a_named_view_change"
     ],
     "crates/norn-cli/src/local/serve_tests/keyed_view.rs": [
       "a_change_is_named_by_what_its_commit_left_and_by_what_is_there_now",

@@ -158,7 +158,6 @@ pub struct CellRuntime<E: SqlEngine> {
     definitions_epoch: RwLock<()>,
     marked_parts: Option<(Option<u64>, Vec<String>)>,
     timer_loop: crate::timer_service::TimerLoop,
-    pub(crate) guests: std::sync::Mutex<crate::guest::Journal>,
 }
 
 fn echo_payload(cmd: &Command<RuntimeObject>) -> RuntimeObject {
@@ -450,7 +449,6 @@ impl<E: SqlEngine> CellRuntime<E> {
             definitions_epoch: RwLock::new(()),
             marked_parts: None,
             timer_loop: crate::timer_service::TimerLoop::default(),
-            guests: std::sync::Mutex::default(),
         })
     }
 
@@ -637,20 +635,10 @@ impl<E: SqlEngine> CellRuntime<E> {
     ) -> Result<DefinitionsPlan, Refusal> {
         self.may_change_definitions(scope, actor)?;
         let turn = self.changes.within(limit).ok_or_else(busy)?;
-        self.plan_in_turn(&turn, scope, actor, body)
-    }
-
-    pub(crate) fn plan_in_turn(
-        &self,
-        turn: &Turn<'_>,
-        scope: &ScopeQuery,
-        actor: Option<&LocalActor>,
-        body: &str,
-    ) -> Result<DefinitionsPlan, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         with_actor(actor, || {
-            plan_definitions(&self.host, scope, actor_id, body, self.clock_ms(), turn)
+            plan_definitions(&self.host, scope, actor_id, body, self.clock_ms(), &turn)
         })
     }
 
@@ -662,23 +650,12 @@ impl<E: SqlEngine> CellRuntime<E> {
     ) -> Result<DefinitionsApplied, Refusal> {
         self.may_change_definitions(scope, actor)?;
         let turn = self.definition_turn()?;
-        self.apply_in_turn(&turn, scope, actor, body, None)
-    }
-
-    pub(crate) fn apply_in_turn(
-        &self,
-        turn: &Turn<'_>,
-        scope: &ScopeQuery,
-        actor: Option<&LocalActor>,
-        body: &str,
-        publication: Option<crate::guest::Publication<'_>>,
-    ) -> Result<DefinitionsApplied, Refusal> {
         let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         let now_ms = self.clock_ms();
         let replaced = self.host.compiled_pack();
         let applied = with_actor(actor, || {
-            apply_definitions(&self.host, scope, actor_id, body, now_ms, turn, publication)
+            apply_definitions(&self.host, scope, actor_id, body, now_ms, &turn)
         })?;
         self.refresh_policies()?;
         let current = self.host.compiled_pack();

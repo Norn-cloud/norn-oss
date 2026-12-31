@@ -775,7 +775,7 @@ impl<E: SqlEngine> DevHost<E> {
         input: InstalledDefinitionInput,
         expected_version: u64,
         check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
-        snapshot: Option<norn_cell::store::guest::DefinitionReview<'_>>,
+        snapshot: Option<&norn_cell::store::DefinitionSnapshot>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
         self.install_with_model(
             input,
@@ -793,7 +793,7 @@ impl<E: SqlEngine> DevHost<E> {
         expected_version: Option<u64>,
         check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
-        snapshot: Option<norn_cell::store::guest::DefinitionReview<'_>>,
+        snapshot: Option<&norn_cell::store::DefinitionSnapshot>,
         model: impl FnOnce(&str, Serving) -> Result<Model, Refusal>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
         let _epoch = self.definition_write()?;

@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
-use http::{HeaderMap, HeaderValue, StatusCode};
-use norn_cell::engine::SqlEngine;
+use http::{HeaderMap, StatusCode};
 #[cfg(test)]
 use norn_kernel::authz::ActorKind;
 use subtle::ConstantTimeEq as _;
@@ -14,7 +12,7 @@ use crate::policy::{LEGACY_STATIC_KEY_AUTH_METHOD, LocalActor};
 use crate::principal::{Principal, STUDIO_ROLES, TokenVerifier};
 use crate::refusal::Refusal;
 use crate::route_table;
-use crate::runtime::{CellRuntime, HttpRequest, HttpResponse};
+use crate::runtime::{HttpRequest, HttpResponse};
 use crate::scope::CellScope;
 
 pub const HOST_AUDIENCE: &str = "norn-cell";
@@ -522,20 +520,6 @@ impl PrincipalResolver {
                 .is_some_and(|token| token.admits(scope))
     }
 
-    #[must_use]
-    pub fn dispatch_guest<E: SqlEngine>(
-        &self,
-        runtime: &CellRuntime<E>,
-        req: &HttpRequest,
-    ) -> HttpResponse {
-        let verifier = self
-            .jwks
-            .as_ref()
-            .filter(|_| crate::guest::routes::bearer(req).is_ok())
-            .and_then(|jwks| jwks.current_verifier().ok());
-        crate::guest::dispatch(runtime, req, verifier.as_deref(), &wall_clock_ms)
-    }
-
     pub async fn resolve_async(
         &self,
         req: &HttpRequest,
@@ -758,6 +742,10 @@ pub fn wall_clock_ms() -> Option<u64> {
 }
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use http::HeaderValue;
+
     use super::*;
     use crate::authz::{AccessRequest, Authorizer as _, Operation};
     use crate::policy::{PolicyEngine, with_actor};

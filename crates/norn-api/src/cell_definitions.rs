@@ -1042,7 +1042,6 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
     body: &str,
     now_ms: u64,
     turn: &Turn<'_>,
-    publication: Option<crate::guest::Publication<'_>>,
 ) -> Result<DefinitionsApplied, Refusal> {
     authorize_write(host, scope, actor)?;
     let (candidate, guard) = candidate(
@@ -1059,36 +1058,15 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
     let Candidate {
         active,
         mut plan,
-        mut input,
+        input,
         model,
         disclosure_catalog,
     } = candidate;
-    let mut snapshot = guard
-        .snapshot
-        .as_ref()
-        .map(norn_cell::store::guest::DefinitionReview::from);
-    if let Some(publication) = publication {
-        if plan.unchanged {
-            return Err(stale_snapshot());
-        }
-        let (review, event) = publication.attach(snapshot.ok_or_else(stale_snapshot)?);
-        snapshot = Some(review);
-        let diff = input
-            .diff
-            .as_object_mut()
-            .ok_or_else(|| Refusal::host("invalid definitions diff"))?;
-        diff.insert(
-            "guestPublication".into(),
-            serde_json::json!({
-                "scope": host.scope().key(), "data":event
-            }),
-        );
-    }
     let change = DefinitionInstall {
         model: &model,
         input,
         disclosure_catalog: disclosure_catalog.as_ref(),
-        snapshot,
+        snapshot: guard.snapshot.as_ref(),
     };
     let installed = change
         .install_if_changed(host, &active, guard.expected_version, &plan, now_ms)
@@ -1120,7 +1098,7 @@ struct DefinitionInstall<'a> {
     model: &'a Model,
     input: InstalledDefinitionInput,
     disclosure_catalog: Option<&'a norn_checker::EffectiveCatalog>,
-    snapshot: Option<norn_cell::store::guest::DefinitionReview<'a>>,
+    snapshot: Option<&'a norn_cell::store::DefinitionSnapshot>,
 }
 
 impl DefinitionInstall<'_> {

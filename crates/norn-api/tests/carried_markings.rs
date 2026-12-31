@@ -359,8 +359,7 @@ pub(crate) fn holds(value: &Value, wanted: i64) -> bool {
 
 const DEFINING: [&str; 3] = ["/definitions ", "/v1/defs", "/v1/labels"];
 const FIXED: &str = "/v1/openapi.json";
-const OUTSIDE_THIS_RUNTIME: [&str; 5] = [
-    "/v1/guest/",
+const OUTSIDE_THIS_RUNTIME: [&str; 4] = [
     "/v1/subscribe",
     "/v2/agents/",
     "/v2/analytics/",
