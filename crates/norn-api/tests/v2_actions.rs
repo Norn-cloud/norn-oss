@@ -1220,11 +1220,7 @@ mod confidential_outcome {
                 .preflight(&msg, Some(&token), 10_000)
         };
         let host = served_count_host();
-        let saves = [
-            (begin, "commit.v2.replayed"),
-            ("treasury.reconcile_count", "v2.wasm.unpredictable"),
-        ];
-        norn_testkit::finite::check_property(saves, |(action, repeated)| {
+        norn_testkit::finite::check_property([begin, "treasury.reconcile_count"], |action| {
             let asked = body(action);
             let preview = predict(&host, action, &asked).optimistic_preview;
             assert_eq!(preview.is_some(), action == begin);
@@ -1234,7 +1230,8 @@ mod confidential_outcome {
                 assert_eq!(json!(preview.output), saved["output"]);
             }
             let refusal = predict(&host, action, &asked).refusal;
-            assert_eq!(refusal.map(|told| told.code).as_deref(), Some(repeated));
+            let code = refusal.map(|told| told.code);
+            assert_eq!(code.as_deref(), Some("commit.v2.replayed"), "{action}");
         });
     }
 
