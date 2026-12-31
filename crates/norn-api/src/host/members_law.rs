@@ -19,7 +19,7 @@ use crate::scope::demo_scope;
 const WORKER: &str = "yard.Worker";
 const HELPER: &str = "yard.Helper";
 const PLANNER: &str = "user:planner";
-const PEOPLE: [&str; 4] = [PLANNER, "user:ada", "user:ben", "user:cleo"];
+const PEOPLE: [&str; 4] = [PLANNER, "user:mover", "user:packer", "user:driver"];
 const STATUSES: [&str; 2] = ["active", "ended"];
 const ROLES: [&str; 3] = ["keeper", "lead", "clerk"];
 const WORKERS: usize = 9;
@@ -267,7 +267,7 @@ fn members_read_ahead_give_the_answer_of_a_full_read(tc: hegel::TestCase) {
     let candidates = [
         None,
         Some(declaration(WORKER, "lead", &[])),
-        Some(declaration(WORKER, "keeper", &["user:ada"])),
+        Some(declaration(WORKER, "keeper", &["user:mover"])),
         Some(declaration(WORKER, "keeper", &[])),
         Some(declaration(HELPER, "keeper", &[])),
     ];
