@@ -13,6 +13,8 @@ export function cellRefusal(data: Readonly<Record<string,unknown>>, reviewed: bo
     return Error("The installed definitions, records or access changed. Review the draft again.")
   if (data.code === "defs.busy")
     return new DefinitionsBusy("A definition change is still being checked. Try again in a moment. Your draft is saved.")
+  if (data.code === "defs.set_too_large")
+    return Error("This change would make the workspace's definitions too large. Make the change smaller and review it again. Your draft is saved.")
   if (reviewed)
     return Error("The cell could not admit a snapshot-bound release. Check the installed version, access and model. Your draft is saved.")
   const cause = typeof data.message === "string" ? data.message.slice(0,480) : "Review the model and the installed data."

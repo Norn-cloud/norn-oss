@@ -13,7 +13,7 @@ const tagged = (tag: string) => Arbitrary.map(between(100_000_000, 999_999_999),
 const word = tagged("w")
 const law = <A>(name: string, inputs: Arbitrary.Arbitrary<A>, check: (value: A) => void | Promise<void>, runs = 100) =>
   checkProperty(name, inputs, value => Effect.promise(async () => check(value)), { runs, seed: name })
-const named = ["defs.live_data_refused", "defs.migration_refused", "defs.stale", "defs.busy"]
+const named = ["defs.live_data_refused", "defs.migration_refused", "defs.stale", "defs.busy", "defs.set_too_large"]
 const preview = (snapshot: string, version: number): Preview => ({ digest: snapshot, groups: [], details: [], binding: snapshot, impactContext: snapshot, artifacts: "[]",
   plan: { baseVersion: version, nextVersion: version + 1, unchanged: false, added: [], changed: [], newObjectTypes: [], receiptSha256: snapshot, impactSnapshot: snapshot, diagnostics: [] } })
 
