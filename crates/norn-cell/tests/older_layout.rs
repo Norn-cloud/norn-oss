@@ -1,7 +1,8 @@
 use rusqlite::config::DbConfig;
 
 use super::*;
-use crate::compression::encode_payload;
+use crate::compression::{decode_payload, encode_payload};
+use crate::engine::params_ref;
 use crate::engine_release::{
     EngineStamp, LAYOUT_VERSION, OLD_HISTORY, STAMP_KEY, STORAGE_VERSION, StoredVersion,
     stored_version,
@@ -64,6 +65,52 @@ fn answers(desk: &mut Desk) -> Outcome<Vec<String>> {
     let rows = r#"SELECT "subject", "version", "commit_seq", "place", "hash" FROM "_norn_saved_row" ORDER BY "row""#;
     told.push(format!("{:?}", store.conn.query(rows, &[])?));
     Ok(told)
+}
+
+fn the_newest_commit_is_saved_as_agreed(desk: &mut Desk) -> Outcome<()> {
+    let model = model(desk.edition)?;
+    let store = desk.store()?;
+    let reader = store.read();
+    let newest = store
+        .conn
+        .query_optional_ref(
+            r#"SELECT "commit_seq", "record" FROM "_norn_export_journal" ORDER BY "commit_seq" DESC LIMIT 1"#,
+            params_ref![],
+            |row| Ok((row.get::<i64>(0)?, decode_payload(&store.conn, row.get_ref(1)?)?)),
+        )?
+        .ok_or("a commit")?;
+    let (commit, written) = newest;
+    let rows = store.conn.query(
+        r#"SELECT v."world", v."root_type", v."id", r."version", r."charge", r."place"
+        FROM "_norn_saved_row" AS r JOIN "_norn_version" AS v ON v."subject" = r."subject"
+        WHERE r."commit_seq" = ?1"#,
+        &[SqlValue::Integer(commit)],
+    )?;
+    for row in &rows {
+        let saved = store
+            .conn
+            .query_optional(&at_version(), row.get(..4).ok_or("a version")?, |row| {
+                reader.saved_version(row)
+            })?
+            .ok_or("a saved version")?;
+        let (snapshot, hash) = canonical_json_and_hash(&saved.snapshot)?;
+        let limit = store.conn.payload_limit();
+        let stored = match encode_payload(&snapshot, Some(model.pack_dictionary()), limit)? {
+            SqlValue::Text(text) => text.len(),
+            SqlValue::Blob(bytes) => bytes.len(),
+            other => return Err(format!("{other:?} is not a snapshot").into()),
+        };
+        let charge = i64::try_from(stored.saturating_add(hash.len()))?;
+        assert_eq!(row.get(4), Some(&SqlValue::Integer(charge)));
+        let points_at_the_journal = row.get(5) != Some(&SqlValue::Null);
+        assert!(
+            !points_at_the_journal || (written.len() <= 65_536 && rows.len() <= 64),
+            "{} versions point at a text of {} bytes",
+            rows.len(),
+            written.len()
+        );
+    }
+    Ok(())
 }
 
 fn proven(path: &Path) -> Outcome<String> {
@@ -145,12 +192,14 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     let fields = ["first", "second"].map(|name| (name.to_owned(), RuntimeValue::from("x")));
     let source = put_row(SOURCE, "source".to_owned(), BTreeMap::from(fields));
     let many = *[1, 64, 65].get(draw(tc, 0..3_usize)).ok_or("a size")?;
+    let body = "seed".repeat(*[1, 300].get(draw(tc, 0..2_usize)).ok_or("a length")?);
     let seeds = (0..many)
-        .map(|record| desk.record(record, "seed"))
+        .map(|record| desk.record(record, &body))
         .collect::<Vec<_>>();
     for rows in [vec![source], seeds.clone()] {
         let batch = desk.batch(rows);
         let _written = desk.store()?.commit(&batch)?;
+        the_newest_commit_is_saved_as_agreed(&mut desk)?;
     }
     let mut elsewhere = desk.batch(seeds);
     elsewhere.world = OTHER_WORLD.to_owned();
@@ -161,6 +210,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
             desk.change_definitions(*change)?;
         }
         desk.write(tc)?;
+        the_newest_commit_is_saved_as_agreed(&mut desk)?;
     }
     let expected = answers(&mut desk)?;
     drop(desk.store.take());
