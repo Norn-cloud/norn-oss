@@ -30,6 +30,7 @@ enum Tools {
     Hidden,
     Shown,
     ShownByGrade,
+    Private,
 }
 
 struct Watched {
@@ -106,6 +107,11 @@ fn with_tools(documents: &mut Vec<Value>, tools: Tools) -> Result<(), Failure> {
     payload["objectType"] = json!({"name": TOOL, "extends": ITEM, "properties": []});
     payload["extensions"][EXTENSION] = json!({"object": {"name": TOOL, "extends": ITEM,
         "scope": ["org", "environment"], "version": "1.0.0", "properties": {}}});
+    if tools == Tools::Private {
+        let marks = json!(["shelf.private"]);
+        payload["objectType"]["markings"] = marks.clone();
+        payload["extensions"][EXTENSION]["object"]["markings"] = marks;
+    }
     documents.push(tool);
     let desk = find(documents, "desk.policy")?;
     let mut audit = documents[desk].clone();
@@ -118,13 +124,15 @@ fn with_tools(documents: &mut Vec<Value>, tools: Tools) -> Result<(), Failure> {
     let mut other = read.clone();
     other["resourceType"] = json!(TOOL);
     other["ruleId"] = json!("read_Tool");
-    if tools == Tools::ShownByGrade {
-        let low = json!({"resource": {"name": "grade", "op": "lt", "value": 5}});
-        other["allOf"] = json!([everyone, low]);
+    match tools {
+        Tools::Hidden => other["allOf"] = json!([{"role": {"anyOf": ["lead"]}}]),
+        Tools::ShownByGrade => {
+            let low = json!({"resource": {"name": "grade", "op": "lt", "value": 5}});
+            other["allOf"] = json!([everyone, low]);
+        }
+        Tools::Shown | Tools::Private => {}
     }
-    if tools != Tools::Hidden {
-        rules.push(other);
-    }
+    rules.push(other);
     audit["artifactId"] = named("audit.policy");
     audit["name"] = json!("audit");
     let policy = &mut audit["payload"];
@@ -401,9 +409,10 @@ fn a_kept_report_tells_what_the_records_tell_and_reads_none(tc: hegel::TestCase)
             tool: tc.draw(crate::ints(0_u8, 2)) == 0,
         })
         .collect();
-    let tools = match tc.draw(crate::ints(0_u8, 2)) {
+    let tools = match tc.draw(crate::ints(0_u8, 3)) {
         0 => Tools::Hidden,
         1 => Tools::Shown,
+        2 => Tools::Private,
         _ => Tools::ShownByGrade,
     };
     let trouble = Trouble {
