@@ -1,0 +1,226 @@
+use rusqlite::config::DbConfig;
+
+use super::*;
+use crate::compression::encode_payload;
+use crate::engine_release::{
+    EngineStamp, LAYOUT_VERSION, OLD_HISTORY, STAMP_KEY, STORAGE_VERSION, StoredVersion,
+    stored_version,
+};
+use crate::store::{has_table, meta_get};
+use crate::{ConversionStep, convert_store, convert_store_with};
+
+const STEPS: [ConversionStep; 6] = [
+    ConversionStep::Locked,
+    ConversionStep::BackedUp,
+    ConversionStep::Built,
+    ConversionStep::Compared,
+    ConversionStep::Marked,
+    ConversionStep::Replaced,
+];
+const OTHER_WORLD: &str = "trial";
+const OLDER_TABLES: &str = r#"CREATE TABLE "_norn_fact_values" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "object_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "snapshot" TEXT NOT NULL, "hash" TEXT NOT NULL, PRIMARY KEY ("world", "root_type", "id", "version"));
+CREATE INDEX "_norn_fact_values/commit" ON "_norn_fact_values" ("world", "commit_seq", "root_type", "id", "version");
+CREATE INDEX "_norn_fact_values/key_frontier" ON "_norn_fact_values" ("world", "id", "commit_seq", "root_type", "version");
+CREATE INDEX "_norn_fact_values/root_frontier" ON "_norn_fact_values" ("world", "root_type", "commit_seq", "id", "version");"#;
+const OLDER_VERSIONS: &str = r#"CREATE TEMP TABLE "kept" AS SELECT "world", "root_type", "id", "version" FROM "_norn_version" ORDER BY rowid;
+DROP TABLE "_norn_version";
+CREATE TABLE "_norn_version" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, PRIMARY KEY ("world", "root_type", "id"));
+INSERT INTO "_norn_version" SELECT * FROM "kept";
+DROP TABLE "_norn_saved_row"; DROP TABLE "_norn_saved_kind"; DROP TABLE "_norn_saved_root";"#;
+const EACH_VERSION: &str = r#"SELECT v."world", v."root_type", v."id", r."version", k."object_type"
+    FROM "_norn_saved_row" AS r JOIN "_norn_version" AS v ON v."subject" = r."subject"
+    JOIN "_norn_saved_kind" AS k ON k."id" = r."kind" ORDER BY r."row""#;
+
+fn stopped() -> CellError {
+    CellError::Engine("stopped here".to_owned())
+}
+
+fn text(value: Option<&SqlValue>) -> Outcome<&str> {
+    match value {
+        Some(SqlValue::Text(text)) => Ok(text),
+        other => Err(format!("{other:?} is not text").into()),
+    }
+}
+
+fn answers(desk: &mut Desk) -> Outcome<Vec<String>> {
+    let store = desk.store()?;
+    let reader = store.read();
+    let mut told = vec![
+        format!("{:?}", reader.dump()?),
+        format!("{:?}", store.verified_head()?),
+        format!("{:?}", reader.receipts()?),
+    ];
+    for row in store.conn.query(EACH_VERSION, &[])? {
+        let [world, _, id, _, object_type] = [0, 1, 2, 3, 4].map(|at| row.get(at));
+        let (world, id, object_type) = (text(world)?, text(id)?, text(object_type)?);
+        let Some(SqlValue::Integer(version)) = row.get(3) else {
+            return Err("a version".into());
+        };
+        let version = u64::try_from(*version)?;
+        let saved = reader.object_and_receipt_at_version(world, object_type, id, version)?;
+        let receipt = reader.receipt_for_fact_version(world, object_type, id, version)?;
+        told.push(format!("{row:?} {saved:?} {receipt:?}"));
+    }
+    let rows = r#"SELECT "subject", "version", "commit_seq", "place", "hash" FROM "_norn_saved_row" ORDER BY "row""#;
+    told.push(format!("{:?}", store.conn.query(rows, &[])?));
+    Ok(told)
+}
+
+fn proven(path: &Path) -> Outcome<String> {
+    let found = HostStore::diagnose_history(path)?;
+    Ok(format!(
+        "{} {} {:?}",
+        found.head_commit,
+        found.proven_through,
+        found.first_unproven.is_some()
+    ))
+}
+
+fn keeps_its_log(path: &Path) -> Outcome<rusqlite::Connection> {
+    let conn = rusqlite::Connection::open(path)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    Ok(conn)
+}
+
+fn as_before(desk: &mut Desk, storage: u32) -> Outcome<Vec<Vec<SqlValue>>> {
+    drop(desk.store.take());
+    let model = model(desk.edition)?;
+    let engine = NativeEngine::open(&desk.path, Desk::options())?;
+    let reader = HostReader::new(&engine, &model);
+    engine.conn.execute_batch(OLDER_TABLES)?;
+    for row in engine.query(EACH_VERSION, &[])? {
+        let place = row.get(..4).ok_or("a version")?;
+        let saved = engine
+            .query_optional(&at_version(), place, |row| reader.saved_version(row))?
+            .ok_or("a saved version")?;
+        let (snapshot, _) = canonical_json_and_hash(&saved.snapshot)?;
+        let snapshot = encode_payload(&snapshot, None, engine.payload_limit())?;
+        let mut older = place.to_vec();
+        older.extend([
+            row.get(4).cloned().ok_or("a type")?,
+            saved.commit_seq.into(),
+            snapshot,
+            saved.hash.into(),
+        ]);
+        engine.execute(
+            r#"INSERT INTO "_norn_fact_values" ("world", "root_type", "id", "version", "object_type", "commit_seq", "snapshot", "hash") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"#,
+            &older,
+        )?;
+    }
+    engine.conn.execute_batch(OLDER_VERSIONS)?;
+    engine.execute(
+        "UPDATE _norn_meta SET value = ?2 WHERE key = ?1",
+        &[
+            STAMP_KEY.into(),
+            serde_json::to_string(&EngineStamp::of(storage))?.into(),
+        ],
+    )?;
+    let charges = engine.query(
+        r#"SELECT octet_length("snapshot") + octet_length("hash") FROM "_norn_fact_values" ORDER BY "commit_seq", rowid"#,
+        &[],
+    )?;
+    Ok(charges)
+}
+
+fn is_older(path: &Path, storage: u32) -> Outcome<bool> {
+    let engine = NativeEngine::configured(keeps_its_log(path)?)?;
+    let stamp = serde_json::to_string(&EngineStamp::of(storage))?;
+    Ok(has_table(&engine, OLD_HISTORY)?
+        && meta_get(&engine, "converting")?.is_none()
+        && stored_version(&engine)? == StoredVersion::Stamped(stamp))
+}
+
+fn refusal(desk: &Desk) -> Outcome<String> {
+    match HostStore::open(&desk.path, model(desk.edition)?, Desk::options()) {
+        Err(error @ CellError::EngineUpgradeUnsupported { .. }) => Ok(error.to_string()),
+        Err(error) => Err(error.into()),
+        Ok(_) => Err("a store in the older layout opened".into()),
+    }
+}
+
+fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
+    desk.install()?;
+    let fields = ["first", "second"].map(|name| (name.to_owned(), RuntimeValue::from("x")));
+    let source = put_row(SOURCE, "source".to_owned(), BTreeMap::from(fields));
+    let many = *[1, 64, 65].get(draw(tc, 0..3_usize)).ok_or("a size")?;
+    let seeds = (0..many)
+        .map(|record| desk.record(record, "seed"))
+        .collect::<Vec<_>>();
+    for rows in [vec![source], seeds.clone()] {
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+    }
+    let mut elsewhere = desk.batch(seeds);
+    elsewhere.world = OTHER_WORLD.to_owned();
+    let _written = desk.store()?.commit(&elsewhere)?;
+    for _ in 0..draw(tc, 1..6_usize) {
+        if draw(tc, 0..4_u8) == 0 {
+            let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+            desk.change_definitions(*change)?;
+        }
+        desk.write(tc)?;
+    }
+    let expected = answers(&mut desk)?;
+    drop(desk.store.take());
+    let history = proven(&desk.path)?;
+    let storage = draw(tc, STORAGE_VERSION..LAYOUT_VERSION);
+    let full_log = draw(tc, 0..2_u8) == 0;
+    let charges = as_before(&mut desk, storage)?;
+    assert!(is_older(&desk.path, storage)?);
+    assert!(refusal(&desk)?.contains("norn cell convert"));
+
+    let idle = keeps_its_log(&desk.path)?;
+    if full_log {
+        idle.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+            UPDATE _norn_meta SET value = value",
+        )?;
+    }
+    let _known: i64 = idle.query_row("SELECT COUNT(*) FROM _norn_meta", [], |row| row.get(0))?;
+    let stop = *STEPS.get(draw(tc, 0..STEPS.len())).ok_or("a step")?;
+    let told = convert_store_with(&desk.path, &mut |step| {
+        if step == stop { Err(stopped()) } else { Ok(()) }
+    });
+    assert!(told.is_err(), "{stop:?} {told:?}");
+    let moved = !full_log && stop == ConversionStep::Replaced;
+    if full_log {
+        assert!(is_older(&desk.path, storage)?, "an open reader was ignored");
+    } else if moved {
+        assert!(
+            idle.execute("UPDATE _norn_meta SET value = value", [])
+                .is_err(),
+            "a save went to the replaced file"
+        );
+    } else if stop == ConversionStep::Marked {
+        assert!(refusal(&desk)?.contains("stopped"));
+    } else {
+        assert!(is_older(&desk.path, storage)?, "{stop:?}");
+    }
+    drop(idle);
+    let log = std::fs::metadata(format!("{}-wal", desk.path.display()));
+    assert_eq!(log.is_ok_and(|log| log.len() > 0), full_log);
+    if !moved {
+        let done = convert_store(&desk.path)?;
+        assert_eq!(usize::try_from(done.versions)?, charges.len());
+        assert!(is_older(&done.backup, storage)?, "{stop:?}");
+        assert_eq!(convert_store(&done.backup)?.versions, done.versions);
+        assert_eq!(proven(&done.backup)?, history);
+    }
+    assert!(convert_store(&desk.path).is_err());
+    assert_eq!(proven(&desk.path)?, history);
+    desk.reopen()?;
+    assert_eq!(answers(&mut desk)?, expected, "{stop:?}");
+    let kept = r#"SELECT "charge" FROM "_norn_saved_row" ORDER BY "row""#;
+    assert_eq!(desk.store()?.conn.query(kept, &[])?, charges);
+    desk.write(tc)?;
+    Ok(())
+}
+
+#[test]
+fn a_store_moved_to_the_new_layout_answers_as_before_wherever_the_move_stopped() {
+    assert_hegel(24, |tc| {
+        a_moved_store_answers_as_before(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}

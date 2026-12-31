@@ -166,10 +166,14 @@ fn map_rejection(
         } => CellError::EngineUpgradeUnsupported {
             cell,
             engine: engine_storage,
-            reason: format!(
-                "requires storage version {}..={}",
-                engine.upgrades_from, engine.reads_through
-            ),
+            reason: if cell >= STORAGE_VERSION && engine_storage == LAYOUT_VERSION {
+                "close everything that uses the file and run `norn cell convert` on it".to_owned()
+            } else {
+                format!(
+                    "requires storage version {}..={}",
+                    engine.upgrades_from, engine.reads_through
+                )
+            },
         },
     }
 }
@@ -255,7 +259,8 @@ pub fn stored_version<E: SqlEngine>(engine: &E) -> Result<StoredVersion, CellErr
                 return Err(CellError::EngineUpgradeUnsupported {
                     cell: STORAGE_VERSION,
                     engine: LAYOUT_VERSION,
-                    reason: "its conversion was stopped; run the conversion again".to_owned(),
+                    reason: "its conversion was stopped; run `norn cell convert` on the file again"
+                        .to_owned(),
                 });
             }
             Ok(StoredVersion::Stamped(stamp))

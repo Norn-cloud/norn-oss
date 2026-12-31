@@ -26,6 +26,16 @@ pub(super) struct BackupArgs {
     pub(super) json: bool,
 }
 
+#[doc = " Move a SQLite cell file to this release's storage layout."]
+#[derive(Debug, Args)]
+pub(super) struct ConvertArgs {
+    #[doc = " Path to the SQLite cell file. Close everything that uses it first."]
+    pub(super) file: PathBuf,
+    #[doc = " Print the machine-readable JSON report."]
+    #[arg(long)]
+    pub(super) json: bool,
+}
+
 #[doc = " Mode for `norn cell restore`."]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub(super) enum RestoreMode {
@@ -169,6 +179,24 @@ pub(super) fn execute_backup(args: &BackupArgs) -> Result<(String, bool), String
             trial_lines(&report)
         ),
         accepted,
+    ))
+}
+
+pub(super) fn execute_convert(args: &ConvertArgs) -> Result<(String, bool), String> {
+    let report = norn_api::cell_restore::convert_cell(&args.file)
+        .map_err(|error| format!("{}: {error}", args.file.display()))?;
+    if args.json {
+        return Ok((report.to_string(), true));
+    }
+    let versions = report.get("versions").and_then(serde_json::Value::as_u64);
+    let backup = report.get("backup").and_then(serde_json::Value::as_str);
+    Ok((
+        format!(
+            "moved {} saved record versions to the new layout\nthe file as it was: {}",
+            versions.unwrap_or(0),
+            backup.unwrap_or_default()
+        ),
+        true,
     ))
 }
 

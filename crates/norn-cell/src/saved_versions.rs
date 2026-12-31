@@ -1,3 +1,6 @@
+#[cfg(feature = "native")]
+mod older_layout;
+
 use std::collections::BTreeMap;
 
 use norn_ir::RuntimeValue as Value;
@@ -12,6 +15,9 @@ use crate::read::{HostReader, to_i64, to_u64};
 use crate::store::FactWriteRow;
 use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION, META, VERSIONS};
 use crate::write::Writer;
+
+#[cfg(feature = "native")]
+pub use older_layout::{ConversionStep, Converted, convert_store, convert_store_with};
 
 #[cfg(not(test))]
 const TABLE: &str = "_norn_saved_row";
@@ -208,7 +214,10 @@ impl Row {
 impl<E: SqlEngine> HostReader<'_, E> {
     pub(crate) fn saved_version(&self, row: &SqlRow) -> Result<SavedVersion, CellError> {
         let row = Row::read(self.conn, row)?;
-        let snapshot = self.rebuilt(&row)?;
+        let snapshot = match self.pending_snapshot(&row)? {
+            Some(snapshot) => snapshot,
+            None => rebuilt(self.conn, &row)?,
+        };
         Ok(SavedVersion {
             root: row.root,
             commit_seq: row.commit_seq,
@@ -218,55 +227,58 @@ impl<E: SqlEngine> HostReader<'_, E> {
         })
     }
 
-    fn rebuilt(&self, row: &Row) -> Result<FactSnapshot, CellError> {
-        if let Some((commit, digests)) = self.pending_digests
-            && to_i64(commit, "commit seq")? == row.commit_seq
-            && let Some(snapshot) = digests
-                .get(&(row.root.clone(), row.key.clone(), row.version))
-                .and_then(|pending| pending.snapshot.as_ref())
-        {
-            return Ok(snapshot.clone());
-        }
-        if let Some(Rest::Whole(snapshot)) = &row.rest {
-            return Ok(snapshot.as_ref().clone());
-        }
-        let (writes, _) = saved_writes(self.conn, row.commit_seq)?;
-        let written = written_at(&writes, row.place)?;
-        let values = row.values(written).ok_or_else(unproven_snapshot)?;
-        if let Some(kind) = &row.kind {
-            let snapshot = row.snapshot(kind.clone(), Some(values.clone()));
-            if hash_json(&snapshot)? == row.hash {
-                return Ok(snapshot);
-            }
-        }
-        let kind = self.kind_again(row, &writes)?;
-        Ok(row.snapshot(kind, Some(values)))
-    }
-
-    fn kind_again(&self, row: &Row, writes: &SavedWrites) -> Result<Kind, CellError> {
-        let (object_type, _) = written_at(writes, row.place)?.target();
-        let model = match (writes.context_id, &writes.model_hash) {
-            (Some(context), _) => context_model(self.conn, context)?,
-            (None, Some(model)) => model.clone(),
-            (None, None) => return Err(unproven_snapshot()),
+    fn pending_snapshot(&self, row: &Row) -> Result<Option<FactSnapshot>, CellError> {
+        let Some((commit, digests)) = self.pending_digests else {
+            return Ok(None);
         };
-        let definitions = crate::store::definitions_in_force(self.conn, row.commit_seq)?;
-        let lineage = crate::migration::storage_chains(&definitions, |name| name == object_type)
-            .remove(object_type)
-            .flatten()
-            .ok_or_else(unproven_snapshot)?;
-        if crate::history_selection::storage_root(object_type, &lineage) != Some(row.root.as_str())
-        {
-            return Err(unproven_snapshot());
+        if to_i64(commit, "commit seq")? != row.commit_seq {
+            return Ok(None);
         }
-        Ok(Kind {
-            object_type: object_type.to_owned(),
-            lineage,
-            model,
-            scope: writes.batch.scope.clone(),
-            fields: None,
-        })
+        Ok(digests
+            .get(&(row.root.clone(), row.key.clone(), row.version))
+            .and_then(|pending| pending.snapshot.clone()))
     }
+}
+
+fn rebuilt(engine: &impl SqlEngine, row: &Row) -> Result<FactSnapshot, CellError> {
+    if let Some(Rest::Whole(snapshot)) = &row.rest {
+        return Ok(snapshot.as_ref().clone());
+    }
+    let (writes, _) = saved_writes(engine, row.commit_seq)?;
+    let written = written_at(&writes, row.place)?;
+    let values = row.values(written).ok_or_else(unproven_snapshot)?;
+    if let Some(kind) = &row.kind {
+        let snapshot = row.snapshot(kind.clone(), Some(values.clone()));
+        if hash_json(&snapshot)? == row.hash {
+            return Ok(snapshot);
+        }
+    }
+    let kind = kind_again(engine, row, &writes)?;
+    Ok(row.snapshot(kind, Some(values)))
+}
+
+fn kind_again(engine: &impl SqlEngine, row: &Row, writes: &SavedWrites) -> Result<Kind, CellError> {
+    let (object_type, _) = written_at(writes, row.place)?.target();
+    let model = match (writes.context_id, &writes.model_hash) {
+        (Some(context), _) => context_model(engine, context)?,
+        (None, Some(model)) => model.clone(),
+        (None, None) => return Err(unproven_snapshot()),
+    };
+    let definitions = crate::store::definitions_in_force(engine, row.commit_seq)?;
+    let lineage = crate::migration::storage_chains(&definitions, |name| name == object_type)
+        .remove(object_type)
+        .flatten()
+        .ok_or_else(unproven_snapshot)?;
+    if crate::history_selection::storage_root(object_type, &lineage) != Some(row.root.as_str()) {
+        return Err(unproven_snapshot());
+    }
+    Ok(Kind {
+        object_type: object_type.to_owned(),
+        lineage,
+        model,
+        scope: writes.batch.scope.clone(),
+        fields: None,
+    })
 }
 
 fn written_at(writes: &SavedWrites, place: Option<i64>) -> Result<&FactWriteRow, CellError> {
@@ -336,7 +348,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let kind = match (&row.rest, &row.kind) {
             (Some(Rest::Whole(snapshot)), _) => Kind::of(snapshot),
             (_, Some(kind)) => kind.clone(),
-            (_, None) => Kind::of(&self.rebuilt(&row)?),
+            (_, None) => {
+                let pending = self.pending_snapshot(&row)?;
+                Kind::of(&pending.map_or_else(|| rebuilt(self.conn, &row), Ok)?)
+            }
         };
         if crate::history_selection::storage_root(&kind.object_type, &kind.lineage) != Some(root) {
             return Err(unproven_snapshot());

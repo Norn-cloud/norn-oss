@@ -72,6 +72,8 @@ mod review_subjects;
 mod scrub;
 pub use scrub::ScrubStatus;
 mod saved_versions;
+#[cfg(feature = "native")]
+pub use saved_versions::{ConversionStep, Converted, convert_store, convert_store_with};
 pub(crate) mod sealed_fields;
 pub mod search;
 mod shown_seal;

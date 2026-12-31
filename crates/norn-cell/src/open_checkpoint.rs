@@ -12,7 +12,7 @@ use crate::read::{LedgerHead, active_definition_version};
 use crate::system::{META, STORE_FORMAT};
 use crate::transparency::ReceiptLog;
 
-const CHECKPOINT_META_KEY: &str = "open:checkpoint";
+pub(crate) const CHECKPOINT_META_KEY: &str = "open:checkpoint";
 const CHECKPOINT_FORMAT: &str = "norn.open.checkpoint/1";
 const HMAC_DOMAIN: &[u8] = b"norn.open.checkpoint.hmac/v1\0";
 
