@@ -29,7 +29,7 @@ const GROUPS_PER_TYPE: usize = 1_024;
 const SAVED_GROUPS: usize = 64;
 const SAVED_PER_COMMIT: usize = 32;
 const COUNT_AGAIN_MS: u64 = 86_400_000;
-const FORMAT: &str = "norn.kept.counts/3";
+const FORMAT: &str = "norn.kept.counts/4";
 const HEAD: &str = "count:head";
 const TYPE_PREFIX: &str = "count:type:";
 const EMPTY: &str = "count:empty";
@@ -180,11 +180,21 @@ fn moved(groups: &mut Groups, before: Option<&RecordGroup>, after: Option<&Recor
     true
 }
 
+impl RecordGroup {
+    fn kept_as_given(&self) -> bool {
+        self.markings
+            .iter()
+            .chain([&self.object_type, &self.scope])
+            .all(|text| text.is_ascii() || norn_ir::canonical::nfc(text) == *text)
+    }
+}
+
 impl Root {
     fn saveable(&self) -> Option<&Groups> {
         self.ready
             .as_ref()
             .filter(|groups| (1..=SAVED_GROUPS).contains(&groups.len()))
+            .filter(|groups| groups.keys().all(RecordGroup::kept_as_given))
     }
 
     fn covers(&self, id: &str) -> bool {

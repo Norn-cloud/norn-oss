@@ -44,7 +44,8 @@ const FILED: &str = "desk.Filed";
 const TYPES: [&str; 3] = [PAPER, MEMO, SOURCE];
 const MARKS: [&str; 2] = ["desk.first", "desk.second"];
 const SCOPE: &str = "example/\u{e9}";
-const READER_SCOPES: [&str; 2] = [SCOPE, "example/b"];
+const ALIKE_SCOPE: &str = "example/e\u{301}";
+const READER_SCOPES: [&str; 2] = [SCOPE, ALIKE_SCOPE];
 const SHOWN: [[bool; 2]; 4] = [[false, false], [true, false], [false, true], [true, true]];
 const SEEDED: usize = 300;
 const RECORDS: usize = 320;
@@ -204,6 +205,7 @@ struct Desk {
     clock: u64,
     last: Option<CommitBatch>,
     accents: bool,
+    scope: &'static str,
 }
 
 impl Desk {
@@ -214,8 +216,8 @@ impl Desk {
         }
     }
 
-    fn open(path: &Path, accents: bool) -> Outcome<Self> {
-        let mut desk = Self {
+    fn unbound(path: &Path, accents: bool) -> Outcome<Self> {
+        Ok(Self {
             path: path.to_owned(),
             store: Some(HostStore::open(
                 path,
@@ -226,7 +228,12 @@ impl Desk {
             clock: 1,
             last: None,
             accents,
-        };
+            scope: SCOPE,
+        })
+    }
+
+    fn open(path: &Path, accents: bool) -> Outcome<Self> {
+        let mut desk = Self::unbound(path, accents)?;
         desk.install()?;
         let fields = ["first", "second"].map(|name| (name.to_owned(), RuntimeValue::from("x")));
         let source = put_row(SOURCE, "source".to_owned(), BTreeMap::from(fields));
@@ -270,7 +277,7 @@ impl Desk {
 
     fn batch(&mut self, writes: Vec<FactWriteRow>) -> CommitBatch {
         self.clock = self.clock.saturating_add(1);
-        let mut batch = writes_batch(SCOPE, self.clock, writes);
+        let mut batch = writes_batch(self.scope, self.clock, writes);
         batch.idempotency_key = Some(format!("write-{}", self.clock));
         batch
     }
@@ -286,10 +293,11 @@ impl Desk {
             self.clock,
         );
         let candidate = model(self.edition)?;
+        let scope = self.scope;
         let store = self.store()?;
         let live = store.read().active_definitions_version()?;
         let _installed =
-            store.install_definitions(candidate, input, Some(live.unwrap_or_default()), SCOPE)?;
+            store.install_definitions(candidate, input, Some(live.unwrap_or_default()), scope)?;
         Ok(())
     }
 
@@ -707,6 +715,52 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
     desk.finish_counting()?;
     assert_eq!(desk.same_as_full_count()?, questions);
     Ok(())
+}
+
+fn totals_in_scopes_written_alike(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
+    let unbound = draw(tc, 3..8_usize);
+    for round in 0..unbound.saturating_add(draw(tc, 2..5_usize)) {
+        if round <= unbound {
+            desk.scope = *READER_SCOPES
+                .get(round)
+                .or_else(|| READER_SCOPES.get(draw(tc, 0..READER_SCOPES.len())))
+                .ok_or("scope")?;
+        }
+        if round == unbound {
+            desk.install()?;
+        }
+        let odd = usize::from(desk.scope == ALIKE_SCOPE);
+        let records = (0..draw(tc, 1..5_usize))
+            .map(|_| draw(tc, 0..20_usize).saturating_mul(2).saturating_add(odd))
+            .collect::<BTreeSet<_>>();
+        let rows = records
+            .into_iter()
+            .map(|record| desk.record(record, &draw(tc, "[a-z]{1,4}")))
+            .collect();
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+        let _counted = desk.same_as_full_count()?;
+        if round == 1 || draw(tc, 0..3_u8) != 0 {
+            desk.count_all()?;
+            let _counted = desk.same_as_full_count()?;
+        }
+        if round == 2 || draw(tc, 0..2_u8) == 0 {
+            desk.reopen()?;
+            let _counted = desk.same_as_full_count()?;
+        }
+    }
+    desk.count_all()?;
+    assert!(desk.same_as_full_count()? > 0);
+    Ok(())
+}
+
+#[test]
+fn a_kept_total_is_the_full_count_in_scopes_written_alike() {
+    assert_hegel(24, |tc| {
+        totals_in_scopes_written_alike(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 fn markings_read_together_equal_markings_read_alone(tc: &TestCase) -> Outcome<()> {
