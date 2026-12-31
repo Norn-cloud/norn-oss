@@ -268,6 +268,7 @@ impl<E: SqlEngine> DevHost<E> {
             Err(poisoned) => poisoned.into_inner().invalidate_derived(),
         }
         if let Ok(cell) = self.cell() {
+            cell.owner().model().forget_prepared_actions();
             cell.owner().shrink_memory();
         }
     }

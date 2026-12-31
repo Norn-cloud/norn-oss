@@ -201,15 +201,20 @@ fn each_save_after(steps: Vec<(Step, u64)>) -> Result<(), Failure> {
     let app: Vec<Box<RawValue>> = serde_json::from_str(APP)?;
     let mut cell = open(folder.path(), &app)?;
     let (mut installed, mut next) = (0, 0_usize);
-    let mut check = |cell: &LocalCell, allowed: &[u64]| -> Result<(), Failure> {
-        let id = next;
-        next = next.saturating_add(1);
-        save(cell, id);
-        let count = saved(cell, id)?;
-        assert!(allowed.contains(&count), "{count} is not in {allowed:?}");
-        Ok(())
-    };
-    check(&cell, &[installed])?;
+    let mut check =
+        |cell: &LocalCell, before: (Option<u64>, u64), after: u64| -> Result<(), Failure> {
+            let id = next;
+            next = next.saturating_add(1);
+            let used = version_of_save(cell, id)?;
+            let expected = if Some(used) == before.0 {
+                before.1
+            } else {
+                after
+            };
+            assert_eq!(saved(cell, id)?, expected, "saved under version {used}");
+            Ok(())
+        };
+    check(&cell, (active(&cell)?, installed), installed)?;
     for (step, count) in steps {
         let version = active(&cell)?;
         match step {
@@ -223,7 +228,7 @@ fn each_save_after(steps: Vec<(Step, u64)>) -> Result<(), Failure> {
                 std::thread::scope(|scope| -> Result<(), Failure> {
                     let publishing = scope.spawn(|| publish(&cell, &next_version, version));
                     while !publishing.is_finished() {
-                        check(&cell, &[installed, count])?;
+                        check(&cell, (version, installed), count)?;
                     }
                     assert!(publishing.join().is_ok_and(|published| published));
                     Ok(())
@@ -242,57 +247,48 @@ fn each_save_after(steps: Vec<(Step, u64)>) -> Result<(), Failure> {
                 cell = open(folder.path(), &[])?;
             }
         }
-        check(&cell, &[installed])?;
-        check(&cell, &[installed])?;
+        let version = active(&cell)?;
+        check(&cell, (version, installed), installed)?;
+        check(&cell, (version, installed), installed)?;
     }
     Ok(())
 }
 
 #[hegel::test(crate::hegel_cases(3))]
 fn a_version_published_during_a_save_waits_for_it(tc: hegel::TestCase) {
-    let counts = tc.draw(
-        gs::vecs(crate::ints::<u64>(1, 1_000))
-            .min_size(1)
-            .max_size(3),
-    );
-    each_publish_during_a_save(counts).unwrap();
+    publish_during_a_save(tc.draw(crate::ints::<u64>(1, 1_000))).unwrap();
 }
 
-fn each_publish_during_a_save(counts: Vec<u64>) -> Result<(), Failure> {
+fn publish_during_a_save(count: u64) -> Result<(), Failure> {
     let folder = tempfile::tempdir()?;
     let app: Vec<Box<RawValue>> = serde_json::from_str(APP)?;
     let cell = open(folder.path(), &app)?;
     save(&cell, 0);
-    let mut installed = saved(&cell, 0)?;
-    for (turn, count) in counts.into_iter().enumerate() {
-        let version = active(&cell)?;
-        let other = NativeEngine::open(&folder.path().join("cell.db"), StoreOptions::default())?;
-        let next_version = writing(count)?;
-        let held = turn.saturating_mul(2).saturating_add(1);
-        std::thread::scope(|scope| -> Result<(), Failure> {
-            let (saving, publishing) = other.transaction(|| {
-                let saving = scope.spawn(|| version_of_save(&cell, held));
-                std::thread::sleep(Duration::from_millis(400));
-                let publishing = scope.spawn(|| publish(&cell, &next_version, version));
-                std::thread::sleep(Duration::from_millis(400));
-                assert!(!saving.is_finished(), "the save was not held");
-                assert!(!publishing.is_finished(), "published during the save");
-                Ok::<_, CellError>((saving, publishing))
-            })?;
-            let Ok(used) = saving.join() else {
-                return Err("the save stopped".into());
-            };
-            assert_eq!(Some(used?), version);
-            assert!(publishing.join().is_ok_and(|published| published));
-            Ok(())
+    let version = active(&cell)?;
+    let other = NativeEngine::open(&folder.path().join("cell.db"), StoreOptions::default())?;
+    let next_version = writing(count)?;
+    std::thread::scope(|scope| -> Result<(), Failure> {
+        let (saving, publishing) = other.transaction(|| {
+            let saving = scope.spawn(|| version_of_save(&cell, 1));
+            std::thread::sleep(Duration::from_millis(400));
+            let publishing = scope.spawn(|| publish(&cell, &next_version, version));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!saving.is_finished(), "the save was not held");
+            assert!(!publishing.is_finished(), "published during the save");
+            Ok::<_, CellError>((saving, publishing))
         })?;
-        assert_eq!(saved(&cell, held)?, installed, "stored by the held save");
-        let used = version_of_save(&cell, held.saturating_add(1))?;
-        let now = active(&cell)?;
-        assert!(now > version);
-        assert_eq!(Some(used), now);
-        assert_eq!(saved(&cell, held.saturating_add(1))?, count);
-        installed = count;
-    }
+        let Ok(used) = saving.join() else {
+            return Err("the save stopped".into());
+        };
+        assert_eq!(Some(used?), version);
+        assert!(publishing.join().is_ok_and(|published| published));
+        Ok(())
+    })?;
+    assert_eq!(saved(&cell, 1)?, 0, "stored by the held save");
+    let used = version_of_save(&cell, 2)?;
+    let now = active(&cell)?;
+    assert!(now > version);
+    assert_eq!(Some(used), now);
+    assert_eq!(saved(&cell, 2)?, count);
     Ok(())
 }

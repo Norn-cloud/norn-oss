@@ -84,6 +84,21 @@ impl DefinitionWork {
             ..Self::default()
         }
     }
+
+    pub(crate) fn governing_laws_digest(&self) -> Option<&str> {
+        let own = self.governing.as_ref()?;
+        own.digest
+            .get_or_init(|| {
+                crate::action_commit::ActionReferenceReads::governing_laws_digest(
+                    own.laws.iter().chain(own.settings.iter()),
+                )
+            })
+            .as_deref()
+    }
+
+    pub fn forget_prepared_actions(&self) {
+        self.actions.forget();
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -125,21 +140,19 @@ impl<'a> TypeCatalog<'a> {
     }
 
     pub(crate) fn governing_laws_digest(&self) -> Option<Cow<'_, str>> {
-        let digest = || {
-            crate::action_commit::ActionReferenceReads::governing_laws_digest(
-                self.law_artifacts
-                    .iter()
-                    .chain(self.setting_artifacts.iter()),
-            )
-        };
         match &self.work.governing {
             Some(own)
                 if std::ptr::eq(&raw const *own.laws, self.law_artifacts)
                     && std::ptr::eq(&raw const *own.settings, self.setting_artifacts) =>
             {
-                own.digest.get_or_init(digest).as_deref().map(Cow::Borrowed)
+                self.work.governing_laws_digest().map(Cow::Borrowed)
             }
-            _ => digest().map(Cow::Owned),
+            _ => crate::action_commit::ActionReferenceReads::governing_laws_digest(
+                self.law_artifacts
+                    .iter()
+                    .chain(self.setting_artifacts.iter()),
+            )
+            .map(Cow::Owned),
         }
     }
 

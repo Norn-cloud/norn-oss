@@ -258,12 +258,26 @@ impl CompiledActions {
             return Ok(compiled);
         }
         let compiled = Arc::new(CompiledV2Action::new(action)?);
+        let mut dropped = VecDeque::new();
         if let Ok(mut held) = self.0.lock() {
-            held.retain(|other| other.action.action_id != action.action_id);
+            if let Some(at) = held
+                .iter()
+                .position(|other| other.action.action_id == action.action_id)
+            {
+                dropped.extend(held.remove(at));
+            }
             held.push_front(Arc::clone(&compiled));
-            held.truncate(COMPILED_ACTIONS_KEPT);
+            if held.len() > COMPILED_ACTIONS_KEPT {
+                dropped.extend(held.pop_back());
+            }
         }
+        drop(dropped);
         Ok(compiled)
+    }
+
+    pub(crate) fn forget(&self) {
+        let dropped = self.0.lock().map(|mut held| std::mem::take(&mut *held));
+        drop(dropped);
     }
 }
 

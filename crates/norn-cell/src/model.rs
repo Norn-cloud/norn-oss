@@ -816,6 +816,14 @@ impl Model {
             .get_or_init(|| crate::compression::build_pack_dictionary(self))
     }
 
+    pub(crate) fn definition_work(&self) -> &norn_kernel::DefinitionWork {
+        &self.inner.definition_work
+    }
+
+    pub fn forget_prepared_actions(&self) {
+        self.inner.definition_work.forget_prepared_actions();
+    }
+
     #[must_use]
     pub(crate) fn has_normalized_keys(&self) -> bool {
         self.inner.has_normalized_keys

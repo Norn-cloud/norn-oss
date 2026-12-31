@@ -196,9 +196,8 @@ impl ActionReferenceReads {
     }
 
     #[must_use]
-    pub fn matches_governing_laws(&self, catalog: &crate::TypeCatalog<'_>) -> bool {
-        catalog
-            .governing_laws_digest()
+    pub fn matches_governing_laws(&self, work: &crate::DefinitionWork) -> bool {
+        work.governing_laws_digest()
             .is_some_and(|digest| digest == self.laws_digest)
     }
 
