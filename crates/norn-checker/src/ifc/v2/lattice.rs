@@ -162,6 +162,19 @@ impl LabelCatalog {
 
     #[must_use]
     pub fn normalize(&self, label: &LabelSet) -> LabelSet {
+        if label.overflow.is_empty() {
+            return LabelSet {
+                bits: if label.bits.count_ones() < 2 {
+                    label.bits
+                } else {
+                    super::normalize_core::normalize_bits(label.bits, &self.closure)
+                },
+                level: label.level,
+                overflow: BTreeSet::new(),
+                local_only: label.local_only,
+                integrity: label.integrity,
+            };
+        }
         let ids: BTreeSet<&MarkingId> = self.ids(label).collect();
         let strictly_covered = |child: &MarkingId| {
             ids.iter().any(|parent| {

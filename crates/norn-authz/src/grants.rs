@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use cedar_policy::{EntityId, EntityTypeName, EntityUid, RestrictedExpression};
 
 use crate::diag::{AuthzCode, AuthzDiagnostic, AuthzError};
+use crate::permission_core::Permissions;
 use crate::request::{ActorKind, CapabilityGrant, CommitBinding, ScopeKey, is_exact_value};
 
 pub const CAPABILITY_SCHEMA: &str = "namespace NornCap {
@@ -51,27 +52,25 @@ struct ValidatedGrant {
     actor_kind: ActorKind,
     agent_session_id: Option<String>,
     scope: ScopeKey,
-    capabilities: Vec<String>,
+    capabilities: Permissions,
     binding: Option<CommitBinding>,
 }
 
 impl ValidatedGrant {
-    fn matches(&self, query: &CapabilityQuery<'_>, scope: &ScopeKey) -> bool {
+    fn matches(&self, query: &CapabilityQuery<'_>, scope: &ScopeKey, id: u64) -> bool {
         self.actor_kind == query.actor_kind
             && self.subject_id == query.subject_id
             && self.agent_session_id.as_deref() == query.agent_session_id
             && self.scope == *scope
             && self.binding.as_ref() == query.binding
-            && self
-                .capabilities
-                .iter()
-                .any(|capability| capability == query.capability)
+            && self.capabilities.allows(id)
     }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledGrants {
     grants: Vec<ValidatedGrant>,
+    names: HashMap<String, u64>,
     by_subject: Option<HashMap<String, Vec<usize>>>,
 }
 
@@ -87,16 +86,31 @@ impl CompiledGrants {
     pub(crate) fn compile(grants: &[CapabilityGrant]) -> Result<Self, AuthzError> {
         let mut diagnostics = Vec::new();
         let mut validated = Vec::with_capacity(grants.len());
+        let mut names = HashMap::<String, u64>::new();
+        let mut ids = Vec::new();
         for (index, grant) in grants.iter().enumerate() {
             let grant_diagnostics = validate_grant(grant);
             if grant_diagnostics.is_empty() {
                 if let Some(scope) = &grant.scope {
+                    ids.clear();
+                    for name in &grant.capabilities {
+                        let id = if let Some(id) = names.get(name) {
+                            *id
+                        } else {
+                            let next = u64::try_from(names.len()).unwrap_or_else(|_| {
+                                unreachable!("catalogue index exceeds address space")
+                            });
+                            names.insert(name.clone(), next);
+                            next
+                        };
+                        ids.push(id);
+                    }
                     validated.push(ValidatedGrant {
                         subject_id: grant.subject_id.clone(),
                         actor_kind: grant.actor_kind,
                         agent_session_id: grant.agent_session_id.clone(),
                         scope: scope.clone(),
-                        capabilities: grant.capabilities.clone(),
+                        capabilities: Permissions::from_ids(&ids),
                         binding: grant.binding.clone(),
                     });
                 }
@@ -123,14 +137,15 @@ impl CompiledGrants {
         };
         Ok(Self {
             grants: validated,
+            names,
             by_subject,
         })
     }
 
     pub(crate) fn allows(&self, query: &CapabilityQuery<'_>, scope: &ScopeKey) -> bool {
-        if self.grants.is_empty() {
+        let Some(&id) = self.names.get(query.capability) else {
             return false;
-        }
+        };
         if let Some(index) = &self.by_subject {
             let Some(positions) = index.get(query.subject_id) else {
                 return false;
@@ -138,10 +153,12 @@ impl CompiledGrants {
             positions.iter().any(|&pos| {
                 self.grants
                     .get(pos)
-                    .is_some_and(|grant| grant.matches(query, scope))
+                    .is_some_and(|grant| grant.matches(query, scope, id))
             })
         } else {
-            self.grants.iter().any(|grant| grant.matches(query, scope))
+            self.grants
+                .iter()
+                .any(|grant| grant.matches(query, scope, id))
         }
     }
 }

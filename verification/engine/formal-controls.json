@@ -1987,6 +1987,102 @@
       "after": ""
     },
     {
+      "name": "forget-earlier-permission",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "from_ids",
+      "before": "bits |= 1_u64 << next;",
+      "after": "bits = 1_u64 << next;"
+    },
+    {
+      "name": "ignore-overflow-permission",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "from_ids",
+      "before": "overflow.push(next);",
+      "after": "overflow.push(0);"
+    },
+    {
+      "name": "grant-unlisted-permission",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "allows",
+      "before": "return self.bits & (1_u64 << query) != 0;",
+      "after": "return true;"
+    },
+    {
+      "name": "refuse-listed-permission",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "allows",
+      "before": "return self.bits & (1_u64 << query) != 0;",
+      "after": "return false;"
+    },
+    {
+      "name": "grant-first-overflow-permission",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "allows",
+      "before": "id == query",
+      "after": "id >= 64"
+    },
+    {
+      "name": "skip-last-permission",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "allows",
+      "before": "index < self.overflow.len()",
+      "after": "index.saturating_add(1) < self.overflow.len()"
+    },
+    {
+      "name": "remove-own-marking",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+      "function": "normalize_bits",
+      "before": "remaining &= !(row & !parent);",
+      "after": "remaining &= !row;"
+    },
+    {
+      "name": "skip-marking-parents",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+      "function": "normalize_bits",
+      "before": "remaining &= !(row & !parent);",
+      "after": "remaining &= !0_u64;"
+    },
+    {
+      "name": "reverse-selected-markings",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+      "function": "normalize_bits",
+      "before": "if mask & parent != 0",
+      "after": "if mask & parent == 0"
+    },
+    {
+      "name": "ignore-removed-marking-parent",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+      "function": "normalize_bits",
+      "before": "if mask & parent != 0",
+      "after": "if remaining & parent != 0"
+    },
+    {
+      "name": "skip-last-marking-parent",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+      "function": "normalize_bits",
+      "before": "while index < 64",
+      "after": "while index < 63"
+    },
+    {
+      "name": "erase-marking-without-parent",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+      "function": "normalize_bits",
+      "before": "None => 0,",
+      "after": "None => u64::MAX,"
+    },
+    {
       "name": "reuse-exhausted-fuel",
       "law": "progress",
       "module": "crates/norn-core/src/fuel_core.rs",
@@ -2908,10 +3004,28 @@
       "files": [
         "crates/norn-checker/src/ifc/flow_core.rs",
         "crates/norn-checker/src/ifc/v2/coverage_core.rs",
+        "crates/norn-checker/src/ifc/v2/normalize_core.rs",
         "verification/engine/catalogue_bits.rs"
       ],
       "scope": "the compiled mask decision agrees with dotted path coverage for all masks, including unknown bits",
       "queries": {
+        "normalized_catalogue_is_minimal": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "catalogue_normalization": {
+          "mode": "exec",
+          "faults": {
+            "leave-ancestor-and-child": {
+              "before": "normalize_core::normalize_bits(mask, &rows)",
+              "after": "mask"
+            },
+            "erase-selected-parent": {
+              "before": "normalize_core::normalize_bits(mask, &rows)",
+              "after": "0u64"
+            }
+          }
+        },
         "catalogue_covers_bits": {
           "mode": "exec",
           "faults": {
@@ -2965,6 +3079,7 @@
       "files": [
         "crates/norn-checker/src/ifc/flow_core.rs",
         "crates/norn-checker/src/ifc/v2/coverage_core.rs",
+        "crates/norn-checker/src/ifc/v2/normalize_core.rs",
         "verification/engine/catalogue_bits.rs",
         "verification/engine/catalogue_overflow.rs"
       ],

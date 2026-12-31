@@ -87,6 +87,13 @@
     "proof:public_rows_are_exactly_the_permitted_history": "proof fn public_rows_are_exactly_the_permitted_history<I, V, M>(\n        left: Seq<Candidate<I, V, M>>, right: Seq<Candidate<I, V, M>>,\n    )\n        ensures (public_rows(left) == public_rows(right)) <==> same_public_history(left, right),\n        decreases left.len() + right.len(),",
     "proof:revocation_removes_projection": "proof fn revocation_removes_projection(\n        occurrence: bool, held: bool, evidence: bool, outcome: Presentation,\n    )\n        requires permits(authority(occurrence, false), evidence, held, outcome),\n        ensures outcome != Presentation::Project, outcome != Presentation::CountQuarantine,"
   },
+  "crates/norn-authz/src/permission_core.rs": {
+    "@specification": "c35c6e068b6de4c5ecbcfaacc7faec6dbd24498dfebad6e16d73e9d2c50cae6f",
+    "Permissions::allows": "result => ensures\n        result == member(self.bits, self.overflow@, query),\n        forall |ids: Seq<u64>| #[trigger] represents(self.bits, self.overflow@, ids)\n            ==> result == listed(ids, query),",
+    "Permissions::from_ids": "result => ensures\n        represents(result.bits, result.overflow@, ids@),",
+    "proof:append": "proof fn append(ids: Seq<u64>, next: u64, query: u64)\n        ensures listed(ids.push(next), query) == (listed(ids, query) || next == query),",
+    "proof:extend": "proof fn extend(bits: u64, high: Seq<u64>, ids: Seq<u64>, next: u64)\n        requires represents(bits, high, ids),\n        ensures\n            next < 64 ==> represents(bits | (1u64 << next), high, ids.push(next)),\n            next >= 64 ==> represents(bits, high.push(next), ids.push(next)),"
+  },
   "crates/norn-authz/src/scope_core.rs": {
     "@specification": "f73977ae129320d25330ad15e663b406895920c5af636a7e308088b162c358ae",
     "ScopeDimension::label": "r => ensures\n        #![verifier::proof_note(\"label_spec\")]\n        r@ == label_spec(self),",
@@ -259,6 +266,11 @@
     "proof:cover_mask_is_exact": "proof fn cover_mask_is_exact(\n        required: u64, covered: u64, grants: u64, closure: Seq<u64>,\n    )\n        requires represents(covered, grants, closure, 64),\n        ensures (required & !covered == 0) <==> every_required_bit_covered(required, grants, closure),",
     "proof:required_bit_has_grant_row": "proof fn required_bit_has_grant_row(\n        required: u64, grants: u64, closure: Seq<u64>, bit: u64,\n    ) -> (parent: u64)\n        requires\n            every_required_bit_covered(required, grants, closure),\n            bit < 64u64,\n            (required & (1u64 << bit)) != 0u64,\n        ensures\n            parent < 64u64,\n            (parent as int) < closure.len(),\n            (grants & (1u64 << parent)) != 0u64,\n            (closure[parent as int] & (1u64 << bit)) != 0u64,",
     "proof:uncovered_required_bit": "proof fn uncovered_required_bit(\n        required: u64, grants: u64, closure: Seq<u64>,\n    ) -> (bit: u64)\n        requires\n            !every_required_bit_covered(required, grants, closure),\n        ensures\n            bit < 64u64,\n            (required & (1u64 << bit)) != 0u64,\n            forall |parent: int| 0 <= parent < 64 && parent < closure.len()\n                && ((grants & (1u64 << (parent as u64))) != 0u64)\n                ==> ((#[trigger] closure[parent] & (1u64 << bit)) == 0u64),"
+  },
+  "crates/norn-checker/src/ifc/v2/normalize_core.rs": {
+    "@specification": "99945788c55fffb2d78844d5f09ea24f4d5737f92d3fb6b6b4107cea3d483b2b",
+    "normalize_bits": "result => ensures\n    minimal(mask, rows@, result, 64),",
+    "proof:next_parent": "proof fn next_parent(mask: u64, rows: Seq<u64>, remaining: u64, index: u64, row: u64)\n        requires\n            index < 64,\n            minimal(mask, rows, remaining, index as int),\n            row == (if (index as int) < rows.len() && selected(mask, index) {\n                rows[index as int]\n            } else { 0u64 }),\n        ensures minimal(mask, rows, remaining & !(row & !(1u64 << index)), index as int + 1),"
   },
   "crates/norn-checker/src/obligations/frame_core.rs": {
     "@specification": "e85280c371b15aae0bea8961a500ae18413147e627a2896d0e2fd7aeabfbebd5",

@@ -4,6 +4,8 @@
 pub(crate) mod coverage_core;
 #[path = "../../crates/norn-checker/src/ifc/flow_core.rs"]
 pub(crate) mod flow_core;
+#[path = "../../crates/norn-checker/src/ifc/v2/normalize_core.rs"]
+pub(crate) mod normalize_core;
 
 use self::coverage_core::{
     covers_bits, every_required_bit_covered, required_bit_has_grant_row, uncovered_required_bit,
@@ -210,6 +212,73 @@ verus! {
             assert(covers_path(paths[grant]@, paths[bit as int]@));
             assert(path_bit_covered(paths, grants, bit));
         }
+    }
+
+    closed spec fn strict_ancestor(paths: Seq<&str>, mask: u64, child: u64) -> bool {
+        (child as int) < paths.len() && exists |parent: int| 0 <= parent < 64
+            && parent < paths.len() && paths[parent]@ != paths[child as int]@
+            && bit_set(mask, parent as u64)
+            && #[trigger] covers_path(paths[parent]@, paths[child as int]@)
+    }
+
+    closed spec fn distinct_paths(paths: Seq<&str>) -> bool {
+        forall |i: int, j: int| 0 <= i < paths.len() && 0 <= j < paths.len()
+            && i != j ==> #[trigger] paths[i]@ != #[trigger] paths[j]@
+    }
+
+    #[verifier::verify]
+    pub(crate) proof fn normalized_catalogue_is_minimal(
+        paths: Seq<&str>, rows: Seq<u64>, mask: u64, result: u64,
+    )
+        requires
+            distinct_paths(paths), closure_rows_match(rows, paths),
+            normalize_core::minimal(mask, rows, result, 64),
+        ensures
+            forall |child: u64| child < 64 ==> #[trigger] bit_set(result, child)
+                == (bit_set(mask, child) && !strict_ancestor(paths, mask, child)),
+    {
+        closure_rows_len_exact(rows, paths);
+        assert forall |child: u64| child < 64 implies #[trigger] bit_set(result, child)
+            == (bit_set(mask, child) && !strict_ancestor(paths, mask, child)) by {
+            assert(normalize_core::selected(result, child)
+                == (normalize_core::selected(mask, child)
+                    && !normalize_core::shadowed(mask, rows, child, 64)));
+            if normalize_core::shadowed(mask, rows, child, 64) {
+                let i = choose |i: int| 0 <= i < 64 && i < rows.len()
+                    && i != child as int && normalize_core::selected(mask, i as u64)
+                    && #[trigger] normalize_core::selected(rows[i], child);
+                closure_row_bit_exact(rows, paths, i, child);
+                row_has_bit_iff(rows[i], child);
+                assert(row_has_bit(rows[i], child));
+                assert(paths[i]@ != paths[child as int]@);
+                assert(covers_path(paths[i]@, paths[child as int]@));
+                assert(strict_ancestor(paths, mask, child));
+            } else if strict_ancestor(paths, mask, child) {
+                let i = choose |i: int| 0 <= i < 64 && i < paths.len()
+                    && paths[i]@ != paths[child as int]@ && bit_set(mask, i as u64)
+                    && #[trigger] covers_path(paths[i]@, paths[child as int]@);
+                assert(i < rows.len());
+                closure_row_bit_exact(rows, paths, i, child);
+                row_has_bit_iff(rows[i], child);
+                assert(normalize_core::selected(rows[i], child));
+                assert(normalize_core::shadowed(mask, rows, child, 64));
+            }
+        }
+    }
+
+    #[verifier::verify]
+    pub(crate) fn catalogue_normalization(paths: &[&str], mask: u64) -> (result: u64)
+        requires distinct_paths(paths@),
+        ensures
+            forall |child: u64| child < 64 ==> #[trigger] bit_set(result, child)
+                == (bit_set(mask, child) && !strict_ancestor(paths@, mask, child)),
+    {
+        let rows = closure_rows(paths);
+        let result = normalize_core::normalize_bits(mask, &rows);
+        proof {
+            normalized_catalogue_is_minimal(paths@, rows@, mask, result);
+        }
+        result
     }
 
     #[verifier::verify]
