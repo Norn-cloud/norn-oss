@@ -30,7 +30,8 @@ use sha2::{Digest, Sha256};
 
 use super::MAX_ACTION_BODY_BYTES;
 use crate::host::DevHost;
-use crate::object_routes::{ObjectAccess, row_readable};
+use crate::object_routes::{ObjectAccess, row_readable, unless_failed};
+use crate::refusal::Refusal;
 use crate::scope::CellScope;
 
 pub const ROUTE_PREFIX: &str = "/v2/actions/";
@@ -63,14 +64,14 @@ fn original_receipt<E: SqlEngine>(
     store: &norn_cell::HostStore<E>,
     action_id: &str,
     idempotency_key: &str,
-) -> Result<norn_cell::Receipt, crate::refusal::Refusal> {
+) -> Result<norn_cell::Receipt, Refusal> {
     let record_key = format!("{action_id}/{idempotency_key}");
     let read = store.read();
     let version = read
         .version(MAIN_WORLD, ACTION_CALL_TYPE, &record_key)
-        .map_err(crate::refusal::Refusal::host)?;
+        .map_err(Refusal::host)?;
     read.receipt_for_fact_version(MAIN_WORLD, ACTION_CALL_TYPE, &record_key, version)
-        .map_err(crate::refusal::Refusal::host)
+        .map_err(Refusal::host)
 }
 
 fn closed_before<E: SqlEngine>(store: &norn_cell::HostStore<E>, msg: &ActionMsg) -> bool {
@@ -98,10 +99,7 @@ pub(crate) fn entropy(bytes: &mut [u8]) -> Result<(), norn_cell::CellError> {
     getrandom::fill(bytes).map_err(|error| norn_cell::CellError::Engine(error.to_string()))
 }
 
-pub(crate) fn bind_receipt_key<E: SqlEngine>(
-    host: &DevHost<E>,
-) -> Result<(), crate::refusal::Refusal> {
-    use crate::refusal::Refusal;
+pub(crate) fn bind_receipt_key<E: SqlEngine>(host: &DevHost<E>) -> Result<(), Refusal> {
     let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let key = host
         .cell()?
@@ -141,50 +139,52 @@ impl Mount {
     }
 }
 
-fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, String> {
-    let mut mount = host
-        .hosted_v2
-        .lock()
-        .map_err(|_poisoned| "the hosted cell is unavailable".to_owned())?;
+fn unmounted(reason: &str) -> Refusal {
+    let told = format!("this host serves no v2 actions: {reason}");
+    let (code, status) = ("route.v2_not_mounted", StatusCode::NOT_FOUND);
+    Refusal::new(status, code, told.clone(), told)
+}
+
+fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, Refusal> {
+    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let identity = host
-        .cell()
-        .map_err(|refusal| refusal.message)?
+        .cell()?
         .owner()
         .read()
         .active_definitions_identity()
-        .map_err(|err| err.to_string())?
-        .ok_or_else(|| "no definitions are installed".to_owned())?;
+        .map_err(Refusal::host)?
+        .ok_or_else(|| unmounted("no definitions are installed"))?;
     let (version, receipt_sha256) = identity;
     if let Some((derived, hosted)) = &mount.derived
         && *derived == version
     {
-        return hosted.clone();
+        return hosted.clone().map_err(|reason| unmounted(&reason));
     }
     if let Some(pack) = host.compiled_pack_for_receipt(&receipt_sha256) {
         let hosted = match pack.v2_pack() {
             Some(shared) => Ok(Arc::new(HostedCell::from_shared_pack(
                 shared,
                 host.scope(),
-                mount.key()?,
+                mount.key().map_err(Refusal::host)?,
                 TOKEN_TTL_MS,
             ))),
             None => Err("the installed definitions declare no v2 action".to_owned()),
         };
         mount.derived = Some((version, hosted.clone()));
-        return hosted;
+        return hosted.map_err(|reason| unmounted(&reason));
     }
     let set = host
-        .active_definitions()
-        .map_err(|refusal| refusal.message)?
-        .ok_or_else(|| "no definitions are installed".to_owned())?;
-    let hosted = HostedCell::from_installed(&set, host.scope(), mount.key()?, TOKEN_TTL_MS)
-        .and_then(|hosted| {
+        .active_definitions()?
+        .ok_or_else(|| unmounted("no definitions are installed"))?;
+    let key = mount.key().map_err(Refusal::host)?;
+    let hosted =
+        HostedCell::from_installed(&set, host.scope(), key, TOKEN_TTL_MS).and_then(|hosted| {
             hosted
                 .map(Arc::new)
                 .ok_or_else(|| "the installed definitions declare no v2 action".to_owned())
         });
     mount.derived = Some((set.version, hosted.clone()));
-    hosted
+    hosted.map_err(|reason| unmounted(&reason))
 }
 
 pub fn serve<E: SqlEngine>(
@@ -236,13 +236,7 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
     }
     let hosted = match mounted(host) {
         Ok(hosted) => hosted,
-        Err(reason) => {
-            return Some(refused(&refusal(
-                "route.v2_not_mounted",
-                RefusalCategory::Visibility,
-                &format!("this host serves no v2 actions: {reason}"),
-            )));
-        }
+        Err(refusal) => return Some(undecided(&refusal)),
     };
     let Some(principal) = actor.and_then(|actor| hosted.principal(host, actor)) else {
         return Some(refused(&refusal(
@@ -257,11 +251,14 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
         return Some((StatusCode::OK, rendered));
     }
     let subject = principal.subject.clone();
-    let Some((permitted, cell)) = permitted_cell(host, || {
-        message(action, verb, body.as_bytes())
-            .is_ok_and(|msg| hosted.permits(host, (actor, &subject), (&msg, body), now_ms))
-    }) else {
-        return Some(refused(&internal()));
+    let decided = permitted_cell(host, || {
+        message(action, verb, body.as_bytes()).map_or(Ok(false), |msg| {
+            hosted.permits(host, (actor, &subject), (&msg, body), now_ms)
+        })
+    });
+    let (permitted, cell) = match decided {
+        Ok(decided) => decided,
+        Err(refusal) => return Some(undecided(&refusal)),
     };
     let readable = |cell: &Cell<E>, key: &FactKey| key_readable(host, access, &subject, cell, key);
     let caller = Caller {
@@ -273,26 +270,26 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
     Some(hosted.dispatch(&cell, &caller, (action, verb), body.as_bytes()))
 }
 
-fn head<E: SqlEngine>(cell: &Cell<E>) -> Option<u64> {
-    cell.owner().read().head_commit_seq().ok()
+fn head<E: SqlEngine>(cell: &Cell<E>) -> Result<u64, Refusal> {
+    cell.owner().read().head_commit_seq().map_err(Refusal::host)
 }
 
 fn permitted_cell<E: SqlEngine>(
     host: &DevHost<E>,
-    permits: impl Fn() -> bool,
-) -> Option<(bool, crate::host::CellGuard<'_, E>)> {
+    permits: impl Fn() -> Result<bool, Refusal>,
+) -> Result<(bool, crate::host::CellGuard<'_, E>), Refusal> {
     for _ in 0..PERMIT_ATTEMPTS {
         let before = {
-            let cell = host.cell().ok()?;
+            let cell = host.cell()?;
             head(&cell)?
         };
-        let permitted = permits();
-        let cell = host.cell().ok()?;
+        let permitted = permits()?;
+        let cell = host.cell()?;
         if !permitted || head(&cell)? == before {
-            return Some((permitted, cell));
+            return Ok((permitted, cell));
         }
     }
-    Some((false, host.cell().ok()?))
+    Ok((false, host.cell()?))
 }
 
 fn may_disclose<E: SqlEngine>(host: &DevHost<E>, actor: &str, action_id: &str) -> bool {
@@ -310,14 +307,14 @@ fn key_readable<E: SqlEngine>(
     actor: &str,
     cell: &Cell<E>,
     key: &FactKey,
-) -> bool {
+) -> Result<bool, Refusal> {
     let row = cell
         .owner()
         .read()
         .object(MAIN_WORLD, key.object_type.as_str(), &key.key);
-    row.ok()
+    Ok(unless_failed(row)?
         .flatten()
-        .is_some_and(|row| row_readable(host, access, actor, &row))
+        .is_some_and(|row| row_readable(host, access, actor, &row)))
 }
 
 struct DefinitionsTemplate {
@@ -569,7 +566,7 @@ pub struct Caller<'r, S: SqlEngine> {
     pub principal: Principal,
     pub now_ms: u64,
     pub permitted: bool,
-    pub readable: &'r dyn Fn(&Cell<S>, &FactKey) -> bool,
+    pub readable: &'r dyn Fn(&Cell<S>, &FactKey) -> Result<bool, Refusal>,
 }
 
 #[derive(Deserialize)]
@@ -705,13 +702,20 @@ impl HostedCell {
         (actor, subject): (Option<&str>, &str),
         (msg, body): (&ActionMsg, &str),
         now_ms: u64,
-    ) -> bool {
-        if self.shared.defs.server_decides(&msg.action_id) {
-            return native::run(host, actor, &msg.action_id, body, now_ms, true, None).is_ok();
+    ) -> Result<bool, Refusal> {
+        let decided = if self.shared.defs.server_decides(&msg.action_id) {
+            native::run(host, actor, &msg.action_id, body, now_ms, true, None).map(|_done| true)
+        } else {
+            self.primary(msg).map_or(Ok(false), |target| {
+                native::authorizes(host, subject, msg, &target)
+            })
+        };
+        match decided {
+            Err(refusal) if refusal.status < StatusCode::INTERNAL_SERVER_ERROR.as_u16() => {
+                Ok(false)
+            }
+            decided => decided,
         }
-        self.primary(msg)
-            .and_then(|target| native::authorizes(host, subject, msg, &target))
-            .unwrap_or(false)
     }
 
     fn primary(&self, msg: &ActionMsg) -> Option<FactKey> {
@@ -763,19 +767,19 @@ impl HostedCell {
         cell: &Cell<S>,
         caller: &Caller<'_, S>,
         msg: &ActionMsg,
-    ) -> Option<Snapshot> {
+    ) -> Result<Option<Snapshot>, Refusal> {
         if msg
             .idempotency_key
             .starts_with(crate::principal::TIMER_KEY_PREFIX)
             || crate::principal::is_reserved_principal(&caller.principal.subject)
         {
-            return None;
+            return Ok(None);
         }
         let record = FactKey::new(
             ACTION_CALL_TYPE,
             format!("{}/{}", msg.action_id, msg.idempotency_key),
         );
-        let recorded = cell.load(&record).ok()?.values;
+        let recorded = cell.load(&record).map_err(Refusal::host)?.values;
         if self
             .shared
             .defs
@@ -792,17 +796,18 @@ impl HostedCell {
                 caller.now_ms,
                 |_key, _version, _properties| Ok(None),
             )
-            .ok()?;
+            .map_err(Refusal::host)?;
             snapshot.unpredictable = true;
-            return Some(snapshot);
+            return Ok(Some(snapshot));
         }
         let readable = |key: &FactKey| (caller.readable)(cell, key);
-        let mut keys: Vec<FactKey> = self
-            .bound(msg)
-            .into_iter()
-            .filter(|key| readable(key))
-            .collect();
-        let consumed = cell.consumed_claims(&keys).ok()?;
+        let mut keys = Vec::new();
+        for key in self.bound(msg) {
+            if readable(&key)? {
+                keys.push(key);
+            }
+        }
+        let consumed = cell.consumed_claims(&keys).map_err(Refusal::host)?;
         let own = recorded
             .as_ref()
             .and_then(ActionCallRecord::from_values)
@@ -811,7 +816,7 @@ impl HostedCell {
             .as_ref()
             .filter(|call| resubmits(call, msg))
             .map(|_| record.clone());
-        if own.is_some() || (recorded.is_some() && readable(&record)) {
+        if own.is_some() || (recorded.is_some() && readable(&record)?) {
             keys.push(record);
         }
         let reader = cell.owner().read();
@@ -835,9 +840,9 @@ impl HostedCell {
                 Ok(Some(labels))
             },
         )
-        .ok()?;
+        .map_err(Refusal::host)?;
         snapshot.unpredictable = !self.has_every_input(&snapshot.rows, msg);
-        Some(snapshot)
+        Ok(Some(snapshot))
     }
 
     fn dispatch<S: SqlEngine>(
@@ -861,10 +866,11 @@ impl HostedCell {
         match self.capability(caller, &msg) {
             Ok(token) if verb == "capability" => response::render(StatusCode::OK, &token),
             Ok(token) if token.claims.decision == Decision::Allow => {
-                self.snapshot(cell, caller, &msg).map_or_else(
-                    || refused(&internal()),
-                    |snapshot| response::render(StatusCode::OK, &snapshot),
-                )
+                match self.snapshot(cell, caller, &msg) {
+                    Ok(Some(snapshot)) => response::render(StatusCode::OK, &snapshot),
+                    Ok(None) => refused(&internal()),
+                    Err(refusal) => undecided(&refusal),
+                }
             }
             Ok(_) => refused(&refusal(
                 "authz.denied",
@@ -961,6 +967,11 @@ fn status(refusal: &RefusalV2) -> StatusCode {
 
 fn refused(refusal: &RefusalV2) -> (StatusCode, String) {
     response::render(status(refusal), refusal)
+}
+
+fn undecided(refusal: &Refusal) -> (StatusCode, String) {
+    let status = StatusCode::from_u16(refusal.status);
+    response::render(status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), refusal)
 }
 
 fn refusal(code: &str, category: RefusalCategory, message: &str) -> Box<RefusalV2> {

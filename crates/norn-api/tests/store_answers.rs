@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::carried_markings::{Failure, VAULT, filled, kept, opened};
 use crate::cell_fixture::{demo_scope, put_row, writes};
+use crate::outcome_choice::without_outcome;
 use crate::query_support::governed::commit_owned;
 
 const KEY: &str = "once";
@@ -305,6 +306,78 @@ fn a_busy_storage_asks_for_the_same_request_again() -> Result<(), Failure> {
     norn_testkit::finite::check_oracle(
         cases.into_iter().flatten(),
         a_busy_call_is_answered_with_another_try,
+    )
+}
+
+pub(crate) fn a_busy_read_is_never_told_as_an_answer(
+    stored: &Path,
+    actor: &LocalActor,
+    request: &HttpRequest,
+    kept: impl Fn(Value) -> Value,
+) -> Result<(), Failure> {
+    let (runtime, faults) = faulty(stored)?;
+    faults.busy.set(true);
+    let ask = || -> Result<(u16, Value), Failure> {
+        let answer = runtime.dispatch(request, Some(actor));
+        let body = serde_json::from_str(&answer.body)?;
+        Ok((answer.status, body))
+    };
+    let shown = || ask().map(|(status, body)| (status, kept(body)));
+    let quiet = shown()?;
+    assert_eq!(quiet.0, 200, "{request:?}: {quiet:?}");
+    let mut busy = 0_usize;
+    for step in 0..STEPS {
+        faults.call.set(Some(step));
+        let (status, body) = ask()?;
+        let reached = faults.call.take().is_none();
+        if status == 200 {
+            assert_eq!(kept(body), quiet.1, "{request:?} {step}");
+        } else {
+            let told = ["code", "retryable"].map(|name| body.get(name));
+            let wanted = [json!("cell.busy"), json!(true)];
+            assert_eq!(
+                (status, told),
+                (503, wanted.each_ref().map(Some)),
+                "{request:?} {step}: {body}"
+            );
+            busy = busy.saturating_add(1);
+        }
+        assert_eq!(shown()?, quiet, "{request:?} {step}");
+        if !reached {
+            assert!(busy > 0, "{request:?}: nothing was busy");
+            return Ok(());
+        }
+    }
+    Err(format!("{request:?}: more than {STEPS} calls").into())
+}
+
+#[test]
+fn a_busy_storage_never_changes_what_an_action_preview_says() -> Result<(), Failure> {
+    let cases =
+        ["auditor", "operator"].map(|role| ["capability", "snapshot"].map(|verb| (role, verb)));
+    norn_testkit::finite::check_oracle(
+        cases.into_iter().flatten(),
+        |(role, verb)| -> Result<(), Failure> {
+            let directory = tempfile::tempdir()?;
+            let stored = directory.path().join("vault.sqlite");
+            vault(&stored)?;
+            drop(opened(&stored, &without_outcome()?)?);
+            let body = json!({
+                "ids": {"ledger": "l1", "vault": "v1"}, "input": {"amount": 1},
+                "idempotencyKey": "later"
+            });
+            let request = HttpRequest {
+                method: "POST".to_owned(),
+                path: format!("/v2/actions/treasury.disburse/{verb}"),
+                query: "orgId=org_demo&environmentId=dev".to_owned(),
+                headers: BTreeMap::new(),
+                body: body.to_string(),
+            };
+            let actor = LocalActor::new(format!("{role}@demo"), vec![role.to_owned()]);
+            a_busy_read_is_never_told_as_an_answer(&stored, &actor, &request, |told| {
+                told.pointer("/claims/decision").cloned().unwrap_or(told)
+            })
+        },
     )
 }
 

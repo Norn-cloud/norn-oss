@@ -69,6 +69,24 @@ pub(crate) fn not_found() -> Refusal {
     )
 }
 
+fn unread(error: norn_cell::CellError) -> Refusal {
+    if error.is_storage_failure() {
+        Refusal::host(error)
+    } else {
+        not_found()
+    }
+}
+
+pub(crate) fn unless_failed<T>(
+    read: Result<T, norn_cell::CellError>,
+) -> Result<Option<T>, Refusal> {
+    match read {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.is_storage_failure() => Err(Refusal::host(error)),
+        Err(_unproven) => Ok(None),
+    }
+}
+
 pub(crate) fn mapped(
     host_scope: &CellScope,
     access: &dyn ObjectAccess,

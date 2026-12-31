@@ -25,6 +25,7 @@ use crate::actions::{
 };
 use crate::authz::KernelAuthorizer;
 use crate::host::{ActionCell, DevHost};
+use crate::object_routes::unless_failed;
 use crate::refusal::{Refusal, codes::CELL_BUSY};
 
 pub(super) fn http<E: SqlEngine>(
@@ -575,15 +576,21 @@ pub(super) fn authorizes<E: SqlEngine>(
     subject: &str,
     msg: &ActionMsg,
     target: &FactKey,
-) -> Option<bool> {
-    let _epoch = host.definition_read().ok()?;
-    let mut mount = host.hosted_v2.lock().ok()?;
-    let cell = host.cell().ok()?;
-    let retained = installed(&mut mount, &cell, None).ok()?;
+) -> Result<bool, Refusal> {
+    let _epoch = host.definition_read()?;
+    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+    let cell = host.cell()?;
+    let retained = installed(&mut mount, &cell, None)?;
     drop(mount);
-    retained.check_authority(host).ok()?;
-    let action = retained.actions.get(&msg.action_id)?.root().ok()?;
-    let values = cell.load(target).ok()?.values;
+    retained.check_authority(host)?;
+    let Some(action) = retained.actions.get(&msg.action_id) else {
+        return Ok(false);
+    };
+    let action = action.root()?;
+    let Some(state) = unless_failed(cell.load(target))? else {
+        return Ok(false);
+    };
+    let values = state.values;
     let scope = call_scope(host);
     let input = call_input(msg.ids.clone(), msg.input.clone());
     let authority = KernelAuthorizer(
@@ -600,7 +607,7 @@ pub(super) fn authorizes<E: SqlEngine>(
         target,
         target_values: values.as_ref(),
     });
-    Some(verdict.is_ok())
+    Ok(verdict.is_ok())
 }
 
 fn receipt<E: SqlEngine>(

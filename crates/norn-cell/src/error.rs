@@ -126,6 +126,18 @@ impl From<SqliteError> for CellError {
 }
 
 impl CellError {
+    #[must_use]
+    pub const fn is_storage_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::StorageBusy
+                | Self::Verifying(_)
+                | Self::Fenced(_)
+                | Self::Sqlite(_)
+                | Self::Engine(_)
+        )
+    }
+
     pub(crate) fn unique_key_conflict(self) -> Self {
         #[cfg(feature = "native")]
         if matches!(
