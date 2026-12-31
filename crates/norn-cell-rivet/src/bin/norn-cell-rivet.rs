@@ -84,9 +84,8 @@ async fn main() -> Result<()> {
         .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
     let resolver = Arc::new(principal_resolver);
     install_resolver(Arc::clone(&resolver));
-    let unused_key = std::env::var_os("NORN_CHECKPOINT_KEY").map(
-        |_set| "NORN_CHECKPOINT_KEY has no effect; every cell is checked in full when it opens",
-    );
+    let unused_key = std::env::var_os("NORN_CHECKPOINT_KEY")
+        .map(|_set| "NORN_CHECKPOINT_KEY has no effect on hosted cells");
     let unused_git = std::env::var_os("NORN_GIT_HOSTING_ENABLED").map(
         |_set| "NORN_GIT_HOSTING_ENABLED has no effect; Norn no longer hosts Git repositories",
     );

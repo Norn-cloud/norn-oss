@@ -2356,6 +2356,10 @@
     "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
   },
   {
+    "code": "object_type.validation.link_property_needs_default",
+    "fix": "Set constraints.nullable to true on the link's field, or give the field a default of its type. On an installed link, give it a default."
+  },
+  {
     "code": "object_type.validation.link_property_protection_unsupported",
     "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
   },

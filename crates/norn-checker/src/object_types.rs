@@ -66,6 +66,8 @@ pub mod codes {
     pub const UNKNOWN_EXTENSION_TARGET: &str = "object_type.validation.unknown_extension_target";
     pub const EXTENSION_OF_LOCAL_TYPE: &str = "object_type.validation.extension_of_local_type";
     pub const UNKNOWN_LINK_TARGET: &str = "object_type.validation.unknown_link_target";
+    pub const LINK_PROPERTY_NEEDS_DEFAULT: &str =
+        "object_type.validation.link_property_needs_default";
     pub const INVALID_OWNED_COLLECTION: &str = "object_type.validation.invalid_owned_collection";
     pub const INVALID_INVARIANT_EXPRESSION: &str =
         "object_type.validation.invalid_invariant_expression";
