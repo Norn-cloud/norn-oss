@@ -121,7 +121,7 @@ fn preflight_never_reuses_an_unreadable_or_deleted_replay_slot() -> Res {
             markings,
             ..row.clone()
         };
-        let local = LocalCell::load(&definitions, &serde_json::to_string(&snapshot)?)?;
+        let mut local = LocalCell::load(&definitions, &serde_json::to_string(&snapshot)?)?;
         let denied = local.preflight(&input, None, 10);
         assert_eq!(
             denied.refusal.ok_or("missing token")?.code,
@@ -129,7 +129,12 @@ fn preflight_never_reuses_an_unreadable_or_deleted_replay_slot() -> Res {
         );
         let answer = local.preflight(&input, Some(&token), 10);
         assert!(!answer.can_run && answer.optimistic_preview.is_none());
-        assert_eq!(answer.refusal.ok_or("occupied slot")?.code, code);
+        assert_eq!(answer.refusal.as_ref().ok_or("occupied slot")?.code, code);
+        for _ in 0..2 {
+            let decided = local.decide(&input, Some(&token), 10);
+            assert!(!decided.committable);
+            assert_eq!(decided.preflight, answer);
+        }
     }
     Ok(())
 }
