@@ -14,6 +14,7 @@ const FILL_STEPS: usize = 64;
 const ALWAYS_KEPT: usize = 2;
 
 type Shown = (String, BTreeMap<String, Vec<String>>, BTreeSet<String>);
+type Classified<'a> = BTreeMap<&'a str, Vec<ClassifiedRecord<'a, ReadMarkings>>>;
 type Scanned = BTreeMap<Shown, BTreeMap<Option<String>, Totals>>;
 
 fn plan(object_type: &str, keys: &[&str], sums: &[(&str, Option<u8>)]) -> TallyPlan {
@@ -193,11 +194,11 @@ fn same_totals(tally: &PermittedTally, scanned: &Scanned) -> Outcome<()> {
     Ok(())
 }
 
-pub(super) fn same_as_full_scan(
+pub(super) fn same_as_full_scan<'a>(
     store: &HostStore,
     (authority, reveals): (&CallerAuthority, &[String]),
-    saved: &[(&str, Vec<ObjectRecord>)],
-) -> Outcome<()> {
+    saved: &'a [(&'a str, Vec<ObjectRecord>)],
+) -> Outcome<Classified<'a>> {
     let filled = is_filled(store)?;
     let mut read = BTreeMap::new();
     for (object_type, rows) in saved {
@@ -225,7 +226,7 @@ pub(super) fn same_as_full_scan(
             }
         }
     }
-    Ok(())
+    Ok(read)
 }
 
 pub(super) fn is_filled(store: &HostStore) -> Outcome<bool> {

@@ -705,12 +705,14 @@ impl Desk {
                     roles,
                     declassifications: BTreeSet::new(),
                 });
-                if scope == SCOPE {
-                    super::kept_tallies::same_as_full_scan(store, (&authority, &reveals), &saved)?;
-                }
+                let mut read = if scope == SCOPE {
+                    super::kept_tallies::same_as_full_scan(store, (&authority, &reveals), &saved)?
+                } else {
+                    BTreeMap::new()
+                };
                 for (object_type, rows) in &saved {
                     let rows = rows.iter().collect::<Vec<_>>();
-                    let mut classified = None;
+                    let mut classified = read.remove(object_type);
                     for hidden in [None, Some(MEMO), Some(PAPER)] {
                         let reads = |name: &str, _: &str| (hidden != Some(name), true);
                         let kept = store.kept_total(&authority, &reveals, object_type, reads)?;
