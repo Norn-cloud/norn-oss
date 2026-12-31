@@ -72,7 +72,7 @@ export function installedCatalog(text: string, org: string, env: string) {
       const from = v.from
       const columns = v.select.map((item: unknown) => column(item, from))
       if (new Set(columns.map(c => c.name)).size !== columns.length) throw Error("Ambiguous view column")
-      const presentation = mergePresentations(objectPresentation, parsePresentation(v.presentation))
+      const presentation = mergePresentations(objectPresentation, parsePresentation(v.presentation), columns)
       views.set(v.viewId, { id: v.viewId, from: v.from, columns, limit: Math.min(objectPageLimit, v.defaultLimit), orderBy: v.orderBy, access: v.access,
         purchasing: !purchasingIssue(v), ...(presentation ? { presentation } : {}) })
     }
@@ -205,17 +205,16 @@ function projection(doc: unknown, numbers: Numbers, view: View, catalog?: LabelC
         ...display(row[c.name], c, "/rows/" + i + "/" + member(c.name), numbers),
         markings: markings.get(c.name) ?? "", purposes: purposes.get(c.name) ?? "" }
     })
-    const fields = raw.flatMap(({ text, ...field }, index) => {
+    const fields = raw.map(({ text, ...field }, index) => {
       const c = columns[index]!
       const fieldSpec = fieldSpecs?.[c.name]
-      if (fieldSpec?.hidden) return []
       const bound = currencies.get(field.id)
       const code = bound === undefined ? undefined : raw.find(other => other.id === bound && !other.missing)?.value
       const valueLabel = field.missing ? undefined : (
         fieldSpec?.values[field.value]?.label ??
         (c.source.kind === "field" ? enumCatalogLabel(catalog, view.from, c.source.field, field.value) : undefined)
       )
-      return [{ ...field, display: field.missing ? "" : text ?? formatted(field.value, c.kind, c.schema, c.name, code, valueLabel) }]
+      return { ...field, display: field.missing ? "" : text ?? formatted(field.value, c.kind, c.schema, c.name, code, valueLabel) }
     })
     return { id: String(i), fields }
   })
@@ -363,11 +362,11 @@ async function readViews(send: Transport, id: string, expected: string, identity
   const scope = JSON.stringify([pin, defs.version, defs.receipt])
   if (expected && expected !== scope) throw Error("View selection changed")
   const versionNumber = /^\d+$/.test(defs.version) ? Number(defs.version) : undefined
-  const labelCatalog = defs.hasLabels ? await fetchLabelCatalog(send, "/api/host", query, activeLocale(locale), versionNumber) : undefined
+  const labelCatalog = defs.hasLabels ? await fetchLabelCatalog(send, "/api/host", query, scope, activeLocale(locale), versionNumber) : undefined
   if (!id) {
     const choices = Array.from(defs.views.values(), v => {
       const objectTitle = objectCatalogLabel(labelCatalog, v.from)
-      const label = v.presentation?.title ?? objectTitle ?? viewLabel(v.id.slice(v.id.lastIndexOf(".") + 1))
+      const label = v.presentation?.title ?? viewLabel(v.id.slice(v.id.lastIndexOf(".") + 1))
       return {
         id: v.id,
         from: v.from,

@@ -358,12 +358,12 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     const { current, proof, offer, command, token } = await candidate(work,id,key,value)
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
+    const catalog = result.kind === "refused"
+      ? await fetchOptionalWorkLabels(work.request, work.active.pin)
+      : undefined
     await work.check()
     if (result.kind === "unknown") return unchecked()
-    if (result.kind === "refused") {
-      const catalog = await fetchOptionalWorkLabels(work.request, work.active.org, work.active.env)
-      return refused(result, work.adapter, catalog)
-    }
+    if (result.kind === "refused") return refused(result, work.adapter, catalog)
     return response("ready", offer.consequence, "", proof)
   } catch (error) { return interrupted(error) }
 }
@@ -380,12 +380,12 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
       return work.request(path,init)
     }
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
+    const catalog = result.kind === "refused"
+      ? await fetchOptionalWorkLabels(work.request, work.active.pin)
+      : undefined
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
-    if (result.kind === "refused") {
-      const catalog = await fetchOptionalWorkLabels(work.request, work.active.org, work.active.env)
-      return refused(result, work.adapter, catalog)
-    }
+    if (result.kind === "refused") return refused(result, work.adapter, catalog)
     const list = await work.adapter.load(work.context).catch(() => null)
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)

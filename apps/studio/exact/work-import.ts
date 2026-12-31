@@ -98,7 +98,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
     const loadLabels = async () => {
       if (!labelsLoaded) {
         labelsLoaded = true
-        labelCatalog = await fetchOptionalWorkLabels(work.request, work.active.org, work.active.env)
+        labelCatalog = await fetchOptionalWorkLabels(work.request, work.active.pin)
       }
       return labelCatalog
     }

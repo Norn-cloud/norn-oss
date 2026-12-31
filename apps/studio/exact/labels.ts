@@ -57,13 +57,34 @@ const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
 
 const unsafeText = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/
-const localePattern = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/
 const validTones = new Set<PresentationTone>(["neutral", "info", "positive", "warning", "critical"])
+const irregularLocales = new Set([
+  "en-gb-oed", "i-ami", "i-bnn", "i-default", "i-enochian", "i-hak", "i-klingon",
+  "i-lux", "i-mingo", "i-navajo", "i-pwn", "i-tao", "i-tay", "i-tsu",
+  "sgn-be-fr", "sgn-be-nl", "sgn-ch-de", "art-lojban", "cel-gaulish",
+  "no-bok", "no-nyn", "zh-guoyu", "zh-hakka", "zh-min", "zh-min-nan", "zh-xiang",
+])
+
+export function isValidLocaleTag(tag: string): boolean {
+  const trimmed = tag.trim()
+  if (!trimmed || trimmed.length > 64) return false
+  const lower = trimmed.toLowerCase()
+  if (irregularLocales.has(lower)) return true
+  const parts = lower.split("-")
+  if (parts.some(part => !part || part.length > 8 || !/^[a-z0-9]+$/.test(part))) return false
+  const primary = parts[0]!
+  if (primary === "x") return parts.length >= 2
+  return primary.length >= 2 && primary.length <= 8 && /^[a-z]+$/.test(primary)
+}
+
+function charCount(value: string): number {
+  return Array.from(value).length
+}
 
 function plainText(value: unknown, limit: number): string | undefined {
   if (typeof value !== "string") return undefined
   const trimmed = value.trim()
-  if (!trimmed || trimmed.length > limit || unsafeText.test(trimmed)) return undefined
+  if (!trimmed || charCount(trimmed) > limit || unsafeText.test(trimmed)) return undefined
   return trimmed
 }
 
@@ -77,9 +98,9 @@ export function humanizeIdentifier(id: string): string {
 
 export function activeLocale(explicit?: string): string {
   const candidate = explicit?.trim()
-  if (candidate && localePattern.test(candidate)) return candidate
+  if (candidate && isValidLocaleTag(candidate)) return candidate
   const docLang = typeof document === "object" && document?.documentElement?.lang?.trim()
-  if (docLang && localePattern.test(docLang)) return docLang
+  if (docLang && isValidLocaleTag(docLang)) return docLang
   return "en"
 }
 
@@ -148,7 +169,7 @@ export function parseLabelCatalog(raw: unknown): LabelCatalog {
     typeof definitionsVersion !== "number" ||
     !Number.isSafeInteger(definitionsVersion) ||
     definitionsVersion < 0 ||
-    !localePattern.test(locale) ||
+    !isValidLocaleTag(locale) ||
     (direction !== "ltr" && direction !== "rtl") ||
     typeof rtl !== "boolean" ||
     rtl !== (direction === "rtl") ||
@@ -164,7 +185,7 @@ export function parseLabelCatalog(raw: unknown): LabelCatalog {
   if (raw.requiredLocales !== undefined) {
     if (!Array.isArray(raw.requiredLocales)) throw Error("Invalid required locales")
     for (const tag of raw.requiredLocales) {
-      if (typeof tag !== "string" || !localePattern.test(tag.trim())) throw Error("Invalid required locale")
+      if (typeof tag !== "string" || !isValidLocaleTag(tag)) throw Error("Invalid required locale")
       requiredLocales.push(tag.trim())
     }
   }
@@ -173,12 +194,15 @@ export function parseLabelCatalog(raw: unknown): LabelCatalog {
 
 const maxCachedCatalogs = 32
 const catalogCache = new Map<string, { etag: string; catalog: LabelCatalog }>()
+let cacheEpoch = 0
 
 export function clearLabelCatalogCache(): void {
+  cacheEpoch++
   catalogCache.clear()
 }
 
-function storeCachedCatalog(key: string, etag: string, catalog: LabelCatalog): void {
+function storeCachedCatalog(epoch: number, key: string, etag: string, catalog: LabelCatalog): void {
+  if (epoch !== cacheEpoch) return
   if (catalogCache.has(key)) catalogCache.delete(key)
   else if (catalogCache.size >= maxCachedCatalogs) {
     const oldest = catalogCache.keys().next().value
@@ -191,6 +215,7 @@ export async function fetchLabelCatalog(
   send: LabelTransport,
   pathPrefix: string,
   query: string,
+  scopeKey: string,
   locale?: string,
   version?: number,
 ): Promise<LabelCatalog | undefined> {
@@ -200,7 +225,8 @@ export async function fetchLabelCatalog(
   if (version !== undefined && Number.isSafeInteger(version) && version >= 0) {
     params.set("version", String(version))
   }
-  const key = `${pathPrefix}|${query}|${version ?? "active"}|${tag.toLowerCase()}`
+  const epoch = cacheEpoch
+  const key = JSON.stringify([pathPrefix, scopeKey, query, version ?? "active", tag.toLowerCase()])
   const cached = catalogCache.get(key)
   const init: RequestInit = {
     credentials: "same-origin",
@@ -209,37 +235,41 @@ export async function fetchLabelCatalog(
     ...(cached ? { headers: { "if-none-match": cached.etag } } : {}),
   }
   const prefix = pathPrefix.endsWith("/") ? pathPrefix.slice(0, -1) : pathPrefix
-  const response = await send(`${prefix}/v1/labels?${params.toString()}`, init)
-  if (response.status === 304 && cached) return cached.catalog
-  if (response.status === 403 || response.status === 404 || response.status === 501) {
+  let response: Response
+  try {
+    response = await send(`${prefix}/v1/labels?${params.toString()}`, init)
+  } catch {
+    return undefined
+  }
+  if (response.status === 304 && cached) return epoch === cacheEpoch ? cached.catalog : undefined
+  if (!response.ok) {
     await response.body?.cancel()
     return undefined
   }
-  if (!response.ok) throw Error("Label catalog unavailable")
   const text = await response.text()
   const { document: doc } = readDocument<unknown>(text, "live")
   const catalog = parseLabelCatalog(doc)
   if (version !== undefined && catalog.definitionsVersion !== version) throw Error("Label catalog version mismatch")
   const headerEtag = response.headers.get("etag")?.trim()
   const etag = headerEtag && !unsafeText.test(headerEtag) ? headerEtag : catalog.etag
-  storeCachedCatalog(key, etag, catalog)
+  storeCachedCatalog(epoch, key, etag, catalog)
   return catalog
 }
 
 export async function fetchOptionalWorkLabels(
   request: LabelTransport,
-  org: string,
-  env: string,
+  scopeKey: string,
   locale?: string,
 ): Promise<LabelCatalog | undefined> {
   const tag = activeLocale(locale)
-  const key = `work|${org}/${env}|active|${tag.toLowerCase()}`
+  const epoch = cacheEpoch
+  const key = JSON.stringify(["work", scopeKey, tag.toLowerCase()])
   const cached = catalogCache.get(key)
   try {
     const response = await request(`/v1/labels?locale=${encodeURIComponent(tag)}`, {
       ...(cached ? { headers: { "if-none-match": cached.etag } } : {}),
     })
-    if (response.status === 304 && cached) return cached.catalog
+    if (response.status === 304 && cached) return epoch === cacheEpoch ? cached.catalog : undefined
     if (!response.ok) {
       await response.body?.cancel()
       return undefined
@@ -248,7 +278,7 @@ export async function fetchOptionalWorkLabels(
     const catalog = parseLabelCatalog(doc)
     const headerEtag = response.headers.get("etag")?.trim()
     const etag = headerEtag && !unsafeText.test(headerEtag) ? headerEtag : catalog.etag
-    storeCachedCatalog(key, etag, catalog)
+    storeCachedCatalog(epoch, key, etag, catalog)
     return catalog
   } catch {
     return undefined
@@ -346,13 +376,23 @@ export function parsePresentation(raw: unknown): ViewPresentation | undefined {
 }
 
 export function mergePresentations(
-  base: ViewPresentation | undefined,
-  override: ViewPresentation | undefined,
+  objectPres: ViewPresentation | undefined,
+  viewPres: ViewPresentation | undefined,
+  columns: readonly { name: string; source: { kind: string; field: string } }[],
 ): ViewPresentation | undefined {
-  if (!base) return override
-  if (!override) return base
-  const fields: Record<string, FieldPresentation> = { ...base.fields }
-  for (const [key, value] of Object.entries(override.fields)) {
+  if (!objectPres) return viewPres
+  const mappedFields: Record<string, FieldPresentation> = {}
+  let mappedTitleProperty: string | undefined
+  for (const col of columns) {
+    if (col.source.kind !== "field") continue
+    const inherited = objectPres.fields[col.source.field]
+    if (inherited) mappedFields[col.name] = inherited
+    if (objectPres.titleProperty === col.source.field && mappedTitleProperty === undefined) {
+      mappedTitleProperty = col.name
+    }
+  }
+  const fields: Record<string, FieldPresentation> = { ...mappedFields }
+  for (const [key, value] of Object.entries(viewPres?.fields ?? {})) {
     const prior = fields[key]
     fields[key] = prior
       ? {
@@ -363,10 +403,13 @@ export function mergePresentations(
         }
       : value
   }
-  const title = override.title ?? base.title
-  const description = override.description ?? base.description
-  const titleProperty = override.titleProperty ?? base.titleProperty
-  const summaryColumns = override.summaryColumns ?? base.summaryColumns
+  const title = viewPres?.title
+  const description = viewPres?.description
+  const titleProperty = viewPres?.titleProperty ?? mappedTitleProperty
+  const summaryColumns = viewPres?.summaryColumns
+  if (!title && !description && !titleProperty && !summaryColumns && !Object.keys(fields).length) {
+    return undefined
+  }
   return {
     ...(title ? { title } : {}),
     ...(description ? { description } : {}),

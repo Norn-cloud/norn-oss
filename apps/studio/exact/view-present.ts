@@ -37,7 +37,6 @@ const technical = (field: Field) =>
   /(?:^|_)(digest|sha256|hash|fingerprint|token|key|schema|pin)(?:_|$)/i.test(field.id) ||
   /^(?:sha256:)?[0-9a-f]{48,}$/i.test(field.value)
 const numeric = (field: Field) => !field.missing && ["int","quantity","decimal"].includes(field.type)
-const ordinary = (field: Field) => !field.missing && !technical(field) && field.value.trim() !== ""
 const shown = (f: Field) => typeof f.display === "string" && f.display !== "" ? f.display : f.value
 const metric = (f: Field) => ({ id:f.id, label:f.label, value:shown(f), tone:"neutral" })
 const titleIds = ["display_name","name","title","label","customer","reference","code"]
@@ -171,15 +170,14 @@ async function presentRow(page: Page, row: ViewRow, review: boolean, user: strin
   const presentation: ViewPresentation | undefined = "presentation" in page ? page.presentation : undefined
   const viewHeading = "viewHeading" in page ? page.viewHeading : undefined
   const objectHeading = ("objectHeading" in page && page.objectHeading) ? page.objectHeading : objectLabel(page.from)
-  const isTechnical = (field: Field) => {
-    const authored = presentation?.fields[field.id]
-    if (authored !== undefined) return authored.technical
-    return technical(field)
-  }
-  const normal = row.fields.filter(field => !field.missing && !isTechnical(field) && field.value.trim() !== "")
+  const visibleRowFields = review
+    ? row.fields
+    : row.fields.filter(field => !presentation?.fields[field.id]?.hidden)
+  const isTechnical = (field: Field) => presentation?.fields[field.id]?.technical === true || technical(field)
+  const normal = visibleRowFields.filter(field => !field.missing && !isTechnical(field) && field.value.trim() !== "")
   const candidates = normal.filter(titled)
   const authoredTitle = presentation?.titleProperty
-    ? row.fields.find(f => f.id === presentation.titleProperty && !f.missing && f.value.trim() !== "")
+    ? visibleRowFields.find(f => f.id === presentation.titleProperty && !f.missing && f.value.trim() !== "")
     : undefined
   const primary = authoredTitle
     ?? titleIds.map(id => candidates.find(f => f.id === id)).find(f => f !== undefined)
@@ -187,7 +185,7 @@ async function presentRow(page: Page, row: ViewRow, review: boolean, user: strin
     ?? normal.find(f => f.type === "enum" && shown(f) !== f.value)
   const authoredMetrics = !summary && presentation?.summaryColumns?.length
     ? presentation.summaryColumns.flatMap(col => {
-        const f = row.fields.find(item => item.id === col && !item.missing && item.value.trim() !== "")
+        const f = visibleRowFields.find(item => item.id === col && !item.missing && item.value.trim() !== "")
         if (!f) return []
         const tone = studioTone(presentation.fields[f.id]?.values[f.value]?.tone)
         return [{ id: f.id, label: f.label, value: shown(f), tone }]
@@ -202,7 +200,7 @@ async function presentRow(page: Page, row: ViewRow, review: boolean, user: strin
     ? [subtitle, primary].map(f => f ? presentation.fields[f.id]?.values[f.value]?.tone : undefined).find(t => t !== undefined)
     : undefined
   const tone = summary?.tone ?? studioTone(authoredTone)
-  const fields = row.fields.map(field => ({ ...field, display:shown(field), technical:isTechnical(field) ||
+  const fields = visibleRowFields.map(field => ({ ...field, display:shown(field), technical:isTechnical(field) ||
     (!!report && (["id","opened_by","decision_by","source_receipt_ref"].includes(field.id) || field.id.endsWith("_minor"))) }))
   const key = await digest([scope.org,scope.env,page.id,report ? [report.id,report.revision,report.report_digest] : [page.from,row.id,fields.map(f=>[f.id,f.type,f.missing,f.value,f.source])]])
   return {
