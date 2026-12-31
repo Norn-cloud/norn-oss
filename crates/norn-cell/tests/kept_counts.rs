@@ -83,6 +83,7 @@ struct Edition {
     added: usize,
     marks_code: bool,
     marks_interface: bool,
+    reviews_memo: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -90,9 +91,16 @@ enum Change {
     AddField,
     MarkCode,
     MarkInterface,
+    ReviewMemo,
 }
 
-const CHANGES: [Change; 3] = [Change::AddField, Change::MarkCode, Change::MarkInterface];
+const CHANGES: [Change; 4] = [
+    Change::AddField,
+    Change::MarkCode,
+    Change::MarkInterface,
+    Change::ReviewMemo,
+];
+const TOO_FINE: &str = "fine";
 
 fn record_id(record: usize, accents: bool) -> String {
     let accent = if accents && record.is_multiple_of(3) {
@@ -111,7 +119,7 @@ fn measures(body: &str) -> Vec<(String, RuntimeValue)> {
         if signed < 0 { "-" } else { "" },
         size / 7,
         size % 100
-    );
+    ) + if body == TOO_FINE { "5" } else { "" };
     let team = ["north", "caf\u{e9}", "cafe\u{301}"]
         [usize::from(size % 3 == 0) + usize::from(size % 5 == 0)];
     let all = [
@@ -181,11 +189,22 @@ fn artifacts(edition: Edition) -> Vec<Json> {
     }
     payloads.push(json!({"entityVersion": "2.0", "interface": {"name": FILED, "markings": whole}}));
     payloads.push(json!({"entityVersion": "2.0", "markings": MARKS.map(marking)}));
-    payloads
+    let mut documents = payloads
         .iter()
         .enumerate()
         .map(|(index, payload)| envelope(&format!("desk.part{index}.entity"), payload))
-        .collect()
+        .collect::<Vec<_>>();
+    if edition.reviews_memo {
+        let review = json!({"subjectType": MEMO, "graphProperty": "evidence",
+            "keys": {"memo": "subject"}, "inputs": {}, "confirmations": {}});
+        let extensions = json!({V2_EXTENSION_SLOT: {"action": {"review": review}}});
+        let mut action = envelope("desk.review.action", &json!({"extensions": extensions}));
+        if let Some(action) = action.as_object_mut() {
+            action.insert("kind".to_owned(), json!("action"));
+        }
+        documents.push(action);
+    }
+    documents
 }
 
 fn model(edition: Edition) -> Outcome<Model> {
@@ -484,6 +503,7 @@ impl Desk {
             }
             Change::MarkCode => self.edition.marks_code = true,
             Change::MarkInterface => self.edition.marks_interface = true,
+            Change::ReviewMemo => self.edition.reviews_memo = true,
         }
         self.install()
     }
@@ -621,6 +641,15 @@ impl Desk {
         Ok(())
     }
 
+    fn write_too_fine(&mut self, tc: &TestCase) -> Outcome<()> {
+        let record = draw(tc, 0..RECORDS);
+        let read: [&[&str]; 3] = [&[], &["first"], &["first", "second"]];
+        let read = read.get(draw(tc, 0..read.len())).ok_or("read")?;
+        self.save_record(record, TOO_FINE, read)?;
+        let _counted = self.same_as_full_count()?;
+        self.save_record(record, "seed", &[])
+    }
+
     fn same_as_full_count(&mut self) -> Outcome<usize> {
         let markings = MARKS
             .map(|id| serde_json::from_value::<MarkingIr>(marking(id)))
@@ -707,7 +736,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         desk.finish_counting()?;
     }
     for _ in 0..draw(tc, 4..16_usize) {
-        match draw(tc, 0..14_u8) {
+        match draw(tc, 0..15_u8) {
             0 => desk.repeat()?,
             1 => desk.stop_inside_a_write(tc)?,
             2 => desk.reopen()?,
@@ -719,6 +748,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
             5 => desk.count_some(tc)?,
             6 => desk.finish_counting()?,
             7 | 8 => desk.release_code(tc)?,
+            9 => desk.write_too_fine(tc)?,
             _ => desk.write(tc)?,
         }
         let _counted = desk.same_as_full_count()?;

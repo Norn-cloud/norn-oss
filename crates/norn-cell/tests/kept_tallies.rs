@@ -61,23 +61,26 @@ pub(super) fn fill(store: &HostStore) -> Outcome<()> {
     Ok(())
 }
 
-fn amount(record: &ObjectRecord, property: &str, scale: Option<u8>) -> Outcome<Option<i128>> {
+type Read = Option<Option<i128>>;
+
+fn amount(record: &ObjectRecord, property: &str, scale: Option<u8>) -> Outcome<Read> {
     let Some(value) = record
         .values
         .get(property)
         .filter(|value| **value != RuntimeValue::Null)
     else {
-        return Ok(None);
+        return Ok(Some(None));
     };
     let Some(scale) = scale else {
-        return Ok(Some(i128::from(value.as_i64().ok_or("an integer")?)));
+        let value = value.as_i64().ok_or("an integer")?;
+        return Ok(Some(Some(i128::from(value))));
     };
     let value =
         Dec::parse(&value.as_decimal().ok_or("a decimal")?.to_string()).ok_or("a decimal")?;
-    let factor = 10_i128.pow(u32::from(
-        scale.checked_sub(value.scale()).ok_or("a scale")?,
-    ));
-    Ok(Some(value.mantissa().saturating_mul(factor)))
+    Ok(scale.checked_sub(value.scale()).map(|digits| {
+        let factor = 10_i128.pow(u32::from(digits));
+        Some(value.mantissa().saturating_mul(factor))
+    }))
 }
 
 fn added(total: &mut Totals, more: Totals) {
@@ -104,7 +107,7 @@ fn scanned(
     (authority, reveals): (&CallerAuthority, &[String]),
     plan: &TallyPlan,
     reads: &impl Fn(&str, &str) -> (bool, bool),
-) -> Outcome<Scanned> {
+) -> Outcome<Option<Scanned>> {
     let rows = store
         .read()
         .list_after(norn_cell::MAIN_WORLD, &plan.object_type, None, 1_000)?;
@@ -138,7 +141,10 @@ fn scanned(
         ) {
             let value = match &property {
                 Some(name) => amount(record, name, scale)?,
-                None => None,
+                None => Some(None),
+            };
+            let Some(value) = value else {
+                return Ok(None);
             };
             let one = Totals {
                 records: 1,
@@ -148,7 +154,7 @@ fn scanned(
             added(totals.entry(property).or_insert(NOTHING), one);
         }
     }
-    Ok(found)
+    Ok(Some(found))
 }
 
 fn same_totals(tally: &PermittedTally, scanned: &Scanned) -> Outcome<()> {
@@ -195,12 +201,15 @@ pub(super) fn same_as_full_scan(
         for (uncounted, withheld) in [(None, None), (Some(MEMO), None), (None, Some(PAPER))] {
             let reads = |name: &str, _: &str| (uncounted != Some(name), withheld != Some(name));
             let (authority, reveals) = caller;
-            let Some(tally) = store.permitted_tally(authority, reveals, &plan, reads)? else {
-                assert!(!filled || at >= ALWAYS_KEPT, "{plan:?} is not kept");
-                continue;
-            };
-            let scanned = scanned(store, caller, &plan, &reads)?;
-            same_totals(&tally, &scanned)?;
+            let tally = store.permitted_tally(authority, reveals, &plan, reads)?;
+            match (tally, scanned(store, caller, &plan, &reads)?) {
+                (Some(tally), Some(scanned)) => same_totals(&tally, &scanned)?,
+                (Some(_), None) => return Err("a tally of values nobody can add".into()),
+                (None, Some(_)) => {
+                    assert!(!filled || at >= ALWAYS_KEPT, "{plan:?} is not kept");
+                }
+                (None, None) => {}
+            }
         }
     }
     Ok(())
