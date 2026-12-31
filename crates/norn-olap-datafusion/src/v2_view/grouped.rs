@@ -373,6 +373,9 @@ pub fn query_kept_view(
     total: impl Fn(Option<&str>, &BTreeSet<usize>) -> Option<KeptTotal>,
 ) -> Result<ViewRows, ViewError> {
     let limit = validate_limit(view, limit)?;
+    if retention_limit == 0 {
+        return Err(ViewError::GroupLimit);
+    }
     let mut plan = Prepared::new(view)?;
     plan.properties.insert(PropertyId(KEPT_ROW.to_owned()));
     let (version, label, rows) = plan.rows(bus, bus.scope_key(), clearance, declassify)?;
