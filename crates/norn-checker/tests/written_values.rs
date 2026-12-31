@@ -1,7 +1,4 @@
-#![allow(
-    clippy::expect_used,
-    reason = "property checks over synthetic definitions"
-)]
+use std::error::Error;
 
 use norn_checker::entity_instance::{EffectiveProperty, WrittenValue, can_refuse};
 use norn_checker::v2_ext::codes::IFC_FLOW;
@@ -23,19 +20,20 @@ const LINK: &str = "/action/linkWrites/0/rule";
 
 const WORDS: [&str; 7] = ["", "a", "b", "é", "ab", "aé", "aaa"];
 
-fn field(kind: &Value, constraints: &Value) -> EffectiveProperty {
+type Made<T> = Result<T, Box<dyn Error>>;
+
+fn field(kind: &Value, constraints: &Value) -> Made<EffectiveProperty> {
     let property: Property = serde_json::from_value(json!({
         "id": "held", "type": kind, "constraints": constraints
-    }))
-    .expect("a field");
-    EffectiveProperty::from_declared_property(&property, &[])
+    }))?;
+    Ok(EffectiveProperty::from_declared_property(&property, &[]))
 }
 
-fn written(ty: &Value) -> CoreType {
-    serde_json::from_value(ty.clone()).expect("a written type")
+fn written(ty: &Value) -> Made<CoreType> {
+    Ok(serde_json::from_value(ty.clone())?)
 }
 
-fn number(mantissa: i64, scale: u8) -> RuntimeValue {
+fn number(mantissa: i64, scale: u8) -> Made<norn_ir::Decimal> {
     let sign = if mantissa < 0 { "-" } else { "" };
     let whole = mantissa.unsigned_abs();
     let text = if scale == 0 {
@@ -43,7 +41,7 @@ fn number(mantissa: i64, scale: u8) -> RuntimeValue {
     } else {
         format!("{sign}{}.{}", whole / 10, whole % 10)
     };
-    RuntimeValue::Number(norn_ir::Decimal::parse(&text).expect("a number"))
+    Ok(norn_ir::Decimal::parse(&text)?)
 }
 
 fn limit(tc: &TestCase) -> Option<i64> {
@@ -51,15 +49,16 @@ fn limit(tc: &TestCase) -> Option<i64> {
 }
 
 fn state(held: &mut Value, name: &str, value: Value) {
-    let held = held.as_object_mut().expect("named values");
-    held.insert(name.to_owned(), value);
+    if let Some(held) = held.as_object_mut() {
+        held.insert(name.to_owned(), value);
+    }
 }
 
 fn is(held: &Value, name: &str, value: impl Into<Value>) -> bool {
     held.get(name) == Some(&value.into())
 }
 
-fn draw_case(tc: &TestCase) -> (Value, Value, Value, Vec<RuntimeValue>) {
+fn draw_case(tc: &TestCase) -> Made<(Value, Value, Value, Vec<RuntimeValue>)> {
     let nullable = tc.draw(gs::booleans());
     let optional = tc.draw(gs::booleans());
     let mut constraints = json!({"nullable": nullable});
@@ -92,31 +91,29 @@ fn draw_case(tc: &TestCase) -> (Value, Value, Value, Vec<RuntimeValue>) {
             }
             kind
         };
-        let literal = |mantissa| match number(mantissa, scale) {
-            RuntimeValue::Number(number) => number.canonical(),
-            other => format!("{other:?}"),
-        };
         let ty = if scale == 0 && tc.draw(gs::booleans()) {
             json!({"kind": "int", "lo": lo, "hi": hi})
         } else {
-            json!({"kind": "decimal", "scale": scale, "lo": literal(lo), "hi": literal(hi)})
+            let [lo, hi] = [number(lo, scale)?, number(hi, scale)?].map(|end| end.canonical());
+            json!({"kind": "decimal", "scale": scale, "lo": lo, "hi": hi})
         };
-        (kind, ty, (lo..=hi).map(|at| number(at, scale)).collect())
+        let values = (lo..=hi).map(|at| number(at, scale).map(RuntimeValue::Number));
+        (kind, ty, values.collect::<Made<Vec<_>>>()?)
     };
     if optional {
         ty = json!({"kind": "option", "inner": ty});
         values.push(RuntimeValue::Null);
     }
-    (kind, constraints, ty, values)
+    Ok((kind, constraints, ty, values))
 }
 
-fn the_answer_covers_every_value(tc: &TestCase) {
-    let (kind, constraints, ty, values) = draw_case(tc);
-    let held = field(&kind, &constraints);
+fn the_answer_covers_every_value(tc: &TestCase) -> Made<()> {
+    let (kind, constraints, ty, values) = draw_case(tc)?;
+    let held = field(&kind, &constraints)?;
     let refused = values
         .iter()
         .any(|value| held.check_runtime_value(value).is_err());
-    let can = can_refuse([&held], None, &WrittenValue::calculated(&written(&ty)));
+    let can = can_refuse([&held], None, &WrittenValue::calculated(&written(&ty)?));
     let given = format!("{kind} {constraints} {ty}");
     assert!(can || !refused, "{given}");
     let exact = !(is(&kind, "kind", "integer") && ty.to_string().contains("decimal"));
@@ -124,11 +121,14 @@ fn the_answer_covers_every_value(tc: &TestCase) {
     if exact && !rescaled {
         assert_eq!(can, refused, "{given}");
     }
+    Ok(())
 }
 
 #[test]
 fn a_field_that_can_refuse_nothing_takes_every_value_of_the_type() {
-    hegel(1000, |tc| the_answer_covers_every_value(&tc));
+    hegel(1000, |tc| {
+        the_answer_covers_every_value(&tc).expect("a drawn case");
+    });
 }
 
 fn slice() -> Value {
@@ -184,7 +184,7 @@ fn findings(objects: &[Value], effects: &Value, others: &[ArtifactEnvelope]) -> 
             {"mode": "pin", "name": "t", "objectType": TARGET}
         ]}
     });
-    for (name, held) in effects.as_object().expect("effects by name") {
+    for (name, held) in effects.as_object().into_iter().flatten() {
         state(&mut action, name, held.clone());
     }
     let markings = json!([{
@@ -232,28 +232,28 @@ fn writes(ty: &Value) -> Value {
     }]})
 }
 
-fn a_copy_is_named_exactly_when_the_field_can_refuse_it(tc: &TestCase) {
-    let (kind, constraints, ty, _) = draw_case(tc);
+fn a_copy_is_named_exactly_when_the_field_can_refuse_it(tc: &TestCase) -> Made<()> {
+    let (kind, constraints, ty, _) = draw_case(tc)?;
     let marked = tc.draw(gs::booleans());
     let nullable = is(&constraints, "nullable", true);
-    let mut fields = vec![field(&kind, &constraints)];
+    let mut fields = vec![field(&kind, &constraints)?];
     let mut objects = vec![
         object(SOURCE, "from", &kind, &json!({"nullable": true}), marked),
         object(TARGET, "held", &kind, &constraints, true),
     ];
     if tc.draw(gs::booleans()) {
-        let (other, drawn, _, _) = draw_case(tc);
+        let (other, drawn, _, _) = draw_case(tc)?;
         let same = is(&other, "kind", "text") == is(&kind, "kind", "text");
         let mut constraints = if same { drawn } else { constraints };
         if !nullable {
             state(&mut constraints, "nullable", json!(false));
         }
-        fields.push(field(&kind, &constraints));
+        fields.push(field(&kind, &constraints)?);
         let mut narrow = object(NARROW, "held", &kind, &constraints, true);
         state(&mut narrow, "extends", json!(TARGET));
         objects.push(narrow);
     }
-    let written = written(&ty);
+    let written = written(&ty)?;
     let refuses = fields
         .iter()
         .any(|held| can_refuse([held], None, &WrittenValue::calculated(&written)));
@@ -265,12 +265,13 @@ fn a_copy_is_named_exactly_when_the_field_can_refuse_it(tc: &TestCase) {
             assert!(finding.contains(named), "{named} {given}");
         }
     }
+    Ok(())
 }
 
 #[test]
 fn the_check_names_the_action_the_source_and_the_field_of_a_copy_that_can_be_refused() {
     hegel(1000, |tc| {
-        a_copy_is_named_exactly_when_the_field_can_refuse_it(&tc);
+        a_copy_is_named_exactly_when_the_field_can_refuse_it(&tc).expect("a drawn case");
     });
 }
 
@@ -350,7 +351,7 @@ fn acting(id: &str, effects: &Value) -> ArtifactEnvelope {
         {"mode": "pin", "name": "t", "objectType": TARGET}
     ]}});
     let mut form = json!({});
-    for (name, held) in effects.as_object().expect("effects by name") {
+    for (name, held) in effects.as_object().into_iter().flatten() {
         let on_the_form = name == "unique" || name == "noOverlap";
         let place = if on_the_form { &mut form } else { &mut action };
         state(place, name, held.clone());
@@ -861,12 +862,9 @@ fn a_text_without_a_stated_length_takes_what_the_store_takes() {
     ];
     check_property(lengths, |(stated, longest, refuses)| {
         let limits = stated.map_or_else(|| json!({}), |most| json!({"maxLength": most}));
-        let held = field(&kind, &limits);
-        let can = can_refuse(
-            [&held],
-            None,
-            &WrittenValue::calculated(&written(&text_of(longest))),
-        );
+        let held = field(&kind, &limits).expect("a field");
+        let written = written(&text_of(longest)).expect("a written type");
+        let can = can_refuse([&held], None, &WrittenValue::calculated(&written));
         assert_eq!(can, refuses, "{stated:?} {longest}");
         let text = RuntimeValue::String("a".repeat(usize::try_from(longest).expect("a length")));
         let bounds = norn_ir::ResourceLimitProfile::norn_limits_v1().value_limits();

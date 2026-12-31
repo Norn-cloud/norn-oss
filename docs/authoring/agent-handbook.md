@@ -48,7 +48,7 @@ Four findings refuse a new definition. `v2.ifc.flow` names an action or view tha
 
 `v2.ifc.flow` also names an action if a marked value can decide whether it saves anything:
 
-- The value is written to a status, a key, a field that an access rule, a review or a `unique` or `noOverlap` rule reads, or a field whose type, form or limits don't take every value the rule can give. Write only values the field always takes. A copy is fine if the field has the same limits, or takes every value of the type the source is read as.
+- The value is written to a status, a key, a field that an access rule, a review or a `unique` or `noOverlap` rule reads, or a field whose type, form or limits don't take every value the rule can give. Write only values the field always takes. A copy is fine if the field has the same type and limits, or takes every value of the type the source is read as.
 - The value decides the target of a link. Use a record that the action binds.
 - A rule reads the value as a type that doesn't hold everything the field can store, or as always present behind a link that can be missing. Read it as the type of its field, and as optional behind such a link. A stored timestamp always counts as readable.
 - The action changes a marked status of a saved record. Mark the whole type instead.

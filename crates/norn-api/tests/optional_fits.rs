@@ -340,6 +340,7 @@ fn both_answer_alike(olds: [(i64, &str); 2]) -> Result<Vec<String>, Failure> {
                         let ids = BTreeMap::from([("case", case.key.clone())]);
                         let told = yard.ask(&asked, (cleared, false), (&case, &ids))?;
                         let told = told.as_deref();
+                        let is_split = told.is_some_and(|told| told.starts_with("prepared "));
                         let is_right = if counts && !(alone && cleared) {
                             told == Some(UNCLEARED)
                         } else if part == Part::Unique {
@@ -349,7 +350,7 @@ fn both_answer_alike(olds: [(i64, &str); 2]) -> Result<Vec<String>, Failure> {
                         } else {
                             told.is_some() == part.refuses(end, at == 1) && told != Some(UNCLEARED)
                         };
-                        if !is_right {
+                        if is_split || !is_right {
                             wrong.push(format!("{label} {cleared} {end} {old:?} {told:?}"));
                         }
                     }
