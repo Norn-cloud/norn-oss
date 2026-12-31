@@ -1267,6 +1267,22 @@ mod tests {
         Ok(())
     }
 
+    fn starts_above_the_limit(
+        directory: &tempfile::TempDir,
+        installed: &[Value],
+        told: &BTreeSet<String>,
+    ) -> Test {
+        let mut runtime = said(opened(directory, &[])?)?;
+        runtime.changes = crate::change_lock::ChangeLock::at_most(1);
+        let mut same_size = installed.to_vec();
+        *found(&mut same_size, "depot.Note.entity", "/version")? = json!("1.0.1");
+        for artifacts in [installed, same_size.as_slice()] {
+            runtime = said(runtime.apply_startup_pack(&raw(artifacts)?))?;
+            assert_eq!(&BTreeSet::from_iter(runtime.marked_parts()), told);
+        }
+        Ok(())
+    }
+
     fn starts_and_refuses(marked: [bool; 4], copied: bool) -> Test {
         let any = marked.contains(&true);
         let directory = tempfile::tempdir()?;
@@ -1324,6 +1340,7 @@ mod tests {
             "{told:?}"
         );
         drop(runtime);
+        starts_above_the_limit(&directory, &with_another, &told)?;
         let mut only_the_type = stored;
         *found(&mut only_the_type, "depot.Mandate.entity", "/version")? = json!("1.0.2");
         let runtime = said(opened(&directory, &only_the_type)?)?;

@@ -408,6 +408,7 @@ pub fn admit_submission(
     admitted.map_err(|refusal| match refusal {
         KernelRefusal::Refused(findings) => refused(placed(&findings, &tenant)),
         KernelRefusal::Invalid(detail) => unservable(detail),
+        KernelRefusal::TooLarge(limit) => crate::cell_definitions::set_too_large(limit),
     })
 }
 
@@ -495,7 +496,7 @@ fn receipt<E: SqlEngine>(
 #[doc = " `cell.provision_conflict` (409) when the engine already holds a cell"]
 #[doc = " provisioned from something else; `host.error` (500) for a storage failure,"]
 #[doc = " which leaves the engine as it was."]
-#[utoipa::path(post, path = "/v1/cell:provision", params(ScopeQuery), request_body = ProvisionRequest, responses((status = 200, description = "The cell was provisioned, or already holds exactly this submission.", body = ProvisionReceipt), (status = 400, description = "The request was refused as invalid, or carries an artifact in a reserved namespace.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied.", body = Refusal), (status = 405, description = "The request was refused: the route takes POST.", body = Refusal), (status = 409, description = "The request was refused: the cell holds other definitions, or the submission names another trusted base.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused: the definitions are not admissible.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused: the scope's stored cell cannot be opened, or a change of definitions is still being checked (`defs.busy`, retryable).", body = Refusal)))]
+#[utoipa::path(post, path = "/v1/cell:provision", params(ScopeQuery), request_body = ProvisionRequest, responses((status = 200, description = "The cell was provisioned, or already holds exactly this submission.", body = ProvisionReceipt), (status = 400, description = "The request was refused as invalid, or carries an artifact in a reserved namespace.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied.", body = Refusal), (status = 405, description = "The request was refused: the route takes POST.", body = Refusal), (status = 409, description = "The request was refused: the cell holds other definitions, or the submission names another trusted base.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound, or the installed definitions together would be too large (`defs.set_too_large`).", body = Refusal), (status = 422, description = "The request was refused: the definitions are not admissible.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused: the scope's stored cell cannot be opened, or a change of definitions is still being checked (`defs.busy`, retryable).", body = Refusal)))]
 pub fn provision_cell<E: SqlEngine>(
     engine: E,
     scope: &CellScope,

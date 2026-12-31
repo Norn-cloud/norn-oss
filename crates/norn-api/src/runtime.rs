@@ -3,6 +3,8 @@ mod activity;
 mod changes;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
+#[cfg(all(test, feature = "native"))]
+mod set_limit;
 mod shown;
 mod startup;
 pub mod timers;
@@ -190,6 +192,7 @@ fn decode_base_artifacts(
 
 fn kernel_refusal_to_refusal(refusal: KernelRefusal) -> Refusal {
     match refusal {
+        KernelRefusal::TooLarge(limit) => crate::cell_definitions::set_too_large(limit),
         KernelRefusal::Refused(findings) => {
             let mut out = Refusal::new(
                 StatusCode::UNPROCESSABLE_ENTITY,

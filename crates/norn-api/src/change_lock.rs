@@ -7,10 +7,23 @@ struct State {
     waiting: bool,
 }
 
-#[derive(Debug, Default)]
+const INSTALLED_SET_BYTES: usize = 10 << 20;
+
+#[derive(Debug)]
 pub struct ChangeLock {
     state: Mutex<State>,
     freed: Condvar,
+    set_bytes: usize,
+}
+
+impl Default for ChangeLock {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            freed: Condvar::default(),
+            set_bytes: INSTALLED_SET_BYTES,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -24,7 +37,21 @@ impl Drop for Turn<'_> {
     }
 }
 
+impl Turn<'_> {
+    pub(crate) const fn set_bytes(&self) -> usize {
+        self.0.set_bytes
+    }
+}
+
 impl ChangeLock {
+    #[cfg(test)]
+    pub(crate) fn at_most(set_bytes: usize) -> Self {
+        Self {
+            set_bytes,
+            ..Self::default()
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
