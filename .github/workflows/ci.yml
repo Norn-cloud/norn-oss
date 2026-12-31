@@ -2141,8 +2141,8 @@ jobs:
           lscpu > samples/cpu
           sudo apt-get update -qq
           sudo apt-get install -y linux-tools-generic
-          find /usr/lib/linux-tools -type f -name perf | sort -V | tail -1 > perf-path
-          test -x "$(cat perf-path)"
+          find -L /usr/lib/linux-tools -type f -name perf | sort -V | tail -1 > perf-path
+          "$(cat perf-path)" version
       - if: matrix.workload == 'rule'
         run: |
           cargo build --release --locked -p norn-core --example core_measure
