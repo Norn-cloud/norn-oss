@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use norn_ir::{PropertyId, RuntimeValue, TransitionId};
 
 use crate::cell_host::JsonObject;
@@ -13,7 +15,7 @@ pub(super) fn transitions<X>(
     policy: &V2Policy,
     call: &ActionCall<'_>,
     row: &Bound,
-    after: &mut JsonObject,
+    (after, written): (&mut JsonObject, Option<&BTreeSet<String>>),
 ) -> Result<Vec<FactEvent>, Refused<X>> {
     let local = call.action.action_id.rsplit('.').next().unwrap_or_default();
     let mut events = Vec::new();
@@ -31,7 +33,11 @@ pub(super) fn transitions<X>(
                 &format!("{property} cannot move to {}", to.unwrap_or("null")),
             )
         };
-        let from = state(row.state.values.as_ref(), property);
+        if written.is_none_or(|written| written.contains(property)) {
+            row.state.decides(property);
+            row.state.settles(property);
+        }
+        let from = state(row.state.carried(), property);
         let unset = after
             .get(property)
             .is_none_or(|value| *value == RuntimeValue::Null);

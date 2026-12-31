@@ -139,7 +139,25 @@ impl<'a> Gate<'a> {
         if row.mode == BindingMode::Produce {
             return Ok(());
         }
-        self.admit(&row.name, &row.key, row.state.values.as_ref())
+        self.admit(&row.name, &row.key, self.judged(row))
+    }
+
+    pub(super) fn reads(&self, target: &FactKey) -> Option<BTreeSet<String>> {
+        self.authorizer.judged_fields(None, &target.object_type)
+    }
+
+    pub(super) fn judged<'b>(&self, row: &'b Bound) -> Option<&'b JsonObject> {
+        if self.primary == Some(row.name.as_str()) {
+            self.acted_on(row)
+        } else {
+            row.state.judged(self.reads(&row.key))
+        }
+    }
+
+    pub(super) fn acted_on<'b>(&self, row: &'b Bound) -> Option<&'b JsonObject> {
+        let action = Some(self.call.action);
+        let fields = self.authorizer.judged_fields(action, &row.key.object_type);
+        row.state.judged(fields)
     }
 
     pub(super) fn admit_created<'b, X>(
@@ -149,7 +167,7 @@ impl<'a> Gate<'a> {
         bound
             .into_iter()
             .filter(|row| row.state.exists() && row.mode == BindingMode::Produce)
-            .try_for_each(|row| self.admit(&row.name, &row.key, row.state.values.as_ref()))
+            .try_for_each(|row| self.admit(&row.name, &row.key, self.judged(row)))
     }
 
     pub(super) fn admit_creator<X>(&self, target: &FactKey) -> Result<(), Refused<X>> {
@@ -253,7 +271,7 @@ fn bind<H: CellHost + ?Sized>(
         crate::check_fact_key_identity(&key).map_err(|error| {
             ActionRefusal::Decision(crate::decision_commit::DecisionRefusal::from_commit(error))
         })?;
-        let state = host.load(&key).map_err(super::super::host_failure)?;
+        let state = host.load(&key).map_err(super::super::host_failure)?.into();
         let row = Bound {
             name: binding.name.clone(),
             mode: binding.mode,
@@ -428,11 +446,10 @@ pub(super) fn record<X>(
     delta: &ClaimDelta,
 ) -> Result<ActionCallRecord, Refused<X>> {
     let row = bound.get(trigger).ok_or_else(|| invalid("$ids"))?;
-    let status = |values: Option<&JsonObject>| match values.and_then(|v| v.get("status")) {
+    let from = match row.state.carried().and_then(|held| held.get("status")) {
         Some(RuntimeValue::String(text)) => text.clone(),
         Some(_) | None => String::new(),
     };
-    let from = status(row.state.values.as_ref());
     let to = decl
         .writes
         .iter()
@@ -617,7 +634,7 @@ fn allocate_series_slots<H: CellHost + ?Sized>(
             name: binding.name.clone(),
             mode: binding.mode,
             key: alloc.candidate.target.clone(),
-            state: alloc.candidate.target_state.clone(),
+            state: alloc.candidate.target_state.clone().into(),
         };
         if let Some(slot) = slots.get_mut(index) {
             *slot = Some(row);
@@ -685,7 +702,7 @@ fn bind_one<H: CellHost + ?Sized>(
     crate::check_fact_key_identity(&key).map_err(|error| {
         ActionRefusal::Decision(crate::decision_commit::DecisionRefusal::from_commit(error))
     })?;
-    let state = host.load(&key).map_err(super::super::host_failure)?;
+    let state = host.load(&key).map_err(super::super::host_failure)?.into();
     let row = Bound {
         name: binding.name.clone(),
         mode: binding.mode,
@@ -1327,7 +1344,8 @@ mod tests {
             state: FactState {
                 version: FactVersion(1),
                 values: Some(BTreeMap::new()),
-            },
+            }
+            .into(),
         };
         let mut policy = V2Policy::default();
         policy.markings.push(marking);
@@ -1370,7 +1388,7 @@ mod tests {
                         name: "order".to_owned(),
                         mode,
                         key: key.clone(),
-                        state: FactState::default(),
+                        state: FactState::default().into(),
                     };
                     let read = ClaimRead {
                         claim: norn_ir::v2::claims::ClaimRef {

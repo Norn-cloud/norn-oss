@@ -13,7 +13,7 @@ const FALLBACK: i64 = 7;
 const MOST: i64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Rule {
+pub(super) enum Rule {
     Presence,
     Nested,
     Compared,
@@ -23,7 +23,7 @@ enum Rule {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Written {
+pub(super) enum Written {
     Fixed(Option<i64>),
     Always,
     Kept,
@@ -217,7 +217,7 @@ fn calculation(written: Written) -> (Value, Value) {
     }
 }
 
-fn definitions(
+pub(super) fn definitions(
     rule: Option<Rule>,
     written: Written,
     (marked, seen): (bool, bool),
@@ -248,7 +248,7 @@ fn definitions(
     Ok(documents)
 }
 
-fn admitted(documents: &[Value]) -> Result<bool, Failure> {
+pub(super) fn admitted(documents: &[Value]) -> Result<bool, Failure> {
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(json!(documents))?;
     Ok(norn_api::kernel_set::admit_kernel_set(&artifacts).is_ok())
 }

@@ -13,7 +13,7 @@ use norn_kernel::authz::{
 
 use crate::access_schema::{AccessSchemas, RulesOnce, ScalarAttributes};
 use crate::actions::timers::primary_binding;
-use crate::declared_reads::{ReadCaller, has_read_or_slice_action, row_attributes};
+use crate::declared_reads::{ReadCaller, has_read_or_slice_action, named_fields, row_attributes};
 
 pub(super) type ScopedReads = BTreeMap<String, Vec<AccessRule>>;
 
@@ -41,6 +41,7 @@ struct CompiledActionPolicy {
     standing: Arc<ActionPdp>,
     confined: Option<Arc<ActionPdp>>,
     row_scoped: BTreeSet<String>,
+    named_fields: BTreeMap<String, BTreeSet<String>>,
     attributes: Arc<ScalarAttributes>,
     action_ids: BTreeSet<String>,
 }
@@ -212,6 +213,11 @@ impl DeclaredActions {
             .is_none_or(|compiled| compiled.row_scoped.contains(action_id))
     }
 
+    pub(super) fn named_fields(&self, action: &ActionRoot) -> Option<BTreeSet<String>> {
+        let policy = self.by_artifact.get(&action.access.as_ref()?.artifact_id)?;
+        policy.named_fields.get(&action.action_id).cloned()
+    }
+
     pub(super) fn permits(
         &self,
         caller: &ReadCaller<'_>,
@@ -376,6 +382,12 @@ fn compile_policy_artifact(
         .scoped_rules()
         .flat_map(|rule| rule.actions.iter().cloned())
         .collect();
+    let listed = access.generic_rules.is_empty().then_some(&action_ids);
+    let fields = listed.into_iter().flatten().filter_map(|id| {
+        let rules = access.rules.iter().filter(|rule| rule.actions.contains(id));
+        Some((id.clone(), named_fields(rules)?))
+    });
+    let fields: BTreeMap<_, _> = fields.collect();
     for rule in &mut access.rules {
         rule.all_of.retain(|condition| !condition.reads_row());
     }
@@ -385,6 +397,7 @@ fn compile_policy_artifact(
         standing,
         confined,
         row_scoped,
+        named_fields: fields,
         attributes,
         action_ids,
     })
@@ -528,6 +541,12 @@ mod tests {
                         access.clone(),
                     )
                     .ok_or_else(|| format!("{read} {first} {second}"))?;
+                    let chosen = first | second;
+                    let names = ["company", "asked_by"].into_iter().enumerate();
+                    let names = names.filter(|(at, _)| chosen & (1 << at) != 0);
+                    let named: BTreeSet<_> = names.map(|(_, name)| name.to_owned()).collect();
+                    let fields = compiled.named_fields.get("floor.approve");
+                    assert_eq!(fields, Some(&named));
                     let mut standing = access.clone();
                     for rule in &mut standing.rules {
                         rule.all_of.retain(|condition| !condition.reads_row());

@@ -594,6 +594,16 @@ impl World {
     ) -> (Vec<ImplicitRead>, Vec<(String, LabelSet)>) {
         let created = created_records::covered(self, payload, action);
         let (mut out, mut laws) = (Vec::new(), BTreeMap::<String, LabelSet>::new());
+        for (law, label) in self.compared_fields(action, writes) {
+            if !self.catalog.flows_to(&label, &LabelSet::default()) {
+                let entry = laws.entry(law).or_default();
+                *entry = self.catalog.join(entry, &label);
+            }
+            out.push(ImplicitRead {
+                guard: ValueId::from_raw(0),
+                label: LabelExpr::Static { label },
+            });
+        }
         for governing in self.governing_laws(action, writes) {
             if !governing.decides {
                 continue;
@@ -636,6 +646,54 @@ impl World {
             }
         }
         (out, laws.into_iter().collect())
+    }
+
+    fn compared_fields(
+        &self,
+        action: &Value,
+        writes: &law_flow::Writes,
+    ) -> Vec<(String, LabelSet)> {
+        let bindings = array(at(action, "/contract/bindings"));
+        let existing: BTreeMap<&str, &str> = bindings
+            .iter()
+            .filter(|binding| at(binding, "/mode").as_str() != Some("produce"))
+            .filter_map(|binding| {
+                let name = at(binding, "/name").as_str()?;
+                Some((name, at(binding, "/objectType").as_str()?))
+            })
+            .collect();
+        let target = |from: &str, link: &str| {
+            let from = ObjectTypeName(from.to_owned());
+            self.rules.link_target(&from, link).map(str::to_owned)
+        };
+        let changed: Vec<(&str, &str)> = writes
+            .keys()
+            .filter_map(|(binding, property)| {
+                Some((*existing.get(binding.as_str())?, property.as_str()))
+            })
+            .collect();
+        let mut found = Vec::new();
+        if changed.is_empty() {
+            return found;
+        }
+        for (owner, laws) in &self.governed {
+            for law in laws.iter().filter_map(|law| law.decoded.as_ref()) {
+                let reads = law_flow::linked_reads(&law.payload.program, owner, &target);
+                for (path, end) in reads {
+                    let property = path.property.as_str();
+                    for (object_type, _) in changed.iter().filter(|(object_type, name)| {
+                        *name == property && end.as_ref().is_none_or(|end| end == object_type)
+                    }) {
+                        let label = end
+                            .as_ref()
+                            .and_then(|_| self.sink(object_type, property).ok())
+                            .unwrap_or_else(|| self.every.clone());
+                        found.push((law.payload.rule_id.clone(), label));
+                    }
+                }
+            }
+        }
+        found
     }
 
     fn governing_laws<'a>(
