@@ -368,7 +368,7 @@ fn a_checked_change_is_asked_again(name: &str, again: Again) -> Test {
         let turn = said(f.cell.definition_turn())?;
         said(with_actor(Some(&f.owner), || {
             let (host, now) = (&f.cell.host, f.cell.clock_ms());
-            check_change(host, &f.scope, Some("casey"), &body, now, &turn)
+            check_change(host, &f.scope, Some(&f.owner.user_id), &body, now, &turn)
         }))?
     };
     match again.meanwhile {
@@ -379,7 +379,7 @@ fn a_checked_change_is_asked_again(name: &str, again: Again) -> Test {
         }
     }
     let before = f.active()?;
-    let member = LocalActor::new("robin", vec!["member".to_owned()]).attested();
+    let member = LocalActor::new("test-member", vec!["member".to_owned()]).attested();
     let actor = if again.allowed { &f.owner } else { &member };
     let told = with_actor(Some(actor), || {
         let (host, now) = (&f.cell.host, f.cell.clock_ms());
