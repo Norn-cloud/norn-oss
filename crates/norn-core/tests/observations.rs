@@ -36,6 +36,10 @@ fn check_reports(core: &AdmittedCore, rows: &[ValidatedInputs], expected: &[Eval
     let mut scratch = EvalScratch::new();
     let bound = core.bind_proven_elision();
     for (data, report) in rows.iter().zip(expected) {
+        assert_eq!(
+            &super::eval_reference(core, data, u64::MAX).unwrap(),
+            report
+        );
         assert_eq!(&eval(core, data).unwrap(), report);
         assert_eq!(
             &eval_with_scratch(core, data, &mut scratch).unwrap(),
@@ -195,6 +199,12 @@ fn missing_values_and_presence_probes_have_separate_masks() {
                 paths.reads.insert(row(&format!("field{id:03}")));
             }
         }
+        let attempted = (2_u64..=258)
+            .step_by(2)
+            .chain([261, 264, 267, 270])
+            .find(|charge| *charge > limit)
+            .unwrap_or(270);
+        assert_eq!(report.fuel_used, attempted);
         assert_eq!(report.executed_reads, paths);
         assert_eq!(
             report.exit,
@@ -269,6 +279,32 @@ fn matching_keeps_failed_guard_reads_and_only_entered_bodies() {
                 Collect => 12,
             }
         );
+        let charges: &[u64] = match policy {
+            First => &[2, 4, 5, 7, 8, 10],
+            Unique => &[2, 4, 5, 6, 8],
+            Collect => &[2, 6, 7, 9, 10, 12],
+        };
+        for limit in 0..report.fuel_used {
+            let partial = eval_with_budget(&core, &data, limit).unwrap();
+            let mut observed = Footprint::default();
+            if limit >= 2 {
+                observed.reads.insert(row("probe"));
+            }
+            if (policy == First && limit >= 7) || (policy == Collect && limit >= 9) {
+                observed.reads.insert(row("guard"));
+            }
+            assert_eq!(partial.executed_reads, observed);
+            assert_eq!(
+                partial.fuel_used,
+                *charges.iter().find(|cost| **cost > limit).unwrap()
+            );
+            assert_eq!(partial.exit, EvalExit::OutOfFuel);
+        }
+        check_reports(
+            &core,
+            std::slice::from_ref(&data),
+            std::slice::from_ref(&report),
+        );
         let value = Value::Bool(true);
         assert_eq!(
             report.exit,
@@ -278,5 +314,149 @@ fn matching_keeps_failed_guard_reads_and_only_entered_bodies() {
                 value
             })
         );
+    });
+}
+
+#[test]
+fn complete_observations_require_both_components() {
+    super::super::check_property(
+        [("a", false), ("b", false), ("a", true), ("b", true)],
+        |(probe, reverse)| {
+            let mut lets = vec![
+                read(7, "a", CoreType::Bool),
+                bind(3, CoreType::Bool, Op::Exists { path: row(probe) }),
+            ];
+            if reverse {
+                lets.reverse();
+            }
+            let program = source(lets);
+            for budget in 0..=4 {
+                let core = admit_core(program.clone(), &env(budget)).unwrap();
+                let mut batch = Vec::new();
+                let mut expected = Vec::new();
+                for lane in 0..8 {
+                    let a = lane % 2 == 0;
+                    let b = lane < 4;
+                    let mut values = BTreeMap::from([(row("a"), Value::Bool(a))]);
+                    if b {
+                        values.insert(row("b"), Value::Bool(false));
+                    }
+                    let data = ValidatedInputs::new(&core, vec![], values).unwrap();
+                    let mut paths = Footprint::default();
+                    if budget >= if reverse { 4 } else { 2 } {
+                        paths.reads.insert(row("a"));
+                    }
+                    if budget >= if reverse { 2 } else { 4 } {
+                        paths.exists.insert(row(probe));
+                    }
+                    let report = eval(&core, &data).unwrap();
+                    assert_eq!(report.fuel_used, if budget < 2 { 2 } else { 4 });
+                    assert_eq!(report.executed_reads, paths);
+                    assert_eq!(
+                        report.exit,
+                        if budget < 4 {
+                            EvalExit::OutOfFuel
+                        } else {
+                            EvalExit::Value(Value::Bool(if reverse {
+                                a
+                            } else {
+                                probe == "a" || b
+                            }))
+                        }
+                    );
+                    batch.push(data);
+                    expected.push(report);
+                }
+                check_reports(&core, &batch, &expected);
+            }
+        },
+    );
+}
+
+#[test]
+fn overflow_in_a_branch_stops_before_the_merge() {
+    let wide = int(i64::MIN, i64::MAX);
+    let add = block(vec![
+        read(21, "x", wide.clone()),
+        read(17, "y", wide.clone()),
+        bind(12, wide.clone(), bin(BinOp::Add, v(21), v(17))),
+    ]);
+    let other = block(vec![read(5, "z", wide.clone())]);
+    let program = source(vec![
+        read(9, "take", CoreType::Bool),
+        bind(2, wide, ite(v(9), add, other)),
+        read(8, "after", CoreType::Bool),
+    ]);
+    let core = admit_core(program, &env(16)).unwrap();
+    super::super::check_property([true, false], |all_trap| {
+        let mut batch = Vec::new();
+        let mut expected = Vec::new();
+        for lane in 0..65 {
+            let take = all_trap || lane % 3 != 0;
+            let over = all_trap || lane % 2 == 0;
+            let data = ValidatedInputs::new(
+                &core,
+                vec![],
+                BTreeMap::from([
+                    (row("take"), Value::Bool(take)),
+                    (row("x"), Value::Int(if over { i64::MAX } else { 0 })),
+                    (row("y"), Value::Int(1)),
+                    (row("z"), Value::Int(2)),
+                    (row("after"), Value::Bool(over)),
+                ]),
+            )
+            .unwrap();
+            let mut paths = Footprint::default();
+            paths.reads.insert(row("take"));
+            if take {
+                paths.reads.extend([row("x"), row("y")]);
+            } else {
+                paths.reads.insert(row("z"));
+            }
+            let report = eval(&core, &data).unwrap();
+            if take && over {
+                assert_eq!(
+                    report.exit,
+                    EvalExit::Trap(TrapSite {
+                        at: v(12),
+                        kind: TrapKind::Overflow
+                    })
+                );
+                assert_eq!(report.fuel_used, 10);
+            } else {
+                paths.reads.insert(row("after"));
+                assert_eq!(report.exit, EvalExit::Value(Value::Bool(over)));
+                assert_eq!(report.fuel_used, if take { 12 } else { 8 });
+            }
+            assert_eq!(report.executed_reads, paths);
+            expected.push(report);
+            batch.push(data);
+        }
+        check_reports(&core, &batch, &expected);
+    });
+}
+
+#[test]
+fn path_indices_retain_their_values_across_words() {
+    super::super::check_property([63_u32, 64, 127, 128], |last| {
+        let mut values = BTreeMap::new();
+        let mut paths = Footprint::default();
+        let mut lets = Vec::new();
+        for id in 0..=last {
+            let name = format!("field{id:03}");
+            lets.push(read(id, &name, int(0, 128)));
+            values.insert(row(&name), Value::Int(i64::from(id)));
+            paths.reads.insert(row(&name));
+        }
+        let core = admit_core(source(lets), &env(300)).unwrap();
+        let data = ValidatedInputs::new(&core, vec![], values).unwrap();
+        let report = eval(&core, &data).unwrap();
+        assert_eq!(report.exit, EvalExit::Value(Value::Int(i64::from(last))));
+        assert_eq!(report.executed_reads, paths);
+        assert_eq!(
+            report.fuel_used,
+            u64::from(last).saturating_add(1).saturating_mul(2)
+        );
+        check_reports(&core, &vec![data; 8], &vec![report; 8]);
     });
 }
