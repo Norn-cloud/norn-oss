@@ -937,7 +937,7 @@ style.PerfRoofline("kpi_incremental_tenant_ram") {
 
 style.PerfRoofline("kpi_sqlite_growth_per_commit") {
     title = "SQLite database storage growth per commit"
-    statement = "Packing history, journal, receipt, markings, versions, action rows, and sight cuts DB growth ~5x-10x (measured 3,793-3,936 B/commit spans 6 tables, not just _norn_fact_values)."
+    statement = "Packing history, journal, receipt, markings, versions, action rows, and sight cuts DB growth ~5x-10x (measured 3,793-3,936 B/commit spans 6 tables, not just the record history). Ceilings for the layout that keeps saved versions as references to the journal, all tables and indexes, per save of an action: 3,480 B narrow create, 3,260 B narrow edit, 7,880 B wide create, 4,680 B wide edit."
     kpi_group = "storage"
     gate = "exact"
     tolerance = 0.01
@@ -948,7 +948,7 @@ style.PerfRoofline("kpi_sqlite_growth_per_commit") {
     physical_floor = "200-550 B (coalesced binary commit frame + 32B hash + live-state projection)"
     report_path = "live.usedBytesPerCommit"
     direction = "lower_is_better"
-    disposable_repr = "Full JSON snapshots across _norn_fact_values, journal, receipt, markings, versions, action rows, and sight + 64B hex hashes"
+    disposable_repr = "Values repeated across journal, receipt, markings, action rows and sight + 64B hex hashes"
     proof_shield = "Verus lossless binary round-trip + canonical hash parity + delta replay equivalence"
     status = "target"
     scope = [ref.component("cell"), ref.component("canonical")]
@@ -967,7 +967,7 @@ style.PerfRoofline("kpi_write_io_amplification") {
     physical_floor = "4,120 B/commit unbatched 4 KiB WAL floor; < 4 KiB/commit amortized when grouped"
     report_path = "live.writePhaseIO.write_bytes"
     direction = "lower_is_better"
-    disposable_repr = "Redundant _norn_fact_values indexes + full JSON snapshot writes on 1-field edits + unbatched WAL syncs"
+    disposable_repr = "Index pages of six tables written per save + unbatched WAL syncs"
     proof_shield = "SQLite WAL crash/reopen DST + lossless state/history replay equivalence"
     status = "target"
     scope = [ref.component("cell")]
@@ -1439,20 +1439,19 @@ style.LoopClosure("loop_r2_verification_plan") {
 }
 
 style.LoopClosure("loop_r3_resolve_call") {
-    title = "R3: Single pre-binding resolve_call kernel and tombstone-preserving snapshots"
-    statement = "Route native commit, preflight, WASM decider, and CAS recovery through one resolve_call backed by Verus-checked replay semantics, tombstone-preserving snapshots, and unified approval checks."
+    title = "R3: Single pre-binding resolve_call kernel"
+    statement = "Route native commit, preflight, WASM decider, and CAS recovery through one resolve_call backed by Verus-checked replay semantics and unified approval checks."
     loops = ["L02", "L04", "L06"]
     target_properties = [
         "Single pre-binding resolve_call entrypoint shared across native commit, preflight, WASM decider, and CAS retry",
-        "Tombstone-preserving snapshots across native and WASM with receipt-versioned replay disclosure",
+        "Receipt-versioned replay disclosure across native and WASM",
         "Single canonical WASM commit path with native-to-WASM parity"
     ]
     sealed_witness = "ResolvedCall (private constructor produced solely by resolve_call before binding)"
-    verus_obligation = "resolve_call and replay idempotency, conflict, retry-after-delete, and tombstone snapshot preservation"
+    verus_obligation = "resolve_call and replay idempotency, conflict, and retry-after-delete"
     spock_obligation = "Concurrent CAS, duplicate replay, delete-then-retry, crash/reopen, and native-vs-WASM parity"
     negative_controls = [
-        "Mutant dropping recorded replay slot before replay decision must fail runtime control",
-        "Mutant dropping tombstones during snapshot serialization must fail parity control"
+        "Mutant dropping recorded replay slot before replay decision must fail runtime control"
     ]
     wave = "wave_1"
     status = "target"
