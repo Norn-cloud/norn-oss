@@ -32,8 +32,9 @@ enum Step {
 }
 
 fn model() -> Outcome<Model> {
-    let properties =
-        ["person", "status", "role", "ends"].map(|id| json!({"id": id, "type": {"kind": "text"}}));
+    let properties = ["person", "status", "role", "ends"].map(|id| {
+        json!({"id": id, "type": {"kind": "text"}, "constraints": {"nullable": id == "ends"}})
+    });
     let mut object_types = norn_cell::kernel_record_types();
     object_types.push(serde_json::from_value(
         json!({"name": WORKER, "properties": properties}),
