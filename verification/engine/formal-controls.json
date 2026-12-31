@@ -1990,17 +1990,25 @@
       "name": "forget-earlier-permission",
       "law": "execution-refinement",
       "module": "crates/norn-authz/src/permission_core.rs",
-      "function": "from_ids",
-      "before": "bits |= 1_u64 << next;",
-      "after": "bits = 1_u64 << next;"
+      "function": "insert",
+      "before": "self.bits |= 1_u64 << next;",
+      "after": "self.bits = 1_u64 << next;"
     },
     {
       "name": "ignore-overflow-permission",
       "law": "execution-refinement",
       "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "insert",
+      "before": "self.overflow.push(next);",
+      "after": "self.overflow.push(0);"
+    },
+    {
+      "name": "skip-final-permission-input",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
       "function": "from_ids",
-      "before": "overflow.push(next);",
-      "after": "overflow.push(0);"
+      "before": "index < ids.len()",
+      "after": "index.saturating_add(1) < ids.len()"
     },
     {
       "name": "grant-unlisted-permission",
@@ -2038,23 +2046,23 @@
       "name": "remove-own-marking",
       "law": "information-flow",
       "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
-      "function": "normalize_bits",
-      "before": "remaining &= !(row & !parent);",
-      "after": "remaining &= !row;"
+      "function": "apply_parent",
+      "before": "remaining & !(row & !parent)",
+      "after": "remaining & !row"
     },
     {
       "name": "skip-marking-parents",
       "law": "information-flow",
       "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
-      "function": "normalize_bits",
-      "before": "remaining &= !(row & !parent);",
-      "after": "remaining &= !0_u64;"
+      "function": "apply_parent",
+      "before": "remaining & !(row & !parent)",
+      "after": "remaining"
     },
     {
       "name": "reverse-selected-markings",
       "law": "information-flow",
       "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
-      "function": "normalize_bits",
+      "function": "apply_parent",
       "before": "if mask & parent != 0",
       "after": "if mask & parent == 0"
     },
@@ -2062,7 +2070,7 @@
       "name": "ignore-removed-marking-parent",
       "law": "information-flow",
       "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
-      "function": "normalize_bits",
+      "function": "apply_parent",
       "before": "if mask & parent != 0",
       "after": "if remaining & parent != 0"
     },
@@ -2078,7 +2086,7 @@
       "name": "erase-marking-without-parent",
       "law": "information-flow",
       "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
-      "function": "normalize_bits",
+      "function": "apply_parent",
       "before": "None => 0,",
       "after": "None => u64::MAX,"
     },
@@ -2087,32 +2095,32 @@
       "law": "execution-refinement",
       "module": "crates/norn-core/src/predicate_core.rs",
       "function": "lower",
-      "before": "binding.name == lhs",
-      "after": "binding.name == rhs"
+      "before": "Some(Code {\n        left,",
+      "after": "Some(Code {\n        left: right,"
     },
     {
       "name": "forget-predicate-read",
       "law": "execution-refinement",
       "module": "crates/norn-core/src/predicate_core.rs",
       "function": "lower",
-      "before": "reads | (1_u64 << bit)",
-      "after": "reads"
+      "before": "observed: reads,",
+      "after": "observed: 0,"
     },
     {
       "name": "omit-result-weight",
       "law": "execution-refinement",
       "module": "crates/norn-core/src/predicate_core.rs",
       "function": "lower",
-      "before": "let mut fuel = 4_u64;",
-      "after": "let mut fuel = 2_u64;"
+      "before": "        fuel,",
+      "after": "        fuel: fuel.saturating_sub(2),"
     },
     {
       "name": "drop-input-charge",
       "law": "execution-refinement",
       "module": "crates/norn-core/src/predicate_core.rs",
       "function": "lower",
-      "before": "fuel.saturating_add(2)",
-      "after": "fuel.saturating_add(1)"
+      "before": "        fuel,",
+      "after": "        fuel: 4,"
     },
     {
       "name": "reverse-predicate-order",

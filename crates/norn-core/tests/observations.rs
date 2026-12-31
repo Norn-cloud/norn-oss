@@ -372,7 +372,10 @@ fn complete_observations_require_both_components() {
                     let lanes = eval_batch(&core, &batch).unwrap();
                     for (report, lane) in expected.iter().zip(&lanes) {
                         assert!(
-                            std::ptr::eq(&*report.executed_reads, &*lane.executed_reads),
+                            std::ptr::eq(
+                                report.executed_reads.as_ref(),
+                                lane.executed_reads.as_ref()
+                            ),
                             "complete observations must share storage"
                         );
                     }

@@ -88,9 +88,10 @@
     "proof:revocation_removes_projection": "proof fn revocation_removes_projection(\n        occurrence: bool, held: bool, evidence: bool, outcome: Presentation,\n    )\n        requires permits(authority(occurrence, false), evidence, held, outcome),\n        ensures outcome != Presentation::Project, outcome != Presentation::CountQuarantine,"
   },
   "crates/norn-authz/src/permission_core.rs": {
-    "@specification": "c35c6e068b6de4c5ecbcfaacc7faec6dbd24498dfebad6e16d73e9d2c50cae6f",
+    "@specification": "30cd2f1b259d931ce137c96dc13574d5ee73d70b1daafd5c568be6a7780b6548",
     "Permissions::allows": "result => ensures\n        result == member(self.bits, self.overflow@, query),\n        forall |ids: Seq<u64>| #[trigger] represents(self.bits, self.overflow@, ids)\n            ==> result == listed(ids, query),",
     "Permissions::from_ids": "result => ensures\n        represents(result.bits, result.overflow@, ids@),",
+    "Permissions::insert": "ensures\n            forall |q: u64| #[trigger] member(final(self).bits, final(self).overflow@, q)\n                == (member(old(self).bits, old(self).overflow@, q) || q == next),\n            forall |ids: Seq<u64>| #[trigger] represents(old(self).bits, old(self).overflow@, ids)\n                ==> represents(final(self).bits, final(self).overflow@, ids.push(next)),",
     "proof:append": "proof fn append(ids: Seq<u64>, next: u64, query: u64)\n        ensures listed(ids.push(next), query) == (listed(ids, query) || next == query),",
     "proof:extend": "proof fn extend(bits: u64, high: Seq<u64>, ids: Seq<u64>, next: u64)\n        requires represents(bits, high, ids),\n        ensures\n            next < 64 ==> represents(bits | (1u64 << next), high, ids.push(next)),\n            next >= 64 ==> represents(bits, high.push(next), ids.push(next)),"
   },
@@ -268,7 +269,8 @@
     "proof:uncovered_required_bit": "proof fn uncovered_required_bit(\n        required: u64, grants: u64, closure: Seq<u64>,\n    ) -> (bit: u64)\n        requires\n            !every_required_bit_covered(required, grants, closure),\n        ensures\n            bit < 64u64,\n            (required & (1u64 << bit)) != 0u64,\n            forall |parent: int| 0 <= parent < 64 && parent < closure.len()\n                && ((grants & (1u64 << (parent as u64))) != 0u64)\n                ==> ((#[trigger] closure[parent] & (1u64 << bit)) == 0u64),"
   },
   "crates/norn-checker/src/ifc/v2/normalize_core.rs": {
-    "@specification": "99945788c55fffb2d78844d5f09ea24f4d5737f92d3fb6b6b4107cea3d483b2b",
+    "@specification": "c1dcb100186127078123beee099b367d6a781e77b2c477af89678e0cca4d7ec6",
+    "apply_parent": "result =>\n    requires index < 64,\n    ensures\n        forall |child: u64| child < 64 ==> #[trigger] selected(result, child)\n            == (selected(remaining, child) && !(index as int != child as int\n                && index < rows.len() && selected(mask, index as u64)\n                && selected(rows@[index as int], child))),\n        minimal(mask, rows@, remaining, index as int)\n            ==> minimal(mask, rows@, result, index as int + 1),",
     "normalize_bits": "result => ensures\n    minimal(mask, rows@, result, 64),",
     "proof:next_parent": "proof fn next_parent(mask: u64, rows: Seq<u64>, remaining: u64, index: u64, row: u64)\n        requires\n            index < 64,\n            minimal(mask, rows, remaining, index as int),\n            row == (if (index as int) < rows.len() && selected(mask, index) {\n                rows[index as int]\n            } else { 0u64 }),\n        ensures minimal(mask, rows, remaining & !(row & !(1u64 << index)), index as int + 1),"
   },

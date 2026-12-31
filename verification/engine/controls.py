@@ -246,6 +246,22 @@ KERNEL_LIMITS = "crates/norn-kernel/src/limits.rs"
 PACK_LOCK_STORE = "crates/norn-pack-lock/src/store.rs"
 PACK_LOCK_MOD = "crates/norn-pack-lock/src/lib.rs"
 ENGINE_RUNTIME = {
+    "loop-confuse-left-binding": (
+        "direct", "direct_predicates_keep_unused_input_observations", "assertion `left == right` failed",
+        (("crates/norn-core/src/predicate_core.rs", "binding.name == lhs",
+          "binding.name == rhs"),)),
+    "loop-forget-predicate-read": (
+        "direct", "direct_predicates_keep_unused_input_observations", "direct comparison expected",
+        (("crates/norn-core/src/predicate_core.rs", "reads | (1_u64 << bit)",
+          "reads"),)),
+    "loop-omit-result-weight": (
+        "direct", "direct_predicates_keep_unused_input_observations", "plan.evaluate(&data, 9).is_none()",
+        (("crates/norn-core/src/predicate_core.rs", "let mut fuel = 4_u64;",
+          "let mut fuel = 2_u64;"),)),
+    "loop-drop-input-charge": (
+        "direct", "direct_predicates_keep_unused_input_observations", "plan.evaluate(&data, 9).is_none()",
+        (("crates/norn-core/src/predicate_core.rs", "fuel.saturating_add(2)",
+          "fuel.saturating_add(1)"),)),
     "skip-predicate-dispatch": (
         "direct", "direct_predicates_keep_unused_input_observations", "direct observation missing",
         (("crates/norn-core/src/eval.rs", "predicate.evaluate(inputs, budget)",

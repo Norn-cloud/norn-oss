@@ -97,9 +97,9 @@ pub(crate) fn observe(word: u64, position: u32) -> u64 {
     if position >= 64 {
         return word;
     }
-    let updated = word | (1_u64 << position);
     #[cfg(verus_keep_ghost)]
     proof! {
+        let updated = word | (1u64 << position);
         assert forall |p: u32| #[trigger] contains(updated, p) ==
             (contains(word, p) || (p < 64 && p == position)) by {
             assert((position < 64u32 && p < 64u32)
@@ -107,7 +107,7 @@ pub(crate) fn observe(word: u64, position: u32) -> u64 {
                     == ((((word >> p) & 1u64) == 1u64) || p == position))) by (bit_vector);
         }
     }
-    updated
+    word | (1_u64 << position)
 }
 
 #[inline]

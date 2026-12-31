@@ -214,14 +214,14 @@ verus! {
         }
     }
 
-    closed spec fn strict_ancestor(paths: Seq<&str>, mask: u64, child: u64) -> bool {
+    pub(crate) closed spec fn strict_ancestor(paths: Seq<&str>, mask: u64, child: u64) -> bool {
         (child as int) < paths.len() && exists |parent: int| 0 <= parent < 64
             && parent < paths.len() && paths[parent]@ != paths[child as int]@
             && bit_set(mask, parent as u64)
             && #[trigger] covers_path(paths[parent]@, paths[child as int]@)
     }
 
-    closed spec fn distinct_paths(paths: Seq<&str>) -> bool {
+    pub(crate) closed spec fn distinct_paths(paths: Seq<&str>) -> bool {
         forall |i: int, j: int| 0 <= i < paths.len() && 0 <= j < paths.len()
             && i != j ==> #[trigger] paths[i]@ != #[trigger] paths[j]@
     }
@@ -274,11 +274,14 @@ verus! {
                 == (bit_set(mask, child) && !strict_ancestor(paths@, mask, child)),
     {
         let rows = closure_rows(paths);
-        let result = normalize_core::normalize_bits(mask, &rows);
         proof {
-            normalized_catalogue_is_minimal(paths@, rows@, mask, result);
+            assert forall |value: u64| #[trigger] normalize_core::minimal(mask, rows@, value, 64)
+                implies (forall |child: u64| child < 64 ==> #[trigger] bit_set(value, child)
+                    == (bit_set(mask, child) && !strict_ancestor(paths@, mask, child))) by {
+                normalized_catalogue_is_minimal(paths@, rows@, mask, value);
+            }
         }
-        result
+        normalize_core::normalize_bits(mask, &rows)
     }
 
     #[verifier::verify]
