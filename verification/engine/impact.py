@@ -121,12 +121,18 @@ def parse_obligations(source):
     return parsed
 
 
-def changed_obligation_domains(before, after, layers):
+def retired_units(contracts):
+    return {unit for record in contracts.get("retired", {}).values() for unit in record.get("units", [])}
+
+
+def changed_obligation_domains(before, after, layers, retired=frozenset()):
     if before is None or after is None:
         return None
     for module, pins in before.items():
         replacement = RETIRED_DUPLICATE_VERUS_MODULES.get(module)
         target = after.get(module) if module in after else (after.get(replacement) if replacement else None)
+        if target is None and module in retired:
+            continue
         if target is None or pins.keys() - target.keys():
             raise ValueError(f"removed named Verus obligation from {module}")
     changed = set()
@@ -288,7 +294,8 @@ def check_impact(network, contracts, interfaces, base):
     old_interfaces = previous(base, LINKS)
     old_obligations = previous_json(base, OBLIGATIONS)
     current_obligations = parse_obligations((ROOT / OBLIGATIONS).read_text())
-    changed_obligations = changed_obligation_domains(old_obligations, current_obligations, contracts["layers"])
+    changed_obligations = changed_obligation_domains(
+        old_obligations, current_obligations, contracts["layers"], retired_units(contracts))
     old_spock = previous_spock_obligations(base, SPOCK_OBLIGATIONS)
     current_spock = parse_spock_obligations((ROOT / SPOCK_OBLIGATIONS).read_text())
     changed_spock = changed_spock_obligation_domains(old_spock, current_spock, contracts["layers"])

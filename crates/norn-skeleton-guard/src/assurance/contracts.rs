@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::baseline_shrink::{base_blob, git};
 use crate::production_ast::ModuleGraph;
+use crate::retirements::{Retirements, Surface, present};
 use crate::{Violation, violation};
 
 use super::{CONTRACTS, effects, surfaces};
@@ -62,6 +63,12 @@ pub(super) struct Contracts {
     pub(super) layers: BTreeMap<String, Layer>,
     #[serde(default)]
     pub(super) mediation: BTreeMap<String, Mediation>,
+    #[serde(
+        default,
+        deserialize_with = "crate::retirements::recorded",
+        skip_serializing_if = "Retirements::is_empty"
+    )]
+    pub(super) retired: Retirements,
 }
 
 fn valid_strings(values: &[&str]) -> bool {
@@ -157,7 +164,68 @@ impl Contracts {
                 return Err(bad("unnamed observer"));
             }
         }
+        result.retired.validate().map_err(|e| bad(&e))?;
         Ok(result)
+    }
+
+    pub(super) fn surface(&self) -> Surface {
+        Surface::new(
+            self.features.keys(),
+            self.features.values().flat_map(|f| &f.entries),
+            self.layers.values().flat_map(|layer| &layer.units),
+        )
+    }
+
+    pub(super) fn remaining(
+        &self,
+        root: &Path,
+        inventory: &surfaces::Inventory,
+        findings: &mut Vec<Violation>,
+    ) -> Result<(), String> {
+        let now = Surface::new(
+            self.features.keys(),
+            self.features
+                .values()
+                .flat_map(|f| &f.entries)
+                .chain(inventory.entries.keys())
+                .chain(inventory.client.keys()),
+            self.layers.values().flat_map(|layer| &layer.units),
+        );
+        self.retired
+            .dispatched(&inventory.dispatches, &inventory.entries, findings);
+        self.retired
+            .remaining(&now, |path| present(root, path), findings)
+    }
+
+    fn keeps_units(&self, old: &Layer, new: &Layer) -> bool {
+        old.units.iter().all(|unit| {
+            new.units.contains(unit)
+                || crate::soundness_guards::retired_duplicate_replacement(unit)
+                    .is_some_and(|canonical| new.units.contains(canonical))
+                || self.retired.unit(unit)
+        })
+    }
+
+    fn keeps_callers(&self, old: &Layer, new: &Layer) -> bool {
+        old.callers.iter().all(|(binding, sites)| {
+            let Some(updated) = new.callers.get(binding) else {
+                return binding
+                    .split_once('#')
+                    .is_some_and(|(unit, _)| self.retired.unit(unit));
+            };
+            let file = |site: &String| site.split_once("::").map(|(path, _)| path.to_owned());
+            let deleted = sites
+                .iter()
+                .filter(|site| !updated.contains(*site))
+                .filter(|site| file(site).is_some_and(|path| self.retired.path(&path)))
+                .count();
+            !updated.is_empty()
+                && updated.len() >= sites.len().saturating_sub(deleted)
+                && sites.iter().all(|site| {
+                    updated.contains(site)
+                        || file(site).is_some_and(|path| !new.sources.contains(&path))
+                })
+        })
     }
 
     fn include(&self, id: &str, active: &mut Names, reached: &mut Names) -> Result<(), String> {
@@ -255,36 +323,30 @@ impl Contracts {
             if !self.layers.get(id).is_some_and(|new| {
                 layer.requires.is_subset(&new.requires)
                     && layer.laws.is_subset(&new.laws)
-                    && layer.units.iter().all(|unit| {
-                        new.units.contains(unit)
-                            || crate::soundness_guards::retired_duplicate_replacement(unit)
-                                .is_some_and(|canonical| new.units.contains(canonical))
-                    })
-                    && layer.callers.iter().all(|(binding, sites)| {
-                        new.callers.get(binding).is_some_and(|updated| {
-                            updated.len() >= sites.len()
-                                && sites.iter().all(|old| {
-                                    updated.contains(old)
-                                        || old
-                                            .split_once("::")
-                                            .is_some_and(|(path, _)| !new.sources.contains(path))
-                                })
-                        })
-                    })
+                    && self.keeps_units(layer, new)
+                    && self.keeps_callers(layer, new)
             }) {
                 reject(id);
             }
         }
         for (id, feature) in &old.features {
-            if !self.features.get(id).is_some_and(|new| {
-                feature.entries.is_subset(&new.entries)
-                    && feature.layers.is_subset(&new.layers)
-                    && feature.profiles.is_subset(&new.profiles)
-                    && feature.role == new.role
-                    && feature.when == new.when
-                    && feature.success == new.success
-                    && feature.forbid == new.forbid
-            }) {
+            let Some(new) = self.features.get(id) else {
+                if !self.retired.feature(id, &feature.entries) {
+                    reject(id);
+                }
+                continue;
+            };
+            if !(feature
+                .entries
+                .iter()
+                .all(|entry| new.entries.contains(entry) || self.retired.entry(entry))
+                && feature.layers.is_subset(&new.layers)
+                && feature.profiles.is_subset(&new.profiles)
+                && feature.role == new.role
+                && feature.when == new.when
+                && feature.success == new.success
+                && feature.forbid == new.forbid)
+            {
                 reject(id);
             }
         }
@@ -302,6 +364,25 @@ impl Contracts {
         }
     }
 
+    pub(super) fn lost_operations(
+        &self,
+        old: &BTreeMap<String, String>,
+        writes: &Names,
+        inventory: &surfaces::Inventory,
+    ) -> Vec<String> {
+        old.iter()
+            .filter(|(route, operation)| match inventory.client.get(*route) {
+                Some(current) => {
+                    current != *operation
+                        || inventory.committing_operations.contains(*route)
+                            != writes.contains(*route)
+                }
+                None => !self.retired.operation(route, operation),
+            })
+            .map(|(route, operation)| format!("{operation} {route}"))
+            .collect()
+    }
+
     pub(super) fn compare(
         &self,
         root: &Path,
@@ -316,6 +397,14 @@ impl Contracts {
         if let Some(raw) = base_blob(root, commit, CONTRACTS)? {
             let old = Self::parse(&raw)?;
             self.regressions(&old, findings);
+            self.retired.compare(
+                &old.retired,
+                &old.surface(),
+                &self.surface(),
+                |path| Ok(git(root, &["cat-file", "-e", &format!("{commit}:{path}")]).is_ok()),
+                |path| present(root, path),
+                findings,
+            )?;
             for key in lost_mediations(&old, self, |key| effects::active_site(graph, key)) {
                 findings.push(violation(
                     "assurance-regression",
@@ -325,15 +414,11 @@ impl Contracts {
         }
         if let Some(raw) = base_blob(root, commit, surfaces::OPENAPI)? {
             let (old, writes) = surfaces::api(&raw)?;
-            for (route, operation) in &old {
-                if inventory.client.get(route) != Some(operation)
-                    || inventory.committing_operations.contains(route) != writes.contains(route)
-                {
-                    findings.push(violation(
-                        "lost-client-operation",
-                        format!("{}: {operation} {route}", surfaces::OPENAPI),
-                    ));
-                }
+            for lost in self.lost_operations(&old, &writes, inventory) {
+                findings.push(violation(
+                    "lost-client-operation",
+                    format!("{}: {lost}", surfaces::OPENAPI),
+                ));
             }
             for key in inventory
                 .client_only

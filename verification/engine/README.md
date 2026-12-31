@@ -81,6 +81,30 @@ Review [contracts.toml](contracts.toml) against the product requirement before c
 
 A new recognized Rust effect requires a distinct mediation entry. The entry names the actual source function, call, layer law and directly invoked contracted function in a registered Verus module. The guard checks that the binding resolves and the site is unique. This is a syntactic check. It cannot establish that the call dominates the effect, that the return value is used correctly or that a callee enforces its advertised semantics. A renamed or ambiguous site requires review. Only production Rust syntax in the module scan is inspected. Indirect calls, generated code, macro bodies, arbitrary external libraries and target-specific linking still need correspondence evidence.
 
+## Retiring a surface
+
+A route, command, SDK operation, hosted actor callback or proof module leaves together with its code. Name it in [contracts.toml](contracts.toml):
+
+```toml
+[retired.example]
+approval = "#123"
+reason = "Replaced by the example pack"
+paths = ["crates/norn-api/src/example.rs"]
+features = ["example"]
+entries = ["GET /v1/example CellAuthz Reads", "sdk get_example", "cli example"]
+units = ["crates/norn-api/src/example.rs"]
+```
+
+`approval` is the issue or pull request that approved the removal. `paths` are the deleted files or folders. Name a folder only if nothing new may be put there. A feature needs all its entries in the same record. An operation needs its route and its `sdk` entry in one record, a command needs all its subcommands in one record, and a proof module has to lie in a deleted path. The guard reads the same record for the feature contracts, the command snapshot, the OpenAPI client, the Verus manifest and the pinned postconditions.
+
+- Everything in the record has to exist in the comparison base and be gone now, from the contracts and from the code. A route also counts as still there under another access class or with a renamed parameter.
+- The record stays unchanged. It can lose an item only when that item is back, and it can't gain one. A further removal needs its own record. When only a part returns, put it in a new file.
+- A caller of a kept proof can go when its file is deleted. Each registered function of a kept proof keeps at least one caller. Naming a file in `paths` therefore approves losing every caller in it.
+- "Gone from the code" means the route table, the literal route dispatches, the command list, the client and the hosted actors. A dispatch that still answers a retired route counts, even under a broader route. A new broader route can't take over a retired one, in the same change or later. The guard doesn't find a hand-written path prefix or a path held in a constant, and it can't tell which method answers when a kept route has the same path. Name the file with the handler in `paths` and review it.
+- Screens, MCP tools, browser exports and Spock models can't be retired this way.
+
+The guard can't tell if the approval covers the removal. A reviewer has to read it.
+
 ## Hosted startup
 
 The source evidence includes the [foundation selector](../../crates/norn-api/foundation.rs), both bundle builders, the registry catalog and the selected artifact directories and files. The hosted profile assumes a pinned bundle and the configured tenant environments. Opening an actor can install artifacts, initialize durable receipt state and advance the clock before the first action. These inputs affect what can run. Exact correspondence to the bytes embedded in each released binary and the state established at startup remains open.
