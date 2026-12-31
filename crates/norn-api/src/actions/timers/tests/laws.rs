@@ -950,3 +950,28 @@ fn one_wrong_clock_reading_far_ahead_is_not_believed(tc: hegel::TestCase) {
     assert!(now < ISSUED + CLOCK_JUMP_MS);
     assert_eq!(asked.load(Ordering::Acquire), 2);
 }
+
+#[hegel::test(crate::hegel_cases(8))]
+fn background_work_measures_its_wait_for_the_store(tc: hegel::TestCase) {
+    let held = Duration::from_millis(tc.draw(crate::ints(0, 80)));
+    wait_for_the_store(held).unwrap();
+}
+
+fn wait_for_the_store(held: Duration) -> Checked {
+    let (_dir, runtime) = runtime(&audited_documents()?)?;
+    let host = runtime.host();
+    let holder = host.cell().map_err(|refused| refused.message)?;
+    let waited = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| host.cell_after_requests().map(|(_cell, waited)| waited));
+        while host.waiting.load(Ordering::Acquire) == 0 {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(held);
+        drop(holder);
+        waiter.join()
+    })
+    .map_err(|_panic| "the waiter stopped")?
+    .map_err(|refused| refused.message)?;
+    assert!(waited >= held, "{waited:?} {held:?}");
+    Ok(())
+}

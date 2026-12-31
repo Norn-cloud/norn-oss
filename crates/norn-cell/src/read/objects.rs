@@ -398,7 +398,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             .iter()
             .map(|property| property.id.as_str());
         let names: Vec<&str> = properties.chain([MARKING_OCCURRENCE]).collect();
-        super::batch::batch_binding(&names)?.ok_or(CellError::OutOfRange("marking slot names"))
+        super::batch::bounded_binding(&names)?.ok_or(CellError::OutOfRange("marking slot names"))
     }
 
     pub fn effective_markings(

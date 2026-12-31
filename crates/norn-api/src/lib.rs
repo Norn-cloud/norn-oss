@@ -41,6 +41,8 @@ pub mod science_routes;
 pub mod scope;
 #[cfg(not(target_arch = "wasm32"))]
 mod seen;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub mod store_share;
 pub mod timer_service;
 pub mod uploads;
 pub mod view_routes;

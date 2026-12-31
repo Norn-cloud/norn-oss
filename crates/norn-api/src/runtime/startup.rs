@@ -224,6 +224,7 @@ mod tests {
     use crate::object_query::ObjectQueryParams;
     use crate::policy::{LocalActor, with_actor};
     use crate::principal::AttrValue;
+    use crate::route_table::{ROUTE_TABLE, installing};
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
@@ -1727,6 +1728,76 @@ mod tests {
             "the corrected definitions are not final"
         );
         Ok(())
+    }
+
+    fn installs_only_through_the_list(from: usize, number: u16) -> Test {
+        let directory = tempfile::tempdir()?;
+        let good = pack("1.0.0", &[rule("item", "demo.Item")]);
+        let runtime = said(open_at(&directory.path().join("cell.db"), &good)?)?;
+        let owner = LocalActor::owner("owner").attested();
+        let note = format!("demo.Note{number}");
+        let added = [entity(
+            &format!("{note}.entity"),
+            &json!({"name": note, "properties": [{"id": "label", "type": {"kind": "text"}}]}),
+        )];
+        let count = ROUTE_TABLE.len();
+        let again = ROUTE_TABLE
+            .iter()
+            .filter(|route| route.template == crate::cell_definitions::APPLY_PATH);
+        let mut installed = false;
+        for route in ROUTE_TABLE
+            .iter()
+            .cycle()
+            .skip(from)
+            .take(count)
+            .chain(again)
+        {
+            let path = route
+                .template
+                .split('{')
+                .enumerate()
+                .map(|(at, part)| match part.split_once('}') {
+                    Some((_, rest)) if at > 0 => format!("demo.Item{rest}"),
+                    _ => part.to_owned(),
+                })
+                .collect::<String>();
+            let version = said(runtime.active_definitions_version())?;
+            let installs = runtime.installs();
+            let _answer = runtime.dispatch(
+                &HttpRequest {
+                    method: route.method.to_owned(),
+                    path: path.clone(),
+                    query: "orgId=org_demo&environmentId=dev".to_owned(),
+                    headers: BTreeMap::new(),
+                    body: json!({"artifacts": added, "expectedVersion": version}).to_string(),
+                },
+                Some(&owner),
+            );
+            let counted = runtime.installs() != installs;
+            let changed = said(runtime.active_definitions_version())? != version;
+            assert_eq!(counted, changed, "{path}");
+            assert_eq!(
+                counted,
+                path == crate::cell_definitions::APPLY_PATH && !installed,
+                "{path}"
+            );
+            assert!(
+                !counted || installing(route.method, &path).is_some(),
+                "{path}"
+            );
+            installed |= counted;
+        }
+        Ok(())
+    }
+
+    #[hegel::test(crate::hegel_cases(4))]
+    fn only_a_listed_request_installs_definitions(tc: hegel::TestCase) {
+        let from = tc.draw(crate::ints(0, ROUTE_TABLE.len().saturating_sub(1)));
+        let number = tc.draw(crate::ints(0_u16, 999));
+        assert_eq!(
+            installs_only_through_the_list(from, number).map_err(|error| error.to_string()),
+            Ok(())
+        );
     }
 
     #[hegel::test(crate::hegel_cases(16))]

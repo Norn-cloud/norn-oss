@@ -486,10 +486,15 @@ CACHE_CREDENTIAL_ENV_KEYS = (
     "NORN_MBX_BUCKET",
     "NORN_MBX_ENDPOINT",
     "NORN_MBX_MODE",
+    "NORN_MBX_NAMESPACE",
     "MBX_REMOTE_URL",
     "MBX_REMOTE_MODE",
+    "MBX_REMOTE_NAMESPACE",
     "MBX_REMOTE_S3_ENDPOINT",
+    "MBX_REMOTE_S3_REGION",
+    "MBX_REMOTE_S3_FORCE_PATH_STYLE",
     "MBX_REMOTE_TRUST_WRITES",
+    "MBX_STATS_REPORT",
     "NORN_SCCACHE_BUCKET",
     "NORN_SCCACHE_ENDPOINT",
     "NORN_SCCACHE_KEY_ID",
@@ -497,13 +502,130 @@ CACHE_CREDENTIAL_ENV_KEYS = (
 )
 
 
-def _clean_cargo_env(base=None, *, include_test_debug=True):
-    env = {k: v for k, v in (os.environ if base is None else base).items() if k not in CACHE_CREDENTIAL_ENV_KEYS}
-    env["CARGO_INCREMENTAL"] = "1"
+CACHE_CREDENTIAL_ENV_PREFIXES = (
+    "ACTIONS_ID_TOKEN_REQUEST_",
+    "AWS_",
+    "NORN_MBX_",
+    "MBX_REMOTE_",
+    "NORN_SCCACHE_",
+)
+
+
+def _strip_mbx_incompatible_rustflags(flags):
+    tokens = flags.split()
+    kept = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token in ("-Clinker-features=-lld", "-Clink-arg=-fuse-ld=mold"):
+            i += 1
+            continue
+        if token == "-C" and i + 1 < len(tokens) and tokens[i + 1] in ("linker-features=-lld", "link-arg=-fuse-ld=mold"):
+            i += 2
+            continue
+        kept.append(token)
+        i += 1
+    return " ".join(kept)
+
+
+def _strip_cache_credentials(env):
+    return {
+        k: v
+        for k, v in env.items()
+        if k not in CACHE_CREDENTIAL_ENV_KEYS
+        and not k.startswith(CACHE_CREDENTIAL_ENV_PREFIXES)
+    }
+
+
+def _clean_cargo_env(base=None, *, include_test_debug=True, incremental="1", disable_mbx_remote=False):
+    env = _strip_cache_credentials(os.environ if base is None else base)
+    env["CARGO_INCREMENTAL"] = incremental
     env["CARGO_PROFILE_DEV_DEBUG"] = "0"
     if include_test_debug:
         env["CARGO_PROFILE_TEST_DEBUG"] = "0"
+    if disable_mbx_remote:
+        env["MBX_REMOTE_URL"] = ""
+        env["AWS_EC2_METADATA_DISABLED"] = "true"
     return env
+
+
+def _prepare_cargo_envs(base=None, *, include_test_debug=True, enable_mbx=False):
+    source = dict(os.environ if base is None else base)
+    if enable_mbx and all(
+        source.get(key) for key in ("NORN_MBX_BUCKET", "NORN_MBX_ENDPOINT", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
+    ) and shutil.which("mbx", path=source.get("PATH")):
+        build_env = {
+            k: v
+            for k, v in source.items()
+            if not k.startswith("ACTIONS_ID_TOKEN_REQUEST_")
+        }
+        build_env["MBX_REMOTE_URL"] = f"s3://{source['NORN_MBX_BUCKET']}/mbx-oss"
+        build_env["MBX_REMOTE_NAMESPACE"] = source.get("NORN_MBX_NAMESPACE") or "norn-oss-controls"
+        build_env["MBX_REMOTE_MODE"] = source.get("NORN_MBX_MODE") or "read-only"
+        build_env["MBX_REMOTE_S3_ENDPOINT"] = source["NORN_MBX_ENDPOINT"]
+        build_env["MBX_REMOTE_S3_REGION"] = "auto"
+        build_env["MBX_REMOTE_S3_FORCE_PATH_STYLE"] = "true"
+        build_env["AWS_EC2_METADATA_DISABLED"] = "true"
+        build_env["MBX_TARGET_VIEWS"] = "false"
+        build_env["MBX_GC_MIN_FREE_SIZE"] = "4GiB"
+        build_env["MBX_GC_MAX_SIZE"] = source.get("MBX_GC_MAX_SIZE") or "12GiB"
+        build_env["MBX_DISPLAY"] = "plain"
+        build_env["MBX_SUMMARY"] = "short"
+        build_env["MBX_SHARED_INCREMENTAL"] = "false"
+        build_env["CARGO_INCREMENTAL"] = "0"
+        build_env["CARGO_PROFILE_DEV_DEBUG"] = "0"
+        if include_test_debug:
+            build_env["CARGO_PROFILE_TEST_DEBUG"] = "0"
+        build_env["CARGO_PROFILE_TEST_LTO"] = "off"
+        rustflags_key = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
+        if build_env.get(rustflags_key):
+            cleaned = _strip_mbx_incompatible_rustflags(build_env[rustflags_key])
+            if cleaned:
+                build_env[rustflags_key] = cleaned
+            else:
+                build_env.pop(rustflags_key, None)
+        try:
+            subprocess.run(
+                ["mbx", "setup", "--yes"],
+                cwd=ROOT, env=build_env, check=True, text=True, capture_output=True, timeout=120,
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+            detail = getattr(error, "stderr", "") or str(error)
+            print(f"::warning title=mbx setup fallback::continuing without mbx: {detail.strip()}", file=sys.stderr)
+        else:
+            home = build_env.get("HOME") or ""
+            mbx_data = Path(build_env.get("XDG_DATA_HOME") or Path(home) / ".local/share") / "mbx"
+            mbx_shim = mbx_data / "bin"
+            mbx_cargo = mbx_shim / "cargo"
+            if mbx_cargo.is_file() and os.access(mbx_cargo, os.X_OK):
+                build_env["PATH"] = f"{mbx_shim}:{build_env.get('PATH', '')}"
+                build_env["CARGO"] = str(mbx_cargo)
+                print(
+                    f"mbx remote cache enabled (mode={build_env['MBX_REMOTE_MODE']}, namespace={build_env['MBX_REMOTE_NAMESPACE']})",
+                    file=sys.stderr,
+                )
+                run_env = _clean_cargo_env(
+                    build_env,
+                    include_test_debug=include_test_debug,
+                    incremental="0",
+                    disable_mbx_remote=True,
+                )
+                mutant_env = _clean_cargo_env(
+                    build_env,
+                    include_test_debug=include_test_debug,
+                    incremental="1",
+                    disable_mbx_remote=True,
+                )
+                mutant_env["MBX_SHARED_INCREMENTAL"] = "true"
+                return build_env, run_env, mutant_env
+    clean_env = _clean_cargo_env(source, include_test_debug=include_test_debug)
+    return clean_env, clean_env, clean_env
+
+
+def _log_mbx_summary(stderr_text):
+    for line in stderr_text.splitlines():
+        if "mbx" in line.lower() and ("hit" in line.lower() or "miss" in line.lower() or "cache" in line.lower()):
+            print(line, file=sys.stderr)
 
 
 def check_runtime(work):
@@ -513,9 +635,9 @@ def check_runtime(work):
     for path, digest in material["inputs_sha256"].items():
         if sha((work / path).read_bytes()) != digest:
             raise ValueError(f"changed runtime input {path}")
-    env = _clean_cargo_env()
+    build_env, run_env, mutant_env = _prepare_cargo_envs(enable_mbx=True)
 
-    def cargo(suite, tests=None, *, no_run=False):
+    def cargo(suite, tests=None, *, no_run=False, env=run_env):
         return subprocess.run(
             _cargo_test_command(
                 SUITES[suite][0],
@@ -527,51 +649,57 @@ def check_runtime(work):
             cwd=work, env=env, text=True, capture_output=True, timeout=1800,
         )
 
-    for suite, (cargo_args, prefix, _) in SUITES.items():
-        tests = sorted({prefix + test for owner, test, *_ in ENGINE_RUNTIME.values() if owner == suite})
+    build_times = {}
+    for suite in SUITES:
         build_started = time.monotonic()
-        build = cargo(suite, no_run=True)
-        build_elapsed = time.monotonic() - build_started
+        build = cargo(suite, no_run=True, env=build_env)
+        build_times[suite] = time.monotonic() - build_started
+        _log_mbx_summary(build.stderr)
         if build.returncode:
             raise ValueError(f"{suite}: clean engine build did not succeed\n{build.stdout}{build.stderr}")
+    for suite, (cargo_args, prefix, _) in SUITES.items():
+        tests = sorted({prefix + test for owner, test, *_ in ENGINE_RUNTIME.values() if owner == suite})
         test_started = time.monotonic()
-        clean = cargo(suite, tests)
+        clean = cargo(suite, tests, env=run_env)
         test_elapsed = time.monotonic() - test_started
         if clean.returncode or f"test result: ok. {len(tests)} passed; 0 failed;" not in clean.stdout:
             raise ValueError(f"{suite}: clean engine did not pass\n{clean.stdout}{clean.stderr}")
         print(
-            f"runtime clean {suite} ({cargo_args[1]}): build={build_elapsed:.1f}s test={test_elapsed:.1f}s",
+            f"runtime clean {suite} ({cargo_args[1]}): build={build_times[suite]:.1f}s test={test_elapsed:.1f}s",
             file=sys.stderr,
         )
+    mutants_started = time.monotonic()
     for name, changed_files in mutants.items():
         test, failure = (material["rejected_mutants"][name][key] for key in ("test", "failure"))
+        mutant_started = time.monotonic()
         try:
             for path, text in changed_files.items():
                 (work / path).write_text(text)
-            result = cargo(ENGINE_RUNTIME[name][0], [test])
+            result = cargo(ENGINE_RUNTIME[name][0], [test], env=mutant_env)
         finally:
             for path in changed_files:
                 (work / path).write_bytes((ROOT / path).read_bytes())
         if (result.returncode != 101 or failure not in result.stdout
                 or f"test {test} ... FAILED" not in result.stdout or "0 passed; 1 failed;" not in result.stdout):
             raise ValueError(f"{name}: expected {test} to reject this change\n{result.stdout}{result.stderr}")
-        print(f"rejected {name} in {test}", file=sys.stderr)
+        print(f"rejected {name} in {test} ({time.monotonic() - mutant_started:.1f}s)", file=sys.stderr)
+    print(f"runtime mutants total: {time.monotonic() - mutants_started:.1f}s ({len(mutants)} mutants)", file=sys.stderr)
     return material
 
 
-def _prepare_evolution_worktree(work, material):
+def _prepare_evolution_worktree(work, material, *, enable_mbx=False):
     work.mkdir(parents=True)
     subprocess.run(["git", "checkout-index", "--all", "--prefix", f"{work}/"], cwd=ROOT, check=True)
     for path, digest in material["inputs_sha256"].items():
         if sha((work / path).read_bytes()) != digest:
             raise ValueError(f"changed evolution runtime input {path}")
-    return _clean_cargo_env()
+    return _prepare_cargo_envs(enable_mbx=enable_mbx)
 
 
 def _run_evolution_clean_and_mutants(
-    work, env, suites, runtime_specs, material, mutants, after_clean, *, profile=None,
+    work, build_env, run_env, mutant_env, suites, runtime_specs, material, mutants, after_clean, *, profile=None,
 ):
-    def cargo(suite, tests=None, *, no_run=False):
+    def cargo(suite, tests=None, *, no_run=False, env=run_env):
         return subprocess.run(
             _cargo_test_command(
                 suites[suite][0],
@@ -583,49 +711,60 @@ def _run_evolution_clean_and_mutants(
             cwd=work, env=env, text=True, capture_output=True, timeout=1800,
         )
 
-    for suite, (cargo_args, prefix, _) in suites.items():
-        tests = sorted({prefix + test for owner, test, *_ in runtime_specs.values() if owner == suite})
+    built_args = set()
+    build_times = {}
+    for suite, (cargo_args, _, _) in suites.items():
+        if cargo_args in built_args:
+            build_times[suite] = 0.0
+            continue
         build_started = time.monotonic()
-        build = cargo(suite, no_run=True)
-        build_elapsed = time.monotonic() - build_started
+        build = cargo(suite, no_run=True, env=build_env)
+        build_times[suite] = time.monotonic() - build_started
+        _log_mbx_summary(build.stderr)
         if build.returncode:
             raise ValueError(f"{suite}: clean evolution build did not succeed\n{build.stdout}{build.stderr}")
+        built_args.add(cargo_args)
+    for suite, (cargo_args, prefix, _) in suites.items():
+        tests = sorted({prefix + test for owner, test, *_ in runtime_specs.values() if owner == suite})
         test_started = time.monotonic()
-        clean = cargo(suite, tests)
+        clean = cargo(suite, tests, env=run_env)
         test_elapsed = time.monotonic() - test_started
         if clean.returncode or f"test result: ok. {len(tests)} passed; 0 failed;" not in clean.stdout:
             raise ValueError(f"{suite}: clean evolution runtime did not pass\n{clean.stdout}{clean.stderr}")
         print(
-            f"evolution clean {suite} ({cargo_args[1]}): build={build_elapsed:.1f}s test={test_elapsed:.1f}s",
+            f"evolution clean {suite} ({cargo_args[1]}): build={build_times[suite]:.1f}s test={test_elapsed:.1f}s",
             file=sys.stderr,
         )
     after_clean()
+    mutants_started = time.monotonic()
     for name, changed_files in mutants.items():
         test, failure = (material["rejected_mutants"][name][key] for key in ("test", "failure"))
+        mutant_started = time.monotonic()
         try:
             for path, text in changed_files.items():
                 (work / path).write_text(text)
-            result = cargo(runtime_specs[name][0], [test])
+            result = cargo(runtime_specs[name][0], [test], env=mutant_env)
         finally:
             for path in changed_files:
                 (work / path).write_bytes((ROOT / path).read_bytes())
         if (result.returncode != 101 or failure not in result.stdout
                 or f"test {test} ... FAILED" not in result.stdout or "0 passed; 1 failed;" not in result.stdout):
             raise ValueError(f"{name}: expected {test} to reject this change\n{result.stdout}{result.stderr}")
-        print(f"rejected {name} in {test}", file=sys.stderr)
+        print(f"rejected {name} in {test} ({time.monotonic() - mutant_started:.1f}s)", file=sys.stderr)
+    print(f"evolution mutants total: {time.monotonic() - mutants_started:.1f}s ({len(mutants)} mutants)", file=sys.stderr)
     return material
 
 
 def check_evolution_engine_runtime(work):
     material, mutants = evolution_engine_runtime_material()
     compile_fail_examples = evolution_compile_fail_examples()
-    env = _prepare_evolution_worktree(work, material)
+    build_env, run_env, mutant_env = _prepare_evolution_worktree(work, material, enable_mbx=True)
 
     def run_kernel_compile_fail():
         doc = subprocess.run(
             ["cargo", "test", "--profile", EVOLUTION_ENGINE_PROFILE, "--locked", "-p", "norn-cell", "-p", "norn-kernel",
              "--doc", "limits::", "--target-dir", str(work / "target")],
-            cwd=work, env=env, text=True, capture_output=True, timeout=1800,
+            cwd=work, env=run_env, text=True, capture_output=True, timeout=1800,
         )
         if doc.returncode or f"test result: ok. {len(compile_fail_examples)} passed; 0 failed;" not in doc.stdout:
             raise ValueError(f"evolution limits compile-fail doctests failed\n{doc.stdout}{doc.stderr}")
@@ -633,28 +772,28 @@ def check_evolution_engine_runtime(work):
             ["cargo", "test", "--profile", EVOLUTION_ENGINE_PROFILE, "--no-run", "--lib", "--locked",
              "-p", "norn-cell", "-p", "norn-kernel", "--target-dir", str(work / "target"),
              "--message-format=json-render-diagnostics"],
-            cwd=work, env=env, check=True, text=True, stdout=subprocess.PIPE, timeout=1800,
+            cwd=work, env=run_env, check=True, text=True, stdout=subprocess.PIPE, timeout=1800,
         )
         kernel_lib, kernel_search = resolve_norn_kernel_library(kernel_build.stdout)
         for idx, (code, example) in enumerate(compile_fail_examples):
             probe = subprocess.run(
                 ["rustc", "--edition=2024", "--crate-type=lib", "--emit=metadata",
                  *kernel_search, "--extern", f"norn_kernel={kernel_lib}", "-"],
-                input=example, cwd=work, text=True, capture_output=True, timeout=120,
+                input=example, cwd=work, env=run_env, text=True, capture_output=True, timeout=120,
             )
             if probe.returncode != 1 or re.findall(r"^error\[(E\d+)\]", probe.stderr, re.M) != [code]:
                 raise ValueError(f"evolution-compile-fail-{idx}: expected only {code}\n{probe.stderr}")
             print(f"rejected evolution-compile-fail-{idx} with {code}", file=sys.stderr)
 
     return _run_evolution_clean_and_mutants(
-        work, env, EVOLUTION_ENGINE_SUITES, EVOLUTION_ENGINE_RUNTIME, material, mutants,
+        work, build_env, run_env, mutant_env, EVOLUTION_ENGINE_SUITES, EVOLUTION_ENGINE_RUNTIME, material, mutants,
         run_kernel_compile_fail, profile=EVOLUTION_ENGINE_PROFILE,
     )
 
 
 def check_evolution_cli_runtime(work):
     material, mutants = evolution_cli_runtime_material()
-    env = _prepare_evolution_worktree(work, material)
+    build_env, run_env, mutant_env = _prepare_evolution_worktree(work, material, enable_mbx=False)
 
     def run_cli_compile_fail():
         for name, path, code, snippet in EVOLUTION_CLI_COMPILE_FAIL:
@@ -663,7 +802,7 @@ def check_evolution_cli_runtime(work):
                 probe = subprocess.run(
                     ["cargo", "test", "--no-run", "--locked", "-p", "norn-pack-lock", "--lib",
                      "--color=never", "--target-dir", str(work / "target")],
-                    cwd=work, env=env, text=True, capture_output=True, timeout=1800,
+                    cwd=work, env=run_env, text=True, capture_output=True, timeout=1800,
                 )
             finally:
                 (work / path).write_bytes((ROOT / path).read_bytes())
@@ -672,7 +811,7 @@ def check_evolution_cli_runtime(work):
             print(f"rejected {name} with {code}", file=sys.stderr)
 
     return _run_evolution_clean_and_mutants(
-        work, env, EVOLUTION_CLI_SUITES, EVOLUTION_CLI_RUNTIME, material, mutants,
+        work, build_env, run_env, mutant_env, EVOLUTION_CLI_SUITES, EVOLUTION_CLI_RUNTIME, material, mutants,
         run_cli_compile_fail, profile=EVOLUTION_CLI_PROFILE,
     )
 
@@ -782,49 +921,63 @@ def resolve_norn_cell_library(stdout):
 
 def check_batch_runtime(work):
     evidence, mutations, examples = batch_material()
-    work.mkdir()
+    work.mkdir(parents=True)
     subprocess.run(["git", "checkout-index", "--all", "--prefix", str(work) + "/"], cwd=ROOT, check=True)
     for path, digest in evidence["inputs"].items():
         if sha((work / path).read_bytes()) != digest:
             raise ValueError(f"batch input drift: {path}")
     target = work / "target"
-    env = _clean_cargo_env(include_test_debug=False)
+    build_env, run_env, mutant_env = _prepare_cargo_envs(include_test_debug=True, enable_mbx=True)
     command = [
         "cargo", "test", "--profile", "dev", "--locked", "-p", "norn-cell",
         "--target-dir", str(target),
     ]
-    for mode, pattern, count in [("--lib", TEST, 11), ("--doc", "CheckedBatch", 2)]:
-        run = subprocess.run([*command, mode, pattern], cwd=work, env=env, text=True, stdout=subprocess.PIPE, timeout=1800)
-        print(run.stdout, file=sys.stderr)
-        if run.returncode or f"test result: ok. {count} passed;" not in run.stdout:
-            raise ValueError(f"expected {count} passing tests for {pattern}")
+    build_started = time.monotonic()
+    clean_build = subprocess.run(
+        [*command, "--no-run", "--lib"],
+        cwd=work, env=build_env, text=True, capture_output=True, timeout=1800,
+    )
+    _log_mbx_summary(clean_build.stderr)
+    if clean_build.returncode:
+        raise ValueError(f"batch clean build failed\n{clean_build.stdout}{clean_build.stderr}")
     build = subprocess.run(
         ["cargo", "build", "--lib", "--locked", "-p", "norn-cell", "--target-dir", str(target),
          "--message-format=json-render-diagnostics"],
-        cwd=work, env=env, check=True, text=True, stdout=subprocess.PIPE, timeout=1800,
+        cwd=work, env=build_env, check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800,
     )
+    _log_mbx_summary(build.stderr)
+    build_elapsed = time.monotonic() - build_started
+    print(f"batch clean (norn-cell): build={build_elapsed:.1f}s", file=sys.stderr)
     library, search = resolve_norn_cell_library(build.stdout)
+    for mode, pattern, count in [("--lib", TEST, 11), ("--doc", "CheckedBatch", 2)]:
+        run = subprocess.run([*command, mode, pattern], cwd=work, env=run_env, text=True, stdout=subprocess.PIPE, timeout=1800)
+        print(run.stdout, file=sys.stderr)
+        if run.returncode or f"test result: ok. {count} passed;" not in run.stdout:
+            raise ValueError(f"expected {count} passing tests for {pattern}")
     for code, example in examples:
         probe = subprocess.run(["rustc", "--edition=2024", "--crate-type=lib", "--emit=metadata",
                                 *search, "--extern", f"norn_cell={library}", "-"],
-                               input=example, cwd=work, text=True, capture_output=True, timeout=120)
+                               input=example, cwd=work, env=run_env, text=True, capture_output=True, timeout=120)
         if probe.returncode != 1 or re.findall(r"^error\[(E\d+)\]", probe.stderr, re.M) != [code]:
             raise ValueError(f"expected only {code}\n{probe.stderr}")
+    mutants_started = time.monotonic()
     for name, edits in mutations.items():
         message = RUNTIME[name][0]
+        mutant_started = time.monotonic()
         try:
             for path, data in edits.items():
                 (work / path).write_text(data)
             run = subprocess.run([*command, "--lib", TEST + name, "--", "--exact"],
-                                 cwd=work, env=env, text=True, capture_output=True, timeout=900)
+                                 cwd=work, env=mutant_env, text=True, capture_output=True, timeout=900)
             if (run.returncode != 101 or message not in run.stdout
                     or f"test {TEST}{name} ... FAILED" not in run.stdout
                     or "0 passed; 1 failed;" not in run.stdout):
                 raise ValueError(run.stdout + run.stderr)
-            print("rejected engine mutation", name, file=sys.stderr)
+            print(f"rejected engine mutation {name} ({time.monotonic() - mutant_started:.1f}s)", file=sys.stderr)
         finally:
             for path in edits:
                 (work / path).write_bytes((ROOT / path).read_bytes())
+    print(f"batch mutants total: {time.monotonic() - mutants_started:.1f}s ({len(mutations)} mutants)", file=sys.stderr)
     return evidence
 
 
@@ -899,7 +1052,7 @@ class ControlFailures(RuntimeError):
 
 def run_engine_runtime(work):
     try:
-        runtime = check_runtime(work / "runtime")
+        runtime = check_runtime(work / "workspace")
     except Exception:
         raise ControlFailures([("runtime mutations", traceback.format_exc())])
     return {"scope": "sampled runtime mutations", "policy_sha256": sha(POLICY.read_bytes()),
@@ -917,7 +1070,7 @@ def run_match_runtime(work):
 
 def run_batch_runtime(work):
     try:
-        batch_results = check_batch_runtime(work / "batch")
+        batch_results = check_batch_runtime(work / "workspace")
     except Exception:
         raise ControlFailures([("checked batch runtime", traceback.format_exc())])
     return {"scope": "sampled checked batch runtime mutations", "policy_sha256": sha(POLICY.read_bytes()),
@@ -926,7 +1079,7 @@ def run_batch_runtime(work):
 
 def run_evolution_engine_runtime(work):
     try:
-        evolution_results = check_evolution_engine_runtime(work / "evolution-engine")
+        evolution_results = check_evolution_engine_runtime(work / "workspace")
     except Exception:
         raise ControlFailures([("evolution engine runtime", traceback.format_exc())])
     return {"scope": "sampled evolution engine runtime mutations", "policy_sha256": sha(POLICY.read_bytes()),
@@ -979,10 +1132,23 @@ def main(argv=None):
     except ValueError as error:
         print(str(error), file=sys.stderr)
         return 2
+    work_dir = os.environ.get("NORN_CONTROLS_WORK_DIR")
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            report = run(Path(tmp), mode=mode)
-    except ControlFailures as error:
+        if work_dir:
+            base = Path(work_dir)
+            if not base.is_absolute():
+                raise ValueError(f"controls work directory must be absolute: {base}")
+            if base.exists() or base.is_symlink():
+                raise ValueError(f"controls work directory already exists: {base}")
+            base.mkdir(parents=True, exist_ok=False)
+            try:
+                report = run(base, mode=mode)
+            finally:
+                shutil.rmtree(base, ignore_errors=True)
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                report = run(Path(tmp), mode=mode)
+    except (ControlFailures, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 1
     print(json.dumps(report, sort_keys=True))

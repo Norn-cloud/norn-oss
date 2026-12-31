@@ -419,6 +419,20 @@ pub fn effect(method: &str, path: &str) -> Option<RouteEffect> {
     lookup(method, path).map(|entry| entry.effect)
 }
 
+#[derive(Debug)]
+pub struct Installing(());
+
+impl Installing {
+    pub(crate) const fn without_a_request() -> Self {
+        Self(())
+    }
+}
+
+#[must_use]
+pub fn installing(method: &str, path: &str) -> Option<Installing> {
+    (method == "POST" && path == "/v1/cell/definitions:apply").then_some(Installing(()))
+}
+
 #[must_use]
 pub fn is_public_health(method: &str, path: &str) -> bool {
     authz_policy(method, path) == AuthzPolicy::PublicHealth
