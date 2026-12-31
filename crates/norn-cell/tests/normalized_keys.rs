@@ -318,7 +318,7 @@ fn two_open_stores_with_different_rules_accept_no_shared_key(tc: TestCase) {
         told.push(kind.told(CODES[code]));
         told.sort_unstable();
         told.dedup();
-        let free = told.len() == held.len() + 1;
+        let free = told.len() > held.len();
         let saved = save(store, at, PLACES[0], vec![firm(step, CODES[code])]);
         assert_eq!(saved.is_ok(), free, "{held:?} {code} {kind:?} {saved:?}");
         if free {
