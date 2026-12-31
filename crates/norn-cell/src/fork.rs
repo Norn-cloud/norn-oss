@@ -203,7 +203,7 @@ impl<E: SqlEngine> HostStore<E> {
             .fork_pin()
             .map_or(MAIN_WORLD, |p| p.world.as_str())
             .to_owned();
-        if world.is_empty() || world == MAIN_WORLD || world == parent {
+        if !names_a_fork(world, &parent) {
             return Err(CellError::ForkInvalidWorld);
         }
         let head = self.verified_head()?;
@@ -328,12 +328,12 @@ impl<E: SqlEngine> HostStore<E> {
     }
 }
 
+fn names_a_fork(world: &str, parent: &str) -> bool {
+    !world.is_empty() && world != MAIN_WORLD && world != parent && crate::write::in_one_form(world)
+}
+
 pub fn adopt_fork<E: SqlEngine>(engine: &E, pin: &ForkPin) -> Result<(), CellError> {
-    if pin.world.is_empty()
-        || pin.world == MAIN_WORLD
-        || pin.world == pin.parent
-        || pin.main_horizon > pin.base.commits
-    {
+    if !names_a_fork(&pin.world, &pin.parent) || pin.main_horizon > pin.base.commits {
         return Err(CellError::ForkInvalidWorld);
     }
     crate::engine_release::require_current(engine)?;

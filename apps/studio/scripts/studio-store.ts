@@ -307,9 +307,9 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const affected=domainImpact(live.blueprint,project).affected
     const records:string[]=[]
     for (const id of affected) {
-      const count=await session.visibleCount?.(live.blueprint,id)
-      records.push(id+" · "+(count===undefined ? "Record count unavailable for this account." :
-        count+" visible record"+(count===1?"":"s")+" in the current workspace."))
+      const total=await session.visibleCount?.(live.blueprint,id)
+      records.push(id+" · "+(total===undefined ? "Record count unavailable for this account." :
+        (total.approximate?"At least ":"")+total.count+" visible record"+(total.count===1?"":"s")+" in the current workspace."))
     }
     const confirmed=await native("plan",compiled.artifacts,plan.baseVersion,{impactContext,expectedSnapshot:plan.impactSnapshot})
     if (!isDeepStrictEqual(confirmed,plan)) throw Error("The reviewed inputs changed. Check the release again.")

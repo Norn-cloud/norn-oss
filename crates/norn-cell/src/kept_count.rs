@@ -854,7 +854,7 @@ impl<E: SqlEngine> HostStore<E> {
         let _now = self.refresh_kept_counts(reader.head_commit_seq()?)?;
         let kept = self.kept_counts.borrow();
         let state = kept.roots.get(root);
-        if state.is_some_and(|state| state.given_up) {
+        if kept.finished && state.is_some_and(|state| state.given_up) {
             return Ok(KeptGroups::NotKept);
         }
         let ready = state

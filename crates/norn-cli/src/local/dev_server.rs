@@ -178,10 +178,19 @@ fn run_maintenance_loop(
     }
 }
 
-fn run_count_loop(cell: &LocalCell, live_hub: &LiveHub, ended: &mpsc::Receiver<()>) {
+fn run_count_loop(
+    cell: &LocalCell,
+    clock: &HostClock,
+    live_hub: &LiveHub,
+    ended: &mpsc::Receiver<()>,
+) {
     let mut told = None;
     loop {
-        let pause = match cell.prove_next_records(Duration::ZERO) {
+        let now = match clock {
+            HostClock::Live => wall_clock_ms().unwrap_or(0),
+            HostClock::Still(_) => 0,
+        };
+        let pause = match cell.prove_next_records(Duration::ZERO, now) {
             Ok(ProofStep::Counted) => {
                 live_hub.notify_counted();
                 Duration::ZERO
@@ -231,7 +240,7 @@ pub(super) fn serve_listener(
         let counting = std::thread::Builder::new()
             .name("norn-serve-count".to_owned())
             .spawn_scoped(scope, move || {
-                run_count_loop(cell, &count_hub, &count_ended);
+                run_count_loop(cell, clock, &count_hub, &count_ended);
             });
         if let Err(err) = counting {
             let _stopped = maint_sender.try_send(MaintenanceEvent::Stop);

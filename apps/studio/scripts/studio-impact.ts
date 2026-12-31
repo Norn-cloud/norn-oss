@@ -22,7 +22,7 @@ type Job = { id:string; title:string; source:Source; current?:ImpactRun; candida
 type ImpactRequest = { live:LiveVersion; project:Blueprint; compiled:Compilation; plan:DefinitionsPlan; stamp:string }
 export type ImpactSession = {
   binding:string
-  visibleCount?:(project:Blueprint,type:string)=>Promise<number|undefined>
+  visibleCount?:(project:Blueprint,type:string)=>Promise<{count:number;approximate:boolean}|undefined>
   capture:(request:ImpactRequest)=>Promise<Replay[]>
 }
 export type ImpactRuntime = {

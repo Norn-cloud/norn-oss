@@ -106,8 +106,12 @@ struct PreparedPut {
     kept_empty: BTreeSet<String>,
 }
 
+pub(crate) fn in_one_form(text: &str) -> bool {
+    text.is_ascii() || norn_ir::canonical::nfc(text) == text
+}
+
 fn accept_new_id(object_type: &str, key: &str) -> Result<(), CellError> {
-    if key.is_ascii() || norn_ir::canonical::nfc(key) == key {
+    if in_one_form(key) {
         return Ok(());
     }
     Err(CellError::RecordIdForm {
@@ -2227,6 +2231,10 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     }
 
     pub(crate) fn write_receipt(&mut self, body: ReceiptBody) -> Result<Receipt, CellError> {
+        let key = body.idempotency_key.as_deref();
+        if !in_one_form(&body.world) || !key.is_none_or(in_one_form) {
+            return Err(CellError::ReceiptForm);
+        }
         let (encoded, hash) = canonical_json_and_hash(&body)?;
         let stored_receipt = crate::compression::encode_payload_with_conn(
             self.conn,
