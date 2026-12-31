@@ -234,9 +234,7 @@ pub(crate) fn lower(bindings: &[Binding], lhs: u32, rhs: u32, op: Relation) -> O
         decreases bindings.len() - index,
     ))]
     while index < bindings.len() {
-        let Some(binding) = bindings.get(index) else {
-            return None;
-        };
+        let binding = bindings.get(index)?;
         #[cfg(verus_keep_ghost)]
         proof! {
             advance_name(bindings@, index as int, lhs, left);
@@ -267,12 +265,8 @@ pub(crate) fn lower(bindings: &[Binding], lhs: u32, rhs: u32, op: Relation) -> O
         fuel = fuel.saturating_add(2);
         index = index.saturating_add(1);
     }
-    let Some(left) = left else {
-        return None;
-    };
-    let Some(right) = right else {
-        return None;
-    };
+    let left = left?;
+    let right = right?;
     #[cfg(verus_keep_ghost)]
     proof! {
         let l = choose |i: int| 0 <= i < bindings@.len()
@@ -300,21 +294,19 @@ pub(crate) fn compare(code: Code, a: i64, b: i64, budget: u64) -> Option<bool> {
     if budget < code.fuel {
         return None;
     }
-    let answer = if a < b {
-        matches!(
+    let answer = match (a < b, a == b) {
+        (true, _) => matches!(
             code.relation,
             Relation::Different | Relation::Less | Relation::AtMost
-        )
-    } else if a == b {
-        matches!(
+        ),
+        (false, true) => matches!(
             code.relation,
             Relation::Equal | Relation::AtMost | Relation::AtLeast
-        )
-    } else {
-        matches!(
+        ),
+        (false, false) => matches!(
             code.relation,
             Relation::Different | Relation::Greater | Relation::AtLeast
-        )
+        ),
     };
     Some(answer)
 }

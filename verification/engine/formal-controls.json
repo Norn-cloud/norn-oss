@@ -2119,8 +2119,8 @@
       "law": "execution-refinement",
       "module": "crates/norn-core/src/predicate_core.rs",
       "function": "compare",
-      "before": "if a < b",
-      "after": "if a > b"
+      "before": "(a < b, a == b)",
+      "after": "(a > b, a == b)"
     },
     {
       "name": "refuse-exact-budget",
@@ -2143,8 +2143,8 @@
       "law": "execution-refinement",
       "module": "crates/norn-core/src/predicate_core.rs",
       "function": "compare",
-      "before": "else if a == b",
-      "after": "else if a < b"
+      "before": "(a < b, a == b)",
+      "after": "(a < b, false)"
     },
     {
       "name": "reuse-exhausted-fuel",
