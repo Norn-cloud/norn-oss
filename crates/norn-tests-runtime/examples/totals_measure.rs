@@ -8,7 +8,7 @@ use norn_cell::classification::ClassificationLabel;
 use norn_cell::disclosure::{AuthorityGrants, DisclosureRole, TotalState};
 use norn_cell::engine::NativeEngine;
 use norn_cell::store::{JournalMode, StoreOptions};
-use norn_cell::{CheckpointKey, Model, ProofStep, SqliteCell};
+use norn_cell::{CheckpointKey, Model, Portion, ProofStep, SqliteCell};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_host::{FactKey, FactMutation, FactVersion, FactWrite, JsonObject};
 use norn_kernel::{CellCommit, CellHost};
@@ -79,7 +79,9 @@ impl Desk {
     fn count(&self) -> Result<(Duration, u64), Box<dyn Error>> {
         let started = Instant::now();
         let mut steps = 0_u64;
-        while self.cell.owner().prove_next_records(0)? != ProofStep::Counted {
+        let spent = || started.elapsed();
+        let counted = Portion::Last(ProofStep::Counted);
+        while self.cell.owner().prove_next_records(0, &spent)? != counted {
             steps = steps.saturating_add(1);
         }
         Ok((started.elapsed(), steps))
