@@ -52,6 +52,8 @@ pub struct DevHost<E: SqlEngine> {
     pub(crate) timers: crate::timer_service::TimerPolicy,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) receipt_key: std::sync::OnceLock<zeroize::Zeroizing<[u8; 32]>>,
 }
 
 pub struct Reading<'a> {
@@ -200,6 +202,8 @@ impl<E: SqlEngine> DevHost<E> {
             timers: crate::timer_service::TimerPolicy::default(),
             #[cfg(not(target_arch = "wasm32"))]
             hosted_v2: std::sync::Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            receipt_key: std::sync::OnceLock::new(),
         })
     }
 

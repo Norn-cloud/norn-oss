@@ -385,12 +385,7 @@ pub(crate) fn marks<E: SqlEngine>(
     records: &[&NornQueriedRecord],
 ) -> Result<Vec<Option<String>>, Refusal> {
     let unmarked = vec![None; records.len()];
-    let secret = host
-        .hosted_v2
-        .lock()
-        .map_err(Refusal::host)?
-        .receipt_handle_key()
-        .map_err(Refusal::host)?;
+    let secret = crate::actions::v2::receipt_key(host)?;
     let mut declared = BTreeMap::new();
     let version = host.with_store(|store| {
         for record in records {
@@ -407,7 +402,7 @@ pub(crate) fn marks<E: SqlEngine>(
     let Some(version) = version else {
         return Ok(unmarked);
     };
-    let marks = SeenMarks::new(host, &secret, version)?;
+    let marks = SeenMarks::new(host, secret, version)?;
     records
         .iter()
         .map(|record| {

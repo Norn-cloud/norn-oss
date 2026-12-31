@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use norn_cell::engine::SqlEngine;
-use norn_cell::store::snapshots::{DefinitionsIdentity, SnapshotSource, StoreVersion};
+use norn_cell::store::snapshots::{DefinitionsIdentity, SnapshotSource};
 use norn_cell::{CellError, HostStore};
 
 use super::DevHost;
@@ -230,18 +230,6 @@ impl<E: SqlEngine> DevHost<E> {
 }
 
 impl<E: SqlEngine> Reads<'_, E> {
-    pub fn version(&self) -> Result<(Option<StoreVersion>, DefinitionsIdentity), Refusal> {
-        self.with_store(|store| {
-            Ok((
-                store.version().map_err(Refusal::host)?,
-                store
-                    .read()
-                    .active_definitions_identity()
-                    .map_err(Refusal::host)?,
-            ))
-        })
-    }
-
     pub(super) fn same_rules(&self) -> Result<(), Refusal> {
         if self.pool.is_some() && self.rules != self.host.authorizer.authority_identity() {
             return Err(crate::object_routes::snapshot_moved());

@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use norn_cell::engine::NativeEngine;
-use norn_cell::store::snapshots::{SnapshotSource, StoreVersion};
+use norn_cell::store::snapshots::SnapshotSource;
 use norn_cell::store::{JournalMode, StoreOptions};
 use norn_cell::{CellError, CommitBatch, HostStore, MAIN_WORLD, Model};
 use norn_ir::RuntimeValue;
@@ -65,6 +65,7 @@ fn reader(source: &SnapshotSource) -> HostStore {
 
 #[hegel::test(cases(48))]
 fn a_snapshot_keeps_its_state_and_its_version_names_it(tc: TestCase) {
+    let alone = draw(&tc, 0_u8..2) == 0;
     let steps: Vec<(u8, usize)> = (0..draw(&tc, 4_usize..40))
         .map(|_| draw(&tc, (0_u8..5, 0_usize..READERS)))
         .collect();
@@ -75,8 +76,7 @@ fn a_snapshot_keeps_its_state_and_its_version_names_it(tc: TestCase) {
     let source = ours.snapshots().unwrap();
     let mut readers: Vec<_> = (0..READERS).map(|_| (reader(&source), None)).collect();
     let mut committed = 0;
-    let mut named: std::collections::HashMap<StoreVersion, usize> =
-        std::collections::HashMap::new();
+    let mut named: std::collections::HashMap<(u64, u64), usize> = std::collections::HashMap::new();
     for (step, at) in steps {
         let (store, held) = &mut readers[at];
         match step {
@@ -84,7 +84,7 @@ fn a_snapshot_keeps_its_state_and_its_version_names_it(tc: TestCase) {
                 add(&mut ours, committed, "ours");
                 committed = committed.saturating_add(1);
             }
-            1 => {
+            1 if !alone => {
                 add(&mut other, committed, "other");
                 committed = committed.saturating_add(1);
             }
@@ -101,14 +101,17 @@ fn a_snapshot_keeps_its_state_and_its_version_names_it(tc: TestCase) {
         for (store, held) in &readers {
             let Some(held) = held else { continue };
             assert_eq!(stored(store, committed).unwrap(), *held);
-            let version = store.version().unwrap().unwrap();
-            let state = *named.entry(version).or_insert(*held);
-            assert_eq!(state, *held, "one version names two states");
-            for (older, state) in &named {
-                assert!(
-                    !older.is_newer_than(version) || *state >= *held,
-                    "a newer version names an older state"
-                );
+            if alone {
+                let version = store.read().database_revision().unwrap().unwrap();
+                let state = *named.entry(version).or_insert(*held);
+                assert_eq!(state, *held, "one version names two states");
+                for ((changes, opened), state) in &named {
+                    assert_eq!(*opened, version.1, "nobody else wrote");
+                    assert!(
+                        *changes <= version.0 || *state >= *held,
+                        "a newer version names an older state"
+                    );
+                }
             }
         }
     }

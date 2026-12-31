@@ -142,25 +142,24 @@ fn answers_during_a_save(folder: &Path, steps: &[Step]) -> Outcome<()> {
         }
         for (person, (active, ends)) in people.iter().zip(held) {
             let expected = active && ends.is_none_or(|last| today <= last);
-            let reads = with_actor(Some(person), || -> Outcome<_> {
-                let saving = host.cell.lock().map_err(|_poisoned| "the cell is lost")?;
-                let reads = host.reads();
-                let request = host
-                    .admit_during_a_save()
-                    .ok_or("the request waits for the save")?;
-                let read = reads.with_store(|_store| Ok(()));
-                let pinned = reads.with_store_to_pin(|store, admit| {
+            let saving = host.cell.lock().map_err(|_poisoned| "the cell is lost")?;
+            let reads = host.reads();
+            let request = with_actor(Some(person), || host.admit_during_a_save())
+                .ok_or("the request waits for the save")?;
+            let read = with_actor(Some(person), || reads.with_store(|_store| Ok(())));
+            let pinned = with_actor(Some(person), || {
+                reads.with_store_to_pin(|store, admit| {
                     admit(crate::object_routes::StoreState::now(&store.read())?)
-                });
-                drop(saving);
-                let alone = host.cell().map(drop);
-                Ok([
-                    let_in(request)?,
-                    let_in(read)?,
-                    let_in(pinned)?,
-                    let_in(alone)?,
-                ])
-            })?;
+                })
+            });
+            drop(saving);
+            let alone = with_actor(Some(person), || host.cell().map(drop));
+            let reads = [
+                let_in(request)?,
+                let_in(read)?,
+                let_in(pinned)?,
+                let_in(alone)?,
+            ];
             if reads != [expected; 4] {
                 let person = &person.user_id;
                 return Err(format!("{person} after {step:?}: {reads:?}, not {expected}").into());

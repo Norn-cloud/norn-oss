@@ -97,7 +97,7 @@ struct V2Write {
     property: PropertyId,
 }
 
-pub(super) struct RetainedActions {
+pub(crate) struct RetainedActions {
     pub(super) version: u64,
     pub(super) receipt_sha256: String,
     #[cfg(not(target_arch = "wasm32"))]
@@ -290,6 +290,10 @@ fn with_retained<E: SqlEngine>(
     Ok((cell, retained))
 }
 
+pub(crate) fn retained_actions<E: SqlEngine>(host: &DevHost<E>) -> Result<Retained, Refusal> {
+    with_retained(host).map(|(_cell, retained)| retained)
+}
+
 pub(crate) struct OverdueRecords {
     pub(crate) action: String,
     pub(crate) records: Vec<(String, String)>,
@@ -299,6 +303,7 @@ pub(crate) struct OverdueRecords {
 
 pub(crate) fn overdue<E: SqlEngine>(
     host: &Reads<'_, E>,
+    retained: Retained,
     now: u64,
     limit: usize,
 ) -> Result<(Vec<OverdueRecords>, bool), Refusal> {
@@ -313,8 +318,6 @@ pub(crate) fn overdue<E: SqlEngine>(
     }
     let partial = found.len() > limit;
     found.truncate(limit);
-    let (cell, retained) = with_retained(host)?;
-    drop(cell);
     let retained = retained?;
     let records = found
         .into_iter()
