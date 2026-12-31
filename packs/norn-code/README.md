@@ -73,5 +73,9 @@ Norn does not host Git repositories. An external Git host that uses this pack ha
 - **Refusal audit logging**:
   - Use `code.record_push_refusal` (binds `repo`, records `pull_request_id: null`) for standalone push refusals and `code.record_pr_push_refusal` (binds `repo` and `pr`, verifying `pr.repo.id === repo.id`) for PR-associated push refusals.
 - **Outcome mapping**:
-  - **Commit**: the cell commits the immutable `code.PushReceipt` (`verdict: "allowed"`) and returns its commit receipt hash. The host may then move the ref.
+  - **Commit**: the cell commits the immutable `code.PushReceipt` (`verdict: "allowed"`) and returns its commit receipt hash. The host may then move the ref, under the conditions below.
   - **Refusal**: the cell returns a structured `norn/refusal@2` refusal. The host refuses the push with its code and reason.
+- **What the host has to do itself**:
+  - Get every ref in a push allowed before it stores any object. If one is refused, refuse the whole push.
+  - Move a ref only if it still equals `old_oid`, and do it right after the receipt arrives.
+  - A receipt records a decision at one moment. If someone locks the branch between the receipt and the move, that push still lands. Ask `/preflight` again just before the move to keep this gap short. An external host can't close it completely.

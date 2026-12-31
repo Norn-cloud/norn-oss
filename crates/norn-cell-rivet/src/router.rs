@@ -459,7 +459,6 @@ fn forward_headers(incoming: &HeaderMap, scope: &CellScope) -> HeaderMap {
         if matches!(
             text,
             "authorization"
-                | "content-encoding"
                 | "content-type"
                 | "if-match"
                 | "if-none-match"
