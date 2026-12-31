@@ -345,7 +345,7 @@ mod tests {
             }
             let (installed, submitted): (Vec<_>, Vec<_>) =
                 shared.into_iter().partition(|_| tc.draw(gs::booleans()));
-            let told: Vec<_> = scope_reports(&submitted, &installed, &BTreeSet::new())
+            let told: Vec<_> = scope_reports(&submitted, &installed, &BTreeSet::new(), None)
                 .iter()
                 .filter_map(|report| report["checks"]["settingDates"]["findings"].as_array())
                 .flatten()

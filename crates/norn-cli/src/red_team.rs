@@ -346,7 +346,7 @@ fn run_advisory_analyses(
                 .and_then(|json| serde_json::from_str::<Value>(&json).map_err(|e| e.to_string()))
         });
         let verification =
-            norn_api::kernel_set::scope_reports(artifacts, &context.base, &context.registry);
+            norn_api::kernel_set::scope_reports(artifacts, &context.base, &context.registry, None);
         let obligations = obligations_task.join().unwrap_or(Value::Null);
         let cardinality = cardinality_task
             .join()

@@ -18,6 +18,7 @@ use crate::refusal::{Refusal, RefusalDiagnostic};
 use crate::scope::CellScope;
 
 const ACCEPTED_SETS: usize = 2;
+const LISTED_PAIRS: usize = 100;
 const ACCEPTED_TEXT_BYTES: usize = 16 << 20;
 const UNDECIDED: [&str; 5] = [
     "invalid",
@@ -287,6 +288,7 @@ pub(crate) fn installed_advice(
         &project,
         &base,
         &BTreeSet::new(),
+        Some(LISTED_PAIRS),
     )))
 }
 

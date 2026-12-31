@@ -39,7 +39,7 @@ impl Sources {
             .push(extension);
     }
 
-    pub(super) fn report(self) -> Value {
+    pub(super) fn report(self, room: Option<&mut usize>) -> Value {
         let mut index = Index::default();
         for (mut root, base) in self.objects {
             let object = &mut root.object_type;
@@ -51,7 +51,7 @@ impl Sources {
             }
             index.include(&root, base);
         }
-        index.report()
+        index.report(room)
     }
 }
 
@@ -244,35 +244,65 @@ impl Index {
         }
     }
 
-    fn report(&self) -> Value {
+    fn report(&self, room: Option<&mut usize>) -> Value {
         if !self.errors.is_empty() {
             return unavailable(&self.errors.join(", "));
         }
-        let mut matches = Vec::new();
         let candidates = Buckets::new(&self.candidates);
         let installed = Buckets::new(&self.base);
-        for (name, object) in &self.candidates {
-            for (base, (target, candidate)) in candidates
-                .peers(object, Some(name))
-                .into_iter()
-                .map(|pair| (false, pair))
-                .chain(
-                    installed
-                        .peers(object, None)
-                        .into_iter()
-                        .map(|pair| (true, pair)),
-                )
-            {
-                match object.compare(name, candidate, target, base) {
-                    Ok(Some(pair)) => matches.push(pair),
-                    Ok(None) => {}
-                    Err(error) => return unavailable(&format!("{name} and {target}: {error}")),
-                }
-            }
+        let pairs = self.candidates.iter().flat_map(|(name, object)| {
+            let own = candidates.peers(object, Some(name)).into_iter();
+            let known = installed.peers(object, None).into_iter();
+            own.map(|pair| (false, pair))
+                .chain(known.map(|pair| (true, pair)))
+                .map(move |(base, (target, peer))| {
+                    object
+                        .compare(name, peer, target, base)
+                        .map_err(|error| format!("{name} and {target}: {error}"))
+                })
+        });
+        let (rows, unwaived) = match gather(pairs, room.as_deref().copied()) {
+            Ok(found) => found,
+            Err(error) => return unavailable(&error),
+        };
+        let listed = rows.len();
+        let mut report = json!({"format":"norn-checker/structural@1","status":"complete",
+            "nonTrivialDuplicates":rows,"decodeErrors":[]});
+        if let (Some(room), Some(map)) = (room, report.as_object_mut()) {
+            *room = room.saturating_sub(listed);
+            map.insert("unwaived".to_owned(), json!(unwaived));
         }
-        json!({"format":"norn-checker/structural@1","status":"complete",
-            "nonTrivialDuplicates":matches,"decodeErrors":[]})
+        report
     }
+}
+
+pub(super) fn lacks_waiver(row: &Value) -> bool {
+    row.get("waived").and_then(Value::as_bool) != Some(true)
+        || row
+            .get("waiverReason")
+            .and_then(Value::as_str)
+            .is_none_or(|reason| reason.trim().is_empty())
+}
+
+fn gather(
+    pairs: impl Iterator<Item = Result<Option<Value>, String>>,
+    room: Option<usize>,
+) -> Result<(Vec<Value>, usize), String> {
+    let mut rows = Vec::new();
+    let mut unwaived = 0_usize;
+    for pair in pairs {
+        let Some(row) = pair? else {
+            continue;
+        };
+        let open = lacks_waiver(&row);
+        if open {
+            unwaived = unwaived.saturating_add(1);
+        }
+        if room.is_none_or(|room| open && rows.len() < room) {
+            rows.push(row);
+        }
+    }
+    Ok((rows, unwaived))
 }
 
 pub(super) fn unavailable(reason: &str) -> Value {

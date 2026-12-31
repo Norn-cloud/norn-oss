@@ -232,7 +232,7 @@ fn installed_with(
 
 fn told_as_refused(installed: &[ArtifactEnvelope], submitted: &[ArtifactEnvelope], own: &str) {
     let after = installed_with(installed, submitted);
-    let reports = scope_reports(submitted, installed, &BTreeSet::new());
+    let reports = scope_reports(submitted, installed, &BTreeSet::new(), None);
     let found = reports
         .iter()
         .filter_map(|report| report.pointer("/checks/settingDates/findings"))
