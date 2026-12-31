@@ -1,9 +1,12 @@
-use norn_ir::marking_wire::{EntityLinks, EntityMarkings, LinkWire, MARKED_LINK};
-use norn_ir::{ArtifactEnvelope, ArtifactKind};
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Site, codes, payload_json};
-use crate::Diagnostic;
+use norn_ir::marking_wire::{EntityLinks, EntityMarkings, LinkWire, MARKED_LINK};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, Property, PropertyTypeDef};
+use serde_json::Value;
+
+use super::{Site, array, at, codes, payload_json};
 use crate::carried_markings::SharedTypes;
+use crate::{Diagnostic, EffectiveKind, EffectiveProperty, InstanceError};
 
 fn entities(artifacts: &[ArtifactEnvelope]) -> impl Iterator<Item = &ArtifactEnvelope> {
     artifacts
@@ -26,6 +29,53 @@ fn linked(entity: &EntityLinks) -> impl Iterator<Item = (&'static str, usize, &L
     .filter(|(_, _, link)| !link.properties.is_empty())
 }
 
+fn needs_value(field: &Value, shared: &BTreeMap<&str, &Value>) -> bool {
+    if ["default", "computed"].map(|part| at(field, &format!("/{part}")).is_null()) != [true; 2] {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    let mut stated = field;
+    while at(stated, "/constraints/nullable") != &Value::Bool(true) {
+        if at(stated, "/type/kind").as_str() != Some("ref") {
+            return true;
+        }
+        let Some(name) = at(stated, "/type/name").as_str() else {
+            return false;
+        };
+        if !seen.insert(name) {
+            return false;
+        }
+        let Some(next) = shared.get(name) else {
+            return true;
+        };
+        stated = next;
+    }
+    false
+}
+
+fn default_fits(field: &Value, shared: &[PropertyTypeDef]) -> bool {
+    let Ok(field) = serde_json::from_value::<Property>(field.clone()) else {
+        return true;
+    };
+    let Some(default) = &field.default else {
+        return true;
+    };
+    let field = EffectiveProperty::from_declared_property(&field, shared);
+    let EffectiveKind::Base(stored) = &field.kind else {
+        return true;
+    };
+    field
+        .runtime_default_literal(&default.0)
+        .is_ok_and(|value| {
+            let value = field.canonical_runtime_value(&value);
+            crate::property_codec::encode(stored.kind(), &value).is_ok()
+                && matches!(
+                    field.check_runtime_value(&value),
+                    Ok(()) | Err(InstanceError::Unsupported(_))
+                )
+        })
+}
+
 #[must_use]
 pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     let mut out = Vec::new();
@@ -35,7 +85,7 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
         match serde_json::from_value::<EntityLinks>(payload_json(artifact)) {
             Ok(entity) => {
                 if linked(&entity).next().is_some() {
-                    own.push((id, entity));
+                    own.push((id, entity, payload_json(artifact)));
                 }
             }
             Err(error) => {
@@ -54,12 +104,25 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
     if own.is_empty() {
         return out;
     }
-    let types: Vec<EntityMarkings> = entities(artifacts)
+    let payloads: Vec<Value> = entities(artifacts)
         .chain(entities(base))
-        .filter_map(|artifact| serde_json::from_value(payload_json(artifact)).ok())
+        .map(payload_json)
+        .collect();
+    let named: BTreeMap<&str, &Value> = payloads
+        .iter()
+        .flat_map(|payload| array(at(payload, "/propertyTypes")))
+        .filter_map(|shared| Some((at(shared, "/name").as_str()?, shared)))
+        .collect();
+    let stated: Vec<PropertyTypeDef> = named
+        .values()
+        .filter_map(|shared| serde_json::from_value((*shared).clone()).ok())
+        .collect();
+    let types: Vec<EntityMarkings> = payloads
+        .iter()
+        .filter_map(|payload| serde_json::from_value(payload.clone()).ok())
         .collect();
     let shared = SharedTypes::of(&types);
-    for (artifact, entity) in &own {
+    for (artifact, entity, payload) in &own {
         let mut site = Site {
             artifact,
             out: &mut out,
@@ -67,6 +130,16 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
         for (form, link, declared) in linked(entity) {
             for (index, field) in declared.properties.iter().enumerate() {
                 let place = format!("/{form}/links/{link}/properties/{index}");
+                let given = at(payload, &place);
+                if needs_value(given, &named) || !default_fits(given, &stated) {
+                    let name = at(payload, &format!("/{form}/links/{link}/id"));
+                    let (name, field) = (name.as_str().unwrap_or_default(), &field.id);
+                    site.push(
+                        crate::object_types::codes::LINK_PROPERTY_NEEDS_DEFAULT,
+                        &format!("/payload{place}"),
+                        format!("field {field} of link {name} needs a value, and nothing gives a link field a value; make it nullable or give it a default of its type"),
+                    );
+                }
                 if !field.markings.is_empty() {
                     site.push(
                         codes::DEFINITION_UNREADABLE,

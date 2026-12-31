@@ -487,6 +487,15 @@ impl Refusal {
             )
             .with_category(RefusalCategory::Precondition);
         }
+        if matches!(error, norn_cell::CellError::MissingValue { .. }) {
+            return Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "action.write.missing_value",
+                "the action leaves out a value that its definitions require",
+                "nothing was saved; make the field nullable or give it a default. Actions give the fields of a link no values",
+            )
+            .with_category(RefusalCategory::Precondition);
+        }
         if let Some(limit) = error.payload_limit() {
             return Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -553,7 +562,9 @@ impl Refusal {
         };
         if matches!(
             host_error,
-            norn_cell::CellError::UniqueConflict | norn_cell::CellError::LastKeeper
+            norn_cell::CellError::UniqueConflict
+                | norn_cell::CellError::LastKeeper
+                | norn_cell::CellError::MissingValue { .. }
         ) || host_error.payload_limit().is_some()
         {
             return Some(Self::from_cell_error(host_error));

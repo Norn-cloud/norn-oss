@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use norn_checker::carried_markings::{CarriedMarkings, MarkingContracts};
+use norn_checker::object_types::codes::LINK_PROPERTY_NEEDS_DEFAULT;
 use norn_checker::v2_ext::EXTENSION_KEY;
 use norn_checker::v2_ext::codes::{CORE_ADMIT, DEFINITION_UNREADABLE, IFC_FLOW};
 use norn_checker::v2_ext::link_fields;
@@ -538,6 +539,30 @@ type Told = (String, String, Option<(usize, usize)>);
 fn a_marked_link_field_is_named(tc: &TestCase) {
     let (graph, shared) = drawn(tc);
     let mut documents = payloads(&graph, &shared);
+    let empty: Vec<bool> = shared.iter().map(|_| tc.draw(gs::booleans())).collect();
+    for (index, empty) in empty.iter().enumerate() {
+        documents[0]["propertyTypes"][index]["constraints"] = json!({"nullable": empty});
+    }
+    let filled = |uses: Option<usize>, record: bool| {
+        let (mut next, mut record, mut seen) = (uses, record, BTreeSet::new());
+        while let Some(index) = next.filter(|_| !record) {
+            if empty[index] || !seen.insert(index) {
+                return false;
+            }
+            (next, record) = (shared[index].uses, shared[index].record);
+        }
+        true
+    };
+    let takes_text = |uses: Option<usize>, record: bool| {
+        let (mut next, mut record, mut seen) = (uses, record, BTreeSet::new());
+        while let Some(index) = next {
+            if record || !seen.insert(index) {
+                return !record;
+            }
+            (next, record) = (shared[index].uses, shared[index].record);
+        }
+        true
+    };
     let read = |documents: &[Value]| {
         MarkingContracts::of_payloads(documents.iter().map(|payload| {
             serde_json::from_value::<EntityMarkings>(payload.clone()).expect("a definition")
@@ -575,15 +600,22 @@ fn a_marked_link_field_is_named(tc: &TestCase) {
                     let uses = tc
                         .draw(gs::booleans())
                         .then(|| tc.draw(ints(0_usize, SHARED - 1)));
+                    let (record, given) = (tc.draw(gs::booleans()), tc.draw(ints(0_u8, 3)));
+                    let day = tc.draw(gs::sampled_from(vec![None, None, Some(28), Some(30)]));
+                    let uses = uses.filter(|_| day.is_none());
                     let mut told = Vec::new();
+                    let misfit = day.map_or_else(|| !takes_text(uses, record), |day| day == 30);
+                    if given > 1 && filled(uses, record) || given == 1 && misfit {
+                        told.push(("", None));
+                    }
                     if !stated.is_empty() {
-                        told.push(("markings", None));
+                        told.push(("/markings", None));
                     }
                     let mut next = uses;
                     for _ in 0..SHARED {
                         if let Some(index) = next {
                             let marked = shared[index].markings.iter();
-                            told.extend(marked.map(|marking| ("type", Some((index, *marking)))));
+                            told.extend(marked.map(|marking| ("/type", Some((index, *marking)))));
                             next = shared[index].uses;
                         }
                     }
@@ -591,13 +623,25 @@ fn a_marked_link_field_is_named(tc: &TestCase) {
                     for (member, shared) in told {
                         if index >= cut {
                             let artifact = format!("sample.D{index}.entity");
-                            expected.insert((artifact, format!("{place}/{member}"), shared));
+                            expected.insert((artifact, format!("{place}{member}"), shared));
                         }
                     }
-                    json!({
+                    let mut stated = json!({
                         "id": FIELDS[field], "markings": markings(&stated),
-                        "type": shape(uses, tc.draw(gs::booleans()))
-                    })
+                        "type": shape(uses, record)
+                    });
+                    match given {
+                        0 => stated["constraints"] = json!({"nullable": true}),
+                        1 => {
+                            let day = day.map(|day| format!("2025-02-{day}"));
+                            stated["default"] = json!(day.unwrap_or_else(|| "none".to_owned()));
+                        }
+                        _ => {}
+                    }
+                    if day.is_some() {
+                        stated["type"] = json!({"kind": "date"});
+                    }
+                    stated
                 });
                 let fields: Vec<Value> = fields.collect();
                 json!({"id": format!("to{link}"), "target": name(INTERFACES), "properties": fields})
@@ -616,9 +660,15 @@ fn a_marked_link_field_is_named(tc: &TestCase) {
     let named: BTreeSet<Told> = found
         .iter()
         .map(|finding| {
-            assert!(finding.is_error() && finding.code.as_str() == DEFINITION_UNREADABLE);
             let artifact = finding.artifact_id.clone().expect("a definition");
             let place = finding.span.as_ref().expect("a place").pointer.clone();
+            let field = place.rsplit('/').next().expect("a part");
+            let code = if field.parse::<usize>().is_ok() {
+                LINK_PROPERTY_NEEDS_DEFAULT
+            } else {
+                DEFINITION_UNREADABLE
+            };
+            assert!(finding.is_error() && finding.code.as_str() == code);
             let shared = (0..SHARED)
                 .flat_map(|index| (0..MARKINGS.len()).map(move |marking| (index, marking)))
                 .filter(|(index, marking)| {
@@ -655,11 +705,11 @@ fn only_the_same_finding_is_excused_and_only_once(tc: &TestCase) {
         (0..tc.draw(ints(0_usize, most)))
             .map(|_| {
                 let part = |last: usize| tc.draw(ints(0_usize, last));
-                (part(1), part(1), part(1), part(1))
+                (part(2), part(1), part(1), part(1))
             })
             .collect()
     };
-    let codes = [IFC_FLOW, CORE_ADMIT];
+    let codes = [IFC_FLOW, LINK_PROPERTY_NEEDS_DEFAULT, CORE_ADMIT];
     let finding = |&(code, artifact, place, text): &(usize, usize, usize, usize)| {
         let place = Span::pointer(format!("/writes/{place}"));
         let mut finding = Diagnostic::error_at(codes[code], format!("finding {text}"), place);
@@ -679,7 +729,7 @@ fn only_the_same_finding_is_excused_and_only_once(tc: &TestCase) {
             .filter(|earlier| earlier.code == told.code && earlier.artifact_id == told.artifact_id)
             .count();
         let known = installed.iter().filter(|known| *known == found).count();
-        let excused = found.0 == 0 && found.1 == 0 && earlier < known;
+        let excused = found.0 < 2 && found.1 == 0 && earlier < known;
         assert_eq!(told.severity == DiagnosticSeverity::Warning, excused);
     }
     let refused = checked
