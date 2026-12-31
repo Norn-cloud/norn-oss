@@ -62,8 +62,6 @@ mod catalog_counts;
 mod earlier_reads;
 mod host_perimeter;
 #[cfg(not(target_arch = "wasm32"))]
-mod issues;
-#[cfg(not(target_arch = "wasm32"))]
 mod later_markings;
 mod live_updates;
 #[cfg(not(target_arch = "wasm32"))]

@@ -420,10 +420,6 @@ fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<
             json!({"artifacts": [known], "expectedVersion": 1}),
         ),
         (
-            "/v1/issues/report",
-            json!({"category": "tool_garbage", "receiptId": "none"}),
-        ),
-        (
             "/v1/views/reveal",
             json!({
                 "views": [{"viewId": "treasury.all"}], "purpose": "audit",

@@ -177,7 +177,7 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 [layers.external]
 requires = ["durable"]
 laws = ["fencing", "eventual-discharge", "outbox-order", "timers", "cancellation", "deduplication", "lost-ack-reconciliation"]
-sources = ["crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/alarm.rs", "crates/norn-cell-rivet/src/alarm/known.rs", "crates/norn-cell/src/outbox_ledger.rs", "crates/norn-kernel/src/timer_schedule.rs", "packages/norn-sdk/src/perform.ts", "packages/norn-reconcile/src/retry.ts", "crates/norn-cell/src/due_retry.rs", "crates/norn-cell/src/timer_hold.rs", "crates/norn-api/src/timer_service.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-api/src/actions/timers.rs", "crates/norn-api/src/issue_routes.rs"]
+sources = ["crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/alarm.rs", "crates/norn-cell-rivet/src/alarm/known.rs", "crates/norn-cell/src/outbox_ledger.rs", "crates/norn-kernel/src/timer_schedule.rs", "packages/norn-sdk/src/perform.ts", "packages/norn-reconcile/src/retry.ts", "crates/norn-cell/src/due_retry.rs", "crates/norn-cell/src/timer_hold.rs", "crates/norn-api/src/timer_service.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-api/src/actions/timers.rs"]
 units = ["crates/norn-kernel/src/timer_schedule.rs", "spock:prove:handoff", "spock:prove:reconciliation", "spock:prove:timers", "spock:prove:outbox", "crates/norn-cell/src/timer_hold_core.rs"]
 gap = "Actor first-open state, persistent receipt identity, clock advancement, fairness, real delivery, handoff and provider guarantees"
 
@@ -193,7 +193,7 @@ gap = "Actor first-open state, persistent receipt identity, clock advancement, f
 "crates/norn-kernel/src/timer_schedule.rs#dispatch_window" = ["crates/norn-api/src/actions/timers.rs::run_due"]
 "crates/norn-kernel/src/timer_schedule.rs#double_backoff" = ["crates/norn-api/src/timer_service.rs::CellRuntime::drive_timers", "crates/norn-cell/src/due_retry.rs::backoff"]
 "crates/norn-kernel/src/timer_schedule.rs#earliest" = ["crates/norn-cell/src/due_retry.rs::HostReader::next_eligible_timer", "crates/norn-cell/src/host/helpers.rs::HostReader::next_eligible_action_timer"]
-"crates/norn-kernel/src/timer_schedule.rs#effective_now" = ["crates/norn-api/src/issue_routes.rs::report_issue", "crates/norn-cell/src/host.rs::SqliteCell::advance_to"]
+"crates/norn-kernel/src/timer_schedule.rs#effective_now" = ["crates/norn-cell/src/host.rs::SqliteCell::advance_to"]
 "crates/norn-kernel/src/timer_schedule.rs#agreed_time" = ["crates/norn-api/src/timer_service.rs::SteadyClock::sample", "crates/norn-cell-rivet/src/actor.rs::CellActor::wake_time"]
 "crates/norn-kernel/src/timer_schedule.rs#jumped_ahead" = ["crates/norn-api/src/timer_service.rs::SteadyClock::sample", "crates/norn-cell-rivet/src/actor.rs::CellActor::wake_time"]
 "crates/norn-kernel/src/timer_schedule.rs#retry_attempt" = ["crates/norn-cell/src/due_retry.rs::HostStore::record_due_failure", "crates/norn-cell/src/timer_hold.rs::HostReader::write_failure", "crates/norn-cell/src/timer_hold.rs::HostReader::write_hold"]
@@ -904,15 +904,6 @@ profiles = ["cell", "hosted"]
 layers = ["delivery", "external", "derived", "authority"]
 entries = ["GET /v1/subscribe CellAuthz Reads"]
 
-[features.issue-reporting]
-role = "Authorized support reporter or issue reader"
-when = "A valid issue request and matching support scope are supplied"
-success = "Create an allowed report or return issues visible to the caller"
-forbid = "Cross-scope issue details, private diagnostic leakage, or unauthorized report creation"
-profiles = ["cell", "hosted"]
-layers = ["delivery", "authority", "external"]
-entries = ["POST /v1/issues/report CellAuthz Commits", "GET /v1/issues CellAuthz Reads", "GET /v1/issues/{id} CellAuthz Reads"]
-
 [features.http-tools]
 role = "Authorized tenant client"
 when = "A current cell authorization and valid tool request or API description are supplied"
@@ -1080,3 +1071,10 @@ paths = ["crates/norn-api/src/enterprise_delivery.rs", "crates/norn-api/src/ente
 features = ["enterprise-drive", "enterprise-drive-host"]
 entries = ["GET /v1/drive/item CellAuthz Reads", "cli serve drive"]
 units = ["crates/norn-api/src/enterprise_delivery.rs", "crates/norn-api/src/enterprise_effect.rs", "crates/norn-api/src/enterprise_guard.rs"]
+
+[retired.issues]
+approval = "#949"
+reason = "Reporting tool problems to the engine is removed"
+paths = ["crates/norn-api/src/issue_routes.rs", "crates/norn-api/tests/issues.rs"]
+features = ["issue-reporting"]
+entries = ["GET /v1/issues CellAuthz Reads", "GET /v1/issues/{id} CellAuthz Reads", "POST /v1/issues/report CellAuthz Commits"]
