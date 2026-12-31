@@ -181,7 +181,7 @@ fn a_quantity_effect_is_followed_only_when_the_action_writes_its_property() -> R
 
 #[test]
 fn an_input_takes_the_marks_of_every_field_it_is_compared_or_combined_with() -> Res {
-    let drive = include_str!("../../norn-api/tests/fixtures/drive.generated.json");
+    let drive = include_str!("fixtures/file_rename.json");
     let process = include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json");
     let treasury = include_str!("../../norn-api/tests/fixtures/v2_confidential_treasury.json");
     let vault = include_str!("../../norn-checker/tests/fixtures/v2/confidential_vault.json");

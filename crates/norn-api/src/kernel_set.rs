@@ -796,10 +796,6 @@ impl Serving {
     }
 }
 
-pub fn prepare_action_model(model: &Model) -> Result<Model, crate::refusal::Refusal> {
-    prepare_served_model(model, Serving::ACTIONS)
-}
-
 pub fn prepare_action_model_for(
     model: &Model,
     artifacts: &[ArtifactEnvelope],

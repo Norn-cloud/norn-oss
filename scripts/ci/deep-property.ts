@@ -160,7 +160,6 @@ export const ESTIMATED_TEST_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "norn-api::suites outcome_choice::sources::a_result_opens_again_for_whoever_may_see_its_sources_now": 694.43,
   "norn-api::suites later_markings::a_type_comes_back_with_its_markings": 647.95,
   "norn-api::suites later_markings::a_later_marking_covers_reviews_and_repeated_reveals": 646.76,
-  "norn-api runtime::drive::tests::arrival::the_claim_and_the_result_carry_their_own_times": 568.58,
   "norn-api::suites reveal_expected_version::review_evidence_is_shown_only_with_a_recorded_opening": 518.29,
   "norn-cell suites::kept_counts::markings_read_for_many_records_are_those_read_for_each_one": 506,
   "norn-api::suites reveal_expected_version::a_save_is_refused_exactly_when_a_shown_field_it_uses_changed": 457.36,

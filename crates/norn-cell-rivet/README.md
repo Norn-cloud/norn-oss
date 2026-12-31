@@ -28,6 +28,11 @@ no longer enables either service. With all switches off the runner leaves the
 directory unopened. The startup message lists the enabled and disabled
 services and warns when a configured directory is unused.
 
+The runner no longer hosts Git repositories. If it did, clone each one to
+another Git host before you upgrade. The upgrade doesn't delete the stored
+files: they stay under `git/{org}/{env}/{repo}/` in `NORN_LAKE_DIR`. Delete them
+yourself once every repository is cloned.
+
 For any enabled service, use an HTTPS Rivet endpoint and set `NORN_LAKE_DIR`
 to a persistent, case-sensitive directory with file locking and one exclusive
 runner owner. Startup requires a JWT verifier and rejects development

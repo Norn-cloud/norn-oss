@@ -226,7 +226,6 @@ A caller needs one record whose `subject` is their id (`user:ada`), whose `statu
 - The same goes for every narrower type: its records are records of the declared type too.
 - `status` can be the status of the type's lifecycle.
 - The records can't be evidence that an action reviews.
-- A guest needs a record or an entry in `withoutRecord` as well, under `guest:` and the person id of the grant.
 - One record is enough. If people work in several companies in one cell, limit each company with its own rules as well.
 - A workspace has one declaration. `norn cell plan` names the callers it knows who would lose access, if you may audit the workspace and read every record the installed declaration uses.
 - At least one record of a keeper has to stay in force without a last day. Its `subject` has to be a person's id, which starts with `user:`. A change that would end the last one is refused.
