@@ -460,3 +460,96 @@ fn path_indices_retain_their_values_across_words() {
         check_reports(&core, &vec![data; 8], &vec![report; 8]);
     });
 }
+
+#[test]
+fn signed_comparisons_charge_both_operands() {
+    use norn_ir::v2::core::{
+        BinOp::{Eq, Ge, Gt, Le, Lt, Ne},
+        Literal, Param,
+    };
+    super::super::check_property([i64::MIN, -1, 0, 1, i64::MAX], |x| {
+        for y in [i64::MIN, 0, i64::MAX] {
+            for (fun, answer) in [
+                (Eq, x == y),
+                (Ne, x != y),
+                (Lt, x < y),
+                (Le, x <= y),
+                (Gt, x > y),
+                (Ge, x >= y),
+            ] {
+                for kind in 0_u8..=3 {
+                    let wide = int(i64::MIN, i64::MAX);
+                    let mut declarations = IdxVec::new();
+                    let mut params = Vec::new();
+                    let mut values = BTreeMap::from([(row("z"), Value::Int(x))]);
+                    let right = match kind {
+                        0 => Op::Const {
+                            value: Literal::Int(y),
+                        },
+                        1 => {
+                            params.push(Value::Int(y));
+                            Op::Param {
+                                param: declarations
+                                    .push(Param {
+                                        name: "rhs".into(),
+                                        ty: wide.clone(),
+                                    })
+                                    .unwrap(),
+                            }
+                        }
+                        2 => {
+                            values.insert(row("a"), Value::Int(y));
+                            Op::Read { path: row("a") }
+                        }
+                        _ => Op::Read { path: row("z") },
+                    };
+                    let mut program = source(vec![
+                        read(31, "z", wide.clone()),
+                        bind(4, wide, right),
+                        bind(
+                            19,
+                            CoreType::Bool,
+                            bin(fun, v(31), if kind == 3 { v(31) } else { v(4) }),
+                        ),
+                    ]);
+                    program.params = declarations;
+                    let core = admit_core(program, &env(8)).unwrap();
+                    let data = ValidatedInputs::new(&core, params, values).unwrap();
+                    let result = if kind == 3 {
+                        matches!(fun, Eq | Le | Ge)
+                    } else {
+                        answer
+                    };
+                    let mut paths = Footprint::default();
+                    for budget in 0_u64..=8 {
+                        if budget == 2 {
+                            paths.reads.insert(row("z"));
+                        }
+                        if budget == 4 && kind == 2 {
+                            paths.reads.insert(row("a"));
+                        }
+                        let report = eval_with_budget(&core, &data, budget).unwrap();
+                        assert_eq!(
+                            report.fuel_used,
+                            match budget {
+                                0 | 1 => 2,
+                                2 | 3 => 4,
+                                _ => 8,
+                            }
+                        );
+                        assert_eq!(report.executed_reads, paths);
+                        assert_eq!(
+                            report.exit,
+                            if budget < 8 {
+                                EvalExit::OutOfFuel
+                            } else {
+                                EvalExit::Value(Value::Bool(result))
+                            }
+                        );
+                        assert_eq!(super::eval_reference(&core, &data, budget).unwrap(), report);
+                    }
+                }
+            }
+        }
+    });
+}
