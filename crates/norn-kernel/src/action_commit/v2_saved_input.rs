@@ -121,12 +121,14 @@ impl SavedInputPolicy {
             let action: ActionWire =
                 decode(payload).map_err(|error| format!("{}: {error}", artifact.artifact_id))?;
             let extension = action.extensions.get(V2_EXTENSION);
-            let closes_outcome = extension
-                .and_then(|extension| {
-                    let action = extension.as_object()?.get("action")?.as_object()?;
-                    action.get("confidentialOutcome")
-                })
-                .is_some_and(|markings| !matches!(markings, JsonValue::Null));
+            let raw_outcome = extension.and_then(|extension| {
+                let action = extension.as_object()?.get("action")?.as_object()?;
+                action.get("confidentialOutcome")
+            });
+            let closes_outcome = !matches!(
+                norn_ir::v2::label::ConfidentialOutcome::parse_json_value(raw_outcome),
+                norn_ir::v2::label::ConfidentialOutcomeParse::Absent
+            );
             let flow = extension.and_then(traced_flow).unwrap_or_default();
             let flow = SavedInputFlow {
                 touched,
@@ -279,7 +281,7 @@ fn traced_flow(raw: &JsonValue) -> Option<SavedInputFlow> {
     let confidential = decl
         .confidential_outcome
         .iter()
-        .flatten()
+        .flat_map(norn_ir::v2::label::ConfidentialOutcome::markings)
         .map(|id| id.as_str().to_owned())
         .collect();
     Some(SavedInputFlow {

@@ -590,6 +590,42 @@ fn check_reveal_roles(
     Ok(())
 }
 
+fn check_marking_mask_weakening<E: SqlEngine>(
+    engine: &E,
+    previous_model: &Model,
+    previous: Option<&[norn_ir::ArtifactEnvelope]>,
+    candidate: &[norn_ir::ArtifactEnvelope],
+) -> Result<(), CellError> {
+    let mut baseline = BTreeMap::<norn_ir::MarkingId, norn_ir::MaskPolicy>::new();
+    let mut record = |artifacts: &[norn_ir::ArtifactEnvelope]| {
+        for (id, marking) in norn_checker::marking_catalog_from_artifacts(artifacts) {
+            baseline.insert(id, marking.mask);
+        }
+    };
+    for installed in HostReader::new(engine, previous_model).installed_definition_versions()? {
+        if let Ok(artifacts) =
+            serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(&installed.canonical_set)
+        {
+            record(&artifacts);
+        }
+    }
+    if let Some(prev) = previous {
+        record(prev);
+    }
+    let new = norn_checker::marking_catalog_from_artifacts(candidate);
+    for (id, new_marking) in &new {
+        if let Some(old_mask) = baseline.get(id)
+            && old_mask.weakened_by(&new_marking.mask)
+        {
+            return Err(CellError::DefinitionMigrationRefused(format!(
+                "install weakens mask policy for marking `{}`",
+                id.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn preflight_new_evidence_values<E: SqlEngine>(
     engine: &E,
     previous_model: &Model,
