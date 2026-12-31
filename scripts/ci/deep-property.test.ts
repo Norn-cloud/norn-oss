@@ -119,7 +119,7 @@ function makeCompiledFromId(id: string): CompiledHeavyTest {
 }
 
 describe("deep-property", () => {
-  test("planShardsAndSlices plans 10 shards with 50x40 startup, 8x250 carried, 10x200 oracle (102 slices), >= 300 measured bulk weights, <= 60m planned wall per shard, and 86s default for unmeasured tests", () => {
+  test("planShardsAndSlices plans 10 shards with 50x40 startup, 8x250 carried, 10x200 oracle (106 slices), >= 300 measured bulk weights, <= 60m planned wall per shard, and 86s default for unmeasured tests", () => {
     const bulkIds = Object.keys(ESTIMATED_TEST_WEIGHT_SECONDS)
     assert(bulkIds.length >= 300)
     assert.equal(DEFAULT_UNMEASURED_BULK_WEIGHT_SECONDS, 86)
@@ -275,7 +275,7 @@ describe("deep-property", () => {
     assert.equal(replanned.commitSha, TEST_SHA)
     assert.equal(replanned.buildSeconds, 2668.3)
     assert.equal(replanned.totalTests, tests.length)
-    assert.equal(replanned.totalSlices, 102)
+    assert.equal(replanned.totalSlices, 106)
 
     assert.throws(
       () => planShardsAndSlices(tests.slice(1), DEFAULT_SHARD_COUNT),
