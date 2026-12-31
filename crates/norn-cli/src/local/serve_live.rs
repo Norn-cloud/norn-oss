@@ -12,8 +12,8 @@ use base64::{
 use flate2::{Compress, Compression, FlushCompress, Status};
 pub(super) use norn_api::live::SUBSCRIBE_PATH;
 use norn_api::live::{
-    CHANGES_PROTOCOL, LiveReads, LiveSession, MAX_MESSAGE, MAX_PERSON_CONNECTIONS, Outgoing,
-    PULSE_MS, QUIET_MS, SNAPSHOTS_PROTOCOL, TOO_SLOW, TOO_SLOW_MS,
+    CHANGES_PROTOCOL, COMPRESS_FROM, LiveReads, LiveSession, MAX_MESSAGE, MAX_PERSON_CONNECTIONS,
+    Outgoing, PULSE_MS, QUIET_MS, SNAPSHOTS_PROTOCOL, TOO_SLOW, TOO_SLOW_MS,
 };
 use norn_api::local_cell::{LocalActor, LocalCell};
 use serde::Deserialize;
@@ -22,7 +22,6 @@ use super::dev_server::wall_clock_ms;
 use super::http_wire::{HttpRequest, HttpResponse, parse_query, single_header, synthetic_refusal};
 use super::serve::contained;
 
-const COMPRESS_FROM: usize = 512;
 const MAX_LIVE_SOCKETS: usize = 64;
 const STOP_CHECK: Duration = Duration::from_millis(100);
 const SETTLE: Duration = Duration::from_millis(50);
@@ -714,7 +713,7 @@ pub(super) fn send_live_messages(connection: &mut impl Connection, out: Vec<Outg
 
 fn deflated(text: &[u8]) -> Option<Vec<u8>> {
     let mut packed = Vec::with_capacity(text.len());
-    let status = Compress::new(Compression::fast(), false)
+    let status = Compress::new(Compression::default(), false)
         .compress_vec(text, &mut packed, FlushCompress::Finish)
         .ok()?;
     (status == Status::StreamEnd).then_some(packed)

@@ -13,7 +13,8 @@ pub const MAX_LIMIT: usize = 200;
 const MAX_SORT_KEYS: usize = 3;
 const MAX_CLAUSES: usize = 8;
 const MAX_IN_VALUES: usize = 50;
-pub(crate) const CURSOR_KEY: &[u8] = b"norn.object-cursor/1";
+const CURSOR_KEY: &[u8] = b"norn.object-cursor/2";
+const CURSOR_FORM: u8 = 3;
 
 #[doc = " Whether a read answers with marks a later save can send back."]
 #[derive(Debug, Default, Clone, Copy, utoipa::IntoParams)]
@@ -205,13 +206,13 @@ impl ObjectQuery {
         !self.sort.is_empty() || !self.filter.is_empty()
     }
 
-    pub(crate) fn digest(&self, object_type: &str) -> String {
-        let normalized = serde_json::json!({
+    pub(crate) fn normalized(&self, object_type: &str) -> String {
+        serde_json::json!({
             "type": object_type,
             "sort": self.sort_document().iter().map(|key| format!("{}:{}", key.property, key.direction.as_str())).collect::<Vec<_>>(),
             "filter": self.filter_document(),
-        });
-        norn_cell::compute::lineage::keyed_lineage_handle(CURSOR_KEY, &normalized.to_string())
+        })
+        .to_string()
     }
 }
 
@@ -896,45 +897,104 @@ pub(crate) fn sort_values(sort: &[SortKey], values: RowValues<'_>) -> [SortValue
 
 pub const MAX_CURSOR_BYTES: usize = 6_144;
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) type Bound = [u8; 16];
+
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Cursor {
-    pub(crate) v: u8,
-    pub(crate) q: String,
-    pub(crate) s: String,
-    pub(crate) a: String,
-    pub(crate) c: u64,
-    pub(crate) r: Option<(u64, u64)>,
-    #[serde(skip)]
-    pub(crate) p: String,
+    pub(crate) bound: Bound,
+    pub(crate) commit: u64,
+    pub(crate) revision: Option<(u64, u64)>,
+    pub(crate) position: String,
+}
+
+fn short_digest(text: &str) -> Bound {
+    let full = crate::uploads::hmac(CURSOR_KEY, text.as_bytes());
+    full.first_chunk().copied().unwrap_or_default()
 }
 
 impl Cursor {
     pub(crate) fn encode(&self) -> String {
-        format!(
-            "{}.{}",
-            URL_SAFE_NO_PAD.encode(serde_json::to_string(self).unwrap_or_default()),
-            URL_SAFE_NO_PAD.encode(self.p.as_bytes()),
-        )
+        let revision = self
+            .revision
+            .map_or_else(String::new, |(own, others)| format!("{own}:{others}"));
+        let place = format!("{}/{revision}/{}", self.commit, self.position);
+        URL_SAFE_NO_PAD.encode([&[CURSOR_FORM], &self.bound[..], place.as_bytes()].concat())
     }
 
     pub(crate) fn decode(text: &str) -> Option<Self> {
-        let (header, position) = text.split_once('.')?;
-        let mut cursor = serde_json::from_slice::<Self>(&URL_SAFE_NO_PAD.decode(header).ok()?)
-            .ok()
-            .filter(|cursor| cursor.v == 2)?;
-        cursor.p = String::from_utf8(URL_SAFE_NO_PAD.decode(position).ok()?).ok()?;
-        Some(cursor)
+        let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
+        let (form, bytes) = bytes.split_first()?;
+        let (bound, place) = bytes.split_first_chunk()?;
+        let mut parts = std::str::from_utf8(place).ok()?.splitn(3, '/');
+        let commit = parts.next()?.parse().ok()?;
+        let revision = match parts.next()? {
+            "" => None,
+            pair => {
+                let (own, others) = pair.split_once(':')?;
+                Some((own.parse().ok()?, others.parse().ok()?))
+            }
+        };
+        let cursor = Self {
+            bound: *bound,
+            commit,
+            revision,
+            position: parts.next()?.to_owned(),
+        };
+        (*form == CURSOR_FORM && cursor.encode() == text).then_some(cursor)
     }
 
-    pub(crate) fn actor_digest(actor: &str) -> String {
-        norn_cell::compute::lineage::keyed_lineage_handle(CURSOR_KEY, &format!("actor:{actor}"))
-    }
-
-    pub(crate) fn scope_digest(scope: &str) -> String {
-        norn_cell::compute::lineage::keyed_lineage_handle(CURSOR_KEY, &format!("scope:{scope}"))
+    pub(crate) fn bound(asked: &str, scope: &str, actor: &str) -> Bound {
+        short_digest(&serde_json::json!(["query", asked, scope, actor]).to_string())
     }
 
     pub(crate) fn row_digest(id: &str) -> String {
-        norn_cell::compute::lineage::keyed_lineage_handle(CURSOR_KEY, &format!("row:{id}"))
+        URL_SAFE_NO_PAD.encode(short_digest(&serde_json::json!(["row", id]).to_string()))
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod cursor_laws {
+    use norn_testkit::hegel::generators as gs;
+
+    use super::{Bound, Cursor};
+
+    fn drawn(tc: &hegel::TestCase) -> Cursor {
+        let part = || gs::text().max_size(12);
+        let bound: Bound = Cursor::bound(&tc.draw(part()), &tc.draw(part()), &tc.draw(part()));
+        let revisioned = tc.draw(gs::booleans());
+        Cursor {
+            bound,
+            commit: tc.draw(gs::integers::<u64>()),
+            revision: revisioned.then(|| {
+                (
+                    tc.draw(gs::integers::<u64>()),
+                    tc.draw(gs::integers::<u64>()),
+                )
+            }),
+            position: tc.draw(gs::text().max_size(40)),
+        }
+    }
+
+    #[hegel::test(crate::hegel_cases(200))]
+    fn a_cursor_has_one_text_and_that_text_names_only_it(tc: hegel::TestCase) {
+        let (one, other) = (drawn(&tc), drawn(&tc));
+        assert_eq!(Cursor::decode(&one.encode()).as_ref(), Some(&one));
+        assert_eq!(one == other, one.encode() == other.encode());
+        let mut text = one.encode().into_bytes();
+        let at = tc.draw(gs::integers::<usize>().max_value(text.len() - 1));
+        text[at] = tc.draw(gs::sampled_from(b"AZaz09-_.".to_vec()));
+        let changed = String::from_utf8(text).unwrap_or_default();
+        if let Some(read) = Cursor::decode(&changed) {
+            assert_eq!(read == one, changed == one.encode());
+        }
+    }
+
+    #[hegel::test(crate::hegel_cases(200))]
+    fn a_cursor_is_bound_to_its_query_its_cell_and_its_reader(tc: hegel::TestCase) {
+        let part = || gs::sampled_from(vec!["", "a", "ab", "b", "\"", ",", "a\",\"b"]);
+        let one = [tc.draw(part()), tc.draw(part()), tc.draw(part())];
+        let other = [tc.draw(part()), tc.draw(part()), tc.draw(part())];
+        let bound = |[asked, scope, actor]: [&str; 3]| Cursor::bound(asked, scope, actor);
+        assert_eq!(one == other, bound(one) == bound(other));
     }
 }

@@ -13,7 +13,7 @@ use crate::{
         ReadRequest, read_denied,
     },
     host::DevHost,
-    object_query::{self, Cursor, ObjectQueryParams},
+    object_query::{self, Bound, Cursor, ObjectQueryParams},
     objects::{NornAppliedQuery, NornQueryTotal},
     privacy::{
         self, DisclosedObject, DisclosedObjectPage, DisclosedObjectQueryPage,
@@ -740,10 +740,10 @@ pub(crate) fn scan_bound_exceeded() -> Refusal {
     )
 }
 
-fn continued(text: Option<&str>, bound: [&str; 3]) -> Result<Option<Cursor>, Refusal> {
+fn continued(text: Option<&str>, bound: Bound) -> Result<Option<Cursor>, Refusal> {
     text.map(|text| {
         Cursor::decode(text)
-            .filter(|cursor| [&*cursor.q, &*cursor.s, &*cursor.a] == bound)
+            .filter(|cursor| cursor.bound == bound)
             .ok_or_else(object_query::cursor_invalid)
     })
     .transpose()
@@ -788,16 +788,11 @@ pub fn get_object_query_within<E: SqlEngine>(
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let properties = effective_properties(host, object_type)?.ok_or_else(not_found)?;
     let query = object_query::parse(params, &properties)?;
-    let digest = query.digest(object_type);
-    let cursor = continued(
-        query.after.as_deref(),
-        [
-            &digest,
-            &Cursor::scope_digest(&host.scope().key()),
-            &Cursor::actor_digest(&actor),
-        ],
-    )?;
-    let mut start = cursor.as_ref().map(|cursor| (cursor.c, cursor.r));
+    let bound = Cursor::bound(&query.normalized(object_type), &host.scope().key(), &actor);
+    let cursor = continued(query.after.as_deref(), bound)?;
+    let mut start = cursor
+        .as_ref()
+        .map(|cursor| (cursor.commit, cursor.revision));
     let mut visibility_cache = RowVisibilityCache::new(host, access, &actor);
     let full = query.needs_full_scan();
     if full
@@ -805,7 +800,7 @@ pub fn get_object_query_within<E: SqlEngine>(
             host,
             access,
             (&actor, object_type),
-            (&query, &digest, cursor.as_ref()),
+            (&query, bound, cursor.as_ref()),
             (&mut start, &mut visibility_cache),
         )?
     {
@@ -829,7 +824,7 @@ pub fn get_object_query_within<E: SqlEngine>(
         TotalState::Counting | TotalState::NotKept => None,
     };
     let (from, want) = match (&cursor, full) {
-        (Some(cursor), false) => (Some(cursor.p.as_str()), page),
+        (Some(cursor), false) => (Some(cursor.position.as_str()), page),
         (None, false) if pending || kept.is_some() => (None, page),
         _ => (None, usize::MAX),
     };
@@ -843,7 +838,7 @@ pub fn get_object_query_within<E: SqlEngine>(
         (&mut start, &mut visibility_cache),
     )?;
     if let Some(cursor) = &cursor
-        && (cursor.c, cursor.r) != scan.version
+        && (cursor.commit, cursor.revision) != scan.version
     {
         return Err(snapshot_moved());
     }
@@ -851,19 +846,17 @@ pub fn get_object_query_within<E: SqlEngine>(
         return Err(scan_bound_exceeded());
     }
     let page = finish_scan_page(
-        host,
-        (&actor, object_type),
-        (&query, digest, cursor.as_ref()),
+        object_type,
+        (&query, bound, cursor.as_ref()),
         (&scan, kept),
         full,
     )?;
     Ok(if pending { page.still_counting() } else { page })
 }
 
-fn finish_scan_page<E: SqlEngine>(
-    host: &DevHost<E>,
-    (actor, object_type): (&str, &str),
-    (query, digest, cursor): (&object_query::ObjectQuery, String, Option<&Cursor>),
+fn finish_scan_page(
+    object_type: &str,
+    (query, bound, cursor): (&object_query::ObjectQuery, Bound, Option<&Cursor>),
     (scan, kept): (&Scan, Option<KeptTotal>),
     full: bool,
 ) -> Result<DisclosedObjectQueryPage, Refusal> {
@@ -879,7 +872,7 @@ fn finish_scan_page<E: SqlEngine>(
     let begin = match (cursor, full) {
         (Some(cursor), true) => matched
             .iter()
-            .position(|listed| Cursor::row_digest(listed.id()) == cursor.p)
+            .position(|listed| Cursor::row_digest(listed.id()) == cursor.position)
             .map(|at| at.saturating_add(1))
             .ok_or_else(object_query::cursor_invalid)?,
         _ => 0,
@@ -893,13 +886,10 @@ fn finish_scan_page<E: SqlEngine>(
     let more = begin.saturating_add(page.len()) < matched.len() || !scan.exhausted;
     let next = page.last().filter(|_| more).map(|last| {
         Cursor {
-            v: 2,
-            q: digest,
-            s: Cursor::scope_digest(&host.scope().key()),
-            a: Cursor::actor_digest(actor),
-            c: scan.version.0,
-            r: scan.version.1,
-            p: if full {
+            bound,
+            commit: scan.version.0,
+            revision: scan.version.1,
+            position: if full {
                 Cursor::row_digest(last.id())
             } else {
                 last.id().to_owned()

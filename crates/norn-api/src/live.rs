@@ -23,6 +23,7 @@ pub const SUBSCRIBE_PATH: &str = "/v1/subscribe";
 pub const CHANGES_PROTOCOL: &str = "norn.live.v2";
 pub const SNAPSHOTS_PROTOCOL: &str = "norn.live.v1";
 pub const MAX_MESSAGE: usize = 4096;
+pub const COMPRESS_FROM: usize = 256;
 pub const MAX_SUBSCRIPTIONS: usize = 64;
 pub const MAX_PERSON_CONNECTIONS: usize = 16;
 pub const PULSE_MS: u64 = 10_000;

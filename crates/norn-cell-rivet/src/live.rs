@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use flate2::{Compress, Compression, FlushCompress, Status};
 use norn_api::live::{
-    CHANGES_PROTOCOL, Doorway, LiveCell, LiveReads, LiveSession, MAX_MESSAGE,
+    CHANGES_PROTOCOL, COMPRESS_FROM, Doorway, LiveCell, LiveReads, LiveSession, MAX_MESSAGE,
     MAX_PERSON_CONNECTIONS, Outgoing, PULSE_MS, Position, SUBSCRIBE_PATH, TOO_SLOW, TOO_SLOW_MS,
     closing,
 };
@@ -20,7 +20,6 @@ use tokio_util::sync::CancellationToken;
 use crate::actor::{CellActor, now_ms, parse_cell_header, runtime_on_slot};
 use crate::engine::RivetEngine;
 
-const COMPRESS_FROM: usize = 512;
 const MAX_SOCKETS: usize = 256;
 const MAX_WAITING_MESSAGES: usize = 64;
 const MAX_HELLO: usize = 64 * 1_024;
@@ -505,7 +504,7 @@ impl Outlet {
 
 fn deflated(text: &[u8]) -> Option<Vec<u8>> {
     let mut packed = Vec::with_capacity(text.len());
-    let status = Compress::new(Compression::fast(), false)
+    let status = Compress::new(Compression::default(), false)
         .compress_vec(text, &mut packed, FlushCompress::Finish)
         .ok()?;
     (status == Status::StreamEnd).then_some(packed)

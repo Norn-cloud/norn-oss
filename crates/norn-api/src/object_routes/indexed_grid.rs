@@ -4,8 +4,8 @@ use norn_cell::{HostReader, MAIN_WORLD, ObjectRecord};
 use norn_ir::RuntimeValue;
 
 use super::{
-    Cursor, DevHost, DisclosedListed, DisclosedObjectQueryPage, NornAppliedQuery, NornQueryTotal,
-    ObjectAccess, Refusal, RowVisibilityCache, ScanContext, grid_visibility_cached,
+    Bound, Cursor, DevHost, DisclosedListed, DisclosedObjectQueryPage, NornAppliedQuery,
+    NornQueryTotal, ObjectAccess, Refusal, RowVisibilityCache, ScanContext, grid_visibility_cached,
     held_marked_disclosed, locked, not_found, object_query, project_listed_row,
     project_object_query_page, quarantine_count_within, rows_with_sources, snapshot_moved,
 };
@@ -243,7 +243,7 @@ pub(super) fn page<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     context @ (_, object_type): (&str, &str),
-    (query, digest, cursor): (&ObjectQuery, &str, Option<&Cursor>),
+    (query, bound, cursor): (&ObjectQuery, Bound, Option<&Cursor>),
     (start, visibility_cache): ScanContext<'_, '_, E>,
 ) -> Result<Option<DisclosedObjectQueryPage>, Refusal> {
     let plan = locked(host, access, start, |reader| {
@@ -257,7 +257,7 @@ pub(super) fn page<E: SqlEngine>(
         Ok(query.sort.is_empty().then_some(Plan::ById))
     })?;
     let Some(plan) = plan else {
-        if cursor.is_some_and(|cursor| cursor.p.starts_with(POSITION_PREFIX)) {
+        if cursor.is_some_and(|cursor| cursor.position.starts_with(POSITION_PREFIX)) {
             return Err(snapshot_moved());
         }
         return Ok(None);
@@ -265,7 +265,7 @@ pub(super) fn page<E: SqlEngine>(
     let id = cursor
         .map(|cursor| {
             cursor
-                .p
+                .position
                 .strip_prefix(POSITION_PREFIX)
                 .ok_or_else(object_query::cursor_invalid)
         })
@@ -300,9 +300,8 @@ pub(super) fn page<E: SqlEngine>(
     locked(host, access, start, |_| Ok(()))?;
     let (commit, revision) = start.unwrap_or_default();
     Ok(Some(finish_page(
-        host,
-        context,
-        (query, digest, cursor),
+        object_type,
+        (query, bound, cursor),
         (commit, revision),
         page,
         quarantine.count,
@@ -357,10 +356,9 @@ fn fill_page<E: SqlEngine>(
     Ok(())
 }
 
-fn finish_page<E: SqlEngine>(
-    host: &DevHost<E>,
-    (actor, object_type): (&str, &str),
-    (query, digest, cursor): (&ObjectQuery, &str, Option<&Cursor>),
+fn finish_page(
+    object_type: &str,
+    (query, bound, cursor): (&ObjectQuery, Bound, Option<&Cursor>),
     (commit, revision): (u64, Option<(u64, u64)>),
     mut page: Vec<DisclosedListed>,
     quarantine: u64,
@@ -374,13 +372,10 @@ fn finish_page<E: SqlEngine>(
     page.truncate(query.limit);
     let next = page.last().filter(|_| more).map(|row| {
         Cursor {
-            v: 2,
-            q: digest.to_owned(),
-            s: Cursor::scope_digest(&host.scope().key()),
-            a: Cursor::actor_digest(actor),
-            c: commit,
-            r: revision,
-            p: format!("{POSITION_PREFIX}{}", row.id()),
+            bound,
+            commit,
+            revision,
+            position: format!("{POSITION_PREFIX}{}", row.id()),
         }
         .encode()
     });
