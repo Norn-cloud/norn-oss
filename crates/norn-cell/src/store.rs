@@ -29,6 +29,7 @@ pub(crate) fn probe_batch_admission(
 pub(crate) use checked::{KeptValues, WritePermit};
 mod copied_values;
 pub mod guest;
+mod held_records;
 mod held_texts;
 mod install;
 mod marking_changes;
@@ -36,6 +37,7 @@ mod optional_fields;
 mod system_write;
 
 pub use copied_values::{CopiedMarkings, EarlierSet, FlowWalk, NewlyMarked};
+pub use held_records::{HeldRecords, HeldSoFar};
 pub use held_texts::HeldTexts;
 pub(crate) use install::preflight_definition_install;
 pub use install::{DefinitionSnapshot, readable_dates};

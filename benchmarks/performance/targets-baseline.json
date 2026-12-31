@@ -1,0 +1,108 @@
+{
+  "schema": "norn.performance/2",
+  "revision": "77bc009c785074d279a87dc30b44427c710595f4",
+  "date": "2026-12-31T17:15:51.719Z",
+  "machine": {
+    "os": "linux",
+    "arch": "x64",
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "parallelism": 4,
+    "bun": "1.4.5"
+  },
+  "cli": {
+    "start": { "wallMs": { "p50": 2.281 } },
+    "cold": { "wallMs": { "p50": 20.371 }, "phasesMs": { "checker_admission": { "p50": 5.883 } } },
+    "warm": { "wallMs": { "p50": 3.343 } }
+  },
+  "live": {
+    "modelSha256": "993fef5f8c780c268517475f0d49d359ffc2e411e30be9e302d9656006949da7",
+    "n": 128,
+    "readyMs": 31.045,
+    "firstCommitMs": 44.612,
+    "firstReadMs": 46.156,
+    "idle": { "pssKiB": 56943 },
+    "active": { "pssKiB": 64398 },
+    "writesPerSecond": 524.443,
+    "readsPerSecond": 2327.635,
+    "postMs": { "p99": 5.375 },
+    "getMs": { "p99": 0.466 },
+    "usedBytesPerCommit": 3936,
+    "writePhaseIO": { "write_bytes": 15040512 },
+    "readPhaseIO": { "read_bytes": 0 },
+    "payloadBytes": {
+      "definitions": 5063,
+      "post": 131,
+      "get": 140,
+      "list": 7675,
+      "wsChange": 7771,
+      "wsSingle": 232
+    },
+    "wsWriteToUpdateMs": 3.424
+  },
+  "publish": {
+    "publications": 10,
+    "publishMs": { "p50": 494.23 },
+    "idlePrivateKiB": 61188,
+    "peakPrivateKiB": 117376,
+    "settledPrivateKiB": 29708,
+    "settledRssKiB": 91016
+  },
+  "core": {
+    "simple_rule_evaluations_per_second": 7039710
+  },
+  "checker": {
+    "octagon_domains_per_second": 26736,
+    "model_checks_per_second": 203331
+  },
+  "cell": {
+    "commits_per_second": 1842.216,
+    "reads_per_second": 201551.117,
+    "fork_create_ms": 4.710604,
+    "fork_bytes": 4337664
+  },
+  "reads": {
+    "count": 30000,
+    "fresh": {
+      "page": {
+        "warmMs": { "p50": 2.437 },
+        "afterCommitMs": { "p50": 2.493 },
+        "eightReadersMs": { "p50": 15.243 }
+      },
+      "filtered": { "warmMs": { "p50": 11.042 } },
+      "sorted": { "refused": 413 },
+      "region": {
+        "warmMs": { "p50": 1089.961 },
+        "eightReadersMs": { "p50": 8596.73 }
+      }
+    },
+    "revised": {
+      "page": { "warmMs": { "p50": 2.656 } }
+    }
+  },
+  "totals": {
+    "workload": { "records": 30000 },
+    "first_count_us": 98944.118,
+    "kept_total_us": { "p50": 7.431 },
+    "added_us": { "1": 41.442, "25": 109.863 }
+  },
+  "crowd": {
+    "samePage": [{ "subscriptions": 500, "lastUpdateMs": { "p99": 15.486 }, "frameBytes": 558 }],
+    "pagePerPerson": [{ "subscriptions": 500, "lastUpdateMs": { "p99": 102.497 }, "writerUpdateMs": { "p99": 98.868 }, "frameBytes": 559 }],
+    "ownRecord": [{ "subscriptions": 500, "frameBytes": 238 }]
+  },
+  "fanout": {
+    "nonstopSaves": [
+      { "records": 2000, "writers": 1, "longestWaitMs": 432.518 },
+      { "records": 2000, "writers": 4, "longestWaitMs": 432.518 },
+      { "records": 30000, "writers": 1, "longestWaitMs": 489.389 },
+      { "records": 30000, "writers": 4, "longestWaitMs": 489.389 }
+    ]
+  },
+  "slowLink": {
+    "firstAnswerMs": 2169.3,
+    "bytesPerWrite": 557.2,
+    "updateMs": { "p50": 372.1 },
+    "settledMs": 372.7,
+    "messages": { "snapshot": 1 }
+  }
+}

@@ -232,6 +232,7 @@ A caller needs one record whose `subject` is their id (`user:ada`), whose `statu
 - At least one record of a keeper has to stay in force without a last day. Its `subject` has to be a person's id, which starts with `user:`. A change that would end the last one is refused.
 - Only a keeper can change the declaration, or someone let in by an emergency start. Whoever starts the server with other definitions can change it too. Definitions that leave it out are refused.
 - Once a record was saved, a new declaration needs a keeper as well, even if it names another type. A start that would leave none is refused: start with the installed definitions, or first save a record that the new ones name as a keeper.
+- Plan and install a declaration at a quiet time. Other requests can wait longer the more members and saved action calls the workspace has. Try it on a copy of a backup first.
 - The cell needs a release that reads storage version 19 from then on. An older release refuses the cell and its later backups. Make a backup right before you install the first declaration.
 - If nobody can get in, start the server with `--emergency-access user:ada --emergency-operator NAME --emergency-reason TEXT`. It lets one person in for eight hours and records who, by whom and why.
 
