@@ -836,7 +836,7 @@ impl HostedCell {
             },
         )
         .ok()?;
-        snapshot.unpredictable = !self.has_every_input(&snapshot.rows, msg);
+        snapshot.unpredictable |= !self.has_every_input(&snapshot.rows, msg);
         Some(snapshot)
     }
 

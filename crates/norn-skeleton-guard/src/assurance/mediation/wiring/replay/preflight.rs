@@ -116,7 +116,7 @@ fn check_decide(file: &syn::File) -> Option<()> {
         .into_iter()
         .any(|wanted| {
             let mut calls = Calls { wanted, found: 0 };
-            for statement in run.stmts.iter().take(gate) {
+            for statement in run.stmts.iter().take(withheld) {
                 calls.visit_stmt(statement);
             }
             calls.found > 0
@@ -145,6 +145,12 @@ fn guards_wasm_replay_preflight_order_and_fields() {
         .replacen(auth, "", 1)
         .replacen(load, &format!("{load}\n    {auth}"), 1);
     assert!(swap != decide && !ok_d(&parsed(&swap)));
+    let peek = decide.replacen(
+        auth,
+        &format!("{auth}\n    ctx.host.load(&record.object);"),
+        1,
+    );
+    assert!(peek != decide && !ok_d(&parsed(&peek)));
     let bad = |source: &str, old: &str, new: &str, f: fn(&syn::File) -> bool| {
         let mutated = source.replacen(old, new, 1);
         assert!(mutated != source && !f(&parsed(&mutated)), "{old}");

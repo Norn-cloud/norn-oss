@@ -3,7 +3,10 @@ use norn_cell_wasm::{
     self as wasm, ActionMsg, Ctx, Definitions, Grant, LocalCell, Policies, Principal,
 };
 use norn_ir::RuntimeValue;
-use norn_kernel::FactKey;
+use norn_kernel::{
+    CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactMutation, FactState,
+    FactVersion, FactWrite, LinkKey, LinkState, Observed, Performed,
+};
 use serde_json::{Value, from_str, json};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "support/treasury.rs"]
@@ -61,6 +64,15 @@ fn preflight_never_reuses_an_unreadable_or_deleted_replay_slot() -> Res {
     let base = wasm::Snapshot::capture(&cell, sup, &keys, consumed, 10)?;
     let vacant = LocalCell::load(&definitions, &serde_json::to_string(&base)?)?;
     assert!(vacant.preflight(&input, Some(&token), 10).can_run);
+    let mut twice = input.clone();
+    for name in ["\u{e9}", "e\u{301}"] {
+        twice.ids.insert(name.to_owned(), "s1".to_owned());
+    }
+    let refused = vacant.preflight(&twice, Some(&token), 10).refusal;
+    assert_eq!(
+        refused.ok_or("one name twice")?.code,
+        "commit.v2.delta_unbound"
+    );
     let mut occupied = base.clone();
     let slot = treasury::saved(&mut occupied, &input)?;
     let row = occupied.rows.get(slot).ok_or("slot")?.clone();
@@ -137,6 +149,138 @@ fn preflight_never_reuses_an_unreadable_or_deleted_replay_slot() -> Res {
         }
     }
     Ok(())
+}
+
+struct NoClaims(wasm::SnapshotHost);
+
+impl CellHost for NoClaims {
+    type Event = ();
+    type Command = ();
+    type Input = ();
+    type Error = wasm::ReadOnly;
+
+    fn load(&self, key: &FactKey) -> Result<FactState, wasm::ReadOnly> {
+        if key.key.starts_with("$claim/") {
+            return Err(wasm::ReadOnly);
+        }
+        self.0.load(key)
+    }
+
+    fn fact_property_markings(
+        &self,
+        key: &FactKey,
+        version: FactVersion,
+        properties: Option<&[&str]>,
+    ) -> Result<Option<BTreeSet<String>>, wasm::ReadOnly> {
+        self.0.fact_property_markings(key, version, properties)
+    }
+
+    fn supports_v2_commit(&self) -> bool {
+        self.0.supports_v2_commit()
+    }
+
+    fn load_link(&self, key: &LinkKey) -> Result<LinkState, wasm::ReadOnly> {
+        self.0.load_link(key)
+    }
+
+    fn commit(
+        &mut self,
+        commit: CellCommit<(), (), ()>,
+    ) -> Result<CommitReceipt, CommitError<wasm::ReadOnly>> {
+        self.0.commit(commit)
+    }
+
+    fn perform(&mut self) -> Result<Option<Performed<()>>, wasm::ReadOnly> {
+        self.0.perform()
+    }
+
+    fn observe(&mut self) -> Result<Option<Observed<()>>, wasm::ReadOnly> {
+        self.0.observe()
+    }
+
+    fn clock(&mut self) -> Result<Option<DueTimer<()>>, wasm::ReadOnly> {
+        self.0.clock()
+    }
+
+    fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), wasm::ReadOnly> {
+        self.0.publish(receipt)
+    }
+}
+
+#[test]
+fn a_claim_that_cannot_be_read_stops_the_preview() -> Res {
+    let (definitions, policies) = fixture(&SigningKey::from_bytes(&[7; 32]));
+    let defs = Definitions::from_json(&definitions)?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let raw: Vec<(&str, &str)> = from_str(KEYS)?;
+    let keys: Vec<_> = raw
+        .into_iter()
+        .map(|(ty, id)| FactKey::new(ty, id))
+        .collect();
+    let snapshot = wasm::Snapshot::capture(&seeded()?, sup.clone(), &keys, BTreeSet::new(), 10)?;
+    let (whole, broken) = (snapshot.host(), NoClaims(snapshot.host()));
+    let hosts: [(
+        &dyn CellHost<Event = (), Command = (), Input = (), Error = wasm::ReadOnly>,
+        _,
+    ); 2] = [(&whole, None), (&broken, Some("host.error"))];
+    norn_testkit::finite::check_property(hosts, |(host, code)| {
+        let ctx = Ctx {
+            defs: &defs,
+            host,
+            principal: &sup,
+            consumed: &snapshot.consumed,
+            now_ms: 10,
+            authz: &policies,
+            withheld: &|_| false,
+        };
+        let decided = wasm::decide(&ctx, &msg("reconcile_count", "t1"));
+        let refusal = decided.preflight.refusal.map(|refusal| refusal.code);
+        assert_eq!(refusal.as_deref(), code);
+        assert_eq!(decided.committable, code.is_none());
+    });
+    Ok(())
+}
+
+#[test]
+fn a_field_without_markings_makes_a_captured_call_unpredictable() -> Res {
+    let mut cell = seeded()?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let mut saved = wasm::Snapshot::capture(&cell, sup.clone(), &[], BTreeSet::new(), 10)?;
+    treasury::saved(&mut saved, &msg("reconcile_count", "t1"))?;
+    let row = saved.rows.pop().ok_or("record")?;
+    let key = FactKey::new(norn_kernel::ACTION_CALL_TYPE, row.key);
+    let values = row.values.ok_or("values")?;
+    let fields: Vec<Option<String>> = std::iter::once(None)
+        .chain(values.keys().cloned().map(Some))
+        .collect();
+    let mut commit = CellCommit::empty();
+    commit.writes.push(FactWrite {
+        key: key.clone(),
+        expected: FactVersion::ABSENT,
+        mutation: FactMutation::Put { values },
+    });
+    cell.commit(commit)?;
+    norn_testkit::finite::check_oracle(fields, |unmarked| -> Res {
+        let captured = wasm::Snapshot::capture_with(
+            &cell,
+            sup.clone(),
+            std::slice::from_ref(&key),
+            BTreeSet::new(),
+            10,
+            |_, _, properties| {
+                let named = properties.iter().copied().chain(["", "neverSaved"]);
+                Ok(Some(
+                    named
+                        .filter(|name| Some(*name) != unmarked.as_deref())
+                        .map(|name| (name.to_owned(), BTreeSet::new()))
+                        .collect(),
+                ))
+            },
+        )?;
+        assert_eq!(captured.unpredictable, unmarked.is_some(), "{unmarked:?}");
+        assert!(!serde_json::to_string(&captured)?.contains("neverSaved"));
+        Ok(())
+    })
 }
 
 fn reconcile(change: impl FnOnce(&mut Value)) -> Res<(LocalCell, wasm::CapabilityToken)> {
@@ -516,7 +660,7 @@ const PRINCIPALS: &str = r#"[{"subject":"sam","kind":"user","roles":["supervisor
     clippy::too_many_lines,
     reason = "end-to-end local preflight vs server parity test"
 )]
-fn local_preflight_equals_the_server() -> Res {
+fn a_snapshot_decides_like_the_store_it_was_taken_from() -> Res {
     fn rcode(pf: &wasm::Preflight) -> Option<&str> {
         pf.refusal.as_ref().map(|r| r.code.as_str())
     }

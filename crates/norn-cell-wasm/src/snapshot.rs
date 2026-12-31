@@ -5,8 +5,8 @@ use std::sync::Arc;
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::{ObjectTypeName, RuntimeObject};
 use norn_kernel::{
-    CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactState, FactVersion,
-    LinkKey, LinkState, Observed, Performed,
+    ACTION_CALL_TYPE, CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey,
+    FactState, FactVersion, LinkKey, LinkState, Observed, Performed,
 };
 use serde::{Deserialize, Serialize};
 
@@ -111,6 +111,7 @@ impl Snapshot {
             -> Result<Option<BTreeMap<String, BTreeSet<String>>>, H::Error>,
     ) -> Result<Self, H::Error> {
         let mut rows = Vec::with_capacity(keys.len());
+        let mut unpredictable = false;
         let clearance: BTreeSet<String> = principal.clearance.iter().map(|m| m.0.clone()).collect();
         for key in keys {
             let state = host.load(key)?;
@@ -123,9 +124,12 @@ impl Snapshot {
                 .flat_map(BTreeMap::keys)
                 .map(String::as_str)
                 .collect();
-            let Some(markings) = load_markings(key, state.version, &prop_names)? else {
+            let Some(mut markings) = load_markings(key, state.version, &prop_names)? else {
                 continue;
             };
+            markings.retain(|name, _| name.is_empty() || prop_names.contains(&name.as_str()));
+            unpredictable |= key.object_type.as_str() == ACTION_CALL_TYPE
+                && prop_names.iter().any(|name| !markings.contains_key(*name));
             if !markings
                 .get("")
                 .is_some_and(|occurrence| occurrence.is_subset(&clearance))
@@ -150,7 +154,7 @@ impl Snapshot {
             now_ms,
             scope_key: String::new(),
             version: 0,
-            unpredictable: false,
+            unpredictable,
         })
     }
 

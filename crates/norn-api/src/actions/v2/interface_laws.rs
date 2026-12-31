@@ -224,7 +224,7 @@ fn a_generated_edit_stays_in_the_ledger_of_its_record_type() {
 }
 
 #[test]
-fn a_call_is_resubmitted_only_with_the_same_ids_and_input() -> TestResult {
+fn a_resubmitted_call_has_the_same_input_and_any_ids_it_recorded() -> TestResult {
     let ids = |bin: &str| BTreeMap::from([("bin".to_owned(), bin.to_owned())]);
     let input = |qty: i64| BTreeMap::from([("qty".to_owned(), qty.into())]);
     let asked = |bin: &str, qty: i64| ActionMsg {
