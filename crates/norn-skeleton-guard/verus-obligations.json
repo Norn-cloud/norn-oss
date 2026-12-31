@@ -53,6 +53,24 @@
     "collect_dimensions": "r => ensures\n    #![verifier::proof_note(\"dimensions_spec\")]\n    r@ == dimensions_spec(scope),\n    r@.len() >= 1 && r@[0] == (ScopeDimension::Org, scope.org),",
     "proof:dimensions_injective": "proof fn dimensions_injective<T>(a: ScopeDimensions<T>, b: ScopeDimensions<T>)\n        requires dimensions_spec(a) == dimensions_spec(b),\n        ensures a == b,"
   },
+  "crates/norn-cell-rivet/src/blob_upload_core.rs": {
+    "@specification": "af98ecd3d87024ee13de2e96793c25242ba288a0e8c94a5d6dea201fce3ae4f5",
+    "ends_with_ascii_tmp": "result => ensures\n    result == ascii_tmp_suffix(bytes@),",
+    "is_reserved_temp_name": "result => ensures\n    result == reserved_temp(name@),",
+    "may_publish_temp": "result => ensures\n    result == temp_publishable(poisoned, target_exists),",
+    "may_remove_temp": "result => ensures\n    result == temp_removable(armed),",
+    "may_rollback_created": "result => ensures\n    result == created_rollbackable(created),",
+    "may_sync_upload": "result => ensures\n    result == upload_syncable(poisoned, has_handle),",
+    "may_write_chunk": "result => ensures\n    result == chunk_writable(poisoned, has_handle, chunk_len),",
+    "proof:cas_overwrite_is_never_rolled_back": "proof fn cas_overwrite_is_never_rolled_back()\n        ensures !created_rollbackable(false),",
+    "proof:disarmed_temp_is_never_deleted": "proof fn disarmed_temp_is_never_deleted()\n        ensures !temp_removable(false),",
+    "proof:existing_target_is_never_overwritten": "proof fn existing_target_is_never_overwritten(poisoned: bool)\n        ensures !temp_publishable(poisoned, true),",
+    "proof:poisoned_or_closed_upload_refuses_writes": "proof fn poisoned_or_closed_upload_refuses_writes(poisoned: bool, has_handle: bool, chunk_len: usize)\n        requires poisoned || !has_handle || chunk_len == 0,\n        ensures !chunk_writable(poisoned, has_handle, chunk_len),",
+    "proof:poisoned_upload_never_syncs_or_publishes": "proof fn poisoned_upload_never_syncs_or_publishes(has_handle: bool, target_exists: bool)\n        ensures\n            !upload_syncable(true, has_handle),\n            !temp_publishable(true, target_exists),",
+    "proof:reserved_temp_and_admitted_key_are_disjoint": "proof fn reserved_temp_and_admitted_key_are_disjoint(name: Seq<char>)\n        ensures !(reserved_temp(name) && key_segment_admissible(name)),",
+    "proof:upload_and_blob_temps_are_never_admitted_as_keys": "proof fn upload_and_blob_temps_are_never_admitted_as_keys(name: Seq<char>)\n        requires\n            (byte_prefix(vstd::utf8::encode_utf8(name), vstd::utf8::encode_utf8(\".norn-upload-\"@))\n                || byte_prefix(vstd::utf8::encode_utf8(name), vstd::utf8::encode_utf8(\".norn-blob-\"@))),\n            ascii_tmp_suffix(vstd::utf8::encode_utf8(name)),\n        ensures\n            reserved_temp(name),\n            !key_segment_admissible(name),",
+    "starts_with_bytes": "result => ensures\n    result == byte_prefix(bytes@, prefix@),"
+  },
   "crates/norn-cell-rivet/src/ignored_rule.rs": {
     "@specification": "9b9004ab174bd7a8291761e76c5144fbe9420c56620527d061ebf1c5aba8ded4",
     "at_open": "result => ensures\n    reported(opening, rule@, match result { Some(line) => Some(line@), None => None }),",

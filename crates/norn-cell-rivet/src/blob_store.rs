@@ -430,11 +430,13 @@ impl LocalFsBlobStore {
                 reason: "reserved store ownership path",
             });
         }
-        if key.split('/').any(is_reserved_temp_name) {
-            return Err(BlobError::InvalidPath {
-                path: key.to_owned(),
-                reason: "reserved temporary upload path",
-            });
+        for part in key.split('/') {
+            if crate::blob_upload_core::is_reserved_temp_name(part) {
+                return Err(BlobError::InvalidPath {
+                    path: key.to_owned(),
+                    reason: "reserved temporary upload path",
+                });
+            }
         }
         let mut full = self.root.clone();
         for segment in key.split('/') {
@@ -471,9 +473,7 @@ impl LocalFsBlobStore {
             return Err(BlobError::Io(err.to_string()));
         }
         if let Err(err) = sync_parents(parent) {
-            if rollback_on_sync_err {
-                let _cleanup = std::fs::remove_file(target);
-            }
+            rollback_created_blob(target, rollback_on_sync_err);
             return Err(err);
         }
         Ok(content_etag(bytes))
@@ -683,11 +683,22 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
     }
 }
 
-fn is_reserved_temp_name(name: &str) -> bool {
-    (name.starts_with(".norn-upload-") || name.starts_with(".norn-blob-"))
-        && Path::new(name)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+fn rollback_created_blob(target: &Path, created: bool) {
+    if !crate::blob_upload_core::may_rollback_created(created) {
+        return;
+    }
+    let _cleanup = std::fs::remove_file(target);
+}
+
+fn remove_staged_temp_file(path: &Path, armed: bool) -> Result<(), BlobError> {
+    if !crate::blob_upload_core::may_remove_temp(armed) {
+        return Ok(());
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(BlobError::Io(err.to_string())),
+    }
 }
 
 fn sweep_stale_temp_files(root: &Path) -> Result<(), BlobError> {
@@ -712,10 +723,8 @@ fn sweep_stale_temp_files(root: &Path) -> Result<(), BlobError> {
             if file_type.is_dir() {
                 dirs.push(path);
             } else if file_type.is_file()
-                && entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(is_reserved_temp_name)
+                && let Some(name) = entry.file_name().to_str()
+                && crate::blob_upload_core::is_reserved_temp_name(name)
             {
                 std::fs::remove_file(&path).map_err(|err| BlobError::Io(err.to_string()))?;
             }
@@ -732,10 +741,10 @@ struct TempUploadFile {
 
 impl Drop for TempUploadFile {
     fn drop(&mut self) {
-        if self.armed {
-            self.file = None;
-            let _cleanup = std::fs::remove_file(&self.path);
-        }
+        let armed = self.armed;
+        self.armed = false;
+        self.file = None;
+        let _cleanup = remove_staged_temp_file(&self.path, armed);
     }
 }
 
@@ -751,13 +760,22 @@ struct LocalFsBlobUpload {
 #[async_trait::async_trait]
 impl BlobUpload for LocalFsBlobUpload {
     async fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), BlobError> {
-        if self.poisoned {
-            return Err(BlobError::Io(
-                "upload stream poisoned after prior write error".to_owned(),
+        if !crate::blob_upload_core::may_write_chunk(
+            self.poisoned,
+            self.temp.file.is_some(),
+            chunk.len(),
+        ) {
+            if self.poisoned {
+                return Err(BlobError::Io(
+                    "upload stream poisoned after prior write error".to_owned(),
+                ));
+            }
+            if chunk.is_empty() {
+                return Ok(());
+            }
+            return Err(BlobError::Internal(
+                "upload stream already closed".to_owned(),
             ));
-        }
-        if chunk.is_empty() {
-            return Ok(());
         }
         let mut file = self
             .temp
@@ -788,9 +806,15 @@ impl BlobUpload for LocalFsBlobUpload {
     }
 
     async fn finish(mut self: Box<Self>) -> Result<ObjectVersion, BlobError> {
-        if self.poisoned {
-            return Err(BlobError::Io(
-                "upload stream poisoned after prior write error".to_owned(),
+        let poisoned = self.poisoned;
+        if !crate::blob_upload_core::may_sync_upload(poisoned, self.temp.file.is_some()) {
+            if poisoned {
+                return Err(BlobError::Io(
+                    "upload stream poisoned after prior write error".to_owned(),
+                ));
+            }
+            return Err(BlobError::Internal(
+                "upload stream already closed".to_owned(),
             ));
         }
         let file = self
@@ -821,7 +845,7 @@ impl BlobUpload for LocalFsBlobUpload {
                 .write_lock
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if target.exists() {
+            if !crate::blob_upload_core::may_publish_temp(poisoned, target.exists()) {
                 return Err(BlobError::AlreadyExists(key));
             }
             std::fs::rename(&guard.path, &target).map_err(|err| BlobError::Io(err.to_string()))?;
@@ -829,7 +853,7 @@ impl BlobUpload for LocalFsBlobUpload {
             if let Some(parent) = target.parent()
                 && let Err(err) = sync_parents(parent)
             {
-                let _cleanup = std::fs::remove_file(&target);
+                rollback_created_blob(&target, true);
                 return Err(err);
             }
             store.pins.invalidate(&key);
@@ -844,14 +868,11 @@ impl BlobUpload for LocalFsBlobUpload {
     async fn abort(mut self: Box<Self>) -> Result<(), BlobError> {
         self.temp.file = None;
         let tmp_path = self.temp.path.clone();
+        let armed = self.temp.armed;
         self.temp.armed = false;
-        tokio::task::spawn_blocking(move || match std::fs::remove_file(&tmp_path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(BlobError::Io(err.to_string())),
-        })
-        .await
-        .map_err(|err| BlobError::Internal(err.to_string()))?
+        tokio::task::spawn_blocking(move || remove_staged_temp_file(&tmp_path, armed))
+            .await
+            .map_err(|err| BlobError::Internal(err.to_string()))?
     }
 }
 
