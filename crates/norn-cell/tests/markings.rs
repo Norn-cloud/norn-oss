@@ -1239,8 +1239,13 @@ fn whether_a_record_is_surely_withheld_does_not_depend_on_the_records_asked_with
     assert_eq!(sure, kept.chain(&beside).cloned().collect());
 }
 
-#[test]
-fn install_refuses_weakening_mask_from_null_to_redacted_and_allows_strengthening() {
+#[hegel::test(cases(4))]
+fn install_refuses_weakening_mask_from_null_to_redacted_and_allows_strengthening(tc: TestCase) {
+    let stronger = if tc.draw(gs::booleans()) {
+        "null"
+    } else {
+        "refuse"
+    };
     let m = contact_model("email", &[CONTACT]);
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
@@ -1297,11 +1302,11 @@ fn install_refuses_weakening_mask_from_null_to_redacted_and_allows_strengthening
     let v2 = store
         .install_definitions(
             m.clone(),
-            make_input("null", 2, "null"),
+            make_input(stronger, 2, stronger),
             Some(v1.version),
             SCOPE,
         )
-        .expect("strengthening redacted to null must succeed");
+        .expect("strengthening redacted must succeed");
     let weakened = store.install_definitions(
         m.clone(),
         make_input("weaken", 3, "redacted"),

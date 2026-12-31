@@ -1,9 +1,3 @@
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "integration assertions over admitted worlds"
-)]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::{
@@ -16,19 +10,32 @@ use norn_ir::v2::view::{SortDirection, ViewIrV2};
 use norn_ir::{
     ArtifactEnvelope, EffectiveMarkingMode, MarkingId, MaskPolicy, ResourceLimitProfile,
 };
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
-use crate::checker_fixture::envelope;
+use crate::checker_fixture::{envelope, hegel, ints};
 
-fn seventy_marking_artifacts() -> Vec<ArtifactEnvelope> {
-    let mut markings = Vec::with_capacity(70);
-    let mut ids = Vec::with_capacity(70);
-    for idx in 0..70_u32 {
-        let id = format!("pii.field_{idx:02}");
+#[track_caller]
+fn must_ok<T, E: std::fmt::Debug>(res: Result<T, E>, label: &str) -> Option<T> {
+    assert!(res.is_ok(), "{label}: {res:?}");
+    res.ok()
+}
+
+#[track_caller]
+fn must_some<T>(opt: Option<T>, label: &str) -> Option<T> {
+    assert!(opt.is_some(), "missing {label}");
+    opt
+}
+
+fn unbounded_marking_artifacts(count: usize) -> Vec<ArtifactEnvelope> {
+    let mut markings = Vec::with_capacity(count);
+    let mut ids = Vec::with_capacity(count);
+    for idx in 0..count {
+        let id = format!("pii.field_{idx:03}");
         ids.push(id.clone());
         markings.push(json!({
             "id": id,
-            "label": format!("Field {idx:02}"),
+            "label": format!("Field {idx:03}"),
             "severity": "moderate",
             "category": "pii.contact",
             "mask": { "kind": "redacted" }
@@ -102,282 +109,341 @@ fn seventy_marking_artifacts() -> Vec<ArtifactEnvelope> {
 
 #[test]
 fn admitted_world_preserves_unbounded_markings_and_key_mode_sensitivity() {
-    let artifacts = seventy_marking_artifacts();
-    let sources = ReceiptSources::from_decoded(artifacts, Vec::new(), BTreeMap::new())
-        .expect("decode receipt sources");
-    let registry = BTreeSet::new();
-    let context = EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
-    let limits = ResourceLimitProfile::norn_limits_v1();
+    hegel(4, |tc| {
+        let count = tc.draw(ints(65_usize, 76_usize));
+        let artifacts = unbounded_marking_artifacts(count);
+        let Some(sources) = must_ok(
+            ReceiptSources::from_decoded(artifacts, Vec::new(), BTreeMap::new()),
+            "decode receipt sources",
+        ) else {
+            return;
+        };
+        let registry = BTreeSet::new();
+        let context = EntityArtifactSetContext {
+            registry: &registry,
+            base: &[],
+            tenant: None,
+        };
+        let limits = ResourceLimitProfile::norn_limits_v1();
 
-    let world_full = admit_world(
-        &sources,
-        &context,
-        &limits,
-        None,
-        EffectiveMarkingMode::Full,
-    )
-    .expect("admit full world");
-    let world_saved = admit_world(
-        &sources,
-        &context,
-        &limits,
-        None,
-        EffectiveMarkingMode::AsSaved,
-    )
-    .expect("admit saved world");
+        let Some(world_full) = must_ok(
+            admit_world(
+                &sources,
+                &context,
+                &limits,
+                None,
+                EffectiveMarkingMode::Full,
+            ),
+            "admit full world",
+        ) else {
+            return;
+        };
+        let Some(world_saved) = must_ok(
+            admit_world(
+                &sources,
+                &context,
+                &limits,
+                None,
+                EffectiveMarkingMode::AsSaved,
+            ),
+            "admit saved world",
+        ) else {
+            return;
+        };
 
-    assert_eq!(world_full.markings().len(), 70);
-    assert_eq!(world_saved.markings().len(), 70);
-    assert_ne!(world_full.key(), world_saved.key());
-    assert_eq!(
-        world_full.effective_marking_mode(),
-        EffectiveMarkingMode::Full
-    );
-    assert_eq!(
-        world_saved.effective_marking_mode(),
-        EffectiveMarkingMode::AsSaved
-    );
+        assert_eq!(world_full.markings().len(), count);
+        assert_eq!(world_saved.markings().len(), count);
+        assert_ne!(world_full.key(), world_saved.key());
+        assert_eq!(
+            world_full.effective_marking_mode(),
+            EffectiveMarkingMode::Full
+        );
+        assert_eq!(
+            world_saved.effective_marking_mode(),
+            EffectiveMarkingMode::AsSaved
+        );
 
-    let vault_markings = world_full
-        .effective_type_markings()
-        .get("demo.Vault")
-        .expect("demo.Vault effective markings");
-    assert_eq!(
-        vault_markings
-            .markings_for_property(&PropertyId("secret".to_owned()))
-            .len(),
-        70
-    );
-    assert!(
-        vault_markings
-            .markings_for_property(&PropertyId("code".to_owned()))
-            .is_empty()
-    );
-    assert_eq!(world_full.capabilities(), &["norn.read".to_owned()]);
-    assert_eq!(
-        world_full.roles(),
-        &["auditor".to_owned(), "operator".to_owned()]
-    );
+        let Some(vault_markings) = must_some(
+            world_full.effective_type_markings().get("demo.Vault"),
+            "demo.Vault effective markings",
+        ) else {
+            return;
+        };
+        assert_eq!(
+            vault_markings
+                .markings_for_property(&PropertyId("secret".to_owned()))
+                .len(),
+            count
+        );
+        assert!(
+            vault_markings
+                .markings_for_property(&PropertyId("code".to_owned()))
+                .is_empty()
+        );
+        assert_eq!(world_full.capabilities(), &["norn.read".to_owned()]);
+        assert_eq!(
+            world_full.roles(),
+            &["auditor".to_owned(), "operator".to_owned()]
+        );
 
-    let plan = world_full
-        .view("demo.vault_codes")
-        .expect("admitted demo.vault_codes plan");
-    assert_eq!(plan.order_keys(), &[(0_usize, SortDirection::Asc)]);
-    assert!(!plan.is_grouped());
-    assert!(world_full.withheld_views().is_empty());
-    assert_eq!(
-        world_full.view_ifc_tier("demo.vault_codes"),
-        Some(ViewIfcTier::Unmarked)
-    );
-    assert_eq!(
-        world_full.observation_ingress("demo.Vault"),
-        ObservationIngress::CommandOnly
-    );
+        let Some(plan) = must_some(world_full.view("demo.vault_codes"), "demo.vault_codes plan")
+        else {
+            return;
+        };
+        assert_eq!(plan.order_keys(), &[(0_usize, SortDirection::Asc)]);
+        assert!(!plan.is_grouped());
+        assert!(world_full.withheld_views().is_empty());
+        assert_eq!(
+            world_full.view_ifc_tier("demo.vault_codes"),
+            Some(ViewIfcTier::Unmarked)
+        );
+        assert_eq!(
+            world_full.observation_ingress("demo.Vault"),
+            ObservationIngress::CommandOnly
+        );
 
-    for world in [&world_full, &world_saved] {
-        for (name, obj) in world.effective_objects() {
-            let entry = world
-                .effective_type_markings()
-                .get(name)
-                .expect("effective markings entry");
-            let mut expected_obj = obj.markings.clone();
-            expected_obj.sort();
-            expected_obj.dedup();
-            assert_eq!(entry.object_markings(), expected_obj.as_slice());
-            for prop in &obj.properties {
-                let mut expected_prop = prop.markings.clone();
-                expected_prop.sort();
-                expected_prop.dedup();
-                assert_eq!(
-                    entry.markings_for_property(&prop.id),
-                    expected_prop.as_slice()
-                );
+        for world in [&world_full, &world_saved] {
+            for (name, obj) in world.effective_objects() {
+                let Some(entry) = must_some(world.effective_type_markings().get(name), name) else {
+                    return;
+                };
+                let mut expected_obj = obj.markings.clone();
+                expected_obj.sort();
+                expected_obj.dedup();
+                assert_eq!(entry.object_markings(), expected_obj.as_slice());
+                for prop in &obj.properties {
+                    let mut expected_prop = prop.markings.clone();
+                    expected_prop.sort();
+                    expected_prop.dedup();
+                    assert_eq!(
+                        entry.markings_for_property(&prop.id),
+                        expected_prop.as_slice()
+                    );
+                }
             }
         }
-    }
+    });
 }
 
 #[test]
 fn admitted_world_propagates_whole_object_markings_to_every_property_in_both_modes() {
-    let catalog = envelope(
-        "demo.markings.entity",
-        "entity",
-        &json!({
-            "entityVersion": "2.0",
-            "markings": [{
-                "id": "pii.record",
-                "label": "Record",
-                "severity": "high",
-                "category": "pii.contact",
-                "mask": { "kind": "null" }
-            }]
-        }),
-    );
-    let record = envelope(
-        "demo.Sealed.entity",
-        "entity",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "demo.Sealed",
-                "markings": ["pii.record"],
-                "properties": [
-                    { "id": "note", "type": { "kind": "text" } }
-                ]
-            }
-        }),
-    );
-    let sources = ReceiptSources::from_decoded(vec![catalog, record], Vec::new(), BTreeMap::new())
-        .expect("decode sources");
-    let registry = BTreeSet::new();
-    let context = EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
-    let limits = ResourceLimitProfile::norn_limits_v1();
-    for mode in [EffectiveMarkingMode::Full, EffectiveMarkingMode::AsSaved] {
-        let world = admit_world(&sources, &context, &limits, None, mode).expect("admit world");
-        let entry = world
-            .effective_type_markings()
-            .get("demo.Sealed")
-            .expect("demo.Sealed markings");
-        let expected = [MarkingId("pii.record".to_owned())];
-        assert_eq!(entry.object_markings(), &expected);
-        assert_eq!(
-            entry.markings_for_property(&PropertyId("note".to_owned())),
-            &expected
+    hegel(4, |tc| {
+        let suffix = tc.draw(ints(1_u32, 99_u32));
+        let marking = format!("pii.record_{suffix}");
+        let catalog = envelope(
+            "demo.markings.entity",
+            "entity",
+            &json!({
+                "entityVersion": "2.0",
+                "markings": [{
+                    "id": marking,
+                    "label": "Record",
+                    "severity": "high",
+                    "category": "pii.contact",
+                    "mask": { "kind": "null" }
+                }]
+            }),
         );
-    }
+        let record = envelope(
+            "demo.Sealed.entity",
+            "entity",
+            &json!({
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": "demo.Sealed",
+                    "markings": [marking],
+                    "properties": [
+                        { "id": "note", "type": { "kind": "text" } }
+                    ]
+                }
+            }),
+        );
+        let Some(sources) = must_ok(
+            ReceiptSources::from_decoded(vec![catalog, record], Vec::new(), BTreeMap::new()),
+            "decode sources",
+        ) else {
+            return;
+        };
+        let registry = BTreeSet::new();
+        let context = EntityArtifactSetContext {
+            registry: &registry,
+            base: &[],
+            tenant: None,
+        };
+        let limits = ResourceLimitProfile::norn_limits_v1();
+        for mode in [EffectiveMarkingMode::Full, EffectiveMarkingMode::AsSaved] {
+            let Some(world) = must_ok(
+                admit_world(&sources, &context, &limits, None, mode),
+                "admit world",
+            ) else {
+                return;
+            };
+            let Some(entry) = must_some(
+                world.effective_type_markings().get("demo.Sealed"),
+                "demo.Sealed markings",
+            ) else {
+                return;
+            };
+            let expected = [MarkingId(marking.clone())];
+            assert_eq!(entry.object_markings(), &expected);
+            assert_eq!(
+                entry.markings_for_property(&PropertyId("note".to_owned())),
+                &expected
+            );
+        }
+    });
 }
 
 #[test]
 fn admit_view_plan_rejects_unknown_order_column_ungrouped_reads_and_hops() {
-    let valid: ViewIrV2 = serde_json::from_value(json!({
-        "viewId": "demo.ok",
-        "from": "demo.Item",
-        "groupBy": ["team"],
-        "select": [
-            { "name": "team", "ty": { "kind": "text", "maxBytes": 32 }, "value": { "kind": "field", "path": { "property": "team" } } },
-            { "name": "total", "ty": { "kind": "int", "lo": 0, "hi": 1000 }, "value": { "kind": "aggregate", "fun": "count" } }
-        ],
-        "orderBy": [{ "column": "total", "direction": "desc" }],
-        "defaultLimit": 10,
-        "maxLimit": 50
-    }))
-    .expect("valid view");
-    let plan = admit_view_plan(&valid).expect("admit valid grouped view");
-    assert!(plan.is_grouped());
-    assert_eq!(plan.order_keys(), &[(1_usize, SortDirection::Desc)]);
+    hegel(16, |tc| {
+        let missing = format!("missing_{}", tc.draw(ints(1_u32, 999_u32)));
+        let ungrouped = format!("owner_{}", tc.draw(ints(1_u32, 999_u32)));
+        let Some(valid) = must_ok(
+            serde_json::from_value::<ViewIrV2>(json!({
+                "viewId": "demo.ok",
+                "from": "demo.Item",
+                "groupBy": ["team"],
+                "select": [
+                    { "name": "team", "ty": { "kind": "text", "maxBytes": 32 }, "value": { "kind": "field", "path": { "property": "team" } } },
+                    { "name": "total", "ty": { "kind": "int", "lo": 0, "hi": 1000 }, "value": { "kind": "aggregate", "fun": "count" } }
+                ],
+                "orderBy": [{ "column": "total", "direction": "desc" }],
+                "defaultLimit": 10,
+                "maxLimit": 50
+            })),
+            "decode valid view",
+        ) else {
+            return;
+        };
+        let Some(plan) = must_ok(admit_view_plan(&valid), "admit valid grouped view") else {
+            return;
+        };
+        assert!(plan.is_grouped());
+        assert_eq!(plan.order_keys(), &[(1_usize, SortDirection::Desc)]);
 
-    let bad_order: ViewIrV2 = serde_json::from_value(json!({
-        "viewId": "demo.bad_order",
-        "from": "demo.Item",
-        "select": [
-            { "name": "team", "ty": { "kind": "text", "maxBytes": 32 }, "value": { "kind": "field", "path": { "property": "team" } } }
-        ],
-        "orderBy": [{ "column": "missing_col", "direction": "asc" }],
-        "defaultLimit": 10,
-        "maxLimit": 50
-    }))
-    .expect("bad order view");
-    assert_eq!(
-        admit_view_plan(&bad_order),
-        Err(ViewPlanError::UnknownOrderColumn {
-            column: "missing_col".to_owned()
-        })
-    );
+        let Some(bad_order) = must_ok(
+            serde_json::from_value::<ViewIrV2>(json!({
+                "viewId": "demo.bad_order",
+                "from": "demo.Item",
+                "select": [
+                    { "name": "team", "ty": { "kind": "text", "maxBytes": 32 }, "value": { "kind": "field", "path": { "property": "team" } } }
+                ],
+                "orderBy": [{ "column": missing, "direction": "asc" }],
+                "defaultLimit": 10,
+                "maxLimit": 50
+            })),
+            "decode bad order view",
+        ) else {
+            return;
+        };
+        assert_eq!(
+            admit_view_plan(&bad_order),
+            Err(ViewPlanError::UnknownOrderColumn { column: missing })
+        );
 
-    let bad_group: ViewIrV2 = serde_json::from_value(json!({
-        "viewId": "demo.bad_group",
-        "from": "demo.Item",
-        "groupBy": ["team"],
-        "select": [
-            { "name": "team", "ty": { "kind": "text", "maxBytes": 32 }, "value": { "kind": "field", "path": { "property": "team" } } },
-            { "name": "owner", "ty": { "kind": "text", "maxBytes": 32 }, "value": { "kind": "field", "path": { "property": "owner" } } },
-            { "name": "n", "ty": { "kind": "int", "lo": 0, "hi": 1000 }, "value": { "kind": "aggregate", "fun": "count" } }
-        ],
-        "defaultLimit": 10,
-        "maxLimit": 50
-    }))
-    .expect("bad grouped view");
-    assert_eq!(
-        admit_view_plan(&bad_group),
-        Err(ViewPlanError::UngroupedColumn {
-            column: "owner".to_owned()
-        })
-    );
+        let Some(bad_group) = must_ok(
+            serde_json::from_value::<ViewIrV2>(json!({
+                "viewId": "demo.bad_group",
+                "from": "demo.Item",
+                "groupBy": ["team"],
+                "select": [
+                    { "name": "team", "ty": { "kind": "text", "maxBytes": 32 }, "value": { "kind": "field", "path": { "property": "team" } } },
+                    { "name": ungrouped, "ty": { "kind": "text", "maxBytes": 32 }, "value": { "kind": "field", "path": { "property": ungrouped } } },
+                    { "name": "n", "ty": { "kind": "int", "lo": 0, "hi": 1000 }, "value": { "kind": "aggregate", "fun": "count" } }
+                ],
+                "defaultLimit": 10,
+                "maxLimit": 50
+            })),
+            "decode bad grouped view",
+        ) else {
+            return;
+        };
+        assert_eq!(
+            admit_view_plan(&bad_group),
+            Err(ViewPlanError::UngroupedColumn { column: ungrouped })
+        );
 
-    let hopped: ViewIrV2 = serde_json::from_value(json!({
-        "viewId": "demo.hopped",
-        "from": "demo.Charge",
-        "select": [
-            { "name": "code", "ty": { "kind": "text", "maxBytes": 32 }, "value": { "kind": "field", "path": { "hops": ["line"], "property": "currency" } } }
-        ],
-        "defaultLimit": 10,
-        "maxLimit": 50
-    }))
-    .expect("hopped view");
-    assert!(matches!(
-        admit_view_plan(&hopped),
-        Err(ViewPlanError::HopUnsupported(_))
-    ));
+        let Some(hopped) = must_ok(
+            serde_json::from_value::<ViewIrV2>(json!({
+                "viewId": "demo.hopped",
+                "from": "demo.Charge",
+                "select": [
+                    { "name": "code", "ty": { "kind": "text", "maxBytes": 32 }, "value": { "kind": "field", "path": { "hops": ["line"], "property": "currency" } } }
+                ],
+                "defaultLimit": 10,
+                "maxLimit": 50
+            })),
+            "decode hopped view",
+        ) else {
+            return;
+        };
+        assert!(matches!(
+            admit_view_plan(&hopped),
+            Err(ViewPlanError::HopUnsupported(_))
+        ));
+    });
 }
 
 #[test]
 fn confidential_outcome_and_mask_policy_enforce_lattice_contracts() {
-    assert_eq!(
-        ConfidentialOutcome::parse_serde_value(None),
-        ConfidentialOutcomeParse::Absent
-    );
-    assert_eq!(
-        ConfidentialOutcome::parse_serde_value(Some(&Value::Null)),
-        ConfidentialOutcomeParse::Absent
-    );
-    assert!(matches!(
-        ConfidentialOutcome::parse_serde_value(Some(&json!([]))),
-        ConfidentialOutcomeParse::Invalid(_)
-    ));
-    assert!(matches!(
-        ConfidentialOutcome::parse_serde_value(Some(&json!([""]))),
-        ConfidentialOutcomeParse::Invalid(_)
-    ));
-    assert!(matches!(
-        ConfidentialOutcome::parse_serde_value(Some(&json!(["  "]))),
-        ConfidentialOutcomeParse::Invalid(_)
-    ));
-    assert!(serde_json::from_value::<ConfidentialOutcome>(json!([])).is_err());
+    hegel(32, |tc| {
+        let a_n = tc.draw(ints(1_u32, 32_u32));
+        let b_n = tc.draw(ints(1_u32, 32_u32));
+        let id = format!("pii.m_{}", tc.draw(gs::from_regex("[a-z]{1,8}")));
+        assert_eq!(
+            ConfidentialOutcome::parse_serde_value(None),
+            ConfidentialOutcomeParse::Absent
+        );
+        assert_eq!(
+            ConfidentialOutcome::parse_serde_value(Some(&Value::Null)),
+            ConfidentialOutcomeParse::Absent
+        );
+        assert!(matches!(
+            ConfidentialOutcome::parse_serde_value(Some(&json!([]))),
+            ConfidentialOutcomeParse::Invalid(_)
+        ));
+        assert!(matches!(
+            ConfidentialOutcome::parse_serde_value(Some(&json!([""]))),
+            ConfidentialOutcomeParse::Invalid(_)
+        ));
+        assert!(matches!(
+            ConfidentialOutcome::parse_serde_value(Some(&json!(["  "]))),
+            ConfidentialOutcomeParse::Invalid(_)
+        ));
+        assert!(serde_json::from_value::<ConfidentialOutcome>(json!([])).is_err());
 
-    let parsed = ConfidentialOutcome::parse_serde_value(Some(&json!(["pii.contact"])));
-    assert!(
-        matches!(
-            parsed,
-            ConfidentialOutcomeParse::Valid(ref outcome)
-                if outcome.markings() == [MarkingId("pii.contact".to_owned())]
-        ),
-        "expected valid confidential outcome, got {parsed:?}"
-    );
+        let parsed = ConfidentialOutcome::parse_serde_value(Some(&json!([id])));
+        assert!(
+            matches!(
+                parsed,
+                ConfidentialOutcomeParse::Valid(ref outcome)
+                    if outcome.markings() == [MarkingId(id.clone())]
+            ),
+            "expected valid confidential outcome, got {parsed:?}"
+        );
 
-    assert!(MaskPolicy::Null {}.weakened_by(&MaskPolicy::Redacted {}));
-    assert!(!MaskPolicy::Redacted {}.weakened_by(&MaskPolicy::Null {}));
-    assert_eq!(
-        MaskPolicy::strongest(&MaskPolicy::Redacted {}, &MaskPolicy::Null {}),
-        &MaskPolicy::Null {}
-    );
-    assert_eq!(
-        MaskPolicy::strongest(&MaskPolicy::Null {}, &MaskPolicy::Redacted {}),
-        &MaskPolicy::Null {}
-    );
-    assert_eq!(
-        LabelSet::bottom_trusted().integrity,
-        IntegrityLevel::Trusted
-    );
-    assert_eq!(
-        LabelSet::public_untrusted().integrity,
-        IntegrityLevel::Untrusted
-    );
+        assert!(MaskPolicy::Null {}.weakened_by(&MaskPolicy::Redacted {}));
+        assert!(!MaskPolicy::Redacted {}.weakened_by(&MaskPolicy::Null {}));
+        assert_eq!(
+            MaskPolicy::LastN { count: a_n }.weakened_by(&MaskPolicy::LastN { count: b_n }),
+            b_n > a_n
+        );
+        assert_eq!(
+            MaskPolicy::strongest(&MaskPolicy::Redacted {}, &MaskPolicy::Null {}),
+            &MaskPolicy::Null {}
+        );
+        assert_eq!(
+            MaskPolicy::strongest(&MaskPolicy::Null {}, &MaskPolicy::Redacted {}),
+            &MaskPolicy::Null {}
+        );
+        assert_eq!(
+            LabelSet::bottom_trusted().integrity,
+            IntegrityLevel::Trusted
+        );
+        assert_eq!(
+            LabelSet::public_untrusted().integrity,
+            IntegrityLevel::Untrusted
+        );
+    });
 }
