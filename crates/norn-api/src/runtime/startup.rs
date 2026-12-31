@@ -1734,7 +1734,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let good = pack("1.0.0", &[rule("item", "demo.Item")]);
         let runtime = said(open_at(&directory.path().join("cell.db"), &good)?)?;
-        let owner = LocalActor::owner("casey").attested();
+        let owner = LocalActor::owner("owner").attested();
         let note = format!("demo.Note{number}");
         let added = [entity(
             &format!("{note}.entity"),

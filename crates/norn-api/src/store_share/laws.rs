@@ -185,6 +185,7 @@ struct State {
     early: Option<Early>,
     owes_turn: bool,
     owes_extra: bool,
+    crashed: bool,
     history: Vec<Work>,
     left: Vec<usize>,
     starved: Vec<usize>,
@@ -468,17 +469,24 @@ impl Desk {
                 self.open = true;
                 self.installs = self.installs.saturating_add(1);
             }
-            Kind::Close | Kind::Crash => self.open = false,
+            Kind::Close => self.open = false,
+            Kind::Crash => {}
         }
-        let changed = before != self.opened();
+        let crashed = ask.kind == Kind::Crash;
+        let changed = if crashed {
+            before.is_some()
+        } else {
+            before != self.opened()
+        };
         let mut state = world.state();
         state.history.push(Work::Asked { took: ask.took });
         state.save(micros(ask.took).checked_div(10).unwrap_or(0));
         if changed {
             state.starts_over();
         }
+        state.crashed = crashed;
         drop(state);
-        if ask.kind == Kind::Crash {
+        if crashed {
             resume_unwind(Box::new("crashed"));
         }
         ask.id
@@ -512,6 +520,8 @@ impl Kept for Desk {
 
     fn next_turn(&self) -> Option<Duration> {
         let mut state = self.world.state();
+        let crashed = std::mem::take(&mut state.crashed);
+        state.expect(!(crashed && self.open), "a store stayed open after a crash");
         let next = state.plans.front().filter(|_| self.open)?.longest;
         state.wake();
         state.owes_extra = state.early.is_none()
