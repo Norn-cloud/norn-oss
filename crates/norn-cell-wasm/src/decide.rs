@@ -334,11 +334,11 @@ fn slot_refusal<E>(stop: V2Stop<E>) -> RefusalV2 {
     }
 }
 
-fn stop_refusal<E>(stop: V2Stop<E>) -> Box<RefusalV2> {
-    Box::new(match stop {
+fn stop_refusal<E>(stop: V2Stop<E>) -> RefusalV2 {
+    match stop {
         V2Stop::Unauthorized(code) => unauthorized(code),
         other => refuse(other.refusal()),
-    })
+    }
 }
 
 fn admit_with_laws<H: CellHost + ?Sized>(
@@ -364,7 +364,7 @@ fn admit_with_laws<H: CellHost + ?Sized>(
         now_ms: plan.now_ms,
         types: plan.types,
     };
-    check_v2_commit_with_declassify(&with_laws, grants).map_err(stop_refusal)
+    check_v2_commit_with_declassify(&with_laws, grants).map_err(|stop| stop_refusal(stop).into())
 }
 
 fn evaluate_write_laws<H: CellHost + ?Sized>(
