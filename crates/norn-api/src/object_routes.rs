@@ -355,7 +355,7 @@ pub fn get_object<E: SqlEngine>(
 }
 
 pub const MAX_QUERY_SCAN: usize = 10_000;
-pub const FIRST_TOTAL: usize = 256;
+const FIRST_TOTAL: usize = 256;
 
 pub(crate) struct Scan {
     pub(crate) listed: Vec<DisclosedListed>,
