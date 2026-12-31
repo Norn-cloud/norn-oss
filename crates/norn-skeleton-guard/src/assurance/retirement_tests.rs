@@ -3,17 +3,20 @@ use std::path::Path;
 
 use super::contracts::Contracts;
 use super::surfaces::{self, Inventory};
+use super::tests::{OPENAPI, SPEC};
 use crate::Violation;
 use crate::baseline_shrink::git;
 use crate::cli_compat;
 use crate::retirements::{Retirement, Retirements};
 use crate::route_authz::Dispatch;
 
-const SPEC: &str = include_str!("../../../../verification/engine/contracts.toml");
-const OPENAPI: &str = include_str!("../../../../sdks/openapi/norn-api.openapi.json");
-const CLI: &str = include_str!("../../../norn-cli/cli.contract.json");
 const MANIFEST: &str = include_str!("../../verus-manifest.json");
 const GONE: &str = "crates/removed-by-the-test";
+
+fn cli_contract() -> Result<String, String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../norn-cli/cli.contract.json");
+    std::fs::read_to_string(path).map_err(|error| error.to_string())
+}
 
 fn record<'a>(entries: impl IntoIterator<Item = &'a String>) -> Retirement {
     Retirement {
@@ -331,8 +334,8 @@ fn command_paths(value: &serde_json::Value, prefix: &str, out: &mut Vec<String>)
 #[test]
 fn every_command_leaves_only_with_its_record() -> Result<(), String> {
     let text = |error: serde_json::Error| error.to_string();
-    let snapshot: serde_json::Value = serde_json::from_str(CLI).map_err(text)?;
-    let old: cli_compat::Command = serde_json::from_str(CLI).map_err(text)?;
+    let snapshot: serde_json::Value = serde_json::from_str(&cli_contract()?).map_err(text)?;
+    let old: cli_compat::Command = serde_json::from_str(&cli_contract()?).map_err(text)?;
     let mut commands = Vec::new();
     command_paths(&snapshot, "", &mut commands);
     assert!(commands.len() > 20);
@@ -516,7 +519,7 @@ fn the_snapshots_shrink_only_with_a_record() -> Result<(), String> {
     let text = |error: serde_json::Error| error.to_string();
     let io = |error: std::io::Error| error.to_string();
     let mut smaller: serde_json::Value = serde_json::from_str(MANIFEST).map_err(text)?;
-    let mut fewer: serde_json::Value = serde_json::from_str(CLI).map_err(text)?;
+    let mut fewer: serde_json::Value = serde_json::from_str(&cli_contract()?).map_err(text)?;
     let modules = smaller
         .get_mut("modules")
         .and_then(serde_json::Value::as_array_mut)
@@ -545,7 +548,7 @@ fn the_snapshots_shrink_only_with_a_record() -> Result<(), String> {
     ];
     let [contracts, cli, verus] = names;
     write("README.md", "")?;
-    write(cli, CLI)?;
+    write(cli, &cli_contract()?)?;
     write(verus, MANIFEST)?;
     git(root, &["init", "-q"])?;
     git(root, &["add", "-A"])?;
