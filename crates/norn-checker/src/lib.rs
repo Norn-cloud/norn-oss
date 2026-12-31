@@ -1,6 +1,8 @@
 #![deny(clippy::disallowed_types)]
 
 pub mod admission_analysis;
+pub mod admitted_world;
+mod admitted_world_core;
 pub mod agent;
 pub mod answerable;
 pub mod artifact_set;
@@ -70,6 +72,12 @@ pub mod v2_ext;
 mod v2_mc;
 mod webhook_binding;
 
+pub use admitted_world::{
+    AdmittedAction, AdmittedActionRule, AdmittedViewPlan, AdmittedWorld, AdmittedWorldError,
+    AdmittedWorldKey, EffectiveObjectMarkings, MakerBinding, ObservationIngress, OwnershipContract,
+    ViewIfcTier, ViewPlanError, ViewWithheldReason, WithheldView, admit_view_plan, admit_world,
+    admit_world_over_installed,
+};
 pub use agent::{AgentContext, check_agent};
 pub use answerable::{
     ANSWERABLE_FORMAT, AnswerabilityBlocker, AnswerabilityContext, AnswerabilityReport,
