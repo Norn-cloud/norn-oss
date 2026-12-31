@@ -169,6 +169,14 @@ fn adopts_only_its_own_starting_point(store: &HostStore) -> Run<()> {
         adopt_fork(&engine, &pin),
         Err(CellError::ForkStaleBase { expected, head }) if expected == wrong && head == right.main_horizon
     ));
+    let mut pin = right.clone();
+    "re\u{301}vision".clone_into(&mut pin.world);
+    for refused in [
+        store.fork_pin_for(&pin.world, &head).map(drop),
+        adopt_fork(&engine, &pin),
+    ] {
+        assert!(matches!(refused, Err(CellError::ForkInvalidWorld)));
+    }
     adopt_fork(&engine, &right)?;
     drop(engine);
     let adopted = HostStore::open(&path, model()?, StoreOptions::default())?;
