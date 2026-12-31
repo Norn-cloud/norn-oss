@@ -1403,17 +1403,21 @@ const LETTERS: [(&str, bool); 6] = [
     ("A\u{30a}", false),
 ];
 
+fn drawn_text(tc: &TestCase) -> Outcome<(String, bool)> {
+    let letters = (0..draw(tc, 1..5_usize))
+        .map(|_| LETTERS.get(draw(tc, 0..LETTERS.len())).ok_or("a letter"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let text = letters.iter().map(|(letter, _)| *letter);
+    let text = text.collect::<Vec<_>>().join("-");
+    Ok((text, letters.iter().all(|(_, accepted)| *accepted)))
+}
+
 fn new_ids_are_kept_as_given_or_refused(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
     let mut kept = BTreeSet::new();
     for _ in 0..draw(tc, 1..12_usize) {
-        let letters = (0..draw(tc, 1..5_usize))
-            .map(|_| LETTERS.get(draw(tc, 0..LETTERS.len())).ok_or("a letter"))
-            .collect::<Result<Vec<_>, _>>()?;
-        let id = letters.iter().map(|(letter, _)| *letter);
-        let id = id.collect::<Vec<_>>().join("-");
-        let accepted = letters.iter().all(|(_, accepted)| *accepted);
+        let (id, accepted) = drawn_text(tc)?;
         let row = if draw(tc, 0..4_u8) == 0 {
             kept.remove(&id);
             delete_row(PAPER, id.clone())
@@ -1455,6 +1459,44 @@ fn new_ids_are_kept_as_given_or_refused(tc: &TestCase) -> Outcome<()> {
 fn a_new_record_keeps_its_id_as_given_or_is_refused() {
     assert_hegel(24, |tc| {
         new_ids_are_kept_as_given_or_refused(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
+fn keys_are_kept_as_given_or_refused(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
+    let mut kept = Vec::new();
+    for round in 0..draw(tc, 1..12_usize) {
+        let (text, accepted) = drawn_text(tc)?;
+        let key = format!("given-{round}-{text}");
+        let row = desk.record(draw(tc, 0..RECORDS), &format!("round {round}"));
+        let mut batch = desk.batch(vec![row]);
+        batch.idempotency_key = Some(key.clone());
+        let store = desk.store()?;
+        let before = store.read().head_commit_seq()?;
+        match store.commit(&batch) {
+            Ok(_) => {
+                assert!(accepted, "{key:?}");
+                kept.push(key);
+            }
+            Err(CellError::ReceiptForm) => {
+                assert!(!accepted, "{key:?}");
+                assert_eq!(store.read().head_commit_seq()?, before);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let receipts = desk.store()?.read().receipts()?;
+    let keys = receipts.into_iter().filter_map(|r| r.body.idempotency_key);
+    let keys = keys.filter(|key| key.starts_with("given-"));
+    assert_eq!(keys.collect::<Vec<_>>(), kept);
+    Ok(())
+}
+
+#[test]
+fn a_save_keeps_its_key_as_given_or_is_refused() {
+    assert_hegel(24, |tc| {
+        keys_are_kept_as_given_or_refused(&tc).unwrap_or_else(|error| panic!("{error}"));
     });
 }
 

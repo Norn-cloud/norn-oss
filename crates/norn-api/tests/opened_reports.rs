@@ -421,7 +421,7 @@ fn first_totals(open: usize, hidden_every: Option<usize>, limit: usize) -> Resul
         assert_eq!(ids(&second), following.next().unwrap_or_default());
     }
     let counted = (0..10_000).any(|_| {
-        let step = full.prove_next_records(std::time::Duration::ZERO);
+        let step = full.prove_next_records(std::time::Duration::ZERO, 0);
         matches!(step, Ok(norn_cell::ProofStep::Counted))
     });
     assert!(counted, "the count did not finish");
@@ -447,6 +447,46 @@ fn a_first_total_is_exact_or_says_at_least_and_tells_nobody_of_a_hidden_record(
     let limit = tc.draw(gs::sampled_from(vec![1_usize, 7, 50, 200]));
     let checked = first_totals(open, hidden, limit).map_err(|error| error.to_string());
     assert_eq!(checked, Ok(()), "{open} {hidden:?} {limit}");
+}
+
+fn report_keys_are_kept_as_given_or_refused(
+    asked: &[Vec<(&'static str, bool)>],
+) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("full.sqlite");
+    store(&path, false, &[("vault".to_owned(), Kept::Open)])?;
+    let runtime = opened(&path, &[])?;
+    let mut expected = std::collections::BTreeSet::new();
+    for letters in asked {
+        let key = crate::joined(letters);
+        let accepted = letters.iter().all(|(_, accepted)| *accepted);
+        let body = json!({
+            "views": [{"viewId": "treasury.labels"}], "purpose": "re\u{301}vision", "idempotencyKey": key
+        });
+        let before = runtime.head_commit_seq();
+        let (status, answer) = told(&runtime, "auditor", REVEAL, Some(&body));
+        assert_eq!(status, if accepted { 200 } else { 400 }, "{answer}");
+        assert_eq!(runtime.head_commit_seq() != before, accepted, "{key:?}");
+        if accepted {
+            expected.insert(format!("reports:auditor@demo:{key}"));
+        }
+    }
+    drop(runtime);
+    let receipts = kept(&path)?.read().receipts_after(0, 256)?;
+    let keys = receipts.into_iter().filter_map(|r| r.body.idempotency_key);
+    let keys = keys.filter(|key| key.starts_with("reports:") && !key.starts_with("reports::"));
+    assert_eq!(keys.collect::<std::collections::BTreeSet<_>>(), expected);
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn an_opened_report_keeps_its_key_as_given_or_is_refused(tc: hegel::TestCase) {
+    let asked: Vec<_> = (0..tc.draw(crate::ints(1_u8, 5)))
+        .map(|_| tc.draw(crate::letters()))
+        .collect();
+    let checked = report_keys_are_kept_as_given_or_refused(&asked);
+    let checked = checked.map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{asked:?}");
 }
 
 const ITEM: &str = "shelf.Item";
