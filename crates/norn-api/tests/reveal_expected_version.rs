@@ -1154,12 +1154,17 @@ fn settled_after(shown: ShownTo, before: [i64; 3], after: [i64; 3]) -> Test<Stri
     let mut accepted = expect_json(&answer, 200)?;
     assert_eq!(accepted.get("ok"), Some(&json!(true)), "{accepted}");
     refused(&settle("second"), Some(&changed))?;
-    put_card(&cell, "a", before.map(|value| value.saturating_add(1)), 200)?;
+    let [amount, note, cost] = before.map(|value| value.saturating_add(1));
+    put_card(&cell, "a", [SETTLED, note, cost], 200)?;
     assert_eq!(settle("first").body, answer.body);
+    put_card(&cell, "a", [amount, note, cost], 210)?;
+    let again = expect_json(&settle("first"), 200)?;
+    assert_eq!(again.get("ok"), Some(&json!(true)), "{again}");
     let receipt = accepted
         .as_object_mut()
         .and_then(|fields| fields.remove("receiptHash"));
     assert!(receipt.is_some());
+    assert_eq!(again.get("receiptHash"), receipt.as_ref());
     Ok(accepted.to_string())
 }
 
