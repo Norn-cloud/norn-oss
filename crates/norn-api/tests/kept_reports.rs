@@ -234,12 +234,19 @@ fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
     Ok(documents)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Marked {
+    Not,
+    Grade,
+    Record,
+}
+
 #[derive(Debug, Clone)]
 struct Item {
     label: usize,
     grade: i64,
     price: Option<i64>,
-    marked: bool,
+    marked: Marked,
     tool: bool,
 }
 
@@ -268,10 +275,12 @@ fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
             let object_type = if item.tool { TOOL } else { ITEM };
             put_row(object_type, &id, fields)
         };
-        if item.marked {
-            rows.push((row(9_i64.saturating_sub(item.grade)), false));
+        match item.marked {
+            Marked::Not => {}
+            Marked::Grade => rows.push((row(9_i64.saturating_sub(item.grade)), false)),
+            Marked::Record => rows.push((row(item.grade), false)),
         }
-        rows.push((row(item.grade), item.marked));
+        rows.push((row(item.grade), item.marked != Marked::Not));
     }
     let base = [
         ("label", "base".into()),
@@ -405,7 +414,11 @@ fn a_kept_report_tells_what_the_records_tell_and_reads_none(tc: hegel::TestCase)
             label: tc.draw(crate::ints(0_usize, 3)),
             grade: tc.draw(crate::ints(0_i64, 9)),
             price: priced.then(|| tc.draw(crate::ints(0_i64, 9_999))),
-            marked: tc.draw(crate::ints(0_u8, 7)) == 0,
+            marked: match tc.draw(crate::ints(0_u8, 7)) {
+                0 => Marked::Grade,
+                1 => Marked::Record,
+                _ => Marked::Not,
+            },
             tool: tc.draw(crate::ints(0_u8, 2)) == 0,
         })
         .collect();
