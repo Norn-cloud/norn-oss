@@ -12,6 +12,17 @@ on:
           - nightly
           - release
           - staging
+      mutants_write_bucket:
+        description: cell-write mutation rotation bucket (rotate, all, or 0-3)
+        type: choice
+        default: rotate
+        options:
+          - rotate
+          - all
+          - "0"
+          - "1"
+          - "2"
+          - "3"
 permissions: {}
 concurrency:
   group: nightly-${{ github.ref_name }}
@@ -98,6 +109,13 @@ jobs:
           OIDC_IDENTITY_ID: ${{ vars.NORN_CACHE_READER_IDENTITY_ID }}
           OIDC_PROJECT_ID: ${{ vars.NORN_CACHE_READER_PROJECT_ID }}
         run: bun scripts/ci/oidc-secrets.ts --optional prod /sccache NORN_SCCACHE_BUCKET NORN_SCCACHE_ENDPOINT NORN_SCCACHE_KEY_ID NORN_SCCACHE_SECRET
+      - name: Restore pinned interop test fixtures cache
+        id: interop-cache
+        if: ${{ startsWith(matrix.task, 'native-') || matrix.task == 'docs' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/norn-interop-cache
+          key: interop-fixtures-${{ hashFiles('scripts/importers/erpnext-runtime.lock.json') }}
       - name: Run the whole task group without the task cache
         env:
           NORN_MBX_BUCKET: ${{ steps.cache-creds.outputs.norn_sccache_bucket }}
@@ -106,13 +124,28 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ steps.cache-creds.outputs.norn_sccache_secret }}
           NORN_MBX_MODE: read-only
         run: bun scripts/ci/moon-group.ts "$NORN_CI_TASK" --summary detailed
+      - name: Check whether pinned interop fixtures cache is complete on main
+        id: interop-cache-ready
+        if: ${{ github.ref == 'refs/heads/main' && matrix.task == 'native-1' && steps.interop-cache.outputs.cache-hit != 'true' }}
+        env:
+          NORN_INTEROP_CACHE: ${{ runner.temp }}/norn-interop-cache
+        run: |
+          if bun scripts/importers/erpnext-runtime.ts --verify-cache; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save pinned interop test fixtures cache from main
+        if: ${{ github.ref == 'refs/heads/main' && steps.interop-cache-ready.outputs.ready == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/norn-interop-cache
+          key: ${{ steps.interop-cache.outputs.cache-primary-key }}
 
   deep-property-dst:
     name: nightly (${{ matrix.suite }})
     strategy:
       fail-fast: false
       matrix:
-        suite: [deep-property-dst, vopr, ts-heavy]
+        suite: [vopr, ts-heavy]
     if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging') }}
     runs-on: ${{ vars.NORN_NIGHTLY_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_NIGHTLY_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 120
@@ -161,49 +194,6 @@ jobs:
         with:
           tool: nextest@0.9.152,wasm-bindgen@0.2.129,mold@3.0.0
           fallback: none
-      - name: Install pinned Spock for native replay
-        if: matrix.suite == 'deep-property-dst'
-        run: &install-spock |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/spock"
-          mkdir "$dir"
-          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.20.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
-          echo "1a340d6e62b2861c67018a0dba00c7e1afe1aaca6a65d5e81927e3b14e1d0151  $dir/spock.tgz" | sha256sum -c -
-          tar -xzf "$dir/spock.tgz" -C "$dir" spock
-      - name: Capture and replay SQLite transfer, handoff, fork, worker, subscription and definition histories
-        if: matrix.suite == 'deep-property-dst'
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          out="$RUNNER_TEMP/native-protocols"
-          mkdir "$out"
-          cargo run --locked -p norn-cell --example commitment_trace > "$out/transfer.json"
-          cargo run --locked -p norn-cell --example commitment_trace | cmp "$out/transfer.json" -
-          for seed in 1 2; do
-            cargo run --locked -p norn-cell --example protocol_trace -- "$seed" > "$out/$seed.json"
-            cargo run --locked -p norn-cell --example protocol_trace -- "$seed" | cmp "$out/$seed.json" -
-          done
-          node formal/spock/native.mjs capture "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"
-          node formal/spock/native.mjs replay "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"
-          cargo build --locked -p norn-checker-wasm --example pack_admission
-          target=$(cargo metadata --locked --format-version 1 --no-deps | jq -er .target_directory)
-          for mode in capture replay; do
-            node formal/spock/reconciliation.mjs "$mode" "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock" "$target/debug/examples/pack_admission"
-          done
-      - name: Retain native observations and adverse prefixes
-        if: always() && matrix.suite == 'deep-property-dst'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-protocols-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native-protocols
-          if-no-files-found: error
-          retention-days: 14
-      - name: Run full-workspace high-budget property, Hegel, simulation, DST, and DPOR suites (lib, bin, and integration targets)
-        if: matrix.suite == 'deep-property-dst'
-        run: |
-          set -euo pipefail
-          bun scripts/ci/test-tiers.ts verify-parity
-          bun scripts/ci/rust-nextest.ts all
       - name: Run 2,000-seed norn-vopr nightly sweep (PRAGMA synchronous = FULL)
         if: matrix.suite == 'vopr'
         run: |
@@ -225,6 +215,316 @@ jobs:
           set -euo pipefail
           bun scripts/ci/authoring-tests.ts --suite
           bun scripts/ci/sdk-tests.ts
+
+  deep-property-build:
+    name: nightly (deep-property-build)
+    if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging') }}
+    runs-on: ${{ vars.NORN_NIGHTLY_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_NIGHTLY_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read # Check out main or staging to build the shared heavy-test archive and capture native protocol traces.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+      NORN_TEST_TIER: heavy
+      NORN_TEST_PROFILE: ${{ inputs.profile || 'nightly' }}
+      HEGEL_TEST_CASES: "2000"
+      PROPTEST_CASES: "2000"
+      PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1"
+    steps:
+      - name: Reclaim runner disk space
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /usr/local/share/boost /opt/hostedtoolcache/CodeQL &
+          wait
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: nextest@0.9.152,mold@3.0.0
+          fallback: none
+      - name: Install pinned Spock for native replay
+        run: &install-spock |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/spock"
+          mkdir "$dir"
+          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.20.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
+          echo "1a340d6e62b2861c67018a0dba00c7e1afe1aaca6a65d5e81927e3b14e1d0151  $dir/spock.tgz" | sha256sum -c -
+          tar -xzf "$dir/spock.tgz" -C "$dir" spock
+      - name: Capture and replay SQLite transfer, handoff, fork, worker, subscription and definition histories
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          out="$RUNNER_TEMP/native-protocols"
+          mkdir "$out"
+          cargo run --locked -p norn-cell --example commitment_trace > "$out/transfer.json"
+          cargo run --locked -p norn-cell --example commitment_trace | cmp "$out/transfer.json" -
+          for seed in 1 2; do
+            cargo run --locked -p norn-cell --example protocol_trace -- "$seed" > "$out/$seed.json"
+            cargo run --locked -p norn-cell --example protocol_trace -- "$seed" | cmp "$out/$seed.json" -
+          done
+          node formal/spock/native.mjs capture "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"
+          node formal/spock/native.mjs replay "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock"
+          cargo build --locked -p norn-checker-wasm --example pack_admission
+          target=$(cargo metadata --locked --format-version 1 --no-deps | jq -er .target_directory)
+          for mode in capture replay; do
+            node formal/spock/reconciliation.mjs "$mode" "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock" "$target/debug/examples/pack_admission"
+          done
+      - name: Retain native observations and adverse prefixes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-protocols-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-protocols
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify workflow and test-tier parity
+        run: bun scripts/ci/test-tiers.ts verify-parity
+      - name: Prove nightly-test profile enables opt-level=2, debug_assertions, and overflow_checks
+        run: |
+          set -euo pipefail
+          RUSTC_LINE=$(cargo rustc --locked --profile nightly-test -p norn-canonical --lib -v -- --print cfg 2>&1 \
+            | grep -E 'Running `.*rustc .*--crate-name norn_canonical( |$)' | head -n 1)
+          echo "PROVEN_RUSTC_LINE[norn-canonical]=$RUSTC_LINE"
+          test -n "$RUSTC_LINE"
+          grep -q -- '-C opt-level=2' <<<"$RUSTC_LINE"
+          grep -q -- '-C debug-assertions=on' <<<"$RUSTC_LINE"
+          ! grep -q -- '-C overflow-checks=off' <<<"$RUSTC_LINE"
+          ! grep -q -- '-C overflow-checks=n' <<<"$RUSTC_LINE"
+          OVERFLOW_FLAG=""
+          if grep -q -- '-C overflow-checks=on' <<<"$RUSTC_LINE"; then
+            OVERFLOW_FLAG="-C overflow-checks=on"
+          fi
+          PROBE_DIR=$(mktemp -d)
+          trap 'rm -rf "$PROBE_DIR"' EXIT
+          cat > "$PROBE_DIR/probe.rs" << 'EOF'
+          #[inline(never)]
+          fn add_u8(a: u8, b: u8) -> u8 { a + b }
+          fn main() {
+              assert!(cfg!(debug_assertions), "debug_assertions must be enabled");
+              let r = std::panic::catch_unwind(|| add_u8(std::hint::black_box(250), std::hint::black_box(10)));
+              assert!(r.is_err(), "overflow_checks must panic on u8 overflow");
+              println!("PROVEN_DEBUG_ASSERTIONS=true");
+              println!("PROVEN_OVERFLOW_CHECKS=true");
+          }
+          EOF
+          rustc -C opt-level=2 -C debug-assertions=on $OVERFLOW_FLAG "$PROBE_DIR/probe.rs" -o "$PROBE_DIR/probe"
+          "$PROBE_DIR/probe"
+      - name: Build single nightly-test archive and plan 10 balanced heavy-test shards
+        run: |
+          set -euo pipefail
+          bun scripts/ci/deep-property.ts build \
+            --out-dir "$RUNNER_TEMP/deep-property-archive" \
+            --profile nightly-test \
+            --shards 10 \
+            --debug-assertions-verified true \
+            --overflow-checks-verified true
+      - name: Upload shared nightly-test shard manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deep-property-manifest-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/deep-property-archive/manifest.json
+          retention-days: 3
+          overwrite: false
+          if-no-files-found: error
+      - name: Upload shared nightly-test archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deep-property-archive-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/deep-property-archive/deep-property-archive.tar.zst
+          retention-days: 3
+          overwrite: false
+          if-no-files-found: error
+
+  deep-property-shard:
+    name: nightly (deep-property-shard-${{ matrix.shard }})
+    needs: [deep-property-build, group]
+    if: ${{ !cancelled() && needs.deep-property-build.result == 'success' && (needs.group.result == 'success' || needs.group.result == 'failure') }}
+    runs-on: ${{ vars.NORN_NIGHTLY_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_NIGHTLY_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read # Check out matching workspace fixtures for the prebuilt heavy-test archive.
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    env:
+      NORN_TEST_TIER: heavy
+      NORN_TEST_PROFILE: ${{ inputs.profile || 'nightly' }}
+      HEGEL_TEST_CASES: "2000"
+      PROPTEST_CASES: "2000"
+      PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1"
+    steps:
+      - name: Reclaim runner disk space
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /usr/local/share/boost /opt/hostedtoolcache/CodeQL &
+          wait
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: nextest@0.9.152
+          fallback: none
+      - name: Download shared nightly-test manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: deep-property-manifest-attempt-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/deep-property-manifests
+      - name: Download shared nightly-test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: deep-property-archive-attempt-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/deep-property-archives
+      - name: Restore pinned interop test fixtures cache
+        id: interop-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/norn-interop-cache
+          key: interop-fixtures-${{ hashFiles('scripts/importers/erpnext-runtime.lock.json') }}
+      - name: Run heavy-test shard from prebuilt archive
+        run: |
+          set -euo pipefail
+          manifest_file=$(find "$RUNNER_TEMP/deep-property-manifests" -name manifest.json | sort -V | tail -n 1)
+          archive_file=$(find "$RUNNER_TEMP/deep-property-archives" -name deep-property-archive.tar.zst | sort -V | tail -n 1)
+          test -f "$manifest_file"
+          test -f "$archive_file"
+          bun scripts/ci/deep-property.ts run \
+            --shard "${{ matrix.shard }}" \
+            --manifest "$manifest_file" \
+            --archive "$archive_file" \
+            --public-key scripts/ci/mutants-report.pub.pem \
+            --run-id "${{ github.run_id }}" \
+            --soft-timeout-ms 4800000 \
+            --out-dir "$RUNNER_TEMP/deep-property-out"
+      - name: Check whether pinned interop fixtures cache is complete on main
+        id: interop-cache-ready
+        if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 && steps.interop-cache.outputs.cache-hit != 'true' }}
+        env:
+          NORN_INTEROP_CACHE: ${{ runner.temp }}/norn-interop-cache
+        run: |
+          if bun scripts/importers/erpnext-runtime.ts --verify-cache; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save pinned interop test fixtures cache from main
+        if: ${{ github.ref == 'refs/heads/main' && steps.interop-cache-ready.outputs.ready == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/norn-interop-cache
+          key: ${{ steps.interop-cache.outputs.cache-primary-key }}
+      - name: Upload public shard counts and encrypted private report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deep-property-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/deep-property-out/shard-${{ matrix.shard }}.json
+            ${{ runner.temp }}/deep-property-out/private-shard-${{ matrix.shard }}.enc.json
+          retention-days: 7
+          overwrite: false
+          if-no-files-found: ignore
+
+  deep-property-verify:
+    name: nightly (deep-property-verify)
+    needs: [deep-property-build, deep-property-shard]
+    if: ${{ always() && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging')) && (needs.deep-property-build.result == 'success' || needs.deep-property-build.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Download archive manifest
+        if: ${{ needs.deep-property-build.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: deep-property-manifest-attempt-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/deep-property-manifests
+      - name: Download all shard result artifacts
+        if: ${{ needs.deep-property-build.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: deep-property-shard-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/deep-property-shards
+      - name: Verify exact 100% heavy-test coverage, slice budgets, and distinct per-slice seeds
+        env:
+          BUILD_RESULT: ${{ needs.deep-property-build.result }}
+          SHARD_RESULT: ${{ needs.deep-property-shard.result }}
+        run: |
+          set -euo pipefail
+          if [ "$BUILD_RESULT" != "success" ]; then
+            echo "::error::deep-property-build ended $BUILD_RESULT"
+            exit 1
+          fi
+          manifest_file=$(find "$RUNNER_TEMP/deep-property-manifests" -name manifest.json | sort -V | tail -n 1)
+          test -f "$manifest_file"
+          verify_rc=0
+          bun scripts/ci/deep-property.ts verify \
+            --manifest "$manifest_file" \
+            --shards-dir "$RUNNER_TEMP/deep-property-shards" \
+            --public-key scripts/ci/mutants-report.pub.pem \
+            --run-id "${{ github.run_id }}" \
+            --out "$RUNNER_TEMP/deep-property-report/report.json" || verify_rc=$?
+          if [ "$SHARD_RESULT" != "success" ]; then
+            echo "::error::deep-property-shard ended $SHARD_RESULT"
+            exit 1
+          fi
+          exit "$verify_rc"
+      - name: Upload heavy-test verification report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deep-property-report-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/deep-property-report/report.json
+          retention-days: 14
+          overwrite: false
+          if-no-files-found: ignore
 
   spock-protocols:
     name: nightly (spock-protocols)
@@ -304,7 +604,7 @@ jobs:
       - name: Install the pinned Rust toolchain for Verus
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - name: Install checksum-pinned Verus
-        run: |
+        run: &install-verus |
           set -euo pipefail
           version=0.2026.11.22.1ce6a59
           digest=c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db
@@ -340,13 +640,49 @@ jobs:
           done
           exit "$failed"
 
-  mutants-kernel-authz:
-    name: nightly (mutants-kernel-authz)
+  mutants-plan:
+    name: nightly (mutants-plan)
+    if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # Check out main to compute the sharded mutation matrix and rotation bucket.
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      deferred_shards: ${{ steps.plan.outputs.deferred_shards }}
+      write_bucket: ${{ steps.plan.outputs.write_bucket }}
+      epoch_day: ${{ steps.plan.outputs.epoch_day }}
+      date_utc: ${{ steps.plan.outputs.date_utc }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Plan mutation testing shards for this night
+        id: plan
+        env:
+          WRITE_BUCKET_MODE: ${{ inputs.mutants_write_bucket || 'rotate' }}
+        run: bun scripts/ci/mutants.ts plan-matrix --mode "$WRITE_BUCKET_MODE" --github-output "$GITHUB_OUTPUT"
+
+  mutants-shard:
+    name: nightly (mutants-${{ matrix.shard }})
+    needs: [mutants-plan]
     if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging') }}
     runs-on: ${{ vars.NORN_NIGHTLY_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_NIGHTLY_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 60
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        shard: ${{ fromJSON(needs.mutants-plan.outputs.shards) }}
     permissions:
-      contents: read # Check out main to run targeted mutation testing on kernel, cell, and authz modules.
+      contents: read # Check out main to run sharded, reaching-test mutation slices on kernel, cell, and authz modules.
     env:
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: "0"
@@ -371,55 +707,280 @@ jobs:
           fetch-depth: 1
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: nextest@0.9.152,cargo-mutants@27.1.0,mold@3.0.0
           fallback: none
-      - name: Run targeted mutation testing on core kernel, cell, and authz modules
-        run: |
-          set -euo pipefail
-          cargo mutants \
-            --no-times \
-            --test-tool=nextest \
-            --test-package norn-kernel \
-            --test-package norn-cell \
-            --test-package norn-authz \
-            --timeout 120 \
-            --jobs 2 \
-            --cargo-arg=--locked \
-            --output "$RUNNER_TEMP/mutants" \
-            -p norn-kernel \
-            -p norn-cell \
-            -p norn-authz \
-            -f crates/norn-kernel/src/timer_schedule.rs \
-            -f crates/norn-kernel/src/version_check.rs \
-            -f crates/norn-kernel/src/read_token_check.rs \
-            -f crates/norn-kernel/src/world/outbox.rs \
-            -f crates/norn-cell/src/write.rs \
-            -f crates/norn-cell/src/outbox_generations.rs \
-            -f crates/norn-authz/src/scope_core.rs
-      - name: Require both constant read-token mutants to be caught
-        run: |
-          set -euo pipefail
-          for value in true false; do
-            grep -Eq "^crates/norn-kernel/src/read_token_check[.]rs:[0-9]+:[0-9]+: replace validate_read_token -> bool with $value$" \
-              "$RUNNER_TEMP/mutants/mutants.out/caught.txt" || {
-                echo "::error::Missing caught validate_read_token -> $value mutant"
-                exit 1
-              }
-          done
-      - name: Upload mutation testing report
+      - name: Run sharded mutation testing slice
+        run: bun scripts/ci/mutants.ts run "${{ matrix.shard }}" --out "$RUNNER_TEMP/mutants" --public-key scripts/ci/mutants-report.pub.pem --deadline-minutes 68
+      - name: Upload mutation shard report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-kernel-authz
-          path: ${{ runner.temp }}/mutants
+          name: mutants-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/mutants/manifest.json
+            ${{ runner.temp }}/mutants/private-report.enc.json
           retention-days: 7
+          overwrite: false
+          if-no-files-found: ignore
+
+  mutants-verus:
+    name: nightly (mutants-kernel-timer-verus)
+    if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # Check out main to run Verus contract mutation kills and equivalence proofs on timer_schedule.rs.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install the pinned Rust toolchain for Verus
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Install checksum-pinned Verus
+        run: *install-verus
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      - name: Run Verus contract mutation kills and equivalence proofs
+        env:
+          VERUS_ROOT: ${{ runner.temp }}/verus/verus-x86-linux
+          VERUS_Z3_PATH: ${{ runner.temp }}/verus/verus-x86-linux/z3
+          VERUS_USE_RUSTUP: "1"
+        run: bun scripts/ci/mutants.ts run kernel-timer-verus --out "$RUNNER_TEMP/mutants" --public-key scripts/ci/mutants-report.pub.pem --deadline-minutes 12
+      - name: Upload Verus mutation shard report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-shard-kernel-timer-verus-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/mutants/manifest.json
+            ${{ runner.temp }}/mutants/private-report.enc.json
+          retention-days: 7
+          overwrite: false
+          if-no-files-found: ignore
+
+  mutants-verify:
+    name: nightly (mutants-verify)
+    needs: [mutants-plan, mutants-shard, mutants-verus]
+    if: ${{ always() && (needs.mutants-plan.result != 'skipped' || needs.mutants-shard.result != 'skipped' || needs.mutants-verus.result != 'skipped') && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # Check out main to verify merged mutation shard coverage manifests.
+      actions: read # Read prior nightly mutation coverage manifests for 4-night rotation history.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      - name: Collect mutation shard manifests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutants-shard-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/mutants-shards
+      - name: Fetch prior mutation coverage manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          history_dir="$RUNNER_TEMP/mutants-history"
+          status_file="$RUNNER_TEMP/mutants-history-status.txt"
+          mkdir -p "$history_dir"
+          history_status="ok"
+          deadline=$((SECONDS + 90))
+          step_timeout() {
+            local rem=$((deadline - SECONDS))
+            if [ "$rem" -le 0 ]; then
+              return 1
+            fi
+            if [ "$rem" -gt 20 ]; then
+              echo 20
+            else
+              echo "$rem"
+            fi
+          }
+          if ! op_timeout=$(step_timeout); then
+            echo "::warning title=mutation history unavailable::history retrieval budget exhausted before listing runs"
+            printf '%s\n' "unavailable" > "$status_file"
+            exit 0
+          fi
+          if ! run_ids=$(timeout "$op_timeout" gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&status=completed&per_page=30" \
+            --jq '.workflow_runs[] | select(.head_repository.id != null and .repository.id != null and .head_repository.id == .repository.id and (.id | tostring) != env.CURRENT_RUN_ID) | .id' 2>/dev/null); then
+            echo "::warning title=mutation history unavailable::failed to list prior completed nightly.yml runs"
+            printf '%s\n' "unavailable" > "$status_file"
+            exit 0
+          fi
+          fetched=0
+          for run_id in $run_ids; do
+            if [ "$fetched" -ge 16 ]; then
+              break
+            fi
+            if ! op_timeout=$(step_timeout); then
+              echo "::warning title=mutation history partial::history retrieval exceeded 90s budget"
+              history_status="partial"
+              break
+            fi
+            jobs_file="$RUNNER_TEMP/history-jobs-$run_id.json"
+            arts_file="$RUNNER_TEMP/history-artifacts-$run_id.json"
+            if ! timeout "$op_timeout" gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=all&per_page=100" 2>/dev/null \
+              | jq -s '.' > "$jobs_file" 2>/dev/null; then
+              rm -f "$jobs_file"
+              echo "::warning title=mutation history partial::failed to inspect jobs for nightly run $run_id"
+              history_status="partial"
+              continue
+            fi
+            if ! op_timeout=$(step_timeout); then
+              rm -f "$jobs_file"
+              echo "::warning title=mutation history partial::history retrieval exceeded 90s budget"
+              history_status="partial"
+              break
+            fi
+            if ! timeout "$op_timeout" gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100" 2>/dev/null \
+              | jq -s '.' > "$arts_file" 2>/dev/null; then
+              rm -f "$jobs_file" "$arts_file"
+              echo "::warning title=mutation history partial::failed to list artifacts for nightly run $run_id"
+              history_status="partial"
+              continue
+            fi
+            if ! artifact_id=$(bun scripts/ci/mutants.ts select-history-artifact --jobs "$jobs_file" --artifacts "$arts_file" 2>/dev/null); then
+              rm -f "$jobs_file" "$arts_file"
+              echo "::warning title=mutation history partial::failed to resolve manifest artifact for nightly run $run_id"
+              history_status="partial"
+              continue
+            fi
+            rm -f "$jobs_file" "$arts_file"
+            if [ -z "$artifact_id" ]; then
+              continue
+            fi
+            if ! op_timeout=$(step_timeout); then
+              echo "::warning title=mutation history partial::history retrieval exceeded 90s budget"
+              history_status="partial"
+              break
+            fi
+            zip_path="$RUNNER_TEMP/history-$run_id-$artifact_id.zip"
+            if timeout "$op_timeout" gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$zip_path" 2>/dev/null; then
+              if ! op_timeout=$(step_timeout); then
+                rm -f "$zip_path"
+                echo "::warning title=mutation history partial::history retrieval exceeded 90s budget"
+                history_status="partial"
+                break
+              fi
+              if timeout "$op_timeout" unzip -p "$zip_path" mutants-coverage-manifest.json > "$history_dir/$run_id-$artifact_id.json" 2>/dev/null; then
+                fetched=$((fetched + 1))
+              else
+                rm -f "$history_dir/$run_id-$artifact_id.json"
+                echo "::warning title=mutation history partial::failed to extract manifest from nightly run $run_id artifact $artifact_id"
+                history_status="partial"
+              fi
+            else
+              echo "::warning title=mutation history partial::failed to download nightly run $run_id artifact $artifact_id"
+              history_status="partial"
+            fi
+            rm -f "$zip_path"
+          done
+          printf '%s\n' "$history_status" > "$status_file"
+      - name: Verify explicit mutation coverage manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          CURRENT_RUN_ATTEMPT: ${{ github.run_attempt }}
+          PLAN_RESULT: ${{ needs.mutants-plan.result }}
+          SHARDS_RESULT: ${{ needs.mutants-shard.result }}
+          VERUS_RESULT: ${{ needs.mutants-verus.result }}
+          WRITE_BUCKET: ${{ needs.mutants-plan.outputs.write_bucket }}
+          EPOCH_DAY: ${{ needs.mutants-plan.outputs.epoch_day }}
+        run: |
+          set -euo pipefail
+          jobs_file="$RUNNER_TEMP/mutants-run-jobs.json"
+          jobs_fetched=false
+          for try in 1 2 3; do
+            if timeout 30 gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$CURRENT_RUN_ID/jobs?filter=all&per_page=100" 2>/dev/null \
+              | jq -s '.' > "$jobs_file" 2>/dev/null; then
+              jobs_fetched=true
+              break
+            fi
+            rm -f "$jobs_file"
+            if [ "$try" -lt 3 ]; then
+              sleep 2
+            fi
+          done
+          if [ "$jobs_fetched" != "true" ]; then
+            echo "::error::failed to query current run jobs for retry verification"
+            exit 1
+          fi
+          history_status="unavailable"
+          if [ -f "$RUNNER_TEMP/mutants-history-status.txt" ]; then
+            history_status=$(tr -d '\r\n' < "$RUNNER_TEMP/mutants-history-status.txt")
+          fi
+          args=(
+            --dir "$RUNNER_TEMP/mutants-shards"
+            --out "$RUNNER_TEMP/mutants-manifest/mutants-coverage-manifest.json"
+            --expected-sha "$GITHUB_SHA"
+            --public-key scripts/ci/mutants-report.pub.pem
+            --plan-result "$PLAN_RESULT"
+            --shards-result "$SHARDS_RESULT"
+            --verus-result "$VERUS_RESULT"
+            --run-attempt "$CURRENT_RUN_ATTEMPT"
+            --jobs-json "$jobs_file"
+            --deadline-minutes 10
+            --history-dir "$RUNNER_TEMP/mutants-history"
+            --history-status "$history_status"
+            --discover-inventory
+          )
+          if [ -n "$WRITE_BUCKET" ]; then
+            args+=(--write-bucket "$WRITE_BUCKET")
+          fi
+          if [ -n "$EPOCH_DAY" ]; then
+            args+=(--epoch-day "$EPOCH_DAY")
+          fi
+          bun scripts/ci/mutants.ts verify "${args[@]}"
+      - name: Upload merged mutation coverage manifest
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-verify-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mutants-manifest/mutants-coverage-manifest.json
+          retention-days: 14
+          overwrite: false
           if-no-files-found: ignore
 
   nightly:
     name: nightly
-    needs: [group, deep-property-dst, spock-protocols, verus-proofs, mutants-kernel-authz]
+    needs: [group, deep-property-dst, deep-property-verify, spock-protocols, verus-proofs, mutants-verify]
     if: ${{ always() && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -429,18 +990,20 @@ jobs:
         env:
           GROUP_RESULT: ${{ needs.group.result }}
           DEEP_PROPERTY_DST_RESULT: ${{ needs.deep-property-dst.result }}
+          DEEP_PROPERTY_VERIFY_RESULT: ${{ needs.deep-property-verify.result }}
           SPOCK_RESULT: ${{ needs.spock-protocols.result }}
           VERUS_PROOFS_RESULT: ${{ needs.verus-proofs.result }}
-          MUTANTS_KERNEL_AUTHZ_RESULT: ${{ needs.mutants-kernel-authz.result }}
+          MUTANTS_VERIFY_RESULT: ${{ needs.mutants-verify.result }}
         run: |
           set -euo pipefail
           failed=0
           for pair in \
             "group:$GROUP_RESULT" \
             "deep-property-dst:$DEEP_PROPERTY_DST_RESULT" \
+            "deep-property-verify:$DEEP_PROPERTY_VERIFY_RESULT" \
             "spock-protocols:$SPOCK_RESULT" \
             "verus-proofs:$VERUS_PROOFS_RESULT" \
-            "mutants-kernel-authz:$MUTANTS_KERNEL_AUTHZ_RESULT"; do
+            "mutants-verify:$MUTANTS_VERIFY_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then

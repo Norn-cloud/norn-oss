@@ -172,8 +172,20 @@ impl<E: SqlEngine> HostReader<'_, E> {
         version: Option<u64>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
         Ok(self
+            .lineage_and_occurrence(world, object_type, id, version)?
+            .map(|(markings, _)| markings))
+    }
+
+    pub(crate) fn lineage_and_occurrence(
+        &self,
+        world: &str,
+        object_type: &str,
+        id: &str,
+        version: Option<u64>,
+    ) -> Result<Option<(EffectiveMarkings, Labels)>, CellError> {
+        Ok(self
             .joined_markings(world, object_type, id, version)?
-            .map(|(stored, _)| stored.0))
+            .map(|(stored, occurrence)| (stored.0, occurrence)))
     }
 
     pub(super) fn committed_labels(
@@ -378,6 +390,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
         saved.written = written;
         labels.extend(self.source_labels(saved, &found.sources)?);
         Ok(labels)
+    }
+
+    pub fn saved_input_policy(
+        &self,
+        definitions_version: u64,
+    ) -> Result<Option<Arc<SavedInputPolicy>>, CellError> {
+        self.policy_at(definitions_version, &mut BTreeMap::new())
     }
 
     fn policy_at(

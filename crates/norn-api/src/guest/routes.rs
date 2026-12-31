@@ -160,6 +160,10 @@ impl<E: SqlEngine> Request<'_, E> {
         })
     }
 
+    fn admit(&self, actor: &LocalActor) -> Result<(), Refusal> {
+        with_actor(Some(actor), || self.runtime.host().admit_request())
+    }
+
     pub(super) fn customer(&self) -> Result<(Customer, LocalActor), Refusal> {
         let principal = self.identity.customer().ok_or_else(denied)?;
         let actor = LocalActor::from_principal(principal);
@@ -174,6 +178,7 @@ impl<E: SqlEngine> Request<'_, E> {
         if !self.journal.customer_matches(&customer) {
             return Err(denied());
         }
+        self.admit(&actor)?;
         with_actor(Some(&actor), || {
             self.runtime.host().authorizer.authorize(&AccessRequest {
                 scope: self.runtime.scope(),
@@ -186,7 +191,9 @@ impl<E: SqlEngine> Request<'_, E> {
     }
 
     pub(super) fn guest(&self) -> Result<&Grant, Refusal> {
-        self.journal.resolve(&self.identity, seconds(self.now_ms))
+        let grant = self.journal.resolve(&self.identity, seconds(self.now_ms))?;
+        self.admit(&evidence::reader(grant))?;
+        Ok(grant)
     }
 
     pub(super) fn check_snapshot(&self, expires_at: u64) -> Result<(), Refusal> {

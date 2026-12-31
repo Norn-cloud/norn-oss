@@ -19,36 +19,6 @@ use crate::read::{HostReader, LinkRecord, decode_row, query_projected};
 use crate::store::LinkChange;
 use crate::system::LINK_CREATION;
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum LinkGuardMode {
-    Host,
-    UncheckedStore,
-    RetainedReplay,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CommitGuardOrigin {
-    Retained,
-    Host,
-    DirectStore,
-}
-
-impl LinkGuardMode {
-    pub(crate) const fn from_origin(origin: CommitGuardOrigin) -> Self {
-        match origin {
-            CommitGuardOrigin::Retained => Self::RetainedReplay,
-            CommitGuardOrigin::DirectStore => Self::UncheckedStore,
-            CommitGuardOrigin::Host => Self::Host,
-        }
-    }
-    pub(crate) const fn check_read_markings(self) -> bool {
-        !matches!(self, Self::RetainedReplay)
-    }
-    pub(crate) const fn check_slot_target(self) -> bool {
-        matches!(self, Self::Host)
-    }
-}
-
 pub(crate) fn link_state<S: SqlEngine>(
     reader: &HostReader<'_, S>,
     key: &LinkKey,
@@ -435,8 +405,8 @@ pub(crate) fn predicate_filter_lineage_markings<E: SqlEngine>(
             continue;
         }
         for rec in &records {
-            let Some(occ) =
-                reader.fact_occurrence_markings(world, &rec.object_type, &rec.id, None)?
+            let Some((snap, occ)) =
+                reader.lineage_and_occurrence(world, &rec.object_type, &rec.id, None)?
             else {
                 labels.insert("norn.unknown-lineage".to_owned());
                 continue;
@@ -445,11 +415,6 @@ pub(crate) fn predicate_filter_lineage_markings<E: SqlEngine>(
             if inspected.is_empty() {
                 continue;
             }
-            let Some(snap) = reader.lineage_markings(world, &rec.object_type, &rec.id, None)?
-            else {
-                labels.insert("norn.unknown-lineage".to_owned());
-                continue;
-            };
             let on_row = reader
                 .model()
                 .effective_property_markings(&rec.object_type)?;
@@ -469,13 +434,12 @@ pub(crate) fn predicate_filter_lineage_markings<E: SqlEngine>(
 pub(crate) fn check_link_read_markings(
     links: &[LinkChange],
     read_markings: &BTreeSet<String>,
-    cleared: Option<&BTreeSet<String>>,
 ) -> Result<(), CellError> {
-    if !links.is_empty()
-        && !read_markings.is_empty()
-        && (read_markings.contains("norn.unknown-lineage")
-            || !cleared.is_some_and(|c| read_markings.iter().all(|m| c.contains(m))))
-    {
+    #[cfg(test)]
+    if crate::test_door::earlier_link_markings() {
+        return Ok(());
+    }
+    if !links.is_empty() && !read_markings.is_empty() {
         return Err(CellError::ClassifiedLinkMutation);
     }
     Ok(())

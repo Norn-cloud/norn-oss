@@ -1,0 +1,21 @@
+[package]
+name = "norn-linkage"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Deterministic entity matching: key normalizers, a cross-script blocking key and integer pair scoring (ring 0)"
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[dependencies]
+norn-canonical = { path = "../norn-canonical" }
+serde = { version = "1.0.228", features = ["derive"] }
+unicode-normalization = "0.1.25"
+
+[lints]
+workspace = true

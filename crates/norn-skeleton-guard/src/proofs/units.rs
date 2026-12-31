@@ -5,6 +5,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::Stages;
+use super::controls::{self, BridgeGroup, BridgeSpec, CachedPayload, ControlCase};
 use super::obligations::{self, Obligation};
 use super::spock_obligations;
 use super::tools::{Resolved, capture_with};
@@ -72,6 +73,22 @@ pub(super) enum Check {
         admission_sha256: String,
         version: &'static str,
     },
+    VerusControlModule {
+        module: String,
+        flags: [&'static str; 6],
+        cases_sha256: String,
+        admission_sha256: String,
+        version: &'static str,
+    },
+    VerusControlBridge {
+        group: BridgeGroup,
+        name: String,
+        path: String,
+        flags: [&'static str; 6],
+        spec_sha256: String,
+        admission_sha256: String,
+        version: &'static str,
+    },
     SpockTraces {
         admission_sha256: String,
         version: &'static str,
@@ -93,16 +110,56 @@ pub(super) enum Check {
     },
 }
 
+pub(super) enum RuntimeSpec {
+    None,
+    ControlModule(Vec<ControlCase>),
+    ControlBridge(Box<BridgeSpec>),
+}
+
 pub(super) struct Unit {
     pub(super) id: String,
     pub(super) tool: Tool,
     pub(super) check: Check,
     pub(super) inputs: Vec<PathBuf>,
+    pub(super) runtime: RuntimeSpec,
+}
+
+impl Unit {
+    pub(super) fn matches_payload(&self, root: &Path, payload: Option<&CachedPayload>) -> bool {
+        match (&self.check, &self.runtime) {
+            (Check::VerusControlModule { module, .. }, RuntimeSpec::ControlModule(cases)) => {
+                payload.is_some_and(|actual| {
+                    controls::expected_module_payload(root, module, cases)
+                        .is_ok_and(|expected| *actual == expected)
+                })
+            }
+            (Check::VerusControlBridge { group, name, .. }, RuntimeSpec::ControlBridge(spec)) => {
+                payload.is_some_and(|actual| {
+                    controls::expected_bridge_payload(root, *group, name, spec)
+                        .is_ok_and(|expected| *actual == expected)
+                })
+            }
+            (
+                Check::Verus { .. }
+                | Check::SpockTraces { .. }
+                | Check::SpockProve { .. }
+                | Check::SpockScript { .. },
+                RuntimeSpec::None,
+            ) => payload.is_none(),
+            _ => false,
+        }
+    }
+}
+
+pub(super) struct Plan {
+    pub(super) units: Vec<Unit>,
+    pub(super) policy_sha256: Option<String>,
 }
 
 pub(super) struct Execution {
     pub(super) failure: Option<String>,
     pub(super) output: String,
+    pub(super) payload: Option<CachedPayload>,
 }
 
 #[derive(serde::Deserialize)]
@@ -243,11 +300,30 @@ const SPOCK_ADMISSION_FILES: [(&str, &str); 2] = [
     ),
 ];
 
-fn admission_digest(tool: Tool) -> String {
+const VERUS_CONTROLS_ADMISSION_FILES: [(&str, &str); 2] = [
+    (
+        "crates/norn-skeleton-guard/src/proofs/controls.rs",
+        include_str!("controls.rs"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/proofs/results.rs",
+        include_str!("results.rs"),
+    ),
+];
+
+#[derive(Clone, Copy)]
+enum AdmissionKind {
+    Verus,
+    VerusControls,
+    Spock,
+}
+
+fn admission_digest(kind: AdmissionKind) -> String {
     let mut files = BTreeMap::from(SHARED_ADMISSION_FILES);
-    match tool {
-        Tool::Verus => files.extend(VERUS_ADMISSION_FILES),
-        Tool::Spock => files.extend(SPOCK_ADMISSION_FILES),
+    match kind {
+        AdmissionKind::Verus => files.extend(VERUS_ADMISSION_FILES),
+        AdmissionKind::VerusControls => files.extend(VERUS_CONTROLS_ADMISSION_FILES),
+        AdmissionKind::Spock => files.extend(SPOCK_ADMISSION_FILES),
     }
     let mut digest = Sha256::new();
     for (path, source) in files {
@@ -271,89 +347,171 @@ pub(super) fn verus_modules(root: &Path) -> Result<Vec<String>, String> {
     Ok(inventory.modules)
 }
 
+fn plan_verus(
+    root: &Path,
+    modules: &[String],
+    cache: Option<&Path>,
+    jobs: Option<usize>,
+    units: &mut Vec<Unit>,
+) -> Result<(), String> {
+    let registry = obligations::Registry::read(root, modules)?;
+    let admission_sha256 = admission_digest(AdmissionKind::Verus);
+    let inputs = closures(root, modules, cache, jobs)?;
+    for (module, inputs) in modules.iter().cloned().zip(inputs) {
+        let source = crate::workspace_policy::read(&root.join(&module))?;
+        let (obligations, specification_sha256) = registry.check(&module, &source)?;
+        units.push(Unit {
+            id: module.clone(),
+            tool: Tool::Verus,
+            check: Check::Verus {
+                module,
+                flags: VERUS_FLAGS,
+                obligations,
+                specification_sha256,
+                admission_sha256: admission_sha256.clone(),
+                version: VERUS_VERSION,
+            },
+            inputs,
+            runtime: RuntimeSpec::None,
+        });
+    }
+    Ok(())
+}
+
+fn plan_controls(root: &Path, modules: &[String], units: &mut Vec<Unit>) -> Result<String, String> {
+    let manifest = controls::load_manifest(root, modules)?;
+    let admission_sha256 = admission_digest(AdmissionKind::VerusControls);
+    for (module, cases) in manifest.modules {
+        let cases_sha256 = hex::encode(Sha256::digest(super::canonical_json(&cases)?));
+        let input = PathBuf::from(&module);
+        units.push(Unit {
+            id: format!("verus-control:module:{module}"),
+            tool: Tool::Verus,
+            check: Check::VerusControlModule {
+                module,
+                flags: controls::CONTROL_FLAGS,
+                cases_sha256,
+                admission_sha256: admission_sha256.clone(),
+                version: VERUS_VERSION,
+            },
+            inputs: vec![input],
+            runtime: RuntimeSpec::ControlModule(cases),
+        });
+    }
+    for (group, entries) in [
+        (BridgeGroup::Handoff, manifest.bridges),
+        (BridgeGroup::LocalComposition, manifest.local_compositions),
+    ] {
+        for (name, spec) in entries {
+            let spec_sha256 = hex::encode(Sha256::digest(super::canonical_json(&spec)?));
+            let mut input_set: BTreeSet<PathBuf> = spec.files.iter().map(PathBuf::from).collect();
+            input_set.insert(PathBuf::from(&spec.path));
+            let label = group.label();
+            units.push(Unit {
+                id: format!("verus-control:{label}:{name}"),
+                tool: Tool::Verus,
+                check: Check::VerusControlBridge {
+                    group,
+                    name,
+                    path: spec.path.clone(),
+                    flags: controls::CONTROL_FLAGS,
+                    spec_sha256,
+                    admission_sha256: admission_sha256.clone(),
+                    version: VERUS_VERSION,
+                },
+                inputs: input_set.into_iter().collect(),
+                runtime: RuntimeSpec::ControlBridge(Box::new(spec)),
+            });
+        }
+    }
+    Ok(manifest.policy_sha256)
+}
+
+fn plan_spock(root: &Path, units: &mut Vec<Unit>) -> Result<(), String> {
+    let admission_sha256 = admission_digest(AdmissionKind::Spock);
+    let traces = tree(root, TRACES)?;
+    let kernel = tree(root, KERNEL)?;
+    let protocol_ids: Vec<String> = PROTOCOLS
+        .iter()
+        .map(|(_, spec, _, _)| format!("spock:prove:{spec}"))
+        .collect();
+    let spock_registry = spock_obligations::Registry::read(root, &protocol_ids)?;
+    units.push(Unit {
+        id: "spock:traces".to_owned(),
+        tool: Tool::Spock,
+        check: Check::SpockTraces {
+            admission_sha256: admission_sha256.clone(),
+            version: SPOCK_VERSION,
+        },
+        inputs: traces,
+        runtime: RuntimeSpec::None,
+    });
+    for (dir, spec, model, obligations) in PROTOCOLS {
+        let id = format!("spock:prove:{spec}");
+        let rel = format!("{dir}/{spec}.spock");
+        let source = crate::workspace_policy::read(&root.join(&rel))?;
+        let pinned = spock_registry.check(&id, model, &source)?;
+        units.push(Unit {
+            id,
+            tool: Tool::Spock,
+            check: Check::SpockProve {
+                dir,
+                spec,
+                model,
+                obligations,
+                obligation_statements: pinned.obligation_statements,
+                specification_sha256: pinned.specification_sha256,
+                admission_sha256: admission_sha256.clone(),
+                version: SPOCK_VERSION,
+            },
+            inputs: vec![PathBuf::from(rel)],
+            runtime: RuntimeSpec::None,
+        });
+    }
+    for script in SCRIPTS {
+        units.push(Unit {
+            id: format!("spock:{script}"),
+            tool: Tool::Spock,
+            check: Check::SpockScript {
+                script,
+                admission_sha256: admission_sha256.clone(),
+                version: SPOCK_VERSION,
+            },
+            inputs: kernel.clone(),
+            runtime: RuntimeSpec::None,
+        });
+    }
+    Ok(())
+}
+
 pub(super) fn plan(
     root: &Path,
     stages: Stages,
     cache: Option<&Path>,
     jobs: Option<usize>,
-) -> Result<Vec<Unit>, String> {
+) -> Result<Plan, String> {
     let mut units = Vec::new();
-    if stages.verus {
-        let modules = verus_modules(root)?;
-        let registry = obligations::Registry::read(root, &modules)?;
-        let admission_sha256 = admission_digest(Tool::Verus);
-        let inputs = closures(root, &modules, cache, jobs)?;
-        for (module, inputs) in modules.into_iter().zip(inputs) {
-            let source = crate::workspace_policy::read(&root.join(&module))?;
-            let (obligations, specification_sha256) = registry.check(&module, &source)?;
-            units.push(Unit {
-                id: module.clone(),
-                tool: Tool::Verus,
-                check: Check::Verus {
-                    module,
-                    flags: VERUS_FLAGS,
-                    obligations,
-                    specification_sha256,
-                    admission_sha256: admission_sha256.clone(),
-                    version: VERUS_VERSION,
-                },
-                inputs,
-            });
-        }
+    let mut policy_sha256 = None;
+    let enrolled_verus = (stages.verus || stages.controls)
+        .then(|| verus_modules(root))
+        .transpose()?;
+    if stages.verus
+        && let Some(modules) = enrolled_verus.as_deref()
+    {
+        plan_verus(root, modules, cache, jobs, &mut units)?;
+    }
+    if stages.controls
+        && let Some(modules) = enrolled_verus.as_deref()
+    {
+        policy_sha256 = Some(plan_controls(root, modules, &mut units)?);
     }
     if stages.spock {
-        let admission_sha256 = admission_digest(Tool::Spock);
-        let traces = tree(root, TRACES)?;
-        let kernel = tree(root, KERNEL)?;
-        let protocol_ids: Vec<String> = PROTOCOLS
-            .iter()
-            .map(|(_, spec, _, _)| format!("spock:prove:{spec}"))
-            .collect();
-        let spock_registry = spock_obligations::Registry::read(root, &protocol_ids)?;
-        units.push(Unit {
-            id: "spock:traces".to_owned(),
-            tool: Tool::Spock,
-            check: Check::SpockTraces {
-                admission_sha256: admission_sha256.clone(),
-                version: SPOCK_VERSION,
-            },
-            inputs: traces,
-        });
-        for (dir, spec, model, obligations) in PROTOCOLS {
-            let id = format!("spock:prove:{spec}");
-            let rel = format!("{dir}/{spec}.spock");
-            let source = crate::workspace_policy::read(&root.join(&rel))?;
-            let pinned = spock_registry.check(&id, model, &source)?;
-            units.push(Unit {
-                id,
-                tool: Tool::Spock,
-                check: Check::SpockProve {
-                    dir,
-                    spec,
-                    model,
-                    obligations,
-                    obligation_statements: pinned.obligation_statements,
-                    specification_sha256: pinned.specification_sha256,
-                    admission_sha256: admission_sha256.clone(),
-                    version: SPOCK_VERSION,
-                },
-                inputs: vec![PathBuf::from(rel)],
-            });
-        }
-        for script in SCRIPTS {
-            units.push(Unit {
-                id: format!("spock:{script}"),
-                tool: Tool::Spock,
-                check: Check::SpockScript {
-                    script,
-                    admission_sha256: admission_sha256.clone(),
-                    version: SPOCK_VERSION,
-                },
-                inputs: kernel.clone(),
-            });
-        }
+        plan_spock(root, &mut units)?;
     }
-    Ok(units)
+    Ok(Plan {
+        units,
+        policy_sha256,
+    })
 }
 
 pub(super) fn preflight(tool: Tool, resolved: &Resolved, root: &Path) -> Result<(), String> {
@@ -408,19 +566,51 @@ fn owned(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
 }
 
-pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Execution {
+fn execute_control(unit: &Unit, resolved: &Resolved, root: &Path) -> Option<Execution> {
+    match &unit.check {
+        Check::VerusControlModule { module, .. } => Some(match &unit.runtime {
+            RuntimeSpec::ControlModule(cases) => {
+                controls::execute_module(root, module, cases, resolved)
+            }
+            RuntimeSpec::None | RuntimeSpec::ControlBridge(_) => Execution {
+                failure: Some(format!("missing control module spec for {}", unit.id)),
+                output: String::new(),
+                payload: None,
+            },
+        }),
+        Check::VerusControlBridge { group, name, .. } => Some(match &unit.runtime {
+            RuntimeSpec::ControlBridge(spec) => {
+                controls::execute_bridge(root, *group, name, spec, resolved)
+            }
+            RuntimeSpec::None | RuntimeSpec::ControlModule(_) => Execution {
+                failure: Some(format!("missing control bridge spec for {}", unit.id)),
+                output: String::new(),
+                payload: None,
+            },
+        }),
+        Check::Verus { .. }
+        | Check::SpockTraces { .. }
+        | Check::SpockProve { .. }
+        | Check::SpockScript { .. } => None,
+    }
+}
+
+fn command_for<'a>(unit: &Unit, resolved: &'a Resolved) -> Result<(&'a Path, Vec<String>), String> {
     let spock = resolved.binary.to_string_lossy().into_owned();
     let node = resolved
         .node
         .as_deref()
         .unwrap_or_else(|| Path::new("node"));
-    let (program, args): (&Path, Vec<String>) = match &unit.check {
+    match &unit.check {
+        Check::VerusControlModule { .. } | Check::VerusControlBridge { .. } => {
+            Err(format!("unexpected control unit {}", unit.id))
+        }
         Check::Verus { module, flags, .. } => {
             let mut args = owned(flags);
             args.push(module.clone());
-            (resolved.binary.as_path(), args)
+            Ok((resolved.binary.as_path(), args))
         }
-        Check::SpockTraces { .. } => (
+        Check::SpockTraces { .. } => Ok((
             node,
             owned(&[
                 "formal/spock/validate_traces.mjs",
@@ -429,12 +619,12 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
                 "--spock",
                 spock.as_str(),
             ]),
-        ),
+        )),
         Check::SpockProve {
             dir, spec, model, ..
         } => {
             let spec = format!("{dir}/{spec}.spock");
-            (
+            Ok((
                 resolved.binary.as_path(),
                 owned(&[
                     "prove",
@@ -446,9 +636,27 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
                     "--ignore-expect",
                     "--json",
                 ]),
-            )
+            ))
         }
-        Check::SpockScript { script, .. } => (node, vec![format!("{KERNEL}/{script}.mjs"), spock]),
+        Check::SpockScript { script, .. } => {
+            Ok((node, vec![format!("{KERNEL}/{script}.mjs"), spock]))
+        }
+    }
+}
+
+pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Execution {
+    if let Some(result) = execute_control(unit, resolved, root) {
+        return result;
+    }
+    let (program, args) = match command_for(unit, resolved) {
+        Ok(pair) => pair,
+        Err(err) => {
+            return Execution {
+                failure: Some(err),
+                output: String::new(),
+                payload: None,
+            };
+        }
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = match capture_with(program, &args, root, Some(resolved)) {
@@ -457,6 +665,7 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
             return Execution {
                 failure: Some(err),
                 output: String::new(),
+                payload: None,
             };
         }
     };
@@ -483,6 +692,9 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
             } => (!proved(&stdout, model, *obligations))
                 .then(|| format!("missing or partial Spock proof for {}", unit.id)),
             Check::SpockTraces { .. } | Check::SpockScript { .. } => None,
+            Check::VerusControlModule { .. } | Check::VerusControlBridge { .. } => {
+                Some(format!("unexpected control unit {}", unit.id))
+            }
         }
     } else {
         Some(format!(
@@ -493,5 +705,6 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
     Execution {
         failure,
         output: text,
+        payload: None,
     }
 }

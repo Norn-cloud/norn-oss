@@ -725,6 +725,14 @@ impl<E: SqlEngine> HostStore<E> {
         !(kept.finished && self.counting_rules().is_ok_and(|rules| kept.rules == rules))
     }
 
+    fn put_back(&self, name: String, state: Root) {
+        let mut kept = self.kept_counts.borrow_mut();
+        if state.given_up {
+            kept.saved.clear();
+        }
+        kept.roots.insert(name, state);
+    }
+
     pub(crate) fn count_next_records(&self, now_ms: u64) -> Result<Option<ProofStep>, CellError> {
         let reader = self.served_reader();
         reader.check_live()?;
@@ -758,7 +766,7 @@ impl<E: SqlEngine> HostStore<E> {
                         given_up: true,
                         ..Root::default()
                     };
-                    self.kept_counts.borrow_mut().roots.insert(name, given_up);
+                    self.put_back(name, given_up);
                     return Ok(Some(ProofStep::More));
                 }
             };
@@ -789,7 +797,7 @@ impl<E: SqlEngine> HostStore<E> {
                 state.walk = Some(walk);
             }
             state.limit();
-            self.kept_counts.borrow_mut().roots.insert(name, state);
+            self.put_back(name, state);
             if ended {
                 self.show_counts();
             }

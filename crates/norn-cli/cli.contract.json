@@ -372,6 +372,17 @@
               "required": true,
               "default": [],
               "values": []
+            },
+            "try_restore": {
+              "long": "try-restore",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
             }
           },
           "subcommands": {}
@@ -608,6 +619,17 @@
             },
             "through": {
               "long": "through",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "try_restore": {
+              "long": "try-restore",
               "short": null,
               "aliases": [],
               "positional": false,
@@ -2444,6 +2466,39 @@
           "takes_value": true,
           "multiple": false,
           "required": true,
+          "default": [],
+          "values": []
+        },
+        "emergency_access": {
+          "long": "emergency-access",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "emergency_operator": {
+          "long": "emergency-operator",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "emergency_reason": {
+          "long": "emergency-reason",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
           "default": [],
           "values": []
         },

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use clap::Args;
+use norn_api::live::LiveSession;
 use norn_api::local_cell::{LocalActor, LocalCell, ProofStep};
 use norn_api::route_table::RouteEffect;
 use norn_api::timer_service::TimerHooks;
@@ -361,9 +362,12 @@ fn handle_live_upgrade(
         Ok(pair) => pair,
         Err(resp) => return write_http_response(&stream, &resp),
     };
-    let person = caller.actor.as_ref().map(|actor| actor.user_id.clone());
+    let session = match LiveSession::admitted(protocol, caller.actor.clone(), ctx.cell) {
+        Ok(session) => session,
+        Err(refusal) => return write_http_response(&stream, &HttpResponse::refusal(&refusal)),
+    };
     let answer = (accept.as_str(), protocol);
-    let permit = match complete_handshake(&mut stream, &ctx.live_hub, answer, person) {
+    let permit = match complete_handshake(&mut stream, &ctx.live_hub, answer, &session) {
         Ok(permit) => permit,
         Err(resp) => return write_http_response(&stream, &resp),
     };
@@ -394,7 +398,8 @@ fn handle_live_upgrade(
                 live_clock,
                 authenticate: &authenticate,
             };
-            serve_live_socket(&runtime, stream, initial_bytes, (caller, protocol), permit);
+            let opened = (caller, protocol, session);
+            serve_live_socket(&runtime, stream, initial_bytes, opened, permit);
         });
     if let Err(err) = spawned {
         log(&format!(

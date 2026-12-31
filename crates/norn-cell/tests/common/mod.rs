@@ -197,6 +197,8 @@ pub async fn restore_with_source_identity(
             source.bindings.get(key).expect("binding").clone(),
         )
     }));
+    let provision = source.bindings.get_key_value("provision");
+    expected.extend(provision.map(|(key, value)| (key.clone(), value.clone())));
     norn_cell::HostStore::restore_from(
         exporter,
         target,
@@ -262,6 +264,11 @@ macro_rules! delegate_sql_engine {
     (@method $field:tt, checkpoint_key) => {
         fn checkpoint_key(&self) -> Option<norn_cell::CheckpointKey> {
             self.$field.checkpoint_key()
+        }
+    };
+    (@method $field:tt, payload_limit) => {
+        fn payload_limit(&self) -> norn_cell::PayloadLimit {
+            self.$field.payload_limit()
         }
     };
     (@method $field:tt, definition_writes) => {

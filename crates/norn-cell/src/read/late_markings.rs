@@ -7,7 +7,9 @@ use super::{ClassifiedRecord, HostReader, to_u64};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::marking_evidence::EvidenceKey;
-use crate::system::{MARKING_OCCURRENCE, MARKING_SNAPSHOT, MARKING_SUBJECT, MARKING_VERSION};
+use crate::system::{
+    MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT, MARKING_SUBJECT, MARKING_VERSION,
+};
 
 type Labels = BTreeSet<String>;
 type Placed = BTreeMap<String, Labels>;
@@ -128,6 +130,104 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 })
             })
             .collect()
+    }
+
+    pub fn surely_withheld(
+        &self,
+        world: &str,
+        object_type: &str,
+        ids: &BTreeSet<&str>,
+        revealed: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, CellError> {
+        let mut sure = BTreeSet::new();
+        let Ok(contract) = self.model.query_contract(object_type) else {
+            return Ok(sure);
+        };
+        let withheld: Vec<&str> = contract
+            .properties
+            .iter()
+            .filter(|property| {
+                let mut markings = property.markings.iter();
+                markings.any(|marking| !revealed.contains(marking.as_str()))
+            })
+            .map(|property| property.id.as_str())
+            .collect();
+        if withheld.is_empty() || !self.model.joins_markings() {
+            return Ok(sure);
+        }
+        let Some(withheld) = batch_binding(&withheld)? else {
+            return Ok(sure);
+        };
+        let ids: Vec<&str> = ids.iter().copied().collect();
+        for chunk in ids.chunks(RECORD_READ_BATCH) {
+            let mut released = BTreeSet::new();
+            self.maybe_released(world, object_type, chunk, &withheld, &mut released)?;
+            let kept = chunk.iter().filter(|id| !released.contains(**id));
+            sure.extend(kept.map(|id| (*id).to_owned()));
+        }
+        Ok(sure)
+    }
+
+    fn maybe_released(
+        &self,
+        world: &str,
+        object_type: &str,
+        ids: &[&str],
+        withheld: &str,
+        released: &mut BTreeSet<String>,
+    ) -> Result<(), CellError> {
+        let Some(binding) = batch_binding(&ids)? else {
+            if let [id] = ids {
+                released.insert((*id).to_owned());
+                return Ok(());
+            }
+            let (left, right) = ids.split_at(ids.len() / 2);
+            self.maybe_released(world, object_type, left, withheld, released)?;
+            return self.maybe_released(world, object_type, right, withheld, released);
+        };
+        let found = self.conn.query(
+            &format!(
+                r#"SELECT q.value, c.markings IS NOT m.markings, m.world, m.object_type,
+                    ms.id, s.version, m.version, ms.subject, m.subject
+                FROM json_each(?3) AS q
+                CROSS JOIN "{MARKING_SUBJECT}" AS ms ON ms.world = ?1
+                    AND ms.object_type = ?2 AND ms.id = q.value
+                CROSS JOIN "{MARKING_SNAPSHOT}" AS s ON s.world = ?1
+                    AND s.object_type = ?2 AND s.id = ms.id AND s.is_current = 1
+                CROSS JOIN json_each(?4) AS p
+                CROSS JOIN "{MARKING_VERSION}" AS m ON m.world = ?1
+                    AND m.object_type = ?2 AND m.subject = ms.subject
+                    AND m.property = p.value AND m.version = s.version
+                LEFT JOIN "{MARKING_CURRENT}" AS c ON c.world = ?1
+                    AND c.object_type = ?2 AND c.subject = ms.subject
+                    AND c.property = m.property"#
+            ),
+            params![world, object_type, binding, withheld],
+        )?;
+        for raw in found {
+            let row = SqlRow(raw);
+            let (id, changed): (String, i64) = (row.get(0)?, row.get(1)?);
+            let (slot_world, slot_type, slot_id): (String, String, String) =
+                (row.get(2)?, row.get(3)?, row.get(4)?);
+            let requested = EvidenceKey {
+                world,
+                object_type,
+                id: &id,
+                version: row.get(5)?,
+            };
+            let stored = EvidenceKey {
+                world: &slot_world,
+                object_type: &slot_type,
+                id: &slot_id,
+                version: row.get(6)?,
+            };
+            let (subject, slot) = (row.get(7)?, row.get(8)?);
+            if changed != 0 || !crate::marking_evidence::same_slot(requested, stored, subject, slot)
+            {
+                released.insert(id);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn late_markings(

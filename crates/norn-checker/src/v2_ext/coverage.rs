@@ -4,7 +4,7 @@ use norn_ir::v2::closure::Watermark;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::Value;
 
-use super::{Site, World, array, at, decode, each_op, laws, payload_json};
+use super::{Site, World, array, at, decode, laws, payload_json};
 
 const MISSING_ENVELOPE: &str = "lcwa.connector.missing_envelope";
 const ZERO_MAX_LAG: &str = "lcwa.connector.zero_max_lag";
@@ -98,7 +98,7 @@ pub(super) fn check(
                 .map(|s| (s.name.as_str(), s.object_type.as_str()))
                 .collect();
             let mut types: BTreeSet<_> = aliases.values().copied().collect();
-            each_op(&rule.program, &mut |op| {
+            rule.program.each_op(&mut |op| {
                 let (super::Op::Read { path } | super::Op::Exists { path }) = op else {
                     return;
                 };

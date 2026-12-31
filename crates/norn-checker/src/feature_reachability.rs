@@ -64,9 +64,11 @@ fn obligations(kind: &ArtifactKind) -> &'static [&'static str] {
             &["authority", "external", "derived", "delivery"]
         }
         ArtifactKind::Widget | ArtifactKind::Customization => &["authority", "delivery", "ui"],
-        ArtifactKind::Rule | ArtifactKind::Law | ArtifactKind::Policy | ArtifactKind::Labels => {
-            &["checker", "execution", "authority"]
-        }
+        ArtifactKind::Rule
+        | ArtifactKind::Law
+        | ArtifactKind::Policy
+        | ArtifactKind::Membership
+        | ArtifactKind::Labels => &["checker", "execution", "authority"],
         ArtifactKind::Derived | ArtifactKind::DefinedConcept => {
             &["execution", "authority", "derived", "delivery"]
         }

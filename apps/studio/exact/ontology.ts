@@ -74,7 +74,7 @@ export function objectTone(id: string, colors: ObjectColors = {}): Tone {
   return colorsPalette[hash % colorsPalette.length]!
 }
 
-function displayName(value:string) {
+export function displayName(value:string) {
   return value.replace(/_/g," ").replace(/([a-z])([A-Z])/g,"$1 $2").replace(/^./, c => c.toUpperCase())
 }
 

@@ -119,6 +119,16 @@ pub(crate) fn compare(alias: &str, property: &str, hi: i64, fun: BinOp, k: i64) 
     admit(lets, &[alias])
 }
 
+pub(crate) fn copied(alias: &str, property: &str) -> Update {
+    let read = Op::Read {
+        path: path(alias, property),
+    };
+    Update::Core(Box::new(admit(
+        vec![(int(i64::MIN, i64::MAX), read)],
+        &[alias],
+    )))
+}
+
 pub(crate) fn sum(a: &str, b: &str) -> Update {
     let read = |alias: &str, property: &str| Op::Read {
         path: path(alias, property),

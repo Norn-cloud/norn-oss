@@ -74,8 +74,28 @@ fn call_module_specifier(node: P<Node>) -> Option<P<Node>> {
     call.arguments().nodes().first().copied()
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectDependencies {
+    pub ui: Option<String>,
+    pub host: Option<String>,
+    pub stack: Option<String>,
+}
+
 #[must_use]
 pub fn is_ui_dependency(specifier: &str) -> bool {
+    names_package(specifier, ui_package)
+}
+
+#[must_use]
+pub fn is_stack_dependency(specifier: &str) -> bool {
+    names_package(specifier, stack_package)
+}
+
+fn is_host_module(specifier: &str) -> bool {
+    matches!(specifier, "bun:sqlite" | "node:sqlite" | "node:http")
+}
+
+fn names_package(specifier: &str, matches: fn(&str) -> bool) -> bool {
     if let Some(location) = specifier
         .strip_prefix("https://")
         .or_else(|| specifier.strip_prefix("http://"))
@@ -86,9 +106,49 @@ pub fn is_ui_dependency(specifier: &str) -> bool {
             .match_indices('/')
             .map(|(index, _)| path.get(index.saturating_add(1)..).unwrap_or_default())
             .chain(std::iter::once(path))
-            .any(ui_package);
+            .any(matches);
     }
-    ui_package(specifier)
+    matches(specifier)
+}
+
+fn stack_package(specifier: &str) -> bool {
+    let candidate = specifier.strip_prefix("npm:").unwrap_or(specifier);
+    let scoped = [
+        "@prisma/client",
+        "@libsql/client",
+        "@hono/node-server",
+        "@nestjs/core",
+    ];
+    if candidate.starts_with('@') {
+        return scoped
+            .iter()
+            .filter_map(|name| candidate.strip_prefix(*name))
+            .any(|rest| rest.is_empty() || rest.starts_with(['/', '@']));
+    }
+    matches!(
+        candidate.split(['/', '@']).next(),
+        Some(
+            "better-sqlite3"
+                | "sqlite3"
+                | "pg"
+                | "postgres"
+                | "mysql"
+                | "mysql2"
+                | "mongodb"
+                | "mongoose"
+                | "knex"
+                | "kysely"
+                | "typeorm"
+                | "sequelize"
+                | "duckdb"
+                | "drizzle-orm"
+                | "prisma"
+                | "express"
+                | "fastify"
+                | "hono"
+                | "koa"
+        )
+    )
 }
 
 fn ui_package(specifier: &str) -> bool {
@@ -233,10 +293,10 @@ fn complete_jsx(file: P<SourceFile>, node: P<Node>, hints: Option<&AngleSyntax>)
     }
 }
 
-pub fn project_ui_dependency(
+pub fn scan_project_dependencies(
     file_name: &str,
     source: &str,
-) -> Result<Option<String>, &'static str> {
+) -> Result<ProjectDependencies, &'static str> {
     if source.len() > MAX_PROJECT_UI_SCAN_BYTES {
         return Err("project source exceeds the UI scan byte limit");
     }
@@ -245,22 +305,24 @@ pub fn project_ui_dependency(
         other => other,
     };
     let mut remaining = MAX_PROJECT_UI_SCAN_NODES;
-    let (dependency, angles) = scan_ui_syntax(source, syntax, None, &mut remaining)?;
-    if dependency.is_none()
+    let (mut found, angles) = scan_ts_syntax(source, syntax, None, &mut remaining)?;
+    if found.ui.is_none()
         && (angles.recovered || (!angles.openings.is_empty() && !angles.closings.is_empty()))
     {
-        return scan_ui_syntax(source, "/input.tsx", Some(&angles), &mut remaining)
-            .map(|(found, _)| found);
+        let (recovered, _) = scan_ts_syntax(source, "/input.tsx", Some(&angles), &mut remaining)?;
+        found.ui = recovered.ui;
+        found.host = found.host.or(recovered.host);
+        found.stack = found.stack.or(recovered.stack);
     }
-    Ok(dependency)
+    Ok(found)
 }
 
-fn scan_ui_syntax(
+fn scan_ts_syntax(
     source: &str,
     effective_name: &str,
     hints: Option<&AngleSyntax>,
     remaining: &mut usize,
-) -> Result<(Option<String>, AngleSyntax), &'static str> {
+) -> Result<(ProjectDependencies, AngleSyntax), &'static str> {
     let region = Region::new_scratch(64_usize.saturating_mul(1_024));
     let _scope = region.enter();
     let opts = SourceFileParseOptions {
@@ -278,17 +340,29 @@ fn scan_ui_syntax(
         ..AngleSyntax::default()
     };
     let record = hints.is_none() && !angles.recovered && source.contains("</");
+    let mut found = ProjectDependencies::default();
     let mut pending = file.statements.nodes().to_vec();
     while let Some(node) = pending.pop() {
-        if complete_jsx(file, node, hints) {
-            return Ok((Some(JSX_UI_MARKER.to_owned()), angles));
+        if found.ui.is_none() && complete_jsx(file, node, hints) {
+            found.ui = Some(JSX_UI_MARKER.to_owned());
         }
         if let Some(specifier) =
             statement_module_specifier(node).or_else(|| call_module_specifier(node))
             && crate::compiler::types::is_string_literal_like(specifier)
-            && is_ui_dependency(specifier.text())
         {
-            return Ok((Some(specifier.text().to_owned()), angles));
+            let name = specifier.text();
+            if found.ui.is_none() && is_ui_dependency(name) {
+                found.ui = Some(name.to_owned());
+            }
+            if found.host.is_none() && is_host_module(name) {
+                found.host = Some(name.to_owned());
+            }
+            if found.stack.is_none() && is_stack_dependency(name) {
+                found.stack = Some(name.to_owned());
+            }
+        }
+        if found.ui.is_some() && found.host.is_some() && found.stack.is_some() {
+            break;
         }
         if record {
             angles.record(file, node);
@@ -298,7 +372,7 @@ fn scan_ui_syntax(
             false
         });
     }
-    Ok((None, angles))
+    Ok((found, angles))
 }
 
 fn synthetic_virtual_file_name(file_name: &str) -> &'static str {
@@ -487,7 +561,91 @@ fn jsx_message(
 
 #[cfg(test)]
 mod tests {
-    use super::{JSX_UI_MARKER, is_ui_dependency, project_ui_dependency};
+    use super::{
+        JSX_UI_MARKER, ProjectDependencies, is_stack_dependency, is_ui_dependency,
+        scan_project_dependencies,
+    };
+
+    fn project_ui_dependency(name: &str, source: &str) -> Result<Option<String>, &'static str> {
+        scan_project_dependencies(name, source).map(|found| found.ui)
+    }
+
+    #[test]
+    fn project_dependencies_report_the_stack_beside_the_frontend() {
+        for (input, ui, stack) in [
+            (
+                "import Database from 'better-sqlite3'",
+                None,
+                Some("better-sqlite3"),
+            ),
+            ("const app = require('express')()", None, Some("express")),
+            (
+                "import { drizzle } from 'drizzle-orm/node-postgres'",
+                None,
+                Some("drizzle-orm/node-postgres"),
+            ),
+            (
+                "import { PrismaClient } from '@prisma/client'",
+                None,
+                Some("@prisma/client"),
+            ),
+            (
+                "import 'https://esm.sh/hono@4'",
+                None,
+                Some("https://esm.sh/hono@4"),
+            ),
+            (
+                "import pg from 'npm:pg@8'\nimport 'react'",
+                Some("react"),
+                Some("npm:pg@8"),
+            ),
+            (
+                "import koa from 'koa'\nconst app = <label>Allowed</label>; // explanation",
+                Some(JSX_UI_MARKER),
+                Some("koa"),
+            ),
+            (
+                "import { route } from './express'\nconst note = \"import 'pg'\"",
+                None,
+                None,
+            ),
+        ] {
+            let expected = ProjectDependencies {
+                ui: ui.map(str::to_owned),
+                host: None,
+                stack: stack.map(str::to_owned),
+            };
+            assert_eq!(
+                scan_project_dependencies("entry.ts", input),
+                Ok(expected),
+                "{input}"
+            );
+        }
+        for name in ["pgx", "@types/pg", "expressive", "@prisma/clients"] {
+            assert!(!is_stack_dependency(name), "{name}");
+        }
+        for name in [
+            "postgres",
+            "mysql",
+            "mongodb",
+            "mongoose",
+            "knex",
+            "kysely",
+            "typeorm",
+            "sequelize",
+            "@libsql/client/web",
+            "@hono/node-server@1",
+            "@nestjs/core",
+        ] {
+            assert!(is_stack_dependency(name), "{name}");
+        }
+        for name in ["bun:sqlite", "node:sqlite", "node:http"] {
+            let source = format!("import {{ open }} from '{name}'\nimport pg from 'pg'");
+            let found = scan_project_dependencies("entry.ts", &source).unwrap();
+            assert_eq!(found.host.as_deref(), Some(name));
+            assert_eq!(found.stack.as_deref(), Some("pg"));
+        }
+    }
 
     #[test]
     fn project_ui_imports_are_syntax_not_text() {
@@ -572,14 +730,14 @@ mod tests {
         let source = "const app = <label>Allowed</label>; // explanation";
         let mut budget = super::MAX_PROJECT_UI_SCAN_NODES;
         let (found, angles) =
-            super::scan_ui_syntax(source, "/input.ts", None, &mut budget).unwrap();
-        assert_eq!(found, None);
+            super::scan_ts_syntax(source, "/input.ts", None, &mut budget).unwrap();
+        assert_eq!(found, ProjectDependencies::default());
         let used = super::MAX_PROJECT_UI_SCAN_NODES - budget;
         assert!(used > 0);
         let mut tight = used;
-        let _ = super::scan_ui_syntax(source, "/input.ts", None, &mut tight).unwrap();
+        let _ = super::scan_ts_syntax(source, "/input.ts", None, &mut tight).unwrap();
         assert_eq!(tight, 0);
-        assert!(super::scan_ui_syntax(source, "/input.tsx", Some(&angles), &mut tight).is_err());
+        assert!(super::scan_ts_syntax(source, "/input.tsx", Some(&angles), &mut tight).is_err());
         let repeated = "const clone = <T>(x: T) => x; const ok = a</T>/g;\n".repeat(256);
         assert_eq!(project_ui_dependency("a.ts", &repeated), Ok(None));
         let nested = format!("{repeated}const app = <label><i>Allowed</i></label>; // note");

@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, Diagnostic, DiagnosticRemediation,
-    DiagnosticSeverity, EntityRoot, LabelCatalogRoot, OpaquePayload, PolicyRoot, SettingRoot,
+    DiagnosticSeverity, EntityRoot, LabelCatalogRoot, MembershipRoot, OpaquePayload, PolicyRoot,
+    SettingRoot,
 };
 
 use crate::envelope::invalid_diagnostic;
@@ -180,6 +181,9 @@ pub(crate) fn check_typed_root(
         }
         ArtifactPayload::Labels(_) => {
             check_decode!(LabelCatalogRoot, "labels.validation.invalid_payload");
+        }
+        ArtifactPayload::Membership(_) => {
+            check_decode!(MembershipRoot, "membership.validation.invalid_payload");
         }
         ArtifactPayload::Relation(rel) => {
             if rel.0.contains_key("entityVersion") {

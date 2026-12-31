@@ -41,9 +41,7 @@ export async function checkStudioTypedModel(withUnits=false) {
     const code=await field(shipment,"code","named")
     await run(code+"/type","save",{typeName:"core.code"})
     await run(code+"/type/inner","save",{maxBytes:"48"})
-    const notes=await field(shipment,"notes","text")
-    await run(notes,"save",{collaborative:"yes"})
-    await run(notes,"save",{driver:"loro",presence:"yes"})
+    await field(shipment,"notes","text")
     await field(parcel,"number","text")
     const weight=await field(parcel,"weight","decimal")
     await run(weight+"/type","save",{scale:"3",lo:"0",hi:"999.999",rounding:"half_even",additivity:"additive",

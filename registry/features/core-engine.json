@@ -179,7 +179,6 @@
         "gate:proof-pins"
       ],
       "sourcePaths": [
-        "crates/norn-ui-checker/src/lib.rs",
         "crates/norn-projections/src/lib.rs",
         "crates/norn-api/src/view_routes.rs",
         "crates/norn-ir/src/v2/view.rs",

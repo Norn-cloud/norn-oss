@@ -4,6 +4,8 @@ pub mod access_analysis;
 mod admit;
 #[cfg(feature = "cedar")]
 mod base;
+#[cfg(feature = "cedar")]
+mod by_resource;
 mod diag;
 #[cfg(feature = "cedar")]
 mod entitlement;

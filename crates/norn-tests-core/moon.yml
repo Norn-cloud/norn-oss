@@ -8,6 +8,7 @@ project:
     - norn-datalog
     - norn-ir
     - norn-kernel
+    - norn-linkage
     - norn-match
     - norn-mc
     - norn-projections

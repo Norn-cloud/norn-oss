@@ -38,9 +38,6 @@ const metrics = {
   "Cell reads/s": "cell.reads_per_second",
   "Fork (ms)": "cell.fork_create_ms",
   "Fork (B)": "cell.fork_bytes",
-  "Parquet bytes/row": "olap.storage.parquet_bytes_per_input_record",
-  "Cold query (ms)": "olap.timing.datafusion_first_funnel_query_ms",
-  "Warm query median (ms)": "olap.timing.datafusion_warm_funnel_query_p50_ms",
   "List page of 50 in 30,000 median (ms)": "reads.fresh.page.warmMs.p50",
   "Same after each commit (ms)": "reads.fresh.page.afterCommitMs.p50",
   "Same after a definitions change (ms)": "reads.revised.page.warmMs.p50",
@@ -82,7 +79,7 @@ if (mode === "collect") {
     data.reads = sizes[0]
   }
   if (examples) {
-    for (const name of ["core", "checker", "cell", "olap", "totals"]) {
+    for (const name of ["core", "checker", "cell", "totals"]) {
       const run = Bun.spawnSync(
         ["/usr/bin/time", "-f", "%M %U %S", "-o", name + ".time", examples + "/" + name + "_measure"],
         { stdout: "pipe", stderr: "inherit", timeout: 180000 },
@@ -155,7 +152,7 @@ if (mode === "collect") {
     "Slow link, caught up after the last write (ms)": "slowLink.settledMs",
     "Slow link, full answers sent": "slowLink.messages.snapshot",
   })
-  for (const name of ["core", "checker", "cell", "olap", "totals"])
+  for (const name of ["core", "checker", "cell", "totals"])
     metrics[name + " peak RSS (KiB)"] = name + ".process.peakRssKiB"
   for (const [label, path] of Object.entries(metrics)) {
     const values = reports.map((r) => path.split(".").reduce((o, k) => o?.[k], r))

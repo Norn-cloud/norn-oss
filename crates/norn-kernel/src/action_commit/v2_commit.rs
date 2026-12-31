@@ -188,13 +188,24 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
         if !claim_delta_bound(call.claim_binding, computed, delta) {
             return Err(V2Stop::DeltaDigestUnbound);
         }
+        let digests;
         let stored = match self.plan.recorded {
             None => StoredCall::Empty,
-            Some(recorded) => StoredCall::Present {
-                record: recorded,
-                identity: call_identity(recorded),
-                same_payload: recorded.input == self.plan.record.input,
-            },
+            Some(recorded) => {
+                let digest = |input| {
+                    norn_ir::canonical::canonical_json_exact_of(input)
+                        .map(|bytes| {
+                            norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes)
+                        })
+                        .map_err(|_error| V2Stop::ReplayMismatch)
+                };
+                digests = (digest(&recorded.input)?, digest(&self.plan.record.input)?);
+                StoredCall::Present {
+                    record: recorded,
+                    identity: call_identity(recorded),
+                    payloads: (&digests.0, &digests.1),
+                }
+            }
         };
         match decide_v2_replay(&call, computed, delta, stored) {
             V2ReplayDecision::Fresh => Ok(()),

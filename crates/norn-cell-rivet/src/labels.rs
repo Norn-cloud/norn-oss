@@ -54,7 +54,8 @@ fn etag_unavailable(detail: &str) -> Response {
     let body = json!({
         "format": "norn/refusal@2",
         "code": "labels.etag_unavailable",
-        "category": "host",
+        "category": "internal",
+        "reason": null,
         "message": "the labels response could not carry its ETag",
         "explanation": detail,
         "retryable": false,

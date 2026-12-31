@@ -54,8 +54,8 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           test -x /usr/bin/time || sudo apt-get install -y time
           cargo build --locked --release -p norn-cli --bin norn
-          cargo build --locked --release -p norn-core -p norn-checker -p norn-tests-runtime -p norn-olap-datafusion \
-            --example core_measure --example checker_measure --example cell_measure --example olap_measure \
+          cargo build --locked --release -p norn-core -p norn-checker -p norn-tests-runtime \
+            --example core_measure --example checker_measure --example cell_measure \
             --example totals_measure
       - name: Sample the disposable cell
         run: |

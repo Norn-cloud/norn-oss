@@ -43,27 +43,27 @@ export const WorkClockSchema = Schema.Struct({
 export type WorkClock = typeof WorkClockSchema.Type
 const RecordInt = Schema.Number.check(Schema.isInt(),Schema.isBetween({minimum:-recordIntLimit,maximum:recordIntLimit}))
 
-export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool})
+const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool})
 export type AppField = Mutable<typeof AppFieldSchema.Type>
-export const AppRoleSchema = Schema.Struct({key:Key,label:Label,create:Bool,edit:Bool})
+const AppRoleSchema = Schema.Struct({key:Key,label:Label,create:Bool,edit:Bool})
 export type AppRole = Mutable<typeof AppRoleSchema.Type>
-export const ComparisonSchema = Schema.Struct({field:Identifier,operator:Operator,value:Text})
+const ComparisonSchema = Schema.Struct({field:Identifier,operator:Operator,value:Text})
 export type Comparison = Mutable<typeof ComparisonSchema.Type>
-export const AppTermSchema = Schema.Struct({key:Text,en:Text,fr:Text,es:Text,ar:Text})
+const AppTermSchema = Schema.Struct({key:Text,en:Text,fr:Text,es:Text,ar:Text})
 export type AppTerm = Mutable<typeof AppTermSchema.Type>
-export const RecordViewSchema = Schema.Struct({key:Key,label:Label,stage:Text,combine:Schema.Literals(["all","any"]),conditions:Schema.Array(ComparisonSchema)})
+const RecordViewSchema = Schema.Struct({key:Key,label:Label,stage:Text,combine:Schema.Literals(["all","any"]),conditions:Schema.Array(ComparisonSchema)})
 export type RecordView = Mutable<typeof RecordViewSchema.Type>
-export const AppRuleSchema = Schema.Struct({
+const AppRuleSchema = Schema.Struct({
   kind:Schema.optional(Schema.Literals(["condition","different_creator","different_updater","different_both"])),
   combine:Schema.optional(Schema.Literals(["all","any"])),
   conditions:Schema.optional(Schema.Array(ComparisonSchema)),when:Schema.optional(Schema.Array(ComparisonSchema)),
   key:Key,label:Label,on:Identifier,field:Identifier,operator:Operator,value:Text,
 })
 export type AppRule = Mutable<typeof AppRuleSchema.Type>
-export const AppStepSchema = Schema.Struct({task:Schema.optional(Bool),when:Schema.optional(Schema.Array(ComparisonSchema)),
+const AppStepSchema = Schema.Struct({task:Schema.optional(Bool),when:Schema.optional(Schema.Array(ComparisonSchema)),
   key:Key,label:Label,from:Key,to:Key,role:Key,independent:Bool})
 export type AppStep = Mutable<typeof AppStepSchema.Type>
-export const RecordModelSchema = Schema.Struct({fields:Schema.Array(AppFieldSchema),roles:Schema.Array(AppRoleSchema),rules:Schema.Array(AppRuleSchema),initial:Text,steps:Schema.Array(AppStepSchema)})
+const RecordModelSchema = Schema.Struct({fields:Schema.Array(AppFieldSchema),roles:Schema.Array(AppRoleSchema),rules:Schema.Array(AppRuleSchema),initial:Text,steps:Schema.Array(AppStepSchema)})
 export type RecordModel = Mutable<typeof RecordModelSchema.Type>
 const LegacyStepSchema=Schema.Struct({...AppStepSchema.fields,after:Destination})
 const LegacyModelSchema=Schema.Struct({...RecordModelSchema.fields,steps:Schema.Array(LegacyStepSchema)})
@@ -75,15 +75,15 @@ export function recordCreateCommandSchema(object:Pick<CompanyObject,"model"|"his
   return Schema.Struct({ids,input:Schema.Struct(fieldTypes),idempotencyKey:Text.check(Schema.isMinLength(1))})
 }
 
-export const FieldMapSchema = Schema.Struct({column:Text,field:Text,transform:Schema.Literals(["copy","trim","upper","lower","constant"])})
+const FieldMapSchema = Schema.Struct({column:Text,field:Text,transform:Schema.Literals(["copy","trim","upper","lower","constant"])})
 export type FieldMap = Mutable<typeof FieldMapSchema.Type>
-export const DataStepSchema = Schema.Struct({key:Key,label:Label,field:Text,operation:Schema.Literals(["trim","upper","lower","replace","prefix","suffix","require","reject","copy"]),value:Text,replacement:Text,when:Schema.optional(Schema.Array(ComparisonSchema))})
+const DataStepSchema = Schema.Struct({key:Key,label:Label,field:Text,operation:Schema.Literals(["trim","upper","lower","replace","prefix","suffix","require","reject","copy"]),value:Text,replacement:Text,when:Schema.optional(Schema.Array(ComparisonSchema))})
 export type DataStep = Mutable<typeof DataStepSchema.Type>
-export const DataPipelineSchema = Schema.Struct({steps:Schema.optional(Schema.Array(DataStepSchema)),name:Text,keyColumn:Text,fields:Schema.Array(FieldMapSchema)})
+const DataPipelineSchema = Schema.Struct({steps:Schema.optional(Schema.Array(DataStepSchema)),name:Text,keyColumn:Text,fields:Schema.Array(FieldMapSchema)})
 export type DataPipeline = Mutable<typeof DataPipelineSchema.Type>
-export const PageBlockSchema = Schema.Struct({key:Key,kind:Schema.Literals(["instruction","field","total","count","list"]),label:Label,field:Text,stage:Text,text:Text})
+const PageBlockSchema = Schema.Struct({key:Key,kind:Schema.Literals(["instruction","field","total","count","list"]),label:Label,field:Text,stage:Text,text:Text})
 export type PageBlock = Mutable<typeof PageBlockSchema.Type>
-export const ScenarioActionSchema = Schema.Struct({action:Text,user:Text,expect:Text,values:Schema.Record(Text,Text)})
+const ScenarioActionSchema = Schema.Struct({action:Text,user:Text,expect:Text,values:Schema.Record(Text,Text)})
 export type ScenarioAction = Mutable<typeof ScenarioActionSchema.Type>
 export const DecisionCaseSchema = Schema.Struct({key:Text,label:Label,steps:Schema.Array(ScenarioActionSchema)})
 export type DecisionCase = Mutable<typeof DecisionCaseSchema.Type>
@@ -105,11 +105,11 @@ const projectionFields = {
   feed:Schema.optional(RecordFeedSchema),pipeline:Schema.Union([DataPipelineSchema,Schema.Null]),
   destinations:Schema.Record(Text,Destination),
 }
-export const LegacyAppDesignSchema = Schema.Struct({...projectionFields,kind:Kind,model:LegacyModelSchema,history:Schema.optional(Bool)})
+const LegacyAppDesignSchema = Schema.Struct({...projectionFields,kind:Kind,model:LegacyModelSchema,history:Schema.optional(Bool)})
 export type LegacyAppDesign = Mutable<typeof LegacyAppDesignSchema.Type>
-export const LegacyGroupSchema = Schema.Struct({key:Key,label:Text,members:Schema.Array(Text),duties:Schema.Array(Schema.Struct({app:Text,role:Text}))})
+const LegacyGroupSchema = Schema.Struct({key:Key,label:Text,members:Schema.Array(Text),duties:Schema.Array(Schema.Struct({app:Text,role:Text}))})
 export type LegacyGroup = Mutable<typeof LegacyGroupSchema.Type>
-export const LegacyBlueprintSchema = Schema.Struct({apps:Schema.Array(LegacyAppDesignSchema),assignments:Schema.Array(Schema.Struct({app:Text,user:Text,role:Text})),groups:Schema.optional(Schema.Array(LegacyGroupSchema))})
+const LegacyBlueprintSchema = Schema.Struct({apps:Schema.Array(LegacyAppDesignSchema),assignments:Schema.Array(Schema.Struct({app:Text,user:Text,role:Text})),groups:Schema.optional(Schema.Array(LegacyGroupSchema))})
 export type LegacyBlueprint = Mutable<typeof LegacyBlueprintSchema.Type>
 
 export const AppProjectionSchema = Schema.Struct({...projectionFields,source:Text})
@@ -117,13 +117,13 @@ export type AppProjection = Mutable<typeof AppProjectionSchema.Type>
 export const CompanyObjectSchema = Schema.Struct({source:Text,name:Text,nativeLabel:Schema.optional(Text),kind:Kind,history:Schema.optional(Bool),
   independentOf:Schema.optional(Schema.Struct({source:Text,reason:Text})),model:RecordModelSchema,bindings:Schema.Record(Text,Text)})
 export type CompanyObject = Mutable<typeof CompanyObjectSchema.Type>
-export const CompanyDutySchema = Schema.Struct({id:Text,label:Text})
+const CompanyDutySchema = Schema.Struct({id:Text,label:Text})
 export type CompanyDuty = Mutable<typeof CompanyDutySchema.Type>
-export const AssignmentSchema = Schema.Struct({user:Text,duty:Text})
+const AssignmentSchema = Schema.Struct({user:Text,duty:Text})
 export type Assignment = Mutable<typeof AssignmentSchema.Type>
-export const GroupSchema = Schema.Struct({key:Key,label:Text,members:Schema.Array(Text),duties:Schema.Array(Text)})
+const GroupSchema = Schema.Struct({key:Key,label:Text,members:Schema.Array(Text),duties:Schema.Array(Text)})
 export type Group = Mutable<typeof GroupSchema.Type>
-export const AppDesignSchema = Schema.Struct({...AppProjectionSchema.fields,...CompanyObjectSchema.fields})
+const AppDesignSchema = Schema.Struct({...AppProjectionSchema.fields,...CompanyObjectSchema.fields})
 export type AppDesign = Mutable<typeof AppDesignSchema.Type>
 const text = Schema.String
 const optional = Schema.optional
@@ -158,20 +158,19 @@ export const DraftTypeSchema = Schema.Union([
   Schema.Struct({kind:Schema.Literal("record"),members:Schema.Array(Schema.Struct({name:text,type:inner}))}),
 ])
 export type DraftType = Mutable<Value>
-export const DraftFieldSchema = Schema.Struct({
+const DraftFieldSchema = Schema.Struct({
   name:text,type:DraftTypeSchema,marking:optional(text),
-  collaborative:optional(Schema.Struct({driver:optional(Schema.Literals(["loro","yrs"])),checkpointAction:optional(text),presence:optional(Schema.Boolean)})),
 })
 export type DraftField = Mutable<typeof DraftFieldSchema.Type>
-export const DraftLinkSchema = Schema.Struct({
+const DraftLinkSchema = Schema.Struct({
   name:text,target:text,cardinality:Schema.Literals(["one","optional","many","oneOrMore"]),
 })
 export type DraftLink = Mutable<typeof DraftLinkSchema.Type>
-export const DraftCollectionSchema = Schema.Struct({
+const DraftCollectionSchema = Schema.Struct({
   name:text,of:text,max:optional(integer),rowId:optional(text),order:optional(text),cascade:optional(Schema.Boolean),
 })
 export type DraftCollection = Mutable<typeof DraftCollectionSchema.Type>
-export const DraftSeriesSchema = Schema.Struct({
+const DraftSeriesSchema = Schema.Struct({
   prefix:text,pad:optional(integer),property:optional(text),reset:optional(Schema.Literals(["none","yearly","monthly"])),
 })
 export type DraftSeries = Mutable<typeof DraftSeriesSchema.Type>
@@ -180,9 +179,9 @@ const display = Schema.Struct({
   values:optional(Schema.Record(text,Schema.Struct({label:text,tone:optional(Schema.Literals(["neutral","info","positive","warning","critical"]))}))),
 })
 const members = {name:text,fields:Schema.Array(DraftFieldSchema),links:Schema.Array(DraftLinkSchema),markings:optional(strings)}
-export const DraftInterfaceSchema = Schema.Struct({...members,extends:optional(strings),disjointWith:optional(strings),description:optional(text)})
+const DraftInterfaceSchema = Schema.Struct({...members,extends:optional(strings),disjointWith:optional(strings),description:optional(text)})
 export type DraftInterface = Mutable<typeof DraftInterfaceSchema.Type>
-export const DraftObjectSchema = Schema.Struct({
+const DraftObjectSchema = Schema.Struct({
   ...members,implements:strings,extends:optional(text),consumption:optional(Schema.Literals(["unrestricted","affine","linear"])),
   unique:Schema.Array(strings),namingSeries:optional(DraftSeriesSchema),ownedRows:Schema.Array(DraftCollectionSchema),
   distinctFrom:optional(Schema.Array(Schema.Struct({target:text,reason:text}))),
@@ -192,16 +191,16 @@ export const DraftObjectSchema = Schema.Struct({
   lifecycle:optional(Schema.Struct({states:strings,initial:text,endings:optional(Schema.Record(text,Schema.Literals(["completed","compensated","cancelled","breached_visible","resting"])))})),
 })
 export type DraftObject = Mutable<typeof DraftObjectSchema.Type>
-export const DraftSettingSchema = Schema.Struct({key:text,type:DraftTypeSchema,value:atom,effectiveFrom:text,effectiveTo:optional(text)})
+const DraftSettingSchema = Schema.Struct({key:text,type:DraftTypeSchema,value:atom,effectiveFrom:text,effectiveTo:optional(text)})
 export type DraftSetting = Mutable<typeof DraftSettingSchema.Type>
-export const declarationKinds = ["action","effect","expression","guard","refusal","rule","law","invariant","lifecycle","policy","marking","view","aggregate","observation","connector","ledger","noOverlap"] as const
-export const DraftDeclarationSchema = Schema.Struct({
+const declarationKinds = ["action","effect","expression","guard","refusal","rule","law","invariant","lifecycle","policy","marking","view","aggregate","observation","connector","ledger","noOverlap"] as const
+const DraftDeclarationSchema = Schema.Struct({
   kind:text.check(Schema.isMinLength(1)),id:text,owner:optional(text),spec:Schema.JsonObject,
 })
 export type DraftDeclaration<Kind extends string = string, Spec extends Schema.JsonObject = Schema.JsonObject> =
   Mutable<typeof DraftDeclarationSchema.Type> & {kind:Kind;spec:Spec}
 export type KnownDeclaration = DraftDeclaration<typeof declarationKinds[number]>
-export const DraftDomainSchema = Schema.Struct({
+const DraftDomainSchema = Schema.Struct({
   name:optional(text),namespace:text,version:text,scope:Schema.Array(Schema.Literals(["org","tenant","workspace","environment","business_unit"])),
   access:text,timezone:optional(text),readerRoles:optional(strings),
   pack:optional(Schema.Struct({id:text,revision:optional(text),requires:optional(strings)})),
@@ -213,7 +212,7 @@ export type DraftDomain = Mutable<typeof DraftDomainSchema.Type>
 export const BlueprintSchema = Schema.Struct({domains:Schema.optional(Schema.Array(DraftDomainSchema)),objects:Schema.Array(CompanyObjectSchema),duties:Schema.Array(CompanyDutySchema),apps:Schema.Array(AppProjectionSchema),assignments:Schema.Array(AssignmentSchema),groups:Schema.optional(Schema.Array(GroupSchema))})
 export type Blueprint = Mutable<typeof BlueprintSchema.Type>
 
-export const PortableAppSchema = Schema.Struct({
+const PortableAppSchema = Schema.Struct({
   kind:Kind,accent:Accent,size:Schema.Number,titleField:Schema.optional(Text),summaryField:Schema.optional(Text),
   history:Schema.optional(Bool),icon:Schema.optional(Text),blocks:Schema.optional(Schema.Array(PageBlockSchema)),
   views:Schema.optional(Schema.Array(RecordViewSchema)),vocabulary:Schema.optional(Schema.Array(AppTermSchema)),
@@ -221,7 +220,7 @@ export const PortableAppSchema = Schema.Struct({
   destinations:Schema.Record(Text,Destination),
 })
 export type PortableApp = Mutable<typeof PortableAppSchema.Type>
-export const PortableEnvelopeSchema = Schema.Struct({format:Schema.Literal("norn-studio-app"),version:Schema.Literal(1),app:PortableAppSchema})
+const PortableEnvelopeSchema = Schema.Struct({format:Schema.Literal("norn-studio-app"),version:Schema.Literal(1),app:PortableAppSchema})
 export type PortableEnvelope = Mutable<typeof PortableEnvelopeSchema.Type>
 
 export function decodeStrict<S extends Schema.ConstraintDecoder<unknown>>(schema:S,input:unknown):Mutable<S["Type"]> {

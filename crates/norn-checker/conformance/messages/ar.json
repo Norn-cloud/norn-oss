@@ -90,6 +90,10 @@
       "message": "تعيين {$mapping} وخريطة {$map} يستهدفان نوع كائن {$target} بدون أصل من core.Observation أو core.Evidence",
       "review": "needs_review"
     },
+    "anchoring.domain.anchor_collapse": {
+      "message": "يربط النطاق {$domain} عدد {$collapsed} من أصل {$total} من أنواع الكائنات مباشرة بالواجهة core.Process رغم اختلاف حقولها ودورات حياتها",
+      "review": "needs_review"
+    },
     "anchoring.domain.bare_process_escape": {
       "message": "نوع كائن النطاق {$object_type} يرتكز فقط على core.Process المجرد دون تمديد L2 أو دلالات REA أو الوكيل أو الفترة أو الحوكمة أو الاتفاق",
       "review": "needs_review"
@@ -99,6 +103,10 @@
     },
     "anchoring.domain.materialized_projection_object": {
       "message": "نوع كائن النطاق {$object_type} يجسّد إسقاطًا أو لقطة للقراءة فقط دون ارتكاز مدعوم بالكتابة من REA أو الالتزام أو الدليل",
+      "review": "needs_review"
+    },
+    "anchoring.domain.thin_waiver": {
+      "message": "يعلن نوع الكائن {$object_type} أنه متميز عن {$target} دون ذكر فرق محدد",
       "review": "needs_review"
     },
     "anchoring.domain.unanchored_object": {
@@ -111,6 +119,10 @@
     },
     "anchoring.domain.workflow_wrapper_bloat": {
       "message": "نوع كائن النطاق {$object_type} يكرّر دورة حياة موافقة أو مراجعة دون تركيب gov.Approval أو gov.Inspection أو core.Commitment أو agree.Agreement",
+      "review": "needs_review"
+    },
+    "anchoring.policy.strict_opt_out": {
+      "message": "يضبط norn.json الخيار strictAnchoring على false، لذلك لا تؤدي الكائنات غير المرتبطة بأساس إلى رفض المشروع، ولا تؤدي التكرارات البنيوية إلى رفضه إلا مع --forbid-structural-duplicates",
       "review": "needs_review"
     },
     "artifact_set.access.subtype_read_intersection": {
@@ -1945,6 +1957,34 @@
       "message": "التعيين المقيَّد بمورِّد له عقد مصدر متفرق غير صالح: {$detail}",
       "review": "needs_review"
     },
+    "membership.admission.property_kind": {
+      "message": "خاصية في إعلان العضوية نوعها لا يصلح لهذا الاستخدام: {$detail}",
+      "review": "needs_review"
+    },
+    "membership.admission.several_declarations": {
+      "message": "لمساحة العمل إعلان عضوية واحد، وهذه المجموعة تحتوي على أكثر: {$detail}",
+      "review": "needs_review"
+    },
+    "membership.admission.unknown_property": {
+      "message": "إعلان العضوية يذكر خاصية غير موجودة في نوع الكائن: {$detail}",
+      "review": "needs_review"
+    },
+    "membership.admission.unknown_type": {
+      "message": "إعلان العضوية يذكر نوع كائن لا تعلنه المجموعة ولا القاعدة المثبَّتة: {$detail}",
+      "review": "needs_review"
+    },
+    "membership.admission.unknown_value": {
+      "message": "إعلان العضوية يذكر قيمة لا تعلنها خاصية التعداد: {$detail}",
+      "review": "needs_review"
+    },
+    "membership.validation.invalid_declaration": {
+      "message": "لا يمكن تطبيق إعلان العضوية: {$detail}",
+      "review": "needs_review"
+    },
+    "membership.validation.invalid_payload": {
+      "message": "حمولة إعلان العضوية لا تطابق بنيتها المحددة",
+      "review": "needs_review"
+    },
     "metric.validation.complexity_limit": {
       "message": "تبعيات المقاييس ومسارات الروابط محدودة بـ 64 مستوى.",
       "review": "needs_review"
@@ -2497,6 +2537,10 @@
       "message": "حمولة PolicyIR غير صالحة عند {$path}: {$detail}",
       "review": "needs_review"
     },
+    "project.policy.shared_renderer": {
+      "message": "يضبط norn.json الخيار renderer على true، لذلك لا يؤدي مصدر العارض ولا وحدات بيئة تشغيل المضيف إلى رفض المشروع",
+      "review": "needs_review"
+    },
     "property_type.validation.bound_exceeds_scale": {
       "message": "{$member} {$bound} فيه أرقام كسرية أكثر من المقياس المعلَن {$scale}",
       "review": "needs_review"
@@ -2853,6 +2897,18 @@
       "message": "ترقيات القاعدة لا يمكنها إضعاف ختم موجود أو إزالته دون صلاحية ترحيل من النواة",
       "review": "needs_review"
     },
+    "setting.dates.never_in_force": {
+      "message": "تنتهي نسخة من الإعداد في يوم بدايتها أو قبله، لذلك سترفض أي قاعدة تقرأ هذا الإعداد: {$detail}",
+      "review": "needs_review"
+    },
+    "setting.dates.overlap": {
+      "message": "نسختان من الإعداد ساريتان في اليوم نفسه، لذلك سترفض أي قاعدة تقرأ هذا الإعداد: {$detail}",
+      "review": "needs_review"
+    },
+    "setting.dates.unreadable": {
+      "message": "تعذّرت قراءة تاريخ أحد الإعدادات، لذلك يُرفض أي تغيير في التعريفات يُبقي عليه: {$detail}",
+      "review": "needs_review"
+    },
     "setting.validation.invalid_payload": {
       "message": "حمولة SettingIR غير صالحة عند {$path}: {$detail}",
       "review": "needs_review"
@@ -3003,6 +3059,10 @@
     },
     "v2.mc.stranded_linear": {
       "message": "{$type}: قد يبقى {$object} الخطي حياً دون خطوة تستطيع استهلاكه أبداً: {$trace}",
+      "review": "needs_review"
+    },
+    "v2.prose.no_editor": {
+      "message": "{$field}: دور ينبغي أن يحرر حقل T.prose هذا ليس لديه إذن بذلك، أو ينقصه حق يحتاج إليه التحرير",
       "review": "needs_review"
     },
     "verification.analysis.advisory": {
@@ -3310,7 +3370,7 @@
       "review": "needs_review"
     },
     "widget.validation.ring1_required": {
-      "message": "تتطلب أدوات الأداة الرسومية التحقق عبر norn-ui-checker في Ring-1 ولا يمكن قبولها بواسطة norn-checker في Ring-0 وحده",
+      "message": "لا يقبل norn-checker أدوات الواجهة الرسومية (widget)",
       "review": "needs_review"
     },
     "widget.validation.unsafe_action_binding": {

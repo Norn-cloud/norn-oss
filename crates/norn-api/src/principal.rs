@@ -86,6 +86,7 @@ pub struct Principal {
     pub auth_method: String,
     pub role_table: &'static str,
     pub accountable_person: Option<String>,
+    pub responsible_person: Option<String>,
     pub attributes: BTreeMap<String, AttrValue>,
 }
 
@@ -312,6 +313,8 @@ struct NornClaims {
     amr: String,
     #[serde(default, rename = "accountablePerson")]
     accountable_person: Option<String>,
+    #[serde(default, rename = "responsiblePerson")]
+    responsible_person: Option<String>,
     #[serde(default, rename = "domainRoles")]
     domain_roles: Vec<String>,
     #[serde(default)]
@@ -560,6 +563,7 @@ impl TokenVerifier {
                     && norn.domain_roles.is_empty()
                     && norn.attributes.is_empty()
                     && norn.accountable_person.is_none()
+                    && norn.responsible_person.is_none()
                     && binding.generation > 0
                     && binding.revision > 0
                     && crate::guest::valid_id(&binding.grant_id) =>
@@ -685,6 +689,14 @@ impl TokenVerifier {
             }
             None => None,
         };
+        let responsible_person = match norn.responsible_person.as_deref() {
+            Some(_) if actor_kind == ActorKind::User => return None,
+            Some(person) => Some(format!(
+                "user:{}",
+                norn_kernel::validate_accountable_person(Some(person))?
+            )),
+            None => None,
+        };
         Some(Principal {
             subject_id,
             actor_kind,
@@ -694,6 +706,7 @@ impl TokenVerifier {
             auth_method: norn.amr.clone(),
             role_table: self.roles.version,
             accountable_person,
+            responsible_person,
             attributes,
         })
     }

@@ -59,6 +59,7 @@ define_cell_error! {
     #[error("marking declassification version conflict for {object_type}/{key}: expected {expected}, found {actual:?}")] MarkingVersionConflict { object_type: String, key: String, expected: u64, actual: Option<u64> },
     #[error("marking declassification refused: {0}")] MarkingDeclassificationInvalid(String),
     #[error("definition admission receipt refused: {0}")] DefinitionReceiptInvalid(String),
+    #[error("a setting's date must be a day such as 2026-01-31 or a full time such as 2026-01-31T00:00:00Z. Correct these in the same change: {}", settings.join(", "))] SettingDatesUnreadable { settings: Vec<String> },
     #[error("definitions migration refused: {0}")] DefinitionMigrationRefused(String),
     #[error("candidate governing laws refuse {} live object finding(s) of {checked} checked", findings.len())] DefinitionLawRefused { findings: Vec<DefinitionLawFinding>, checked: u64 },
     #[error("candidate governing laws would need more than {limit} live objects checked (at {object_type})")] DefinitionLawUnbounded { object_type: String, limit: u64 },
@@ -68,6 +69,7 @@ define_cell_error! {
     #[error("`{object_type}.{property}` is a lifecycle property; it changes only through a transition")] LifecycleWrite { object_type: String, property: String },
     #[error("`{object_type}` `{id}` already exists in world `{world}`")] ObjectExists { object_type: String, id: String, world: String },
     #[error("`{object_type}` `{id}` does not exist in world `{world}`")] ObjectMissing { object_type: String, id: String, world: String },
+    #[error("membership.last_keeper: no active person who can restore access would remain")] LastKeeper,
     #[error("action.write.unique_conflict")]
     UniqueConflict,
     #[error("link {key} exceeds its declared cardinality at {endpoint}")] LinkTaken { key: Box<norn_kernel::LinkKey>, endpoint: Box<norn_kernel::FactKey> },
@@ -92,6 +94,7 @@ define_cell_error! {
     #[error("store schema mismatch: file has {found}, model is {expected}")] SchemaMismatch { expected: String, found: String },
     #[error("store is bound to {key} {found:?}, not {expected:?}")] BindingMismatch { key: String, expected: String, found: String },
     #[error("{0} is out of range")] OutOfRange(&'static str),
+    #[error("a saved text is at most {limit} bytes")] PayloadTooLarge { limit: usize },
     #[error("a mapping page captures a dispute after a record it commits; deliver its records one at a time")] MappingPageSpansDispute,
     #[error("injected crash at {0:?}")] InjectedCrash(CommitPoint),
     #[error("invariant violation [{id}]: {detail}")] InvariantViolation { id: &'static str, detail: String },
@@ -117,6 +120,43 @@ impl CellError {
             return Self::UniqueConflict;
         }
         self
+    }
+
+    #[must_use]
+    pub fn payload_limit(&self) -> Option<usize> {
+        if let Self::PayloadTooLarge { limit } = self {
+            return Some(*limit);
+        }
+        if let Self::ObservationCommit(commit) = self
+            && let norn_kernel::CommitError::Host(inner) = commit.as_ref()
+        {
+            return inner.payload_limit();
+        }
+        None
+    }
+
+    pub(crate) const fn refuses_for_good(&self) -> bool {
+        use norn_kernel::quantity::QuantityError as Quantity;
+        matches!(
+            self,
+            Self::UniqueConflict
+                | Self::LastKeeper
+                | Self::PayloadTooLarge { .. }
+                | Self::EffectiveValues(_)
+                | Self::Value(_)
+                | Self::MissingValue { .. }
+                | Self::ValueType { .. }
+                | Self::TransitionNotAllowed { .. }
+                | Self::Quantity(
+                    Quantity::InvalidContract
+                        | Quantity::Overflow
+                        | Quantity::InsufficientAvailable { .. }
+                        | Quantity::Expired
+                        | Quantity::Terminal
+                        | Quantity::Duplicate
+                        | Quantity::InvalidReversal
+                )
+        )
     }
 
     pub(crate) fn into_commit_error(self) -> norn_kernel::CommitError<Self> {

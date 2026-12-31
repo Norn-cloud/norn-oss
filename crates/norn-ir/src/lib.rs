@@ -47,6 +47,7 @@ pub mod mapping;
 pub mod marking;
 pub mod marking_wire;
 pub mod members;
+pub mod membership;
 pub mod metric;
 pub mod osi;
 pub mod pack_binding;
@@ -143,6 +144,7 @@ pub use lineage::{
 };
 pub use marking::{MARKING_ID_PATTERN, MarkingId, MarkingIr, MarkingSeverity, MaskPolicy};
 pub use members::{IrVersion01, WholeNumber};
+pub use membership::{MembershipKeepers, MembershipRoot};
 pub use metric::{MetricDefinition, metric_definition_schema, metric_ir_schema};
 pub use provenance::{
     FactRef, InstanceProvenance, MappingVersion, ProvenancedInstance, SourceRecordRef,
@@ -675,6 +677,7 @@ pub enum ArtifactPayload {
     DefinedConcept(OpaquePayload),
     Labels(OpaquePayload),
     Model(OpaquePayload),
+    Membership(OpaquePayload),
 }
 
 impl ArtifactPayload {
@@ -716,6 +719,7 @@ impl ArtifactPayload {
             }
             ArtifactKind::Labels => Self::Labels(OpaquePayload::from_json_object(payload)),
             ArtifactKind::Model => Self::Model(OpaquePayload::from_json_object(payload)),
+            ArtifactKind::Membership => Self::Membership(OpaquePayload::from_json_object(payload)),
         }
     }
 
@@ -739,6 +743,7 @@ impl ArtifactPayload {
             Self::DefinedConcept(_) => ArtifactKind::DefinedConcept,
             Self::Labels(_) => ArtifactKind::Labels,
             Self::Model(_) => ArtifactKind::Model,
+            Self::Membership(_) => ArtifactKind::Membership,
         }
     }
 
@@ -760,7 +765,8 @@ impl ArtifactPayload {
             | Self::Law(p)
             | Self::DefinedConcept(p)
             | Self::Labels(p)
-            | Self::Model(p) => p.to_json_value(),
+            | Self::Model(p)
+            | Self::Membership(p) => p.to_json_value(),
             Self::Policy(p) => p.to_json_value(),
         }
     }
@@ -783,7 +789,8 @@ impl ArtifactPayload {
             | Self::Law(p)
             | Self::DefinedConcept(p)
             | Self::Labels(p)
-            | Self::Model(p) => &p.0,
+            | Self::Model(p)
+            | Self::Membership(p) => &p.0,
             Self::Policy(p) => &p.object,
         }
     }

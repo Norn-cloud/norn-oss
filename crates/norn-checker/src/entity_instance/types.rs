@@ -99,13 +99,31 @@ impl super::EffectiveProperty {
         value: &norn_ir::RuntimeValue,
         limits: &norn_ir::ValueLimits,
     ) -> Result<(), norn_ir::ValueBoundViolation> {
+        self.check_bounds(value, limits, &Self::explicit_max_length)
+    }
+
+    pub fn check_general_bounds(
+        &self,
+        value: &norn_ir::RuntimeValue,
+        limits: &norn_ir::ValueLimits,
+    ) -> Result<(), norn_ir::ValueBoundViolation> {
+        let longest = u64::from(limits.hard_string_max_chars);
+        self.check_bounds(value, limits, &|_| Some(longest))
+    }
+
+    fn check_bounds(
+        &self,
+        value: &norn_ir::RuntimeValue,
+        limits: &norn_ir::ValueLimits,
+        max_length: &impl Fn(&Self) -> Option<u64>,
+    ) -> Result<(), norn_ir::ValueBoundViolation> {
         if value.is_null() {
             return Ok(());
         }
         match &self.kind {
             EffectiveKind::Base(norn_ir::PropertyType::Text { .. }) => {
                 if let Some(text) = value.as_str() {
-                    limits.check_text(text, self.explicit_max_length())?;
+                    limits.check_text(text, max_length(self))?;
                 }
                 Ok(())
             }
@@ -113,7 +131,7 @@ impl super::EffectiveProperty {
                 if let norn_ir::RuntimeValue::Object(values) = value {
                     for member in &self.record_members {
                         if let Some(member_value) = values.get(member.id.as_str()) {
-                            member.check_value_bounds(member_value, limits)?;
+                            member.check_bounds(member_value, limits, max_length)?;
                         }
                     }
                 }

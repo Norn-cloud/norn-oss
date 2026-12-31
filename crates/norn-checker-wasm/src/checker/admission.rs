@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
 use norn_checker::{
-    ReceiptSources, SourceSpan, decode_artifact_json_owned, json_source_span_entry,
+    ReceiptSources, SourceSpan, check_artifact_set_with_receipt, decode_artifact_json_owned,
+    json_source_span_entry,
 };
 use norn_ir::RuntimeValue;
 use norn_ir::canonical::{JsonValue as ExactJson, parse_json_tokens};
-use norn_ui_checker::check_artifact_set_with_receipt;
 
 use super::{
     AbiError, ArtifactEnvelope, CHECK_FORMAT, ContextInput, Diagnostic, EntityArtifactSetContext,

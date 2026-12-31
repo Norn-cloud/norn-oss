@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 #[cfg(feature = "native")]
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::cell_host::{JsonObject, LinkMarkingsLookup, ObjectTypeName};
@@ -33,9 +35,139 @@ use crate::read::{HostReader, PendingTimer};
 use crate::store::StoreOptions;
 use crate::store::{
     At, CommitBatch, CommitOutcome, Consumption, EffectRow, FactWriteRow, GuardedError, HostStore,
-    InstalledDefinitionInput, InstalledDefinitionSet, LinkChange, MAIN_WORLD, MarkingReveal,
-    OutboxCommand, SystemWrite, TimerEntry,
+    InstalledDefinitionInput, InstalledDefinitionSet, KeptValues, LinkChange, MAIN_WORLD,
+    MarkingReveal, OutboxCommand, SystemWrite, TimerEntry,
 };
+
+use helpers::Publication;
+
+pub(crate) struct VerifiedSubmission {
+    base: u64,
+    submitted: Box<CommitBatch>,
+    versions: CommitVersions,
+    keeps: Option<KeptValues>,
+}
+
+impl VerifiedSubmission {
+    fn bind<E, C, I>(
+        checked: Checked<'_, E, C, I>,
+        batch: &CommitBatch,
+        base: u64,
+    ) -> Result<Self, CellError> {
+        if lower_writes(checked.proposal()) != batch.writes {
+            return Err(CellError::DefinitionSnapshotConflict);
+        }
+        Ok(Self {
+            base,
+            submitted: Box::new(batch.clone()),
+            versions: checked.into_versions(),
+            keeps: None,
+        })
+    }
+
+    const fn admitted_by(mut self, admission: &Publication<'_>) -> Self {
+        self.keeps = match admission {
+            Publication::Standard => None,
+            Publication::V2(admitted) => Some(KeptValues::of_action(admitted)),
+        };
+        self
+    }
+
+    pub(crate) const fn keeps(&self) -> Option<KeptValues> {
+        self.keeps
+    }
+
+    pub(crate) fn event(
+        checked: Checked<'_, Value, (), ()>,
+        batch: &CommitBatch,
+        base: u64,
+    ) -> Result<Self, CellError> {
+        let expected = CommitBatch {
+            scope: batch.scope.clone(),
+            world: MAIN_WORLD.to_owned(),
+            logical_time: batch.logical_time,
+            events: checked.proposal().events.clone(),
+            ..CommitBatch::default()
+        };
+        if batch != &expected {
+            return Err(CellError::DefinitionSnapshotConflict);
+        }
+        Self::bind(checked, batch, base)
+    }
+
+    pub(crate) fn validate(&self, batch: &CommitBatch, base: u64) -> Result<(), CellError> {
+        let fresh = crate::store::decision::fresh(self.base, base);
+        if !matches!(fresh, crate::store::decision::Route::Stage) || *self.submitted != *batch {
+            return Err(CellError::DefinitionSnapshotConflict);
+        }
+        Ok(())
+    }
+
+    fn resolve_deletes<S: SqlEngine>(
+        mut self,
+        view: &HostReader<'_, S>,
+        batch: &CommitBatch,
+    ) -> Result<Self, CellError> {
+        if self.versions.written.len() != batch.writes.len() {
+            return Err(CellError::DefinitionSnapshotConflict);
+        }
+        for (write, expected) in batch.writes.iter().zip(&mut self.versions.written) {
+            let FactWriteRow::Delete { object_type, key } = write else {
+                continue;
+            };
+            let concrete = match view.root_row(&batch.world, object_type, key)? {
+                Some((ty, _, _)) if view.model().is_a(&ty, object_type) => ty,
+                Some(_) => return Err(CellError::DefinitionSnapshotConflict),
+                None => view.deleted_type(
+                    &batch.world,
+                    None,
+                    object_type,
+                    key,
+                    expected.version.0.saturating_sub(1),
+                    expected.version.0,
+                )?,
+            };
+            expected.key.object_type = ObjectTypeName(concrete);
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn check_receipt(&self, body: &crate::store::ReceiptBody) -> Result<(), CellError> {
+        if self.versions.written != written_versions(body)
+            || self.versions.linked != written_link_versions(body)
+        {
+            return Err(CellError::DefinitionSnapshotConflict);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_written_version(&mut self, version: norn_kernel::WrittenVersion) {
+        self.versions.written.push(version);
+    }
+
+    pub(crate) fn versions(&self) -> CommitVersions {
+        self.versions.clone()
+    }
+}
+
+fn lower_writes<E, C, I>(commit: &CellCommit<E, C, I>) -> Vec<FactWriteRow> {
+    commit
+        .writes
+        .iter()
+        .map(|w| {
+            let (object_type, key) = (w.key.object_type.as_str().to_owned(), w.key.key.clone());
+            match &w.mutation {
+                FactMutation::Put { values } => FactWriteRow::Put {
+                    object_type,
+                    key,
+                    values: values.clone(),
+                },
+                FactMutation::Delete => FactWriteRow::Delete { object_type, key },
+            }
+        })
+        .collect()
+}
 
 const fn at<'a>(scope: &'a str, world: &'a str, logical_time: u64) -> At<'a> {
     At {
@@ -59,6 +191,7 @@ pub struct SqliteCell<E, C, I, S: SqlEngine = DefaultEngine> {
     pub(crate) store: HostStore<S>,
     pub(crate) scope: String,
     now: LogicalTime,
+    reached: Arc<AtomicU64>,
     responder: Responder<C, I>,
     published: Vec<CommitReceipt>,
     attached: Vec<Value>,
@@ -90,6 +223,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             store,
             scope,
             now,
+            reached: Arc::new(AtomicU64::new(now.as_millis())),
             responder: Box::new(responder),
             published: Vec::new(),
             attached: Vec::new(),
@@ -119,6 +253,11 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             now.as_millis(),
             self.now.as_millis(),
         ));
+        self.reached.store(self.now.as_millis(), Ordering::SeqCst);
+    }
+    #[must_use]
+    pub fn reached(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.reached)
     }
     #[must_use]
     pub fn published(&self) -> &[CommitReceipt] {
@@ -130,6 +269,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             store: self.store,
             scope: self.scope,
             now: self.now,
+            reached: self.reached,
             responder: self.responder,
             published: self.published,
             attached: self.attached,
@@ -255,6 +395,14 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             ..opened.clone()
         };
         self.record_privacy_event(&key, opened.ledger_event()?)
+    }
+
+    pub fn record_emergency_access(
+        &mut self,
+        entry: &crate::store::EmergencyAccess,
+    ) -> Result<CommitOutcome, CellError> {
+        let (_, head) = self.store.read().ledger_tail()?;
+        self.record_privacy_event(&format!("emergency-access:{head}"), entry.ledger_event()?)
     }
 
     pub fn record_refused_acceptance(
@@ -689,21 +837,7 @@ impl<E: Serialize, C: Serialize, I: Serialize, S: SqlEngine> SqliteCell<E, C, I,
         reason = "lowers CommitBatch writes, links, effects and lineage together"
     )]
     fn batch(&self, commit: &CellCommit<E, C, I>) -> Result<CommitBatch, CellError> {
-        let writes: Vec<_> = commit
-            .writes
-            .iter()
-            .map(|w| {
-                let (object_type, key) = (w.key.object_type.as_str().to_owned(), w.key.key.clone());
-                match &w.mutation {
-                    FactMutation::Put { values } => FactWriteRow::Put {
-                        object_type,
-                        key,
-                        values: values.clone(),
-                    },
-                    FactMutation::Delete => FactWriteRow::Delete { object_type, key },
-                }
-            })
-            .collect();
+        let writes = lower_writes(commit);
         let effects: Vec<_> = commit
             .effects
             .iter()
@@ -937,14 +1071,20 @@ where
     fn normalize_commit_values(
         &self,
         commit: &mut CellCommit<E, C, I>,
+        admission: &Publication<'_>,
     ) -> Result<(), CommitError<CellError>> {
         let catalog = self.store.model().type_catalog();
+        let normalize = |object_type: &ObjectTypeName, values: &_| match admission {
+            Publication::Standard => catalog.effective_object_values(object_type, values),
+            Publication::V2(_) => catalog
+                .normalized_object_values(object_type, values)
+                .map(|(values, _)| values),
+        };
         let normalized = commit
             .writes
             .iter()
             .map(|w| match &w.mutation {
-                FactMutation::Put { values } => catalog
-                    .effective_object_values(&w.key.object_type, values)
+                FactMutation::Put { values } => normalize(&w.key.object_type, values)
                     .map(Some)
                     .map_err(|e| CommitError::EffectiveValues {
                         key: w.key.clone(),
@@ -984,8 +1124,8 @@ where
             references,
             property_reads,
             write_lineage,
-            cleared_link_markings,
             action_call_markings,
+            result_sources,
             admission,
         } = options;
         check_commit_identifiers(&commit)?;
@@ -1001,7 +1141,7 @@ where
             })
             .transpose()
             .map_err(CommitError::Host)?;
-        let normalization_error = match self.normalize_commit_values(&mut commit) {
+        let normalization_error = match self.normalize_commit_values(&mut commit, &admission) {
             Ok(()) => None,
             Err(error) if quantity.is_some() => Some(error),
             Err(error) => return Err(error),
@@ -1037,6 +1177,7 @@ where
             .retain(|r| !property_reads.iter().any(|(src, _)| src == r));
         batch.marking_derived_properties = derived.to_vec();
         batch.marking_action_call_labels = action_call_markings;
+        batch.result_sources = result_sources;
         if let Some((request, key)) = quantity {
             batch.quantity = Some(crate::store::QuantityBatch(request.to_vec()));
             batch.idempotency_key = Some(key.to_owned());
@@ -1053,7 +1194,7 @@ where
                 )));
             }
             crate::link_guard::check_commit_link_slots(reader, &commit)?;
-            if let Some(admitted) = admission {
+            if let Publication::V2(admitted) = admission {
                 v2_commit::hold_claim_fences(reader, &commit, admitted.fences())?;
                 admitted.check_publication(&commit, |key| {
                     version_of(reader, key).map_err(CommitError::Host)
@@ -1061,10 +1202,9 @@ where
             }
             let model = reader.model();
             let catalog = model.action_catalog();
-            let (seal, versions) = Proposed::new(&commit)
+            let checked = Proposed::new(&commit)
                 .authorize(owned_rows, stamp)?
-                .check(&CommitModel::new(&catalog), &GuardView(reader))
-                .map(Checked::seal)?;
+                .check(&CommitModel::new(&catalog), &GuardView(reader))?;
             crate::function_receipt::check_consumption(
                 reader,
                 &commit,
@@ -1083,14 +1223,18 @@ where
                     )));
                 }
             }
-            Ok((seal, versions))
+            let base = reader.head_commit_seq().map_err(CommitError::Host)?;
+            VerifiedSubmission::bind(checked, &batch, base)
+                .and_then(|proof| proof.resolve_deletes(reader, &batch))
+                .map(|proof| proof.admitted_by(&admission))
+                .map_err(CommitError::Host)
         };
         match self.store.commit_guarded_submitted_with_fence(
             &batch,
             submitted.as_ref(),
             settling.as_ref(),
             quantity_auto_fence,
-            crate::link_lineage::HostLinkContext::new(cleared_link_markings, &commit.link_reads),
+            &commit.link_reads,
             guard,
             &mut |_| Ok(()),
         ) {
@@ -1125,7 +1269,7 @@ where
             &str,
             norn_kernel::QuantityFenceMode,
         )>,
-        admission: Option<&norn_kernel::action_commit::v2_commit::V2Admitted>,
+        admission: Publication<'_>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         if proof.is_some_and(|p| !p.validates(&commit)) {
             return Err(CommitError::ObservationAuthorization);
@@ -1323,6 +1467,16 @@ where
         crate::link_lineage::link_markings_for_key(&self.store.read(), key)
             .map(|m| m.map_or(LinkMarkingsLookup::Unavailable, LinkMarkingsLookup::Known))
     }
+    fn stores_link_markings(&self, key: &LinkKey) -> Result<bool, CellError> {
+        self.store.read().stores_link_markings(
+            MAIN_WORLD,
+            key.source.object_type.as_str(),
+            &key.link,
+        )
+    }
+    fn refuses_for_good(&self, error: &CellError) -> bool {
+        error.refuses_for_good()
+    }
 
     fn commit(
         &mut self,
@@ -1341,7 +1495,7 @@ where
             None,
             Some(&proof),
             quantity.map(|(r, k)| (r, k, norn_kernel::QuantityFenceMode::Explicit)),
-            None,
+            Publication::Standard,
         )
     }
     fn commit_action_quantity(
@@ -1364,7 +1518,7 @@ where
             Some(proof),
             references.as_ref(),
             quantity.map(|(r, k)| (r, k, norn_kernel::QuantityFenceMode::Explicit)),
-            None,
+            Publication::Standard,
         )
     }
     fn commit_action_with_quantity_mode(
@@ -1378,7 +1532,13 @@ where
             norn_kernel::QuantityFenceMode,
         )>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        self.commit_action_with_proofs(commit, stamp, references.as_ref(), quantity, None)
+        self.commit_action_with_proofs(
+            commit,
+            stamp,
+            references.as_ref(),
+            quantity,
+            Publication::Standard,
+        )
     }
     fn commit_v2(
         &mut self,
@@ -1392,7 +1552,13 @@ where
             norn_kernel::QuantityFenceMode,
         )>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        self.commit_action_with_proofs(commit, stamp, references.as_ref(), quantity, Some(admitted))
+        self.commit_action_with_proofs(
+            commit,
+            stamp,
+            references.as_ref(),
+            quantity,
+            Publication::V2(admitted),
+        )
     }
     fn commit_v2_owned_rows(
         &mut self,
@@ -1407,7 +1573,7 @@ where
         let quantity = proof.quantity().map(|(r, k)| (r.clone(), k.to_owned()));
         let mut opts = CommitOptions::for_owned_rows(proof, quantity.as_ref());
         opts.apply_reference_proof(references.as_ref(), self.store.model());
-        opts.admission = Some(admitted);
+        opts.admission = Publication::V2(admitted);
         self.commit_admitted(commit, opts)
     }
     fn commit_owned_rows(

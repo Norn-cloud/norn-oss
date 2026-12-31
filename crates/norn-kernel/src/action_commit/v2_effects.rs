@@ -4,7 +4,7 @@ use norn_checker::ifc::v2::admission::ActionFlows;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::DeclassifyGuard;
 use norn_checker::v2_ext::law_flow::{Writes, Written};
-use norn_core::{AdmittedCore, CoreEnv, Date, SettingVersion, Settings, Value};
+use norn_core::{AdmittedCore, CoreEnv, Date, SettingVersion, Settings, Value, utc_day};
 use norn_ir::quantity_ledger::{
     LedgerParameterValue, QUANTITY_CELL_VERSION, QuantityOperation, QuantityRequest,
 };
@@ -31,7 +31,7 @@ use super::super::v2_labels::{HostSnapshot, LabelRefusal, instantiate};
 use super::bind::{Clearance, Gate};
 use super::rules::{Rule, Snapshot, V2Policy, V2Setting, View, admit, liveness_path};
 use super::values::{decode, runtime};
-use norn_core::persisted::{core, parse_instant_nanos};
+use norn_core::persisted::core;
 
 #[path = "v2_effects_clauses.rs"]
 mod clauses;
@@ -47,7 +47,6 @@ const NOW: &str = "__norn_now";
 const TODAY: &str = "__norn_today";
 const MILLIS_PER_DAY: u64 = 86_400_000;
 const NANOS_PER_MILLI: i128 = 1_000_000;
-const NANOS_PER_DAY: i128 = 86_400_000_000_000;
 const MAX_LINK_TARGETS: usize = 64;
 const MAX_LINK_KEY_BYTES: u64 = 4_096;
 pub(super) const MAX_PREDICATE_BYTES: u64 = 1 << 20;
@@ -936,21 +935,8 @@ pub(crate) fn today<X>(millis: u64) -> Result<Date, Refused<X>> {
         .ok_or_else(|| unwired("the turn date is out of range"))
 }
 
-fn utc_date(text: &str) -> Option<Date> {
-    if let Some(date) = Date::parse(text) {
-        return Some(date);
-    }
-    let days = i64::try_from(parse_instant_nanos(text)?.div_euclid(NANOS_PER_DAY)).ok()?;
-    let (year, month, day) = norn_ir::calendar::civil_from_days(days)?;
-    Date::new(
-        u16::try_from(year).ok()?,
-        u8::try_from(month).ok()?,
-        u8::try_from(day).ok()?,
-    )
-}
-
 pub(super) fn setting_version(root: SettingRoot) -> Result<(String, V2Setting), String> {
-    let date = |text: &str| utc_date(text).ok_or_else(|| format!("{text} is not a date"));
+    let date = |text: &str| utc_day(text).ok_or_else(|| format!("{text} is not a date"));
     let to = root.effective_to.as_deref().map(date).transpose()?;
     Ok((
         root.setting_key,

@@ -48,6 +48,7 @@ pub struct LocalActor {
     pub represents: Option<norn_ir::entitlement::ObjectRef>,
     pub attributes: BTreeMap<String, AttrValue>,
     pub auth_method: Option<String>,
+    pub responsible: Option<String>,
     pub verified: bool,
 }
 
@@ -61,6 +62,7 @@ impl LocalActor {
             represents: None,
             attributes: BTreeMap::new(),
             auth_method: None,
+            responsible: None,
             verified: false,
         }
     }
@@ -91,6 +93,7 @@ impl LocalActor {
             represents: None,
             attributes: BTreeMap::new(),
             auth_method: None,
+            responsible: None,
             verified: false,
         }
     }
@@ -133,6 +136,7 @@ impl LocalActor {
             represents: None,
             attributes: principal.attributes.clone(),
             auth_method: Some(principal.auth_method.clone()),
+            responsible: principal.responsible_person.clone(),
             verified: true,
         }
     }
@@ -142,7 +146,7 @@ impl LocalActor {
         !matches!(self.user_id.trim(), "" | "*")
             && !is_reserved_principal(&self.user_id)
             && match self.actor_kind {
-                ActorKind::User => true,
+                ActorKind::User => self.responsible.is_none(),
                 ActorKind::Service => {
                     let method = self.auth_method.as_deref();
                     (matches!(method, Some("api_key" | LEGACY_STATIC_KEY_AUTH_METHOD))
@@ -178,10 +182,47 @@ impl LocalActor {
 struct ActiveCaller {
     actor: LocalActor,
     internal_timer: bool,
+    admission: Option<crate::host::Admission>,
 }
 
 thread_local! {
+    static STARTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ACTIVE_ACTOR: RefCell<Option<ActiveCaller>> = const { RefCell::new(None) };
+    static ADMITTED: RefCell<Option<Admitted>> = const { RefCell::new(None) };
+}
+
+type Admitted = (LocalActor, crate::host::Admission);
+
+pub(crate) struct AdmittedRequest(Option<Admitted>);
+
+impl Drop for AdmittedRequest {
+    fn drop(&mut self) {
+        ADMITTED.set(self.0.take());
+    }
+}
+
+pub(crate) fn admitted_request<E>(
+    actor: Option<&LocalActor>,
+    check: impl FnOnce() -> Result<(), E>,
+) -> Result<AdmittedRequest, E> {
+    let admitted = with_actor(actor, || {
+        check()?;
+        Ok(ACTIVE_ACTOR.with(|slot| {
+            let caller = slot.borrow();
+            let caller = caller.as_ref()?;
+            Some((caller.actor.clone(), caller.admission.clone()?))
+        }))
+    })?;
+    Ok(AdmittedRequest(ADMITTED.replace(admitted)))
+}
+
+fn admission_of(actor: &LocalActor) -> Option<crate::host::Admission> {
+    ADMITTED.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|(admitted, _)| admitted == actor)
+            .map(|(_, admission)| admission.clone())
+    })
 }
 
 struct ActorGuard(Option<ActiveCaller>);
@@ -192,10 +233,54 @@ impl Drop for ActorGuard {
     }
 }
 
+struct StartingGuard(bool);
+
+impl Drop for StartingGuard {
+    fn drop(&mut self) {
+        STARTING.with(|slot| slot.set(self.0));
+    }
+}
+
+pub(crate) fn at_startup<T>(run: impl FnOnce() -> T) -> T {
+    let _guard = StartingGuard(STARTING.with(|slot| slot.replace(true)));
+    run()
+}
+
+pub(crate) fn is_starting() -> bool {
+    STARTING.with(std::cell::Cell::get)
+}
+
+pub(crate) fn has_person() -> bool {
+    !is_starting()
+        && ACTIVE_ACTOR.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|caller| !caller.internal_timer)
+        })
+}
+
+pub(crate) fn person_to_admit(admission: Option<&crate::host::Admission>) -> Option<LocalActor> {
+    ACTIVE_ACTOR.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|caller| admission.is_none() || caller.admission.as_ref() != admission)
+            .map(|caller| caller.actor.clone())
+    })
+}
+
+pub(crate) fn remember_admission(admission: crate::host::Admission) {
+    ACTIVE_ACTOR.with(|slot| {
+        if let Some(caller) = slot.borrow_mut().as_mut() {
+            caller.admission = Some(admission);
+        }
+    });
+}
+
 pub fn with_actor<T>(actor: Option<&LocalActor>, run: impl FnOnce() -> T) -> T {
     let next = actor.map(|caller| ActiveCaller {
         actor: caller.clone(),
         internal_timer: false,
+        admission: admission_of(caller),
     });
     let previous = ACTIVE_ACTOR.with(|slot| slot.borrow_mut().replace_if(next));
     let _guard = ActorGuard(previous);
@@ -206,6 +291,7 @@ fn with_internal_timer_actor<T>(run: impl FnOnce() -> T) -> T {
     let timer = ActiveCaller {
         actor: LocalActor::new(TIMER_PRINCIPAL, vec![TIMER_ROLE.to_owned()]),
         internal_timer: true,
+        admission: None,
     };
     let previous = ACTIVE_ACTOR.with(|slot| slot.borrow_mut().replace_if(Some(timer)));
     let _guard = ActorGuard(previous);
@@ -1122,6 +1208,7 @@ mod caller_kind_tests {
         let caller = ActiveCaller {
             actor,
             internal_timer: false,
+            admission: None,
         };
         assert_eq!(action_read_caller(&caller).actor_kind, "service");
     }
@@ -1144,6 +1231,7 @@ mod caller_kind_tests {
         let caller = ActiveCaller {
             actor: LocalActor::new("service:norn.timer", vec!["norn.timer".to_owned()]),
             internal_timer: true,
+            admission: None,
         };
         assert_eq!(action_read_caller(&caller).actor_kind, "service");
     }

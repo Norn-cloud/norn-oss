@@ -4,6 +4,33 @@ use rivetkit::client::{Client, ClientConfig};
 use std::sync::Arc;
 use tokio::task::JoinHandle;
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "integration test isolates process-global access configuration in a child test binary"
+)]
+pub(super) fn ran_in_child() -> Result<bool> {
+    let thread = std::thread::current();
+    let name = thread
+        .name()
+        .filter(|name| name.contains("::"))
+        .ok_or_else(|| anyhow::anyhow!("missing suite test name"))?;
+    let args = ["--exact", name];
+    if std::env::args_os().skip(1).eq(args) {
+        return Ok(false);
+    }
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args(args)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    anyhow::ensure!(
+        output.status.success() && stdout.contains("1 passed"),
+        "isolated {name} did not run and pass ({}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+    Ok(true)
+}
+
 pub(super) async fn install(
     app: axum::Router,
     services: StorageServices,

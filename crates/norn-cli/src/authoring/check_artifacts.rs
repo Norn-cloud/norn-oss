@@ -144,7 +144,7 @@ pub(crate) fn execute_check_artifacts(
     }
 }
 
-fn format_run(run: CheckRun, format: Option<CheckFormat>) -> CheckRun {
+pub(super) fn format_run(run: CheckRun, format: Option<CheckFormat>) -> CheckRun {
     match format {
         Some(format) => render_run(run, format).into(),
         None => run,
@@ -194,12 +194,15 @@ fn check_artifacts(
     let mut requested_base = req.base.to_vec();
     if candidates.holds_its_base() {
         project.foundation = FoundationPolicy::Disabled;
+        if project.manifest_policy.anchoring == base_packs::AnchoringPolicy::DefaultStrict {
+            project.manifest_policy.anchoring = base_packs::AnchoringPolicy::Unset;
+        }
         for packs in [&mut project.base_packs, &mut requested_base] {
             packs.retain(|path| !base_packs::is_foundation_alias(path));
         }
     }
     let foundation = project.foundation.is_enabled();
-    let strict_anchoring = project.anchoring.is_strict();
+    let manifest_policy = project.manifest_policy;
     let has_manifest_base_packs = !project.base_packs.is_empty();
     let manifest_base_packs = if has_manifest_base_packs {
         base_packs::expand_foundation_base(foundation, &project.base_packs)
@@ -226,7 +229,7 @@ fn check_artifacts(
                 policy: &policy,
                 format,
                 scope: &scope,
-                strict_anchoring,
+                manifest_policy,
                 manifest_hash: project.manifest_hash.as_deref(),
                 context,
             }
@@ -248,7 +251,7 @@ fn check_artifacts(
             app_root: project.app_root.as_deref(),
             manifest_base_packs: &manifest_base_packs,
             base: &effective_base,
-            policy: policy.with_manifest(strict_anchoring),
+            policy: policy.with_manifest(manifest_policy),
             relationship_reachability: project.relationship_reachability.as_ref(),
             format,
             legacy_input,
@@ -389,7 +392,7 @@ struct RawInputs<'a> {
     policy: &'a CheckPolicy,
     format: CheckFormat,
     scope: &'a CheckScope,
-    strict_anchoring: bool,
+    manifest_policy: base_packs::ManifestPolicy,
     manifest_hash: Option<&'a str>,
     context: &'a str,
 }
@@ -426,7 +429,7 @@ impl RawInputs<'_> {
                 self.policy,
                 self.format,
                 self.scope,
-                self.strict_anchoring,
+                self.manifest_policy,
                 self.manifest_hash,
                 req.scope.org,
                 req.scope.env,
@@ -464,23 +467,6 @@ fn load_candidates(
 }
 
 #[derive(Clone, Copy, Default)]
-enum AnchoringPolicy {
-    #[default]
-    Standard,
-    Strict,
-}
-
-impl AnchoringPolicy {
-    const fn from_flag(strict: bool) -> Self {
-        if strict { Self::Strict } else { Self::Standard }
-    }
-
-    const fn is_strict(self) -> bool {
-        matches!(self, Self::Strict)
-    }
-}
-
-#[derive(Clone, Copy, Default)]
 enum FoundationPolicy {
     #[default]
     Disabled,
@@ -504,7 +490,7 @@ impl FoundationPolicy {
 #[derive(Default)]
 struct ProjectCheckOptions {
     scope: CheckScope,
-    anchoring: AnchoringPolicy,
+    manifest_policy: base_packs::ManifestPolicy,
     foundation: FoundationPolicy,
     base_packs: Vec<PathBuf>,
     app_root: Option<Arc<TrustedDir>>,
@@ -534,10 +520,7 @@ fn read_project_options(
     let scope = want_project_scope
         .then(|| super::parse_norn_scope(&parsed))
         .flatten();
-    let anchoring = AnchoringPolicy::from_flag(base_packs::parse_manifest_strict_anchoring(
-        &parsed,
-        &manifest_display,
-    )?);
+    let manifest_policy = base_packs::parse_manifest_policy(&parsed, &manifest_display)?;
     let foundation = FoundationPolicy::from_flag(base_packs::parse_manifest_foundation(
         &parsed,
         &manifest_display,
@@ -547,7 +530,7 @@ fn read_project_options(
         super::relationship_reachability::Policy::from_manifest(&parsed)?;
     Ok(ProjectCheckOptions {
         scope,
-        anchoring,
+        manifest_policy,
         foundation,
         base_packs,
         app_root: Some(root_arc),

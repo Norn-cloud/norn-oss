@@ -1,4 +1,4 @@
-import { LIVE_CHANGES_PROTOCOL } from "@norn/sdk/legacy/live"
+import { LIVE_CHANGES_PROTOCOL } from "@norn/sdk/live"
 import { followStudio, type LiveScope, type VisibleRead } from "../exact/studio-live-stream.ts"
 import { embeddingPin } from "../exact/lookup.ts"
 import type { LiveGrant } from "./live-gateway.ts"

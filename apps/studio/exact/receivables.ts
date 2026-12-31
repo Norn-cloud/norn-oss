@@ -47,7 +47,7 @@ function statementVersion(credit: Row) {
   return "v" + version
 }
 
-export function evidenceLabel(credit: Row) {
+function evidenceLabel(credit: Row) {
   return [text(credit,"source_system"), text(credit,"source_ref"), statementVersion(credit)].join(" · ")
 }
 

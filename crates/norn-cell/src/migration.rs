@@ -1,5 +1,6 @@
 pub(crate) mod v2_laws;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -12,10 +13,11 @@ use norn_projections::sqlite_ddl::{
 };
 use norn_projections::{ObjectTable, PropertyColumn, ValueEncoding};
 
-use crate::engine::{SqlEngine, SqlValue, SqlValueRef, params, params_ref};
+use crate::engine::{SqlEngine, SqlRow, SqlValue, SqlValueRef, params, params_ref};
 use crate::error::CellError;
 use crate::model::Model;
-use crate::system::{META, VERSIONS};
+use crate::store::EarlierMarkings;
+use crate::system::{DEFINITION_VERSION, META, VERSIONS};
 
 const PROPERTY_COLUMNS_KEY: &str = "property_columns";
 pub(crate) const MAX_LAW_CHECKED_OBJECTS: u64 = 10_000;
@@ -103,14 +105,16 @@ pub(crate) fn installed_column_default<E: SqlEngine>(
     ) {
         return Ok(None);
     }
+    Ok(column_default(column, literal.as_deref()))
+}
+
+pub(crate) fn column_default(column: &PropertyColumn, literal: Option<&str>) -> Option<SqlValue> {
     let Some(text) = literal else {
-        return Ok(Some(SqlValue::Null));
+        return Some(SqlValue::Null);
     };
-    if column.column.is_none() {
-        return Ok(None);
-    }
-    let default = match column.encoding {
-        ValueEncoding::Boolean => match text.as_str() {
+    column.column.as_ref()?;
+    match column.encoding {
+        ValueEncoding::Boolean => match text {
             "0" => Some(SqlValue::Integer(0)),
             "1" => Some(SqlValue::Integer(1)),
             _ => None,
@@ -124,13 +128,18 @@ pub(crate) fn installed_column_default<E: SqlEngine>(
             .strip_prefix('\'')
             .and_then(|quoted| quoted.strip_suffix('\''))
             .map(|body| body.replace("''", "'"))
-            .filter(|body| format!("'{}'", body.replace('\'', "''")) == text)
+            .filter(|body| text_literal(body).is_some_and(|written| written == text))
             .map(SqlValue::Text),
-    };
-    Ok(default)
+    }
 }
 
-fn migration_default(prop: &EffectiveProperty) -> Result<Option<RuntimeValue>, CellError> {
+pub(crate) fn text_literal(text: &str) -> Option<String> {
+    (!text.contains('\0')).then(|| format!("'{}'", text.replace('\'', "''")))
+}
+
+pub(crate) fn migration_default(
+    prop: &EffectiveProperty,
+) -> Result<Option<RuntimeValue>, CellError> {
     let Some(literal) = prop.default() else {
         return Ok(None);
     };
@@ -152,23 +161,46 @@ fn sql_default_literal(
     let encoded = property_codec::encode(column.kind, &value).map_err(|_codec_error| {
         refused(format!("unencodable default for `{}`", prop.id.as_str()))
     })?;
-    match encoded {
-        EncodedValue::Integer(value) => Ok(Some(value.to_string())),
-        EncodedValue::Text(text) if !text.contains('\0') => {
-            Ok(Some(format!("'{}'", text.replace('\'', "''"))))
-        }
-        EncodedValue::Null | EncodedValue::Text(_) => Err(refused(format!(
-            "invalid SQL default for `{}`",
-            prop.id.as_str()
-        ))),
+    let literal = match encoded {
+        EncodedValue::Integer(value) => Some(value.to_string()),
+        EncodedValue::Text(text) => text_literal(&text),
+        EncodedValue::Null => None,
+    };
+    literal
+        .map(Some)
+        .ok_or_else(|| refused(format!("invalid SQL default for `{}`", prop.id.as_str())))
+}
+
+pub(crate) trait AddedDefaults {
+    fn literal(
+        &self,
+        field: (&ObjectTable, &PropertyColumn, &EffectiveProperty),
+        candidate: &Model,
+        defined: Option<String>,
+        has_rows: &dyn Fn() -> Result<bool, CellError>,
+    ) -> Result<Option<String>, CellError>;
+}
+
+#[derive(Debug)]
+pub(crate) struct AsDefined;
+
+impl AddedDefaults for AsDefined {
+    fn literal(
+        &self,
+        _: (&ObjectTable, &PropertyColumn, &EffectiveProperty),
+        _: &Model,
+        defined: Option<String>,
+        _: &dyn Fn() -> Result<bool, CellError>,
+    ) -> Result<Option<String>, CellError> {
+        Ok(defined)
     }
 }
 
 #[derive(Clone, Copy)]
 enum ColumnPass<'a> {
     Preflight(&'a Model),
-    RetainedBackfill,
-    Apply,
+    Repeated,
+    Apply(&'a Model, &'a dyn AddedDefaults),
 }
 
 fn missing_required(ty: &str, name: &str) -> CellError {
@@ -258,11 +290,15 @@ fn check_or_apply_columns(
             continue;
         }
         let physical = next.column.as_deref();
-        let default = physical
-            .and_then(|_| props.iter().find(|p| p.id == next.property))
+        let property = physical.and_then(|_| props.iter().find(|p| p.id == next.property));
+        let mut default = property
             .map(|p| sql_default_literal(p, next))
             .transpose()?
             .flatten();
+        #[cfg(all(test, feature = "native"))]
+        if crate::test_door::earlier_column_defaults() {
+            default = property.and_then(|p| crate::added_fields::earlier_literal(p, next.encoding));
+        }
         if matches!(pass, ColumnPass::Preflight(_))
             && !next.nullable
             && default.is_none()
@@ -270,7 +306,12 @@ fn check_or_apply_columns(
         {
             return Err(missing_required(ty, name));
         }
-        if let (ColumnPass::Apply, Some(column_name)) = (pass, physical) {
+        if let (ColumnPass::Apply(candidate, added), Some(column_name)) = (pass, physical) {
+            if let Some(property) = property {
+                default = added.literal((target, next, property), candidate, default, &|| {
+                    table_has_rows(engine, table)
+                })?;
+            }
             let mut ddl = format!(
                 "ALTER TABLE {} ADD COLUMN {} {}",
                 quote_identifier(table),
@@ -356,30 +397,42 @@ fn check_surviving_lineage(previous: &Model, candidate: &Model) -> Result<(), Ce
     Ok(())
 }
 
+pub(crate) type StorageChains = BTreeMap<String, Option<Vec<String>>>;
+
+pub(crate) fn storage_chains(
+    object_types: &[ObjectTypeDef],
+    wanted: impl Fn(&str) -> bool,
+) -> StorageChains {
+    let mut found = StorageChains::new();
+    if !object_types.iter().any(|def| wanted(def.name.as_str())) {
+        return found;
+    }
+    let catalog = norn_kernel::TypeCatalog::new(object_types);
+    for def in object_types.iter().filter(|def| wanted(def.name.as_str())) {
+        found
+            .entry(def.name.as_str().to_owned())
+            .or_insert_with(|| catalog.storage_chain(&def.name));
+    }
+    found
+}
+
 fn check_snapshot_historical_roots<E: SqlEngine>(
     engine: &E,
-    object_types: &[ObjectTypeDef],
+    chains: &StorageChains,
     added_roots: &BTreeMap<&str, &str>,
     worlds: &[String],
     used_roots: &mut BTreeMap<String, bool>,
 ) -> Result<(), CellError> {
-    if !object_types
-        .iter()
-        .any(|def| added_roots.contains_key(def.name.as_str()))
-    {
-        return Ok(());
-    }
-    let catalog = norn_kernel::TypeCatalog::new(object_types);
     for (&name, &candidate_root) in added_roots {
-        let Some(def) = object_types.iter().find(|def| def.name.as_str() == name) else {
+        let Some(chain) = chains.get(name) else {
             continue;
         };
-        let chain = catalog.storage_chain(&def.name).ok_or_else(|| {
+        let chain = chain.as_ref().ok_or_else(|| {
             refused(format!(
                 "cannot verify historical storage root of object type `{name}`"
             ))
         })?;
-        let old_root = crate::history_selection::storage_root(name, &chain).ok_or_else(|| {
+        let old_root = crate::history_selection::storage_root(name, chain).ok_or_else(|| {
             refused(format!(
                 "cannot verify historical storage root of object type `{name}`"
             ))
@@ -437,10 +490,33 @@ fn load_installed_object_types<E: SqlEngine>(
     Ok(install.model.object_types)
 }
 
+fn installed_layouts<E: SqlEngine>(engine: &E) -> Result<Vec<(u64, u64, String)>, CellError> {
+    let newest = crate::export_journal::head_hash(engine)?.map_or(0, |(commit_seq, _)| commit_seq);
+    let newest = crate::read::to_i64(newest, "commit_seq")?;
+    engine
+        .query(
+            &format!(
+                r#"SELECT "version", "commit_seq", "ddl_hash" FROM "{DEFINITION_VERSION}" ORDER BY "version""#
+            ),
+            params![],
+        )?
+        .into_iter()
+        .map(SqlRow)
+        .map(|row| {
+            let commit_seq =
+                crate::history_selection::decode_high_water(Some(row.get(1)?), newest)
+                    .ok_or(CellError::OutOfRange("definitions commit_seq"))?;
+            let version = crate::read::to_u64(row.get(0)?, "definitions version")?;
+            Ok((version, commit_seq, row.get(2)?))
+        })
+        .collect()
+}
+
 fn check_reintroduced_roots<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
+    earlier: &RefCell<EarlierMarkings>,
 ) -> Result<(), CellError> {
     let mut added_roots = BTreeMap::new();
     for cand in candidate.object_types() {
@@ -484,36 +560,36 @@ fn check_reintroduced_roots<E: SqlEngine>(
     let mut seen_ddl_hashes = BTreeSet::new();
     seen_ddl_hashes.insert(previous.ddl_hash().to_owned());
     let mut saw_commit_one = false;
-    for installed in
-        crate::read::HostReader::new(engine, previous).installed_definition_versions()?
-    {
-        if installed.commit_seq == 1 {
+    let wanted = |name: &str| added_roots.contains_key(name);
+    let _active = crate::store::last_version(engine, previous, earlier)?;
+    for (version, commit_seq, ddl_hash) in installed_layouts(engine)? {
+        if commit_seq == 1 {
             saw_commit_one = true;
         }
-        if !seen_ddl_hashes.insert(installed.ddl_hash) {
+        if !seen_ddl_hashes.insert(ddl_hash) {
             continue;
         }
-        let object_types = load_installed_object_types(engine, installed.commit_seq)?;
-        check_snapshot_historical_roots(
-            engine,
-            &object_types,
-            &added_roots,
-            &worlds,
-            &mut used_roots,
-        )?;
+        let kept = earlier
+            .borrow()
+            .storage_chains((version, commit_seq), added_roots.keys().copied());
+        let chains = if let Some(kept) = kept {
+            kept
+        } else {
+            storage_chains(&load_installed_object_types(engine, commit_seq)?, wanted)
+        };
+        check_snapshot_historical_roots(engine, &chains, &added_roots, &worlds, &mut used_roots)?;
     }
-    if !saw_commit_one
-        && let Some(record) = crate::export_journal::read_record(engine, 1)?
-        && let Some(initial) = record.initial_model.as_ref()
-        && seen_ddl_hashes.insert(record.ddl_hash)
-    {
-        check_snapshot_historical_roots(
-            engine,
-            &initial.object_types,
-            &added_roots,
-            &worlds,
-            &mut used_roots,
-        )?;
+    if !saw_commit_one {
+        let (ddl_hash, initial) = crate::export_journal::initial_model(engine)?;
+        if seen_ddl_hashes.insert(ddl_hash) {
+            check_snapshot_historical_roots(
+                engine,
+                &storage_chains(&initial.object_types, wanted),
+                &added_roots,
+                &worlds,
+                &mut used_roots,
+            )?;
+        }
     }
     Ok(())
 }
@@ -522,9 +598,10 @@ fn check_storage_lineage_migration<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
+    earlier: &RefCell<EarlierMarkings>,
 ) -> Result<(), CellError> {
     check_surviving_lineage(previous, candidate)?;
-    check_reintroduced_roots(engine, previous, candidate)
+    check_reintroduced_roots(engine, previous, candidate, earlier)
 }
 
 pub(crate) fn preflight_model_migration<E: SqlEngine>(
@@ -532,12 +609,15 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     previous: &Model,
     candidate: &Model,
     (previous_artifacts, candidate_artifacts): (Option<&[ArtifactEnvelope]>, &[ArtifactEnvelope]),
-    retained: Option<&crate::export::ExportRecord>,
+    (retained, earlier): (
+        Option<&crate::export::ExportRecord>,
+        &RefCell<EarlierMarkings>,
+    ),
     (cell_scope, known_identical_catalog): (&norn_ir::ScopeRef, Option<&Arc<EffectiveCatalog>>),
     law_check_at: Option<u64>,
 ) -> Result<MigrationPlan, CellError> {
     if retained.is_none() {
-        check_storage_lineage_migration(engine, previous, candidate)?;
+        check_storage_lineage_migration(engine, previous, candidate, earlier)?;
     }
     for t in &previous.schema().object_tables {
         match candidate.schema().object_table(t.object_type.as_str()) {
@@ -587,19 +667,20 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
             cell_scope,
         )?),
     };
+    let repeated = retained.is_some();
+    #[cfg(test)]
+    let repeated = repeated || crate::test_door::earlier_install_checks();
+    let pass = if repeated {
+        ColumnPass::Repeated
+    } else {
+        ColumnPass::Preflight(previous)
+    };
     for next in &candidate.schema().object_tables {
         if let Some(prev) = previous.schema().object_table(next.object_type.as_str()) {
             let props = candidate_catalog
                 .object_type_named(next.object_type.as_str())
                 .and_then(Result::ok)
                 .map_or(&[][..], |t| t.properties.as_slice());
-            let pass = if retained
-                .is_some_and(|record| record.receipt.body.is_incomplete_atomic_frontier())
-            {
-                ColumnPass::RetainedBackfill
-            } else {
-                ColumnPass::Preflight(previous)
-            };
             check_or_apply_columns(engine, next, &prev.columns, props, pass)?;
         }
     }
@@ -628,6 +709,7 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
     previous: &Model,
     candidate: &Model,
     plan: &MigrationPlan,
+    added: &dyn AddedDefaults,
 ) -> Result<(), CellError> {
     let drop_tbl = |name: &str| {
         engine.execute_batch(&format!("DROP TABLE IF EXISTS {}", quote_identifier(name)))
@@ -664,7 +746,8 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
                 .object_type_named(t.object_type.as_str())
                 .and_then(Result::ok)
                 .map_or(&[][..], |o| o.properties.as_slice());
-            check_or_apply_columns(engine, t, &prev.columns, props, ColumnPass::Apply)?;
+            let pass = ColumnPass::Apply(candidate, added);
+            check_or_apply_columns(engine, t, &prev.columns, props, pass)?;
         } else if let Some(create) = t.statements.first() {
             engine.execute_batch(create)?;
         }

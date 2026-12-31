@@ -17,8 +17,10 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
-      - "test-budget.ts"
       - "test-policy.ts"
+      - "/registry/core/artifacts/std.value_types.entity.json"
+      - "/scripts/ci/lib/runtime.ts"
+      - "/scripts/ci/lib/shrinking.ts"
     deps:
       - "~:install"
   lint:
@@ -28,12 +30,22 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
-      - "test-budget.ts"
       - "test-policy.ts"
+      - "/registry/core/artifacts/std.value_types.entity.json"
+      - "/scripts/ci/lib/runtime.ts"
+      - "/scripts/ci/lib/shrinking.ts"
       - "/tools/lint/oxlint.json"
     deps:
       - "~:install"
       - "lint-ts:install"
+  policy:
+    command: "bun tools/norn-ts/test-policy.ts"
+    inputs: []
+    deps:
+      - "~:install"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   prepare:
     command: "noop"
     deps:
@@ -50,6 +62,7 @@ tasks:
       - "src/**/*.ts"
       - "test/**/*.ts"
       - "templates/agent-v2/**/*.ts"
+      - "/registry/core/artifacts/std.value_types.entity.json"
       - "/scripts/ci/test-tiers.ts"
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"

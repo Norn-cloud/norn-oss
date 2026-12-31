@@ -4,6 +4,7 @@ pub(crate) mod native;
 mod output;
 mod response;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +18,7 @@ use norn_cell_wasm::{
 };
 use norn_ir::access::{AccessIr, PolicyRoot};
 use norn_ir::v2::claims::BindingMode;
-use norn_ir::{InterfaceName, RuntimeObject};
+use norn_ir::{ArtifactEnvelope, InterfaceName, RuntimeObject};
 use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellHost as _, FactEvent, FactKey, FactVersion,
@@ -70,6 +71,17 @@ fn original_receipt<E: SqlEngine>(
         .map_err(crate::refusal::Refusal::host)?;
     read.receipt_for_fact_version(MAIN_WORLD, ACTION_CALL_TYPE, &record_key, version)
         .map_err(crate::refusal::Refusal::host)
+}
+
+fn closed_before<E: SqlEngine>(store: &norn_cell::HostStore<E>, msg: &ActionMsg) -> bool {
+    super::confidential::stays_closed(store, &msg.action_id, &msg.idempotency_key)
+        && original_receipt(store, &msg.action_id, &msg.idempotency_key)
+            .ok()
+            .and_then(|receipt| {
+                let version = receipt.body.definitions_version;
+                store.read().saved_input_policy(version).ok().flatten()
+            })
+            .is_none_or(|policy| policy.closes_outcome(&msg.action_id))
 }
 
 #[derive(Default)]
@@ -350,13 +362,11 @@ fn marks<E: SqlEngine>(
 ) -> Result<BTreeMap<String, BTreeSet<String>>, norn_cell::CellError> {
     let unknown = || UNKNOWN_LINEAGE.to_owned();
     let (object_type, id) = (key.object_type.as_str(), key.key.as_str());
-    let occurrence =
-        reader.fact_occurrence_markings(MAIN_WORLD, object_type, id, Some(version.0))?;
-    let snapshot = match occurrence {
-        Some(_) => reader.effective_markings(MAIN_WORLD, object_type, id, Some(version.0))?,
-        None => None,
-    };
-    let mut row = occurrence.unwrap_or_default();
+    let (snapshot, mut row) =
+        match reader.field_and_occurrence_markings(MAIN_WORLD, object_type, id, Some(version.0))? {
+            Some((markings, occurrence)) => (Some(markings), occurrence),
+            None => (None, BTreeSet::new()),
+        };
     if snapshot.is_none() {
         row.insert(unknown());
     }
@@ -385,12 +395,11 @@ pub(crate) struct SharedV2Pack {
 }
 
 impl SharedV2Pack {
-    pub(crate) fn from_canonical_set(
-        canonical_set: &str,
+    pub(crate) fn from_canonical_set<'a>(
+        envelopes: &[Value],
         receipt_sha256: &str,
+        artifacts: impl Fn() -> Result<Cow<'a, [ArtifactEnvelope]>, String>,
     ) -> Result<Option<Self>, String> {
-        let envelopes: Vec<Value> =
-            serde_json::from_str(canonical_set).map_err(|error| error.to_string())?;
         let (mut definitions, mut markings) = (Vec::new(), Vec::new());
         let (mut access, mut unserved) = (Vec::new(), Vec::new());
         let (mut refusals, mut namespaces) = (BTreeMap::new(), BTreeSet::new());
@@ -399,7 +408,7 @@ impl SharedV2Pack {
             .filter_map(|envelope| envelope.pointer("/payload/interface/name")?.as_str())
             .map(|name| InterfaceName(name.to_owned()))
             .collect();
-        for envelope in &envelopes {
+        for envelope in envelopes {
             let Some(payload) = envelope.get("payload") else {
                 continue;
             };
@@ -440,7 +449,12 @@ impl SharedV2Pack {
                 definitions.push(json!({ "kind": "object", "payload": object }));
             }
             if let Some(action) = extension.get("action") {
-                let id = action.pointer("/contract/actionId").and_then(Value::as_str);
+                let owner = if extension.get("proseEdit").is_some() {
+                    "/contract/bindings/0/objectType"
+                } else {
+                    "/contract/actionId"
+                };
+                let id = action.pointer(owner).and_then(Value::as_str);
                 namespaces.extend(id.and_then(|id| id.rsplit_once('.')).map(|(ns, _)| ns));
                 definitions.push(json!({ "kind": "action", "payload": action }));
             }
@@ -475,8 +489,7 @@ impl SharedV2Pack {
                 .is_some_and(|laws| !laws.is_empty())
         };
         if envelopes.iter().any(declares_laws) {
-            let artifacts = crate::kernel_set::retained_artifacts(canonical_set)?;
-            let laws = V2Policy::interface_laws(&artifacts)?;
+            let laws = V2Policy::interface_laws(&artifacts()?)?;
             definitions.extend(
                 laws.into_values()
                     .flatten()
@@ -499,8 +512,7 @@ impl SharedV2Pack {
             .scoping(&unserved);
         defs.authz.policies = policies.hashes();
         let model = if policies.scopes_reads() {
-            let artifacts = crate::kernel_set::retained_artifacts(canonical_set)?;
-            crate::kernel_set::kernel_model(&artifacts).ok()
+            crate::kernel_set::kernel_model(&artifacts()?).ok()
         } else {
             None
         };
@@ -572,6 +584,8 @@ struct Body {
     idempotency_key: Option<String>,
     #[serde(default)]
     seen: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    outcome: Option<crate::actions::confidential::OutcomeChoice>,
 }
 
 fn handle_key(key: &SigningKey) -> [u8; 32] {
@@ -611,8 +625,12 @@ impl HostedCell {
         key: SigningKey,
         ttl_ms: u64,
     ) -> Result<Option<Self>, String> {
+        let envelopes: Vec<Value> =
+            serde_json::from_str(&set.canonical_set).map_err(|error| error.to_string())?;
+        let artifacts =
+            || crate::kernel_set::retained_artifacts(&set.canonical_set).map(Cow::Owned);
         let Some(shared) =
-            SharedV2Pack::from_canonical_set(&set.canonical_set, &set.receipt_sha256)?
+            SharedV2Pack::from_canonical_set(&envelopes, &set.receipt_sha256, artifacts)?
         else {
             return Ok(None);
         };
@@ -753,6 +771,31 @@ impl HostedCell {
         {
             return None;
         }
+        let record = FactKey::new(
+            ACTION_CALL_TYPE,
+            format!("{}/{}", msg.action_id, msg.idempotency_key),
+        );
+        let recorded = cell.load(&record).ok()?.values;
+        if self
+            .shared
+            .defs
+            .actions
+            .get(&msg.action_id)
+            .is_none_or(|action| action.def.has_confidential_outcome())
+            || recorded.is_some() && closed_before(cell.owner(), msg)
+        {
+            let mut snapshot = Snapshot::capture_with(
+                cell,
+                caller.principal.clone(),
+                &[],
+                BTreeSet::new(),
+                caller.now_ms,
+                |_key, _version, _properties| Ok(None),
+            )
+            .ok()?;
+            snapshot.unpredictable = true;
+            return Some(snapshot);
+        }
         let readable = |key: &FactKey| (caller.readable)(cell, key);
         let mut keys: Vec<FactKey> = self
             .bound(msg)
@@ -760,11 +803,6 @@ impl HostedCell {
             .filter(|key| readable(key))
             .collect();
         let consumed = cell.consumed_claims(&keys).ok()?;
-        let record = FactKey::new(
-            ACTION_CALL_TYPE,
-            format!("{}/{}", msg.action_id, msg.idempotency_key),
-        );
-        let recorded = cell.load(&record).ok()?.values;
         let own = recorded
             .as_ref()
             .and_then(ActionCallRecord::from_values)
@@ -843,7 +881,7 @@ fn message(action_id: &str, verb: &str, body: &[u8]) -> Result<ActionMsg, Box<Re
         refusal(
             "action.invalid",
             RefusalCategory::Invalid,
-            "seen is not accepted here",
+            "seen and outcome are sent only with a save",
         )
     })
 }
@@ -894,13 +932,20 @@ fn asked(action_id: &str, verb: &str, body: &[u8]) -> Result<native::Asked, Box<
             "seen is sent with a save, for records named in ids",
         ));
     }
+    if body.outcome.is_some() && !verb.is_empty() {
+        return Err(refusal(
+            "action.invalid",
+            RefusalCategory::Invalid,
+            "outcome is sent with a save",
+        ));
+    }
     let msg = ActionMsg {
         action_id: action_id.to_owned(),
         ids: body.ids,
         input: body.input,
         idempotency_key,
     };
-    Ok(native::Asked::new(msg, body.seen))
+    Ok(native::Asked::new(msg, body.seen, body.outcome))
 }
 
 fn status(refusal: &RefusalV2) -> StatusCode {

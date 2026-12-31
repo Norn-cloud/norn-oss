@@ -36,7 +36,7 @@ pub use footprint::{Footprints, ReadSet};
 pub use fuel::{EvaluationBudget, FuelExhausted, TurnFuel, sort_cost};
 pub use num::{MAX_MANTISSA, MAX_SCALE};
 pub use scaled::{QuotientRefusal, ScaledArithmetic, ScaledOp, ScaledRefusal};
-pub use settings::{SettingVersion, Settings};
+pub use settings::{SettingVersion, Settings, utc_day};
 pub use temporal::{
     DstPolicy, INSTANT_MAX_NANOS, INSTANT_MIN_NANOS, NAMING_SERIES_TZDB_VERSION, NamingSeriesDate,
     TemporalError, naming_series_date_at, resolve_local_timestamp,

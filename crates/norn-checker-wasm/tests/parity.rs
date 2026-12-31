@@ -9,11 +9,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use norn_checker::receipt::ReceiptSources;
-use norn_checker::{EntityArtifactSetContext, TenantLayer, decode_artifact_json};
+use norn_checker::{
+    EntityArtifactSetContext, TenantLayer, check_artifact_set_with_receipt, decode_artifact_json,
+};
 use norn_checker_wasm as w;
 use norn_ir::ResourceLimitProfile;
 use norn_testkit::hegel::{Hegel, generators as gs};
-use norn_ui_checker::check_artifact_set_with_receipt;
 use serde_json::Value;
 
 const OUT_ENV: &str = "NORN_CHECKER_WASM_PARITY_OUT";

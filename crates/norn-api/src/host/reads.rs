@@ -9,11 +9,13 @@ use norn_cell::store::snapshots::{DefinitionsIdentity, SnapshotSource, StoreVers
 use norn_cell::{CellError, HostStore};
 
 use super::DevHost;
+use crate::object_routes::StoreState;
 use crate::refusal::Refusal;
 
 const MOST_CONNECTIONS: usize = 4;
 const MOST_WAITING: usize = 64;
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
+const LONGEST_ADMISSION_WAIT: Duration = Duration::from_millis(100);
 const LONGEST_READ: Duration = Duration::from_secs(10);
 const IDLE_CONNECTION: Duration = Duration::from_secs(5);
 
@@ -95,7 +97,7 @@ impl<E: SqlEngine> ReadPool<E> {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn claim(&self) -> Result<Option<HostStore<E>>, Refusal> {
+    fn claim(&self, longest: Duration) -> Result<Option<HostStore<E>>, Refusal> {
         let mut held = self.connections();
         if held.queue.len() >= MOST_WAITING {
             return Err(busy());
@@ -116,7 +118,7 @@ impl<E: SqlEngine> ReadPool<E> {
                 self.freed.notify_all();
                 return Ok(store);
             }
-            let Some(left) = LONGEST_WAIT.checked_sub(started.elapsed()) else {
+            let Some(left) = longest.checked_sub(started.elapsed()) else {
                 held.queue.retain(|waiting| *waiting != turn);
                 drop(held);
                 self.freed.notify_all();
@@ -130,10 +132,14 @@ impl<E: SqlEngine> ReadPool<E> {
         }
     }
 
-    fn lease(self: &Arc<Self>, rules: [Option<&(u64, String)>; 2]) -> Result<Lease<E>, Refusal> {
+    fn lease(
+        self: &Arc<Self>,
+        rules: [Option<&(u64, String)>; 2],
+        wait: Duration,
+    ) -> Result<Lease<E>, Refusal> {
         let mut lease = Lease {
             pool: Arc::clone(self),
-            store: self.claim()?,
+            store: self.claim(wait)?,
             failed: Cell::new(true),
         };
         let store = match lease.store.take() {
@@ -240,13 +246,43 @@ impl<E: SqlEngine> Reads<'_, E> {
         &self,
         read: impl FnOnce(&HostStore<E>) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
+        self.before_admission(LONGEST_WAIT, |store| {
+            self.host.door.admit(store)?;
+            read(store)
+        })
+    }
+
+    pub(crate) fn with_store_to_pin<T>(
+        &self,
+        read: impl FnOnce(
+            &HostStore<E>,
+            &dyn Fn(StoreState) -> Result<(), Refusal>,
+        ) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        self.before_admission(LONGEST_WAIT, |store| {
+            read(store, &|state| self.host.door.admit_at(store, || Ok(state)))
+        })
+    }
+
+    pub(super) fn to_admit(
+        &self,
+        check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        self.before_admission(LONGEST_ADMISSION_WAIT, check)
+    }
+
+    fn before_admission<T>(
+        &self,
+        wait: Duration,
+        read: impl FnOnce(&HostStore<E>) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
         let Some(pool) = self.pool else {
-            let cell = self.host.cell()?;
+            let cell = self.host.locked_cell()?;
             return read(cell.owner());
         };
         if self.lease.borrow().is_none() {
             let now = self.host.authorizer.authority_identity();
-            let lease = pool.lease([self.rules.as_ref(), now.as_ref()])?;
+            let lease = pool.lease([self.rules.as_ref(), now.as_ref()], wait)?;
             self.lease.replace(Some(lease));
         }
         let held = self.lease.borrow();

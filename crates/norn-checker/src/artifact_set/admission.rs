@@ -258,11 +258,18 @@ impl<'a> SetPasses<'a> {
         let base = self.context.base;
         let observe = self.observe;
         let _ = raw_pins;
-        observe.when(
+        let mut findings = observe.when(
+            self.kinds.contains(&ArtifactKind::Membership)
+                || base.iter().any(|a| a.kind() == ArtifactKind::Membership),
+            CheckPhase::Membership,
+            || crate::membership::check_set(artifacts, base, views.registered()),
+        );
+        findings.extend(observe.when(
             self.kinds.contains(&ArtifactKind::Labels)
                 || base.iter().any(|a| a.kind() == ArtifactKind::Labels),
             CheckPhase::Labels,
             || crate::labels::check_label_set(artifacts, base, views.plain()),
-        )
+        ));
+        findings
     }
 }

@@ -475,7 +475,7 @@ impl Owned {
         for (row, (after, link)) in self.rows.iter().zip(&self.posts) {
             let mut after = after.clone();
             let moved = transitions(policy, call, row, &mut after)?;
-            super::review::check_correction(catalog, &policy.evidence_fields, row, &after)?;
+            super::review::check_correction(catalog, &policy.evidence_fields, row, (&after, None))?;
             gate.check(&row.name, &row.key, Some(&authorized(row, &after, &moved)))?;
             events.extend(moved);
             staged.push(FactWrite {

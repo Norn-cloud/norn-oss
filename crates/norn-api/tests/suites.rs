@@ -20,6 +20,9 @@ macro_rules! forward_engine_metadata {
         fn admitted(&self) -> Result<(), CellError> {
             self.inner.admitted()
         }
+        fn payload_limit(&self) -> norn_cell::PayloadLimit {
+            self.inner.payload_limit()
+        }
         fn definition_writes<T>(
             &self,
             f: impl FnOnce() -> Result<T, CellError>,
@@ -49,10 +52,14 @@ mod hosted_read;
 mod query_support;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod active_person;
+#[cfg(not(target_arch = "wasm32"))]
 mod carried_markings;
 #[cfg(not(target_arch = "wasm32"))]
 mod carried_places;
 mod catalog_counts;
+#[cfg(not(target_arch = "wasm32"))]
+mod earlier_reads;
 mod host_perimeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod issues;
@@ -65,10 +72,16 @@ mod marked_links;
 mod opened_reports;
 #[cfg(not(target_arch = "wasm32"))]
 mod optional_links;
+#[cfg(not(target_arch = "wasm32"))]
+mod outcome_choice;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 mod parallel_reads;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal_expected_version;
+#[cfg(not(target_arch = "wasm32"))]
+mod saved_text_answers;
+#[cfg(not(target_arch = "wasm32"))]
+mod store_answers;
 #[cfg(not(target_arch = "wasm32"))]
 mod v2_actions;

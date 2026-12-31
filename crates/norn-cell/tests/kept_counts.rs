@@ -10,8 +10,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use norn_cell::classification::ClassificationLabel;
-use norn_cell::disclosure::{AuthorityGrants, DisclosureRole, KeptTotal, TotalState};
-use norn_cell::engine::{NativeEngine, SqlEngine};
+use norn_cell::disclosure::{
+    AuthorityGrants, CallerAuthority, DisclosureRole, KeptTotal, TotalState,
+};
+use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
 use norn_cell::store::snapshots::SnapshotSource;
 use norn_cell::test_door::TestCommit as _;
@@ -55,6 +57,9 @@ enum Change {
     MarkInterface,
 }
 
+const OVER_A_DAY_MS: u64 = 86_400_001;
+const UNREADABLE: &str = "UPDATE _norn_marking_current SET markings = 'unreadable' WHERE subject IN
+    (SELECT subject FROM _norn_marking_subject WHERE id = ?1)";
 const CHANGES: [Change; 3] = [Change::AddField, Change::MarkCode, Change::MarkInterface];
 
 fn marking(id: &str) -> Json {
@@ -130,10 +135,28 @@ fn model(edition: Edition) -> Outcome<Model> {
         binding_indexes: Vec::new(),
         law_artifacts: Vec::new(),
         setting_artifacts: Vec::new(),
+        membership: None,
     };
     let documents = serde_json::from_value::<Vec<ArtifactEnvelope>>(json!(documents))?;
     let stated = StatedMarkings::of_artifacts(&documents)?;
     Ok(Model::from_snapshot(&snapshot, &stated)?)
+}
+
+fn reader(store: &HostStore, shown: [bool; 2]) -> Outcome<(CallerAuthority, Vec<String>)> {
+    let mut clearance = ClassificationLabel::default();
+    let mut reveals = Vec::new();
+    for (id, _) in MARKS.into_iter().zip(shown).filter(|(_, shown)| *shown) {
+        let marking = serde_json::from_value::<MarkingIr>(marking(id))?;
+        clearance = clearance.join(&ClassificationLabel::from_marking(&marking));
+        reveals.push(id.to_owned());
+    }
+    let authority = store.issue_caller_authority(AuthorityGrants {
+        principal: "reader".to_owned(),
+        clearance,
+        roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]),
+        declassifications: BTreeSet::new(),
+    });
+    Ok((authority, reveals))
 }
 
 struct Desk {
@@ -394,6 +417,65 @@ impl Desk {
         Err("the count did not finish".into())
     }
 
+    fn forget_saved_counts(&self) -> Outcome<()> {
+        NativeEngine::open(&self.path, Self::options())?
+            .execute_batch("DELETE FROM _norn_meta WHERE key = 'count:head'")?;
+        Ok(())
+    }
+
+    fn count_all(&mut self) -> Outcome<()> {
+        let now = self.clock;
+        let store = self.store()?;
+        for _ in 0..STEPS_TO_FINISH {
+            if !matches!(store.count_next_records(now)?, Some(ProofStep::More)) {
+                return Ok(());
+            }
+        }
+        Err("the count did not finish".into())
+    }
+
+    fn total(&mut self, object_type: &str) -> Outcome<TotalState> {
+        self.total_for([false, false], object_type)
+    }
+
+    fn total_for(&mut self, shown: [bool; 2], object_type: &str) -> Outcome<TotalState> {
+        let store = self.store()?;
+        let (authority, reveals) = reader(store, shown)?;
+        Ok(
+            store.kept_total(&authority, &reveals, object_type, |_: &str, _: &str| {
+                (true, true)
+            })?,
+        )
+    }
+
+    fn listed_without(&mut self, shown: [bool; 2], key: &str) -> Outcome<u64> {
+        let store = self.store()?;
+        let mut rows = store.read().list_after(MAIN_WORLD, PAPER, None, 1_000)?;
+        rows.retain(|row| row.id != key);
+        let (authority, reveals) = reader(store, shown)?;
+        let listed = store
+            .classified_for_read(&authority, &reveals, &rows.iter().collect::<Vec<_>>())?
+            .iter()
+            .filter(|row| row.markings.is_some() && !row.held)
+            .count();
+        Ok(u64::try_from(listed)?)
+    }
+
+    fn save_record(&mut self, record: usize, body: &str, read: &[&str]) -> Outcome<()> {
+        let mut batch = self.batch(vec![Self::record(record, body)]);
+        if !read.is_empty() {
+            let source = FactExpectation {
+                key: FactKey::new(SOURCE, "source"),
+                expected: FactVersion(1),
+            };
+            let read = read.iter().map(|property| (*property).to_owned()).collect();
+            batch.marking_property_reads = vec![(source, read)];
+        }
+        let written = self.store()?.commit(&batch)?;
+        assert!(matches!(written, CommitOutcome::Committed(_)));
+        Ok(())
+    }
+
     fn same_as_full_count(&mut self) -> Outcome<usize> {
         let markings = MARKS
             .map(|id| serde_json::from_value::<MarkingIr>(marking(id)))
@@ -528,5 +610,97 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
 fn a_kept_total_is_the_full_count_for_every_reader_after_every_change() {
     assert_hegel(24, |tc| {
         kept_totals_equal_a_full_count(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
+fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"))?;
+    if draw(tc, 0..2_u8) == 0 {
+        let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+        desk.change_definitions(*change)?;
+    }
+    desk.count_all()?;
+    let saved = (draw(tc, 0..2_u8) == 0).then(|| draw(tc, 0..SEEDED));
+    if let Some(record) = saved {
+        desk.save_record(record, "again", &[])?;
+    }
+    let unreadable = draw(tc, 0..SEEDED);
+    let key = format!("r{unreadable:04}");
+    let mut before = Vec::new();
+    for object_type in TYPES {
+        let total = desk.total(object_type)?;
+        assert!(matches!(total, TotalState::Counted(_)));
+        before.push(total);
+    }
+    let source = desk.total(SOURCE)?;
+    let mut extra = Vec::new();
+    for shown in SHOWN {
+        let TotalState::Counted(kept) = desk.total_for(shown, PAPER)? else {
+            return Err("no kept total".into());
+        };
+        extra.push(
+            kept.listed
+                .saturating_sub(desk.listed_without(shown, &key)?),
+        );
+    }
+    NativeEngine::open(&desk.path, Desk::options())?
+        .execute(UNREADABLE, &[SqlValue::from(key.clone())])?;
+    if saved.is_some() {
+        for (object_type, total) in TYPES.into_iter().zip(before) {
+            assert_eq!(desk.total(object_type)?, total);
+        }
+    }
+    if draw(tc, 0..2_u8) == 0 {
+        desk.clock = desk.clock.saturating_add(OVER_A_DAY_MS);
+    } else {
+        desk.forget_saved_counts()?;
+        for object_type in TYPES {
+            assert_eq!(desk.total(object_type)?, TotalState::Counting);
+        }
+    }
+    desk.count_all()?;
+    assert_eq!(desk.total(PAPER)?, TotalState::NotKept);
+    assert_eq!(desk.total(MEMO)?, TotalState::NotKept);
+    assert_eq!(desk.total(SOURCE)?, source);
+    if draw(tc, 0..2_u8) == 0 {
+        desk.save_record(draw(tc, SEEDED..RECORDS), "seed", &[])?;
+    } else {
+        let other = draw(tc, 0..SEEDED.saturating_sub(1));
+        let other = other.saturating_add(usize::from(other >= unreadable));
+        let read: [&[&str]; 3] = [&["first"], &["second"], &["first", "second"]];
+        let read = read.get(draw(tc, 0..read.len())).ok_or("read")?;
+        let body = if saved == Some(other) {
+            "again"
+        } else {
+            "seed"
+        };
+        let [unmarked, ..] = SHOWN;
+        let listed = desk.listed_without(unmarked, &key)?;
+        desk.save_record(other, body, read)?;
+        if !desk.edition.marks_code && !desk.edition.marks_interface {
+            let left = desk.listed_without(unmarked, &key)?;
+            assert_eq!(left.checked_add(1), Some(listed));
+        }
+    }
+    desk.reopen()?;
+    for (shown, extra) in SHOWN.into_iter().zip(extra) {
+        if let TotalState::Counted(kept) = desk.total_for(shown, PAPER)? {
+            let full = desk.listed_without(shown, &key)?.saturating_add(extra);
+            assert_eq!(kept.listed, full, "{shown:?}");
+        }
+    }
+    desk.count_all()?;
+    assert_eq!(desk.total(PAPER)?, TotalState::NotKept);
+    assert_eq!(desk.total(MEMO)?, TotalState::NotKept);
+    assert_eq!(desk.total(SOURCE)?, source);
+    Ok(())
+}
+
+#[test]
+fn a_type_with_an_unreadable_marking_has_no_kept_total() {
+    assert_hegel(24, |tc| {
+        an_unreadable_marking_ends_the_count_of_its_own_type(&tc)
+            .unwrap_or_else(|error| panic!("{error}"));
     });
 }

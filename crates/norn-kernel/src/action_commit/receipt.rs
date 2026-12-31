@@ -142,8 +142,8 @@ pub struct ActionReferenceReads {
     pub(super) event_count: usize,
     pub(super) effect_count: usize,
     pub(super) laws_digest: String,
-    pub(super) cleared_link_markings: BTreeSet<String>,
     pub(super) action_call_markings: BTreeSet<String>,
+    pub(super) result_sources: Option<super::v2_exec::ResultSources>,
 }
 
 impl ActionReferenceReads {
@@ -176,11 +176,6 @@ impl ActionReferenceReads {
     }
 
     #[must_use]
-    pub fn cleared_link_markings(&self) -> &BTreeSet<String> {
-        &self.cleared_link_markings
-    }
-
-    #[must_use]
     pub fn action_call_markings(&self) -> &BTreeSet<String> {
         &self.action_call_markings
     }
@@ -188,6 +183,16 @@ impl ActionReferenceReads {
     pub(super) fn with_action_call_markings(mut self, markings: BTreeSet<String>) -> Self {
         self.action_call_markings.extend(markings);
         self
+    }
+
+    pub(super) fn with_result_sources(mut self, sources: super::v2_exec::ResultSources) -> Self {
+        self.result_sources = Some(sources);
+        self
+    }
+
+    #[must_use]
+    pub const fn result_sources(&self) -> Option<&super::v2_exec::ResultSources> {
+        self.result_sources.as_ref()
     }
 
     #[must_use]

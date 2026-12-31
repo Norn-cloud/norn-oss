@@ -88,6 +88,7 @@ const fn passive(kind: &ArtifactKind) -> bool {
             | ArtifactKind::Setting
             | ArtifactKind::Widget
             | ArtifactKind::Labels
+            | ArtifactKind::Membership
             | ArtifactKind::DefinedConcept
     )
 }

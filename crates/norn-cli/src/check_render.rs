@@ -156,11 +156,13 @@ fn collect_findings(report: &Value) -> Vec<Finding> {
             );
         }
     }
-    findings.extend(
-        diagnostic_items(report.pointer("/ontologyLint/findings"))
-            .iter()
-            .map(|item| finding(item, top_file)),
-    );
+    for lint in ["/ontologyLint/findings", "/settingDates/findings"] {
+        findings.extend(
+            diagnostic_items(report.pointer(lint))
+                .iter()
+                .map(|item| finding(item, top_file)),
+        );
+    }
     findings
 }
 

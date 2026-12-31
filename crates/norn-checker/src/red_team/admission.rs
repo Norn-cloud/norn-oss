@@ -121,7 +121,8 @@ fn index_pool(pool: &[&ArtifactEnvelope]) -> ArtifactIndex {
             | ArtifactPayload::Law(_)
             | ArtifactPayload::DefinedConcept(_)
             | ArtifactPayload::Labels(_)
-            | ArtifactPayload::Model(_) => {}
+            | ArtifactPayload::Model(_)
+            | ArtifactPayload::Membership(_) => {}
         }
     }
     index

@@ -1,4 +1,7 @@
-use super::store::{Files, PackKind, Source, check_collisions, checked_relative};
+use norn_pack_lock::{
+    Files, PackKind, Repository, Source, check_collisions, checked_reference, checked_relative,
+    is_commit_id, sha256_hex,
+};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -116,19 +119,6 @@ fn private_dir(path: &Path) -> Result<(), String> {
     ))
 }
 
-pub(super) fn checked_reference(reference: &str) -> Result<&str, String> {
-    let usable = !reference.is_empty()
-        && !reference.starts_with('-')
-        && reference
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
-    if usable {
-        Ok(reference)
-    } else {
-        Err(format!("`{reference}` is not a branch, tag or commit name"))
-    }
-}
-
 pub(super) struct Upstream {
     cache: PathBuf,
     transport: &'static str,
@@ -166,10 +156,7 @@ impl Upstream {
             Source::Local(_) => "file",
         };
         private_dir(cache_root)?;
-        let cache = cache_root.join(format!(
-            "{}.git",
-            norn_api::uploads::sha256_hex(url.as_bytes())
-        ));
+        let cache = cache_root.join(format!("{}.git", sha256_hex(url.as_bytes())));
         private_dir(&cache)?;
         let cache = cache
             .canonicalize()
@@ -206,7 +193,53 @@ impl Upstream {
         git(&self.cache, self.transport, args, input)
     }
 
-    pub(super) fn resolve(&self, reference: &str) -> Result<String, String> {
+    fn object_type(&self, commit: &str, path: &str) -> Option<String> {
+        let spec = format!("{commit}:{path}");
+        self.run(&["cat-file", "-t", "--end-of-options", &spec], None)
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out).trim().to_owned())
+    }
+
+    fn read_blobs(&self, entries: &[(String, String)]) -> Result<Files, String> {
+        let mut request = String::new();
+        for (_, object) in entries {
+            request.push_str(object);
+            request.push('\n');
+        }
+        let raw = self.run(&["cat-file", "--batch"], Some(request.into_bytes()))?;
+        let mut rest = raw.as_slice();
+        let mut files = BTreeMap::new();
+        let mut total = 0_usize;
+        for (relative, object) in entries {
+            let newline = rest
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .ok_or("truncated git object stream")?;
+            let (header, tail) = rest.split_at(newline);
+            let header = String::from_utf8_lossy(header);
+            let mut fields = header.split(' ');
+            if fields.next() != Some(object.as_str()) || fields.next() != Some("blob") {
+                return Err(format!("git could not read {relative}"));
+            }
+            let size: usize = fields
+                .next()
+                .and_then(|size| size.parse().ok())
+                .ok_or_else(|| format!("git could not size {relative}"))?;
+            total = total.saturating_add(size);
+            if total > MAX_PACK_BYTES {
+                return Err("pack is larger than 64 MiB".to_owned());
+            }
+            let body = tail.get(1..).ok_or("truncated git object stream")?;
+            let content = body.get(..size).ok_or("truncated git object stream")?;
+            rest = body.get(size.saturating_add(1)..).unwrap_or_default();
+            files.insert(relative.clone(), content.to_vec());
+        }
+        Ok(files)
+    }
+}
+
+impl Repository for Upstream {
+    fn resolve(&self, reference: &str) -> Result<String, String> {
         let reference = checked_reference(reference)?;
         let candidates = [
             format!("refs/remotes/upstream/{reference}^{{commit}}"),
@@ -235,18 +268,7 @@ impl Upstream {
         ))
     }
 
-    fn object_type(&self, commit: &str, path: &str) -> Option<String> {
-        let spec = format!("{commit}:{path}");
-        self.run(&["cat-file", "-t", "--end-of-options", &spec], None)
-            .ok()
-            .map(|out| String::from_utf8_lossy(&out).trim().to_owned())
-    }
-
-    pub(super) fn pack_info(
-        &self,
-        commit: &str,
-        pack: &str,
-    ) -> Result<(String, Option<PackKind>), String> {
+    fn pack_info(&self, commit: &str, pack: &str) -> Result<(String, Option<PackKind>), String> {
         if !is_commit_id(commit) {
             return Err(format!("`{commit}` is not a full commit id"));
         }
@@ -291,7 +313,7 @@ impl Upstream {
         Ok((path, pack_kind))
     }
 
-    pub(super) fn files(&self, commit: &str, path: &str) -> Result<Files, String> {
+    fn files(&self, commit: &str, path: &str) -> Result<Files, String> {
         if self.object_type(commit, path).as_deref() != Some("tree") {
             return Err(format!("{path} is not a directory at upstream {commit}"));
         }
@@ -334,48 +356,4 @@ impl Upstream {
         check_collisions(entries.iter().map(|(relative, _)| relative))?;
         self.read_blobs(&entries)
     }
-
-    fn read_blobs(&self, entries: &[(String, String)]) -> Result<Files, String> {
-        let mut request = String::new();
-        for (_, object) in entries {
-            request.push_str(object);
-            request.push('\n');
-        }
-        let raw = self.run(&["cat-file", "--batch"], Some(request.into_bytes()))?;
-        let mut rest = raw.as_slice();
-        let mut files = BTreeMap::new();
-        let mut total = 0_usize;
-        for (relative, object) in entries {
-            let newline = rest
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .ok_or("truncated git object stream")?;
-            let (header, tail) = rest.split_at(newline);
-            let header = String::from_utf8_lossy(header);
-            let mut fields = header.split(' ');
-            if fields.next() != Some(object.as_str()) || fields.next() != Some("blob") {
-                return Err(format!("git could not read {relative}"));
-            }
-            let size: usize = fields
-                .next()
-                .and_then(|size| size.parse().ok())
-                .ok_or_else(|| format!("git could not size {relative}"))?;
-            total = total.saturating_add(size);
-            if total > MAX_PACK_BYTES {
-                return Err("pack is larger than 64 MiB".to_owned());
-            }
-            let body = tail.get(1..).ok_or("truncated git object stream")?;
-            let content = body.get(..size).ok_or("truncated git object stream")?;
-            rest = body.get(size.saturating_add(1)..).unwrap_or_default();
-            files.insert(relative.clone(), content.to_vec());
-        }
-        Ok(files)
-    }
-}
-
-pub(super) fn is_commit_id(text: &str) -> bool {
-    text.len() == 40
-        && text
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }

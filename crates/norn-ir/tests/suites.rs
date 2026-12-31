@@ -10,6 +10,8 @@
 mod artifact_governance;
 #[path = "limit_profile.rs"]
 mod limit_profile;
+#[path = "membership.rs"]
+mod membership;
 #[path = "osi.rs"]
 mod osi;
 #[path = "runtime_values.rs"]

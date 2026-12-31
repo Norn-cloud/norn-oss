@@ -1,18 +1,25 @@
 use std::collections::BTreeSet;
 
+use crate::change_lock::{ChangeLock, Turn};
 use crate::refusal::RefusalDiagnostic;
 use norn_cell::Model;
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
-use norn_checker::{EntityArtifactSetContext, ReceiptSourceReader};
+use norn_checker::{
+    EntityArtifactSetContext, ReceiptSourceReader, check_artifact_set_with_receipt,
+};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
-use norn_ui_checker::check_artifact_set_with_receipt;
 use serde::Deserialize as _;
 
 mod accepted;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod listed_pairs;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod setting_warnings;
 
 #[cfg(test)]
 pub(crate) use accepted::installed_advice;
 pub(crate) use accepted::{Accepted, AcceptedSets, Submission};
+use norn_checker::admission_analysis::lacks_waiver;
 pub use norn_checker::admission_analysis::scope_reports;
 
 #[doc = r"```compile_fail,E0616
@@ -146,14 +153,26 @@ pub(crate) fn resolved_base_ids(
 }
 
 pub fn admit_kernel_set(artifacts: &[ArtifactEnvelope]) -> Result<AdmittedSet, KernelRefusal> {
-    admit_with(artifacts, |_, artifact| is_reserved(&artifact.artifact_id))
+    admit_with(
+        &ChangeLock::default().whenever_free(),
+        artifacts,
+        |_, artifact| is_reserved(&artifact.artifact_id),
+    )
 }
 
 pub fn admit_kernel_set_with_base(
     artifacts: &[ArtifactEnvelope],
     base: &BTreeSet<String>,
 ) -> Result<AdmittedSet, KernelRefusal> {
-    admit_with(artifacts, |_, artifact| {
+    admit_with_base(&ChangeLock::default().whenever_free(), artifacts, base)
+}
+
+pub(crate) fn admit_with_base(
+    turn: &Turn<'_>,
+    artifacts: &[ArtifactEnvelope],
+    base: &BTreeSet<String>,
+) -> Result<AdmittedSet, KernelRefusal> {
+    admit_with(turn, artifacts, |_, artifact| {
         base.contains(&artifact.artifact_id)
     })
 }
@@ -213,16 +232,19 @@ fn encode_artifact_value(artifact: &ArtifactEnvelope) -> Result<RuntimeValue, Ke
 }
 
 pub(crate) fn admit_initial_base(
+    turn: &Turn<'_>,
     artifacts: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
     if artifacts
         .iter()
         .any(|artifact| !is_reserved(&artifact.artifact_id))
     {
-        let own = check_partition(artifacts, |_, artifact| is_reserved(&artifact.artifact_id))?;
+        let own = check_partition(turn, artifacts, |_, artifact| {
+            is_reserved(&artifact.artifact_id)
+        })?;
         admitted(own)?;
     }
-    admit_with(artifacts, |_, _| true)
+    admit_with(turn, artifacts, |_, _| true)
 }
 
 type CheckedValues = (norn_checker::receipt::CheckedArtifactSet, String);
@@ -236,6 +258,7 @@ fn admitted((checked, values): CheckedValues) -> Result<CheckedValues, KernelRef
 }
 
 fn check_partition(
+    _turn: &Turn<'_>,
     artifacts: &[ArtifactEnvelope],
     is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
 ) -> Result<CheckedValues, KernelRefusal> {
@@ -281,10 +304,11 @@ fn check_partition(
 }
 
 fn admit_with(
+    turn: &Turn<'_>,
     artifacts: &[ArtifactEnvelope],
     is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
 ) -> Result<AdmittedSet, KernelRefusal> {
-    admitted_set(artifacts, check_partition(artifacts, is_base)?)
+    admitted_set(artifacts, check_partition(turn, artifacts, is_base)?)
 }
 
 fn admitted_set(
@@ -584,6 +608,9 @@ fn kernel_snapshot(
             .filter(|artifact| artifact.kind() == ArtifactKind::Setting)
             .cloned()
             .collect(),
+        membership: norn_ir::MembershipRoot::declared_in(artifacts)
+            .map_err(|(id, error)| invalid(&id)(&error))?
+            .map(Box::new),
     })
 }
 
@@ -960,16 +987,18 @@ fn prepare_served_model(model: &Model, serving: Serving) -> Result<Model, crate:
     Model::from_snapshot(&snapshot, model.stated_markings()).map_err(crate::refusal::Refusal::host)
 }
 
-pub fn admit_over(
+pub(crate) fn admit_over(
+    turn: &Turn<'_>,
     canonical_set: &str,
     receipt: Option<&str>,
     added: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
     let installed = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
-    admit_over_artifacts(&installed, receipt, added)
+    admit_over_artifacts(turn, &installed, receipt, added)
 }
 
 fn admit_over_artifacts(
+    turn: &Turn<'_>,
     installed: &[ArtifactEnvelope],
     receipt: Option<&str>,
     added: &[ArtifactEnvelope],
@@ -995,23 +1024,60 @@ fn admit_over_artifacts(
         .collect();
     let retained = artifacts.len();
     artifacts.extend(added.iter().cloned());
-    let (mut checked, values) = check_partition(&artifacts, |index, artifact| {
+    let (mut checked, values) = check_partition(turn, &artifacts, |index, artifact| {
         index < retained && base.contains(&artifact.artifact_id)
     })?;
-    if !checked.receipt.admitted
-        && let Ok((known, _)) = check_partition(installed, |_, artifact| {
+    let untouched = |id: &str| {
+        !added
+            .iter()
+            .any(|artifact| artifact.artifact_id == id && !installed.contains(artifact))
+    };
+    if checked.may_be_installed(untouched)
+        && let Ok((known, _)) = check_partition(turn, installed, |_, artifact| {
             base.contains(&artifact.artifact_id)
         })
     {
         checked = checked
-            .over_installed(&known.diagnostics, |id| {
-                !added
-                    .iter()
-                    .any(|artifact| artifact.artifact_id == id && !installed.contains(artifact))
-            })
+            .over_installed(&known.diagnostics, untouched)
             .map_err(|error| invalid("admission")(&error))?;
     }
     admitted_set(&artifacts, (checked, values))
+}
+
+pub(crate) fn base_findings(
+    turn: &Turn<'_>,
+    canonical_set: &str,
+    receipt: Option<&str>,
+) -> Result<Vec<norn_checker::Diagnostic>, KernelRefusal> {
+    let ids = base_ids(receipt).map_err(KernelRefusal::Invalid)?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let installed = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
+    let base: Vec<_> = installed
+        .iter()
+        .filter(|artifact| ids.contains(&artifact.artifact_id))
+        .cloned()
+        .collect();
+    let marked = |finding: &norn_checker::Diagnostic| {
+        norn_checker::v2_ext::codes::MARKED_PARTS.contains(&finding.code.as_str())
+    };
+    let (alone, _) = check_partition(turn, &base, |_, _| false)?;
+    if !alone.diagnostics.iter().any(marked) {
+        return Ok(Vec::new());
+    }
+    drop((alone, base));
+    let (mut checked, _) = check_partition(turn, &installed, |_, _| false)?;
+    let mut told = BTreeSet::new();
+    checked.diagnostics.retain(|finding| {
+        marked(finding)
+            && finding
+                .artifact_id
+                .as_ref()
+                .is_some_and(|id| ids.contains(id))
+            && told.insert(finding.message.clone())
+    });
+    Ok(checked.diagnostics)
 }
 
 pub fn retained_artifacts(canonical_set: &str) -> Result<Vec<ArtifactEnvelope>, String> {
@@ -1202,8 +1268,32 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
         status_advice(checks, scope, &mut diagnostics);
         engine_advice(checks, scope, &mut diagnostics);
         derived_advice(checks, scope, &mut diagnostics);
+        setting_advice(checks, &mut diagnostics);
     }
     diagnostics
+}
+
+fn setting_advice(checks: &serde_json::Value, diagnostics: &mut Vec<RefusalDiagnostic>) {
+    let findings = checks
+        .pointer("/settingDates/findings")
+        .and_then(serde_json::Value::as_array);
+    diagnostics.extend(findings.into_iter().flatten().map(|finding| {
+        let text = |field: &str| {
+            let value = finding.get(field).and_then(serde_json::Value::as_str);
+            value.unwrap_or_default().to_owned()
+        };
+        RefusalDiagnostic {
+            code: text("code"),
+            message: text("message"),
+            severity: text("severity"),
+            law: None,
+            span: None,
+            witness: Some(serde_json::json!({
+                "engine": "settingDates", "check": "findings",
+                "scope": finding.get("scope"), "findings": [finding]
+            })),
+        }
+    }));
 }
 
 fn status_advice(
@@ -1280,6 +1370,10 @@ fn engine_advice(
         ("ontologyLint", &["findings"][..]),
     ] {
         for key in sources {
+            if *key == "nonTrivialDuplicates" {
+                diagnostics.extend(checks.get(engine).and_then(|row| pair_advice(row, scope)));
+                continue;
+            }
             let Some(items) = checks
                 .get(engine)
                 .and_then(|r| r.get(*key))
@@ -1288,7 +1382,7 @@ fn engine_advice(
             else {
                 continue;
             };
-            if matches!(*key, "nonTrivialDuplicates" | "rogueBlastRadius") {
+            if *key == "rogueBlastRadius" {
                 let active = active_findings(key, items);
                 if !active.is_empty() {
                     diagnostics.push(advisory(engine, key, &active, scope));
@@ -1300,16 +1394,42 @@ fn engine_advice(
     }
 }
 
+fn pair_advice(report: &serde_json::Value, scope: &serde_json::Value) -> Option<RefusalDiagnostic> {
+    let key = "nonTrivialDuplicates";
+    let listed = active_findings(key, report.get(key)?.as_array()?);
+    let total = report
+        .get("unwaived")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|total| usize::try_from(total).ok())
+        .unwrap_or(listed.len());
+    if total == 0 {
+        return None;
+    }
+    let mut advice = advisory("structural", key, &listed, scope);
+    if total > listed.len() {
+        let shown = match listed.len() {
+            0 => "none of them are listed".to_owned(),
+            1 => "1 of them is listed".to_owned(),
+            count => format!("{count} of them are listed"),
+        };
+        advice.message = format!("structural reported {total} {key} findings, {shown}");
+        if let Some(witness) = advice
+            .witness
+            .as_mut()
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            witness.insert("total".to_owned(), total.into());
+        }
+    }
+    Some(advice)
+}
+
 fn active_findings(key: &str, items: &[serde_json::Value]) -> Vec<serde_json::Value> {
     items
         .iter()
         .filter(|item| {
             if key == "nonTrivialDuplicates" {
-                return item.get("waived").and_then(serde_json::Value::as_bool) != Some(true)
-                    || item
-                        .get("waiverReason")
-                        .and_then(serde_json::Value::as_str)
-                        .is_none_or(|reason| reason.trim().is_empty());
+                return lacks_waiver(item);
             }
             ["markedReadableTypes", "unreviewedIrreversibleActions"]
                 .iter()

@@ -108,9 +108,17 @@ export function upgradeLegacy(old:LegacyBlueprint) {
   return decodeBlueprint(project)
 }
 
+function withoutRetiredOptions(input:object) {
+  const project=structuredClone(input) as {domains?:{objects?:{fields?:object[]}[];interfaces?:{fields?:object[]}[]}[]}
+  for (const domain of project.domains ?? [])
+    for (const owner of [...domain.objects ?? [],...domain.interfaces ?? []])
+      for (const field of owner.fields ?? []) Reflect.deleteProperty(field,"collaborative")
+  return project
+}
+
 export function readBlueprint(input:unknown,base?:()=>Blueprint) {
   if (input && typeof input==="object" && (Object.hasOwn(input,"objects") || Object.hasOwn(input,"duties")))
-    return {domains:[],...decodeBlueprint(input)}
+    return {domains:[],...decodeBlueprint(withoutRetiredOptions(input))}
   const project=upgradeLegacy(decodeLegacyBlueprint(input))
   if (base) {
     const original=base()

@@ -2,7 +2,29 @@ import { describe, test } from "bun:test"
 import assert from "node:assert/strict"
 import { join } from "node:path"
 import { Arbitrary, Effect, checkProperty, constantFrom, literals, matching } from "../../tools/norn-ts/test/property.ts"
-import { type Case, SUITES, type Suite, account, casesOf, casesRun, readRecords, recordPath, render, rustId } from "./test-report.ts"
+import {
+  type Case,
+  SUITES,
+  type Suite,
+  account,
+  casesOf,
+  casesRun,
+  readRecords,
+  readRecordsDetailed,
+  reconcileShardedRecords,
+  recordPath,
+  render,
+  rustId,
+  shardExpectedPath,
+  shardRecordPath,
+} from "./test-report.ts"
+import {
+  buildNextestBuildArgs,
+  buildNextestListArgs,
+  buildNextestRunArgs,
+  parseNextestListIds,
+  parseNextestShard,
+} from "./rust-nextest.ts"
 import { withTempDir, writeFileText } from "./lib/runtime.ts"
 import { REPO, scanWorkspaceTests } from "./test-tiers.ts"
 
@@ -81,4 +103,126 @@ describe("tests run and left out", () => {
     const back = inventory.rustTests.filter(each => each.ignored || each.gates.includes("kernel_trace"))
     return run(checkProperty("a test kept back has a reason", constantFrom(back), each => Effect.sync(() => assert(cases.get(rustId(each))?.kept))))
   })
+
+  test("sharded nextest reconciliation accepts exact partitions and rejects missing, duplicate, unknown, or mismatched shards", () =>
+    run(
+      Effect.gen(function* () {
+        yield* checkProperty(
+          "sharded reconciliation exact covering law",
+          Arbitrary.all({
+            names: Arbitrary.array(matching(/^[a-z][a-z0-9_]{0,10}$/), { minLength: 2, maxLength: 18 }),
+            total: literals([2, 3, 4]),
+          }),
+          ({ names, total }) =>
+            Effect.sync(() => {
+              const expected = [...new Set(names.map(n => `norn-api::suites ${n}`))].sort((a, b) => a.localeCompare(b))
+              if (expected.length < 2) return
+              const shardRan = new Map<number, string[]>()
+              const shardExp = new Map<number, readonly string[]>()
+              for (let i = 1; i <= total; i += 1) {
+                shardRan.set(i, [])
+                shardExp.set(i, expected)
+              }
+              for (let idx = 0; idx < expected.length; idx += 1) {
+                const bucket = (idx % total) + 1
+                shardRan.get(bucket)!.push(expected[idx]!)
+              }
+              const ok = reconcileShardedRecords("rust:tests-2", total, shardRan, shardExp)
+              assert.deepEqual(ok.errors, [])
+              assert.deepEqual(ok.ids, expected)
+
+              const droppedRan = new Map([...shardRan].map(([k, v]) => [k, [...v]]))
+              droppedRan.set(1, droppedRan.get(1)!.slice(1))
+              const missingRes = reconcileShardedRecords("rust:tests-2", total, droppedRan, shardExp)
+              assert(missingRes.errors.some(e => e.includes("did not run in any shard")))
+
+              const dupRan = new Map([...shardRan].map(([k, v]) => [k, [...v]]))
+              dupRan.get(2)!.push(expected[0]!)
+              const dupRes = reconcileShardedRecords("rust:tests-2", total, dupRan, shardExp)
+              assert(dupRes.errors.some(e => e.includes("duplicate test")))
+
+              const unkRan = new Map([...shardRan].map(([k, v]) => [k, [...v]]))
+              unkRan.get(1)!.push("norn-api::suites __extra_unknown_test__")
+              const unkRes = reconcileShardedRecords("rust:tests-2", total, unkRan, shardExp)
+              assert(unkRes.errors.some(e => e.includes("unknown test")))
+
+              const missingShard = new Map(shardRan)
+              missingShard.delete(total)
+              const missingShardRes = reconcileShardedRecords("rust:tests-2", total, missingShard, shardExp)
+              assert(missingShardRes.errors.some(e => e.includes(`missing JUnit record for shard ${total}/${total}`)))
+
+              const divergedExp = new Map(shardExp)
+              divergedExp.set(2, expected.slice(1))
+              const divergedRes = reconcileShardedRecords("rust:tests-2", total, shardRan, divergedExp)
+              assert(divergedRes.errors.some(e => e.includes("differs from earlier shards")))
+            }),
+          { runs: 150 },
+        )
+
+        const parsedList = yield* parseNextestListIds(
+          JSON.stringify({
+            "rust-suites": {
+              "norn-api::suites": {
+                "binary-id": "norn-api::suites",
+                testcases: {
+                  alpha: { ignored: false, "filter-match": { status: "matches" } },
+                  beta: { ignored: true, "filter-match": { status: "matches" } },
+                  gamma: { ignored: false, "filter-match": { status: "mismatch" } },
+                  delta: { ignored: false, "filter-match": { status: "matches" } },
+                },
+              },
+            },
+          }),
+        )
+        assert.deepEqual(parsedList, ["norn-api::suites alpha", "norn-api::suites delta"])
+        assert.deepEqual(yield* parseNextestShard("2/3"), { index: 2, total: 3 })
+        assert.equal(yield* parseNextestShard(""), null)
+        const fakePlan = { scope: ["--workspace"], activePackages: ["norn-api"], packageFilter: "package(=norn-api)" }
+        const listCmd = buildNextestListArgs("shard-2", fakePlan, null)
+        assert(listCmd.includes("list") && listCmd.includes("--message-format") && listCmd.includes("json"))
+        assert(!listCmd.some(arg => arg.startsWith("--no-tests")), "nextest list must not pass --no-tests")
+        const buildCmd = buildNextestBuildArgs("shard-2", fakePlan, null)
+        assert(buildCmd.includes("--no-run") && buildCmd.includes("--no-tests=fail"))
+        const partRunCmd = buildNextestRunArgs("shard-2", fakePlan, null, { index: 2, total: 3 })
+        assert(partRunCmd.includes("--no-tests=pass") && partRunCmd.includes("--partition") && partRunCmd.includes("hash:2/3"))
+
+        yield* withTempDir("sharded-report-", root =>
+          Effect.gen(function* () {
+            const selection = {
+              crates: "norn-api",
+              targets: {
+                "native-tests-1": ["rust:tests-2"],
+                "native-tests-2": ["rust:tests-2"],
+                "native-tests-3": ["rust:tests-2"],
+              },
+            }
+            const tests = ["norn-api::suites t1", "norn-api::suites t2", "norn-api::suites t3"]
+            for (const i of [1, 2, 3] as const) {
+              const expPath = yield* shardExpectedPath(root, "rust:tests-2", i, 3)
+              yield* writeFileText(expPath, JSON.stringify({ shard: i, total: 3, tests }))
+              const xmlPath = yield* shardRecordPath(root, "rust:tests-2", i, 3)
+              yield* writeFileText(
+                xmlPath,
+                `<testsuites><testsuite><testcase classname="norn-api::suites" name="t${i}" time="0.1"/></testsuite></testsuites>`,
+              )
+            }
+            const dir = join(root, "target/tests")
+            const ok = yield* readRecordsDetailed(dir, selection)
+            assert.deepEqual(ok.shardErrors, [])
+            assert.deepEqual(ok.records.get("rust:tests-2"), tests)
+
+            const missingTwo = yield* readRecordsDetailed(dir, {
+              crates: "norn-api",
+              targets: {
+                "native-tests-1": ["rust:tests-2"],
+                "native-tests-2": ["rust:tests-2"],
+                "native-tests-3": ["rust:tests-2"],
+                "native-tests-4": ["rust:tests-2"],
+              },
+            })
+            assert(missingTwo.shardErrors.some(e => e.includes("missing JUnit record for shard 4/4")))
+          }),
+        )
+      }),
+    ))
 })

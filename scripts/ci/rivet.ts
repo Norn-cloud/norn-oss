@@ -15,7 +15,7 @@ import {
   writeStderr,
   writeStdout,
 } from "./lib/runtime.ts"
-import { defaultCargoTargetDir, ensureTool, runGate, withNativeCache } from "./task-env.ts"
+import { defaultCargoTargetDir, ensureTool, runGate, stripCacheCredentials, withNativeCache } from "./task-env.ts"
 
 export function runRivetChecks(): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
@@ -64,27 +64,34 @@ export function runRivetChecks(): Effect.Effect<number, AppError> {
 
             const featureSets: readonly (readonly string[])[] = [[]]
 
-            const actions = ["clippy", "doc", "test"] as const
+            const actions = ["test", "clippy", "doc"] as const
             for (const action of actions) {
               for (const extra of featureSets) {
                 let code: number
-                if (action === "clippy") {
+                if (action === "test") {
+                  const buildCode = yield* withNativeCache(
+                    "rivet",
+                    ["cargo", "test", "--no-run", "--locked", ...extra],
+                    { cwd: rivetCwd, env: rivetEnv },
+                  )
+                  code =
+                    buildCode !== 0
+                      ? buildCode
+                      : yield* runInherit(["cargo", "test", "--locked", ...extra], {
+                          cwd: rivetCwd,
+                          env: stripCacheCredentials(rivetEnv),
+                        })
+                } else if (action === "clippy") {
                   code = yield* withNativeCache(
-                    "rivet-clippy",
+                    "rivet",
                     ["cargo", "clippy", "--locked", "--all-targets", ...extra, "--", "-D", "warnings"],
                     { cwd: rivetCwd, env: rivetEnv },
                   )
-                } else if (action === "doc") {
-                  code = yield* withNativeCache(
-                    "rivet-doc",
-                    ["cargo", "doc", "--locked", "--no-deps", ...extra],
-                    { cwd: rivetCwd, env: { ...rivetEnv, RUSTDOCFLAGS: "-D warnings" } },
-                  )
                 } else {
                   code = yield* withNativeCache(
-                    "rivet-test",
-                    ["cargo", "test", "--locked", ...extra],
-                    { cwd: rivetCwd, env: rivetEnv },
+                    "rivet",
+                    ["cargo", "doc", "--locked", "--no-deps", ...extra],
+                    { cwd: rivetCwd, env: { ...rivetEnv, RUSTDOCFLAGS: "-D warnings" } },
                   )
                 }
                 if (code !== 0) return code

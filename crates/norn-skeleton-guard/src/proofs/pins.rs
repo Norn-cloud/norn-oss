@@ -36,7 +36,7 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
     let spock = format!("releases/download/{SPOCK_RELEASE}/");
     let required: [(&str, [&str; 3]); 3] = [
         (
-            "assurance",
+            "lean",
             [
                 "4.34.1",
                 "47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4",
@@ -49,7 +49,7 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
     let mut findings = Vec::new();
     for (job, command) in [
         ("assurance", "verification/engine/report.py"),
-        ("verus", "verification/engine/controls.py"),
+        ("verus", "norn-gate prove --controls --json"),
         ("verus", "prove --verus --bind --json"),
         ("spock", "prove --spock --bind --json"),
     ] {

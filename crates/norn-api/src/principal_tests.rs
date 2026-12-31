@@ -65,17 +65,29 @@ fn signed_tokens_match_the_role_and_accountability_model(tc: hegel::TestCase) {
     let person = tc
         .draw(gs::booleans())
         .then(|| tc.draw(gs::from_regex("alice|[ ]alice|e\u{301}|")));
+    let responsible = tc
+        .draw(gs::booleans())
+        .then(|| tc.draw(gs::from_regex("alice|[ ]alice|e\u{301}|")));
     let mut body = claims(&kind, &role, &method);
     if let Some(name) = &person {
         body["norn"]["accountablePerson"] = json!(name);
+    }
+    if let Some(name) = &responsible {
+        body["norn"]["responsiblePerson"] = json!(name);
     }
     let actual = resolve(&token(&body));
     let service = kind == "service";
     let known = matches!(role.as_str(), "member" | "viewer" | "owner" | "admin");
     let allowed = if service {
-        method == "api_key" && matches!(role.as_str(), "member" | "viewer") && person.is_none()
+        method == "api_key"
+            && matches!(role.as_str(), "member" | "viewer")
+            && person.is_none()
+            && responsible.as_deref().is_none_or(|s| s == "alice")
     } else {
-        method != "api_key" && known && person.as_deref().is_none_or(|s| s == "alice")
+        method != "api_key"
+            && known
+            && person.as_deref().is_none_or(|s| s == "alice")
+            && responsible.is_none()
     };
     assert_eq!(actual.is_ok(), allowed, "{body}");
     if let Ok(principal) = actual {
@@ -93,6 +105,7 @@ fn signed_tokens_match_the_role_and_accountability_model(tc: hegel::TestCase) {
             auth_method: method,
             role_table: "studio-roles/1",
             accountable_person: person,
+            responsible_person: responsible.map(|name| format!("user:{name}")),
             attributes: BTreeMap::new(),
         };
         assert_eq!(principal, expected);

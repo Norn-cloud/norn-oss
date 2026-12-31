@@ -82,7 +82,18 @@ fn with_active_base<T>(active: Option<Arc<ActiveBaseObjects>>, run: impl FnOnce(
     run()
 }
 
+fn parse_context_objects(context_json: &str) -> Option<Arc<ActiveBaseObjects>> {
+    serde_json::from_str::<ContextBaseRaw>(context_json)
+        .ok()
+        .and_then(|ctx| extract_active_base_from_raw(&ctx.base))
+}
+
 pub(crate) fn with_base_context_json<T>(context_json: &str, run: impl FnOnce() -> T) -> T {
+    if let Some(index) = crate::authoring::base_packs::foundation_index(context_json) {
+        static FOUNDATION: OnceLock<Option<Arc<ActiveBaseObjects>>> = OnceLock::new();
+        let active = FOUNDATION.get_or_init(|| extract_active_base_from_raw(&index.entries));
+        return with_active_base(active.clone(), run);
+    }
     if !context_json.contains("\"objectType\"") {
         return run();
     }
@@ -94,9 +105,7 @@ pub(crate) fn with_base_context_json<T>(context_json: &str, run: impl FnOnce() -
         drop(guard);
         return with_active_base(active, run);
     }
-    let active = serde_json::from_str::<ContextBaseRaw>(context_json)
-        .ok()
-        .and_then(|ctx| extract_active_base_from_raw(&ctx.base));
+    let active = parse_context_objects(context_json);
     if let Ok(mut guard) = base_objects_cache().lock() {
         if guard.len() >= MAX_BASE_OBJECT_CACHE_ENTRIES {
             guard.clear();

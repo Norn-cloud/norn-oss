@@ -8,6 +8,12 @@ authority = [
 commit = [
   "verification/engine/booking_handoff.rs",
 ]
+derived = [
+  "verification/engine/search_noninterference.rs",
+]
+durable = [
+  "verification/engine/checked_batch.rs",
+]
 "commit->durable" = [
   "verification/engine/version_handoff.rs",
 ]
@@ -18,6 +24,12 @@ commit = [
 "authority->derived" = [
   "verification/engine/marking_to_grid.rs",
   "verification/engine/marking_to_search.rs",
+]
+"evolution->source" = [
+  "verification/engine/evolution_to_source.rs",
+]
+"evolution->execution" = [
+  "verification/engine/evolution_to_execution.rs",
 ]
 
 [owners]
@@ -47,8 +59,6 @@ commit = [
 "crates/norn-builtins/src" = "execution"
 "crates/norn-canonical/src" = "source"
 "crates/norn-cell/src" = "durable"
-"crates/norn-cell/src/analytics" = "derived"
-"crates/norn-cell/src/analytics.rs" = "derived"
 "crates/norn-cell/src/compute" = "simulation"
 "crates/norn-cell/src/compute.rs" = "simulation"
 "crates/norn-cell/src/disclosure" = "authority"
@@ -89,23 +99,26 @@ commit = [
 "crates/norn-core/src" = "execution"
 "crates/norn-datalog/src" = "derived"
 "crates/norn-expr/src" = "execution"
+"crates/norn-git-lake/src" = "derived"
 "crates/norn-ir/src" = "source"
 "crates/norn-kernel/src" = "commit"
 "crates/norn-kernel/src/action_commit/ifc_core.rs" = "authority"
 "crates/norn-kernel/src/action_commit/record_codec.rs" = "evolution"
 "crates/norn-kernel/src/action_commit/v2_labels.rs" = "authority"
 "crates/norn-kernel/src/action_commit/v2_confidential.rs" = "authority"
+"crates/norn-kernel/src/action_commit/v2_sources.rs" = "authority"
 "crates/norn-kernel/src/authz.rs" = "authority"
 "crates/norn-kernel/src/connector_function.rs" = "simulation"
 "crates/norn-kernel/src/limits_core.rs" = "evolution"
 "crates/norn-kernel/src/limits.rs" = "evolution"
 "crates/norn-kernel/src/timer_schedule.rs" = "external"
 "crates/norn-kernel/src/world" = "external"
+"crates/norn-linkage/src" = "derived"
 "crates/norn-match/src" = "execution"
 "crates/norn-mc/src" = "simulation"
 "crates/norn-olap-datafusion/src" = "derived"
+"crates/norn-pack-lock/src" = "source"
 "crates/norn-projections/src" = "derived"
-"crates/norn-ui-checker/src" = "ui"
 "tools/norn-ts/src" = "source"
 "tools/norn-ts/src/client" = "delivery"
 "apps/studio/exact" = "ui"
@@ -114,7 +127,6 @@ commit = [
 "apps/studio/worker" = "ui"
 "packages/norn-sdk/src" = "delivery"
 "packages/norn-sdk/src/perform.ts" = "external"
-"packages/norn-sdk/src/session.ts" = "ui"
 "packages/norn-reconcile/src" = "ui"
 "packages/norn-reconcile/src/retry.ts" = "external"
 "registry/catalog.json" = "source"

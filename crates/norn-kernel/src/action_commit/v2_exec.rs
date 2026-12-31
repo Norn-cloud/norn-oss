@@ -50,6 +50,9 @@ mod bind;
 #[path = "v2_lineage.rs"]
 mod lineage;
 
+#[path = "v2_sources.rs"]
+mod sources;
+
 #[path = "v2_owned_rows.rs"]
 mod owned;
 
@@ -85,6 +88,7 @@ pub use saved_input::{
     saved_call_protections,
 };
 pub use saved_record::SavedRecord;
+pub use sources::{ResultSources, SourceRecord, UnreachedPath, source_markings};
 use transitions::{authorized, transitions};
 use values::{decode, runtime};
 
@@ -336,7 +340,7 @@ where
         confidential::resolve_outcome_label(&labels, decl.confidential_outcome.as_deref())?;
     let outcome_clearance = if outcome_label
         .as_ref()
-        .is_none_or(|l_out| labels.flows_to(l_out, &clearance))
+        .is_none_or(|l_out| authorizer.opens_outcome() && labels.flows_to(l_out, &clearance))
     {
         confidential::OutcomeClearance::Cleared
     } else {
@@ -445,6 +449,12 @@ where
         today,
     } = *ctx;
     let outcome_label = outcome_label.as_ref();
+    let opening = confidential::Opening {
+        asked: outcome_clearance,
+        labels,
+        clearance,
+        authorizer,
+    };
     let decl = &ext.action;
     let log = LinkLog::default();
     let (bound, contradicted, allocations, preloaded_record) = match bind::bind_attempt(
@@ -461,7 +471,7 @@ where
                 &*host,
                 record_key,
                 ActionOutcome::Replayed { record: *record },
-                outcome_clearance,
+                opening,
                 &confidential::outcome_marking_ids(decl),
                 None,
                 &ext.refusals,
@@ -599,7 +609,7 @@ where
                 &*host,
                 record_key,
                 outcome,
-                outcome_clearance,
+                opening,
                 &confidential::outcome_marking_ids(decl),
                 Some(recorded.version),
                 &ext.refusals,
@@ -880,6 +890,12 @@ where
     if let Some(outcome) = outcome_label {
         confidential::check_beyond(labels, outcome, &snapshot, &summaries.main)?;
     }
+    let reach = outcome_label
+        .map(|_| confidential::reach(&view, catalog, (decl, &bound, &governed), &snapshot))
+        .transpose()?;
+    if let Some(reach) = &reach {
+        opening.check(reach)?;
+    }
     let staged_turn = (|| -> Result<_, Refused<H::Error>> {
         clauses.check_makers(&call.actor, &bound)?;
         let subject = format!(
@@ -956,7 +972,8 @@ where
             let Some(after) = pending.get_mut(&key) else {
                 continue;
             };
-            review::check_correction(catalog, &policy.evidence_fields, first, after)?;
+            let changes = (&*after, written_props.get(&key));
+            review::check_correction(catalog, &policy.evidence_fields, first, changes)?;
             let moved = transitions(policy, call, first, after)?;
             for row in rows {
                 gate.check(&row.name, &row.key, Some(&authorized(row, after, &moved)))?;
@@ -996,7 +1013,21 @@ where
             &mut pending,
             (&mut fact_writes, &mut events, &mut link_writes),
         )?;
-        policy.check_named(catalog, &pending)?;
+        policy.check_named(catalog, &pending, |key, id, value| {
+            let unwritten = !owned.rows.iter().any(|row| row.key == *key)
+                && written_props
+                    .get(key)
+                    .is_some_and(|props| !props.contains(id));
+            let stored = || {
+                bound
+                    .iter()
+                    .find(|row| row.key == *key)?
+                    .state
+                    .values
+                    .as_ref()
+            };
+            unwritten && stored().is_some_and(|stored| stored.get(id) == value)
+        })?;
         let deleted: BTreeSet<FactKey> = fact_writes
             .iter()
             .filter(|write| matches!(write.mutation, FactMutation::Delete))
@@ -1038,6 +1069,24 @@ where
         let mut laws = after.laws(&bound, &framed, now_ms)?;
         laws.extend(after.laws(&owned.rows, &rules::Framed::new(), now_ms)?);
         let admitted = plan(&laws, &snapshot, &summaries.main)?;
+        for (key, values) in &after.pending {
+            let carried = |row: &&Bound| row.key == *key && row.state.exists();
+            let kept = written_props.get(key).filter(|_| {
+                written.iter().any(carried) && !owned.rows.iter().any(|row| row.key == *key)
+            });
+            catalog
+                .check_written_values(&key.object_type, values, |id| {
+                    kept.is_none_or(|props| props.contains(id))
+                })
+                .map_err(|error| {
+                    ActionRefusal::Decision(DecisionRefusal::from_commit(
+                        crate::cell_host::CommitError::<H::Error>::EffectiveValues {
+                            key: key.clone(),
+                            reason: error.to_string(),
+                        },
+                    ))
+                })?;
+        }
         Ok((
             accepted,
             fact_writes,
@@ -1051,7 +1100,7 @@ where
         match staged_turn {
             Ok(ready) => ready,
             Err(error) => {
-                if outcome_label.is_some() {
+                if let Some(reach) = &reach {
                     let refusal_ctx = confidential::RefusalCommit {
                         decl,
                         bound: &bound,
@@ -1063,11 +1112,12 @@ where
                         snapshot: &snapshot,
                         log: &log,
                         summary: &summaries.main,
+                        reach,
                     };
                     return confidential::handle_staged_refusal(
                         (host, catalog, call, authorizer),
                         &refusal_ctx,
-                        (pre_admitted, outcome_clearance, &ext.refusals),
+                        (pre_admitted, opening, &ext.refusals),
                         capture,
                         error,
                     );
@@ -1188,7 +1238,7 @@ where
         .quantity
         .as_ref()
         .map(|(request, key)| (request, key.as_str(), crate::QuantityFenceMode::AutoResolve));
-    let proof = confidential::attach_outcome_markings(decl, outcome_label, proof)?;
+    let proof = confidential::attach_outcome_markings(reach.as_ref(), proof)?;
     let proof = if let Some(admission) = review {
         Some(
             proof
@@ -1237,7 +1287,7 @@ where
                     &*host,
                     record_key,
                     ActionOutcome::Replayed { record: *record },
-                    outcome_clearance,
+                    opening,
                     &confidential::outcome_marking_ids(decl),
                     None,
                     &ext.refusals,
@@ -1245,7 +1295,28 @@ where
             }
             super::series::V2CommitRetry::Retry => Ok(None),
             super::series::V2CommitRetry::Refuse => {
-                Err(ActionRefusal::Decision(DecisionRefusal::from_commit(error)))
+                let Some(reach) = &reach else {
+                    return Err(ActionRefusal::Decision(DecisionRefusal::from_commit(error)));
+                };
+                let refusal_ctx = confidential::RefusalCommit {
+                    decl,
+                    bound: &bound,
+                    written: &written,
+                    trigger_row,
+                    record_key,
+                    recorded: &recorded,
+                    record: &record,
+                    snapshot: &snapshot,
+                    log: &log,
+                    summary: &summaries.main,
+                    reach,
+                };
+                confidential::handle_store_refusal(
+                    (host, catalog, call, authorizer),
+                    &refusal_ctx,
+                    (pre_admitted, opening, &ext.refusals),
+                    error,
+                )
             }
         },
     }

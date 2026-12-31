@@ -1180,8 +1180,8 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     if (!nightlyYml.includes("HEGEL_TEST_CASES: \"2000\"") && !nightlyYml.includes("HEGEL_TEST_CASES: '2000'")) {
       errors.push("nightly.yml deep verification must set HEGEL_TEST_CASES to 2000")
     }
-    if (!nightlyYml.includes("scripts/ci/rust-nextest.ts")) {
-      errors.push("nightly.yml deep verification must execute workspace heavy Rust tests via scripts/ci/rust-nextest.ts")
+    if (!nightlyYml.includes("scripts/ci/deep-property.ts")) {
+      errors.push("nightly.yml deep verification must execute workspace heavy Rust tests via scripts/ci/deep-property.ts")
     }
     if (!nightlyYml.includes("scripts/ci/authoring-tests.ts")) {
       errors.push("nightly.yml deep verification must execute heavy TS authoring suites")

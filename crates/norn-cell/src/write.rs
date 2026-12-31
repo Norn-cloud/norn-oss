@@ -52,19 +52,18 @@ fn encode_row<'c>(
     columns: &'c [PropertyColumn],
     has_overflow: bool,
     row: &mut (Vec<&'c str>, Vec<SqlValue>),
+    kept_empty: &BTreeSet<String>,
     value_of: impl Fn(&str) -> Result<Value, CellError>,
 ) -> Result<(), CellError> {
     let mut overflow = BTreeMap::new();
     for col in columns {
         let name = col.property.as_str();
         let val = value_of(name)?;
-        if val.is_null() && !col.nullable {
-            return Err(CellError::MissingValue {
-                owner: owner.to_owned(),
-                property: name.to_owned(),
-            });
-        }
-        let encoded = encode(owner, col, &val)?;
+        let encoded = if val.is_null() && kept_empty.contains(name) {
+            SqlValue::Null
+        } else {
+            encode(owner, col, &val)?
+        };
         if let Some(col_name) = &col.column {
             row.0.push(col_name);
             row.1.push(encoded);
@@ -80,48 +79,81 @@ fn encode_row<'c>(
     Ok(())
 }
 
+fn values_error(object_type: &str, error: EffectiveValuesError) -> CellError {
+    match error {
+        e
+        @ (EffectiveValuesError::Unsupported { .. } | EffectiveValuesError::ValueBound { .. }) => {
+            CellError::EffectiveValues(e)
+        }
+        EffectiveValuesError::Runtime(e) => CellError::Value(e),
+        EffectiveValuesError::ViewRefused(r) => CellError::EffectiveViewRefused(r),
+        EffectiveValuesError::Required { property } => CellError::MissingValue {
+            owner: object_type.to_owned(),
+            property,
+        },
+        EffectiveValuesError::ValueType { property, expected } => CellError::ValueType {
+            owner: object_type.to_owned(),
+            property,
+            expected,
+        },
+    }
+}
+
+struct PreparedPut {
+    changed: BTreeSet<String>,
+    effective: BTreeMap<String, Value>,
+    saved: BTreeMap<String, Value>,
+    kept_empty: BTreeSet<String>,
+}
+
 pub(crate) struct Writer<'a, E: SqlEngine> {
     pub(crate) conn: &'a E,
     pub(crate) model: &'a Model,
-    pub(crate) batch: &'a CommitBatch,
+    batch: &'a CommitBatch,
     pub(crate) world: &'a str,
     pub(crate) commit_seq: u64,
-    batch_output_facts: Option<BTreeSet<(String, String, String, u64)>>,
     pending_snapshot_digests: crate::read::PendingDigests,
     verified_receipts: Option<&'a std::cell::RefCell<crate::history::VerifiedReceipts>>,
     scopes_verified: bool,
     catalog: std::cell::OnceCell<TypeCatalog<'a>>,
     pub(crate) link_read_markings: BTreeSet<String>,
-    pub(crate) link_context: crate::link_lineage::WriterLinkContext<'a>,
+    traversed_link_markings: BTreeSet<String>,
     joined_markings: Option<&'a std::cell::Cell<bool>>,
     pub(crate) recorded: Option<&'a [WrittenRow]>,
     pub(crate) link_order_needed: bool,
+    keeps: Option<crate::store::KeptValues>,
+    pub(crate) keeps_values: bool,
 }
 
 impl<'a, E: SqlEngine> Writer<'a, E> {
     pub(crate) fn new(
         conn: &'a E,
         model: &'a Model,
-        batch: &'a CommitBatch,
-        commit_seq: u64,
+        permit: crate::store::WritePermit<'a>,
     ) -> Self {
+        let (batch, commit_seq, traversed_link_markings, keeps) = permit.into_parts();
         Self {
             conn,
             model,
             batch,
             world: &batch.world,
             commit_seq,
-            batch_output_facts: None,
             pending_snapshot_digests: BTreeMap::new(),
             verified_receipts: None,
             scopes_verified: false,
             catalog: std::cell::OnceCell::new(),
             link_read_markings: BTreeSet::new(),
-            link_context: crate::link_lineage::WriterLinkContext::default(),
+            traversed_link_markings,
             joined_markings: None,
             recorded: None,
             link_order_needed: false,
+            keeps,
+            keeps_values: false,
         }
+    }
+
+    pub(crate) const fn batch(&self) -> &'a CommitBatch {
+        self.batch
     }
 
     pub(crate) const fn with_joined_markings(mut self, joined: &'a std::cell::Cell<bool>) -> Self {
@@ -211,7 +243,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             self.world,
             &self.batch.marking_predicate_reads,
         )?);
-        inherited.extend(self.link_context.extra_read_markings.iter().cloned());
+        inherited.extend(self.traversed_link_markings.iter().cloned());
         let counter = inherited.clone();
         let mut split_values = WriteValueMarkings::new();
         for (target, prop, reads) in &self.batch.marking_write_reads {
@@ -241,7 +273,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             self.link_read_markings
                 .extend(crate::link_lineage::endpoint_markings(self)?);
         }
-        self.batch_output_facts = Some(self.emitted_fact_versions()?);
         if let Some(c) = &self.batch.consumes {
             self.consume(c)?;
         }
@@ -260,13 +291,13 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 .filter(|(k, _)| k.object_type.as_str() == ty && k.key == key)
                 .flat_map(|(_, ps)| ps.iter().cloned())
                 .collect();
-            let (changed, precomputed_eff, precomputed_materialized) =
-                self.prepare_write_put(write)?;
+            let prepared = self.prepare_write_put(write)?;
             let created = matches!(write, FactWriteRow::Put { .. })
                 && self.reader().version(self.world, ty, key)? == 0;
-            let mut row = self.write_with_effective(write, precomputed_eff.as_ref())?;
-            let cached_snapshot =
-                precomputed_materialized.map(|vals| (self.batch.scope.clone(), vals));
+            let mut row = self.write_with_effective(write, prepared.as_ref())?;
+            let (changed, cached_snapshot) = prepared.map_or_else(Default::default, |put| {
+                (put.changed, Some((self.batch.scope.clone(), put.saved)))
+            });
             self.finalize_written_row(
                 &mut row,
                 created,
@@ -615,7 +646,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     fn write_with_effective(
         &mut self,
         write: &FactWriteRow,
-        precomputed: Option<&BTreeMap<String, Value>>,
+        prepared: Option<&PreparedPut>,
     ) -> Result<WrittenRow, CellError> {
         let (ty, key) = write.target();
         let current = self.reader().version(self.world, ty, key)?;
@@ -625,8 +656,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         match write {
             FactWriteRow::Put { values, .. } => match live {
                 Some(c) if c != ty => return Err(self.obj_exists(ty, key)),
-                Some(_) => self.replace_with_effective(ty, key, values, precomputed, version)?,
-                None => self.create_with_effective(ty, key, values, precomputed)?,
+                Some(_) => self.replace_with_effective(ty, key, values, prepared, version)?,
+                None => self.create_with_effective(ty, key, values, prepared)?,
             },
             FactWriteRow::Delete { .. } => {
                 if let Some(c) = live {
@@ -635,7 +666,14 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     if self.reader().root_row(self.world, ty, key)?.is_some() {
                         return Err(self.obj_missing(ty, key));
                     }
-                    concrete = self.deleted_type(ty, key, current, version)?;
+                    concrete = self.reader().deleted_type(
+                        self.world,
+                        self.recorded,
+                        ty,
+                        key,
+                        current,
+                        version,
+                    )?;
                     self.persist_marking_snapshot(&concrete, key, version)?;
                     self.record_version(&concrete, key, version)?;
                     self.clear_current_markings(&concrete, key)?;
@@ -694,65 +732,14 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             .ok_or_else(|| self.obj_missing(object_type, key))
     }
 
-    fn deleted_type(
-        &self,
-        ty: &str,
-        key: &str,
-        current: u64,
-        version: u64,
-    ) -> Result<String, CellError> {
-        let earlier = || -> Result<String, CellError> {
-            Ok(self
-                .retained_snapshot_type(ty, key, current)?
-                .unwrap_or_else(|| ty.to_owned()))
-        };
-        #[cfg(test)]
-        if crate::test_door::earlier_deletion_types() {
-            return earlier();
-        }
-        if let Some(rows) = self.recorded {
-            let earlier = earlier()?;
-            if rows
-                .iter()
-                .any(|row| row.object_type == earlier && row.key == key && row.version == version)
-            {
-                return Ok(earlier);
-            }
-        }
-        if self.reader().ever_held_values(self.world, ty, key)?
-            && let Some(last) =
-                self.retained_snapshot_type(self.reader().root_type(ty)?, key, current)?
-        {
-            return Ok(last);
-        }
-        Ok(ty.to_owned())
-    }
-
     fn retained_snapshot_type(
         &self,
         object_type: &str,
         key: &str,
         version: u64,
     ) -> Result<Option<String>, CellError> {
-        if version == 0 {
-            return Ok(None);
-        }
-        let mut found = None;
-        for def in self
-            .model
-            .object_types()
-            .filter(|d| self.model.is_a(d.name.as_str(), object_type))
-        {
-            if self
-                .reader()
-                .lineage_markings(self.world, def.name.as_str(), key, Some(version))?
-                .is_some()
-                && found.replace(def.name.as_str().to_owned()).is_some()
-            {
-                return Ok(None);
-            }
-        }
-        Ok(found)
+        self.reader()
+            .snapshot_type_at(self.world, object_type, key, version)
     }
 
     fn previous_markings(
@@ -801,17 +788,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         self.catalog
             .get_or_init(|| self.model.type_catalog())
             .effective_object_values(&norn_ir::ObjectTypeName(object_type.to_owned()), values)
-            .map_err(|err| match err {
-                e @ (EffectiveValuesError::Unsupported { .. }
-                | EffectiveValuesError::ValueBound { .. }) => CellError::EffectiveValues(e),
-                EffectiveValuesError::Runtime(e) => CellError::Value(e),
-                EffectiveValuesError::ViewRefused(r) => CellError::EffectiveViewRefused(r),
-                EffectiveValuesError::ValueType { property, expected } => CellError::ValueType {
-                    owner: object_type.to_owned(),
-                    property,
-                    expected,
-                },
-            })
+            .map_err(|error| values_error(object_type, error))
     }
 
     fn create(
@@ -828,17 +805,20 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         object_type: &str,
         key: &str,
         raw_values: &BTreeMap<String, Value>,
-        precomputed: Option<&BTreeMap<String, Value>>,
+        prepared: Option<&PreparedPut>,
     ) -> Result<(), CellError> {
         for name in raw_values.keys() {
             self.model.column(object_type, name)?;
         }
-        let owned_values;
-        let values = if let Some(v) = precomputed {
-            v
+        let (strict, none_kept);
+        let (values, kept_empty) = if let Some(put) = prepared {
+            (&put.effective, &put.kept_empty)
         } else {
-            owned_values = self.effective_values(object_type, raw_values)?;
-            &owned_values
+            (strict, none_kept) = (
+                self.effective_values(object_type, raw_values)?,
+                BTreeSet::new(),
+            );
+            (&strict, &none_kept)
         };
         let version = next(
             self.reader().high_water(self.world, object_type, key)?,
@@ -871,6 +851,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &table.columns,
                 table.has_overflow,
                 &mut row,
+                kept_empty,
                 |n| Ok(values.get(n).cloned().unwrap_or(Value::Null)),
             )?;
             self.conn
@@ -895,18 +876,21 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         object_type: &str,
         key: &str,
         raw_values: &BTreeMap<String, Value>,
-        precomputed: Option<&BTreeMap<String, Value>>,
+        prepared: Option<&PreparedPut>,
         version: u64,
     ) -> Result<(), CellError> {
         for name in raw_values.keys() {
             self.model.column(object_type, name)?;
         }
-        let owned_values;
-        let values = if let Some(v) = precomputed {
-            v
+        let (strict, none_kept);
+        let (values, kept_empty) = if let Some(put) = prepared {
+            (&put.effective, &put.kept_empty)
         } else {
-            owned_values = self.effective_values(object_type, raw_values)?;
-            &owned_values
+            (strict, none_kept) = (
+                self.effective_values(object_type, raw_values)?,
+                BTreeSet::new(),
+            );
+            (&strict, &none_kept)
         };
         self.record_version(object_type, key, version)?;
         let tables = self.model.tables(object_type)?;
@@ -922,6 +906,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &table.columns,
                 table.has_overflow,
                 &mut row,
+                kept_empty,
                 |n| Ok(values.get(n).cloned().unwrap_or(Value::Null)),
             )?;
             if row.0.is_empty() {
@@ -1127,15 +1112,13 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let identity = self.model.identity_properties(ty)?;
         let live = reader.version(self.world, ty, id)? == read.expected.0;
         for ver in std::iter::once(Some(read.expected.0)).chain(live.then_some(None)) {
-            labels.extend(
-                reader
-                    .fact_occurrence_markings(self.world, ty, id, ver)?
-                    .unwrap_or_else(unknown_lineage),
-            );
-            let Some(snap) = reader.lineage_markings(self.world, ty, id, ver)? else {
+            let Some((snap, occurrence)) =
+                reader.lineage_and_occurrence(self.world, ty, id, ver)?
+            else {
                 labels.extend(unknown_lineage());
                 continue;
             };
+            labels.extend(occurrence);
             let ops = properties
                 .iter()
                 .filter(|p| !p.is_empty() && (!live || ver.is_none()));
@@ -1285,51 +1268,68 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         )
     }
 
-    #[allow(
-        clippy::type_complexity,
-        reason = "returns changed properties, effective values, and materialized snapshot values in one pass"
-    )]
     fn prepare_write_put(
-        &self,
+        &mut self,
         write: &FactWriteRow,
-    ) -> Result<
-        (
-            BTreeSet<String>,
-            Option<BTreeMap<String, Value>>,
-            Option<BTreeMap<String, Value>>,
-        ),
-        CellError,
-    > {
+    ) -> Result<Option<PreparedPut>, CellError> {
         let FactWriteRow::Put {
             object_type,
             key,
             values,
         } = write
         else {
-            return Ok((BTreeSet::new(), None, None));
+            return Ok(None);
         };
-        let eff = self.effective_values(object_type, values)?;
-        let mut materialized = BTreeMap::new();
+        let (effective, beyond) = if self.keeps.is_some() {
+            self.catalog
+                .get_or_init(|| self.model.type_catalog())
+                .normalized_object_values(&norn_ir::ObjectTypeName(object_type.clone()), values)
+                .map_err(|error| values_error(object_type, error))?
+        } else {
+            (self.effective_values(object_type, values)?, BTreeMap::new())
+        };
+        let existing = self.reader().object(self.world, object_type, key)?;
+        let held = |name: &str| existing.as_ref()?.values.get(name);
+        let keeps = self.keeps.is_some()
+            && existing
+                .as_ref()
+                .is_some_and(|row| row.object_type == *object_type);
+        let (mut saved, mut kept_empty) = (BTreeMap::new(), BTreeSet::new());
         for table in self.model.tables(object_type)? {
             for col in &table.columns {
                 let name = col.property.as_str();
-                let val = eff.get(name).unwrap_or(&Value::Null);
-                let mat = self.materialized_value(object_type, name, val)?;
-                materialized.insert(name.to_owned(), mat);
+                let value = effective.get(name).unwrap_or(&Value::Null);
+                let empty = value.is_null() && !col.nullable;
+                let value = if keeps && empty && held(name).is_none_or(Value::is_null) {
+                    kept_empty.insert(name.to_owned());
+                    Value::Null
+                } else {
+                    self.materialized_value(object_type, name, value)?
+                };
+                saved.insert(name.to_owned(), value);
             }
         }
-        let existing = self.reader().object(self.world, object_type, key)?;
-        let changed = materialized
+        let keeps_values = !beyond.is_empty() || !kept_empty.is_empty();
+        for (name, error) in beyond {
+            if !keeps || held(&name) != saved.get(&name) {
+                return Err(values_error(object_type, error));
+            }
+        }
+        let changed = saved
             .iter()
-            .filter(
-                |(p, v)| match existing.as_ref().and_then(|r| r.values.get(*p)) {
-                    Some(prev) => prev != *v,
-                    None => !v.is_null(),
-                },
-            )
-            .map(|(p, _)| p.clone())
+            .filter(|(name, value)| match held(name) {
+                Some(before) => before != *value,
+                None => !value.is_null(),
+            })
+            .map(|(name, _)| name.clone())
             .collect();
-        Ok((changed, Some(eff), Some(materialized)))
+        self.keeps_values |= keeps_values;
+        Ok(Some(PreparedPut {
+            changed,
+            effective,
+            saved,
+            kept_empty,
+        }))
     }
 
     pub(crate) fn fact_target(fact: &FactChange) -> (&str, &str) {
@@ -1387,29 +1387,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         }
     }
 
-    fn emitted_fact_versions(&self) -> Result<BTreeSet<(String, String, String, u64)>, CellError> {
-        let (mut versions, mut emitted) =
-            (BTreeMap::<(String, String), u64>::new(), BTreeSet::new());
-        for (ty, key) in self
-            .batch
-            .writes
-            .iter()
-            .map(FactWriteRow::target)
-            .chain(self.batch.facts.iter().map(Self::fact_target))
-        {
-            let root = self.reader().root_type(ty)?.to_owned();
-            let id = (root.clone(), key.to_owned());
-            let cur = match versions.get(&id) {
-                Some(&v) => v,
-                None => self.reader().high_water(self.world, ty, key)?,
-            };
-            let ver = next(cur, "version")?;
-            versions.insert(id, ver);
-            emitted.insert((self.world.to_owned(), root, key.to_owned(), ver));
-        }
-        Ok(emitted)
-    }
-
     fn labels_for_reference(
         &self,
         ty: &str,
@@ -1427,15 +1404,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         } else {
             Some(version)
         };
-        let Some(snap) = reader.lineage_markings(self.world, &concrete, key, selected)? else {
+        let Some((snap, mut labels)) =
+            reader.lineage_and_occurrence(self.world, &concrete, key, selected)?
+        else {
             return Ok(unknown_lineage());
         };
-        let mut labels: BTreeSet<_> = snap.into_values().flatten().collect();
-        labels.extend(
-            reader
-                .fact_occurrence_markings(self.world, &concrete, key, selected)?
-                .unwrap_or_else(unknown_lineage),
-        );
+        labels.extend(snap.into_values().flatten());
         Ok(labels)
     }
 
@@ -1819,15 +1793,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     )]
     pub(crate) fn apply_links(
         &mut self,
-        mode: crate::link_guard::LinkGuardMode,
+        check_slot_targets: bool,
     ) -> Result<Vec<LinkedRow>, CellError> {
-        if mode.check_read_markings() {
-            crate::link_guard::check_link_read_markings(
-                &self.batch.links,
-                &self.link_read_markings,
-                self.link_context.cleared_markings,
-            )?;
-        }
+        crate::link_guard::check_link_read_markings(&self.batch.links, &self.link_read_markings)?;
         let mut linked = Vec::with_capacity(self.batch.links.len());
         let (w_col, s_col, t_col) = (
             quote_identifier(WORLD_COLUMN),
@@ -1893,7 +1861,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     Some(to_i64(ver, "link version")?),
                 ))
             };
-            if mode.check_slot_target() {
+            if check_slot_targets {
                 crate::link_guard::check_slot_target_match(
                     &self.reader(),
                     self.world,
@@ -2058,6 +2026,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             &table.columns,
             table.has_overflow,
             &mut row,
+            &BTreeSet::new(),
             |name| {
                 if let Some(v) = values.get(name) {
                     return Ok(v.clone());
@@ -2261,5 +2230,69 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             params_ref![cseq_sql, body.world, body.idempotency_key, body.request_hash, stored_receipt, hash, first_event_sql, has_quantity],
         )?;
         Ok(Receipt { body, hash })
+    }
+}
+
+impl<E: SqlEngine> HostReader<'_, E> {
+    pub(crate) fn deleted_type(
+        &self,
+        world: &str,
+        recorded: Option<&[WrittenRow]>,
+        ty: &str,
+        key: &str,
+        current: u64,
+        version: u64,
+    ) -> Result<String, CellError> {
+        let earlier = || -> Result<String, CellError> {
+            Ok(self
+                .snapshot_type_at(world, ty, key, current)?
+                .unwrap_or_else(|| ty.to_owned()))
+        };
+        #[cfg(test)]
+        if crate::test_door::earlier_deletion_types() {
+            return earlier();
+        }
+        if let Some(rows) = recorded {
+            let earlier = earlier()?;
+            if rows
+                .iter()
+                .any(|row| row.object_type == earlier && row.key == key && row.version == version)
+            {
+                return Ok(earlier);
+            }
+        }
+        if self.ever_held_values(world, ty, key)?
+            && let Some(last) = self.snapshot_type_at(world, self.root_type(ty)?, key, current)?
+        {
+            return Ok(last);
+        }
+        Ok(ty.to_owned())
+    }
+
+    fn snapshot_type_at(
+        &self,
+        world: &str,
+        object_type: &str,
+        key: &str,
+        version: u64,
+    ) -> Result<Option<String>, CellError> {
+        if version == 0 {
+            return Ok(None);
+        }
+        let mut found = None;
+        for def in self
+            .model()
+            .object_types()
+            .filter(|d| self.model().is_a(d.name.as_str(), object_type))
+        {
+            if self
+                .lineage_markings(world, def.name.as_str(), key, Some(version))?
+                .is_some()
+                && found.replace(def.name.as_str().to_owned()).is_some()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(found)
     }
 }

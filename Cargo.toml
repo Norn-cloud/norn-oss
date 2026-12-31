@@ -14,16 +14,18 @@ members = [
   "crates/norn-core",
   "crates/norn-datalog",
   "crates/norn-expr",
+  "crates/norn-git-lake",
   "crates/norn-ir",
   "crates/norn-kernel",
+  "crates/norn-linkage",
   "crates/norn-match",
   "crates/norn-mc",
   "crates/norn-olap-datafusion",
+  "crates/norn-pack-lock",
   "crates/norn-projections",
   "crates/norn-testkit",
   "crates/norn-tests-core",
-  "crates/norn-tests-runtime",
-  "crates/norn-ui-checker"
+  "crates/norn-tests-runtime"
 ]
 default-members = [
   "crates/norn-api",
@@ -40,16 +42,18 @@ default-members = [
   "crates/norn-core",
   "crates/norn-datalog",
   "crates/norn-expr",
+  "crates/norn-git-lake",
   "crates/norn-ir",
   "crates/norn-kernel",
+  "crates/norn-linkage",
   "crates/norn-match",
   "crates/norn-mc",
   "crates/norn-olap-datafusion",
+  "crates/norn-pack-lock",
   "crates/norn-projections",
   "crates/norn-testkit",
   "crates/norn-tests-core",
-  "crates/norn-tests-runtime",
-  "crates/norn-ui-checker"
+  "crates/norn-tests-runtime"
 ]
 # `crates/norn-cell-rivet` is the canonical hosted actor runtime; it lives in
 # its own Cargo workspace solely for SQLite VFS (`libsqlite3-sys`) dependency
@@ -203,9 +207,6 @@ opt-level = 1
 [profile.test.package.norn-checker]
 opt-level = 1
 
-[profile.test.package.norn-ui-checker]
-opt-level = 1
-
 [profile.test.package.norn-kernel]
 opt-level = 1
 
@@ -218,10 +219,53 @@ opt-level = 1
 [profile.test.package.norn-cell]
 opt-level = 1
 
+[profile.test.package.norn-git-lake]
+opt-level = 1
+
 # Optimize all non-workspace dependencies in test builds (SQLite, crypto, JSON,
 # Cedar, DataFusion/Arrow, Tokio, Serde) without touching `dev` / `clippy`
 # / `doc` builds. Cached in remote mbx across CI runs.
 [profile.test.package."*"]
+opt-level = 2
+
+[profile.nightly-test]
+inherits = "test"
+opt-level = 2
+debug = 0
+debug-assertions = true
+overflow-checks = true
+
+[profile.nightly-test.package.norn-canonical]
+opt-level = 2
+
+[profile.nightly-test.package.norn-ir]
+opt-level = 2
+
+[profile.nightly-test.package.norn-expr]
+opt-level = 2
+
+[profile.nightly-test.package.norn-datalog]
+opt-level = 2
+
+[profile.nightly-test.package.norn-authz]
+opt-level = 2
+
+[profile.nightly-test.package.norn-checker]
+opt-level = 2
+
+[profile.nightly-test.package.norn-kernel]
+opt-level = 2
+
+[profile.nightly-test.package.norn-projections]
+opt-level = 2
+
+[profile.nightly-test.package.norn-api]
+opt-level = 2
+
+[profile.nightly-test.package.norn-cell]
+opt-level = 2
+
+[profile.nightly-test.package.norn-git-lake]
 opt-level = 2
 
 # overflow-checks stay on in release for workspace crates: silent wraparound is

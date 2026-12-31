@@ -430,6 +430,7 @@ impl Pdp {
         entities.push(principal);
 
         let resource_type = resolve_entity_type(authz_schema, &request.resource.object_type)?;
+        let applicable = self.access.applicable(&resource_type);
         let resource_uid =
             EntityUid::from_type_name_and_id(resource_type, EntityId::new(&request.resource.id));
         let owned_resource_scope;
@@ -471,13 +472,7 @@ impl Pdp {
             Request::new(principal_uid, action, resource_uid, context, Some(schema))
                 .map_err(|error| error.to_string())?;
 
-        Ok(
-            Authorizer::new().is_authorized(
-                &cedar_request,
-                self.access.cedar_policies(),
-                &entities,
-            ),
-        )
+        Ok(Authorizer::new().is_authorized(&cedar_request, applicable, &entities))
     }
 }
 

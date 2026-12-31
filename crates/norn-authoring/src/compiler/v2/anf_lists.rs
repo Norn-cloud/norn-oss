@@ -5,7 +5,7 @@ use norn_ir::v2::ty::{CoreType, IntRange};
 use tsrs_ast::Node;
 use tsrs_core::P;
 
-use super::{Core, Lowered, constant, ill_typed, lit};
+use super::{Binding, Core, Lowered, constant, ill_typed, lit};
 use crate::compiler::types::CompileError;
 use crate::compiler::v2::lambda::step;
 
@@ -146,7 +146,12 @@ impl Core<'_> {
         let (fields, _) = self.list_fields(&elem, projection)?;
         let body = step(step_node)?;
         let item = self.fresh(at)?;
-        let (step, _) = self.list_step(&body, [(item, *elem)], depth, Self::group_label)?;
+        let (step, _) = self.list_step(
+            &body,
+            [Binding::Value((item, *elem))],
+            depth,
+            Self::group_label,
+        )?;
         self.bind(
             CoreType::Bool,
             Op::AgreeBy {

@@ -9,7 +9,6 @@ import {
   currentProcess,
   getEnv,
   isExecutableFile,
-  mergeEnv,
   runCapture,
   runInherit,
   runInheritChecked,
@@ -19,6 +18,33 @@ import {
 } from "./lib/runtime.ts"
 
 let reportCounter = 0
+
+export const CACHE_CREDENTIAL_KEYS = [
+  "ACTIONS_ID_TOKEN_REQUEST_URL",
+  "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "NORN_MBX_BUCKET",
+  "NORN_MBX_ENDPOINT",
+  "NORN_MBX_MODE",
+  "MBX_REMOTE_URL",
+  "MBX_REMOTE_MODE",
+  "MBX_REMOTE_S3_ENDPOINT",
+  "MBX_REMOTE_TRUST_WRITES",
+  "NORN_SCCACHE_BUCKET",
+  "NORN_SCCACHE_ENDPOINT",
+  "NORN_SCCACHE_KEY_ID",
+  "NORN_SCCACHE_SECRET",
+] as const
+
+export function stripCacheCredentials(env: EnvMap): EnvMap {
+  const cleaned: EnvMap = { ...env }
+  for (const key of CACHE_CREDENTIAL_KEYS) {
+    delete cleaned[key]
+  }
+  return cleaned
+}
 
 export function compilerReportEnv(lane: string, env: EnvMap = currentEnv()): EnvMap {
   const dir = env.NORN_CI_MBX_REPORTS
@@ -107,6 +133,28 @@ export function withChecksCache(
   })
 }
 
+function gitShowFile(
+  base: string,
+  repoPath: string,
+  cwd: string,
+  env: EnvMap,
+): Effect.Effect<string | null, AppError> {
+  return Effect.map(
+    runCapture(["git", "show", `${base}:${repoPath}`], { cwd, env }),
+    res => (res.exitCode === 0 ? res.stdout : null),
+  )
+}
+
+export function matchesWithNativeCache(source: string, lane: string): boolean {
+  const compact = source.replace(/\s+/g, " ")
+  return (
+    compact.includes(`withNativeCache("${lane}"`) ||
+    compact.includes(`withNativeCache( "${lane}"`) ||
+    compact.includes(`withNativeCache('${lane}'`) ||
+    compact.includes(`withNativeCache( '${lane}'`)
+  )
+}
+
 export function nativeCacheEnv(
   lane: string,
   opts?: { readonly cwd?: string; readonly env?: EnvMap },
@@ -114,26 +162,28 @@ export function nativeCacheEnv(
   return Effect.gen(function* () {
     const cwd = opts?.cwd ?? currentProcess().cwd()
     const env = compilerReportEnv(lane, opts?.env ?? currentEnv())
-    const writer = lane.startsWith("rivet-") ? "rivet" : "features"
-    if (env.MBX_REMOTE_NAMESPACE !== "norn-oss-native-2" || lane === "rivet-test") {
+    const writer = lane === "rivet" || lane.startsWith("rivet-") ? "rivet" : "features"
+    const baseNs =
+      env.MBX_REMOTE_NAMESPACE === "norn-oss-native-aux" || env.MBX_REMOTE_NAMESPACE === "norn-oss-native-2"
+        ? env.MBX_REMOTE_NAMESPACE
+        : undefined
+    if (!baseNs) {
       return env
     }
     if (env.NORN_CI_SCOPE !== "affected") {
-      return { ...env, MBX_REMOTE_NAMESPACE: `norn-oss-native-2/${lane}` }
+      return { ...env, MBX_REMOTE_NAMESPACE: `${baseNs}/${lane}` }
     }
     const base = env.NORN_CI_BASE
     if (!base) {
       return yield* Effect.fail(new ScriptError({ message: "NORN_CI_BASE must be set for affected native cache", exitCode: 1 }))
     }
-    const candidates: readonly (readonly [string, string])[] = [
-      [`:(top)scripts/ci/${writer}.ts`, `withNativeCache("${lane}"`],
-      [`:(top)scripts/ci/${writer}.sh`, `with_native_cache ${lane} `],
-    ]
-    for (const [pathspec, marker] of candidates) {
-      const matched = yield* gitGrepFixed(base, marker, pathspec, cwd, env)
-      if (matched) {
-        return { ...env, MBX_REMOTE_NAMESPACE: `norn-oss-native-2/${lane}` }
-      }
+    const tsSource = yield* gitShowFile(base, `scripts/ci/${writer}.ts`, cwd, env)
+    if (tsSource !== null && matchesWithNativeCache(tsSource, lane)) {
+      return { ...env, MBX_REMOTE_NAMESPACE: `${baseNs}/${lane}` }
+    }
+    const shMatched = yield* gitGrepFixed(base, `with_native_cache ${lane} `, `:(top)scripts/ci/${writer}.sh`, cwd, env)
+    if (shMatched) {
+      return { ...env, MBX_REMOTE_NAMESPACE: `${baseNs}/${lane}` }
     }
     return env
   })
@@ -192,6 +242,11 @@ export function ensureNextest(env: EnvMap = currentEnv()): Effect.Effect<void, A
   })
 }
 
+export function defaultInteropCacheDir(env: EnvMap): string | undefined {
+  if (env.NORN_INTEROP_CACHE) return env.NORN_INTEROP_CACHE
+  return env.RUNNER_TEMP ? join(env.RUNNER_TEMP, "norn-interop-cache") : undefined
+}
+
 export function interopImporterCommand(root: string, outputDir: string): readonly [string, ...string[]] {
   return ["bun", join(root, "scripts/importers/erpnext-runtime.ts"), "--output", outputDir, "--interop-only"]
 }
@@ -206,17 +261,22 @@ export function prepareInterop(
     const fixtureDir = env.NORN_UPSTREAM_FIXTURE_DIR || join(upstreamDir, "interop")
     const acquire = interopImporterCommand(cwd, fixtureDir)
     const runnerTemp = env.RUNNER_TEMP
+    const cacheDir = defaultInteropCacheDir(env)
+    const childEnv: EnvMap = {
+      ...env,
+      NORN_UPSTREAM_FIXTURE_DIR: fixtureDir,
+      ...(cacheDir !== undefined ? { NORN_INTEROP_CACHE: cacheDir } : {}),
+    }
     if (runnerTemp && which("flock", env)) {
-      const cacheDir = env.NORN_INTEROP_CACHE || join(runnerTemp, "norn-interop-cache")
       const lockFile = join(runnerTemp, "norn-interop.lock")
       yield* runInheritChecked(["flock", lockFile, ...acquire], {
         cwd,
-        env: { ...env, NORN_UPSTREAM_FIXTURE_DIR: fixtureDir, NORN_INTEROP_CACHE: cacheDir },
+        env: childEnv,
       })
     } else {
       yield* runInheritChecked(acquire, {
         cwd,
-        env: { ...env, NORN_UPSTREAM_FIXTURE_DIR: fixtureDir },
+        env: childEnv,
       })
     }
     return fixtureDir
@@ -344,7 +404,7 @@ export function main(argv: readonly string[]): Effect.Effect<number, AppError> {
       if (!lane || !prog) {
         return yield* Effect.fail(new ScriptError({ message: "usage: task-env.ts set-compiler-report <lane> <cmd...>", exitCode: 2 }))
       }
-      const env = compilerReportEnv(lane, mergeEnv())
+      const env = compilerReportEnv(lane, currentEnv())
       return yield* runInherit([prog, ...cmdArgs], { env })
     }
     return yield* Effect.fail(

@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use cedar_policy::{Policy, PolicyId, PolicySet, ValidationMode, Validator};
+use cedar_policy::{EntityTypeName, Policy, PolicyId, PolicySet, ValidationMode, Validator};
 
 use crate::base::AuthzSchema;
+use crate::by_resource::ByResource;
 use crate::diag::{AuthzCode, AuthzDiagnostic, AuthzError};
 use crate::narrow::SchemaNarrower;
 
@@ -67,7 +68,9 @@ struct AdmittedPolicyMeta {
 struct ValidatedPolicySetInner {
     policies: Vec<AdmittedPolicyMeta>,
     policy_positions: HashMap<Arc<str>, usize>,
-    set: PolicySet,
+    by_resource: ByResource,
+    #[cfg(test)]
+    parsed: PolicySet,
     schema: Arc<crate::base::RuntimeAuthzSchema>,
     uses_entitlements: bool,
 }
@@ -111,7 +114,7 @@ impl ValidatedPolicySet {
             .iter()
             .filter_map(|policy| {
                 self.inner
-                    .set
+                    .by_resource
                     .policy(&PolicyId::new(policy.id.as_ref()))
                     .map(ToString::to_string)
             })
@@ -119,8 +122,15 @@ impl ValidatedPolicySet {
         texts.join("\n")
     }
 
-    pub(crate) fn cedar_policies(&self) -> &PolicySet {
-        &self.inner.set
+    #[cfg(test)]
+    pub(crate) fn undivided(mut self) -> Option<Self> {
+        let inner = Arc::get_mut(&mut self.inner)?;
+        inner.by_resource = ByResource::undivided(&inner.parsed);
+        Some(self)
+    }
+
+    pub(crate) fn applicable(&self, resource: &EntityTypeName) -> &PolicySet {
+        self.inner.by_resource.applicable(resource)
     }
 
     pub(crate) fn schema(&self) -> &crate::base::RuntimeAuthzSchema {
@@ -201,6 +211,21 @@ pub(crate) fn admit(
         validate_full(schema, &policies, &set, &mut diagnostics)?;
     }
 
+    if let Some(open) = set.templates().next() {
+        return Err(AuthzError::new(vec![
+            AuthzDiagnostic::new(
+                AuthzCode::PolicyInvalid,
+                "a rule must name its principal and resource itself",
+            )
+            .for_policy(open.id().to_string()),
+        ]));
+    }
+    let by_resource = ByResource::new(&set).map_err(|error| {
+        AuthzError::new(vec![AuthzDiagnostic::new(
+            AuthzCode::AccessRuleDuplicate,
+            error.to_string(),
+        )])
+    })?;
     let uses_entitlements = policies.iter().any(|policy| policy.uses_entitlements);
     let mut compact_policies = Vec::with_capacity(policies.len());
     let mut policy_positions = HashMap::with_capacity(policies.len());
@@ -217,7 +242,9 @@ pub(crate) fn admit(
         inner: Arc::new(ValidatedPolicySetInner {
             policies: compact_policies,
             policy_positions,
-            set,
+            by_resource,
+            #[cfg(test)]
+            parsed: set,
             schema: schema.runtime(),
             uses_entitlements,
         }),

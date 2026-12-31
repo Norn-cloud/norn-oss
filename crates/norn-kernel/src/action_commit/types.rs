@@ -183,6 +183,12 @@ pub trait ActionAuthorizer {
         false
     }
 
+    fn opens_outcome(&self) -> bool {
+        false
+    }
+
+    fn tells_refused_outcome(&self) {}
+
     fn authorize_read_type(
         &self,
         _request: &ActionReadTypeAuthzRequest<'_>,

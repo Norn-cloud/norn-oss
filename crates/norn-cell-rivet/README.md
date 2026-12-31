@@ -2,7 +2,7 @@
 
 Ring 1. One tenant cell per Rivet actor: the canonical hosted actor runtime
 behind the `SqlEngine` + `CellHost` seam. It uses Rivet's native Rust SDK,
-RivetKit 3.1.1 with `sqlite-local`. The cell's SQLite runs in this
+RivetKit 3.1.6 with `sqlite-local`. The cell's SQLite runs in this
 process on Rivet's VFS. A commit returns once it is fsynced on a majority of the
 control plane's instances.
 
@@ -61,7 +61,8 @@ the delegator after losing room access.
 | `POST leases/release` | Return the lease object to release the thread. |
 | `GET status` | Read tenant counts and the next alarm time. |
 
-Rivet alarms expire leases and mark deliveries ready. Workers claim ready
+Rivet alarms expire leases and mark future deliveries ready; a wake that is
+already due is ready at once. Workers claim ready
 work with their current credentials. No credentials are persisted. Proposals
 remain in the actor ledger until separately reviewed. Recording a proposal
 never publishes it to a room or merges a fork.
@@ -150,7 +151,7 @@ Object and view reads remain under `/v1`.
 
 ## RivetKit upgrades
 
-RivetKit is pinned at `=3.1.1` (`RIVETKIT_VERSION` in `src/config.rs`). A RivetKit upgrade ships only with a Norn storage version bump; the host admits cells from `ADMISSION_FLOOR` in append-only `RIVETKIT_CHANNEL` (checked by `norn-gate rivetkit-channel --require-lock`) and refuses older or newer stamps. Rollback across RivetKit versions requires backup/PITR restore.
+RivetKit is pinned at `=3.1.6` (`RIVETKIT_VERSION` and `RIVETKIT_FORMAT` in `src/config.rs`). Every change to `rivetkit`, `rivetkit-core` or `sqlite-embedded` in `Cargo.lock` raises both numbers and appends one matching entry to `RIVETKIT_CHANNEL`; earlier entries never change (checked by `norn-gate rivetkit-channel --require-lock`). `RIVETKIT_FORMAT` is checked only in the source. It isn't written to a store, and Norn's `STORAGE_VERSION` stays separate. Stores opened with this version can't be opened by earlier RivetKit versions. Back up the store first. For hosted stores, restoring a complete copy of the stopped store folder from before the upgrade into an empty folder is the only way back.
 
 ## Not covered yet
 

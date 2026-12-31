@@ -7,6 +7,7 @@ use http::{HeaderMap, Method, StatusCode, Uri};
 use norn_api::authz::{AccessRequest, Authorizer, Operation};
 use norn_api::http_server::PrincipalResolver;
 use norn_api::objects::NornQueriedRecord;
+use norn_api::refusal::codes::NO_ACTIVE_ACCESS;
 use norn_api::route_table::{AuthzPolicy, lookup};
 use norn_api::runtime::{MAX_PROJECTION_KEYS, ProjectionRevision, valid_projection_key};
 use norn_api::scope::CellScope;
@@ -14,6 +15,7 @@ use norn_api::{HttpRequest, LocalActor, PolicyEngine};
 use norn_cell::search::{
     LiveDocRef, SearchError, SearchMode, SearchQuery, StoredDocFields, VisibilitySet,
 };
+use rivetkit::client::handle::ActorHandle;
 use rivetkit::client::{Client, GetOrCreateOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -159,11 +161,18 @@ pub(crate) async fn admit(
     let actor = authorize(target, req.method(), req.uri(), req.headers())
         .await
         .ok_or_else(deny)?;
+    let ended =
+        |message: &str| Box::new(json_refusal_rivet_response(403, NO_ACTIVE_ACCESS, message));
     if let RouteTarget::GitRepo { scope, repo_id } = target {
-        let row = read_object(scope, req.headers(), "code.Repository", repo_id)
+        let Some(row) = read_object(scope, req.headers(), "code.Repository", repo_id)
             .await
             .map_err(|()| deny())?
-            .ok_or_else(deny)?;
+        else {
+            return Err(match admission(scope, req.headers()).await {
+                Admission::Ended(message) => ended(&message),
+                Admission::Open | Admission::Denied | Admission::Unanswered => deny(),
+            });
+        };
         if row
             .values
             .as_ref()
@@ -171,6 +180,20 @@ pub(crate) async fn admit(
             .is_none_or(|archived| archived.as_bool() != Some(false))
         {
             return Err(deny());
+        }
+    } else {
+        let scope = scope_of(target);
+        match admission(scope, req.headers()).await {
+            Admission::Open => {}
+            Admission::Ended(message) => return Err(ended(&message)),
+            Admission::Denied => return Err(deny()),
+            Admission::Unanswered => {
+                return Err(Box::new(json_refusal_rivet_response(
+                    503,
+                    "host.unavailable",
+                    "The company's data can't be reached right now. Try again.",
+                )));
+            }
         }
     }
     let bound = norn_api::route_table::max_body_bytes(req.method().as_str(), req.uri().path());
@@ -218,6 +241,75 @@ impl SearchDisclosure {
 }
 
 pub(crate) const PROJECTIONS: &str = "/v2/search/projections";
+pub(crate) const ADMISSION: &str = "/v2/cell/admission";
+
+enum Admission {
+    Open,
+    Ended(String),
+    Denied,
+    Unanswered,
+}
+
+const fn scope_of(target: &RouteTarget) -> &CellScope {
+    match target {
+        RouteTarget::Cell(scope)
+        | RouteTarget::Analytics(scope)
+        | RouteTarget::Search(scope)
+        | RouteTarget::Agent(scope)
+        | RouteTarget::GitRepo { scope, .. } => scope,
+    }
+}
+
+fn cell_handle(scope: &CellScope) -> Result<ActorHandle, ()> {
+    let (_, client, _) = ACCESS.get().ok_or(())?;
+    client
+        .get_or_create(
+            CELL_ACTOR,
+            vec![cell_key(scope)],
+            GetOrCreateOptions::default(),
+        )
+        .map_err(|_err| ())
+}
+
+async fn admission(scope: &CellScope, headers: &HeaderMap) -> Admission {
+    if !scope_part(&scope.org_id, 128) || !scope_part(&scope.environment_id, 64) {
+        return Admission::Denied;
+    }
+    let Ok(handle) = cell_handle(scope) else {
+        return Admission::Unanswered;
+    };
+    let path = format!(
+        "{ADMISSION}?orgId={}&environmentId={}",
+        scope.org_id, scope.environment_id
+    );
+    let auth = crate::git_actor::build_governance_headers(headers, scope);
+    let Ok(response) = handle.fetch(&path, Method::GET, auth, None).await else {
+        return Admission::Unanswered;
+    };
+    let status = response.status();
+    let Ok(bytes) = response.bytes().await else {
+        return Admission::Unanswered;
+    };
+    admission_of(status, &bytes)
+}
+
+fn admission_of(status: StatusCode, body: &[u8]) -> Admission {
+    if status == StatusCode::OK {
+        return Admission::Open;
+    }
+    if status != StatusCode::FORBIDDEN {
+        return Admission::Unanswered;
+    }
+    let told = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
+    match (
+        told.get("code").and_then(serde_json::Value::as_str),
+        told.get("message").and_then(serde_json::Value::as_str),
+    ) {
+        (Some(NO_ACTIVE_ACCESS), Some(message)) => Admission::Ended(message.to_owned()),
+        _ => Admission::Denied,
+    }
+}
+
 type Projections = (ProjectionRevision, Vec<Option<NornQueriedRecord>>);
 type Readable = BTreeMap<(usize, u32), SearchDisclosure>;
 
@@ -387,14 +479,7 @@ async fn read_projection(
     {
         return Ok(None);
     }
-    let (_, client, _) = ACCESS.get().ok_or(())?;
-    let handle = client
-        .get_or_create(
-            CELL_ACTOR,
-            vec![cell_key(scope)],
-            GetOrCreateOptions::default(),
-        )
-        .map_err(|_err| ())?;
+    let handle = cell_handle(scope)?;
     let path = format!(
         "/v1/objects/{}/{}?orgId={}&environmentId={}",
         norn_api::runtime::encode_object_component(ty),

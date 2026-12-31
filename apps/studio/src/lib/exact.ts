@@ -16,7 +16,7 @@ function stringEnd(source: string, at: number): number {
 
 export const member = (key: string): string => key.replaceAll("~", "~0").replaceAll("/", "~1")
 
-export function numberTexts(source: string): ReadonlyMap<string, string> {
+function numberTexts(source: string): ReadonlyMap<string, string> {
   const texts = new Map<string, string>()
   const value = (start: number, pointer: string): number => {
     const at = space(source, start)

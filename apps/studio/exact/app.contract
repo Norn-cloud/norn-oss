@@ -15,6 +15,7 @@ use Connectors from "./app-connectors.contract"
 use Dataset, Studio from "./app-data.contract"
 use Automation from "./app-automation.contract"
 use OntologyIndex from "./app-ontology-model.contract"
+use Membership from "./app-membership.contract"
 use ObjectSpace from "./app-ontology.contract"
 
 font "Manrope" = "assets/manrope.woff2"
@@ -39,6 +40,7 @@ routes nav
 shape StudioAccess
   requested: string
   index: OntologyIndex
+  membership: Membership
   datasets: Dataset[]
   pin: string
   home: string
@@ -693,7 +695,7 @@ component App
                             ShellLinks(work=(identity.workHome != ""), studio=identity.designer, open=openPublished)
                       row flex=1 min-height=0 background-color=tint
                         if exploring
-                          ObjectSpace(catalog=(c.work.local or !scoped ? sampleTypes : access.index), loading=(c.work.local ? !current(sampleTypes) : !scoped), unavailable=(c.work.local ? failed(sampleTypes) : failed(access)), retry=retryTypes, width=viewport.width, expected=identity.workspacePin, initialMap=legacyMap, selected=studioObject, remember=rememberObject, tab=studioTab, setTab=changeObjectTab, recordOwner=recordOwner, retainedRecord=studioRecord, retainedSection=recordSection, retainedField=recordField, keepRecord=rememberRecord)
+                          ObjectSpace(catalog=(c.work.local or !scoped ? sampleTypes : access.index), membership=access.membership, loading=(c.work.local ? !current(sampleTypes) : !scoped), unavailable=(c.work.local ? failed(sampleTypes) : failed(access)), retry=retryTypes, width=viewport.width, expected=identity.workspacePin, initialMap=legacyMap, selected=studioObject, remember=rememberObject, tab=studioTab, setTab=changeObjectTab, recordOwner=recordOwner, retainedRecord=studioRecord, retainedSection=recordSection, retainedField=recordField, keepRecord=rememberRecord)
                         if !compact and e.name == "work" and bookShown and b.connected and b.rows.length > 0 and (e.params.page == "@route.orders" or e.params.page == "@route.flagged" or e.params.page == "@route.paid" or e.params.page == "@route.outstanding")
                           for queue in [e.params.page] key=queue
                             OrderInbox(book=b, page=queue, flag=flag, reviewing=reviewing, status=reviewStatus)

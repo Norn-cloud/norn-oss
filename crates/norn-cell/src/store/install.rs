@@ -1,8 +1,9 @@
 use super::{
-    CellError, CommitBatch, DefinitionInstallContext, DefinitionPreflight, HostReader, HostStore,
-    InstalledDefinitionSet, MAIN_WORLD, Model, Receipt, SqlEngine, definition_by_version,
-    definition_event, preflight_marking_definition_changes, preflight_reveal_policy_changes,
-    validate_readmission, validate_readmission_transition, verify_admission_receipt,
+    CellError, CommitBatch, DefinitionInstallContext, DefinitionPreflight, EarlierMarkings,
+    HostReader, HostStore, InstalledDefinitionSet, MAIN_WORLD, Model, Receipt, RefCell, SqlEngine,
+    check_returning_types, definition_by_version, definition_event,
+    preflight_marking_definition_changes, preflight_reveal_policy_changes, validate_readmission,
+    validate_readmission_transition, verify_admission_receipt,
 };
 
 use norn_ir::ArtifactEnvelope;
@@ -21,7 +22,8 @@ impl DefinitionSnapshot {
 
     pub fn law_dates(artifacts: &[ArtifactEnvelope], at: u64) -> Result<Vec<String>, CellError> {
         use norn_kernel::action_commit::v2_row_laws::{RowSettings, reads_settings};
-        let policy = Model::v2_write_laws(artifacts)?;
+        let policy = Model::v2_write_laws(artifacts)
+            .or_else(|error| readable_dates(artifacts).and(Err(error)))?;
         policy
             .laws
             .iter()
@@ -60,6 +62,17 @@ impl<E: SqlEngine> HostStore<E> {
         self.read().check_live()?;
         self.conn
             .read_snapshot(|| DefinitionSnapshot::capture(&self.conn, &self.model, context))
+    }
+}
+
+pub fn readable_dates(artifacts: &[ArtifactEnvelope]) -> Result<(), CellError> {
+    let unreadable = norn_checker::setting_dates::unreadable(artifacts);
+    if unreadable.is_empty() {
+        Ok(())
+    } else {
+        Err(CellError::SettingDatesUnreadable {
+            settings: unreadable,
+        })
     }
 }
 
@@ -104,7 +117,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
     install: &DefinitionInstallContext<'_>,
     actual_version: Option<u64>,
     retained: Option<&crate::export::ExportRecord>,
-    cell_scope: Option<&str>,
+    (cell_scope, earlier): (Option<&str>, &RefCell<EarlierMarkings>),
 ) -> Result<DefinitionPreflight, CellError> {
     if install
         .expected_version
@@ -124,6 +137,9 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         .map(|v| active_install(engine, v))
         .transpose()?;
     verify_admission(previous.as_ref(), install)?;
+    let limit = engine.payload_limit();
+    limit.admit(install.input.canonical_set.len())?;
+    limit.admit(install.candidate_model.ddl_sql().len())?;
     let scope_ref = crate::definition_scope::effective_cell_scope(engine, cell_scope)?;
     let (candidate, cand_set, prev_set) = (
         install.candidate_model,
@@ -131,6 +147,9 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         previous.as_ref().map(|i| i.canonical_set.as_str()),
     );
     let artifacts = crate::definition_scope::scoped_artifacts(cand_set, "candidate", &scope_ref)?;
+    if !install.deferred_law_check && install.input.readmission.is_none() {
+        readable_dates(&artifacts)?;
+    }
     crate::definition_scope::bind_model(candidate, &artifacts)?;
     candidate.check_governing_laws(&artifacts)?;
     let previous_artifacts = prev_set
@@ -152,12 +171,13 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         previous_model,
         candidate,
         (previous_artifacts.as_deref(), &artifacts),
-        retained,
+        (retained, earlier),
         (&scope_ref, None),
         (!install.deferred_law_check).then_some(install.input.installed_at),
     )?;
     if retained.is_none() {
         preflight_marking_definition_changes(previous_model, candidate)?;
+        check_returning_types(engine, previous_model, candidate, earlier)?;
     }
     preflight_reveal_policy_changes(
         engine,

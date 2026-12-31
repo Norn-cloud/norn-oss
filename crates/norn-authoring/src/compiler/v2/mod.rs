@@ -11,9 +11,11 @@ mod dx_count;
 mod dx_effects;
 mod dx_goal;
 mod dx_lexicon;
+mod dx_membership;
 mod dx_object;
 mod dx_policy;
 mod dx_presentation;
+mod dx_prose;
 mod dx_review;
 mod dx_rows;
 mod dx_sod;
@@ -30,6 +32,7 @@ mod model;
 mod pattern;
 mod syntax;
 mod types;
+mod used;
 
 #[cfg(test)]
 mod boundary_tests;
@@ -51,9 +54,9 @@ pub use self::base::{BaseObjectSchema, base_objects_from_envelopes};
 pub use self::client::render_client;
 pub use self::envelope::{EXTENSION_KEY, envelopes, envelopes_with_base};
 pub use self::model::{
-    AbacDecl, AbacRuleDecl, AccessDecl, ActionDecl, CollaborativeDecl, CommandDecl, CompiledV2Rule,
-    DistinctFromDecl, DomainDecl, GuardDecl, LedgerDecl, LexiconDecl, LexiconLayer, LifecycleDecl,
-    LinkDecl, LinkWriteDecl, MakerCheckerDecl, NamingSeriesDecl, NoOverlapDecl, ObjectDecl,
+    AbacDecl, AbacRuleDecl, AccessDecl, ActionDecl, CommandDecl, CompiledV2Rule, DistinctFromDecl,
+    DomainDecl, GuardDecl, LedgerDecl, LexiconDecl, LexiconLayer, LifecycleDecl, LinkDecl,
+    LinkWriteDecl, MakerCheckerDecl, MembershipDecl, NamingSeriesDecl, NoOverlapDecl, ObjectDecl,
     OwnedRowsDecl, OwnedRowsWriteDecl, PropertyContract, PropertyDecl, ReceiptDecl, RefusalDecl,
     SettingDecl, TimerDecl, TransferDecl, WriteDecl,
 };
@@ -97,6 +100,7 @@ pub enum DefinitionKind {
     View,
     Goal,
     Lexicon,
+    Membership,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -115,6 +119,7 @@ pub enum Payload {
     View(Box<norn_ir::v2::view::ViewIrV2>),
     Goal(Box<norn_ir::v2::goal::GoalIr>),
     Lexicon(Box<LexiconDecl>),
+    Membership(Box<MembershipDecl>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -184,7 +189,8 @@ impl Output {
                 | Payload::Access(_)
                 | Payload::NoOverlap(_)
                 | Payload::Goal(_)
-                | Payload::Lexicon(_) => {}
+                | Payload::Lexicon(_)
+                | Payload::Membership(_) => {}
             }
         }
         out
@@ -451,10 +457,10 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
     }
     session.lower_pending(pending, &mut diagnostics);
     if single {
-        session
-            .output
-            .definitions
-            .sort_by_key(|def| declaration_order.get(&def.binding).copied());
+        session.output.definitions.sort_by_key(|def| {
+            let declared = def.binding.split('.').next()?;
+            declaration_order.get(declared).copied()
+        });
         diagnostics.sort_by_key(|diagnostic| diagnostic.start);
     }
     if diagnostics.is_empty() {
@@ -599,43 +605,24 @@ impl Session {
                     continue;
                 }
             };
-            let clash = declared
-                .cores
-                .iter()
-                .map(|(rule_id, _)| rule_id)
-                .find(|rule_id| self.output.core_programs.contains_key(*rule_id));
-            if let Some(id) =
-                clash.or_else(|| (!self.ids.insert(declared.id.clone())).then_some(&declared.id))
-            {
+            if let Err(err) = self.claim(&declared, call) {
                 if builder == Builder::Action {
                     self.registry.locals.failed_actions.insert(binding);
                 }
-                diagnostics.push(
-                    CompileError::new(
-                        "NORN-V2-NAME",
-                        format!("duplicate definition id {id:?}"),
-                        call,
-                    )
-                    .into_diagnostic(),
-                );
+                diagnostics.push(err.into_diagnostic());
                 continue;
             }
+            let edits = if let Payload::Object(object) = &declared.payload {
+                dx_prose::edits(&self.registry, object, call)
+            } else {
+                Ok(Vec::new())
+            };
             if matches!(
                 declared.kind,
                 DefinitionKind::Rule | DefinitionKind::Law | DefinitionKind::Affine
             ) {
                 self.namespaced.push((declared.id.clone(), component, call));
             }
-            self.registry.locals.references.insert(&binding, &declared);
-            self.record_definition(&declared, component, call);
-            if self.record_modules {
-                self.output
-                    .modules
-                    .insert(declared.id.clone(), scope.file().to_owned());
-            }
-            self.output
-                .components
-                .insert(declared.id.clone(), component);
             let def_idx = self.output.definitions.len();
             if let Some(deferred) = deferred_inv {
                 invariants.push(PendingInvariants {
@@ -644,13 +631,97 @@ impl Session {
                     deferred,
                 });
             }
-            self.output.core_programs.extend(declared.cores);
-            self.output.definitions.push(Definition {
-                binding,
-                kind: declared.kind,
-                payload: declared.payload,
-            });
+            let object = binding.clone();
+            self.store(scope, binding, declared, component, call);
+            if let Err(err) =
+                edits.and_then(|edits| self.store_edits(scope, &object, edits, component, call))
+            {
+                diagnostics.push(err.into_diagnostic());
+            }
         }
+    }
+
+    fn claim(&mut self, declared: &dx::Declared, call: P<Node>) -> Result<(), CompileError> {
+        let clash = declared
+            .cores
+            .iter()
+            .map(|(rule_id, _)| rule_id)
+            .find(|rule_id| self.output.core_programs.contains_key(*rule_id));
+        clash
+            .or_else(|| (!self.ids.insert(declared.id.clone())).then_some(&declared.id))
+            .map_or(Ok(()), |id| {
+                Err(CompileError::new(
+                    "NORN-V2-NAME",
+                    format!("duplicate definition id {id:?}"),
+                    call,
+                ))
+            })
+    }
+
+    fn store(
+        &mut self,
+        scope: &Scope,
+        binding: String,
+        declared: dx::Declared,
+        component: usize,
+        call: P<Node>,
+    ) {
+        self.registry.locals.references.insert(&binding, &declared);
+        self.record_definition(&declared, component, call);
+        if self.record_modules {
+            self.output
+                .modules
+                .insert(declared.id.clone(), scope.file().to_owned());
+        }
+        self.output
+            .components
+            .insert(declared.id.clone(), component);
+        self.output.core_programs.extend(declared.cores);
+        self.output.definitions.push(Definition {
+            binding,
+            kind: declared.kind,
+            payload: declared.payload,
+        });
+    }
+
+    fn store_edits(
+        &mut self,
+        scope: &Scope,
+        object: &str,
+        edits: Vec<(String, dx::Declared)>,
+        component: usize,
+        call: P<Node>,
+    ) -> Result<(), CompileError> {
+        for (member, declared) in edits {
+            let shared = declared.kind == DefinitionKind::Refusal
+                && self
+                    .output
+                    .definitions
+                    .iter()
+                    .any(|known| known.payload == declared.payload);
+            if shared {
+                continue;
+            }
+            self.claim(&declared, call)?;
+            if let Payload::ActionDecl(action) = &declared.payload {
+                self.registry
+                    .locals
+                    .action_bindings
+                    .insert(declared.id.clone(), action.contract.bindings.clone());
+            }
+            self.output
+                .origins
+                .spans
+                .insert(scope.origin_key(object, &member), scope.span(call));
+            self.store(
+                scope,
+                format!("{object}.{member}"),
+                declared,
+                component,
+                call,
+            );
+        }
+        Ok(())
     }
 
     fn lower_decl(
@@ -696,7 +767,8 @@ impl Session {
                         | Payload::NoOverlap(_)
                         | Payload::View(_)
                         | Payload::Goal(_)
-                        | Payload::Lexicon(_) => Vec::new(),
+                        | Payload::Lexicon(_)
+                        | Payload::Membership(_) => Vec::new(),
                     },
                     payload,
                 },
@@ -713,7 +785,9 @@ impl Session {
                     .push((domain.access.clone(), component, call));
             }
             Payload::ActionDecl(action) => {
-                self.access.push((action.access.clone(), call));
+                if action.prose.is_none() {
+                    self.access.push((action.access.clone(), call));
+                }
                 for timer in &action.timers {
                     self.timers.push((timer.action.clone(), call));
                 }
@@ -764,7 +838,8 @@ impl Session {
             | Payload::Setting(_)
             | Payload::Ledger(_)
             | Payload::NoOverlap(_)
-            | Payload::Lexicon(_) => {}
+            | Payload::Lexicon(_)
+            | Payload::Membership(_) => {}
         }
     }
 
@@ -955,7 +1030,8 @@ fn is_domain_form(builder: Builder, call: P<Node>) -> bool {
         | Builder::Access
         | Builder::NoOverlap
         | Builder::View
-        | Builder::Goal => true,
+        | Builder::Goal
+        | Builder::Membership => true,
         Builder::Law | Builder::Lexicon => call.as_call_expression().arguments().nodes().len() == 2,
         Builder::Rule | Builder::Affine => false,
     }

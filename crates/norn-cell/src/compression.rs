@@ -13,7 +13,7 @@ const MAGIC_DICT: &[u8; 4] = b"\x00NC2";
 
 const MIN_COMPRESS_BYTES: usize = 512;
 const MIN_SAVINGS_BYTES: usize = 16;
-const MAX_DECOMPRESS_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DICT_BYTES: usize = 16 * 1024;
 const MAX_OFFSET: usize = 65_535;
 const MIN_MATCH: usize = 4;
@@ -22,6 +22,33 @@ const HASH_SIZE: usize = 1_usize << HASH_BITS;
 const HASH_MASK: usize = HASH_SIZE - 1;
 const DICT_ID_MASK: u64 = 0x001F_FFFF_FFFF_FFFF;
 const DICT_CACHE_CAP: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PayloadLimit(usize);
+
+impl Default for PayloadLimit {
+    fn default() -> Self {
+        Self(MAX_PAYLOAD_BYTES)
+    }
+}
+
+impl PayloadLimit {
+    #[must_use]
+    pub const fn at_most(bytes: usize) -> Self {
+        if bytes < MAX_PAYLOAD_BYTES {
+            Self(bytes)
+        } else {
+            Self(MAX_PAYLOAD_BYTES)
+        }
+    }
+
+    pub(crate) const fn admit(self, bytes: usize) -> Result<(), CellError> {
+        if bytes > self.0 {
+            return Err(CellError::PayloadTooLarge { limit: self.0 });
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PackDictionary {
@@ -200,20 +227,27 @@ fn load_pack_dictionary<E: SqlEngine>(conn: &E, dict_id: i64) -> Result<Arc<[u8]
     Ok(dict.bytes)
 }
 
-pub(crate) fn encode_payload(canonical_utf8: &str, dict: Option<&PackDictionary>) -> SqlValue {
+pub(crate) fn encode_payload(
+    canonical_utf8: &str,
+    dict: Option<&PackDictionary>,
+    limit: PayloadLimit,
+) -> Result<SqlValue, CellError> {
     let input = canonical_utf8.as_bytes();
-    if input.len() < MIN_COMPRESS_BYTES || u32::try_from(input.len()).is_err() {
-        return SqlValue::Text(canonical_utf8.to_owned());
+    limit.admit(input.len())?;
+    if input.len() < MIN_COMPRESS_BYTES {
+        return Ok(SqlValue::Text(canonical_utf8.to_owned()));
     }
     let compressed = match dict {
         Some(d) => compress_with_dict(input, d.id, &d.bytes),
         None => compress_plain(input),
     };
-    if compressed.len().saturating_add(MIN_SAVINGS_BYTES) <= input.len() {
-        SqlValue::Blob(compressed)
-    } else {
-        SqlValue::Text(canonical_utf8.to_owned())
-    }
+    Ok(
+        if compressed.len().saturating_add(MIN_SAVINGS_BYTES) <= input.len() {
+            SqlValue::Blob(compressed)
+        } else {
+            SqlValue::Text(canonical_utf8.to_owned())
+        },
+    )
 }
 
 pub(crate) fn encode_payload_with_conn<E: SqlEngine>(
@@ -221,7 +255,7 @@ pub(crate) fn encode_payload_with_conn<E: SqlEngine>(
     canonical_utf8: &str,
     dict: Option<&PackDictionary>,
 ) -> Result<SqlValue, CellError> {
-    let value = encode_payload(canonical_utf8, dict);
+    let value = encode_payload(canonical_utf8, dict, conn.payload_limit())?;
     if let (SqlValue::Blob(bytes), Some(d)) = (&value, dict)
         && bytes.get(..4) == Some(MAGIC_DICT.as_slice())
     {
@@ -236,7 +270,9 @@ pub(crate) fn decode_payload<E: SqlEngine>(
 ) -> Result<String, CellError> {
     match value {
         SqlValue::Text(s) => Ok(s.clone()),
-        SqlValue::Blob(bytes) => decode_blob(bytes, |id| load_pack_dictionary(conn, id)),
+        SqlValue::Blob(bytes) => decode_blob(bytes, PayloadLimit::default(), |id| {
+            load_pack_dictionary(conn, id)
+        }),
         SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) => Err(CellError::Encoding(
             "expected text or compressed blob payload".to_owned(),
         )),
@@ -245,6 +281,7 @@ pub(crate) fn decode_payload<E: SqlEngine>(
 
 pub(crate) fn decode_blob(
     bytes: &[u8],
+    limit: PayloadLimit,
     mut lookup_dict: impl FnMut(i64) -> Result<Arc<[u8]>, CellError>,
 ) -> Result<String, CellError> {
     let magic = bytes
@@ -286,10 +323,10 @@ pub(crate) fn decode_blob(
             "unrecognized compressed payload magic".to_owned(),
         ));
     };
-    if raw_len > MAX_DECOMPRESS_BYTES {
+    if raw_len > limit.0 {
         return Err(CellError::OutOfRange("decompressed payload bytes"));
     }
-    let decoded = decompress_lz77(stream, raw_len, dict_bytes.as_deref().unwrap_or(&[]))?;
+    let decoded = decompress_lz77(stream, raw_len, dict_bytes.as_deref().unwrap_or(&[]), limit)?;
     String::from_utf8(decoded).map_err(|e| CellError::Encoding(e.to_string()))
 }
 
@@ -420,7 +457,12 @@ fn compress_lz77_into(input: &[u8], dict: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-fn read_ext_len(stream: &[u8], cursor: &mut usize, base: usize) -> Result<usize, CellError> {
+fn read_ext_len(
+    stream: &[u8],
+    cursor: &mut usize,
+    base: usize,
+    limit: PayloadLimit,
+) -> Result<usize, CellError> {
     let mut len = base;
     loop {
         let byte = *stream
@@ -430,7 +472,7 @@ fn read_ext_len(stream: &[u8], cursor: &mut usize, base: usize) -> Result<usize,
         len = len
             .checked_add(usize::from(byte))
             .ok_or(CellError::OutOfRange("compressed length"))?;
-        if len > MAX_DECOMPRESS_BYTES {
+        if len > limit.0 {
             return Err(CellError::OutOfRange("decompressed payload bytes"));
         }
         if byte != 255 {
@@ -439,7 +481,12 @@ fn read_ext_len(stream: &[u8], cursor: &mut usize, base: usize) -> Result<usize,
     }
 }
 
-fn decompress_lz77(stream: &[u8], expected_len: usize, dict: &[u8]) -> Result<Vec<u8>, CellError> {
+fn decompress_lz77(
+    stream: &[u8],
+    expected_len: usize,
+    dict: &[u8],
+    limit: PayloadLimit,
+) -> Result<Vec<u8>, CellError> {
     if expected_len == 0 {
         return if stream.is_empty() {
             Ok(Vec::new())
@@ -460,7 +507,7 @@ fn decompress_lz77(stream: &[u8], expected_len: usize, dict: &[u8]) -> Result<Ve
         cursor = cursor.saturating_add(1);
         let mut lit_len = usize::from(token >> 4);
         if lit_len == 15 {
-            lit_len = read_ext_len(stream, &mut cursor, lit_len)?;
+            lit_len = read_ext_len(stream, &mut cursor, lit_len, limit)?;
         }
         let lit_end = cursor
             .checked_add(lit_len)
@@ -491,7 +538,7 @@ fn decompress_lz77(stream: &[u8], expected_len: usize, dict: &[u8]) -> Result<Ve
         }
         let mut match_len = usize::from(token & 0x0F);
         if match_len == 15 {
-            match_len = read_ext_len(stream, &mut cursor, match_len)?;
+            match_len = read_ext_len(stream, &mut cursor, match_len, limit)?;
         }
         let total_match = match_len
             .checked_add(MIN_MATCH)
@@ -531,6 +578,68 @@ fn decompress_lz77(stream: &[u8], expected_len: usize, dict: &[u8]) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hegel_support::{TestCase, assert_hegel, draw};
+
+    fn drawn_text(tc: &TestCase, bytes: usize) -> String {
+        let repeats = draw(tc, 1..=64_usize);
+        let mut state = draw(tc, 1..=u64::from(u32::MAX));
+        (0..bytes)
+            .map(|at| {
+                if at.checked_rem(repeats) == Some(0) {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                }
+                char::from(b'!'.saturating_add(u8::try_from(state >> 58).unwrap_or(0)))
+            })
+            .collect()
+    }
+
+    fn reads_back(value: &SqlValue, limit: PayloadLimit, dict: &PackDictionary) -> Option<String> {
+        match value {
+            SqlValue::Text(text) => Some(text.clone()),
+            SqlValue::Blob(bytes) => {
+                decode_blob(bytes, limit, |_| Ok(Arc::clone(&dict.bytes))).ok()
+            }
+            SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) => None,
+        }
+    }
+
+    #[test]
+    fn a_text_is_saved_exactly_when_it_can_be_read_back() {
+        assert_hegel(128, |tc| {
+            let limit_bytes = draw(&tc, 0..6_000_usize);
+            let limit = PayloadLimit::at_most(limit_bytes);
+            let length = match draw(&tc, 0..4_u8) {
+                0 => limit_bytes,
+                1 => limit_bytes.saturating_add(1),
+                2 => limit_bytes.saturating_sub(1),
+                _ => draw(&tc, 0..12_000_usize),
+            };
+            let text = drawn_text(&tc, length);
+            let dict = PackDictionary {
+                id: 42,
+                bytes: Arc::from(drawn_text(&tc, draw(&tc, 0..600_usize)).into_bytes()),
+            };
+            let chosen = (draw(&tc, 0..2_u8) == 0).then_some(&dict);
+            match encode_payload(&text, chosen, limit) {
+                Ok(saved) => {
+                    assert!(length <= limit_bytes);
+                    assert_eq!(reads_back(&saved, limit, &dict), Some(text));
+                }
+                Err(refused) => {
+                    assert!(length > limit_bytes);
+                    assert_eq!(refused.payload_limit(), Some(limit_bytes));
+                    let larger = compress_plain(text.as_bytes());
+                    assert!(decode_blob(&larger, limit, |_| Ok(Arc::clone(&dict.bytes))).is_err());
+                    assert_eq!(
+                        reads_back(&SqlValue::Text(text.clone()), limit, &dict),
+                        Some(text)
+                    );
+                }
+            }
+        });
+    }
 
     #[test]
     fn compression_round_trips_plain_dict_legacy_and_refuses_corrupt() {
@@ -555,13 +664,13 @@ mod tests {
         ];
         for sample in cases {
             let plain_blob = compress_plain(sample.as_bytes());
-            let plain_back = decode_blob(&plain_blob, |_| {
+            let plain_back = decode_blob(&plain_blob, PayloadLimit::default(), |_| {
                 Err(CellError::Encoding("unexpected dict lookup".to_owned()))
             });
             assert_eq!(plain_back.ok().as_deref(), Some(sample.as_str()));
 
             let dict_blob = compress_with_dict(sample.as_bytes(), dict.id, &dict.bytes);
-            let dict_back = decode_blob(&dict_blob, |id| {
+            let dict_back = decode_blob(&dict_blob, PayloadLimit::default(), |id| {
                 if id == dict.id {
                     Ok(Arc::clone(&dict.bytes))
                 } else {
@@ -570,11 +679,11 @@ mod tests {
             });
             assert_eq!(dict_back.ok().as_deref(), Some(sample.as_str()));
 
-            let encoded = encode_payload(sample, Some(&dict));
+            let encoded = encode_payload(sample, Some(&dict), PayloadLimit::default());
             if sample.len() < MIN_COMPRESS_BYTES {
-                assert!(matches!(encoded, SqlValue::Text(_)));
+                assert!(matches!(encoded, Ok(SqlValue::Text(_))));
             } else {
-                assert!(matches!(encoded, SqlValue::Blob(ref b) if b.len() < sample.len()));
+                assert!(matches!(encoded, Ok(SqlValue::Blob(ref b)) if b.len() < sample.len()));
             }
         }
         let id_a = dict_id_for_bytes(b"pack-schema-alpha");
@@ -585,9 +694,19 @@ mod tests {
         assert_ne!(id_a, id_c);
         assert!(id_a > 1 && id_a <= crate::engine::MAX_SAFE_INTEGER);
         assert!(id_b > 1 && id_b <= crate::engine::MAX_SAFE_INTEGER);
-        assert!(decode_blob(b"BAD!", |_| Ok(Arc::clone(&dict_bytes))).is_err());
+        assert!(
+            decode_blob(b"BAD!", PayloadLimit::default(), |_| Ok(Arc::clone(
+                &dict_bytes
+            )))
+            .is_err()
+        );
         let mut bomb = Vec::from(MAGIC_PLAIN.as_slice());
         bomb.extend_from_slice(&u32::MAX.to_le_bytes());
-        assert!(decode_blob(&bomb, |_| Ok(Arc::clone(&dict_bytes))).is_err());
+        assert!(
+            decode_blob(&bomb, PayloadLimit::default(), |_| Ok(Arc::clone(
+                &dict_bytes
+            )))
+            .is_err()
+        );
     }
 }

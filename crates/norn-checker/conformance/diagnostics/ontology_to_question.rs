@@ -23,6 +23,7 @@ decls! {
     "ontology_pack.validation.invalid_payload", T2, Error, "ontology pack is invalid at {path}: {detail}", "0.1.0";
     "ontology_registry.validation.invalid_payload", T3, Error, "ontology registry is inconsistent at {path}: {detail}", "0.1.0";
     "policy.validation.invalid_payload", T2, Error, "PolicyIR payload is invalid at {path}: {detail}", "0.1.0";
+    "project.policy.shared_renderer", T3, Warning, "norn.json sets renderer to true, so renderer source and host runtime modules do not refuse the project", "0.2.0";
     "property_type.validation.bound_exceeds_scale", T2, Error, "{member} {bound} has more fraction digits than the declared scale {scale}", "0.1.0";
     "property_type.validation.bound_not_integer", T2, Error, "{member} {bound} must be a signed 64-bit integer without a fraction", "0.1.0";
     "property_type.validation.bound_out_of_range", T2, Error, "{member} {bound} is outside the Core decimal range: {error}", "0.1.0";

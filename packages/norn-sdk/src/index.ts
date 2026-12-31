@@ -1,6 +1,7 @@
 export * from "../../../tools/norn-ts/src/client/index.ts"
 export type { components, paths, Schemas } from "./schema.ts"
 export * from "./exact-json.ts"
+export { LIVE_CHANGES_PROTOCOL, LiveClient } from "./live.ts"
+export type { LiveOptions, LiveRefusal, LiveSnapshot, SocketLike } from "./live.ts"
 export * from "./perform.ts"
-export * from "./session.ts"
 export * from "./telemetry.ts"

@@ -1,4 +1,4 @@
-import { LIVE_CHANGES_PROTOCOL, LiveClient, type LiveOptions, type LiveSnapshot } from "@norn/sdk/legacy/live"
+import { LIVE_CHANGES_PROTOCOL, LiveClient, type LiveOptions, type LiveSnapshot } from "@norn/sdk/live"
 
 export type LiveScope = { org: string; env: string; revision: string; session: string }
 export type VisibleRead = { kind: "room" | "thread" | "page"; path: string }
@@ -28,7 +28,7 @@ export function followStudio(
   const url = new URL((options.mounted ? "/work" : "") + "/api/host/v1/subscribe", origin)
   url.protocol = origin.protocol === "https:" ? "wss:" : "ws:"
   url.search = new URLSearchParams({ ...Object.fromEntries(query), session, revision }).toString()
-  const answers = new Map<string, LiveSnapshot>()
+  const answers = new Map<string, readonly [string, LiveSnapshot]>()
   const stops = new Map<string, () => void>()
   let access: string | undefined
   let closed = false
@@ -62,8 +62,11 @@ export function followStudio(
     stops.set(path, client.subscribe(path, snapshot => {
       if (closed) return
       if (snapshot.status !== 200 || snapshot.at === undefined || snapshot.body == null) return clear("revoked")
-      answers.set(path, snapshot)
-      if (answers.size === paths.length) publish({state:"current", answers:new Map(answers)})
+      answers.set(path, [path, snapshot])
+      if (answers.size !== paths.length) return
+      const entries = Array.from(answers.values())
+      let current: ReadonlyMap<string, LiveSnapshot> | undefined
+      publish({state:"current", get answers() { return current ??= new Map(entries) }})
     }, {
       onStale() { answers.delete(path) },
       onBehind(since) {

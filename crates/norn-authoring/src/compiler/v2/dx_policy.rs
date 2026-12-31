@@ -417,7 +417,7 @@ fn access(
             }
             let mut actions = Vec::new();
             for item in scope.list(value)? {
-                actions.push(action_ref(scope, registry, item)?);
+                super::dx_prose::action_refs(scope, registry, item, &mut actions)?;
             }
             grants.insert(role.to_owned(), actions);
         }

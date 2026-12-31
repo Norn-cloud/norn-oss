@@ -263,7 +263,7 @@ fn run_check_args_with_boundary(
             format,
         )
     } else {
-        let run = authoring::execute_check_source_run(
+        authoring::execute_check_source_formatted(
             &authoring::CheckSourceRequest {
                 source: args.source_input.source.as_deref(),
                 context: args.artifact_input.context.as_deref(),
@@ -277,11 +277,8 @@ fn run_check_args_with_boundary(
                 boundary_root,
             },
             policy,
-        );
-        match format {
-            Some(format) => check_render::render_run(run, format).into(),
-            None => run,
-        }
+            format,
+        )
     }
 }
 

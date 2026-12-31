@@ -269,6 +269,9 @@ pub trait SqlEngine {
     fn checkpoint_key(&self) -> Option<crate::open_checkpoint::CheckpointKey> {
         None
     }
+    fn payload_limit(&self) -> crate::PayloadLimit {
+        crate::PayloadLimit::default()
+    }
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,
@@ -497,6 +500,7 @@ mod native {
         journal_mode: Cell<Option<&'static str>>,
         reading: Cell<bool>,
         checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
+        payload_limit: crate::PayloadLimit,
         state: Arc<StoreState>,
         shared_path: Option<PathBuf>,
         write_ahead: Cell<bool>,
@@ -592,6 +596,7 @@ mod native {
                 journal_mode: Cell::new(None),
                 reading: Cell::new(false),
                 checkpoint_key: None,
+                payload_limit: crate::PayloadLimit::default(),
                 state,
                 shared_path: None,
                 write_ahead: Cell::new(false),
@@ -664,6 +669,7 @@ mod native {
         pub fn open(path: &Path, options: crate::store::StoreOptions) -> Result<Self, CellError> {
             let mut engine = Self::configured(Connection::open(path)?)?;
             engine.checkpoint_key = options.checkpoint_key;
+            engine.payload_limit = options.payload_limit;
             engine.shared_path =
                 (options.journal_mode == crate::store::JournalMode::Wal).then(|| path.to_owned());
             crate::engine_release::admission(&engine)?;
@@ -787,7 +793,9 @@ mod native {
             let mut conn = Connection::open_in_memory()?;
             self.backup_into(&mut conn, "a fork")?;
             conn.execute_batch("PRAGMA foreign_keys = ON")?;
-            Ok(Self::configured(conn)?.with_checkpoint_key(self.checkpoint_key))
+            let mut fork = Self::configured(conn)?.with_checkpoint_key(self.checkpoint_key);
+            fork.payload_limit = self.payload_limit;
+            Ok(fork)
         }
     }
 
@@ -925,6 +933,9 @@ mod native {
         }
         fn checkpoint_key(&self) -> Option<crate::open_checkpoint::CheckpointKey> {
             self.checkpoint_key
+        }
+        fn payload_limit(&self) -> crate::PayloadLimit {
+            self.payload_limit
         }
         fn reader_source(&self) -> Option<ReaderSource> {
             let path = self.shared_path.clone().filter(|_| self.write_ahead.get());

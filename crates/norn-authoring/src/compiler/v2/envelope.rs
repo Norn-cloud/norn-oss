@@ -9,8 +9,8 @@ use super::envelope_ext as ext;
 use super::invariant::classify_invariant;
 use super::lifecycle;
 use super::model::{
-    AccessDecl, ActionDecl, DomainDecl, InheritedSingleton, LedgerDecl, LexiconDecl, NoOverlapDecl,
-    ObjectDecl, PropertyDecl, RefusalDecl, SettingDecl,
+    AccessDecl, ActionDecl, DomainDecl, InheritedSingleton, LedgerDecl, LexiconDecl,
+    MembershipDecl, NoOverlapDecl, ObjectDecl, PropertyDecl, RefusalDecl, SettingDecl,
 };
 use super::{DefinitionKind, Output, Payload};
 use crate::compiler::types::{EnvelopeMeta, EnvelopeOptions, build_envelope};
@@ -35,6 +35,7 @@ struct Module<'a> {
     views: Vec<&'a norn_ir::v2::view::ViewIrV2>,
     goals: Vec<&'a norn_ir::v2::goal::GoalIr>,
     lexicons: Vec<&'a LexiconDecl>,
+    memberships: Vec<&'a MembershipDecl>,
     carried: Vec<(&'a str, Value)>,
     modules: Option<&'a BTreeMap<String, String>>,
     components: Option<&'a BTreeMap<String, usize>>,
@@ -66,7 +67,7 @@ pub fn envelopes_with_base(
                 "artifactId":"core.units", "kind":"entity", "version":"1.0.0", "required":true
             }));
         }
-        let namespace = namespace_of(&id).to_owned();
+        let namespace = module.owner(&id).to_owned();
         let name = id.strip_prefix(&format!("{namespace}.")).unwrap_or(&id);
         let meta = EnvelopeMeta {
             kind: kind.to_owned(),
@@ -96,7 +97,7 @@ pub fn envelopes_with_base(
     }
     for action in &module.actions {
         let id = action.contract.action_id.clone();
-        let version = module.version(namespace_of(&id)).to_owned();
+        let version = module.version(module.owner(&id)).to_owned();
         envelope("action", id, &version, module.action(action))?;
     }
     for (policy_id, version, payload) in module.policies()? {
@@ -108,6 +109,15 @@ pub fn envelopes_with_base(
             setting.key.clone(),
             &setting.version,
             setting_payload(setting, &module.scope_required(namespace_of(&setting.key))),
+        )?;
+    }
+    for declared in &module.memberships {
+        let payload = serde_json::to_value(&declared.root).map_err(|err| err.to_string())?;
+        envelope(
+            "membership",
+            declared.id.clone(),
+            &declared.version,
+            payload,
         )?;
     }
     for interface in ext::interfaces(&module.objects) {
@@ -177,6 +187,7 @@ impl<'a> Module<'a> {
                 (Payload::View(view), _) => module.views.push(view),
                 (Payload::Goal(goal), _) => module.goals.push(goal),
                 (Payload::Lexicon(lexicon), _) => module.lexicons.push(lexicon),
+                (Payload::Membership(declared), _) => module.memberships.push(declared),
                 (Payload::Rule(rule), _) => module
                     .carried
                     .push((namespace_of(&rule.rule_id), json!({ "rule": rule }))),
@@ -205,6 +216,18 @@ impl<'a> Module<'a> {
                 .map(|law| (namespace_of(&law.rule_id), json!({ "law": law }))),
         );
         module
+    }
+
+    fn owner<'i>(&self, id: &'i str) -> &'i str
+    where
+        'a: 'i,
+    {
+        self.actions_by_id
+            .get(id)
+            .copied()
+            .filter(|action| action.prose.is_some())
+            .and_then(primary_type)
+            .map_or_else(|| namespace_of(id), namespace_of)
     }
 
     fn same_component(&self, left: &str, right: &str) -> bool {
@@ -486,6 +509,9 @@ impl<'a> Module<'a> {
             .filter_map(|code| self.refusals.get(code.as_str()).copied())
             .collect();
         let mut extension = json!({ "action": action });
+        if let Some(field) = &action.prose {
+            set(&mut extension, "proseEdit", json!(field));
+        }
         if !refusals.is_empty() {
             set(&mut extension, "refusals", json!(refusals));
         }
@@ -581,6 +607,12 @@ impl<'a> Module<'a> {
             }
             targets.insert((action.access.as_str(), "policy"));
         }
+        targets.extend(
+            self.memberships
+                .iter()
+                .filter(|declared| declared.id == id)
+                .map(|declared| (declared.root.object_type.0.as_str(), "entity")),
+        );
         targets
             .into_iter()
             .filter(|(target, _)| modules.get(*target).is_some_and(|other| other != file))
@@ -763,8 +795,12 @@ impl<'a> Module<'a> {
                     all_of.push(cond);
                 }
             }
+            let rule_id = action_id
+                .strip_prefix(self.owner(action_id))
+                .and_then(|local| local.strip_prefix('.'))
+                .unwrap_or(action_id);
             rules.push(json!({
-                "ruleId": local_name(action_id),
+                "ruleId": rule_id,
                 "actions": [action_id],
                 "resourceType": resource,
                 "scope": { "dimensions": dimensions },

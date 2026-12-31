@@ -55,7 +55,7 @@ impl AtomSet {
     pub(crate) fn intersects(&self, other: &Self) -> bool {
         let (mut i, mut j) = (0_usize, 0_usize);
         while let (Some(&mine), Some(&theirs)) = (self.0.get(i), other.0.get(j)) {
-            if mine.0 <= theirs.1 && theirs.0 <= mine.1 {
+            if crate::soundness::intervals_overlap(mine, theirs) {
                 return true;
             }
             if mine.1 < theirs.0 {

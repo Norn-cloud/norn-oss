@@ -12,6 +12,7 @@ use serde_json::{json, value::RawValue};
 use zeroize::Zeroizing;
 
 use super::{HttpRequest, HttpResponse, decode_base_artifacts, prepare_base};
+use crate::change_lock::ChangeLock;
 use crate::http_server::{
     WireHost, read_scoped_token_file, validate_headers, wall_clock_ms, wire_router,
 };
@@ -85,7 +86,13 @@ fn open_cell(
     let scope = &config.directory.scope;
     let mut artifacts = decode_base_artifacts(app)?;
     artifacts.push(serde_json::from_str(PROCESS).map_err(Refusal::host)?);
-    let (model, input) = prepare_base(None, scope, &artifacts, now)?;
+    let (model, input) = prepare_base(
+        &ChangeLock::default().whenever_free(),
+        None,
+        scope,
+        &artifacts,
+        now,
+    )?;
     let binding = domain_hash_hex(b"drive.binding/1", &(config, &input.receipt_sha256))
         .map_err(Refusal::host)?;
     let engine = NativeEngine::open(

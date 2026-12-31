@@ -476,6 +476,11 @@ fn built_in_records_are_refused_on_every_public_read() -> Test {
                     assert_eq!(denied.get("code"), Some(&json!("authz.denied")));
                     answers.push(denied);
                 }
+                let asked = json!({"property": "transition", "idempotencyKey": "once"});
+                for id in [recorded, "absent"] {
+                    let path = format!("{list}/{id}/reveal");
+                    answers.push(call(role, &path, &asked.to_string(), 403)?);
+                }
                 assert!(answers.windows(2).all(|pair| pair.first() == pair.last()));
             }
             let definitions = call(role, "/v1/definitions", "", 200)?;
@@ -500,7 +505,11 @@ fn installed_definitions_pass_the_upgrade_check_with_the_foundation_they_hold() 
         project.write("norn.json", r#"{"foundation":true}"#)?;
         let bare = TempWorkspace::new("upgrade-check-bare")?;
         let artifacts = installed.get("artifacts").ok_or("no artifacts")?;
-        let check = |folder: &TempWorkspace, content: &Value, base: &[PathBuf]| -> Test<String> {
+        let check_with = |folder: &TempWorkspace,
+                          content: &Value,
+                          base: &[PathBuf],
+                          policy: CheckPolicy|
+         -> Test<String> {
             let file = folder.write("installed.json", &content.to_string())?;
             let run = execute_check_artifacts(
                 &CheckArtifactsRequest {
@@ -513,10 +522,13 @@ fn installed_definitions_pass_the_upgrade_check_with_the_foundation_they_hold() 
                     },
                     boundary_root: None,
                 },
-                CheckPolicy::default(),
+                policy,
                 None,
             );
             Ok(run.output.stdout + &run.output.stderr)
+        };
+        let check = |folder: &TempWorkspace, content: &Value, base: &[PathBuf]| -> Test<String> {
+            check_with(folder, content, base, CheckPolicy::default())
         };
         let expected = check(&bare, &installed, &[])?;
         let report: Value = serde_json::from_str(&expected)?;
@@ -529,6 +541,47 @@ fn installed_definitions_pass_the_upgrade_check_with_the_foundation_they_hold() 
         }
         assert_eq!(check(&bare, artifacts, &[])?, expected);
         assert!(check(&project, artifacts, &[])?.contains("shadows_base"));
+
+        let strict_project = TempWorkspace::new("upgrade-check-strict")?;
+        strict_project.write("norn.json", r#"{"foundation":true,"strictAnchoring":true}"#)?;
+        let strict_manifest = check(&strict_project, &installed, &[])?;
+        let strict_report: Value = serde_json::from_str(&strict_manifest)?;
+        assert_eq!(
+            strict_report.get("admitted"),
+            Some(&json!(false)),
+            "{strict_manifest}"
+        );
+        assert!(
+            strict_manifest.contains("anchoring.domain.unanchored_object"),
+            "{strict_manifest}"
+        );
+
+        let opt_out_project = TempWorkspace::new("upgrade-check-opt-out")?;
+        opt_out_project.write(
+            "norn.json",
+            r#"{"foundation":true,"strictAnchoring":false}"#,
+        )?;
+        let opted_out = check(&opt_out_project, &installed, &[])?;
+        let opt_out_report: Value = serde_json::from_str(&opted_out)?;
+        assert_eq!(
+            opt_out_report.get("admitted"),
+            Some(&json!(true)),
+            "{opted_out}"
+        );
+        assert!(!opted_out.contains(r#""severity":"error""#), "{opted_out}");
+        assert!(
+            opted_out.contains("anchoring.policy.strict_opt_out"),
+            "{opted_out}"
+        );
+
+        let strict_args = crate::CheckArgs {
+            strict_anchoring: true,
+            ..crate::CheckArgs::default()
+        };
+        for folder in [&bare, &project, &opt_out_project] {
+            let flagged = check_with(folder, &installed, &[], CheckPolicy::from(&strict_args))?;
+            assert_eq!(flagged, strict_manifest);
+        }
         Ok(())
     })
 }

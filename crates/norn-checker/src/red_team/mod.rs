@@ -357,7 +357,8 @@ pub(crate) fn extract_set<'a>(
             | ArtifactPayload::Law(_)
             | ArtifactPayload::DefinedConcept(_)
             | ArtifactPayload::Labels(_)
-            | ArtifactPayload::Model(_) => {}
+            | ArtifactPayload::Model(_)
+            | ArtifactPayload::Membership(_) => {}
         }
     }
     decode_errors.sort();

@@ -175,9 +175,11 @@ fn defined(
 }
 
 impl MarkingContracts {
-    pub fn of_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
+    pub fn of_artifacts<'a>(
+        artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
+    ) -> Result<Self, String> {
         artifacts
-            .iter()
+            .into_iter()
             .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
             .map(|artifact| {
                 serde_json::to_value(artifact.payload.to_json_value())

@@ -404,21 +404,17 @@ fn lasso(
     members: &[usize],
     fairness: FairnessMode,
     scratch: &mut RouteScratch,
-) -> Option<CounterexampleTrace> {
+) -> Result<CounterexampleTrace, McError> {
+    let missing = || McError::Invalid("no lasso through a fair component".into());
     let entry = members
         .iter()
         .copied()
-        .min_by_key(|&node| (graph.depth(node), node))?;
+        .min_by_key(|&node| (graph.depth(node), node))
+        .ok_or_else(missing)?;
     let mut hops = graph.path_to(entry);
     let start = hops.len();
-    hops.extend(cycle(
-        graph,
-        members,
-        entry,
-        fairness,
-        compiled.steps.len(),
-        scratch,
-    )?);
+    let steps = compiled.steps.len();
+    hops.extend(cycle(graph, members, entry, fairness, steps, scratch).ok_or_else(missing)?);
     let mut trace = hops_trace(
         compiled,
         initial,
@@ -428,9 +424,9 @@ fn lasso(
         Property::Discharge {
             claim: claim.clone(),
         },
-    );
+    )?;
     trace.lasso_start = Some(start);
-    Some(trace)
+    Ok(trace)
 }
 
 pub(crate) fn starvation(
@@ -461,8 +457,7 @@ pub(crate) fn starvation(
                 fairness,
                 &mut scratch,
             )
-            .map(Some)
-            .ok_or_else(|| McError::Invalid("no lasso through a fair component".into()));
+            .map(Some);
         }
     }
     Ok(None)

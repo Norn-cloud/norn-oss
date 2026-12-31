@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::Dec;
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, UnOp};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Literal, Op, ReadPath, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::ty::{CoreType, DecimalTy};
@@ -13,6 +13,10 @@ use crate::obligations::frame_core::{
 };
 
 use super::{array, at};
+
+mod presence;
+
+pub use presence::only_presence;
 
 pub struct Written {
     pub label: LabelSet,
@@ -474,61 +478,6 @@ fn ty_covers(outer: &CoreType, inner: &CoreType) -> bool {
     }
 }
 
-pub(super) fn each_let<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Let)) {
-    fn walk<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Let)) {
-        for binding in &block.lets {
-            visit(binding);
-            match &binding.op {
-                Op::If {
-                    then, otherwise, ..
-                } => {
-                    walk(then, visit);
-                    walk(otherwise, visit);
-                }
-                Op::Fold { step, .. } | Op::AgreeBy { step, .. } => walk(step, visit),
-                Op::Const { .. }
-                | Op::Param { .. }
-                | Op::Read { .. }
-                | Op::Exists { .. }
-                | Op::Un { .. }
-                | Op::Bin { .. }
-                | Op::Div { .. }
-                | Op::DateAddMonths { .. }
-                | Op::IntervalsOverlap { .. }
-                | Op::StartsWith { .. }
-                | Op::Take { .. }
-                | Op::Tokens { .. }
-                | Op::DaysBetween { .. }
-                | Op::SecondsBetween { .. }
-                | Op::AddDays { .. }
-                | Op::AddSeconds { .. }
-                | Op::ResolveLocalTimestamp { .. }
-                | Op::ListConcat { .. }
-                | Op::ScaledBinary { .. }
-                | Op::Tally { .. }
-                | Op::ListQuery { .. }
-                | Op::Match { .. }
-                | Op::Unwrap { .. }
-                | Op::Record { .. }
-                | Op::List { .. }
-                | Op::Field { .. }
-                | Op::Declassify { .. }
-                | Op::Endorse { .. }
-                | Op::ReadSetting { .. } => {}
-            }
-        }
-    }
-    walk(&core.body, visit);
-    for table in core.tables.iter() {
-        for arm in table.arms.iter() {
-            walk(&arm.body, visit);
-            if let Some(guard) = &arm.guard {
-                walk(guard, visit);
-            }
-        }
-    }
-}
-
 #[must_use]
 pub fn holds(
     law: &CoreProgram,
@@ -539,7 +488,7 @@ pub fn holds(
     let mut accounted = law.params.is_empty();
     let mut unchanged_reads: Vec<(ReadPath, &CoreType)> = Vec::new();
     let mut covered_reads: BTreeMap<ReadPath, Vec<&CoreType>> = BTreeMap::new();
-    each_let(law, &mut |let_binding| match &let_binding.op {
+    law.each_let(&mut |let_binding| match &let_binding.op {
         Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => accounted = false,
         Op::Read { path } => match shape.source(path, (trigger, binding), writes) {
             Some(Source::Written(written)) => {
@@ -557,7 +506,7 @@ pub fn holds(
                     accounted = false;
                     return;
                 }
-                each_let(program, &mut |inner| {
+                program.each_let(&mut |inner| {
                     if let Op::Read { path } = &inner.op {
                         covered_reads
                             .entry(path.clone())
@@ -620,7 +569,7 @@ pub fn holds(
 fn collect_direct_reads<'a>(law: &'a CoreProgram, trigger: &str) -> (bool, Vec<&'a str>) {
     let mut direct_only = law.params.is_empty();
     let mut reads = BTreeSet::new();
-    super::each_op(law, &mut |op| match op {
+    law.each_op(&mut |op| match op {
         Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => direct_only = false,
         Op::Read { path } => {
             if path.alias == trigger && path.hops.is_empty() {

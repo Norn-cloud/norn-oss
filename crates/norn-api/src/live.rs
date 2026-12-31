@@ -7,7 +7,8 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::policy::LocalActor;
+use crate::policy::{LocalActor, with_actor};
+use crate::refusal::{Refusal, codes};
 use crate::route_table::{self, RouteEffect};
 use crate::runtime::{CellRuntime, HttpRequest, HttpResponse};
 use crate::uploads::sha256_hex;
@@ -64,13 +65,16 @@ pub struct Reply {
 
 impl Reply {
     fn moved(&self) -> bool {
+        self.refuses(409, "object.snapshot_moved")
+    }
+
+    fn refuses(&self, status: u16, code: &str) -> bool {
         #[derive(Deserialize)]
         struct Refused {
             code: String,
         }
-        self.status == 409
-            && serde_json::from_str::<Refused>(&self.body)
-                .is_ok_and(|refused| refused.code == "object.snapshot_moved")
+        self.status == status
+            && serde_json::from_str::<Refused>(&self.body).is_ok_and(|refused| refused.code == code)
     }
 }
 
@@ -100,6 +104,8 @@ pub trait LiveCell {
     fn written_after(&self, seq: u64) -> Vec<(u64, Written)>;
     fn ask(&self, question: &Question) -> Reply;
 
+    fn admits(&self, actor: Option<&LocalActor>) -> Result<(), Refusal>;
+
     fn position(&self) -> Position {
         Position {
             head: self.head(),
@@ -120,8 +126,36 @@ const EXPIRED: Outgoing = Outgoing::Close {
     reason: "token expired",
 };
 
+const ACCESS_ENDED: (u16, &str) = (4401, "access ended");
+const ACCESS_UNKNOWN: (u16, &str) = (1013, "access could not be checked");
+
+const ENDED: Outgoing = Outgoing::Close {
+    code: ACCESS_ENDED.0,
+    reason: ACCESS_ENDED.1,
+};
+
+#[must_use]
+pub fn closing(refusal: &Refusal) -> (u16, &'static str) {
+    if refusal.code == codes::NO_ACTIVE_ACCESS {
+        ACCESS_ENDED
+    } else {
+        ACCESS_UNKNOWN
+    }
+}
+
+fn turned_away(cell: &dyn LiveCell, actor: Option<&LocalActor>) -> Option<Vec<Outgoing>> {
+    let refusal = cell.admits(actor).err()?;
+    let (code, reason) = closing(&refusal);
+    Some(vec![Outgoing::Close { code, reason }])
+}
+
+fn closes(out: &[Outgoing]) -> bool {
+    matches!(out.last(), Some(Outgoing::Close { .. }))
+}
+
 struct Answer {
     status: u16,
+    ended: bool,
     digest: String,
     keep: &'static str,
     at: u64,
@@ -135,6 +169,7 @@ fn short_digest(text: &str) -> String {
 
 impl Answer {
     fn new(reply: Reply, question: &Question, at: u64) -> Self {
+        let ended = reply.refuses(403, codes::NO_ACTIVE_ACCESS);
         let Reply { status, mut body } = reply;
         let mut document = Document::parse(&body);
         if let Some(fields) = &question.fields
@@ -154,6 +189,7 @@ impl Answer {
         let scope = &question.scope;
         Self {
             status,
+            ended,
             digest: short_digest(&format!("{scope}\n{status}\n{body}")),
             keep,
             at,
@@ -179,6 +215,7 @@ impl Answer {
             keep,
             at,
             body,
+            ..
         } = self;
         let id = quoted(id);
         let body = body.as_deref().unwrap_or("null");
@@ -569,6 +606,10 @@ impl LiveReads {
 }
 
 impl<E: SqlEngine> LiveCell for CellRuntime<E> {
+    fn admits(&self, actor: Option<&LocalActor>) -> Result<(), Refusal> {
+        with_actor(actor, || self.host().admit_request())
+    }
+
     fn now_ms(&self) -> u64 {
         self.clock_ms()
     }
@@ -720,9 +761,13 @@ fn subscribable(path: &str) -> Option<(String, String)> {
 }
 
 impl LiveSession {
-    #[must_use]
-    pub fn new(protocol: Option<&str>, actor: Option<LocalActor>) -> Self {
-        Self {
+    pub fn admitted(
+        protocol: Option<&str>,
+        actor: Option<LocalActor>,
+        cell: &dyn LiveCell,
+    ) -> Result<Self, Refusal> {
+        cell.admits(actor.as_ref())?;
+        Ok(Self {
             changes: protocol == Some(CHANGES_PROTOCOL),
             actor,
             rules: None,
@@ -732,7 +777,12 @@ impl LiveSession {
             asked: false,
             due: VecDeque::new(),
             subscriptions: BTreeMap::new(),
-        }
+        })
+    }
+
+    #[must_use]
+    pub fn person(&self) -> Option<&str> {
+        self.actor.as_ref().map(|actor| actor.user_id.as_str())
     }
 
     #[must_use]
@@ -769,10 +819,13 @@ impl LiveSession {
             }];
         };
         let mut out = if self.rules.as_ref() == Some(&cell.rules()) {
-            Vec::new()
+            turned_away(cell, self.actor.as_ref()).unwrap_or_default()
         } else {
             self.refresh(reads, cell)
         };
+        if closes(&out) {
+            return out;
+        }
         out.extend(self.take_message(reads, cell, message));
         out
     }
@@ -784,6 +837,11 @@ impl LiveSession {
         actor: Option<LocalActor>,
         rules: Rules,
     ) -> Vec<Outgoing> {
+        if let Some(closing) = turned_away(cell, actor.as_ref()) {
+            self.actor = actor;
+            self.rules = None;
+            return closing;
+        }
         self.scope = Arc::from(short_digest(&format!("{actor:?}\n{rules:?}")));
         self.actor = actor;
         for subscription in self.subscriptions.values_mut() {
@@ -864,7 +922,7 @@ impl LiveSession {
     fn catch_up(&mut self, reads: &LiveReads, cell: &dyn LiveCell, id: &str) -> Vec<Outgoing> {
         let own = reads.last_write_of(self.actor.as_ref());
         let mut out = self.refresh_where(reads, cell, |held| held.covers < Some(own));
-        if out.last() == Some(&EXPIRED) {
+        if closes(&out) {
             return out;
         }
         if self
@@ -972,6 +1030,9 @@ impl LiveSession {
         if answer.status == 401 {
             return vec![EXPIRED];
         }
+        if answer.ended {
+            return vec![ENDED];
+        }
         let sent = subscription.sent.replace(Arc::clone(&answer));
         let ops = match &sent {
             Some(held) if held.digest == answer.digest => {
@@ -1015,7 +1076,9 @@ impl LiveSession {
             .map(|(id, _)| id.clone())
             .collect();
         let mut out = rebound.unwrap_or_default();
-        if self.due.is_empty() {
+        if closes(&out) {
+            self.due.clear();
+        } else if self.due.is_empty() {
             self.tell_behind(cell, false, &mut out);
         }
         out
@@ -1031,7 +1094,7 @@ impl LiveSession {
         subscription.seen = reads.epoch();
         let mut out = self.update((reads, cell), &id, &mut subscription, Ask::WhenDue);
         self.subscriptions.insert(id, subscription);
-        if out.last() == Some(&EXPIRED) {
+        if closes(&out) {
             self.due.clear();
         } else if self.due.is_empty() {
             self.tell_behind(cell, false, &mut out);
@@ -1049,10 +1112,11 @@ impl LiveSession {
 
     fn follow_rules(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Option<Vec<Outgoing>> {
         let rules = cell.rules();
-        (self.rules.as_ref() != Some(&rules)).then(|| {
-            let actor = self.actor.clone();
-            self.rebind(reads, cell, actor, rules)
-        })
+        if self.rules.as_ref() == Some(&rules) {
+            return turned_away(cell, self.actor.as_ref());
+        }
+        let actor = self.actor.clone();
+        Some(self.rebind(reads, cell, actor, rules))
     }
 
     pub fn refresh(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
@@ -1071,7 +1135,7 @@ impl LiveSession {
     }
 
     fn tell_behind(&mut self, cell: &dyn LiveCell, again: bool, out: &mut Vec<Outgoing>) {
-        if !self.changes || out.last() == Some(&EXPIRED) {
+        if !self.changes || closes(out) {
             return;
         }
         let now = cell.now_ms();
@@ -1111,6 +1175,9 @@ impl LiveSession {
         let rebound = self.follow_rules(reads, cell);
         let moved = rebound.is_some();
         let mut out = rebound.unwrap_or_default();
+        if closes(&out) {
+            return out;
+        }
         let mut subscriptions = std::mem::take(&mut self.subscriptions);
         for (id, subscription) in &mut subscriptions {
             if !moved && !wanted(subscription) {
@@ -1118,7 +1185,7 @@ impl LiveSession {
             }
             subscription.seen = epoch;
             out.extend(self.update((reads, cell), id, subscription, ask));
-            if out.last() == Some(&EXPIRED) {
+            if closes(&out) {
                 break;
             }
         }
@@ -1165,7 +1232,7 @@ impl LiveSession {
         let at = cell.now_ms();
         let mut out = self.update_where((reads, cell), Ask::Now, |_| true);
         self.tell_behind(cell, true, &mut out);
-        if self.changes && !self.behind() && out.last() != Some(&EXPIRED) {
+        if self.changes && !self.behind() && !closes(&out) {
             out.push(Outgoing::Message(format!(
                 r#"{{"type":"current","at":{at}}}"#
             )));
@@ -1194,6 +1261,9 @@ impl LiveSession {
             return Vec::new();
         }
         let mut out = self.rebind(reads, cell, actor, cell.rules());
+        if closes(&out) {
+            return out;
+        }
         out.extend(self.refresh(reads, cell));
         out
     }

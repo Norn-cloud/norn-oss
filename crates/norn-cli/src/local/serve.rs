@@ -79,6 +79,57 @@ struct ServeRunArgs {
     allow_non_loopback: bool,
     #[command(flatten)]
     auth: ServeAuthArgs,
+    #[command(flatten)]
+    emergency: EmergencyArgs,
+}
+
+#[derive(Debug, Args)]
+struct EmergencyArgs {
+    #[doc = " Let this person in (`user:ada`) for eight hours or until the next stop, although the membership declaration finds no record of them in force. The start writes an audit entry first."]
+    #[arg(
+        id = "emergency_access",
+        long = "emergency-access",
+        value_name = "PERSON",
+        requires_all = ["emergency_operator", "emergency_reason"]
+    )]
+    access: Option<String>,
+    #[doc = " Who starts the server this way; kept in the audit entry."]
+    #[arg(
+        id = "emergency_operator",
+        long = "emergency-operator",
+        value_name = "NAME",
+        requires = "emergency_access"
+    )]
+    operator: Option<String>,
+    #[doc = " Why it is needed; kept in the audit entry."]
+    #[arg(
+        id = "emergency_reason",
+        long = "emergency-reason",
+        value_name = "TEXT",
+        requires = "emergency_access"
+    )]
+    reason: Option<String>,
+}
+
+impl EmergencyArgs {
+    fn open(&self, cell: &LocalCell) -> Result<Option<String>, String> {
+        let (Some(person), Some(operator), Some(reason)) =
+            (&self.access, &self.operator, &self.reason)
+        else {
+            return Ok(None);
+        };
+        let now = norn_api::http_server::wall_clock_ms()
+            .ok_or_else(|| "the current date isn't known".to_owned())?;
+        let _advanced = cell.advance_clock_to(now);
+        cell.open_in_emergency(person, operator, reason)
+            .map(|entry| {
+                Some(format!(
+                    "{} has emergency access for eight hours or until this server stops. An audit entry names {} and the reason. Correct the person's record, then start again without --emergency-access",
+                    entry.person, entry.operator
+                ))
+            })
+            .map_err(|refusal| super::format_refusal(&refusal))
+    }
 }
 
 #[derive(Debug, Args)]
@@ -300,6 +351,14 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         Ok(cell) => cell,
         Err(failure) => return failure.into_output(),
     };
+    match run.emergency.open(&cell) {
+        Ok(opened) => {
+            if let Some(line) = opened {
+                log(&format!("warning: {line}"));
+            }
+        }
+        Err(err) => return CommandOutput::usage_or_io_error(&err),
+    }
     for rule in cell.ignored_rules() {
         log(&format!(
             "norn serve found an installed rule without effect: {rule}. Correct the policy and install it again; other definition changes are refused until then"

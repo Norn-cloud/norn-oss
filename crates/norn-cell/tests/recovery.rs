@@ -215,7 +215,7 @@ fn incremental_checkpoint_and_crash_point_recovery_hold() {
         let opts = StoreOptions {
             journal_mode,
             cache_pages: Some(10),
-            checkpoint_key: None,
+            ..StoreOptions::default()
         };
         let rdir = tempfile::tempdir().expect("rdir");
         let mut reference =

@@ -23,6 +23,7 @@ tasks:
       - "ui-runtime.json"
       - "/tools/norn-ts/src/**/*"
       - "/packages/norn-sdk/src/**/*"
+      - "/packs/lake-intent/adapter/**/*.ts"
     deps:
       - "~:install"
     options:

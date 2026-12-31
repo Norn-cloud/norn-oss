@@ -1,0 +1,72 @@
+{
+  "format": "norn-screen-states/1",
+  "counts": {
+    "read_without_loading": {
+      "registry.contract": 1,
+      "studio-stream.contract": 1,
+      "work.contract": 6
+    },
+    "read_without_failure": {
+      "registry.contract": 1,
+      "work.contract": 2
+    },
+    "read_never_shown": {},
+    "write_without_pending": {
+      "app.contract": 2
+    },
+    "write_without_failure": {
+      "app.contract": 1,
+      "designer.contract": 1,
+      "registry.contract": 1,
+      "studio-stream.contract": 1,
+      "work.contract": 3
+    },
+    "refusal_dropped": {
+      "app-orders.contract": 1,
+      "exact/app.ts": 3,
+      "exact/connectors.ts": 1,
+      "exact/dashboard.ts": 1,
+      "exact/lookup.ts": 1,
+      "exact/objects.ts": 2,
+      "exact/operations.ts": 1,
+      "exact/studio-assembly.ts": 1,
+      "exact/studio-intent-router.ts": 1,
+      "exact/studio-pinned-artifact.ts": 3,
+      "exact/studio-work-stream.ts": 1,
+      "exact/work-session.ts": 1,
+      "scripts/exact-ui.ts": 1,
+      "scripts/preview-cell.ts": 1,
+      "scripts/studio-draft-scenario.ts": 1,
+      "scripts/studio-fork-workflow.ts": 1,
+      "scripts/studio-runtime.ts": 3,
+      "work.contract": 1
+    },
+    "person_id": {
+      "scripts/operations-host.ts": 1,
+      "scripts/studio-live-assembly.ts": 1
+    },
+    "refusal_without_label": {
+      "model:company_leave": 9,
+      "model:receivables": 8,
+      "model:report_reconciliation": 8,
+      "model:treasury": 8
+    },
+    "action_without_label": {
+      "model:company_leave": 6,
+      "model:receivables": 10,
+      "model:report_reconciliation": 3,
+      "model:treasury": 5
+    },
+    "stage_without_label": {
+      "model:receivables": 12,
+      "model:report_reconciliation": 3,
+      "model:treasury": 5
+    },
+    "copied_stages": {
+      "exact/cash-count.ts": 1,
+      "exact/review-binding.ts": 1,
+      "exact/view-present.ts": 1
+    },
+    "business_threshold": {}
+  }
+}

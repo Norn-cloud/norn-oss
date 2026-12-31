@@ -13,13 +13,15 @@ use std::sync::Arc;
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_cell::{CellError, InstalledDefinitionInput, InstalledDefinitionSet, Model};
+use norn_checker::v2_ext::value_flows::MarkedPlace;
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use utoipa::ToSchema;
 
 use crate::authz::{AccessRequest, Operation, read_denied};
-use crate::host::{DevHost, serves_actions};
+use crate::change_lock::Turn;
+use crate::host::{ActionCell, CALLS_A_TURN, DevHost, SavedCallers, serves_actions};
 use crate::kernel_set::{self, Accepted, AdmittedSet, KernelRefusal, Submission};
 use crate::refusal::{Refusal, RefusalDiagnostic};
 use crate::scope::ScopeQuery;
@@ -31,6 +33,7 @@ pub const MAX_CHECKED_OBJECTS: usize = 50_000;
 
 pub mod codes {
     pub const REFUSED: &str = "defs.refused";
+    pub const BUSY: &str = "defs.busy";
     pub const MIGRATION_REFUSED: &str = "defs.migration_refused";
     pub const LIVE_DATA_VIOLATION: &str = "defs.live_data_violation";
     pub const LIVE_DATA_REFUSED: &str = "defs.live_data_refused";
@@ -40,6 +43,9 @@ pub mod codes {
     pub const MARKING_ON_SAVED_RECORDS: &str = "defs.marking_on_saved_records";
     pub const MARKING_DROPPED: &str = "defs.marking_dropped";
     pub const MARKING_ON_LINKED_RECORDS: &str = "defs.marking_on_linked_records";
+    pub const ACCESS_ENDS: &str = "defs.access_ends";
+    pub const ACCESS_CHANGED: &str = "defs.access_changed";
+    pub const MARKING_ON_COPIED_VALUES: &str = "defs.marking_on_copied_values";
 }
 
 fn submitted_artifacts_schema() -> utoipa::openapi::schema::Array {
@@ -155,7 +161,7 @@ pub(crate) fn refused(diagnostics: Vec<RefusalDiagnostic>) -> Refusal {
     refusal
 }
 
-fn unservable(detail: impl Into<String>) -> Refusal {
+pub(crate) fn unservable(detail: impl Into<String>) -> Refusal {
     refused(vec![RefusalDiagnostic {
         code: codes::REFUSED.to_owned(),
         severity: "error".to_owned(),
@@ -164,6 +170,29 @@ fn unservable(detail: impl Into<String>) -> Refusal {
         span: None,
         witness: None,
     }])
+}
+
+pub(crate) fn too_large(limit: usize) -> Refusal {
+    let size = crate::refusal::byte_size(limit);
+    Refusal::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "request.too_large",
+        "the change of definitions would be too large to save",
+        format!(
+            "the installed definitions, the tables they describe and the record of the change are each at most {size}; nothing was changed"
+        ),
+    )
+}
+
+pub(crate) fn busy() -> Refusal {
+    let mut refusal = Refusal::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        codes::BUSY,
+        "a change of definitions is still being checked",
+        "try again in a moment; nothing was changed",
+    );
+    refusal.retryable = true;
+    refusal
 }
 
 fn conflict(code: &str, message: &str, explanation: String) -> Refusal {
@@ -177,6 +206,9 @@ fn conflict(code: &str, message: &str, explanation: String) -> Refusal {
 fn preflight_refusal(error: CellError) -> Refusal {
     if let Some(refusal) = live_law_refusal(&error) {
         return refusal;
+    }
+    if let Some(limit) = error.payload_limit() {
+        return too_large(limit);
     }
     if let CellError::DefinitionVersionConflict { expected, actual } = &error {
         return conflict(
@@ -321,6 +353,7 @@ pub(crate) fn already_installed<E: SqlEngine>(
 
 pub(crate) fn admit_installed<E: SqlEngine>(
     host: &DevHost<E>,
+    turn: &Turn<'_>,
 ) -> Result<Option<AdmittedSet>, Refusal> {
     let active = active_set(host)?;
     let base = kernel_set::base_ids(active.admission_receipt.as_deref()).map_err(Refusal::host)?;
@@ -330,12 +363,26 @@ pub(crate) fn admit_installed<E: SqlEngine>(
         return Ok(None);
     }
     kernel_set::admit_over(
+        turn,
         &active.canonical_set,
         active.admission_receipt.as_deref(),
         &own,
     )
     .map(Some)
     .map_err(|refusal| not_admitted(refusal, &own))
+}
+
+pub(crate) fn base_findings<E: SqlEngine>(
+    host: &DevHost<E>,
+    turn: &Turn<'_>,
+) -> Result<Vec<norn_checker::Diagnostic>, Refusal> {
+    let active = active_set(host)?;
+    kernel_set::base_findings(
+        turn,
+        &active.canonical_set,
+        active.admission_receipt.as_deref(),
+    )
+    .map_err(|refusal| not_admitted(refusal, &[]))
 }
 
 pub(crate) fn types_with_unapplied_laws<E: SqlEngine>(
@@ -346,7 +393,7 @@ pub(crate) fn types_with_unapplied_laws<E: SqlEngine>(
     Ok(norn_checker::v2_ext::interfaces::affected_types(&installed))
 }
 
-fn authorize_write<E: SqlEngine>(
+pub(crate) fn authorize_write<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
@@ -377,12 +424,238 @@ fn admission_diagnostics(accepted: &Accepted<'_>) -> Result<Vec<RefusalDiagnosti
     Ok(diagnostics)
 }
 
-fn marking_advice(changes: &norn_cell::MarkingChanges) -> Vec<RefusalDiagnostic> {
-    let warning = |code: &str, message: String| RefusalDiagnostic {
+fn warning(code: &str, message: String) -> RefusalDiagnostic {
+    RefusalDiagnostic {
         severity: "warning".to_owned(),
         span: None,
         ..RefusalDiagnostic::error(code, message, "")
+    }
+}
+
+fn access_advice<E: SqlEngine>(
+    host: &DevHost<E>,
+    cell: &ActionCell<E>,
+    (candidate, saved): (&Model, &SavedCallers),
+) -> Result<Vec<RefusalDiagnostic>, Refusal> {
+    const NAMED: usize = 50;
+    let losing = host.admit_declaration(cell, candidate, saved)?;
+    let mut found = Vec::new();
+    if candidate.membership() != cell.owner().model().membership() {
+        let rest = if losing.cut_short {
+            ". Not every saved action call could be read, so callers may be missing"
+        } else {
+            ""
+        };
+        found.push(warning(
+            codes::ACCESS_CHANGED,
+            format!("this changes the declaration of who may use this workspace. A plan names the callers it knows who would lose access, if you may audit this workspace and read every record the installed declaration uses{rest}"),
+        ));
+    }
+    let named: Vec<&str> = losing
+        .callers
+        .iter()
+        .take(NAMED)
+        .map(String::as_str)
+        .collect();
+    let more = match losing.callers.len().saturating_sub(named.len()) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
     };
+    let until_the_first = if losing.owners_stay {
+        ", except for callers with the owner role: they get in until the first record of this type is saved"
+    } else {
+        ""
+    };
+    if !named.is_empty() {
+        found.push(warning(
+            codes::ACCESS_ENDS,
+            format!(
+                "these callers have used this workspace and have no record in force: {}{more}. Their access ends when this is installed{until_the_first}. A service account also gets in through the person its key names as responsible, which isn't known here. Callers who only read aren't listed",
+                named.join(", ")
+            ),
+        ));
+    }
+    Ok(found)
+}
+
+type Reasons<'a, T> = BTreeMap<&'a str, BTreeSet<T>>;
+
+#[derive(Default)]
+struct ReachedType<'a> {
+    copied: Reasons<'a, String>,
+    allowed: Reasons<'a, &'a str>,
+}
+
+fn grouped<T: Ord + AsRef<str>>(fields: &Reasons<'_, T>) -> Vec<(String, String)> {
+    let mut groups: BTreeMap<&BTreeSet<T>, Vec<&str>> = BTreeMap::new();
+    for (field, reasons) in fields {
+        groups.entry(reasons).or_default().push(field);
+    }
+    groups
+        .into_iter()
+        .map(|(reasons, fields)| {
+            let reasons: Vec<&str> = reasons.iter().map(AsRef::as_ref).collect();
+            (fields.join(", "), reasons.join(", "))
+        })
+        .collect()
+}
+
+impl ReachedType<'_> {
+    fn told(&self, object_type: &str) -> String {
+        let copied: Vec<String> = grouped(&self.copied)
+            .into_iter()
+            .map(|(fields, sources)| format!("{fields} from {sources}"))
+            .collect();
+        let allowed: Vec<String> = grouped(&self.allowed)
+            .into_iter()
+            .map(|(fields, markings)| format!("{fields} ({markings})"))
+            .collect();
+        let mut told = Vec::new();
+        if !copied.is_empty() {
+            told.push(format!(
+                "{object_type} may hold values copied from, calculated from or compared with values this marks: {}. State the marking on these fields too if they need it",
+                copied.join("; ")
+            ));
+        }
+        if !allowed.is_empty() {
+            let these = if told.is_empty() {
+                format!("{object_type}: these")
+            } else {
+                "These".to_owned()
+            };
+            told.push(format!(
+                "{these} fields were saved only if a rule on the marked values allowed it, so they can still tell something about them: {}",
+                allowed.join("; ")
+            ));
+        }
+        told.join(". ")
+    }
+}
+
+fn field_of(place: &MarkedPlace) -> &str {
+    place.property.as_deref().unwrap_or("the whole record")
+}
+
+const MOST_RANGES_TOLD: usize = 20;
+
+fn version_ranges(versions: &BTreeSet<u64>) -> Vec<(u64, u64)> {
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    for version in versions {
+        match ranges.last_mut() {
+            Some((_, last)) if last.checked_add(1) == Some(*version) => *last = *version,
+            _ => ranges.push((*version, *version)),
+        }
+    }
+    ranges
+}
+
+fn told_versions(versions: &BTreeSet<u64>) -> Vec<String> {
+    let ranges = version_ranges(versions);
+    let mut told: Vec<String> = ranges
+        .iter()
+        .take(MOST_RANGES_TOLD)
+        .map(|(first, last)| {
+            if first == last {
+                format!("definitions version {first}")
+            } else {
+                format!("definitions versions {first} to {last}")
+            }
+        })
+        .collect();
+    if let Some((next, _)) = ranges.get(MOST_RANGES_TOLD) {
+        let more = versions.range(*next..).count();
+        let versions = if more == 1 { "version" } else { "versions" };
+        told.push(format!("{more} more definitions {versions}"));
+    }
+    told
+}
+
+fn copy_advice(copied: &norn_cell::CopiedMarkings) -> Vec<RefusalDiagnostic> {
+    let mut types: BTreeMap<&str, ReachedType<'_>> = BTreeMap::new();
+    let mut named = BTreeSet::new();
+    for found in &copied.fields.copied {
+        named.insert((&found.to, &found.marking));
+        let reached = types.entry(&found.to.object_type).or_default();
+        let sources = reached.copied.entry(field_of(&found.to)).or_default();
+        sources.insert(format!("{} ({})", found.from, found.marking.as_str()));
+    }
+    for found in &copied.fields.allowed {
+        if named.contains(&(&found.to, &found.marking)) {
+            continue;
+        }
+        let reached = types.entry(&found.to.object_type).or_default();
+        let markings = reached.allowed.entry(field_of(&found.to)).or_default();
+        markings.insert(found.marking.as_str());
+    }
+    let versions = told_versions(&copied.unread_versions);
+    let origin = copied
+        .unread_origin
+        .then(|| "the definitions the cell was created with".to_owned());
+    let unread: Vec<String> = copied
+        .unread
+        .iter()
+        .cloned()
+        .chain(versions)
+        .chain(origin)
+        .collect();
+    let mut told: Vec<String> = types
+        .iter()
+        .map(|(object_type, reached)| reached.told(object_type))
+        .collect();
+    if !told.is_empty() {
+        told.push(
+            "the list of fields that may hold or tell something about the values this marks comes from the actions installed now and earlier. It names fields only. It leaves out fields that a rule only read, conditions that only decided whether an action could run, and copies that a person typed, unless a rule compared them with a saved value, and copies that a connector made or that were written without an action"
+                .to_owned(),
+        );
+    }
+    if !unread.is_empty() {
+        told.push(format!(
+            "these could not be checked for copies of the values this marks: {}",
+            unread.join(", ")
+        ));
+    }
+    told.into_iter()
+        .map(|message| warning(codes::MARKING_ON_COPIED_VALUES, message))
+        .collect()
+}
+
+fn walked_flows<E: SqlEngine>(
+    host: &DevHost<E>,
+    active: u64,
+    without_markings: &[u64],
+) -> Result<norn_cell::FlowWalk, Refusal> {
+    let walk = host.cell()?.owner().flow_walk(active);
+    let mut walk = walk.map_err(preflight_refusal)?;
+    while let Some(version) = walk.next_version() {
+        host.let_waiting_requests_in();
+        let with_markings = without_markings.contains(&version);
+        let found = host.cell()?.owner().earlier_set(version, with_markings);
+        walk.add(version, found);
+    }
+    Ok(walk)
+}
+
+fn copied_values<E: SqlEngine>(
+    host: &DevHost<E>,
+    active: &InstalledDefinitionSet,
+    walked: Option<norn_cell::FlowWalk>,
+    (candidate, marked): (&Model, &norn_cell::NewlyMarked),
+) -> Result<norn_cell::CopiedMarkings, Refusal> {
+    let walk = match walked {
+        Some(walk) => walk,
+        None => walked_flows(host, active.version, &[])?,
+    };
+    let copied = walk.answer(candidate, marked).map_err(preflight_refusal)?;
+    let cell = host.cell()?;
+    let store = cell.owner();
+    store
+        .check_active(active.version, active.commit_seq)
+        .and_then(|()| store.keep_flows(walk))
+        .map_err(preflight_refusal)?;
+    Ok(copied)
+}
+
+fn marking_advice(changes: &norn_cell::MarkingChanges) -> Vec<RefusalDiagnostic> {
     let mut found = Vec::new();
     if !changes.marked_after_saving.is_empty() {
         let types: Vec<&str> = changes
@@ -470,13 +743,14 @@ fn candidate<E: SqlEngine>(
     body: &str,
     mode: review::Mode,
     now_ms: u64,
+    turn: &Turn<'_>,
 ) -> Result<(Candidate, review::Guard), Refusal> {
     let (request, added) = submission(host.scope(), body)?;
     let approval = LawApproval::authorize(host, actor, &request.approved_law_changes)?;
     let active = Arc::new(active_set(host)?);
     let accepted = host
         .accepted_sets
-        .admit(&active, &added)
+        .admit(turn, &active, &added)
         .map_err(|refusal| not_admitted(refusal, added.artifacts()))?;
     let as_of = request
         .impact_context
@@ -546,9 +820,22 @@ fn prepare_change<E: SqlEngine>(
     if let Some(at) = as_of {
         input.installed_at = at;
     }
-    let (model, unchanged, new_object_types, next_version, checked_objects, disclosure_catalog) = {
-        let cell = host.cell()?;
+    let served = served_ahead(host, accepted)?;
+    let walked = read_earlier_definitions(host, served.as_ref(), active.version)?;
+    let (
+        model,
+        unchanged,
+        new_object_types,
+        next_version,
+        checked_objects,
+        disclosure_catalog,
+        marked,
+    ) = {
+        let (cell, saved) = host.cell_with_callers(served.as_ref(), CALLS_A_TURN)?;
         let store = cell.owner();
+        store
+            .check_active(active.version, active.commit_seq)
+            .map_err(preflight_refusal)?;
         let disclosure_catalog =
             disclosure::disclosure_catalog(store, &host.scope().as_scope_ref(), accepted, &same)?;
         kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref())?;
@@ -563,10 +850,16 @@ fn prepare_change<E: SqlEngine>(
         } else {
             preflight_version(store, &model, &input, active.version)?
         };
-        if !unchanged {
+        let marked = if unchanged {
+            None
+        } else {
             let changes = store.marking_changes(&model).map_err(preflight_refusal)?;
             diagnostics.extend(marking_advice(&changes));
-        }
+            diagnostics.extend(access_advice(host, &cell, (&model, &saved))?);
+            store
+                .newly_marked(&model, &changes.marked_after_saving)
+                .map_err(preflight_refusal)?
+        };
         let new_object_types = unserved_object_types(store.model(), &model);
         (
             model,
@@ -575,9 +868,14 @@ fn prepare_change<E: SqlEngine>(
             next_version,
             checked,
             disclosure_catalog,
+            marked,
         )
     };
     check_upgrade(accepted, approval)?;
+    if let Some(marked) = &marked {
+        let copied = copied_values(host, &active, walked, (&model, marked))?;
+        diagnostics.extend(copy_advice(&copied));
+    }
     if let Some(approval) = approval {
         input.diff = serde_json::json!({
             "approvedLawChanges": approval.ids,
@@ -604,6 +902,51 @@ fn prepare_change<E: SqlEngine>(
         model,
         active,
     })
+}
+
+fn served_ahead<E: SqlEngine>(
+    host: &DevHost<E>,
+    accepted: &Accepted<'_>,
+) -> Result<Option<Model>, Refusal> {
+    let serving = serves_actions(host.cell()?.owner().model());
+    Ok(accepted.served(serving).ok())
+}
+
+fn read_earlier_definitions<E: SqlEngine>(
+    host: &DevHost<E>,
+    candidate: Option<&Model>,
+    active: u64,
+) -> Result<Option<norn_cell::FlowWalk>, Refusal> {
+    let Some(candidate) = candidate else {
+        return Ok(None);
+    };
+    let mut goal = None;
+    loop {
+        let more = host.cell()?.owner().read_saves_ahead(candidate, goal);
+        let Ok(Some(more)) = more else {
+            break;
+        };
+        goal = Some(more);
+        host.let_waiting_requests_in();
+    }
+    let unread = host.cell()?.owner().unread_definitions(candidate);
+    let unread = unread.unwrap_or_default();
+    let mut walked = None;
+    if !unread.is_empty() {
+        let marks = host.cell()?.owner().marks_saved_values(candidate);
+        if marks.is_ok_and(|marks| marks) {
+            walked = Some(walked_flows(host, active, &unread)?);
+        }
+    }
+    let unread = host.cell()?.owner().unread_definitions(candidate);
+    for version in unread.unwrap_or_default() {
+        host.let_waiting_requests_in();
+        let read = host.cell()?.owner().read_definitions_ahead(version);
+        if !read.is_ok_and(|more| more) {
+            break;
+        }
+    }
+    Ok(walked)
 }
 
 fn active_set<E: SqlEngine>(host: &DevHost<E>) -> Result<InstalledDefinitionSet, Refusal> {
@@ -669,30 +1012,19 @@ fn unserved_object_types(served: &Model, model: &Model) -> Vec<String> {
 #[doc = " The opaque 403; 400 for a body that is not a change or names a reserved"]
 #[doc = " or repeated artifact; 413 over the bound; 422 `defs.refused` with the"]
 #[doc = " checker's findings; 409 `defs.live_data_refused`, `defs.migration_refused`,"]
-#[doc = " or `defs.not_installed`."]
-#[utoipa::path(post, path = "/v1/cell/definitions:plan", operation_id = "plan_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "What applying the submission would change.", body = DefinitionsPlan), (status = 400, description = "The request was refused as invalid, or names an artifact in a reserved namespace.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: stored objects break the candidate laws (`defs.live_data_refused`), the live data cannot be migrated, or the cell has no definitions.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
-pub fn plan_definitions<E: SqlEngine>(
+#[doc = " or `defs.not_installed`; 503 `defs.busy`, retryable, while another change"]
+#[doc = " of definitions is being checked."]
+#[utoipa::path(post, path = "/v1/cell/definitions:plan", operation_id = "plan_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "What applying the submission would change.", body = DefinitionsPlan), (status = 400, description = "The request was refused as invalid, or names an artifact in a reserved namespace.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: stored objects break the candidate laws (`defs.live_data_refused`), the live data cannot be migrated, or the cell has no definitions.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`defs.busy`, retryable): a change of definitions is still being checked; nothing was changed.", body = Refusal)))]
+pub(crate) fn plan_definitions<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     body: &str,
-) -> Result<DefinitionsPlan, Refusal> {
-    plan_definitions_at(host, scope, actor, body, None)
-}
-
-pub(crate) fn plan_definitions_at<E: SqlEngine>(
-    host: &DevHost<E>,
-    scope: &ScopeQuery,
-    actor: Option<&str>,
-    body: &str,
-    at: Option<u64>,
+    now_ms: u64,
+    turn: &Turn<'_>,
 ) -> Result<DefinitionsPlan, Refusal> {
     authorize_write(host, scope, actor)?;
-    let now_ms = match at {
-        Some(ms) => ms,
-        None => host.cell()?.now().as_millis(),
-    };
-    let (candidate, _guard) = candidate(host, actor, body, review::Mode::Plan, now_ms)?;
+    let (candidate, _guard) = candidate(host, actor, body, review::Mode::Plan, now_ms, turn)?;
     Ok(candidate.plan)
 }
 
@@ -702,23 +1034,14 @@ pub(crate) fn plan_definitions_at<E: SqlEngine>(
 #[doc = " # Errors"]
 #[doc = " As [`plan_definitions`]; 400 without `expectedVersion`; 409 `defs.stale`"]
 #[doc = " when the active version is no longer the planned one."]
-#[utoipa::path(post, path = "/v1/cell/definitions:apply", operation_id = "apply_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "The definitions were installed, or already are the active set.", body = DefinitionsApplied), (status = 400, description = "The request was refused as invalid: no `expectedVersion`, a reserved or repeated artifact.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: the definitions changed since the plan (`defs.stale`), stored objects break the candidate laws (`defs.live_data_refused`), or the live data cannot be migrated.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
-pub fn apply_definitions<E: SqlEngine>(
+#[utoipa::path(post, path = "/v1/cell/definitions:apply", operation_id = "apply_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "The definitions were installed, or already are the active set.", body = DefinitionsApplied), (status = 400, description = "The request was refused as invalid: no `expectedVersion`, a reserved or repeated artifact.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: the definitions changed since the plan (`defs.stale`), stored objects break the candidate laws (`defs.live_data_refused`), or the live data cannot be migrated.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`defs.busy`, retryable): a change of definitions is still being checked; nothing was changed.", body = Refusal)))]
+pub(crate) fn apply_definitions<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     body: &str,
     now_ms: u64,
-) -> Result<DefinitionsApplied, Refusal> {
-    apply_definitions_internal(host, scope, actor, body, now_ms, None)
-}
-
-pub(crate) fn apply_definitions_internal<E: SqlEngine>(
-    host: &DevHost<E>,
-    scope: &ScopeQuery,
-    actor: Option<&str>,
-    body: &str,
-    now_ms: u64,
+    turn: &Turn<'_>,
     publication: Option<crate::guest::Publication<'_>>,
 ) -> Result<DefinitionsApplied, Refusal> {
     authorize_write(host, scope, actor)?;
@@ -730,6 +1053,7 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
             include_advisory: true,
         },
         now_ms,
+        turn,
     )?;
     authorize_write(host, scope, actor)?;
     let Candidate {
@@ -825,7 +1149,12 @@ impl DefinitionInstall<'_> {
             self.model.clone(),
             self.input,
             expected,
-            |store| kernel_set::check_retained_disclosure(store, self.disclosure_catalog),
+            |store| {
+                store
+                    .check_active(active.version, active.commit_seq)
+                    .map_err(preflight_refusal)?;
+                kernel_set::check_retained_disclosure(store, self.disclosure_catalog)
+            },
             self.snapshot,
         )
         .map(Some)
@@ -889,6 +1218,7 @@ mod tests {
     #[test]
     fn retained_concept_owner_blocks_a_second_definition_on_apply() -> Result<(), serde_json::Error>
     {
+        use crate::change_lock::ChangeLock;
         use crate::kernel_set::{KernelRefusal, admit_over};
         let entity = |name: &str| {
             json!({
@@ -905,7 +1235,7 @@ mod tests {
             party["scope"] = scope;
             let retained = json!([party]).to_string();
             assert!(matches!(
-                admit_over(&retained, Some(&receipt), std::slice::from_ref(&candidate)),
+                admit_over(&ChangeLock::default().whenever_free(), &retained, Some(&receipt), std::slice::from_ref(&candidate)),
                 Err(KernelRefusal::Refused(findings)) if findings.iter().any(|d| d.code == norn_checker::object_types::codes::CONCEPT_CONFLICT)
             ));
         }
@@ -913,7 +1243,71 @@ mod tests {
     }
 
     #[test]
+    fn version_ranges_hold_each_version_once() {
+        use super::{MOST_RANGES_TOLD, told_versions, version_ranges};
+        use std::collections::BTreeSet;
+        for chosen in 0_u32..256 {
+            let versions: BTreeSet<u64> = (0_u32..8)
+                .filter(|version| chosen.wrapping_shr(*version) & 1 == 1)
+                .map(u64::from)
+                .collect();
+            let ranges = version_ranges(&versions);
+            let held = ranges.iter().flat_map(|(first, last)| *first..=*last);
+            assert!(held.eq(versions.iter().copied()), "{ranges:?}");
+            let apart = ranges
+                .windows(2)
+                .all(|pair| pair[0].1.saturating_add(1) < pair[1].0);
+            assert!(apart, "{ranges:?}");
+            assert_eq!(told_versions(&versions).len(), ranges.len());
+        }
+        let most = MOST_RANGES_TOLD.saturating_add(3);
+        let scattered: BTreeSet<u64> = (0..).step_by(2).take(most).collect();
+        let told = told_versions(&scattered);
+        let (last, shown) = told.split_last().expect("versions were told");
+        assert_eq!(shown.len(), MOST_RANGES_TOLD);
+        assert_eq!(last, "3 more definitions versions");
+    }
+
+    #[test]
+    fn each_marking_of_a_field_is_in_one_of_the_two_lists() {
+        use super::{ReachedType, copy_advice};
+        use norn_checker::v2_ext::value_flows::{CopiedMarking, MarkedPlace};
+        assert_eq!(ReachedType::default().told("demo.Count"), "");
+        let markings = ["demo.first", "demo.second"];
+        let choices: [&[&str]; 4] = [&[], &["demo.first"], &["demo.second"], &markings];
+        let reached = |chosen: &[&str]| -> Vec<CopiedMarking> {
+            chosen
+                .iter()
+                .map(|marking| CopiedMarking {
+                    to: MarkedPlace::field("demo.Count", "status"),
+                    from: MarkedPlace::field("demo.Stock", "held"),
+                    marking: norn_ir::MarkingId((*marking).to_owned()),
+                })
+                .collect()
+        };
+        for copied in choices {
+            for allowed in choices {
+                let mut given = norn_cell::CopiedMarkings::default();
+                given.fields.copied.extend(reached(copied));
+                given.fields.allowed.extend(reached(allowed));
+                let told = copy_advice(&given);
+                let text = told.first().map_or("", |found| found.message.as_str());
+                let (first, second) = text
+                    .split_once("fields were saved only")
+                    .unwrap_or((text, ""));
+                for marking in markings {
+                    let found = (first.contains(marking), second.contains(marking));
+                    let is_copied = copied.contains(&marking);
+                    let expected = (is_copied, !is_copied && allowed.contains(&marking));
+                    assert_eq!(found, expected, "{marking}: {text}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn retained_base_must_resolve_before_submission_can_replace_an_id() {
+        use crate::change_lock::ChangeLock;
         use crate::kernel_set::{KernelRefusal, admit_over, base_ids, resolved_base_ids};
         let raw = json!({
             "irVersion":"0.1","artifactId":"demo.Prior.entity","kind":"entity","name":"Prior","namespace":"demo",
@@ -945,7 +1339,7 @@ mod tests {
             ("[]", Some(receipt.as_str())),
         ] {
             assert!(matches!(
-                admit_over(set, record, copy),
+                admit_over(&ChangeLock::default().whenever_free(), set, record, copy),
                 Err(KernelRefusal::Invalid(_))
             ));
         }

@@ -210,7 +210,7 @@ export type OntologyType = {
   mappings: OntologyMapping[]
 }
 
-const humanizeType = (name: string) => name.split(".").at(-1)!.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+export const humanizeType = (name: string) => name.split(".").at(-1)!.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
   .replace(/^./, c => c.toUpperCase())
 const ontologyName = (value: unknown): value is string => valid(value) && value.length <= 256
 

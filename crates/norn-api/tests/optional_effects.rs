@@ -25,8 +25,10 @@ const EFFECTS: [Effect; 6] = [
 ];
 const RIGHTS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
 const LOOK: &str = "yard.look.action";
-const OTHER: &str = "yard.sealed";
-const NEVER: &str = "yard.never";
+pub(super) const OTHER: &str = "yard.sealed";
+pub(super) const NEVER: &str = "yard.never";
+pub(super) const BOTH: [&str; 2] = [MARKING, OTHER];
+const WITHHELD: &str = "action.outcome_withheld";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -233,7 +235,7 @@ fn kept(effect: Effect, filled: bool) -> String {
     format!("{:?} {:?}", Some(seen), copied.map(RuntimeValue::from))
 }
 
-fn asked_with<T>(
+pub(super) fn asked_with<T>(
     ends: &[End],
     documents: (&[Value], &[Value]),
     ask: impl FnOnce(&mut Yard) -> Result<T, Failure>,
@@ -336,7 +338,7 @@ fn each_effect_is_answered_alike_for_a_filled_and_an_empty_link() -> Result<(), 
     Ok(())
 }
 
-fn restated(stating: &str, required: bool) -> Result<Vec<Value>, Failure> {
+pub(super) fn restated(stating: &str, required: bool) -> Result<Vec<Value>, Failure> {
     let mut documents = unmarked(base()?)?;
     let cardinality = json!({"from": "many", "required": required, "to": "one"});
     let id = format!("{stating}.entity");
@@ -490,8 +492,20 @@ fn a_computed_field_brings_the_markings_of_its_sources() -> Result<(), Failure> 
     })
 }
 
-fn sealed(markings: [&[&str]; 2], refuses: bool) -> Result<(Vec<Value>, Asked), Failure> {
-    let mut documents = quiet(&unmarked(base()?)?)?;
+pub(super) fn sealed(
+    markings: [&[&str]; 2],
+    refuses: bool,
+) -> Result<(Vec<Value>, Asked), Failure> {
+    let (documents, asked) = sealed_on(&unmarked(base()?)?, markings, refuses)?;
+    Ok((documents, Asked::of(&asked)?))
+}
+
+pub(super) fn sealed_on(
+    documents: &[Value],
+    markings: [&[&str]; 2],
+    refuses: bool,
+) -> Result<(Vec<Value>, Vec<Value>), Failure> {
+    let mut documents = quiet(documents)?;
     let marks = documents
         .iter_mut()
         .find_map(|document| document.pointer_mut("/payload/markings")?.as_array_mut())
@@ -533,18 +547,25 @@ fn sealed(markings: [&[&str]; 2], refuses: bool) -> Result<(Vec<Value>, Asked), 
     action["writes"] =
         json!([{"binding": "case", "objectType": CASE, "property": "copied", "rule": copied}]);
     action["confidentialOutcome"] = json!([MARKING]);
-    Ok((documents, Asked::of(&asked)?))
+    Ok((documents, asked))
 }
 
 #[test]
-fn a_confidential_action_saves_only_what_its_outcome_covers() -> Result<(), Failure> {
+fn a_confidential_action_keeps_the_markings_of_its_records() -> Result<(), Failure> {
     let plain = unmarked(base()?)?;
-    let both = [MARKING, OTHER];
     let end = End::EmptyAt(0);
-    let covers = BTreeSet::from([MARKING.to_owned()]);
-    for (held, covered) in [(&both[..1], true), (&both[1..], false), (&both[..], false)] {
+    let own = &BOTH[..1];
+    let callers: [(bool, &'static [&'static str]); 3] =
+        [(false, &BOTH), (true, &[MARKING]), (true, &BOTH)];
+    for (copied, held, covered) in [
+        (&BOTH[..], own, true),
+        (&BOTH[..], &BOTH[1..], false),
+        (&BOTH[..], &BOTH[..], false),
+        (own, own, true),
+    ] {
+        let kept: BTreeSet<String> = copied.iter().map(|id| (*id).to_owned()).collect();
         for refuses in [false, true] {
-            let (documents, asked) = sealed([&both, held], refuses)?;
+            let (documents, asked) = sealed([copied, held], refuses)?;
             asked_with(&[end], (&plain, &documents), |yard| {
                 let [saved, unchanged] = [Some(1_i64), None].map(|copied| {
                     format!(
@@ -553,19 +574,31 @@ fn a_confidential_action_saves_only_what_its_outcome_covers() -> Result<(), Fail
                         copied.map(RuntimeValue::from)
                     )
                 });
-                for cleared in [false, true] {
+                for (cleared, holds) in callers {
+                    let label = format!("{copied:?} {held:?} {refuses} {cleared} {holds:?}");
+                    let opens = cleared && copied.iter().all(|id| holds.contains(id));
+                    yard.holds = holds;
                     let told = yard.told(&asked, (cleared, false), end)?;
-                    let wanted = match (covered, refuses, cleared) {
-                        (false, _, _) => UNPROVEN,
-                        (true, false, _) => saved.as_str(),
-                        (true, true, false) => unchanged.as_str(),
-                        (true, true, true) => NEVER,
+                    let wanted = if !covered {
+                        UNPROVEN
+                    } else if cleared && !opens {
+                        WITHHELD
+                    } else if !refuses {
+                        saved.as_str()
+                    } else if opens {
+                        NEVER
+                    } else {
+                        unchanged.as_str()
                     };
-                    assert_eq!(told, wanted, "{held:?} {refuses} {cleared}");
+                    assert_eq!(told, wanted, "{label}");
+                    if wanted == UNPROVEN || wanted == WITHHELD {
+                        assert!(yard.untouched, "{label}");
+                        continue;
+                    }
                     let call = &yard.shown()?[2..];
                     assert!(
-                        !covered || call.iter().all(|kept| kept.as_ref() == Some(&covers)),
-                        "{held:?} {refuses} {cleared}"
+                        call.iter().all(|found| found.as_ref() == Some(&kept)),
+                        "{label}"
                     );
                 }
                 Ok(())

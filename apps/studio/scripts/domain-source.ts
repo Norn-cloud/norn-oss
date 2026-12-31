@@ -87,7 +87,6 @@ export function typeSource(type:DraftType):string {
 function propertySource(field:DraftField) {
   let value=typeSource(field.type)
   if (field.marking!==undefined) value="T.protected("+literal(field.marking)+", "+value+")"
-  if (field.collaborative) value="T.collaborative("+value+", "+literal(field.collaborative)+")"
   return value
 }
 

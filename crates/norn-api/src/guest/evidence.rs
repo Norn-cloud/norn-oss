@@ -100,6 +100,13 @@ fn person_entitlement(grant: &Grant, object_type: &str, scope: &CellScope) -> En
 #[serde(transparent)]
 pub(super) struct Projection(GuestEvidence);
 
+pub(super) fn reader(grant: &Grant) -> LocalActor {
+    LocalActor::new(
+        format!("guest:{}", grant.approval.person_id),
+        vec!["guest_evidence".to_owned()],
+    )
+}
+
 pub(super) fn project<E: SqlEngine>(
     runtime: &CellRuntime<E>,
     query: &ScopeQuery,
@@ -114,10 +121,7 @@ pub(super) fn project<E: SqlEngine>(
     else {
         return Err(denied());
     };
-    let actor = LocalActor::new(
-        format!("guest:{}", grant.approval.person_id),
-        vec!["guest_evidence".to_owned()],
-    );
+    let actor = reader(grant);
     let person = AttrValue::Record(
         [
             ("type".into(), AttrValue::String("party.Person".into())),

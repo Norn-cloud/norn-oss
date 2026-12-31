@@ -128,7 +128,7 @@ pub(crate) fn check_actor_link_read_boundary(
 
 struct PreconditionScan<'a>(&'a str, bool, &'a mut Vec<Violation>);
 impl PreconditionScan<'_> {
-    fn check(&mut self, path: &syn::Path) {
+    fn inspect(&mut self, path: &syn::Path) {
         if self.1
             && let Some(last) = path.segments.last()
             && last.ident == "PreconditionFailed"
@@ -160,11 +160,11 @@ impl<'ast> Visit<'ast> for PreconditionScan<'_> {
         }
     }
     fn visit_expr_struct(&mut self, n: &'ast ExprStruct) {
-        self.check(&n.path);
+        self.inspect(&n.path);
         visit::visit_expr_struct(self, n);
     }
     fn visit_expr_path(&mut self, n: &'ast ExprPath) {
-        self.check(&n.path);
+        self.inspect(&n.path);
         visit::visit_expr_path(self, n);
     }
 }
@@ -303,7 +303,9 @@ pub(crate) fn check_verus_manifest(root: &Path, files: &[Entry]) -> Result<Vec<V
             && Path::new(p)
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("rs"))
-            && read_if_file(root, p)?.is_some_and(|t| t.contains("verus!"))
+            && read_if_file(root, p)?.is_some_and(|t| {
+                t.contains("verus!") || t.contains("verus_spec") || t.contains("verus_verify")
+            })
         {
             discovered.insert(p.to_owned());
         }
@@ -312,14 +314,14 @@ pub(crate) fn check_verus_manifest(root: &Path, files: &[Entry]) -> Result<Vec<V
         push(
             &mut out,
             VERUS_MANIFEST_GUARD,
-            format!("{m}: missing `verus!` block"),
+            format!("{m}: missing Verus block or attribute"),
         );
     }
     for e in discovered.difference(&manifest_set) {
         push(
             &mut out,
             VERUS_MANIFEST_GUARD,
-            format!("{e}: unlisted `verus!` block"),
+            format!("{e}: unlisted Verus block or attribute"),
         );
     }
     Ok(out)

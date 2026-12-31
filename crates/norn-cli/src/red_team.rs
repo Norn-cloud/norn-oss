@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use norn_api::kernel_set::AccessFinding;
 use serde_json::Value;
 
+use crate::authoring::base_packs::{AnchoringPolicy, ManifestPolicy};
 use crate::authoring::{CommandOutput, ExplicitScope};
 use crate::cache;
 
@@ -12,6 +13,8 @@ use crate::cache;
 enum CheckRule {
     StrictAnchoring,
     StructuralDuplicates,
+    AnchoringOptOut,
+    SharedRenderer,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -53,9 +56,19 @@ impl CheckPolicy {
         false
     }
 
-    pub(crate) fn with_manifest(mut self, strict_anchoring: bool) -> Self {
-        if strict_anchoring {
+    pub(crate) fn with_manifest(mut self, manifest: ManifestPolicy) -> Self {
+        if matches!(
+            manifest.anchoring,
+            AnchoringPolicy::DefaultStrict | AnchoringPolicy::Strict
+        ) {
             self.0.insert(CheckRule::StrictAnchoring);
+        } else if manifest.anchoring == AnchoringPolicy::OptedOut
+            && !self.0.contains(&CheckRule::StrictAnchoring)
+        {
+            self.0.insert(CheckRule::AnchoringOptOut);
+        }
+        if manifest.renderer {
+            self.0.insert(CheckRule::SharedRenderer);
         }
         if self.0.contains(&CheckRule::StrictAnchoring) {
             self.0.insert(CheckRule::StructuralDuplicates);
@@ -77,7 +90,10 @@ impl CheckPolicy {
                     scope.org,
                     scope.env,
                     cache::json_key(artifacts)?,
-                    cache::json_key(context)?,
+                    match crate::authoring::base_packs::foundation_index(context) {
+                        Some(index) => index.context_hash.clone(),
+                        None => cache::json_key(context)?,
+                    },
                 ))
             },
             || {
@@ -91,6 +107,8 @@ impl CheckPolicy {
                     output = match rule {
                         CheckRule::StrictAnchoring => enforce_strict_anchoring(output),
                         CheckRule::StructuralDuplicates => structural::enforce(output),
+                        CheckRule::AnchoringOptOut => warn_anchoring_opt_out(output),
+                        CheckRule::SharedRenderer => warn_shared_renderer(output),
                     };
                 }
                 Ok::<_, String>((output.stdout, output.exit_code == 0))
@@ -105,11 +123,27 @@ impl CheckPolicy {
 }
 
 #[derive(Default, serde::Deserialize)]
-struct AdvisoryContext {
+pub(crate) struct AdvisoryContext {
     #[serde(default)]
     base: Vec<norn_ir::ArtifactEnvelope>,
     #[serde(default)]
     registry: BTreeSet<norn_ir::PropertyTypeName>,
+}
+
+impl From<Vec<norn_ir::ArtifactEnvelope>> for AdvisoryContext {
+    fn from(base: Vec<norn_ir::ArtifactEnvelope>) -> Self {
+        Self {
+            base,
+            registry: BTreeSet::new(),
+        }
+    }
+}
+
+fn advisory_context(json: &str) -> Result<std::sync::Arc<AdvisoryContext>, serde_json::Error> {
+    if let Some(index) = crate::authoring::base_packs::foundation_index(json) {
+        return Ok(std::sync::Arc::clone(&index.advisory));
+    }
+    serde_json::from_str(json).map(std::sync::Arc::new)
 }
 
 fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(String, bool), String> {
@@ -120,14 +154,8 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
     };
     let mut value: Value = serde_json::from_str(&report).map_err(|error| error.to_string())?;
     let admitted = value.get("admitted").and_then(Value::as_bool) == Some(true);
-    let parsed = serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(artifacts_json).and_then(
-        |artifacts| {
-            Ok((
-                artifacts,
-                serde_json::from_str::<AdvisoryContext>(context_json)?,
-            ))
-        },
-    );
+    let parsed = serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(artifacts_json)
+        .and_then(|artifacts| advisory_context(context_json).map(|context| (artifacts, context)));
     let (artifacts, context) = match parsed {
         Ok(parsed) => parsed,
         Err(_) if !admitted => return Ok((report, false)),
@@ -318,7 +346,7 @@ fn run_advisory_analyses(
                 .and_then(|json| serde_json::from_str::<Value>(&json).map_err(|e| e.to_string()))
         });
         let verification =
-            norn_api::kernel_set::scope_reports(artifacts, &context.base, &context.registry);
+            norn_api::kernel_set::scope_reports(artifacts, &context.base, &context.registry, None);
         let obligations = obligations_task.join().unwrap_or(Value::Null);
         let cardinality = cardinality_task
             .join()
@@ -353,7 +381,7 @@ fn attach_scope_checks(
         object.insert("cardinality".into(), report);
     }
     for scope in verification {
-        for name in ["anchoring", "ontologyLint"] {
+        for name in ["anchoring", "ontologyLint", "settingDates"] {
             if let Some(report) = scope.get("checks").and_then(|checks| checks.get(name)) {
                 let total = object.entry(name).or_insert(Value::Null);
                 if name == "anchoring"
@@ -506,6 +534,42 @@ fn enforce_strict_anchoring(mut output: CommandOutput) -> CommandOutput {
         output.exit_code = 1;
     }
     output
+}
+
+fn warn_policy(mut output: CommandOutput, code: &str, message: &str, fix: &str) -> CommandOutput {
+    let Ok(mut report) = serde_json::from_str::<Value>(&output.stdout) else {
+        return output;
+    };
+    report_diagnostics(
+        &mut report,
+        vec![serde_json::json!({
+            "severity": "warning",
+            "code": code,
+            "artifactId": Value::Null,
+            "message": message,
+            "fix": fix,
+        })],
+    );
+    output.stdout = report.to_string();
+    output
+}
+
+fn warn_anchoring_opt_out(output: CommandOutput) -> CommandOutput {
+    warn_policy(
+        output,
+        "anchoring.policy.strict_opt_out",
+        "norn.json sets strictAnchoring to false, so unanchored objects do not refuse the project and structural duplicates do so only with --forbid-structural-duplicates",
+        "Remove strictAnchoring from norn.json, set foundation to true or name a base pack, and anchor every object.",
+    )
+}
+
+fn warn_shared_renderer(output: CommandOutput) -> CommandOutput {
+    warn_policy(
+        output,
+        "project.policy.shared_renderer",
+        "norn.json sets renderer to true, so renderer source and host runtime modules do not refuse the project",
+        "Remove renderer from norn.json unless this project is the shared renderer.",
+    )
 }
 
 fn anchoring_unavailable(reason: &str) -> Value {

@@ -63,9 +63,9 @@ task with the version it needs (`scripts/ci/task-env.ts`).
 | Moon | 2.6.8 | `scripts/ci/install-moon.ts`, sha256-pinned |
 | mbx | 2.0.0 | `scripts/ci/install-mbx.ts`, sha256-pinned |
 | ruff, ty | 0.17.6, 1.0.0 | `scripts/ci/install-python-tools.ts`, sha256-pinned |
-| libduckdb | 2.0.1 | `scripts/ci/install-libduckdb.ts`, sha256-pinned |
 | Bun | 1.4.5 | `oven-sh/setup-bun` |
 | actionlint, shellcheck, zizmor | 1.7.12, 0.12.0, 1.33.1 | yaml-policy, sha256-pinned |
+| AEL | 0.3.0 | `scripts/ci/ael-check.ts`, sha256-pinned |
 | gitleaks | 8.30.1 | `scripts/ci/secret-scan.ts`, sha256-pinned |
 
 `taiki-e/install-action` does not ship cargo-public-api, and its
@@ -83,7 +83,7 @@ over GitHub OIDC (`scripts/ci/oidc-secrets.ts`):
 - **Writer (`main` and `staging` pushes):** enters `ci-cache-writer`
   (custom branch policy: `main`, `staging`), uses
   `NORN_CACHE_WRITER_{IDENTITY,PROJECT}_ID`, and runs `mbx` with
-  `MBX_REMOTE_MODE=read-write` on `s3://<bucket>/mbx-oss` (14-day expiry).
+  `MBX_REMOTE_MODE=read-write` on `s3://<bucket>/mbx-oss` (7-day expiry).
 - **Reader (same-repo PRs, merge groups, nightly):** authenticates
   with repository-level `NORN_CACHE_READER_{IDENTITY,PROJECT}_ID` and
   runs `mbx` with `MBX_REMOTE_MODE=read-only`.

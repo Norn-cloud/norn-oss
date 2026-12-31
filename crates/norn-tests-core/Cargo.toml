@@ -29,6 +29,7 @@ norn-core = { path = "../norn-core" }
 norn-datalog = { path = "../norn-datalog" }
 norn-ir = { path = "../norn-ir" }
 norn-kernel = { path = "../norn-kernel" }
+norn-linkage = { path = "../norn-linkage" }
 norn-match = { path = "../norn-match" }
 norn-mc = { path = "../norn-mc" }
 norn-projections = { path = "../norn-projections" }

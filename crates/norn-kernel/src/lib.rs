@@ -64,8 +64,8 @@ pub use cell_host::{
 };
 pub use cell_host_proofs::CreatorStampProof;
 pub use commit::{
-    Authorized, CanonicalKey, Checked, CommitModel, CommitSeal, CommitView, Committed, KeyScope,
-    Proposed, check_commit_identifiers, check_fact_key_identity,
+    Authorized, CanonicalKey, Checked, CommitModel, CommitView, Committed, KeyScope, Proposed,
+    check_commit_identifiers, check_fact_key_identity,
 };
 pub use counter_identity::{ParentCompatibility, TypeParent, check_parent_compatibility};
 pub use decider::{
@@ -88,7 +88,7 @@ pub use naming_series::{
     NAMING_SERIES_COUNTER_TYPE, NamingCounterSeed, install_naming_counter_seeds,
 };
 pub use norn_expr::TurnFuel;
-pub use norn_expr::temporal::resolve_next_local_day_start_millis;
+pub use norn_expr::temporal::{naming_series_date_at, resolve_next_local_day_start_millis};
 pub use norn_ir::{MAX_INTENT_REF_BYTES, MAX_TRACE_ID_BYTES, TraceContext, TraceContextError};
 pub use observations::{
     CommitId, Entropy, LogicalTime, Observations, ScenarioClock, ScenarioObservations, World,

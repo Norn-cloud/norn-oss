@@ -159,7 +159,10 @@ impl VaultCell {
     }
 
     fn engine(&self) -> Test<NativeEngine> {
-        Ok(NativeEngine::open(&self.db_path, StoreOptions::default())?)
+        Ok(NativeEngine::open_unsynced(
+            &self.db_path,
+            StoreOptions::default(),
+        )?)
     }
 
     fn reopen_store(&self) -> Test<HostStore<NativeEngine>> {

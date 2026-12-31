@@ -3,6 +3,7 @@
   "name": "work",
   "foundation": true,
   "strictAnchoring": true,
+  "renderer": true,
   "sources": [
     "packs/app-receivables/src",
     "packs/app-cash-count/src",

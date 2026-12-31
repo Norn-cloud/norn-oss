@@ -88,6 +88,10 @@
     "fix": "Have the mapped target object type transitively implement core.Observation, core.Evidence, norn.SourceEvidence, or norn.SourceDocument so external ingests enforce source provenance and immutability laws (C1/C2/C4)."
   },
   {
+    "code": "anchoring.domain.anchor_collapse",
+    "fix": "Keep core.Process only for records that are processes. Anchor every other object type to the interface that states what it is, such as core.Resource, core.Agent, core.EconomicEvent, core.Commitment or core.Observation."
+  },
+  {
     "code": "anchoring.domain.bare_process_escape",
     "fix": "Extend an L2 foundation type or implement a concrete REA/domain interface (such as core.EconomicEvent, core.Resource, core.Commitment, core.TimeInterval, core.Agent, core.Observation, gov.Approval, or agree.Agreement) instead of anchoring solely to bare core.Process."
   },
@@ -100,6 +104,10 @@
     "fix": "Replace this materialized read-only projection object with a declarative View, Transform, Question, or Fork, or anchor it to a write-backed REA, Commitment, or Evidence type."
   },
   {
+    "code": "anchoring.domain.thin_waiver",
+    "fix": "State the concrete difference in at least 20 characters with at least two specific words, such as another owner, retention rule or approval path. Otherwise reuse or extend the named object type."
+  },
+  {
     "code": "anchoring.domain.unanchored_object",
     "fix": "Compose an L1/L2 foundation interface (such as core.Observation, core.EconomicEvent, core.Resource, core.Agent, core.Commitment, core.TimeInterval, gov.Approval, org.OrgUnit, location.Site, or core.TaxonomyTerm), or move static lookup tables to shared PropertyType enums or Setting artifacts."
   },
@@ -110,6 +118,10 @@
   {
     "code": "anchoring.domain.workflow_wrapper_bloat",
     "fix": "Compose L2 gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement via extends/implements instead of duplicating an approval or review status lifecycle in a bespoke wrapper object."
+  },
+  {
+    "code": "anchoring.policy.strict_opt_out",
+    "fix": "Remove strictAnchoring from norn.json, set foundation to true or name a base pack, and anchor every object."
   },
   {
     "code": "artifact_set.access.subtype_read_intersection",
@@ -1944,6 +1956,34 @@
     "fix": "Fix the vendor-qualified mapping's sparse source contract under /extensions to match the vendor contract schema."
   },
   {
+    "code": "membership.admission.property_kind",
+    "fix": "Name a stored text property for the caller, a stored text or enum property for the status and the keepers, and stored date properties for the first and last day."
+  },
+  {
+    "code": "membership.admission.several_declarations",
+    "fix": "Keep one membership declaration in the workspace and remove the others from the set."
+  },
+  {
+    "code": "membership.admission.unknown_property",
+    "fix": "Name a property that the membership object type declares or inherits."
+  },
+  {
+    "code": "membership.admission.unknown_type",
+    "fix": "Add the named object type to the set, or name one that is installed."
+  },
+  {
+    "code": "membership.admission.unknown_value",
+    "fix": "Use a value that the enum property declares, spelled exactly."
+  },
+  {
+    "code": "membership.validation.invalid_declaration",
+    "fix": "Fill the reported list with distinct, unpadded values, and use an IANA time zone name."
+  },
+  {
+    "code": "membership.validation.invalid_payload",
+    "fix": "Write the membership payload with exactly the fields of its schema."
+  },
+  {
     "code": "metric.validation.complexity_limit",
     "fix": "Reduce the reported declaration or traversal footprint to the selected profile limit and check the complete set again."
   },
@@ -2496,6 +2536,10 @@
     "fix": "Fix the PolicyIR payload at the reported path to match the access or governance policy schema."
   },
   {
+    "code": "project.policy.shared_renderer",
+    "fix": "Remove renderer from norn.json unless this project is the shared renderer."
+  },
+  {
     "code": "property_type.validation.bound_exceeds_scale",
     "fix": "Round or shorten the bound literal to at most the property's declared decimal scale, or increase the scale."
   },
@@ -2852,6 +2896,18 @@
     "no_fix": "Base upgrades cannot weaken or remove an existing seal without kernel migration authority; preserve the existing seal or run an authorized migration."
   },
   {
+    "code": "setting.dates.never_in_force",
+    "fix": "Set effectiveTo to a later day than effectiveFrom, or leave it out if the version has no end. Dates are compared by whole UTC day, so two times on one day do not count as a period."
+  },
+  {
+    "code": "setting.dates.overlap",
+    "fix": "End the earlier version on the day the later one starts, or remove one of them if both start on the same day. effectiveTo is the first day the version no longer applies."
+  },
+  {
+    "code": "setting.dates.unreadable",
+    "fix": "Write the date as a day such as 2026-01-31 or as a full time such as 2026-01-31T00:00:00Z."
+  },
+  {
     "code": "setting.validation.invalid_payload",
     "fix": "Fix the SettingIR payload at the reported path to match the setting schema and declared value type."
   },
@@ -3002,6 +3058,10 @@
   {
     "code": "v2.mc.stranded_linear",
     "fix": "Add an action that consumes the object from the state the trace leaves it in."
+  },
+  {
+    "code": "v2.prose.no_editor",
+    "fix": "Grant Norn.edits(Object, \"field\") to a role in the domain's Norn.access policy, state roles that may use every action, or declare the field T.text. For a protected field, also give each role that edits it the marking in declassify and reveal."
   },
   {
     "code": "verification.analysis.advisory",
@@ -3309,7 +3369,7 @@
   },
   {
     "code": "widget.validation.ring1_required",
-    "fix": "Validate widget artifacts with Ring-1 norn-ui-checker rather than Ring-0 norn-checker alone."
+    "fix": "Remove widget artifacts from submissions to norn-checker; widget artifacts are not admitted here."
   },
   {
     "code": "widget.validation.unsafe_action_binding",

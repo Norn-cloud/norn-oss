@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::engine::SqlEngine;
 use norn_checker::policy_targets::codes::WITHOUT_EFFECT;
@@ -7,16 +7,23 @@ use serde_json::value::RawValue;
 
 use super::{CellRuntime, encode_apply_body};
 use crate::cell_definitions::{
-    admit_installed, already_installed, codes, types_with_unapplied_laws,
+    admit_installed, already_installed, base_findings, codes, types_with_unapplied_laws,
 };
+use crate::refusal::codes::LAST_KEEPER;
 use crate::refusal::{Refusal, RefusalDiagnostic};
 
 const STILL_STARTS: &str =
     ". The definitions already installed still work: start with their source, or without a source";
 
+const A_KEEPER_FIRST: &str = ". To start with these definitions, first save a record that they name as a keeper, active and without an end date";
+
 const KEEPS_RUNNING: &str = ". The installed definitions keep running, and what this names is hidden or refused until an admin or owner installs corrected definitions";
 
 const UNREAD_KEEPS_RUNNING: &str = ". The installed definitions keep running until an admin or owner installs corrected definitions. A type or a field of a type whose marking can't be read stays hidden until then";
+
+const STAYS_IN_BASE: &str = ". The base this cell was created with holds this definition, and an install doesn't replace it. What this names stays hidden or refused";
+
+const UNREAD_STAYS_IN_BASE: &str = ". The base this cell was created with holds this definition, and an install doesn't replace it. A type or a field of a type whose marking can't be read stays hidden";
 
 fn may_keep_running(refusal: &Refusal) -> bool {
     let mut errors = refusal
@@ -37,7 +44,9 @@ impl<E: SqlEngine> CellRuntime<E> {
             let expected = self.active_definitions_version()?.unwrap_or(1);
             let body = encode_apply_body(artifacts, expected);
             let (owner, scope) = self.startup_owner();
-            let found = match self.apply_definitions(&scope, Some(&owner), &body) {
+            let applied =
+                crate::policy::at_startup(|| self.apply_definitions(&scope, Some(&owner), &body));
+            let found = match applied {
                 Ok(applied) => self.told(&applied.plan.diagnostics),
                 Err(mut refusal) => {
                     if may_keep_running(&refusal) && already_installed(&self.host, &body)? {
@@ -45,6 +54,9 @@ impl<E: SqlEngine> CellRuntime<E> {
                     } else {
                         if self.installed_set_starts() {
                             refusal.explanation.push_str(STILL_STARTS);
+                            if refusal.code == LAST_KEEPER {
+                                refusal.explanation.push_str(A_KEEPER_FIRST);
+                            }
                         }
                         return Err(refusal);
                     }
@@ -55,7 +67,11 @@ impl<E: SqlEngine> CellRuntime<E> {
         Ok(self)
     }
 
-    fn marked_lines<'a>(&self, findings: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+    fn marked_lines<'a>(
+        &self,
+        findings: impl Iterator<Item = (&'a str, &'a str)>,
+        (marked, unread): (&str, &str),
+    ) -> Vec<String> {
         let findings: Vec<_> = findings.collect();
         let affected = if findings
             .iter()
@@ -70,9 +86,9 @@ impl<E: SqlEngine> CellRuntime<E> {
             .filter(|(code, _)| MARKED_PARTS.contains(code))
             .map(|(code, message)| {
                 let then = if code == DEFINITION_UNREADABLE {
-                    UNREAD_KEEPS_RUNNING
+                    unread
                 } else {
-                    KEEPS_RUNNING
+                    marked
                 };
                 let types = affected.get(message).filter(|types| !types.is_empty());
                 let types = types.map_or_else(String::new, |types| {
@@ -87,11 +103,14 @@ impl<E: SqlEngine> CellRuntime<E> {
         let changed = [
             codes::MARKING_ON_SAVED_RECORDS,
             codes::MARKING_ON_LINKED_RECORDS,
+            codes::MARKING_ON_COPIED_VALUES,
             codes::MARKING_DROPPED,
+            codes::ACCESS_CHANGED,
         ];
-        let findings = diagnostics.iter();
-        let mut lines =
-            self.marked_lines(findings.map(|found| (found.code.as_str(), found.message.as_str())));
+        let findings = diagnostics
+            .iter()
+            .map(|found| (found.code.as_str(), found.message.as_str()));
+        let mut lines = self.marked_lines(findings, (KEEPS_RUNNING, UNREAD_KEEPS_RUNNING));
         lines.extend(
             diagnostics
                 .iter()
@@ -102,7 +121,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     fn installed_set_starts(&self) -> bool {
-        match admit_installed(&self.host) {
+        match admit_installed(&self.host, &self.changes.whenever_free()) {
             Ok(installed) => installed.is_some(),
             Err(refusal) => may_keep_running(&refusal),
         }
@@ -141,6 +160,36 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     #[must_use]
     pub fn marked_parts(&self) -> Vec<String> {
+        let mut parts = self.own_marked_parts();
+        match base_findings(&self.host, &self.changes.whenever_free()) {
+            Ok(findings) => {
+                let goals: BTreeSet<_> = findings
+                    .iter()
+                    .filter(|found| {
+                        let span = found.span.as_ref();
+                        span.is_some_and(|span| span.pointer.contains("/goals/"))
+                    })
+                    .map(|found| format!("{}{KEEPS_RUNNING}", found.message))
+                    .collect();
+                parts.retain(|part| !goals.contains(part));
+                parts.extend(
+                    self.marked_lines(
+                        findings
+                            .iter()
+                            .map(|found| (found.code.as_str(), found.message.as_str())),
+                        (STAYS_IN_BASE, UNREAD_STAYS_IN_BASE),
+                    ),
+                );
+            }
+            Err(refusal) => parts.push(format!(
+                "the base of the installed definitions could not be checked: {}",
+                refusal.explanation
+            )),
+        }
+        parts
+    }
+
+    fn own_marked_parts(&self) -> Vec<String> {
         if let Some((version, known)) = &self.marked_parts
             && self
                 .active_definitions_version()
@@ -148,11 +197,12 @@ impl<E: SqlEngine> CellRuntime<E> {
         {
             return known.clone();
         }
-        match admit_installed(&self.host) {
+        match admit_installed(&self.host, &self.changes.whenever_free()) {
             Ok(installed) => {
                 let findings = installed.iter().flat_map(|set| set.diagnostics());
                 self.marked_lines(
                     findings.map(|found| (found.code.as_str(), found.message.as_str())),
+                    (KEEPS_RUNNING, UNREAD_KEEPS_RUNNING),
                 )
             }
             Err(refusal) if refusal.diagnostics.is_empty() => vec![format!(
@@ -167,8 +217,8 @@ impl<E: SqlEngine> CellRuntime<E> {
 #[cfg(all(test, feature = "native"))]
 mod tests {
     use super::{
-        CellRuntime, DEFINITION_UNREADABLE, KEEPS_RUNNING, MARKED_PARTS, STILL_STARTS,
-        UNREAD_KEEPS_RUNNING, WITHOUT_EFFECT,
+        CellRuntime, DEFINITION_UNREADABLE, KEEPS_RUNNING, MARKED_PARTS, STAYS_IN_BASE,
+        STILL_STARTS, UNREAD_KEEPS_RUNNING, UNREAD_STAYS_IN_BASE, WITHOUT_EFFECT,
     };
     use crate::authz::Authorizer;
     use crate::object_query::ObjectQueryParams;
@@ -186,6 +236,7 @@ mod tests {
     use norn_kernel::{ActionDenial, ActionReadTypeAuthzRequest};
     use serde_json::{Value, json, value::RawValue};
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::OnceLock;
 
     type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -237,16 +288,23 @@ mod tests {
     }
 
     fn stored_as_admitted(artifacts: &[Value]) -> Test<InstalledDefinitionInput> {
-        let values = artifacts
+        stored_beside(artifacts, &[])
+    }
+
+    fn stored_beside(own: &[Value], base: &[Value]) -> Test<InstalledDefinitionInput> {
+        let values = own
             .iter()
+            .chain(base)
             .map(|artifact| RuntimeValue::from_json_text(artifact.to_string()))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
+        let (own, base) = values.split_at(own.len());
+        let sources = ReceiptSources::new(own, base).map_err(|error| error.to_string())?;
         let checked = check_artifact_set_with_receipt(
-            &ReceiptSources::new(&values, &[]).map_err(|error| error.to_string())?,
+            &sources,
             &EntityArtifactSetContext {
                 registry: &BTreeSet::new(),
-                base: &[],
+                base: sources.base(),
                 tenant: None,
             },
             &ResourceLimitProfile::norn_limits_v1(),
@@ -542,6 +600,87 @@ mod tests {
         Ok(())
     }
 
+    fn setting(name: &str, from: &str, to: Option<&str>) -> Value {
+        let mut payload = json!({"settingVersion": "0.1", "settingKey": format!("demo.{name}"),
+            "valueType": "boolean", "value": true, "effectiveFrom": from,
+            "review": {"state": "active"}, "scopeRequired": []});
+        if let (Some(to), Some(fields)) = (to, payload.as_object_mut()) {
+            fields.insert("effectiveTo".to_owned(), json!(to));
+        }
+        artifact(
+            &format!("demo.{name}.setting"),
+            "setting",
+            "1.0.0",
+            &payload,
+        )
+    }
+
+    #[test]
+    fn setup_plan_and_apply_name_every_setting_whose_date_cannot_be_read() -> Test {
+        use norn_cell::engine::SqlEngine as _;
+        let directory = tempfile::tempdir()?;
+        let good = pack("1.0.0", &[rule("item", "demo.Item")]);
+        let unreadable = [
+            setting("rate", "soon", None),
+            setting("limit", "2026-01-01", Some("2026-02-30")),
+        ];
+        let names_both = |refusal: &super::Refusal| {
+            let named = ["demo.rate (effectiveFrom", "demo.limit (effectiveTo"];
+            assert_eq!(refusal.status, 422, "{refusal:?}");
+            assert!(
+                named.iter().all(|name| refusal
+                    .diagnostics
+                    .iter()
+                    .any(|found| found.message.contains(name))),
+                "{refusal:?}"
+            );
+        };
+        let first: Vec<Value> = good.iter().chain(&unreadable).cloned().collect();
+        let new = directory.path().join("new.db");
+        let refused = open_at(&new, &first)?;
+        names_both(&refused.err().ok_or("installed")?);
+        let engine =
+            norn_cell::engine::NativeEngine::open(&new, norn_cell::StoreOptions::default())?;
+        let written = engine.query("SELECT name FROM sqlite_master", &[])?;
+        assert!(written.is_empty(), "{written:?}");
+
+        let runtime = said(open_at(&directory.path().join("cell.db"), &good)?)?;
+        let (_, scope) = runtime.startup_owner();
+        let owner = LocalActor::owner("casey").attested();
+        let version = said(runtime.active_definitions_version())?.ok_or("no version")?;
+        for context in [None, Some("a".repeat(64))] {
+            let mut body = json!({"artifacts": unreadable, "expectedVersion": version});
+            if let Some(context) = context {
+                body["impactContext"] = json!(context);
+            }
+            let refused = runtime.plan_definitions(&scope, Some(&owner), &body.to_string());
+            let refused = refused.err().ok_or("planned")?;
+            assert_eq!(refused.code, "defs.refused");
+            names_both(&refused);
+        }
+        let body = json!({"artifacts": unreadable, "expectedVersion": version}).to_string();
+        let refused = runtime.apply_definitions(&scope, Some(&owner), &body);
+        let refused = refused.err().ok_or("applied")?;
+        assert_eq!(refused.code, "defs.refused");
+        names_both(&refused);
+        assert_eq!(said(runtime.active_definitions_version())?, Some(version));
+
+        let faulty = [
+            setting("rate", "2026-01-02", Some("2026-01-01")),
+            setting("limit", "2026-01-01", None),
+        ];
+        let body = json!({"artifacts": faulty, "expectedVersion": version}).to_string();
+        let plan = said(runtime.plan_definitions(&scope, Some(&owner), &body))?;
+        let warned: Vec<_> = plan
+            .diagnostics
+            .iter()
+            .filter(|found| found.code.starts_with("setting.dates."))
+            .map(|found| (found.code.as_str(), found.severity.as_str()))
+            .collect();
+        assert_eq!(warned, [("setting.dates.never_in_force", "warning")]);
+        Ok(())
+    }
+
     #[test]
     fn law_removal_needs_an_explicit_authorized_recorded_approval() -> Test {
         let directory = tempfile::tempdir()?;
@@ -756,6 +895,7 @@ mod tests {
     ];
 
     const OPEN: [bool; 4] = [false; 4];
+    const GOAL: &str = "depot.balance.held: ";
     const OBJECT_FORM: &str = "/payload/extensions/norn.v2~11.0.0";
 
     fn found<'a>(pack: &'a mut [Value], id: &str, place: &str) -> Test<&'a mut Value> {
@@ -817,18 +957,162 @@ mod tests {
             environment_id: "dev".into(),
         };
         let path = directory.path().join("cell.db");
-        Ok(CellRuntime::open_file(
+        let engine = norn_cell::engine::NativeEngine::open_unsynced(
             &path,
-            scope,
-            DEFAULT_LOCAL_CLOCK_MS,
-            &packs,
-        ))
+            norn_cell::StoreOptions::default(),
+        )
+        .map_err(|error| super::Refusal::from_open_error(&error));
+        Ok(engine.and_then(|engine| {
+            CellRuntime::open_engine(engine, scope, DEFAULT_LOCAL_CLOCK_MS, &packs, None)
+        }))
+    }
+
+    fn snapshot_dir(
+        setup: impl FnOnce(&tempfile::TempDir) -> Test<CellRuntime<norn_cell::engine::NativeEngine>>,
+    ) -> Test<Vec<u8>> {
+        let directory = tempfile::tempdir()?;
+        let runtime = setup(&directory)?;
+        let _ = said(runtime.checkpoint_wal_truncate())?;
+        drop(runtime);
+        Ok(std::fs::read(directory.path().join("cell.db"))?)
+    }
+
+    fn restore_db(directory: &tempfile::TempDir, bytes: &[u8]) -> Test {
+        Ok(std::fs::write(directory.path().join("cell.db"), bytes)?)
+    }
+
+    fn linked_base_db() -> Test<&'static [u8]> {
+        static DB: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+        match DB.get_or_init(|| {
+            snapshot_dir(|directory| said(opened(directory, &linked("1.0.0")?)?))
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(bytes) => Ok(bytes.as_slice()),
+            Err(error) => Err(error.as_str().into()),
+        }
+    }
+
+    fn depot_accepted(copied: bool) -> Vec<(&'static str, (String, Value))> {
+        let issued = json!({"amount": 900, "due": "2030-01-02"});
+        let none = json!({});
+        let mut accepted = vec![
+            ("clerk", call("clerk", "one", "issue", &issued, "issue")),
+            ("clerk", call("clerk", "two", "issue", &issued, "second")),
+            ("clerk", call("clerk", "three", "issue", &issued, "third")),
+            ("clerk", call("clerk", "two", "grant", &none, "grant")),
+            ("auditor", call("auditor", "two", "grant", &none, "own")),
+            ("clerk", call("clerk", "two", "close", &none, "early")),
+        ];
+        if copied {
+            accepted.push(("clerk", call("clerk", "two", "copy", &none, "early")));
+        }
+        accepted
+    }
+
+    fn depot_base_db(copied: bool) -> Test<&'static [u8]> {
+        static PLAIN: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+        static COPIED: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+        let slot = if copied { &COPIED } else { &PLAIN };
+        let build = || {
+            snapshot_dir(|directory| {
+                let runtime = said(opened(directory, &depot("1.0.0", OPEN)?)?)?;
+                for (role, (path, body)) in depot_accepted(copied) {
+                    let (status, told) = asked(&runtime, role, &path, &body)?;
+                    assert_eq!(status, 200, "{path} {told}");
+                }
+                Ok(runtime)
+            })
+        };
+        match slot.get_or_init(|| build().map_err(|error| error.to_string())) {
+            Ok(bytes) => Ok(bytes.as_slice()),
+            Err(error) => Err(error.as_str().into()),
+        }
     }
 
     fn stored_as_installed(directory: &tempfile::TempDir, pack: &[Value]) -> Test {
+        stored_in(directory, stored_as_admitted(pack)?)
+    }
+
+    fn named_alike_in_the_base(pack: &[Value], told: &[String]) -> Test {
+        let directory = tempfile::tempdir()?;
+        stored_in(&directory, stored_beside(&[], pack)?)?;
+        let in_base = said(opened(&directory, &[])?)?.marked_parts();
+        let different = BTreeSet::from_iter(&in_base).len();
+        assert_eq!(in_base.len(), different, "{in_base:?}");
+        let parts = |lines: &[String], ends: [&str; 2]| {
+            let parts = lines.iter().map(|line| {
+                let part = ends.iter().find_map(|end| line.strip_suffix(*end));
+                part.map(str::to_owned).ok_or_else(|| line.clone())
+            });
+            parts.collect::<Result<BTreeSet<_>, _>>()
+        };
+        assert_eq!(
+            parts(&in_base, [STAYS_IN_BASE, UNREAD_STAYS_IN_BASE])?,
+            parts(told, [KEEPS_RUNNING, UNREAD_KEEPS_RUNNING])?
+        );
+        let directory = tempfile::tempdir()?;
+        stored_in(&directory, stored_beside(&[note()], &with_a_goal(pack)?)?)?;
+        let beside = said(opened(&directory, &[])?)?.marked_parts();
+        let (goal, others): (Vec<_>, Vec<_>) =
+            beside.into_iter().partition(|line| line.starts_with(GOAL));
+        let stays = goal.iter().filter(|line| line.ends_with(STAYS_IN_BASE));
+        assert_eq!((goal.len(), stays.count()), (1, 1), "{goal:?}");
+        assert_eq!(others, in_base);
+        Ok(())
+    }
+
+    fn note() -> Value {
+        json!({
+            "artifactId": "yard.Note.entity", "dependencies": [], "irVersion": "0.1",
+            "kind": "entity", "lifecycle": "draft", "name": "Note", "namespace": "yard",
+            "payload": {
+                "entityVersion": "2.0",
+                "extensions": {"norn.v2/1.0.0": {"object": {
+                    "name": "yard.Note",
+                    "properties": {"line": {"type": {"kind": "text", "maxBytes": 64}}},
+                    "scope": ["org", "environment"],
+                    "version": "1.0.0"
+                }}},
+                "objectType": {
+                    "name": "yard.Note",
+                    "properties": [{"id": "line", "type": {"kind": "text"}}]
+                }
+            },
+            "provenance": {"source": "authoring_sdk", "sourcePath": "notes.ts"},
+            "scope": {"environmentId": "dev", "orgId": "org_demo"},
+            "version": "1.0.0"
+        })
+    }
+
+    fn with_a_goal(pack: &[Value]) -> Test<Vec<Value>> {
+        let mut pack = pack.to_vec();
+        let views = found(
+            &mut pack,
+            "depot.Crate.entity",
+            &format!("{OBJECT_FORM}/views"),
+        )?;
+        views.as_array_mut().ok_or("no views")?.push(json!({
+            "access": "depot.desk", "defaultLimit": 1, "from": "depot.Crate", "maxLimit": 1,
+            "select": [{
+                "name": "crates",
+                "ty": {"hi": 1_000_000, "kind": "int", "lo": 0},
+                "value": {"fun": "count", "kind": "aggregate"}
+            }],
+            "viewId": "depot.tally"
+        }));
+        found(&mut pack, "depot.audit.policy", OBJECT_FORM)?["goals"] = json!([{
+            "access": "depot.audit", "constraints": [], "goalId": "depot.balance",
+            "objectives": [{
+                "column": "crates", "direction": "max", "id": "held", "maxWeight": 2,
+                "minWeight": 0, "per": "1", "unit": "crate", "view": "depot.tally", "weight": 1
+            }]
+        }]);
+        Ok(pack)
+    }
+
+    fn stored_in(directory: &tempfile::TempDir, mut input: InstalledDefinitionInput) -> Test {
         let runtime = said(opened(directory, &[])?)?;
         let version = said(runtime.active_definitions_version())?.ok_or("no version")?;
-        let mut input = stored_as_admitted(pack)?;
         input.installed_at = runtime.clock_ms().saturating_add(1_000);
         said(
             runtime
@@ -983,25 +1267,9 @@ mod tests {
     fn starts_and_refuses(marked: [bool; 4], copied: bool) -> Test {
         let any = marked.contains(&true);
         let directory = tempfile::tempdir()?;
-        let runtime = said(opened(&directory, &depot("1.0.0", OPEN)?)?)?;
-        let issued = json!({"amount": 900, "due": "2030-01-02"});
+        restore_db(&directory, depot_base_db(copied)?)?;
+        let accepted = depot_accepted(copied);
         let none = json!({});
-        let mut accepted = vec![
-            ("clerk", call("clerk", "one", "issue", &issued, "issue")),
-            ("clerk", call("clerk", "two", "issue", &issued, "second")),
-            ("clerk", call("clerk", "three", "issue", &issued, "third")),
-            ("clerk", call("clerk", "two", "grant", &none, "grant")),
-            ("auditor", call("auditor", "two", "grant", &none, "own")),
-            ("clerk", call("clerk", "two", "close", &none, "early")),
-        ];
-        if copied {
-            accepted.push(("clerk", call("clerk", "two", "copy", &none, "early")));
-        }
-        for (role, (path, body)) in &accepted {
-            let (status, told) = asked(&runtime, role, path, body)?;
-            assert_eq!(status, 200, "{path} {told}");
-        }
-        drop(runtime);
         let stored = depot("1.0.1", marked)?;
         stored_as_installed(&directory, &stored)?;
         let count = marked.iter().filter(|marked| **marked).count();
@@ -1018,6 +1286,9 @@ mod tests {
             let told = said(opened(&directory, startup)?)?.marked_parts();
             assert!(told.iter().all(|line| line.ends_with(KEEPS_RUNNING)));
             assert_eq!(told.len(), count, "{told:?}");
+            if startup.is_empty() {
+                named_alike_in_the_base(&stored, &told)?;
+            }
         }
         let runtime = said(opened(&directory, &with_another)?)?;
         for (role, (path, body)) in &accepted {
@@ -1225,10 +1496,10 @@ mod tests {
         }
     }
 
-    fn other_types_still_change(stored: &[Value], broken: &str) -> Test {
+    fn other_types_still_change(stored: InstalledDefinitionInput, broken: &str) -> Test {
         let directory = tempfile::tempdir()?;
-        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
-        stored_as_installed(&directory, stored)?;
+        restore_db(&directory, linked_base_db()?)?;
+        stored_in(&directory, stored)?;
         let named = |artifact: Value, after: &[&str], gone: &[&str]| -> Test {
             let told = said(opened(&directory, &[artifact])?)?.marked_parts();
             assert_eq!(told.len(), 1, "{told:?}");
@@ -1259,7 +1530,7 @@ mod tests {
 
     fn a_shared_type_gains_no_marking(mut stored: Vec<Value>) -> Test {
         let directory = tempfile::tempdir()?;
-        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
+        restore_db(&directory, linked_base_db()?)?;
         let mut held = BTreeSet::from(["depot.private", "depot.sealed"]);
         let marked = "/payload/propertyTypes/0/markings";
         *found(&mut stored, "depot.stamps.entity", marked)? = json!(held);
@@ -1342,9 +1613,10 @@ mod tests {
             assert!(!refusal.explanation.contains(STILL_STARTS));
         }
         let directory = tempfile::tempdir()?;
-        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
+        restore_db(&directory, linked_base_db()?)?;
         let stored = stating("1.0.1", stated)?;
-        stored_as_installed(&directory, &stored)?;
+        let stored_input = stored_as_admitted(&stored)?;
+        stored_in(&directory, stored_input.clone())?;
         let governed = matches!(
             stated,
             Stated::Interface(_) | Stated::Extends(..) | Stated::Law(..)
@@ -1354,6 +1626,9 @@ mod tests {
             let told = runtime.marked_parts();
             let parts = if unreadable { refused_parts.len() } else { 0 };
             assert_eq!(told.len(), parts, "{told:?}");
+            if startup.is_empty() {
+                named_alike_in_the_base(&stored, &told)?;
+            }
             let on_a_link = matches!(
                 stated,
                 Stated::Link(_)
@@ -1411,7 +1686,7 @@ mod tests {
             matches!(stated, Stated::Law(..)).then_some("depot.Boxed.entity")
         };
         if let Some(broken) = broken {
-            other_types_still_change(&stored, broken)?;
+            other_types_still_change(stored_input, broken)?;
         }
         if matches!(stated, Stated::SharedLinkField) {
             a_shared_type_gains_no_marking(stored)?;

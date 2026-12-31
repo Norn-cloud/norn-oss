@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use datafusion::arrow::record_batch::RecordBatch;
+use arrow_array::RecordBatch;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::core::{Block, CoreProgram, Footprint, Op, RulePayloadV3};

@@ -71,7 +71,8 @@ pub(super) fn lower(
         | Builder::Access
         | Builder::NoOverlap
         | Builder::View
-        | Builder::Goal => Err(CompileError::new(
+        | Builder::Goal
+        | Builder::Membership => Err(CompileError::new(
             "NORN-V2-DOMAIN",
             "this builder takes its Norn.domain(...) binding first",
             call,
@@ -153,6 +154,7 @@ fn rule(
         objects: &registry.objects,
         base_objects: &registry.base_objects,
         settings: &registry.locals.settings,
+        money: None,
     };
     let (program, ty) = Core::program_expect(scope, &env, body_node, Some(&output))?;
     let output = super::dx_action::fit(&ty, Some(output), body_node)?;

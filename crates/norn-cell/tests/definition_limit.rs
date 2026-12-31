@@ -14,6 +14,9 @@ const SCOPE: &str = "example/dev";
 const OVER_THE_LIMIT: usize = 10_001;
 const PARENT: &str = "yard.Thing";
 const CHILD: &str = "yard.Crate";
+const RESTRICTED: &str = "yard.restricted";
+const WORDS: &str = "yard.words";
+const LONGEST_WORD: u64 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Edit {
@@ -30,9 +33,13 @@ enum Edit {
     ChildRenamed,
     InterfaceReworded,
     ParentDefaultRedeclared,
+    SharedTypeShorter,
+    MarkedChild,
+    MarkedChildField,
+    MarkedParentField,
 }
 
-const EDITS: [Edit; 13] = [
+const EDITS: [Edit; 17] = [
     Edit::OptionalOnChild,
     Edit::OptionalOnParent,
     Edit::RequiredOnChild,
@@ -46,12 +53,18 @@ const EDITS: [Edit; 13] = [
     Edit::ChildRenamed,
     Edit::InterfaceReworded,
     Edit::ParentDefaultRedeclared,
+    Edit::SharedTypeShorter,
+    Edit::MarkedChild,
+    Edit::MarkedChildField,
+    Edit::MarkedParentField,
 ];
 
 #[derive(Debug, Clone)]
 struct Declared {
     parent: Vec<Value>,
     child: Vec<Value>,
+    child_markings: Vec<&'static str>,
+    longest_word: u64,
     interface: Value,
 }
 
@@ -65,6 +78,16 @@ fn put_property(properties: &mut Vec<Value>, property: Value) {
     properties.push(property);
 }
 
+fn mark_in_place(properties: &mut [Value], id: &str) {
+    for property in properties {
+        if property.get("id") == Some(&json!(id))
+            && let Some(stated) = property.as_object_mut()
+        {
+            stated.insert("markings".to_owned(), json!([RESTRICTED]));
+        }
+    }
+}
+
 impl Declared {
     fn first() -> Self {
         Self {
@@ -75,7 +98,10 @@ impl Declared {
             child: vec![
                 json!({"id": "place", "type": {"kind": "text"}, "constraints": {"maxLength": 16}}),
                 json!({"id": "grade", "type": {"kind": "integer"}, "constraints": {"nullable": true}}),
+                json!({"id": "tone", "type": {"kind": "ref", "name": WORDS}, "constraints": {"nullable": true}}),
             ],
+            child_markings: Vec::new(),
+            longest_word: LONGEST_WORD,
             interface: json!({"name": "yard.Located", "properties": [{"id": "place", "type": {"kind": "text"}}]}),
         }
     }
@@ -140,6 +166,10 @@ impl Declared {
                         json!({"id": "origin", "type": {"kind": "text"}, "constraints": {"nullable": true, "maxLength": 2}}),
                     );
                 }
+                Edit::SharedTypeShorter => next.longest_word = 2,
+                Edit::MarkedChild => next.child_markings.push(RESTRICTED),
+                Edit::MarkedChildField => mark_in_place(&mut next.child, "grade"),
+                Edit::MarkedParentField => mark_in_place(&mut next.parent, "status"),
                 Edit::InterfaceReworded => {
                     next.interface = json!({
                         "name": "yard.Located",
@@ -155,7 +185,7 @@ impl Declared {
     fn types(&self) -> [Value; 2] {
         [
             json!({"name": PARENT, "properties": self.parent}),
-            json!({"name": CHILD, "extends": PARENT, "implements": ["yard.Located"], "properties": self.child}),
+            json!({"name": CHILD, "extends": PARENT, "implements": ["yard.Located"], "markings": self.child_markings, "properties": self.child}),
         ]
     }
 
@@ -197,6 +227,7 @@ impl Declared {
 
     fn only_the_parent_narrows(&self, edits: &BTreeSet<Edit>) -> bool {
         self.child == Self::first().child
+            && self.child_markings.is_empty()
             && (edits.contains(&Edit::ParentNarrower) || edits.contains(&Edit::ParentShorter))
     }
 }
@@ -222,9 +253,38 @@ fn value_fits(property: &Value, value: &Value) -> bool {
     }
 }
 
+fn bounded_form(def: &Value) -> Value {
+    let properties = def.get("properties").and_then(Value::as_array);
+    let named: Map<String, Value> = properties
+        .into_iter()
+        .flatten()
+        .filter_map(|property| {
+            let id = property.get("id")?.as_str()?;
+            let name = property.pointer("/type/name")?;
+            let bounded = json!({"kind": "option", "inner": {"kind": "text", "maxBytes": 64}});
+            Some((id.to_owned(), json!({"named": name, "type": bounded})))
+        })
+        .collect();
+    if named.is_empty() {
+        return json!({"laws": []});
+    }
+    json!({"laws": [], "object": {
+        "name": def.get("name"), "markings": def.get("markings"), "properties": named,
+    }})
+}
+
 fn definitions(
     types: &[Value],
     interface: &Value,
+    at: u64,
+) -> Outcome<(Model, InstalledDefinitionInput)> {
+    definitions_with(types, interface, LONGEST_WORD, at)
+}
+
+fn definitions_with(
+    types: &[Value],
+    interface: &Value,
+    longest_word: u64,
     at: u64,
 ) -> Outcome<(Model, InstalledDefinitionInput)> {
     let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
@@ -241,15 +301,26 @@ fn definitions(
         defs.push(from_value(def.clone())?);
         set.push(envelope(
             def,
-            json!({"entityVersion": "2.0", "objectType": def, "extensions": {"norn.v2/1.0.0": {"laws": []}}}),
+            json!({"entityVersion": "2.0", "objectType": def, "extensions": {"norn.v2/1.0.0": bounded_form(def)}}),
         ));
     }
     set.push(envelope(
         interface,
         json!({"entityVersion": "2.0", "interface": interface}),
     ));
+    set.push(envelope(
+        &json!({"name": "yard.markings"}),
+        json!({"entityVersion": "2.0", "markings": [{"id": RESTRICTED, "label": "Restricted",
+            "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}}]}),
+    ));
+    let words = json!({"name": WORDS, "type": {"kind": "text"}, "constraints": {"maxLength": longest_word}});
+    set.push(envelope(
+        &words,
+        json!({"entityVersion": "2.0", "propertyTypes": [words]}),
+    ));
+    let words = [from_value(words)?];
     let model =
-        Model::from_definitions_with_interfaces(&defs, &[], &[from_value(interface.clone())?])?;
+        Model::from_definitions_with_interfaces(&defs, &words, &[from_value(interface.clone())?])?;
     let canonical = String::from_utf8(RuntimeValue::from_json(json!(set))?.canonical_json()?)?;
     let input = install_input(canonical, format!("{at:064x}"), json!({}), at);
     Ok((model, input))
@@ -264,7 +335,7 @@ fn full_yard() -> Outcome<(HostStore, Vec<Map<String, Value>>)> {
         {"status": "lost", "label": "wooden", "place": "hall", "grade": 5},
         {"label": "ab", "place": "x"},
     ]))?;
-    fill(&mut store, CHILD, &shapes, 2)?;
+    fill(&mut store, CHILD, &shapes, (2, 0..OVER_THE_LIMIT))?;
     Ok((store, shapes))
 }
 
@@ -272,9 +343,9 @@ fn fill(
     store: &mut HostStore,
     object_type: &str,
     shapes: &[Map<String, Value>],
-    from: u64,
+    (from, keys): (u64, std::ops::Range<usize>),
 ) -> Outcome<()> {
-    let keys: Vec<usize> = (0..OVER_THE_LIMIT).collect();
+    let keys: Vec<usize> = keys.collect();
     for (at, chunk) in (from..).zip(keys.chunks(500)) {
         let rows = chunk
             .iter()
@@ -337,7 +408,13 @@ fn assert_removed_value_stays_in_history(store: &HostStore) -> Outcome<()> {
 }
 
 fn answer(store: &HostStore, declared: &Declared) -> Outcome<Result<(), CellError>> {
-    let (model, input) = match definitions(&declared.types(), &declared.interface, 1_000) {
+    let built = definitions_with(
+        &declared.types(),
+        &declared.interface,
+        declared.longest_word,
+        1_000,
+    );
+    let (model, input) = match built {
         Ok(built) => built,
         Err(error) => {
             return error.downcast::<CellError>().map(|error| Err(*error));
@@ -367,18 +444,23 @@ fn judge(
 fn each_change_to_a_large_type_is_accepted_only_if_every_stored_record_fits() -> Outcome<()> {
     let (store, shapes) = full_yard()?;
     for edit in EDITS {
-        let on_the_parent = matches!(
+        let beside_the_type = matches!(
             edit,
             Edit::ParentNarrower
                 | Edit::ParentShorter
                 | Edit::ParentWider
                 | Edit::InterfaceReworded
+                | Edit::SharedTypeShorter
         );
         let mut edits = BTreeSet::from([edit]);
-        edits.extend(on_the_parent.then_some(Edit::OptionalOnChild));
+        edits.extend(beside_the_type.then_some(Edit::OptionalOnChild));
         let said = judge(&store, &shapes, &edits)?;
         let expected = match edit {
-            Edit::OptionalOnChild | Edit::OptionalOnParent => said.is_ok(),
+            Edit::OptionalOnChild
+            | Edit::OptionalOnParent
+            | Edit::MarkedChild
+            | Edit::MarkedChildField
+            | Edit::MarkedParentField => said.is_ok(),
             Edit::DefaultOnChild
             | Edit::InheritedNarrower
             | Edit::InheritedOtherType
@@ -387,6 +469,7 @@ fn each_change_to_a_large_type_is_accepted_only_if_every_stored_record_fits() ->
             | Edit::ParentWider
             | Edit::InterfaceReworded
             | Edit::ParentDefaultRedeclared
+            | Edit::SharedTypeShorter
             | Edit::ChildNarrower => {
                 matches!(
                     said,
@@ -402,6 +485,25 @@ fn each_change_to_a_large_type_is_accepted_only_if_every_stored_record_fits() ->
     let both = BTreeSet::from([Edit::OptionalOnChild, Edit::OptionalOnParent]);
     let said = judge(&store, &shapes, &both)?;
     assert!(said.is_ok(), "{said:?}");
+    for beside in [
+        Edit::ParentNarrower,
+        Edit::ParentWider,
+        Edit::InterfaceReworded,
+        Edit::SharedTypeShorter,
+    ] {
+        let said = judge(
+            &store,
+            &shapes,
+            &BTreeSet::from([Edit::MarkedChild, beside]),
+        )?;
+        assert!(
+            matches!(
+                said,
+                Err(CellError::DefinitionLawUnbounded { limit: 10_000, .. })
+            ),
+            "{beside:?}: {said:?}"
+        );
+    }
 
     let first = Declared::first();
     let [parent, child] = first.types();
@@ -413,6 +515,109 @@ fn each_change_to_a_large_type_is_accepted_only_if_every_stored_record_fits() ->
         "{missing:?}"
     );
     Ok(())
+}
+
+fn assert_counted_together(crates: usize) -> Outcome<()> {
+    let first = Declared::first();
+    let (model, input) = definitions(&first.types(), &first.interface, 1)?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
+    store.install_definitions(model, input, Some(0), SCOPE)?;
+    let thing: Map<String, Value> = from_value(json!({"label": "ab"}))?;
+    let boxed: Map<String, Value> = from_value(json!({"label": "ab", "place": "x"}))?;
+    let most = OVER_THE_LIMIT.saturating_sub(1);
+    fill(&mut store, CHILD, &[boxed], (2, 0..crates))?;
+    fill(
+        &mut store,
+        PARENT,
+        std::slice::from_ref(&thing),
+        (100, crates..most),
+    )?;
+    let both = Declared::edited(&BTreeSet::from([Edit::ParentShorter, Edit::ChildNarrower]));
+    let said = answer(&store, &both)?;
+    assert!(said.is_ok(), "{said:?}");
+    assert_eq!(store.live_law_checked(), u64::try_from(most)?);
+
+    fill(&mut store, PARENT, &[thing], (200, most..OVER_THE_LIMIT))?;
+    let said = answer(&store, &both)?;
+    assert!(
+        matches!(
+            said,
+            Err(CellError::DefinitionLawUnbounded { ref object_type, limit: 10_000 })
+                if object_type == PARENT
+        ),
+        "{said:?}"
+    );
+    let said = answer(
+        &store,
+        &Declared::edited(&BTreeSet::from([Edit::ParentShorter])),
+    )?;
+    assert!(said.is_ok(), "{said:?}");
+    let things = OVER_THE_LIMIT.saturating_sub(crates);
+    assert_eq!(store.live_law_checked(), u64::try_from(things)?);
+    Ok(())
+}
+
+#[test]
+fn the_records_of_every_type_a_change_reads_count_together() {
+    norn_testkit::finite::check_property([1, 5_000, 9_999], |crates| {
+        let counted = assert_counted_together(crates);
+        assert!(counted.is_ok(), "{crates}: {counted:?}");
+    });
+}
+
+#[cfg(feature = "native")]
+fn assert_counted_first(damaged: usize) -> Outcome<()> {
+    use norn_cell::StoreOptions;
+    use norn_cell::engine::{NativeEngine, SqlEngine as _};
+
+    let last = OVER_THE_LIMIT.saturating_sub(1);
+    let removed = if damaged == last { 0 } else { last };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("yard.sqlite");
+    let first = Declared::first();
+    let (model, input) = definitions(&first.types(), &first.interface, 1)?;
+    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
+    store.install_definitions(model.clone(), input, Some(0), SCOPE)?;
+    let shape: Map<String, Value> = from_value(json!({"label": "ab", "place": "x"}))?;
+    fill(&mut store, CHILD, &[shape], (2, 0..OVER_THE_LIMIT))?;
+    drop(store);
+    NativeEngine::open(&path, StoreOptions::default())?.execute_batch(&format!(
+        r#"DELETE FROM "o:yard.Crate" WHERE "_id" = 'c{damaged:06}'"#
+    ))?;
+    let mut store = HostStore::open(&path, model, StoreOptions::default())?;
+    let marked = Declared::edited(&BTreeSet::from([Edit::MarkedChild]));
+    let narrower = Declared::edited(&BTreeSet::from([Edit::ChildNarrower]));
+
+    let said = answer(&store, &narrower)?;
+    assert!(
+        matches!(
+            said,
+            Err(CellError::DefinitionLawUnbounded { limit: 10_000, .. })
+        ),
+        "{said:?}"
+    );
+    store.commit(&writes_batch(
+        SCOPE,
+        500,
+        vec![delete_row(CHILD, format!("c{removed:06}"))],
+    ))?;
+    let said = answer(&store, &narrower)?;
+    assert!(
+        matches!(said, Err(CellError::CorruptValue { .. })),
+        "{said:?}"
+    );
+    let said = answer(&store, &marked)?;
+    assert!(said.is_ok(), "{said:?}");
+    Ok(())
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn a_large_type_is_counted_before_its_first_record_is_read() {
+    norn_testkit::finite::check_property([0, 5_000, 10_000], |damaged| {
+        let counted = assert_counted_first(damaged);
+        assert!(counted.is_ok(), "{damaged}: {counted:?}");
+    });
 }
 
 #[test]
@@ -460,7 +665,7 @@ fn a_field_named_like_a_removed_one_never_shows_the_removed_values() -> Outcome<
         let (model, input) = definitions(&fields(None), &interface, 4)?;
         store.install_definitions(model, input, Some(1), SCOPE)?;
         let shape: Map<String, Value> = from_value(json!({"f0": "b"}))?;
-        fill(&mut store, PARENT, &[shape], 5)?;
+        fill(&mut store, PARENT, &[shape], (5, 0..OVER_THE_LIMIT))?;
         let dir = tempfile::tempdir()?;
         let mut copy = rebuilt(&store, dir.path())?;
 

@@ -217,7 +217,23 @@ pub(crate) fn escaped(text: &str) -> String {
 
 pub(crate) type Question = (&'static str, String, String, Value);
 
+pub(crate) fn filter(property: &str, op: &str, value: Option<&str>) -> String {
+    let mut clause = json!({"property": property, "op": op});
+    if let Some(value) = value {
+        clause["value"] = json!(value);
+    }
+    let filter = json!({"all": [clause]}).to_string();
+    format!("&filter={}", escaped(&filter))
+}
+
+pub(crate) fn drop_the_asked_filter(page: &mut Value) {
+    if let Some(query) = page.pointer_mut("/query").and_then(Value::as_object_mut) {
+        query.remove("filter");
+    }
+}
+
 fn questions(secret: i64) -> Vec<Question> {
+    let secret = secret.to_string();
     let list = "/v1/objects/treasury.Vault";
     let mut asked = vec![
         ("GET", list.to_owned(), String::new(), Value::Null),
@@ -258,28 +274,23 @@ fn questions(secret: i64) -> Vec<Question> {
         ));
     }
     for (property, op, value) in [
-        ("label", "contains", json!("a")),
-        ("balance", "eq", json!(secret)),
-        ("balance", "gte", json!(secret)),
-        ("balance", "present", Value::Null),
-        ("balance", "empty", Value::Null),
+        ("label", "contains", Some("a")),
+        ("balance", "eq", Some(secret.as_str())),
+        ("balance", "gte", Some(secret.as_str())),
+        ("balance", "present", None),
+        ("balance", "empty", None),
     ] {
-        let mut clause = json!({"property": property, "op": op});
-        if !value.is_null() {
-            clause["value"] = value;
-        }
-        let filter = json!({"all": [clause]}).to_string();
         asked.push((
             "GET",
             list.to_owned(),
-            format!("&filter={}", escaped(&filter)),
+            filter(property, op, value),
             Value::Null,
         ));
     }
     asked
 }
 
-fn calls(amount: i64) -> Vec<Question> {
+fn calls(amount: i64, confidential: bool) -> Vec<Question> {
     let action = "/v2/actions/treasury.disburse";
     let call = |amount: i64, key: &str| {
         json!({
@@ -287,14 +298,21 @@ fn calls(amount: i64) -> Vec<Question> {
             "idempotencyKey": key
         })
     };
+    let save = |amount: i64, key: &str| {
+        let mut body = call(amount, key);
+        if confidential {
+            body["outcome"] = json!("closed");
+        }
+        body
+    };
     let reveal = json!({"property": "balance", "purpose": "audit", "idempotencyKey": "seen"});
     let steps = ["/capability", "/definitions", "/snapshot", "/preflight"]
         .into_iter()
         .map(|step| (format!("{action}{step}"), call(amount, "paid")));
     let runs = [
-        (action.to_owned(), call(amount, "paid")),
-        (action.to_owned(), call(amount, "paid")),
-        (action.to_owned(), call(1000, "over")),
+        (action.to_owned(), save(amount, "paid")),
+        (action.to_owned(), save(amount, "paid")),
+        (action.to_owned(), save(1000, "over")),
         (format!("{action}/snapshot"), call(amount, "paid")),
         ("/v1/objects/treasury.Vault/v1/reveal".to_owned(), reveal),
     ];
@@ -351,7 +369,7 @@ const OUTSIDE_THIS_RUNTIME: [&str; 7] = [
     "/v2/search/",
 ];
 
-fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
+fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<Question> {
     let goal = json!({
         "population": "label", "period": "balance", "count": "balance", "through": 1000,
         "horizon": 1, "historyBlocks": 1, "maxMae": 1000, "minCoverageBps": 1,
@@ -368,10 +386,13 @@ fn on_every_route(asked: &[Question], known: &Value) -> Vec<Question> {
     let ids = json!({"ledger": "l1", "vault": "v1"});
     let mut aimed = goal.clone();
     aimed["target"] = json!({"actionId": "treasury.disburse", "ids": ids, "input": "amount"});
-    let selection = json!({
+    let mut selection = json!({
         "viewId": "treasury.all", "certificateId": "none", "goal": aimed, "index": 0,
         "call": {"ids": ids, "input": {"amount": 1}, "idempotencyKey": "capacity"}
     });
+    if confidential {
+        selection["call"]["outcome"] = json!("closed");
+    }
     let evidence = json!({
         "definitionsVersion": 1, "evidence": {"objectType": VAULT, "key": "v1", "version": 1}
     });
@@ -471,9 +492,17 @@ pub(crate) fn opened(
     stored: &Path,
     documents: &[Value],
 ) -> Result<CellRuntime<NativeEngine>, Failure> {
+    opened_with(stored, documents, StoreOptions::default())
+}
+
+pub(crate) fn opened_with(
+    stored: &Path,
+    documents: &[Value],
+    options: StoreOptions,
+) -> Result<CellRuntime<NativeEngine>, Failure> {
     let app_artifacts: Vec<Box<RawValue>> = serde_json::from_value(json!(documents))?;
     CellRuntime::open_engine(
-        NativeEngine::open(stored, StoreOptions::default())?,
+        NativeEngine::open_unsynced(stored, options)?,
         demo_scope(),
         DEFAULT_LOCAL_CLOCK_MS,
         &LocalCellPacks {
@@ -483,6 +512,19 @@ pub(crate) fn opened(
         None,
     )
     .map_err(|error| format!("{error:?}").into())
+}
+
+pub(crate) fn template_db(
+    setup: impl FnOnce(&Path) -> Result<CellRuntime<NativeEngine>, Failure>,
+) -> Result<Vec<u8>, Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("template.sqlite");
+    let runtime = setup(&stored)?;
+    let _ = runtime
+        .checkpoint_wal_truncate()
+        .map_err(|error| error.explanation)?;
+    drop(runtime);
+    Ok(std::fs::read(&stored)?)
 }
 
 pub(crate) fn filled(
@@ -496,7 +538,7 @@ pub(crate) fn filled(
 }
 
 pub(crate) fn kept(stored: &Path) -> Result<HostStore<NativeEngine>, Failure> {
-    let store = NativeEngine::open(stored, StoreOptions::default())?;
+    let store = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
     let active = HostStore::read_active_definitions(&store)?.ok_or("no definitions")?;
     let retained = norn_api::kernel_set::retained_artifacts(&active.canonical_set)?;
     let model = norn_api::kernel_set::serving_model_installed(&retained, &active.model_hash)?;
@@ -522,8 +564,15 @@ fn answers(documents: &[Value], secret: i64, amount: i64, paid: i64) -> Result<A
     let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
     filled(&stored, documents, &writes(demo_scope().key(), time, rows))?;
     let mut answers = Answers::new();
-    let steps = [questions(secret), calls(amount), questions(secret)];
-    let others = on_every_route(&steps.concat(), &documents[0]);
+    let confidential = documents[3]["payload"]["extensions"][EXTENSION]["action"]
+        .get("confidentialOutcome")
+        .is_some();
+    let steps = [
+        questions(secret),
+        calls(amount, confidential),
+        questions(secret),
+    ];
+    let others = on_every_route(&steps.concat(), &documents[0], confidential);
     let steps = [steps.concat(), others.clone(), questions(paid)];
     ask(
         &opened(&stored, &[])?,
@@ -568,10 +617,13 @@ fn followed(
     (reads, place): (&LiveReads, &str),
     questions: &[Question],
     answers: &mut Answers,
-) -> Vec<Followed> {
+) -> Result<Vec<Followed>, Failure> {
     ROLES
+        .into_iter()
         .map(|role| {
-            let mut session = LiveSession::new(Some(CHANGES_PROTOCOL), Some(actor(role)));
+            let mut session =
+                LiveSession::admitted(Some(CHANGES_PROTOCOL), Some(actor(role)), runtime)
+                    .map_err(|refusal| refusal.message)?;
             for (step, (_, path, query, _)) in questions.iter().enumerate() {
                 let path = format!("{path}?orgId=org_demo&environmentId=dev{query}");
                 let message = json!({"type": "subscribe", "id": format!("s{step}"), "path": path});
@@ -581,12 +633,12 @@ fn followed(
                     (200, received(heard)),
                 );
             }
-            Followed { role, session }
+            Ok(Followed { role, session })
         })
-        .into()
+        .collect()
 }
 
-fn received(heard: Vec<Outgoing>) -> Value {
+pub(crate) fn received(heard: Vec<Outgoing>) -> Value {
     heard
         .into_iter()
         .map(|message| match message {
@@ -615,7 +667,7 @@ fn ask(
         .take_while(|(method, ..)| *method == "GET")
         .cloned()
         .collect();
-    let mut screens = followed(runtime, (&reads, place), &opened, answers);
+    let mut screens = followed(runtime, (&reads, place), &opened, answers)?;
     for (step, (method, path, query, body)) in questions.iter().enumerate() {
         for role in ROLES {
             let body = if body.is_null() {
@@ -667,11 +719,29 @@ fn ask(
     Ok(())
 }
 
+fn content(question: &str, answer: &Value) -> Value {
+    let mut content = answer.clone();
+    if question.contains(" live ") {
+        for message in content.as_array_mut().into_iter().flatten() {
+            if let Some(fields) = message.as_object_mut() {
+                fields.remove("status");
+            }
+            if let Some(body) = message.get_mut("body") {
+                drop_the_asked_filter(body);
+            }
+        }
+    }
+    drop_the_asked_filter(&mut content);
+    content
+}
+
 fn told(answers: &Answers, role: &str, wanted: i64) -> Vec<String> {
     answers
         .iter()
         .filter(|((question, _), (_, answer))| {
-            question.starts_with(role) && !question.contains(FIXED) && holds(answer, wanted)
+            question.starts_with(role)
+                && !question.contains(FIXED)
+                && holds(&content(question, answer), wanted)
         })
         .map(|((question, step), _)| format!("{step} {question}"))
         .collect()
@@ -746,6 +816,19 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
         ("operator terminal", paid),
     ] {
         assert_ne!(told(&open, way, value), Vec::<String>::new(), "{way}");
+    }
+    for op in ["eq", "gte"] {
+        let asked = filter("balance", op, Some(&paid.to_string()));
+        for place in ["here", "restored"] {
+            let way = format!("operator GET /v1/objects/{VAULT}{asked} {place}");
+            assert_ne!(told(&open, &way, paid), Vec::<String>::new(), "{way}");
+        }
+    }
+    for (question, (status, told)) in carried.iter().chain(&own).chain(&open) {
+        let refused = question.0.contains(" GET ")
+            && question.0.contains("&filter=")
+            && told["code"] == json!("query invalid");
+        assert!(!refused, "{question:?} {status} {told}");
     }
     Ok(())
 }

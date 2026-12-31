@@ -16,7 +16,7 @@ const $RefusalSpan = Schema.Struct({ pointer: Schema.String })
 const $RefusalDiagnostic = Schema.Struct({ code: Schema.String, law: Schema.optionalKey(Schema.NullOr(Schema.String)), message: Schema.String, severity: Schema.String, span: Schema.NullOr($RefusalSpan), witness: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)) })
 const $DefinitionsPlan = Schema.Struct({ added: Schema.mutable(Schema.Array($PlannedArtifact)), baseVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), changed: Schema.mutable(Schema.Array($PlannedArtifact)), checkedObjects: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))), diagnostics: Schema.mutable(Schema.Array($RefusalDiagnostic)), impactSnapshot: Schema.optionalKey(Schema.NullOr(Schema.String)), newObjectTypes: Schema.mutable(Schema.Array(Schema.String)), nextVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), receiptSha256: Schema.String, same: Schema.mutable(Schema.Array(Schema.String)), unchanged: Schema.Boolean })
 const $DefinitionsApplied = Schema.Struct({ commitSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), outcome: $ApplyOutcome, plan: $DefinitionsPlan, previousVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), receiptSha256: Schema.String })
-const $NornIrArtifactKind = Schema.Literals(["entity", "relation", "action", "rule", "connector", "widget", "customization", "setting", "business_pack", "policy", "derived", "source_schema", "mapping", "law", "defined_concept", "labels", "model"])
+const $NornIrArtifactKind = Schema.Literals(["entity", "relation", "action", "rule", "connector", "widget", "customization", "setting", "business_pack", "policy", "derived", "source_schema", "mapping", "law", "defined_concept", "labels", "model", "membership"])
 const $NornIrArtifactDependency = Schema.Struct({ artifactId: Schema.String, kind: $NornIrArtifactKind, required: Schema.Boolean, version: Schema.optionalKey(Schema.NullOr(Schema.String)) })
 const $NornIrArtifactLifecycle = Schema.Literals(["draft", "proposed", "approved", "active", "deprecated", "superseded", "rejected"])
 const $NornIrJsonValueAnyOf5 = Schema.Record(Schema.String, Schema.Unknown)
@@ -644,6 +644,7 @@ export interface operations {
       413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   plan_cell_definitions: {
@@ -662,6 +663,7 @@ export interface operations {
       413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   get_overdue_timers: {
@@ -812,6 +814,7 @@ export interface operations {
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   preflight_guest_proposal: {
@@ -829,6 +832,7 @@ export interface operations {
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   publish_guest_proposal: {
@@ -846,6 +850,7 @@ export interface operations {
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   review_guest_proposal: {
@@ -863,6 +868,7 @@ export interface operations {
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   get_labels_catalog: {

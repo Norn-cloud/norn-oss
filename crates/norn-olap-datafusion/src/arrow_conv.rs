@@ -1,10 +1,9 @@
-use datafusion::arrow::array::{
+use arrow_array::{
     Array, BooleanArray, Date32Array, Decimal128Array, Float32Array, Float64Array, Int8Array,
     Int16Array, Int32Array, Int64Array, LargeStringArray, StringArray, StringViewArray, UInt8Array,
     UInt16Array, UInt32Array, UInt64Array,
 };
-use datafusion::arrow::datatypes::DataType;
-use serde_json::{Number, Value};
+use arrow_schema::DataType;
 
 #[derive(Clone, Copy)]
 pub(crate) enum TypedArray<'a> {
@@ -92,154 +91,6 @@ impl<'a> TypedArray<'a> {
             Self::Utf8View(a) => a.is_null(row),
             Self::Decimal128(a) => a.is_null(row),
             Self::Date32(a) => a.is_null(row),
-        }
-    }
-
-    pub(crate) fn json_value(self, row: usize) -> Result<Value, Option<bool>> {
-        if self.is_null(row) {
-            return Ok(Value::Null);
-        }
-        Ok(match self {
-            Self::Bool(a) => Value::Bool(a.value(row)),
-            Self::Int8(a) => Value::Number(Number::from(a.value(row))),
-            Self::Int16(a) => Value::Number(Number::from(a.value(row))),
-            Self::Int32(a) => Value::Number(Number::from(a.value(row))),
-            Self::Int64(a) => Value::Number(Number::from(a.value(row))),
-            Self::UInt8(a) => Value::Number(Number::from(a.value(row))),
-            Self::UInt16(a) => Value::Number(Number::from(a.value(row))),
-            Self::UInt32(a) => Value::Number(Number::from(a.value(row))),
-            Self::UInt64(a) => Value::Number(Number::from(a.value(row))),
-            Self::Float64(a) => Number::from_f64(a.value(row))
-                .map(Value::Number)
-                .ok_or(Some(true))?,
-            Self::Float32(a) => Number::from_f64(f64::from(a.value(row)))
-                .map(Value::Number)
-                .ok_or(Some(false))?,
-            Self::Utf8(a) => Value::String(a.value(row).to_owned()),
-            Self::LargeUtf8(a) => Value::String(a.value(row).to_owned()),
-            Self::Utf8View(a) => Value::String(a.value(row).to_owned()),
-            Self::Decimal128(a) => Value::String(a.value_as_string(row)),
-            Self::Date32(_) => return Err(None),
-        })
-    }
-
-    pub(crate) fn str_value(self, row: usize) -> Option<&'a str> {
-        if self.is_null(row) {
-            return None;
-        }
-        match self {
-            Self::Utf8(a) => Some(a.value(row)),
-            Self::LargeUtf8(a) => Some(a.value(row)),
-            Self::Utf8View(a) => Some(a.value(row)),
-            Self::Bool(_)
-            | Self::Int8(_)
-            | Self::Int16(_)
-            | Self::Int32(_)
-            | Self::Int64(_)
-            | Self::UInt8(_)
-            | Self::UInt16(_)
-            | Self::UInt32(_)
-            | Self::UInt64(_)
-            | Self::Float32(_)
-            | Self::Float64(_)
-            | Self::Decimal128(_)
-            | Self::Date32(_) => None,
-        }
-    }
-
-    pub(crate) fn u64_value(self, row: usize) -> Option<u64> {
-        if self.is_null(row) {
-            return None;
-        }
-        match self {
-            Self::UInt64(a) => Some(a.value(row)),
-            Self::Int64(a) => u64::try_from(a.value(row)).ok(),
-            Self::Bool(_)
-            | Self::Int8(_)
-            | Self::Int16(_)
-            | Self::Int32(_)
-            | Self::UInt8(_)
-            | Self::UInt16(_)
-            | Self::UInt32(_)
-            | Self::Float32(_)
-            | Self::Float64(_)
-            | Self::Utf8(_)
-            | Self::LargeUtf8(_)
-            | Self::Utf8View(_)
-            | Self::Decimal128(_)
-            | Self::Date32(_) => None,
-        }
-    }
-
-    pub(crate) fn i64_value(self, row: usize) -> Option<i64> {
-        if self.is_null(row) {
-            return None;
-        }
-        match self {
-            Self::Int64(a) => Some(a.value(row)),
-            Self::Bool(_)
-            | Self::Int8(_)
-            | Self::Int16(_)
-            | Self::Int32(_)
-            | Self::UInt8(_)
-            | Self::UInt16(_)
-            | Self::UInt32(_)
-            | Self::UInt64(_)
-            | Self::Float32(_)
-            | Self::Float64(_)
-            | Self::Utf8(_)
-            | Self::LargeUtf8(_)
-            | Self::Utf8View(_)
-            | Self::Decimal128(_)
-            | Self::Date32(_) => None,
-        }
-    }
-
-    pub(crate) fn bool_value(self, row: usize) -> Option<bool> {
-        if self.is_null(row) {
-            return None;
-        }
-        match self {
-            Self::Bool(a) => Some(a.value(row)),
-            Self::Int8(_)
-            | Self::Int16(_)
-            | Self::Int32(_)
-            | Self::Int64(_)
-            | Self::UInt8(_)
-            | Self::UInt16(_)
-            | Self::UInt32(_)
-            | Self::UInt64(_)
-            | Self::Float32(_)
-            | Self::Float64(_)
-            | Self::Utf8(_)
-            | Self::LargeUtf8(_)
-            | Self::Utf8View(_)
-            | Self::Decimal128(_)
-            | Self::Date32(_) => None,
-        }
-    }
-
-    pub(crate) fn f64_value(self, row: usize) -> Option<f64> {
-        if self.is_null(row) {
-            return None;
-        }
-        match self {
-            Self::Float64(a) => Some(a.value(row)),
-            Self::Float32(a) => Some(f64::from(a.value(row))),
-            Self::Bool(_)
-            | Self::Int8(_)
-            | Self::Int16(_)
-            | Self::Int32(_)
-            | Self::Int64(_)
-            | Self::UInt8(_)
-            | Self::UInt16(_)
-            | Self::UInt32(_)
-            | Self::UInt64(_)
-            | Self::Utf8(_)
-            | Self::LargeUtf8(_)
-            | Self::Utf8View(_)
-            | Self::Decimal128(_)
-            | Self::Date32(_) => None,
         }
     }
 }

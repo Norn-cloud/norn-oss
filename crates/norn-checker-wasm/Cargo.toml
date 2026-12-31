@@ -16,7 +16,6 @@ norn-checker = { path = "../norn-checker", optional = true }
 norn-core = { path = "../norn-core", optional = true }
 norn-ir = { path = "../norn-ir" }
 norn-projections = { path = "../norn-projections", default-features = false, optional = true }
-norn-ui-checker = { path = "../norn-ui-checker", optional = true }
 # Typed, deny-unknown-fields decoding of the `context` argument.
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
@@ -33,7 +32,7 @@ norn-testkit = { path = "../norn-testkit" }
 
 [features]
 default = ["checker"]
-checker = ["dep:norn-checker", "dep:norn-projections", "dep:norn-ui-checker", "dep:norn-core"]
+checker = ["dep:norn-checker", "dep:norn-projections", "dep:norn-core"]
 
 # The checker ABI parity tests exercise checker-enabled exports.
 [[test]]

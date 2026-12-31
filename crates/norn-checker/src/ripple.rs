@@ -271,7 +271,7 @@ pub fn compute_ripple_effects_with_budget(
                     | ArtifactKind::Mapping,
                 ) => ImpactKind::WriterAffected,
                 Some(ArtifactKind::Law) => ImpactKind::LawAffected,
-                Some(ArtifactKind::Policy) => ImpactKind::PolicyAffected,
+                Some(ArtifactKind::Policy | ArtifactKind::Membership) => ImpactKind::PolicyAffected,
                 Some(
                     ArtifactKind::Derived
                     | ArtifactKind::Widget

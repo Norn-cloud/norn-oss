@@ -961,13 +961,19 @@ mod tests {
                     ),
                     (
                         "stock.SubBin",
-                        &["stock.on_hand.non_negative"][..],
+                        &[
+                            "stock.on_hand.non_negative",
+                            "stock.bin.reserved_within_on_hand",
+                        ][..],
                         Some("s2"),
                         Some("Africa/Cairo"),
                     ),
                     (
                         descendant,
-                        &["stock.on_hand.non_negative"][..],
+                        &[
+                            "stock.on_hand.non_negative",
+                            "stock.bin.reserved_within_on_hand",
+                        ][..],
                         Some("s2"),
                         Some("Africa/Cairo"),
                     ),

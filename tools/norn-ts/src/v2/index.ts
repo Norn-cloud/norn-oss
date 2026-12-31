@@ -14,7 +14,7 @@ export type {
   Rounding,
 } from "./brand.ts"
 export { E, Norn, T } from "./builders.ts"
-export { P, collaborative, marking } from "./define.ts"
+export { P, marking } from "./define.ts"
 export type {
   Abac,
   AccessDef,
@@ -23,13 +23,12 @@ export type {
   ActionDef,
   Cardinality,
   Catalog,
-  Collaborative,
-  CollaborativeOptions,
   Command,
   Consumption,
   Decision,
   DomainDef,
   DomainLaw,
+  EditsRef,
   InterfaceName,
   LedgerDef,
   Lifecycle,
@@ -38,6 +37,7 @@ export type {
   LinkSpec,
   Marked,
   MatchArm,
+  MembershipDef,
   NamingSeries,
   NoOverlapDef,
   ObjectBindings,
@@ -46,6 +46,7 @@ export type {
   OwnedRows,
   Pattern,
   PrincipalRef,
+  ProseSpec,
   ReceiptSpec,
   ReviewSpec,
   RefuseIf,
@@ -64,6 +65,7 @@ export type {
 export type { AffineAction, DerivationBound, Expr, LawDefinition, Native, Operand, RuleDefinition, SliceEntry, TypeSpec, UnknownPolicy } from "./builders.ts"
 export type { FieldPresentation, Presentation, Tone } from "./presentation.ts"
 export type { GoalDef, GoalObjective } from "./goal.ts"
+export type { ConflictPolicy, RankedSources, Resolution, ResolutionPolicy, Review, SourceOrder, UnrankedSources } from "./resolve.ts"
 export { Agg } from "./view.ts"
 export type { AggFn, Aggregate, OrderKey, ViewColumn, ViewDef, ViewLimit } from "./view.ts"
 export type {

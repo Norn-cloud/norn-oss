@@ -6,10 +6,10 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
-use norn_cell::{LinkChange, Model, SqliteCell, StoreOptions};
+use norn_cell::{LinkChange, MAIN_WORLD, Model, SqliteCell, StoreOptions};
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
 use norn_kernel::action_commit::{preflight_action, v2_exec::V2Policy};
 use norn_kernel::{
@@ -22,12 +22,20 @@ use serde_json::{Value, json};
 use crate::action_cell::{admitted_install, admitted_store_on};
 use crate::carried_markings::Failure;
 use crate::cell_fixture::{demo_scope, put_row, writes};
-use crate::query_support::governed::GovernedCommit as _;
+use crate::query_support::governed::commit_owned;
 
+#[path = "optional_created.rs"]
+mod created;
 #[path = "optional_effects.rs"]
 mod effects;
+#[path = "optional_moves.rs"]
+mod moves;
+#[path = "optional_presence.rs"]
+mod presence;
+#[path = "optional_sources.rs"]
+mod sources;
 
-type Cell = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, NativeEngine>;
+type Cell = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, moves::Moving>;
 
 const MARKING: &str = "yard.private";
 const FORM: &str = "/payload/extensions/norn.v2~11.0.0";
@@ -60,6 +68,7 @@ enum End {
     OwnEmpty(&'static str),
     EmptyAt(usize),
     GoneAt(usize),
+    Apart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +220,7 @@ impl Asked {
 
 struct Caller<'a> {
     policy: &'a V2Policy,
+    holds: &'a [&'a str],
     cleared: bool,
     releases: bool,
 }
@@ -229,10 +239,13 @@ impl ActionAuthorizer for Caller<'_> {
         Ok(())
     }
     fn reveals_marking(&self, _: &str, marking: &str) -> bool {
-        self.cleared && marking == MARKING
+        self.cleared && self.holds.contains(&marking)
+    }
+    fn opens_outcome(&self) -> bool {
+        true
     }
     fn declassifies_marking(&self, _: &str, marking: &str) -> bool {
-        self.releases && marking == MARKING
+        self.releases && self.holds.contains(&marking)
     }
 }
 
@@ -243,9 +256,14 @@ struct Yard {
     last: Vec<FactKey>,
     asked: u64,
     ends: Vec<(End, usize)>,
+    next: moves::Next,
+    untouched: bool,
+    stored: PathBuf,
+    holds: &'static [&'static str],
 }
 
 const ROUNDS: usize = 360;
+const FEW: usize = 8;
 
 fn linked(kind: &str, link: &str, source: &str, target: (&str, String)) -> LinkChange {
     LinkChange::Add {
@@ -279,10 +297,13 @@ fn lose_targets(engine: &NativeEngine, gone: Vec<(&str, String)>) -> Result<(), 
     Ok(())
 }
 
+const fn cold(end: &End) -> bool {
+    matches!(end, End::Cold | End::ColdEmpty)
+}
+
 impl Yard {
     fn on(stored: &Path, ends: &[End], held: Held) -> Result<Self, Failure> {
         let marked = base()?;
-        let cold = |end: &End| matches!(end, End::Cold | End::ColdEmpty);
         let marked = ends.iter().any(cold).then_some(marked.as_slice());
         Self::with(stored, ends, held, (&unmarked(base()?)?, marked))
     }
@@ -293,9 +314,11 @@ impl Yard {
         held: Held,
         (plain, marked): (&[Value], Option<&[Value]>),
     ) -> Result<Self, Failure> {
-        let open = || NativeEngine::open(stored, StoreOptions::default());
+        let open = || NativeEngine::open_unsynced(stored, StoreOptions::default());
         let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(json!(plain))?;
-        let mut store = admitted_store_on(open()?, plain, |model| {
+        let next = moves::Next::default();
+        let engine = moves::Moving::new(open()?, &next);
+        let store = admitted_store_on(engine, plain, |model| {
             norn_api::kernel_set::prepare_action_model_for(model, &artifacts)
         });
         let mut batch = writes(demo_scope().key(), 2, Vec::new());
@@ -306,17 +329,14 @@ impl Yard {
             batch.writes.push(put_row(PURSE, purse, held));
         }
         for (kind, end) in ends.iter().enumerate() {
-            let own = match end {
-                End::Own(shelf) | End::OwnEmpty(shelf) => Some(*shelf),
-                End::Filled | End::Cold | End::ColdEmpty | End::EmptyAt(_) | End::GoneAt(_) => None,
+            let own = if let End::Own(shelf) | End::OwnEmpty(shelf) = end {
+                Some(*shelf)
+            } else {
+                None
             };
             let [bay, slot, last] = ["bay", "slot", "last"].map(|name| format!("{name}{kind}"));
-            let shelf = match end {
-                End::Cold | End::ColdEmpty => COLD,
-                End::Filled | End::Own(_) | End::OwnEmpty(_) | End::EmptyAt(_) | End::GoneAt(_) => {
-                    own.unwrap_or(BAY)
-                }
-            };
+            let otherwise = if cold(end) { COLD } else { BAY };
+            let shelf = own.unwrap_or(otherwise);
             batch.writes.push(put_row(shelf, &bay, code(0)));
             batch.writes.push(put_row(SLOT, &slot, code(1)));
             batch.writes.push(put_row(SLOT, &last, code(2)));
@@ -337,20 +357,22 @@ impl Yard {
                 let from = [format!("case{kind}-%"), bay.clone()][*at].clone();
                 gone.push((["bay", "slot"][*at], from));
             }
-            for round in 0..ROUNDS {
+            let apart = *end == End::Apart;
+            let rounds = if apart { FEW } else { ROUNDS };
+            for round in 0..rounds {
                 let case = format!("case{kind}-{round}");
                 batch.writes.push(put_row(
                     CASE,
                     &case,
-                    [("label", "held".into()), ("seen", false.into())],
+                    [("label", "held".into()), ("seen", apart.into())],
                 ));
-                if *end != End::EmptyAt(0) {
+                if !matches!(end, End::EmptyAt(0) | End::Apart) {
                     let to = (shelf, bay.clone());
                     batch.links.push(linked(CASE, "bay", &case, to));
                 }
             }
         }
-        store.commit(&batch)?;
+        let (mut store, _) = commit_owned(store, &batch)?;
         let engine = open()?;
         lose_targets(&engine, gone)?;
         if let Some(marked) = marked {
@@ -385,6 +407,10 @@ impl Yard {
             last: Vec::new(),
             asked: 0,
             ends: ends.iter().map(|end| (*end, 0)).collect(),
+            next,
+            untouched: true,
+            stored: stored.to_owned(),
+            holds: &effects::BOTH,
         })
     }
 
@@ -421,11 +447,26 @@ impl Yard {
             ids.extend(["from", "to"].map(|purse| (purse, purse.to_owned())));
         }
         *used = used.saturating_add(1);
+        let case = FactKey::new(CASE, ids["case"].clone());
+        if let Some(code) = self.ask(asked, (cleared, releases), (&case, &ids))? {
+            return Ok(code);
+        }
+        let values = self.cell.load(&case)?.values;
+        let values = values.ok_or("the record is gone")?;
+        let copied = values.get("copied");
+        let copied = copied.filter(|value| !matches!(value, RuntimeValue::Null));
+        Ok(format!("{:?} {copied:?}", values.get("seen")))
+    }
+
+    fn ask(
+        &mut self,
+        asked: &Asked,
+        (cleared, releases): (bool, bool),
+        (about, ids): (&FactKey, &BTreeMap<&str, String>),
+    ) -> Result<Option<String>, Failure> {
         let key = format!("look-{}", self.asked);
-        self.last = vec![
-            FactKey::new(CASE, ids["case"].clone()),
-            FactKey::new(ACTION_CALL_TYPE, format!("yard.look/{key}")),
-        ];
+        let recorded = FactKey::new(ACTION_CALL_TYPE, format!("yard.look/{key}"));
+        self.last = vec![about.clone(), recorded];
         self.asked = self.asked.saturating_add(1);
         let RuntimeValue::Object(input) = serde_json::from_value(json!({"ids": ids, "input": {}}))?
         else {
@@ -459,24 +500,29 @@ impl Yard {
         let catalog = model.action_catalog();
         let caller = Caller {
             policy: &asked.policy,
+            holds: self.holds,
             cleared,
             releases,
         };
+        let before = self.cell.owner().read().head_commit_seq()?;
+        let changes = self.next.ready();
         let prepared = preflight_action(&mut self.cell, &catalog, &call, &caller);
         let prepared = prepared.err().map(|refusal| refusal.refusal().code);
-        let saved = commit_action(&mut self.cell, &catalog, &call, &caller);
+        assert_eq!(self.next.ready(), changes, "changed before the save");
+        let mut saved = commit_action(&mut self.cell, &catalog, &call, &caller);
+        self.untouched = self.cell.owner().read().head_commit_seq()? == before
+            && self.cell.load(&self.last[1])?.values.is_none();
+        if changes {
+            let refusal = saved.err().ok_or("the change was not noticed")?.refusal();
+            assert!(self.untouched, "a refused action was saved");
+            moves::conflicted(&refusal, about);
+            saved = commit_action(&mut self.cell, &catalog, &call, &caller);
+        }
         let refused = saved.err().map(|refusal| refusal.refusal().code);
         if prepared != refused.clone().filter(|code| code != CLASSIFIED) {
-            return Ok(format!("prepared {prepared:?}, saved {refused:?}"));
+            return Ok(Some(format!("prepared {prepared:?}, saved {refused:?}")));
         }
-        if let Some(code) = refused {
-            return Ok(code);
-        }
-        let state = self.cell.load(&FactKey::new(CASE, ids["case"].clone()))?;
-        let values = state.values.ok_or("the record is gone")?;
-        let copied = values.get("copied");
-        let copied = copied.filter(|value| !matches!(value, RuntimeValue::Null));
-        Ok(format!("{:?} {copied:?}", values.get("seen")))
+        Ok(refused)
     }
 }
 
@@ -679,6 +725,22 @@ fn a_held_marking_follows_the_record_and_the_link() -> Result<(), Failure> {
         stores(&[filled], held, |yard| {
             let asked = Asked::of(&documents(1, Use::Written, [false; 4], false)?)?;
             assert_eq!(yard.answer(&asked, false, filled)?, UNCLEARED, "{held:?}");
+            Ok(())
+        })?;
+    }
+    for (held, follows) in [(Held::Record(BAY), true), (Held::Nothing, false)] {
+        stores(&[End::Filled], held, |yard| {
+            let asked = Asked::of(&documents(1, Use::Governed, [false; 4], true)?)?;
+            let told = yard.answer(&asked, true, End::Filled)?;
+            assert_eq!(told, saved(Use::Governed, 1, End::Filled), "{held:?}");
+            let call = &yard.last[1];
+            let version = yard.cell.load(call)?.version;
+            let read = yard.cell.owner().read();
+            let marks = read
+                .fact_occurrence_markings(MAIN_WORLD, ACTION_CALL_TYPE, &call.key, Some(version.0))?
+                .ok_or("the call is not saved")?;
+            assert_eq!(marks.contains(MARKING), follows, "{held:?}");
+            assert!(follows || marks.is_empty(), "{marks:?}");
             Ok(())
         })?;
     }

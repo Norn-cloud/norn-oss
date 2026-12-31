@@ -1,5 +1,6 @@
 import { appendFileSync } from "node:fs"
 import { join } from "node:path"
+import { NATIVE_TEST_SHARDS, isNativeTestShardGroup, mbxBypassWarnings, mbxRemoteCacheWarning, readCompilerSessions } from "./affected.ts"
 import {
   type AppError,
   Effect,
@@ -8,10 +9,15 @@ import {
   cpuCount,
   currentEnv,
   currentProcess,
+  defaultTempRoot,
+  exactEnv,
   existsSync,
   isExecutableFile,
   isRegularFile,
+  mkdirSync,
+  mkdtempSync,
   repoRoot,
+  rmSync,
   runCapture,
   runChecked,
   runInherit,
@@ -19,11 +25,56 @@ import {
   spawn,
   statSync,
   which,
-  withTempDir,
   writeErrLine,
   writeLine,
   writeStdout,
 } from "./lib/runtime.ts"
+
+export function stripMbxIncompatibleRustflags(flags: string): string {
+  const tokens = flags.trim().split(/\s+/).filter(Boolean)
+  const kept: string[] = []
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!
+    if (token === "-Clinker-features=-lld" || token === "-Clink-arg=-fuse-ld=mold") {
+      continue
+    }
+    if (token === "-C" && i + 1 < tokens.length) {
+      const next = tokens[i + 1]!
+      if (next === "linker-features=-lld" || next === "link-arg=-fuse-ld=mold") {
+        i += 1
+        continue
+      }
+    }
+    kept.push(token)
+  }
+  return kept.join(" ")
+}
+
+export function mbxNamespaceForGroup(requestedGroup: string, targets: readonly string[]): string {
+  if (
+    requestedGroup === "checks-lint" ||
+    requestedGroup === "checks-clippy" ||
+    requestedGroup === "checks-wasm" ||
+    requestedGroup === "checks-runtime" ||
+    requestedGroup === "checks-cell"
+  ) {
+    return "norn-oss-checks"
+  }
+  if (requestedGroup === "native-tests" || isNativeTestShardGroup(requestedGroup)) {
+    return "norn-oss-native-2"
+  }
+  if (requestedGroup === "native-aux") {
+    return "norn-oss-native-aux"
+  }
+  if (
+    requestedGroup === "native-2" &&
+    targets.length > 0 &&
+    targets.every(t => t !== "rust:tests-2" && t !== "scripts:native-2")
+  ) {
+    return "norn-oss-native-aux"
+  }
+  return `norn-oss-${requestedGroup}`
+}
 
 function isDir(path: string): boolean {
   return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false
@@ -37,7 +88,7 @@ function runMoonWithDiagnostics(
   return Effect.callback<number, ScriptError>(resume => {
     const child = spawn("moon", ["run", ...args], {
       cwd,
-      env: { ...currentEnv(), ...env } as Record<string, string>,
+      env: exactEnv(env),
       stdio: ["inherit", "pipe", "pipe"],
     })
     const errors: string[] = []
@@ -94,9 +145,19 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
     const cpus = cpuCount(env)
 
     let group = requestedGroup
-    if (group === "checks-lint" || group === "checks-runtime" || group === "checks-cell") {
+    if (
+      group === "checks-lint" ||
+      group === "checks-clippy" ||
+      group === "checks-wasm" ||
+      group === "checks-runtime" ||
+      group === "checks-cell"
+    ) {
       group = "checks"
-    } else if (group === "native-tests" || group === "native-aux") {
+    } else if (group === "native-tests") {
+      group = "native-2"
+    } else if (isNativeTestShardGroup(group)) {
+      const shardIndex = (NATIVE_TEST_SHARDS as readonly string[]).indexOf(group) + 1
+      env.NORN_NEXTEST_SHARD = `${shardIndex}/${NATIVE_TEST_SHARDS.length}`
       group = "native-2"
     }
 
@@ -124,7 +185,7 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
       )
     }
 
-    if (group === "native-2" && !env.NORN_FEATURES_KEY) {
+    if ((group === "native-2" || group === "native-aux") && !env.NORN_FEATURES_KEY) {
       const keyRes = yield* runChecked(["bun", "scripts/ci/features.ts", "--key"], { cwd: root, env })
       env.NORN_FEATURES_KEY = keyRes.stdout.trim()
     }
@@ -144,20 +205,23 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
     if (profile === "hosted" || profile === "warm") {
       if (cpus <= 2 && group !== "core") {
         env.MOON_CONCURRENCY = env.MOON_CONCURRENCY || "1"
-      } else if (cpus <= 4 && (group === "checks" || group === "native-2")) {
+      } else if (cpus <= 4 && (group === "checks" || group === "native-2" || group === "native-aux")) {
         env.MOON_CONCURRENCY = env.MOON_CONCURRENCY || "2"
       }
       let auxJobs = cpus < 2 ? 1 : Math.floor(cpus / 2)
       const targetStr = targets.join(" ")
       if (
         targetStr === "rust:clippy" ||
+        targetStr === "wasm:target" ||
         targetStr === "rust:features" ||
-        targetStr === "rivet-rust:check"
+        targetStr === "rivet-rust:check" ||
+        (targets.length > 0 && targets.every(t => t === "rust:clippy" || t === "guard:clippy"))
       ) {
         auxJobs = cpus
-      }
-      if (requestedGroup === "native-aux" && cpus >= 6) {
+      } else if (requestedGroup === "native-aux" && cpus >= 6) {
         auxJobs = cpus - 2
+      } else if (requestedGroup === "native-aux" && cpus >= 4) {
+        auxJobs = cpus - 1
       }
       if (env.MOON_CONCURRENCY === "1") {
         auxJobs = cpus
@@ -197,10 +261,11 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
       env.NORN_MBX_BUCKET && env.NORN_MBX_ENDPOINT && env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY,
     )
 
+    let mbxActive = false
     if ((mbxHasRemote || isDir(mbxCacheDir)) && which("mbx", env)) {
       if (mbxHasRemote) {
         env.MBX_REMOTE_URL = `s3://${env.NORN_MBX_BUCKET!}/mbx-oss`
-        env.MBX_REMOTE_NAMESPACE = `norn-oss-${group}`
+        env.MBX_REMOTE_NAMESPACE = mbxNamespaceForGroup(requestedGroup, targets)
         env.MBX_REMOTE_MODE = env.NORN_MBX_MODE || "read-only"
         env.MBX_REMOTE_S3_ENDPOINT = env.NORN_MBX_ENDPOINT!
         env.MBX_REMOTE_S3_REGION = "auto"
@@ -208,7 +273,6 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
         env.AWS_EC2_METADATA_DISABLED = "true"
       }
       env.MBX_TARGET_VIEWS = "false"
-      delete env.CARGO_INCREMENTAL
       env.MBX_GC_MIN_FREE_SIZE = "4GiB"
       const cacheLimit =
         profile === "warm" ? "24GiB" : group === "native-1" ? "12GiB" : group === "checks" ? "16GiB" : "20GiB"
@@ -217,10 +281,7 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
       env.MBX_DISPLAY = "plain"
       env.MBX_SUMMARY = "short"
       if (env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS) {
-        const cleaned = env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
-          .replaceAll("-C linker-features=-lld", "")
-          .replaceAll("-C link-arg=-fuse-ld=mold", "")
-          .trim()
+        const cleaned = stripMbxIncompatibleRustflags(env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS)
         if (cleaned) {
           env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = cleaned
         } else {
@@ -230,10 +291,11 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
       yield* runChecked(["mbx", "setup", "--yes"], { cwd: root, env })
       const mbxShimDir = join(mbxDataDir, "bin")
       if (isExecutableFile(join(mbxShimDir, "cargo"))) {
+        mbxActive = true
         env.PATH = `${mbxShimDir}:${env.PATH ?? ""}`
         env.CARGO = join(mbxShimDir, "cargo")
         env.CARGO_PROFILE_TEST_LTO = env.CARGO_PROFILE_TEST_LTO || "off"
-        env.MBX_SHARED_INCREMENTAL = env.MBX_SHARED_INCREMENTAL || "true"
+        env.MBX_SHARED_INCREMENTAL = env.MBX_SHARED_INCREMENTAL || "false"
         if (mbxHasRemote) {
           yield* writeLine(
             `::notice title=mbx remote cache::enabled (mode=${env.MBX_REMOTE_MODE}, namespace=${env.MBX_REMOTE_NAMESPACE})`,
@@ -246,7 +308,8 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
 
     const runMoon = (moonArgs: readonly string[]): Effect.Effect<number, AppError> => {
       const needsReports = Boolean(
-        env.GITHUB_STEP_SUMMARY && (group === "checks" || group === "native-1" || group === "native-2"),
+        (env.GITHUB_STEP_SUMMARY || mbxActive) &&
+          (group === "checks" || group === "native-1" || group === "native-2" || group === "native-aux"),
       )
       const execute = (reportsDir: string | undefined): Effect.Effect<number, AppError> =>
         Effect.gen(function* () {
@@ -257,9 +320,37 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
             delete passEnv.NORN_CI_MBX_REPORTS
           }
           const code =
-            requestedGroup === "checks-lint" && Boolean(env.GITHUB_ACTIONS)
+            (requestedGroup === "checks-lint" || requestedGroup === "checks-clippy") && Boolean(env.GITHUB_ACTIONS)
               ? yield* runMoonWithDiagnostics(moonArgs, root, passEnv)
               : yield* runInherit(["moon", "run", ...moonArgs], { cwd: root, env: passEnv })
+
+          if (mbxActive && reportsDir) {
+            yield* Effect.ignoreCause(
+              Effect.gen(function* () {
+                const sessions = yield* Effect.sync(() => readCompilerSessions(reportsDir))
+                if (mbxHasRemote) {
+                  const warning = yield* Effect.sync(() =>
+                    mbxRemoteCacheWarning(sessions, {
+                      remoteEnabled: true,
+                      ...(env.MBX_REMOTE_MODE ? { remoteMode: env.MBX_REMOTE_MODE } : {}),
+                      ...(env.MBX_REMOTE_NAMESPACE ? { namespace: env.MBX_REMOTE_NAMESPACE } : {}),
+                    }),
+                  )
+                  if (warning) {
+                    yield* writeLine(`::warning title=mbx remote cache degraded::${warning}`)
+                  }
+                }
+                const bypassWarnings = yield* Effect.sync(() =>
+                  mbxBypassWarnings(sessions, {
+                    ...(env.MBX_REMOTE_NAMESPACE ? { namespace: env.MBX_REMOTE_NAMESPACE } : {}),
+                  }),
+                )
+                for (const warning of bypassWarnings) {
+                  yield* writeLine(`::warning title=mbx cache mostly bypassed::${warning}`)
+                }
+              }),
+            )
+          }
 
           const summaryPath = env.GITHUB_STEP_SUMMARY
           if (summaryPath && existsSync(join(root, ".moon/cache/runReport.json"))) {
@@ -277,7 +368,33 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
         })
 
       if (needsReports) {
-        return withTempDir("norn-mbx.", dir => execute(dir))
+        return Effect.gen(function* () {
+          const base = defaultTempRoot(env)
+          const dirRes = yield* Effect.result(
+            Effect.try({
+              try: () => {
+                mkdirSync(base, { recursive: true })
+                return mkdtempSync(join(base, "norn-mbx."))
+              },
+              catch: cause => cause,
+            }),
+          )
+          const reportsDir = dirRes._tag === "Success" ? dirRes.success : undefined
+          if (!reportsDir) {
+            yield* Effect.ignoreCause(writeLine("::notice::mbx report directory unavailable"))
+          }
+          return yield* Effect.ensuring(
+            execute(reportsDir),
+            reportsDir
+              ? Effect.ignoreCause(
+                  Effect.try({
+                    try: () => rmSync(reportsDir, { recursive: true, force: true }),
+                    catch: cause => cause,
+                  }),
+                )
+              : Effect.void,
+          )
+        })
       }
       return execute(undefined)
     }

@@ -1,6 +1,7 @@
 import { choice, sessionSources, studioModule, type Applet, type ShellSpace } from "./navigation.ts"
 import { connectorGateway } from "./connectors.ts"
 import { workspace, type ShellReads } from "./dashboard.ts"
+import { projectMembership, unknownMembership } from "./membership.ts"
 import { admittedCatalog, collection, installedObjects, projectMaps, projectOntology } from "./objects.ts"
 
 type Send = Parameters<typeof workspace>[0]
@@ -8,7 +9,7 @@ export type StudioReads = Readonly<Pick<ShellReads, "flows">>
 const unsupportedReads: StudioReads = { flows: false }
 const record = (value:unknown): value is Record<string,unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 
-export class StudioUnavailable extends Error {
+class StudioUnavailable extends Error {
   readonly reason: "studio.signed_out" | "studio.source_unavailable"
   readonly source: string
   readonly status: number
@@ -96,6 +97,7 @@ export async function installedStudio(
     pin:scope.pin,requested,home,pins:menu.pins,pages:menu.pages,
     spaces:menu.space ? [choice(definition.label,definition.icon,definition.tone,definition.short,definition.id)] : [],
     types:source === "ontology" ? projectOntology(artifacts).types : [],
+    membership:source === "ontology" ? projectMembership(artifacts) : unknownMembership,
     datasets:source === "workspaceMaps" ? projectMaps(artifacts) : [],
   }
 }

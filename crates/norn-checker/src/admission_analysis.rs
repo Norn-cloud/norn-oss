@@ -1,3 +1,4 @@
+mod ontology_lint;
 mod structural;
 
 use std::borrow::Borrow;
@@ -8,15 +9,23 @@ use serde_json::{Value, json};
 
 use crate::entity_scopes::{ScopedViews, scope_key};
 
-fn analyze<A: Borrow<ArtifactEnvelope>>(candidates: &[A], base: &[A], pool: &[A]) -> Value {
-    let (anchoring, structural) = entity_reports(candidates, base, pool);
+fn analyze<A: Borrow<ArtifactEnvelope>>(
+    candidates: &[A],
+    base: &[A],
+    pool: &[A],
+    setting_dates: &[Value],
+    listed_pairs: Option<&mut usize>,
+) -> Value {
+    let (anchoring, structural, ontology_lint) =
+        entity_reports(candidates, base, pool, listed_pairs);
     json!({
         "redTeam": crate::red_team::analyze_red_team(pool.iter().map(Borrow::borrow)).to_json_value(),
         "anchoring": anchoring,
         "structural":structural,
         "governance": {"status": "no_declared_facts"},
         "dependencyMarkings": crate::markings::dependency_markings(pool),
-        "ontologyLint": {"format":"norn-checker/ontology-lint@1","count":0,"findings":[]},
+        "ontologyLint": ontology_lint,
+        "settingDates": {"count": setting_dates.len(), "findings": setting_dates},
         "derivedChecks": []
     })
 }
@@ -33,18 +42,14 @@ fn entity_reports<A: Borrow<ArtifactEnvelope>>(
     candidates: &[A],
     base: &[A],
     pool: &[A],
-) -> (Value, Value) {
+    listed_pairs: Option<&mut usize>,
+) -> (Value, Value, Value) {
     let mut ancestry = Ancestry::default();
     let mut index = structural::Sources::default();
+    let mut lint = ontology_lint::Lint::default();
     let mut definitions = BTreeMap::new();
-    let base_ids: BTreeSet<_> = base
-        .iter()
-        .map(|artifact| artifact.borrow().artifact_id.as_str())
-        .collect();
-    let candidate_ids: BTreeSet<_> = candidates
-        .iter()
-        .map(|artifact| artifact.borrow().artifact_id.as_str())
-        .collect();
+    let base_ids = artifact_ids(base);
+    let candidate_ids = artifact_ids(candidates);
     for artifact in pool.iter().map(Borrow::<ArtifactEnvelope>::borrow) {
         let ArtifactPayload::Entity(payload) = &artifact.payload else {
             continue;
@@ -93,6 +98,7 @@ fn entity_reports<A: Borrow<ArtifactEnvelope>>(
                     ancestry.parents.insert(name.clone(), parents);
                 }
                 if !is_base && candidate_ids.contains(artifact.artifact_id.as_str()) {
+                    lint.observe(&artifact.artifact_id, &root.object_type);
                     ancestry
                         .candidates
                         .push((artifact.artifact_id.clone(), name));
@@ -125,14 +131,27 @@ fn entity_reports<A: Borrow<ArtifactEnvelope>>(
         }
     }
 
-    (complete_anchoring_report(ancestry), index.report())
+    let ontology_lint = lint.report(&ancestry);
+    (
+        complete_anchoring_report(ancestry),
+        index.report(listed_pairs),
+        ontology_lint,
+    )
 }
 
-fn invalid_entities(reason: &str) -> (Value, Value) {
+fn artifact_ids<A: Borrow<ArtifactEnvelope>>(artifacts: &[A]) -> BTreeSet<&str> {
+    artifacts
+        .iter()
+        .map(|artifact| artifact.borrow().artifact_id.as_str())
+        .collect()
+}
+
+fn invalid_entities(reason: &str) -> (Value, Value, Value) {
     (
         json!({"format":"norn-checker/anchoring@1","status":"unavailable",
         "error":reason,"count":0,"findings":[]}),
         structural::unavailable(reason),
+        ontology_lint::findings_report(&[]),
     )
 }
 
@@ -191,10 +210,16 @@ fn is_synthesized_stub(extensions: Option<&norn_ir::JsonObject>) -> bool {
 }
 
 #[must_use]
+pub fn lacks_waiver(pair: &Value) -> bool {
+    structural::lacks_waiver(pair)
+}
+
+#[must_use]
 pub fn scope_reports(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
     registry: &BTreeSet<PropertyTypeName>,
+    mut listed_pairs: Option<usize>,
 ) -> Vec<Value> {
     let roots = if artifacts.is_empty() {
         base
@@ -203,18 +228,21 @@ pub fn scope_reports(
     };
     if roots.is_empty() {
         return vec![
-            json!({"scope": norn_ir::ScopeRef::default(), "checks":analyze::<ArtifactEnvelope>(&[],&[],&[])}),
+            json!({"scope": norn_ir::ScopeRef::default(), "checks":analyze::<ArtifactEnvelope>(&[], &[], &[], &[], listed_pairs.as_mut())}),
         ];
     }
     let views = ScopedViews::new(artifacts, base, registry);
     let representatives: BTreeMap<_, _> = roots.iter().map(|a| (scope_key(&a.scope), a)).collect();
+    let all: Vec<_> = base.iter().chain(artifacts).collect();
+    let mut setting_dates = crate::setting_dates::findings(&all);
     representatives
         .into_values()
         .map(|artifact| {
             let view = views.known(artifact);
+            let setting_dates = std::mem::take(&mut setting_dates);
             json!({
                 "scope": artifact.scope,
-                "checks": analyze(view.candidates(), view.installed(), view.pool()),
+                "checks": analyze(view.candidates(), view.installed(), view.pool(), &setting_dates, listed_pairs.as_mut()),
             })
         })
         .collect()
@@ -294,7 +322,7 @@ mod tests {
             }),
         );
         let mut suite = [extension, first, other];
-        let report = |items: &[ArtifactEnvelope]| entity_reports(items, &[], items).1;
+        let report = |items: &[ArtifactEnvelope]| entity_reports(items, &[], items, None).1;
         let result = report(&suite);
         assert_eq!(
             result["nonTrivialDuplicates"][0]["kind"], "candidate_exact",
@@ -344,9 +372,9 @@ mod tests {
         for width in [32, 64] {
             let copy = make("stock.Copy", &["a", "b", "c"], width);
             let mut rows = [extension.clone(), original.clone(), copy];
-            let report = entity_reports(&rows, &[], &rows).1;
+            let report = entity_reports(&rows, &[], &rows, None).1;
             rows.reverse();
-            assert_eq!(entity_reports(&rows, &[], &rows).1, report);
+            assert_eq!(entity_reports(&rows, &[], &rows, None).1, report);
             assert_eq!(report["status"], "complete");
             let pairs = &report["nonTrivialDuplicates"];
             if width == 32 {
@@ -360,7 +388,7 @@ mod tests {
 
     #[test]
     fn empty_project_has_a_completed_object_check_but_disjoint_scopes_do_not_compare() {
-        let reports = super::scope_reports(&[], &[], &std::collections::BTreeSet::new());
+        let reports = super::scope_reports(&[], &[], &std::collections::BTreeSet::new(), None);
         assert_eq!(reports[0]["checks"]["structural"]["status"], "complete");
         assert_eq!(
             reports[0]["checks"]["structural"]["nonTrivialDuplicates"],
@@ -383,6 +411,7 @@ mod tests {
             &[],
             &[left.clone(), right.clone()],
             &std::collections::BTreeSet::new(),
+            None,
         );
         assert_eq!(base_only.len(), 2);
         for entity in [&left, &right] {
@@ -392,7 +421,12 @@ mod tests {
                     .any(|entry| entry["scope"] == json!(entity.scope))
             );
         }
-        let reports = super::scope_reports(&[left, right], &[], &std::collections::BTreeSet::new());
+        let reports = super::scope_reports(
+            &[left, right],
+            &[],
+            &std::collections::BTreeSet::new(),
+            None,
+        );
         assert_eq!(reports.len(), 2);
         for report in reports {
             assert_eq!(
@@ -428,7 +462,7 @@ mod tests {
         let mut pool = base.to_vec();
         pool.extend(candidates.iter().cloned());
 
-        let (report, _) = entity_reports(&candidates, &base, &pool);
+        let (report, ..) = entity_reports(&candidates, &base, &pool, None);
         assert_eq!(report["status"], "complete");
         assert_eq!(report["count"], 3);
         assert_eq!(
@@ -443,6 +477,120 @@ mod tests {
             report["findings"][2]["artifactId"],
             "sample.Unanchored.entity"
         );
+    }
+
+    fn shaped(name: &str, anchor: &str, ids: &[&str], waiver: Option<&str>) -> ArtifactEnvelope {
+        let properties: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"id":id,"type":{"kind":"text"}}))
+            .collect();
+        let mut definition = json!({"name":name,"implements":[anchor],"properties":properties});
+        if let Some(reason) = waiver {
+            definition["distinctFrom"] = json!([{"target":"lab.Other","reason":reason}]);
+        }
+        artifact(
+            &format!("{name}.entity"),
+            name,
+            &json!({"entityVersion":"2.0","objectType":definition}),
+        )
+    }
+
+    fn lint_codes(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<String> {
+        let mut pool = base.to_vec();
+        pool.extend(candidates.iter().cloned());
+        let (.., report) = entity_reports(candidates, base, &pool, None);
+        pool.reverse();
+        assert_eq!(entity_reports(candidates, base, &pool, None).2, report);
+        let findings = report["findings"].as_array().expect("lint findings");
+        assert_eq!(report["count"], findings.len());
+        findings
+            .iter()
+            .map(|item| {
+                assert_eq!(item["severity"], "warning", "{item}");
+                item["code"].as_str().expect("lint code").to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn anchor_collapse_needs_three_distinct_shapes_on_three_quarters_of_bare_process() {
+        let base = [
+            interface("core.Process", &[], false),
+            interface("core.Agent", &[], false),
+            interface("core.Resource", &[], false),
+            interface("steps.Stage", &["core.Process"], false),
+            interface("canon.Catalog", &[], false),
+        ];
+        for collapsed in 0..=6_usize {
+            for others in 0..=3_usize {
+                for (anchor, distinct) in [
+                    ("core.Process", true),
+                    ("core.Process", false),
+                    ("steps.Stage", true),
+                    ("canon.Catalog", true),
+                    ("core.Agent", true),
+                ] {
+                    let mut candidates = Vec::new();
+                    for index in 0..collapsed {
+                        let field = if distinct {
+                            format!("field{index}")
+                        } else {
+                            "field".to_owned()
+                        };
+                        let name = format!("lab.Item{index}");
+                        candidates.push(shaped(&name, anchor, &[&field], None));
+                    }
+                    for index in 0..others {
+                        let name = format!("lab.Other{index}");
+                        candidates.push(shaped(&name, "core.Resource", &["field"], None));
+                    }
+                    let total = collapsed.saturating_add(others);
+                    let expected = anchor == "core.Process"
+                        && distinct
+                        && collapsed >= 3
+                        && collapsed.saturating_mul(4) >= total.saturating_mul(3);
+                    let codes = lint_codes(&candidates, &base);
+                    assert_eq!(
+                        codes,
+                        vec!["anchoring.domain.anchor_collapse"; usize::from(expected)],
+                        "{collapsed} {others} {anchor} {distinct}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_waiver_reason_must_name_a_concrete_difference() {
+        let base = [interface("core.Process", &[], false)];
+        for (reason, thin) in [
+            ("separate", true),
+            ("custom", true),
+            ("owner differs", true),
+            ("s e p a r a t e   o w n e r", true),
+            (
+                "a completely separate and different custom object type",
+                true,
+            ),
+            ("This object is not a duplicate", true),
+            ("These are separate business objects", true),
+            ("TODO explain the difference later", true),
+            ("aaaaaaaaaaaaaaaaaaaa", true),
+            ("aaaaaaaaaaaa bbbbbbbbbbbb", true),
+            ("retention retention retention", true),
+            ("مختلف ومنفصل تماما عن الاخر", true),
+            ("مختلف ومنفصل تمامًا عن الآخر", true),
+            ("Owners and retention rules differ.", false),
+            ("Independently governed", false),
+            ("سجلات تخضع لجهة رقابية مستقلة", false),
+        ] {
+            let candidate = shaped("lab.Item", "core.Process", &["field"], Some(reason));
+            assert_eq!(
+                lint_codes(&[candidate], &base),
+                vec!["anchoring.domain.thin_waiver"; usize::from(thin)],
+                "{reason}"
+            );
+        }
     }
 
     #[test]
@@ -468,7 +616,10 @@ mod tests {
         let candidates = [child];
         let mut pool = base.to_vec();
         pool.extend(candidates.iter().cloned());
-        assert_eq!(entity_reports(&candidates, &base, &pool).0["count"], 1);
+        assert_eq!(
+            entity_reports(&candidates, &base, &pool, None).0["count"],
+            1
+        );
 
         let mut other = interface("core.Party", &[], true);
         other.version = "2.0.0".into();
@@ -476,7 +627,7 @@ mod tests {
         conflicting.push(other.clone());
         pool.push(other);
         assert_eq!(
-            entity_reports(&candidates, &conflicting, &pool).0["status"],
+            entity_reports(&candidates, &conflicting, &pool, None).0["status"],
             "unavailable"
         );
     }
@@ -498,7 +649,7 @@ mod tests {
         let mut pool = base.to_vec();
         pool.extend(candidates.iter().cloned());
 
-        let (report, _) = entity_reports(&candidates, &base, &pool);
+        let (report, ..) = entity_reports(&candidates, &base, &pool, None);
         assert_eq!(report["count"], 1);
         assert_eq!(report["findings"][0]["artifactId"], "sample.Asset.entity");
     }

@@ -260,6 +260,47 @@ fn signed_evidence_is_named_minimal_and_cannot_be_used_as_a_member() -> Test {
     assert_eq!(audit["activities"][0]["operation"], "refused");
     assert_eq!(audit["activities"][3]["operation"], "evidenceRead");
     assert_eq!(audit["activities"][4]["personId"], "sponsor");
+    let entry = |id: &str, reference: &str| {
+        json!({
+            "ids":{"entry":id},"input":{"reference":reference,"note":"never-disclose"},
+            "idempotencyKey":id
+        })
+    };
+    let insert = "/v2/actions/archive.insert";
+    f.call(&owner, insert, Some(&entry("entry-2", "user:u1")), 200)?;
+    let declare = |version: &str, expected: u64, free: &[&str]| {
+        json!({"expectedVersion":expected,"artifacts":[{
+            "irVersion":"0.1","artifactId":"archive.members.membership","kind":"membership",
+            "namespace":"archive","name":"members","version":version,"lifecycle":"draft",
+            "dependencies":[],"scope":{"orgId":"org_demo","environmentId":"staging"},
+            "provenance":{"source":"authoring_sdk"},"payload":{
+                "membershipVersion":"0.1","objectType":"archive.Record","subject":"reference",
+                "status":"reference","active":["user:u1"],"timezone":"UTC",
+                "keepers":{"property":"reference","anyOf":["user:u1"]},"withoutRecord":free
+            }
+        }]})
+    };
+    let apply = "/v1/cell/definitions:apply";
+    f.call(&owner, apply, Some(&declare("1.0.0", 2, &[])), 200)?;
+    let mut colleague = owner.clone();
+    colleague["sub"] = json!("u2");
+    colleague["norn"]["accountablePerson"] = json!("colleague");
+    let revoke =
+        json!({"operation":"revokeEngagement","firmId":"reviewers","engagementId":"december"});
+    for (claims, path, body) in [
+        (&colleague, AUDIT, None),
+        (&colleague, GRANTS, Some(&revoke)),
+        (&guest, ACCESS, None),
+        (&guest, READ, Some(&scope)),
+    ] {
+        let told = f.call(claims, path, body, 403)?;
+        assert_eq!(told["code"], "authz.no_active_access", "{path}");
+    }
+    let both = ["user:u2", "guest:visitor"];
+    f.call(&owner, apply, Some(&declare("1.0.1", 3, &both)), 200)?;
+    f.call(&guest, ACCESS, None, 200)?;
+    f.call(&colleague, GRANTS, Some(&revoke), 200)?;
+    f.call(&guest, ACCESS, None, 403)?;
     Ok(())
 }
 

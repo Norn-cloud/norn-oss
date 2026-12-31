@@ -214,6 +214,11 @@ pub struct ActionDef {
 
 impl ActionDef {
     #[must_use]
+    pub const fn has_confidential_outcome(&self) -> bool {
+        self.confidential_outcome.is_some()
+    }
+
+    #[must_use]
     pub fn unsupported_wasm_clause(&self) -> Option<&'static str> {
         let has_link_hops = self
             .writes

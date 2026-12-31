@@ -183,6 +183,16 @@ impl<'a> ScopedViews<'a> {
         })
     }
 
+    pub(crate) fn every(&self) -> Vec<&ScopedView<'a>> {
+        let mut seen = BTreeSet::new();
+        self.artifacts
+            .iter()
+            .chain(self.base)
+            .filter(|artifact| seen.insert(scope_key(&artifact.scope)))
+            .filter_map(|artifact| self.get(artifact))
+            .collect()
+    }
+
     #[allow(
         clippy::expect_used,
         reason = "admission only visits consumers in its inputs"

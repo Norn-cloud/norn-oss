@@ -307,6 +307,7 @@ fn review<E: SqlEngine>(
         host.authorizer.as_ref(),
         host.scope(),
         Some(&retained.policy),
+        None,
     );
     let shown_evidence = FactRef::new(
         request.evidence.object_type.as_str(),

@@ -42,6 +42,7 @@ pub enum ArtifactKind {
     DefinedConcept,
     Labels,
     Model,
+    Membership,
 }
 
 #[cfg_attr(
@@ -68,6 +69,7 @@ verus! {
             | ArtifactKind::DefinedConcept
             | ArtifactKind::Labels
             | ArtifactKind::Model
+            | ArtifactKind::Membership
             | ArtifactKind::Relation
             | ArtifactKind::Action
             | ArtifactKind::Rule
@@ -167,7 +169,8 @@ pub const fn direct_artifact_write_allowed(
         | ArtifactKind::Law
         | ArtifactKind::DefinedConcept
         | ArtifactKind::Labels
-        | ArtifactKind::Model => true,
+        | ArtifactKind::Model
+        | ArtifactKind::Membership => true,
         ArtifactKind::SourceSchema => false,
     };
     let grants_runtime_authority = match *lifecycle {

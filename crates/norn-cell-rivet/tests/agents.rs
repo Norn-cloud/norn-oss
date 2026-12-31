@@ -1,7 +1,6 @@
 #![doc = module_path!()]
 
-mod signed;
-
+use crate::signed;
 use http::{HeaderMap, Method};
 use norn_api::LocalActor;
 use norn_api::scope::CellScope;
@@ -206,6 +205,9 @@ fn proposals_preserve_attribution_and_bind_scope_room_fork_and_content() -> Resu
 
 #[tokio::test]
 async fn agent_routes_require_a_scoped_signed_caller() -> anyhow::Result<()> {
+    if signed::ran_in_child()? {
+        return Ok(());
+    }
     let services = StorageServices {
         agents: true,
         ..StorageServices::default()

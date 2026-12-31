@@ -1,6 +1,7 @@
 import { join } from "node:path"
 import {
   type AppError,
+  type EnvMap,
   Effect,
   currentEnv,
   currentProcess,
@@ -9,7 +10,7 @@ import {
   runInheritChecked,
   runMain,
 } from "./lib/runtime.ts"
-import { defaultCargoTargetDir, interopImporterCommand } from "./task-env.ts"
+import { defaultCargoTargetDir, defaultInteropCacheDir, interopImporterCommand } from "./task-env.ts"
 
 export function runFixtures(argv: readonly string[]): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
@@ -18,10 +19,12 @@ export function runFixtures(argv: readonly string[]): Effect.Effect<number, AppE
     const baseEnv = currentEnv()
     const fixtureDir =
       baseEnv.NORN_UPSTREAM_FIXTURE_DIR || join(defaultTempRoot(baseEnv), "norn-upstream-fixtures")
-    const env = {
+    const cacheDir = defaultInteropCacheDir(baseEnv)
+    const env: EnvMap = {
       ...baseEnv,
       CARGO_TARGET_DIR: defaultCargoTargetDir(cwd, baseEnv),
       NORN_UPSTREAM_FIXTURE_DIR: fixtureDir,
+      ...(cacheDir !== undefined ? { NORN_INTEROP_CACHE: cacheDir } : {}),
     }
     yield* ensureDir(fixtureDir)
     if (mode !== "--core-only") {

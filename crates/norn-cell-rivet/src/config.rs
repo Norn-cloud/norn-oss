@@ -4,7 +4,10 @@ use norn_api::http_server::{HOST_AUDIENCE, JwksVerifier, PrincipalResolver, Stat
 use norn_api::scope::CellScope;
 
 #[doc = "`pub const RIVETKIT_VERSION: &str`"]
-pub const RIVETKIT_VERSION: &str = "3.1.1";
+pub const RIVETKIT_VERSION: &str = "3.1.6";
+
+#[doc = "`pub const RIVETKIT_FORMAT: u32`"]
+pub const RIVETKIT_FORMAT: u32 = 2;
 
 #[doc = "`pub const DEFAULT_GLOBAL_INGRESS_BYTES: usize`"]
 pub const DEFAULT_GLOBAL_INGRESS_BYTES: usize = 64 * 1024 * 1024;
@@ -20,15 +23,21 @@ pub const MAX_PENDING_PER_ACTOR: usize = 64;
 pub struct RivetkitRelease {
     #[doc = "`pub rivetkit: &'static str`"]
     pub rivetkit: &'static str,
-    #[doc = "`pub from_storage: u32`"]
-    pub from_storage: u32,
+    #[doc = "`pub format: u32`"]
+    pub format: u32,
 }
 
 #[doc = "`pub const RIVETKIT_CHANNEL: &[RivetkitRelease]`"]
-pub const RIVETKIT_CHANNEL: &[RivetkitRelease] = &[RivetkitRelease {
-    rivetkit: "3.1.1",
-    from_storage: 4,
-}];
+pub const RIVETKIT_CHANNEL: &[RivetkitRelease] = &[
+    RivetkitRelease {
+        rivetkit: "3.1.1",
+        format: 1,
+    },
+    RivetkitRelease {
+        rivetkit: "3.1.6",
+        format: 2,
+    },
+];
 
 #[derive(Debug, Clone)]
 #[doc = "`pub struct RivetAuthConfig`"]

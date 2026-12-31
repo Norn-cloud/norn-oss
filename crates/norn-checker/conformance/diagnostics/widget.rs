@@ -71,7 +71,7 @@ decls! {
     "widget.tier2.unwaived", T3, Error, "widget Tier-2 escape hatch is unwaived or duplicates a standard Tier-1 trait template: {detail}", "0.2.0";
     "widget.validation.invalid_payload", T2, Error, "WidgetIR payload is invalid at {path}: {detail}", "0.1.0";
     "widget.validation.missing_dependency", T2, Error, "widget references '{artifactId}' without declaring it as a dependency", "0.1.0";
-    "widget.validation.ring1_required", T2, Error, "widget artifacts require Ring-1 norn-ui-checker validation and cannot be admitted by Ring-0 norn-checker alone", "0.2.0";
+    "widget.validation.ring1_required", T2, Error, "widget artifacts are not admitted by norn-checker", "0.2.0";
     "widget.validation.unsafe_action_binding", T2, Error, "action binding must target a Norn action or process command, not a raw mutation", "0.1.0";
     "widget.view.behavior_unfit", T2, Error, "a node carries an accessibility behaviour its component cannot have, or lists one twice: {detail}", "0.2.0";
     "widget.view.subject_mismatch", T2, Error, "a page view's kind cannot present its subject: {detail}", "0.2.0";

@@ -1,5 +1,7 @@
+import { deepStrictEqual, notStrictEqual, strictEqual } from "node:assert/strict"
 import { expect, test } from "bun:test"
-import type { SocketLike } from "@norn/sdk/legacy/live"
+import type { SocketLike } from "@norn/sdk/live"
+import { Arbitrary, Effect, between, checkProperty, literals, oneOf } from "../../../tools/norn-ts/test/property.ts"
 import { followStudio, scheduleWake, triage, visibleTriage, type StudioUpdate, type Triage } from "../exact/studio-live-stream.ts"
 import { disclosedActivity, overdueActions, searchDirectory, studioEvents } from "../scripts/studio-live-bridge.ts"
 import { directoryLookup, rankedDirectory, type DirectoryRow } from "../exact/lookup.ts"
@@ -75,6 +77,101 @@ test("two live sessions isolate changes, permission loss and late frames", async
   b.socket.emit("message",{type:"access",scope:"one",model:1})
   b.socket.emit("message",{type:"access",scope:"two",model:1})
   expect(b.updates.at(-1)).toEqual({state:"revoked"})
+})
+
+test("published live windows keep their publication-time snapshots regardless of read timing", async () => {
+  type Step =
+    | { kind: "snapshot"; slot: number; version: number }
+    | { kind: "read"; pick: number }
+    | { kind: "behind"; slot: number }
+    | { kind: "close" }
+  const step: Arbitrary.Arbitrary<Step> = oneOf<Step>(
+    Arbitrary.all({ kind: literals(["snapshot"] as const), slot: between(0, 2), version: between(1, 20) }),
+    Arbitrary.all({ kind: literals(["read"] as const), pick: between(0, 15) }),
+    Arbitrary.all({ kind: literals(["behind"] as const), slot: between(0, 2) }),
+    Arbitrary.all({ kind: literals(["close"] as const) }),
+  )
+  const scenario = Arbitrary.all({
+    width: between(2, 3),
+    steps: Arbitrary.array(step, { minLength: 3, maxLength: 16 }),
+  })
+  const reads = [
+    { kind: "room", path: "/v1/objects/chat.Room/r" },
+    { kind: "thread", path: "/v1/objects/chat.Thread/t" },
+    { kind: "page", path: "/v1/views/inbox" },
+  ] as const
+  const fullPaths = reads.map(read => read.path + "?orgId=org&environmentId=dev")
+  await Effect.runPromise(checkProperty(
+    "each published window keeps the snapshots current at publication regardless of when it is read",
+    scenario,
+    ({ width, steps }) => Effect.promise(async () => {
+      const activeReads = reads.slice(0, width)
+      const activePaths = fullPaths.slice(0, width)
+      const sockets: Socket[] = []
+      const live = new Map<string, string>()
+      const published: { update: Extract<StudioUpdate, { state: "current" }>; expected: [string, string][] }[] = []
+      const stream = followStudio({ ...scope, session: "retained" }, activeReads, update => {
+        if (update.state === "current") published.push({ update, expected: Array.from(live.entries()) })
+      }, {
+        origin: "https://studio.example.test",
+        mounted: true,
+        connect() {
+          const socket = new Socket()
+          sockets.push(socket)
+          return socket
+        },
+        delay: () => 5,
+        schedule() {},
+      })
+      await tick()
+      const socket = sockets[0]!
+      socket.emit("open")
+      const subFor = new Map<string, string>()
+      const syncSubs = () => {
+        for (const msg of socket.sent) {
+          if (msg.type === "subscribe" && msg.path) subFor.set(msg.path, msg.id)
+        }
+      }
+      syncSubs()
+      const assertWindow = (entry: { update: Extract<StudioUpdate, { state: "current" }>; expected: [string, string][] }) => {
+        const map = entry.update.answers
+        strictEqual(entry.update.answers, map)
+        deepStrictEqual(
+          Array.from(map.entries()).map(([path, snap]) => [path, snap.digest]),
+          entry.expected,
+        )
+      }
+      let closed = false
+      let seq = 0
+      for (const action of steps) {
+        if (action.kind === "snapshot") {
+          const path = activePaths[action.slot % width]!
+          const id = subFor.get(path)!
+          const digest = `d${seq++}-v${action.version}`
+          if (!closed) live.set(path, digest)
+          socket.snapshot(id, digest)
+        } else if (action.kind === "behind") {
+          const path = activePaths[action.slot % width]!
+          const id = subFor.get(path)!
+          if (!closed) live.delete(path)
+          socket.emit("message", { type: "behind", id, since: seq })
+          syncSubs()
+        } else if (action.kind === "close") {
+          closed = true
+          live.clear()
+          stream.close()
+        } else if (published.length > 0) {
+          assertWindow(published[action.pick % published.length]!)
+        }
+      }
+      stream.close()
+      for (let i = 0; i < published.length; i++) {
+        assertWindow(published[i]!)
+        if (i > 0) notStrictEqual(published[i]!.update.answers, published[i - 1]!.update.answers)
+      }
+    }),
+    { runs: 100, seed: 20261228 },
+  ))
 })
 
 test("reconnect, broken chains and behind replace only the requested subscription", async () => {

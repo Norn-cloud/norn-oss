@@ -1,0 +1,1696 @@
+{
+  "matchers": {
+    "crates/norn-skeleton-guard/src/assurance/callers.rs": 1,
+    "crates/norn-skeleton-guard/src/assurance/domains/surface.rs": 3,
+    "crates/norn-skeleton-guard/src/assurance/effects.rs": 1,
+    "crates/norn-skeleton-guard/src/assurance/mediation.rs": 1,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring.rs": 4,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/actor.rs": 2,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/canonical_key.rs": 2,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/capacity.rs": 2,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/catalog.rs": 5,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/catalog/counters.rs": 2,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/disclosure.rs": 1,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/flow.rs": 1,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/flow/catalog.rs": 1,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/frontier.rs": 1,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/projection.rs": 1,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/quantity.rs": 1,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/ranks.rs": 1,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/read.rs": 1,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay.rs": 2,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/preflight.rs": 2,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/publication.rs": 2,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/sources.rs": 1,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/search.rs": 14,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/storage.rs": 4,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/versions.rs": 2,
+    "crates/norn-skeleton-guard/src/assurance/production.rs": 1,
+    "crates/norn-skeleton-guard/src/ast_guards.rs": 1,
+    "crates/norn-skeleton-guard/src/ci/modules.rs": 1,
+    "crates/norn-skeleton-guard/src/comments.rs": 1,
+    "crates/norn-skeleton-guard/src/laws.rs": 1,
+    "crates/norn-skeleton-guard/src/lib.rs": 1,
+    "crates/norn-skeleton-guard/src/proofs/obligations.rs": 1,
+    "crates/norn-skeleton-guard/src/proofs/surface.rs": 1,
+    "crates/norn-skeleton-guard/src/route_authz.rs": 1,
+    "crates/norn-skeleton-guard/src/soundness_guards.rs": 10,
+    "crates/norn-skeleton-guard/src/soundness_guards/version_contract.rs": 0
+  },
+  "python": [
+    "scripts/ci/source_comments.py",
+    "scripts/tools/install-exact.py",
+    "scripts/tools/media-extract/media.py",
+    "scripts/tools/test_install_exact.py",
+    "sdks/python/examples/explore_cell.py",
+    "sdks/python/models/e2e_apply.py",
+    "sdks/python/models/e2e_promotion.py",
+    "sdks/python/models/norn_models/__init__.py",
+    "sdks/python/prepare.py",
+    "sdks/python/regression/check_regression.py",
+    "sdks/python/regression/e2e_check.py",
+    "sdks/python/regression/norn_regression/__init__.py",
+    "sdks/python/regression/norn_regression/cell.py",
+    "sdks/python/regression/norn_regression/evaluator_cli.py",
+    "sdks/python/regression/norn_regression/receipt.py",
+    "sdks/python/regression/norn_regression/suite.py",
+    "sdks/python/regression/norn_regression/worker.py",
+    "sdks/python/regression/seed.py",
+    "sdks/python/regression/synthetic.py",
+    "sdks/python/regression/test_receipt.py",
+    "sdks/python/regression/test_suite.py",
+    "verification/assurance/audit.py",
+    "verification/assurance/libraries.py",
+    "verification/assurance/modules.py",
+    "verification/assurance/snapshot.py",
+    "verification/assurance/upstream.py",
+    "verification/engine/controls.py",
+    "verification/engine/impact.py",
+    "verification/engine/providers.py",
+    "verification/engine/replay_keys.py",
+    "verification/engine/report.py",
+    "verification/engine/test_controls.py"
+  ],
+  "suppressions": {
+    "clippy::arithmetic_side_effects": {
+      "crates/norn-api/src/object_query.rs": 2,
+      "crates/norn-api/src/principal_tests.rs": 1,
+      "crates/norn-api/tests/catalog_counts.rs": 1,
+      "crates/norn-api/tests/live_updates.rs": 1,
+      "crates/norn-cell/tests/recovery.rs": 1,
+      "crates/norn-checker/src/exact_rational.rs": 1,
+      "crates/norn-checker/src/inheritance/tests.rs": 1,
+      "crates/norn-checker/tests/carried_markings.rs": 1,
+      "crates/norn-checker/tests/quantity_ledger_properties.rs": 1,
+      "crates/norn-core/src/scaled_alignment.rs": 5,
+      "crates/norn-core/src/scaled_quotient.rs": 4,
+      "crates/norn-core/tests/suites.rs": 3,
+      "crates/norn-datalog/tests/exec.rs": 1,
+      "crates/norn-ir/src/exact_sum.rs": 2,
+      "crates/norn-match/tests/suites.rs": 1,
+      "crates/norn-projections/tests/cedar.rs": 1,
+      "crates/norn-projections/tests/sqlite_ddl.rs": 1,
+      "crates/norn-tests-runtime/examples/cell_measure.rs": 5,
+      "crates/norn-tests-runtime/examples/totals_measure.rs": 1
+    },
+    "clippy::as_conversions": {
+      "crates/norn-core/src/scaled_alignment.rs": 2,
+      "crates/norn-core/src/scaled_quotient.rs": 2,
+      "crates/norn-core/tests/suites.rs": 2,
+      "crates/norn-ir/src/exact_sum.rs": 2,
+      "crates/norn-ir/src/members.rs": 2
+    },
+    "clippy::disallowed_methods": {
+      "crates/norn-api/src/http_server.rs": 1,
+      "crates/norn-cell-rivet/src/actor.rs": 1,
+      "crates/norn-cell-rivet/tests/signed/mod.rs": 1,
+      "crates/norn-cli/src/host_tools.rs": 1,
+      "crates/norn-skeleton-guard/src/baseline_shrink.rs": 2,
+      "crates/norn-skeleton-guard/src/bin/norn_guard.rs": 3,
+      "crates/norn-skeleton-guard/src/bin/norn_guard/local.rs": 3,
+      "crates/norn-skeleton-guard/src/ci/cache.rs": 1,
+      "crates/norn-skeleton-guard/src/ci/public_api_boundary.rs": 1,
+      "crates/norn-skeleton-guard/src/ci/rivetkit_channel.rs": 1,
+      "crates/norn-skeleton-guard/src/ci/zen_tree.rs": 3,
+      "crates/norn-skeleton-guard/src/proofs/tools.rs": 1
+    },
+    "clippy::expect_used": {
+      "crates/norn-api/src/authz.rs": 1,
+      "crates/norn-api/src/contracts.rs": 10,
+      "crates/norn-api/src/issue_routes.rs": 1,
+      "crates/norn-api/src/principal_tests.rs": 1,
+      "crates/norn-api/src/provision.rs": 1,
+      "crates/norn-api/tests/catalog_counts.rs": 1,
+      "crates/norn-api/tests/issues.rs": 1,
+      "crates/norn-api/tests/read_authority.rs": 1,
+      "crates/norn-api/tests/support/action_cell.rs": 1,
+      "crates/norn-api/tests/support/query_support.rs": 1,
+      "crates/norn-api/tests/v2_actions.rs": 1,
+      "crates/norn-authz/src/source_acl.rs": 1,
+      "crates/norn-canonical/src/lib.rs": 1,
+      "crates/norn-canonical/tests/map_order.rs": 1,
+      "crates/norn-cell-rivet/tests/disaggregated_actors.rs": 1,
+      "crates/norn-cell-wasm/tests/support/treasury.rs": 2,
+      "crates/norn-cell/src/lake_store/tests.rs": 1,
+      "crates/norn-cell/src/search/tests.rs": 1,
+      "crates/norn-cell/tests/cell_host.rs": 1,
+      "crates/norn-cell/tests/cell_identity.rs": 1,
+      "crates/norn-cell/tests/common/mod.rs": 1,
+      "crates/norn-cell/tests/exact_values.rs": 1,
+      "crates/norn-cell/tests/fork_reopen.rs": 1,
+      "crates/norn-cell/tests/ledger_export.rs": 1,
+      "crates/norn-cell/tests/markings.rs": 1,
+      "crates/norn-cell/tests/quantity_refusal_boundary.rs": 1,
+      "crates/norn-cell/tests/quantity_reservations.rs": 1,
+      "crates/norn-cell/tests/reactive_query.rs": 1,
+      "crates/norn-cell/tests/read_envelope.rs": 1,
+      "crates/norn-cell/tests/recovery.rs": 1,
+      "crates/norn-cell/tests/restore.rs": 1,
+      "crates/norn-cell/tests/saved_input.rs": 1,
+      "crates/norn-cell/tests/sql_engine.rs": 1,
+      "crates/norn-cell/tests/suites.rs": 1,
+      "crates/norn-cell/tests/transparency.rs": 1,
+      "crates/norn-cell/tests/value_commitments.rs": 1,
+      "crates/norn-checker-wasm/tests/parity.rs": 1,
+      "crates/norn-checker/src/entity_scopes/view.rs": 1,
+      "crates/norn-checker/src/inheritance/tests.rs": 1,
+      "crates/norn-checker/src/property_codec.rs": 1,
+      "crates/norn-checker/tests/carried_markings.rs": 1,
+      "crates/norn-checker/tests/core_units.rs": 1,
+      "crates/norn-checker/tests/incremental.rs": 1,
+      "crates/norn-checker/tests/inherited_rules.rs": 1,
+      "crates/norn-checker/tests/osi_interchange.rs": 1,
+      "crates/norn-checker/tests/quantity_ledger.rs": 1,
+      "crates/norn-checker/tests/quantity_ledger_properties.rs": 1,
+      "crates/norn-checker/tests/support/checker_fixture.rs": 1,
+      "crates/norn-checker/tests/support/ir_fixture.rs": 1,
+      "crates/norn-checker/tests/value_flows.rs": 1,
+      "crates/norn-cli/src/authoring/base_packs.rs": 1,
+      "crates/norn-cli/src/osi_cmd.rs": 1,
+      "crates/norn-core/tests/suites.rs": 3,
+      "crates/norn-datalog/tests/contract.rs": 1,
+      "crates/norn-datalog/tests/exec.rs": 1,
+      "crates/norn-git-lake/src/tests.rs": 1,
+      "crates/norn-ir/tests/osi.rs": 1,
+      "crates/norn-ir/tests/runtime_values.rs": 1,
+      "crates/norn-ir/tests/suites.rs": 1,
+      "crates/norn-kernel/src/action_commit/v2_commit.rs": 1,
+      "crates/norn-kernel/src/normative.rs": 1,
+      "crates/norn-match/tests/suites.rs": 1,
+      "crates/norn-projections/tests/cedar.rs": 1,
+      "crates/norn-projections/tests/lifecycle_diagram.rs": 1,
+      "crates/norn-projections/tests/sqlite_ddl.rs": 1
+    },
+    "clippy::indexing_slicing": {
+      "crates/norn-api/src/authz.rs": 1,
+      "crates/norn-api/src/issue_routes.rs": 1,
+      "crates/norn-api/src/principal_tests.rs": 1,
+      "crates/norn-api/tests/active_person.rs": 1,
+      "crates/norn-api/tests/carried_markings.rs": 1,
+      "crates/norn-api/tests/carried_places.rs": 1,
+      "crates/norn-api/tests/catalog_counts.rs": 1,
+      "crates/norn-api/tests/issues.rs": 1,
+      "crates/norn-api/tests/later_markings.rs": 1,
+      "crates/norn-api/tests/live_updates.rs": 1,
+      "crates/norn-api/tests/opened_reports.rs": 1,
+      "crates/norn-api/tests/optional_links.rs": 1,
+      "crates/norn-api/tests/support/action_cell.rs": 1,
+      "crates/norn-api/tests/support/query_support.rs": 1,
+      "crates/norn-api/tests/v2_actions.rs": 1,
+      "crates/norn-authz/src/source_acl.rs": 1,
+      "crates/norn-cell-rivet/tests/disaggregated_actors.rs": 1,
+      "crates/norn-cell/src/lake_store/tests.rs": 1,
+      "crates/norn-cell/src/search/tests.rs": 1,
+      "crates/norn-cell/tests/cell_host.rs": 1,
+      "crates/norn-cell/tests/cell_identity.rs": 1,
+      "crates/norn-cell/tests/exact_values.rs": 1,
+      "crates/norn-cell/tests/fork_reopen.rs": 1,
+      "crates/norn-cell/tests/ledger_export.rs": 1,
+      "crates/norn-cell/tests/markings.rs": 1,
+      "crates/norn-cell/tests/reactive_query.rs": 1,
+      "crates/norn-cell/tests/read_envelope.rs": 1,
+      "crates/norn-cell/tests/recovery.rs": 1,
+      "crates/norn-cell/tests/restore.rs": 1,
+      "crates/norn-cell/tests/saved_input.rs": 1,
+      "crates/norn-cell/tests/value_commitments.rs": 1,
+      "crates/norn-checker-wasm/tests/parity.rs": 1,
+      "crates/norn-checker/src/inheritance/tests.rs": 1,
+      "crates/norn-checker/tests/carried_markings.rs": 1,
+      "crates/norn-checker/tests/incremental.rs": 1,
+      "crates/norn-checker/tests/inherited_rules.rs": 1,
+      "crates/norn-checker/tests/osi_interchange.rs": 1,
+      "crates/norn-checker/tests/quantity_ledger_properties.rs": 1,
+      "crates/norn-checker/tests/value_flows.rs": 1,
+      "crates/norn-cli/src/osi_cmd.rs": 1,
+      "crates/norn-core/src/tzdb.rs": 1,
+      "crates/norn-core/tests/suites.rs": 4,
+      "crates/norn-datalog/tests/exec.rs": 1,
+      "crates/norn-git-lake/src/tests.rs": 1,
+      "crates/norn-ir/tests/osi.rs": 1,
+      "crates/norn-kernel/src/normative.rs": 1,
+      "crates/norn-match/tests/suites.rs": 1,
+      "crates/norn-mc/tests/suites.rs": 1,
+      "crates/norn-projections/tests/cedar.rs": 1,
+      "crates/norn-projections/tests/lifecycle_diagram.rs": 1,
+      "crates/norn-projections/tests/sqlite_ddl.rs": 1
+    },
+    "clippy::let_underscore_must_use": {
+      "crates/norn-canonical/src/byte_len.rs": 1,
+      "crates/norn-projections/src/cedar.rs": 5,
+      "crates/norn-projections/src/cedar_actions.rs": 1,
+      "crates/norn-projections/src/lifecycle.rs": 4,
+      "crates/norn-projections/src/sqlite_ddl.rs": 1
+    },
+    "clippy::panic": {
+      "crates/norn-api/tests/live_updates.rs": 1,
+      "crates/norn-api/tests/v2_actions.rs": 1,
+      "crates/norn-cell-rivet/tests/disaggregated_actors.rs": 1,
+      "crates/norn-cell/tests/cell_host.rs": 1,
+      "crates/norn-cell/tests/common/mod.rs": 1,
+      "crates/norn-cell/tests/exact_values.rs": 1,
+      "crates/norn-cell/tests/held_texts.rs": 1,
+      "crates/norn-cell/tests/kept_counts.rs": 1,
+      "crates/norn-cell/tests/ledger_export.rs": 1,
+      "crates/norn-cell/tests/markings.rs": 1,
+      "crates/norn-cell/tests/recovery.rs": 1,
+      "crates/norn-cell/tests/restore.rs": 1,
+      "crates/norn-cell/tests/saved_input.rs": 1,
+      "crates/norn-cell/tests/sql_engine.rs": 1,
+      "crates/norn-cell/tests/transparency.rs": 1,
+      "crates/norn-cell/tests/value_commitments.rs": 1,
+      "crates/norn-cell/tests/vopr/scenarios.rs": 1,
+      "crates/norn-checker-wasm/tests/parity.rs": 1,
+      "crates/norn-checker/src/inheritance/tests.rs": 1,
+      "crates/norn-checker/tests/core_units.rs": 1,
+      "crates/norn-checker/tests/support/core_preservation_fixtures.rs": 1,
+      "crates/norn-core/tests/suites.rs": 3,
+      "crates/norn-git-lake/src/tests.rs": 1,
+      "crates/norn-ir/tests/runtime_values.rs": 1,
+      "crates/norn-ir/tests/suites.rs": 1,
+      "crates/norn-match/tests/suites.rs": 1,
+      "crates/norn-mc/tests/suites.rs": 1,
+      "crates/norn-projections/tests/cedar.rs": 1,
+      "crates/norn-projections/tests/sqlite_ddl.rs": 1,
+      "crates/norn-testkit/src/cell_host.rs": 1
+    },
+    "clippy::pedantic": {
+      "crates/norn-checker/tests/quantity_ledger.rs": 1,
+      "crates/norn-checker/tests/quantity_ledger_properties.rs": 1,
+      "crates/norn-ir/src/lib.rs": 1,
+      "crates/norn-ir/tests/artifact_governance.rs": 1
+    },
+    "clippy::unwrap_in_result": {
+      "crates/norn-cell/tests/recovery.rs": 1
+    },
+    "clippy::unwrap_used": {
+      "crates/norn-api/src/declared_reads.rs": 1,
+      "crates/norn-api/src/issue_routes.rs": 1,
+      "crates/norn-api/src/kernel_set/accepted.rs": 1,
+      "crates/norn-api/src/kernel_set/setting_warnings.rs": 1,
+      "crates/norn-api/src/principal_tests.rs": 1,
+      "crates/norn-api/src/provision.rs": 1,
+      "crates/norn-api/src/refusal_disclosure_tests.rs": 1,
+      "crates/norn-api/src/routes.rs": 1,
+      "crates/norn-api/tests/catalog_counts.rs": 1,
+      "crates/norn-api/tests/issues.rs": 1,
+      "crates/norn-api/tests/live_updates.rs": 1,
+      "crates/norn-api/tests/support/action_cell.rs": 1,
+      "crates/norn-api/tests/v2_actions.rs": 1,
+      "crates/norn-authz/src/by_resource.rs": 1,
+      "crates/norn-canonical/src/lib.rs": 1,
+      "crates/norn-cell-rivet/tests/disaggregated_actors.rs": 1,
+      "crates/norn-cell/src/lake_store/tests.rs": 1,
+      "crates/norn-cell/src/search/tests.rs": 1,
+      "crates/norn-checker/src/exact_rational.rs": 1,
+      "crates/norn-checker/src/setting_dates.rs": 1,
+      "crates/norn-cli/src/cell.rs": 1,
+      "crates/norn-cli/src/main.rs": 1,
+      "crates/norn-cli/src/mcp.rs": 1,
+      "crates/norn-core/src/tzdb.rs": 1,
+      "crates/norn-core/tests/suites.rs": 4,
+      "crates/norn-datalog/tests/exec.rs": 1,
+      "crates/norn-git-lake/src/tests.rs": 1,
+      "crates/norn-kernel/tests/outbox_ledger.rs": 1,
+      "crates/norn-match/tests/suites.rs": 1,
+      "crates/norn-mc/tests/suites.rs": 1
+    },
+    "clippy::wildcard_enum_match_arm": {
+      "crates/norn-api/tests/v2_actions.rs": 1,
+      "crates/norn-cell/src/error.rs": 1,
+      "crates/norn-cell/tests/cell_host.rs": 1,
+      "crates/norn-cell/tests/support/governed.rs": 1,
+      "crates/norn-core/tests/suites.rs": 3,
+      "crates/norn-ir/tests/suites.rs": 1,
+      "crates/norn-skeleton-guard/src/lib.rs": 1,
+      "crates/norn-skeleton-guard/src/route_authz.rs": 6,
+      "crates/norn-skeleton-guard/src/soundness_guards.rs": 1
+    }
+  },
+  "tests": {
+    "crates/norn-api/src/actions/timers.rs": [
+      "clock_rollback_retry_floor_never_schedules_before_effective_now",
+      "day_boundary_issuance_replay_restart_and_expiry_across_timezones_and_dst",
+      "day_boundary_stale_delivery_refuses_consumed_cancelled_and_replaced_instances",
+      "day_boundary_timer_preserves_policy_denial_and_retries_after_grant",
+      "native_cell_runtime_executes_due_action_timers_and_reports_next_wake",
+      "non_action_timers_before_batch_limit_do_not_starve_action_timer",
+      "policy_engine_authorizes_permitted_timer_and_denies_forbidden_timer",
+      "run_due_overflow_returns_immediate_continuation_at_effective_now",
+      "same_date_renewal_in_different_timezone_supersedes_old_deadline",
+      "timezone_definition_change_after_issuance_still_delivers_issued_deadline",
+      "typed_commits_decode_cleanly_after_stale_timer_refusal"
+    ],
+    "crates/norn-api/src/actions/v2/interface_laws.rs": [
+      "the_browser_pack_decides_with_inherited_interface_laws"
+    ],
+    "crates/norn-api/src/actions/v2/output.rs": [
+      "only_explicitly_unmarked_properties_survive_both_snapshots"
+    ],
+    "crates/norn-api/src/actions/v2/response.rs": [
+      "value_projection_uses_text_only_for_unrepresentable_amounts"
+    ],
+    "crates/norn-api/src/cell_definitions.rs": [
+      "definitions_change_body_bound_includes_the_limit_only",
+      "each_marking_of_a_field_is_in_one_of_the_two_lists",
+      "incremental_plan_distinguishes_installed_tenant_objects_from_the_receipted_base",
+      "plan_keeps_incomplete_analysis_and_unexplained_waivers_visible",
+      "retained_base_must_resolve_before_submission_can_replace_an_id",
+      "retained_concept_owner_blocks_a_second_definition_on_apply",
+      "version_ranges_hold_each_version_once"
+    ],
+    "crates/norn-api/src/declared_reads.rs": [
+      "legacy_subject_id_attribute_never_overrides_verified_subject"
+    ],
+    "crates/norn-api/src/host/callers_law.rs": [
+      "callers_come_complete_with_the_cell_they_were_read_under"
+    ],
+    "crates/norn-api/src/host/pack_seal.rs": [
+      "hybrid_pack_seal_domain_separation_and_valid_roundtrip",
+      "hybrid_pack_seal_rejects_tampering_and_preserves_v1_compat"
+    ],
+    "crates/norn-api/src/http_server.rs": [
+      "a_shared_token_names_people_as_signed_tokens_do_when_both_are_accepted",
+      "constant_time_eq_handles_equal_differing_and_length_mismatch",
+      "dev_resolver_verifies_token_in_constant_time",
+      "legacy_static_key_actors_cannot_approve_decisions",
+      "oidc_discovery_enforces_https_and_exact_issuer_match",
+      "post_quantum_tls_prefers_x25519_mlkem768",
+      "reveal_never_drops_duplicate_or_non_ascii_version_headers",
+      "static_token_load_verify_and_reload"
+    ],
+    "crates/norn-api/src/issue_routes.rs": [
+      "action_commit_with_issue_report_prefix_and_exact_decimal_does_not_dos",
+      "binds_receipt_server_side_and_keeps_model_hash_separate_from_caller_model",
+      "cross_principal_same_session_id_does_not_leak_or_inflate_non_operator_counts",
+      "deduplicates_retries_and_ranks_by_distinct_affected_sessions",
+      "disclosure_allows_guard_raw_hash_and_fails_closed_on_short_key",
+      "disclosure_enforces_keyed_handles_and_projects_receipt_ids",
+      "enforces_per_principal_sliding_window_rate_limit",
+      "fails_closed_on_unknown_cross_principal_and_cross_tenant_receipts",
+      "refuses_fork_receipt_on_main_cell",
+      "refuses_system_and_self_report_receipts",
+      "rejects_free_text_and_untrusted_metadata_fields"
+    ],
+    "crates/norn-api/src/label_routes.rs": [
+      "refusal_labels_share_the_installed_lexicon_and_its_locale_fallback"
+    ],
+    "crates/norn-api/src/object_routes/activity.rs": [
+      "a_position_reads_back_from_its_text",
+      "the_scan_covers_whole_days_whatever_the_times_within_them",
+      "two_changes_in_one_commit_have_different_positions"
+    ],
+    "crates/norn-api/src/object_routes/lineage.rs": [
+      "a_change_is_compared_only_with_the_256_versions_before_it"
+    ],
+    "crates/norn-api/src/pack_registry.rs": [
+      "pack_key_is_purely_content_addressed_and_respects_serving_bits"
+    ],
+    "crates/norn-api/src/policy.rs": [
+      "an_installed_scope_conflict_fails_closed_with_its_reason",
+      "internal_timer_remains_service_in_action_policy_context",
+      "mandate_claims_must_match_every_dimension",
+      "policy_reads_require_the_mapped_capability",
+      "service_actor_rejects_unverified_identity_attributes",
+      "verified_service_actor_stays_service_in_action_policy_context"
+    ],
+    "crates/norn-api/src/policy_actions.rs": [
+      "a_rule_is_confined_only_by_every_related_read",
+      "every_mix_of_row_conditions_compiles_with_and_without_them"
+    ],
+    "crates/norn-api/src/principal_tests.rs": [
+      "algorithm_agility_supports_es256_and_rejects_alg_none_and_mismatches",
+      "environment_scoped_verifier_requires_matching_env_claim",
+      "subject_id_attribute_is_accepted_as_legacy_data"
+    ],
+    "crates/norn-api/src/privacy.rs": [
+      "empty_marking_map_fails_closed_through_projection_core",
+      "missing_key_and_unknown_marking_fail_closed_while_verified_unmarked_releases",
+      "unknown_lineage_is_never_revealable_even_with_reveal_grant"
+    ],
+    "crates/norn-api/src/provision.rs": [
+      "a_first_setup_names_every_setting_whose_date_cannot_be_read",
+      "admit_submission_enforces_direct_artifact_write_governance"
+    ],
+    "crates/norn-api/src/refusal.rs": [
+      "authored_kernel_refusal_surfaces_copy_while_keeping_disclosure_and_visibility_guards",
+      "declared_unique_conflicts_are_typed_without_storage_details",
+      "unclassified_storage_errors_remain_internal"
+    ],
+    "crates/norn-api/src/route_table.rs": [
+      "definition_changes_have_a_route_specific_http_bound"
+    ],
+    "crates/norn-api/src/routes.rs": [
+      "retained_base_accepts_original_and_refuses_each_individual_change"
+    ],
+    "crates/norn-api/src/runtime/drive/tests.rs": [
+      "another_authorized_reviewer_cannot_release_an_approved_request",
+      "authority_expiring_during_claim_requires_reconciliation_without_a_patch",
+      "failed_condition_unknown_answer_and_revocation_never_duplicate_a_write",
+      "identical_directory_and_file_ids_stay_separate_between_issuers",
+      "invalid_claims_and_headers_stop_before_provider_lookup",
+      "isolated_cell_has_no_generic_guest_or_dev_fallback",
+      "live_policy_controls_marked_rows_dispatch_and_replay",
+      "named_view_inherits_file_and_member_revocation_across_restart",
+      "native_startup_checks_separate_scoped_files_and_listener",
+      "pending_command_rejects_mismatched_dispatch_inputs_before_claim",
+      "recorded_result_needs_current_authority_and_a_matching_new_version_after_restart",
+      "restored_pending_release_keeps_its_source_binding_and_dispatch_fence",
+      "signed_membership_and_delegated_file_authority_are_independent",
+      "the_host_role_and_action_checks_match_the_compiled_grants"
+    ],
+    "crates/norn-api/src/runtime/startup.rs": [
+      "a_name_nobody_declares_is_refused_when_new_and_only_reported_when_stored",
+      "an_installed_rule_on_a_built_in_type_is_ignored_and_reported_but_never_reinstalled",
+      "corrected_definitions_install_while_conflicting_rules_refuse_everything",
+      "law_removal_needs_an_explicit_authorized_recorded_approval",
+      "only_a_declared_role_audits_and_admin_alone_does_not",
+      "setup_plan_and_apply_name_every_setting_whose_date_cannot_be_read"
+    ],
+    "crates/norn-api/src/view_routes/authority.rs": [
+      "installed_scope_must_cover_the_current_cell",
+      "multiple_marking_conditions_are_intersected_by_purpose",
+      "only_a_scoped_read_of_the_views_own_source_matches"
+    ],
+    "crates/norn-api/src/view_routes/pages.rs": [
+      "aggregate_record_and_projected_byte_limits_are_inclusive",
+      "cache_window_and_scan_limit_count_examined_records_even_without_disclosed_rows"
+    ],
+    "crates/norn-api/tests/active_person.rs": [
+      "a_declaration_is_judged_alike_however_the_set_is_split",
+      "a_declaration_is_replaced_by_a_keeper_or_by_the_start_and_keeps_a_keeper",
+      "a_declaration_names_another_type_only_while_a_keeper_stays",
+      "a_declaration_needs_every_type_and_marking_to_be_readable",
+      "a_declaration_reads_no_field_that_a_narrower_type_marks",
+      "a_declaration_reads_no_protected_field",
+      "a_declared_value_is_one_line_without_space_around_it",
+      "a_plan_names_people_only_to_an_auditor_who_reads_their_records",
+      "a_plan_names_the_people_who_lose_access_and_says_when_owners_do",
+      "access_that_ends_during_a_read_never_shows_what_was_saved_with_its_end",
+      "an_account_with_a_record_of_its_own_never_follows_its_responsible_person",
+      "ended_records_change_neither_the_answer_nor_the_number_of_queries",
+      "every_copy_of_a_workspace_opens_to_the_same_people",
+      "no_message_is_answered_after_the_last_day",
+      "only_a_record_in_force_opens_the_workspace",
+      "only_a_record_of_the_declared_type_ends_the_first_setup",
+      "reviewed_evidence_is_no_narrower_record_of_the_declared_type",
+      "reviewed_evidence_never_says_who_has_access"
+    ],
+    "crates/norn-api/tests/catalog_counts.rs": [
+      "lineage_requires_sources_and_compares_proven_neighbors"
+    ],
+    "crates/norn-api/tests/earlier_reads.rs": [
+      "a_new_marking_reads_each_earlier_version_once",
+      "a_plan_after_a_save_looks_at_the_new_records_only",
+      "an_earlier_version_that_cannot_be_read_is_named",
+      "definitions_changed_there_and_back_make_a_plan_stale",
+      "each_earlier_version_is_read_once",
+      "saved_types_are_asked_once_per_root_type"
+    ],
+    "crates/norn-api/tests/issues.rs": [
+      "clusters_ranks_filters_and_enforces_read_visibility_on_issues_endpoints",
+      "disclosure_runtime_fails_closed_on_short_lineage_key",
+      "disclosure_runtime_projects_keyed_handles_and_refuses_self_report_receipt",
+      "issues_routes_enforce_authz_methods_and_route_table",
+      "mcp_projects_report_issue_schema_and_binds_receipt_server_side",
+      "rejects_free_text_unknown_cross_principal_and_cross_tenant_reports"
+    ],
+    "crates/norn-api/tests/later_markings.rs": [
+      "a_diagnosis_lists_the_markings_to_state_again"
+    ],
+    "crates/norn-api/tests/opened_reports.rs": [
+      "every_kind_of_record_opens_alone_with_and_without_a_key"
+    ],
+    "crates/norn-api/tests/optional_created.rs": [
+      "a_new_record_has_to_cover_every_record_the_action_binds",
+      "a_new_record_that_may_get_a_link_counts_the_marking_of_its_type",
+      "a_taken_id_is_answered_from_the_new_values_only",
+      "an_accepted_action_is_saved_for_a_caller_who_may_see_everything",
+      "an_action_with_any_other_part_counts_the_marking_of_the_type"
+    ],
+    "crates/norn-api/tests/optional_effects.rs": [
+      "a_computed_field_brings_the_markings_of_its_sources",
+      "a_confidential_action_keeps_the_markings_of_its_records",
+      "a_link_restated_by_a_subtype_is_the_one_its_records_use",
+      "a_record_of_a_narrower_type_brings_its_own_marking",
+      "each_effect_is_answered_alike_for_a_filled_and_an_empty_link"
+    ],
+    "crates/norn-api/tests/optional_links.rs": [
+      "a_held_marking_follows_the_record_and_the_link",
+      "a_link_is_optional_only_if_every_statement_says_so",
+      "an_empty_link_is_answered_like_a_filled_one",
+      "only_an_optional_link_without_an_entry_counts_as_empty"
+    ],
+    "crates/norn-api/tests/optional_moves.rs": [
+      "a_link_changed_before_a_confidential_save_asks_for_another_try",
+      "a_link_changed_before_the_save_asks_for_another_try",
+      "an_id_in_use_is_answered_alike_for_a_linked_and_an_unlinked_record"
+    ],
+    "crates/norn-api/tests/optional_sources.rs": [
+      "each_step_and_each_pair_of_steps_is_judged_as_marked_now"
+    ],
+    "crates/norn-api/tests/outcome_choice.rs": [
+      "a_closed_result_opens_later_and_a_trial_never_tells_it",
+      "a_closed_result_reads_the_same_everywhere_later",
+      "a_closed_result_stays_closed_when_the_action_changes",
+      "a_lasting_store_refusal_is_kept_as_the_result",
+      "a_result_from_before_another_marking_stays_closed",
+      "a_result_is_told_only_when_asked_for_and_recorded",
+      "a_result_that_cannot_be_opened_is_answered_alike",
+      "a_result_with_two_markings_opens_for_a_holder_of_both",
+      "a_rule_that_reads_other_records_is_not_installed",
+      "a_store_fault_is_no_result_and_a_repeat_can_succeed"
+    ],
+    "crates/norn-api/tests/read_authority.rs": [
+      "a_parent_grant_cannot_expose_an_identity_after_child_revocation",
+      "a_partial_history_shows_hidden_writes_only_through_the_record_version",
+      "committed_reveal_replays_only_with_a_current_grant",
+      "each_grid_row_uses_its_own_current_read_grant",
+      "indexed_and_unindexed_grid_paths_agree_on_quarantine_release_and_snapshots",
+      "missing_and_stale_classification_are_invisible_to_each_object_reader",
+      "object_reads_reject_mismatched_caller_and_row_bindings"
+    ],
+    "crates/norn-api/tests/reveal_expected_version.rs": [
+      "a_new_key_checks_the_version_and_a_used_key_returns_the_first_value",
+      "reveal_accepts_current_version_replay_and_headerless_requests",
+      "reveal_refuses_malformed_duplicate_and_disagreeing_pins",
+      "search_batch_matches_governed_reads_and_rejects_invalid_requests",
+      "version_checks_never_disclose_the_state_of_an_inaccessible_row_or_field"
+    ],
+    "crates/norn-api/tests/store_answers.rs": [
+      "a_call_or_commit_that_fails_at_any_step_is_answered_alike",
+      "a_record_changed_before_the_save_is_answered_alike",
+      "an_unconfirmed_save_asks_for_another_try_and_a_repeat_can_succeed"
+    ],
+    "crates/norn-api/tests/v2_actions.rs": [
+      "a_change_names_every_recorded_action_the_reader_may_see",
+      "a_change_reads_the_same_whether_or_not_a_hidden_property_changed_with_it",
+      "a_cursor_continues_only_from_a_listed_change",
+      "a_list_does_not_tell_a_day_with_only_a_hidden_change_from_an_empty_day",
+      "a_moved_link_hides_a_name_only_where_marked_links_are_held",
+      "a_name_needs_every_value_unmarked_as_its_commit_left_it_and_now",
+      "a_name_needs_the_markings_of_the_action_record",
+      "a_reader_finds_their_own_action_beside_one_that_is_not_named",
+      "a_withheld_property_leaves_no_trace_in_the_history",
+      "activity_filters_never_place_a_reduced_record_inside_a_day",
+      "activity_keeps_changes_older_than_256_versions",
+      "activity_names_the_person_action_and_values_only_to_a_full_reader",
+      "activity_pages_join_into_the_same_list",
+      "an_installed_rule_that_reads_other_records_is_refused_alike",
+      "checked_treasury_hides_both_explicit_and_implicit_refusals",
+      "decisions_use_the_same_disclosure_boundary_as_views",
+      "hosted_v2_native_surfaces_authored_refusal_copy_and_enforces_guards",
+      "large_startup_definition_upgrade_reopens_after_restart",
+      "malformed_receipt_key_refuses_startup_before_pack_install",
+      "policy_engine_tracks_installed_receipt_refresh_and_cell_isolation",
+      "selective_views_rank_the_last_visible_match_across_the_scan_boundary",
+      "served_treasury_count_hides_marked_values_until_a_governed_read",
+      "the_audit_permission_adds_who_and_when_but_no_protected_value",
+      "treasury_commits_only_exact_and_minor_variance_at_both_thresholds",
+      "treasury_count_link_requires_lineage_bound_to_the_installed_settings",
+      "treasury_release_requires_both_policy_and_actor_and_leaves_no_refused_writes"
+    ],
+    "crates/norn-authoring/src/compiler/v2/anf_lit.rs": [
+      "join_branches_preserves_typed_record_list_over_empty_list",
+      "retype_empty_list_in_block_does_not_partially_mutate_if",
+      "retype_empty_list_in_block_refines_declared_record_list",
+      "retype_empty_list_in_block_retypes_both_local_if_branches"
+    ],
+    "crates/norn-authoring/src/compiler/v2/base.rs": [
+      "reloaded_subtype_keeps_the_named_parent_and_its_local_bound"
+    ],
+    "crates/norn-authoring/src/compiler/v2/base/measure_tests.rs": [
+      "inherited_named_decimal_currency_source_survives_entity_and_v2_paths_into_views",
+      "ref_additivity_refinement_and_standalone_v2_named_property_preserve_contract",
+      "rejects_ambiguous_and_cyclic_named_property_types",
+      "rejects_invalid_named_currency_restrictions_and_v2_mismatches",
+      "rejects_subtype_redeclaration_that_drops_named_currency_source",
+      "rejects_v2_named_and_quantity_mismatches"
+    ],
+    "crates/norn-authoring/src/compiler/v2/boundary_tests.rs": [
+      "a_sibling_predicate_cannot_resolve_a_free_name_in_the_consumer",
+      "duplicate_object_ids_across_components_diagnose_once_without_overwrite_or_cascades",
+      "duplicate_object_ids_within_connected_component_diagnose_once_without_cascades",
+      "explicit_connected_imports_and_base_objects_keep_working",
+      "forward_link_invariants_and_policy_bytes_ignore_unrelated_project_files",
+      "free_module_references_cannot_borrow_a_decision_or_a_row",
+      "graph_entry_points_keep_unimported_timer_targets_separate",
+      "imported_group_labels_do_not_borrow_the_callers_constant_or_alias",
+      "independent_components_cannot_attach_mutations_to_foreign_objects",
+      "independent_components_cannot_expand_foreign_policies",
+      "invariant_and_view_links_to_independent_objects_reject_bad_fields_and_types",
+      "list_bindings_are_lexical_and_reject_non_declarative_steps",
+      "list_bindings_reuse_one_value_across_queries_and_accept_nested_scopes",
+      "module_labels_keep_their_lexical_binding_when_a_callback_is_renamed",
+      "module_predicates_and_labels_keep_their_declaration_bindings",
+      "named_settings_resolve_before_actions_in_any_source_order",
+      "namespace_ownership_uses_the_complete_project_in_both_orders",
+      "principal_relative_rules_refuse_unscopable_actions_and_untyped_matches",
+      "qualified_pins_and_invariant_links_stay_fully_typed_across_independent_components",
+      "refusal_message_emits_only_when_declared",
+      "refusal_rejects_malformed_copy",
+      "snapshot_alias_preserves_local_and_linked_text_limits",
+      "two_domains_cannot_overwrite_one_unbound_policy_extension"
+    ],
+    "crates/norn-authoring/src/compiler/v2/core_ty.rs": [
+      "join_and_fits_support_typed_lists_and_closed_records"
+    ],
+    "crates/norn-authoring/src/compiler/v2/dx_effects.rs": [
+      "compiles_next_local_day_start_and_fixed_delay_timers",
+      "rejects_ambiguous_raw_string_invalid_binding_non_date_and_overflow_timers"
+    ],
+    "crates/norn-authoring/src/compiler/v2/dx_view/measure_tests.rs": [
+      "cross_module_and_base_object_linked_projections_compose_currency_sources",
+      "linked_aggregates_remain_restricted_to_local_stored_fields",
+      "linked_monetary_projections_compose_currency_sources",
+      "root_monetary_aggregates_and_plain_views_respect_measure_sources",
+      "unresolved_paths_and_linked_aggregate_columns_clear_currency_source"
+    ],
+    "crates/norn-authoring/src/imports.rs": [
+      "project_dependencies_report_the_stack_beside_the_frontend",
+      "project_ui_distinguishes_ambiguous_jsx_from_generics_and_assertions",
+      "project_ui_imports_are_syntax_not_text",
+      "project_ui_recovery_charges_both_parses_and_does_not_rescan_ranges"
+    ],
+    "crates/norn-authoring/tests/suites.rs": [
+      "arrow_spacing_reaches_a_fixed_point_across_line_breaks",
+      "bounded_vfs_rejects_traversal_and_enforces_limits",
+      "enum_text_comparisons_are_exact_and_do_not_widen_writes",
+      "first_token_controls_punctuation_and_statement_boundaries",
+      "format_and_import_extraction_preserve_v2_module_semantics",
+      "formatter_preserves_boundaries_before_expression_continuations",
+      "inferred_inputs_are_independent_of_write_order",
+      "lexicon_refusal_target_compiles_envelopes_and_rejects_missing_or_invalid_codes",
+      "review_uses_the_action_contract_and_a_declared_evidence_property",
+      "v2_accepted_fixture_compiles_envelopes_and_renders_client"
+    ],
+    "crates/norn-authz/src/grants.rs": [
+      "rust_grant_matcher_matches_cedar_lower_grant_equivalently"
+    ],
+    "crates/norn-authz/src/projected_tests.rs": [
+      "only_the_host_operand_names_the_verified_subject"
+    ],
+    "crates/norn-authz/src/tests.rs": [
+      "principal_admission_binds_identity_and_rejects_reserved_claims"
+    ],
+    "crates/norn-builtins/tests/suites.rs": [
+      "parks_detects_built_in_perform_commands"
+    ],
+    "crates/norn-cell-rivet/src/access.rs": [
+      "search_projection_requires_the_same_revision_segment_and_document"
+    ],
+    "crates/norn-cell-rivet/src/agent_actor.rs": [
+      "clock_step_after_jump_preserves_old_readiness_and_accepts_new_deadlines",
+      "expired_batches_rearm_until_drained",
+      "foreign_scope_is_refused_at_open_and_status",
+      "fresh_and_empty_legacy_start_once_and_corrupt_state_fails_closed",
+      "handoff_release_retry_and_revocation_match_service",
+      "immediate_wake_boundary_replay_and_alarm_preservation_law",
+      "immediate_wake_order_with_pending_backlog_and_crash_reopen_without_alarm",
+      "main_ledger_shape_refuses_the_migrated_marker",
+      "migrates_main_ledger_fixture_and_preserves_all_state",
+      "migration_promotes_orphaned_running_jobs_to_ready",
+      "migration_rolls_back_reopens_once_and_bounds_status_and_mutation_work",
+      "replay_requires_current_authority_and_exact_dispatch_and_body",
+      "takeover_fences_stale_attempt_and_dispatches_in_deadline_then_key_order"
+    ],
+    "crates/norn-cell-rivet/src/alarm.rs": [
+      "resync_after_write_law_covers_all_transitions",
+      "resync_sequence_property_preserves_schedule_and_recovers_lost_or_failed_wakes"
+    ],
+    "crates/norn-cell-rivet/src/alarm/laws.rs": [
+      "a_stored_wake_comes_back_while_awake_and_after_sleep"
+    ],
+    "crates/norn-cell-rivet/src/blob_store.rs": [
+      "identical_objects_are_isolated_by_tenant_repository_backend_range_and_digest",
+      "quota_counts_empty_blocks_across_namespaces_and_never_charges_a_peer",
+      "saturated_pool_shares_capacity_among_four_then_ten_tenants",
+      "standalone_caches_stay_isolated_from_each_other_and_process_pool",
+      "verification_releases_the_pool_and_rejects_only_the_corrupt_generation"
+    ],
+    "crates/norn-cell-rivet/tests/agent_handoff.rs": [
+      "cell_authority_requires_the_same_delegator_for_both_sides_of_a_handoff"
+    ],
+    "crates/norn-cell-rivet/tests/agents.rs": [
+      "agent_routes_require_a_scoped_signed_caller",
+      "command_rejects_embedded_authority",
+      "commands_bind_claim_renew_failure_and_handoff_to_current_authority",
+      "delegated_identity_and_dispatch_survive_reload_but_not_revocation",
+      "dispatch_and_completion_recheck_policy_and_revision",
+      "duplicate_delivery_and_backoff_do_not_starve_other_agents",
+      "exclusive_claim_cannot_share_a_heartbeat_even_with_the_same_agent",
+      "handoff_requires_recipient_authority_and_a_live_source",
+      "leases_exclude_competitors_and_fence_expired_released_and_handed_off_owners",
+      "proposals_preserve_attribution_and_bind_scope_room_fork_and_content",
+      "studio_worker_journey_matches_agent_commands_across_restarts"
+    ],
+    "crates/norn-cell-rivet/tests/disaggregated_actors.rs": [
+      "analytics_actor_service_verified_range_reads_and_pin_safe_gc",
+      "git_repo_service_end_to_end_governance_cas_fetch_and_compaction",
+      "governance_response_parser_is_strictly_fail_closed",
+      "local_fs_blob_store_cas_and_range_reads",
+      "router_parses_specialized_actor_targets_and_rejects_traversal",
+      "scoped_storage_authority_and_cell_judgments",
+      "search_rejects_unqueryable_world_and_reclaims_replaced_segments",
+      "specialized_routes_require_cell_policy_before_forwarding",
+      "wire_search_query_request_drops_untrusted_visibility"
+    ],
+    "crates/norn-cell-rivet/tests/labels_etag.rs": [
+      "reveal_forwards_one_strong_version_and_refuses_duplicate_headers",
+      "rivet_labels_etag_304_refresh_and_denied_caller_qualification"
+    ],
+    "crates/norn-cell-rivet/tests/readiness.rs": [
+      "http_requires_one_canonical_cell_key",
+      "only_the_probe_actor_can_refresh_readiness_and_storage_failure_clears_it",
+      "readiness_requires_fresh_dependencies_and_a_live_runner"
+    ],
+    "crates/norn-cell-rivet/tests/request_paths.rs": [
+      "a_route_is_known_by_its_plain_path_only",
+      "encoded_ids_arrive_as_sent",
+      "path_and_query_are_checked_before_anything_is_answered",
+      "reserved_query_names_are_refused"
+    ],
+    "crates/norn-cell-rivet/tests/storage_services.rs": [
+      "analytics_only_authorizes_administrators_and_leaves_other_services_unavailable",
+      "invalid_flag_encoding_is_an_error",
+      "registry_and_routes_select_the_same_independent_services",
+      "storage_configuration_is_explicit_and_never_uses_an_implicit_memory_store"
+    ],
+    "crates/norn-cell-rivet/tests/suites.rs": [
+      "all_integration_test_files_are_wired"
+    ],
+    "crates/norn-cell-wasm/tests/local_cell.rs": [
+      "a_local_save_checks_the_limits_of_the_values_it_gives",
+      "a_partial_snapshot_is_never_used_to_predict",
+      "a_preflight_only_decision_yields_no_commit_and_keeps_the_token",
+      "a_scoped_action_is_refused_locally_by_name",
+      "a_write_law_on_whether_a_field_is_set_runs_when_an_action_clears_it",
+      "capability_nonce_replay_is_rejected_while_idempotent_preflight_works",
+      "decision_actions_load_but_cannot_run_locally",
+      "dotted_hierarchy_query_ifc_and_unknown_markings_fail_closed",
+      "link_hops_and_unbound_slice_links_fail_closed",
+      "local_preflight_equals_the_server_and_its_preview_equals_the_commit",
+      "named_writes_need_the_server_catalog_before_preview_or_commit",
+      "preflight_never_reuses_an_unreadable_or_deleted_replay_slot",
+      "registry_targets_without_a_core_declaration_defer_to_the_live_contract",
+      "repeated_refusal_definitions_must_agree",
+      "saved_counts_defer_only_the_bound_action_to_the_server",
+      "the_signed_row_is_the_consumed_row_in_any_binding_order",
+      "unsigned_principal_clearance_cannot_escalate_past_signed_capability",
+      "unsupported_and_violated_write_laws_fail_closed",
+      "wasm_refusal_message_propagates_plain_copy_protects_visibility_and_fails_closed"
+    ],
+    "crates/norn-cell/src/compression.rs": [
+      "compression_round_trips_plain_dict_legacy_and_refuses_corrupt"
+    ],
+    "crates/norn-cell/src/disclosure/mod.rs": [
+      "missing_marking_key_fails_closed_for_fields_and_identity"
+    ],
+    "crates/norn-cell/src/error.rs": [
+      "unique_constraints_are_safe_write_conflicts"
+    ],
+    "crates/norn-cell/src/host/helpers.rs": [
+      "current_and_legacy_store_boundaries_are_bookkeeping_events"
+    ],
+    "crates/norn-cell/src/lake_store/tests.rs": [
+      "block_index_refuses_every_tampered_byte_and_covers_exactly_the_requested_range",
+      "manifest_validation_rejects_traversal_and_filters_active_segments",
+      "reader_pin_registry_protects_gc_until_guard_drops",
+      "rejects_reserved_manifest_path_and_zero_superseded_gc_candidate"
+    ],
+    "crates/norn-cell/src/sealed_fields.rs": [
+      "seal_unseal_roundtrip_and_tamper_detection",
+      "subject_key_redacts_debug_and_vault_shred_works"
+    ],
+    "crates/norn-cell/src/search/tests.rs": [
+      "block_max_wand_matches_exhaustive_oracle_and_skips_blocks",
+      "can_prune_matches_ieee_float_comparison_across_special_values",
+      "cold_restart_with_wiped_cache_preserves_governed_hits_and_tombstones",
+      "compaction_drops_tombstones_and_cas_conflict_fails_closed",
+      "corrupt_disk_cache_is_rejected_without_promoting_to_memory",
+      "corrupt_posting_block_fails_closed_with_digest_mismatch",
+      "deterministic_rrf_tie_breaking_orders_by_type_and_id",
+      "disaggregated_store_wand_skips_remote_posting_blocks",
+      "governed_binding_enforces_exact_version_location_and_raw_semantics",
+      "governed_projection_rebinds_fields_and_rejects_stale_visible_values",
+      "hidden_document_non_interference_across_all_modes",
+      "partial_field_visibility_is_noninterfering_across_search_modes",
+      "path_traversal_cross_prefix_and_frontier_regression_are_rejected",
+      "revocation_on_warm_cache_drops_doc_and_recomputes_corpus_scores",
+      "search_never_matches_a_withheld_field",
+      "search_scopes_do_not_share_cached_blocks",
+      "search_totals_count_only_disclosed_documents",
+      "vector_dimension_mismatch_fails_closed"
+    ],
+    "crates/norn-cell/src/store/guest.rs": [
+      "guest_events_reserve_their_origin_and_recheck_authority_before_commit",
+      "provisioning_cannot_supply_a_publication_receipt"
+    ],
+    "crates/norn-cell/src/transparency.rs": [
+      "merkle_frontier_matches_rfc6962_reference_across_sizes"
+    ],
+    "crates/norn-cell/tests/added_fields.rs": [
+      "a_backup_states_no_default_that_a_missing_install_could_have_changed",
+      "a_field_from_the_first_install_restores_without_a_comparison",
+      "a_restore_gives_added_fields_what_the_original_holds",
+      "a_restore_takes_only_the_list_its_manifest_names",
+      "an_install_this_engine_cannot_read_leaves_what_is_before_it",
+      "an_interrupted_backup_leaves_the_export_before_it"
+    ],
+    "crates/norn-cell/tests/cell_host.rs": [
+      "a_deletion_is_recorded_under_the_type_the_record_had",
+      "a_deletion_keeps_every_marking_of_the_version_before_it",
+      "failed_claims_are_distinct_from_claims_with_a_lost_result",
+      "faulted_hosts_refine_the_cell_model",
+      "invariants_predicate_pins_links_and_bounds_enforce_cell_contracts",
+      "sqlite_and_durable_object_hosts_refine_the_cell_model"
+    ],
+    "crates/norn-cell/tests/cell_identity.rs": [
+      "restore_requires_the_source_cell_id"
+    ],
+    "crates/norn-cell/tests/companion.rs": [
+      "a_tried_restore_agrees_with_the_restore_from_the_cell_file",
+      "a_tried_restore_without_version_records_agrees_with_that_restore"
+    ],
+    "crates/norn-cell/tests/declared_members.rs": [
+      "an_install_keeps_the_declaration_that_its_artifacts_state"
+    ],
+    "crates/norn-cell/tests/definition_limit.rs": [
+      "a_field_named_like_a_removed_one_never_shows_the_removed_values",
+      "each_change_to_a_large_type_is_accepted_only_if_every_stored_record_fits"
+    ],
+    "crates/norn-cell/tests/dpor_cell_interleavings.rs": [
+      "dpor_link_cardinality_to_one_and_from_one_interleavings",
+      "dpor_opposite_acyclic_edges_have_both_winners"
+    ],
+    "crates/norn-cell/tests/extraction_review.rs": [
+      "allocation_uses_only_the_bound_balance",
+      "attendance_counts_a_confirmed_event_once"
+    ],
+    "crates/norn-cell/tests/interface_laws.rs": [
+      "a_commit_holds_a_record_to_the_interfaces_an_action_would",
+      "a_live_install_refuses_rows_its_interfaces_do_not_allow",
+      "an_action_answers_the_same_wherever_its_rule_is_declared",
+      "an_action_commits_only_what_its_interfaces_allow",
+      "an_action_keeps_the_values_it_gives_within_their_shared_limits",
+      "an_action_leaves_the_values_it_does_not_change_as_they_are"
+    ],
+    "crates/norn-cell/tests/ledger_export.rs": [
+      "legacy_empty_manifest_verifies_and_accepts_a_current_store_record"
+    ],
+    "crates/norn-cell/tests/marked_links.rs": [
+      "a_changed_commit_or_version_is_no_longer_active",
+      "a_type_returns_only_when_every_earlier_version_verifies",
+      "a_type_returns_only_with_the_model_of_the_first_record",
+      "a_type_returns_under_another_root_only_without_records_under_the_first",
+      "a_version_installed_in_between_is_compared_too",
+      "earlier_flows_are_kept_up_to_a_limit_and_answered_in_full",
+      "reading_saved_types_ahead_ends_while_saves_go_on",
+      "saved_types_read_in_steps_match_one_complete_search"
+    ],
+    "crates/norn-cell/tests/markings.rs": [
+      "current_marking_counts_track_declassification_and_reject_bad_evidence",
+      "current_markings_bind_evolved_schema_to_the_committed_values",
+      "empty_object_types_remain_readable_with_zero_slot_evidence",
+      "legacy_sparse_fact_after_adoption_cutoff_is_not_adopted",
+      "legacy_sparse_fact_with_marking_slots_is_not_adopted_as_unmarked",
+      "legacy_sparse_store_is_adopted_once_and_missing_cutoff_is_rejected",
+      "marking_reads_reject_fact_identity_and_scope_mismatches",
+      "missing_snapshot_for_new_marked_version_fails_closed",
+      "missing_snapshot_for_new_unmarked_version_fails_closed",
+      "persisted_marking_slots_reject_schema_and_payload_drift_atomically",
+      "point_and_batch_reads_require_the_complete_marking_revision",
+      "reveal_roles_can_narrow_but_cannot_widen_on_reinstall",
+      "unknown_persisted_marking_property_is_not_treated_as_unmarked",
+      "unmarked_versions_of_markable_types_keep_zero_slot_snapshots"
+    ],
+    "crates/norn-cell/tests/quantity_reservations.rs": [
+      "checked_batch_chain",
+      "checked_batch_conflict",
+      "checked_batch_internal",
+      "checked_batch_multi_write",
+      "checked_batch_operations",
+      "checked_batch_receipt",
+      "checked_batch_retry",
+      "checked_batch_rollback",
+      "checked_batch_snapshot",
+      "checked_batch_stale",
+      "checked_batch_submission",
+      "prepared_partial_reservations_reject_stale_double_consumption_after_reopen",
+      "quantity_boundaries_netting_and_restore_replay_hold",
+      "shared_instrument_booking_races_expiry_and_cancel_across_reopen_and_restore",
+      "two_connections_commit_unrelated_and_conflicting_records"
+    ],
+    "crates/norn-cell/tests/recovery.rs": [
+      "checkpoint_resume_handles_empty_receipts_and_rejects_zero_first_event_seq",
+      "either_commit_rejects_a_forged_event_at_both_validation_layers"
+    ],
+    "crates/norn-cell/tests/restore.rs": [
+      "a_save_that_followed_a_marked_link_changes_no_link",
+      "one_link_named_by_two_subtypes_keeps_its_given_order",
+      "only_a_move_that_needs_the_new_order_is_marked",
+      "restore_refuses_semantic_model_hash_mismatch",
+      "restore_replays_a_retained_install_over_rows_a_live_install_refuses",
+      "restore_replays_consumed_inputs_and_refuses_a_substituted_timer",
+      "restored_pending_commands_are_fenced_once_in_both_formats"
+    ],
+    "crates/norn-cell/tests/saved_input.rs": [
+      "a_cell_without_protection_keeps_its_open_records",
+      "other_built_in_records_are_protected_without_marking_the_rows_that_read_them"
+    ],
+    "crates/norn-cell/tests/saved_values.rs": [
+      "a_creation_is_proven_only_by_the_values_it_saved",
+      "an_action_gives_every_row_it_owns_values_within_their_limits"
+    ],
+    "crates/norn-cell/tests/setting_dates.rs": [
+      "a_definition_change_names_every_unreadable_setting_date_and_writes_nothing",
+      "a_repeated_setup_a_reopening_and_a_restore_keep_the_installed_settings"
+    ],
+    "crates/norn-cell/tests/suites.rs": [
+      "acyclic_roles_use_the_committed_graph",
+      "deleted_row_reads_refuse_link_mutations"
+    ],
+    "crates/norn-cell/tests/transparency.rs": [
+      "canonical_checkpoints_survive_reopen"
+    ],
+    "crates/norn-cell/tests/v2_blind_cashier.rs": [
+      "deleted_rows_refuse_parent_changes_and_drop_readd_under_new_root",
+      "inherited_affine_claims_canonicalize_to_storage_root",
+      "inherited_source_uses_the_same_counter_at_publication_and_commit",
+      "malformed_catalog_paths_cannot_select_storage",
+      "parent_changes_are_refused_across_reopen_and_additive_upgrade_succeeds",
+      "required_additions_follow_live_subtypes_and_materialized_defaults",
+      "stale_publication_refuses_staged_and_unstaged_reads",
+      "tightening_a_nullable_field_requires_values_on_all_rows"
+    ],
+    "crates/norn-cell/tests/v2_connector_receipt.rs": [
+      "idempotent_command_recovers_once",
+      "order_creation_requires_the_values_written_in_the_same_commit",
+      "unqualified_commands_and_mismatches_stay_fenced"
+    ],
+    "crates/norn-cell/tests/v2_install_laws.rs": [
+      "failed_install_commit_leaves_law_checked_and_in_memory_state_unchanged"
+    ],
+    "crates/norn-cell/tests/value_commitments.rs": [
+      "opaque_events_are_masked_without_forging_fact_proofs",
+      "reopen_refuses_a_changed_snapshot_commitment"
+    ],
+    "crates/norn-cell/tests/vopr/mod.rs": [
+      "vopr_nightly_2000_seed_sweep"
+    ],
+    "crates/norn-cell/tests/write_laws.rs": [
+      "overflow_column_set_preservation_law"
+    ],
+    "crates/norn-checker-wasm/src/analysis.rs": [
+      "check_answerable_rejects_ambiguous_multi_tenant_candidates_without_explicit_scope",
+      "check_answerable_resolves_tenant_candidate_over_unscoped_base"
+    ],
+    "crates/norn-checker-wasm/src/checker.rs": [
+      "refused_admission_is_reflected_in_feature_report"
+    ],
+    "crates/norn-checker-wasm/src/grades.rs": [
+      "grades_require_the_replayed_admission_input"
+    ],
+    "crates/norn-checker/src/admission_analysis.rs": [
+      "a_waiver_reason_must_name_a_concrete_difference",
+      "anchor_collapse_needs_three_distinct_shapes_on_three_quarters_of_bare_process",
+      "candidate_shadowing_does_not_replace_a_base_root",
+      "empty_project_has_a_completed_object_check_but_disjoint_scopes_do_not_compare",
+      "extending_a_typed_object_compares_shared_fields_and_preserves_known_widths",
+      "only_independently_resolved_base_ancestry_anchors_candidate_objects",
+      "stub_objects_cannot_bridge_ancestry_or_borrow_another_version",
+      "visible_extensions_and_submitted_stub_flags_cannot_hide_a_duplicate"
+    ],
+    "crates/norn-checker/src/admission_analysis/structural/tests.rs": [
+      "buckets_match_all_pairs_including_threshold_and_mixed_refinements",
+      "exact_matching_requires_edge_correspondence_even_when_neighborhoods_match",
+      "exact_pairs_ignore_names_and_order_but_keep_keys_and_typed_widths",
+      "large_renames_and_near_matches_keep_member_multiplicity_and_the_contract",
+      "raw_entity_and_v2_compare_the_shared_shape_only_when_one_lacks_typed_details",
+      "state_machine_spelling_is_local_but_its_direction_and_endpoints_matter",
+      "unknown_member_details_cannot_erase_two_incompatible_typed_fields",
+      "waivers_are_peer_symmetric_but_an_installed_type_cannot_waive_a_copy"
+    ],
+    "crates/norn-checker/src/admission_analysis/structural/tests/branches.rs": [
+      "mismatched_hub_cycles_behind_symmetric_spokes_reject_without_exhaustion",
+      "parallel_branch_workflows_match_exact_despite_renamed_and_reordered_edges",
+      "swapped_hub_cycles_behind_symmetric_spokes_match_exact_in_both_directions",
+      "unequal_branch_lengths_do_not_report_peer_or_base_duplicates"
+    ],
+    "crates/norn-checker/src/admission_analysis/structural/tests/correspondence.rs": [
+      "a_collection_belongs_to_its_actual_link",
+      "an_added_transition_does_not_hide_the_unchanged_workflow",
+      "default_state_is_comparable_by_position_in_the_machine",
+      "read_and_exists_follow_self_hops_without_substituting_a_remote_property",
+      "reordered_linear_transition_graph_does_not_consume_permutations_of_the_state_list",
+      "self_hops_track_each_local_link_and_the_final_property_in_order",
+      "sets_and_a_joint_ratio_retain_semantic_references"
+    ],
+    "crates/norn-checker/src/admission_analysis/structural/tests/keys.rs": [
+      "naming_series_tracks_ordered_pattern_references_and_unordered_scope",
+      "normalization_steps_stay_with_their_part_of_the_ordered_key"
+    ],
+    "crates/norn-checker/src/answerable.rs": [
+      "cumulative_metric_propagates_markings_from_base_metric",
+      "derived_and_conversion_metrics_check_all_roots",
+      "derived_recursive_unit_checks_reject_scaled_and_ratio_mismatches",
+      "diamond_dag_metric_dependencies_memoize_in_linear_time",
+      "expected_population_requires_an_unambiguous_row_count",
+      "grades_fully_answerable_request",
+      "linked_dimension_checks_target_and_intermediate_hops_for_markings_and_closure",
+      "measure_validation_blocks_wildcard_and_non_numeric_aggregates",
+      "missing_time_dimension_and_marked_filters_or_currency_source_fail_closed",
+      "non_equality_filter_dimensions_do_not_satisfy_unit_partitioning",
+      "owa_contradiction_blocks_closed_world_until_superseded",
+      "privacy_marked_dimension_blocks_without_clearance",
+      "ratio_allows_cross_unit_rates_and_nested_composites_while_derived_add_rejects_mismatch",
+      "reports_missing_object_metric_and_dimension",
+      "unpartitioned_mixed_currency_and_unit_block_until_partitioned",
+      "watermark_freshness_blocks_stale_and_unverified_connectors"
+    ],
+    "crates/norn-checker/src/artifact_set/pack_instances.rs": [
+      "a_blank_member_id_cannot_yield_a_partial_closure",
+      "an_import_back_to_the_containing_instance_refuses_the_closure",
+      "pack_members_and_dependencies_are_followed_transitively",
+      "pinned_instances_include_release_members_and_refuse_stale_digests"
+    ],
+    "crates/norn-checker/src/entity_artifacts/named.rs": [
+      "compiled_references_match_units_rounding_and_classifications",
+      "instant_and_empty_text_respect_the_registry_domain"
+    ],
+    "crates/norn-checker/src/entity_model.rs": [
+      "interface_decimals_bind_per_group",
+      "required_interface_properties_follow_both_inheritance_chains"
+    ],
+    "crates/norn-checker/src/feature_reachability.rs": [
+      "action_without_lifecycle_has_feature_obligations",
+      "compiled_v2_treasury_source_contains_lifecycle_features",
+      "cycle_without_terminal_has_no_graph_witness",
+      "distinct_action_payloads_have_distinct_bindings",
+      "rank_certificate_requires_shortest_positive_distances",
+      "unsupported_action_schema_stays_unknown",
+      "validator_accepts_only_complete_and_bound_certificates",
+      "validator_preserves_every_declared_unknown_gap",
+      "validator_refuses_empty_positive_path",
+      "validator_refuses_missing_state_in_positive_path",
+      "validator_refuses_tampered_lifecycle_edge",
+      "validator_rejects_longer_paths_and_unrooted_cycles",
+      "validator_rejects_unsupported_positive_fields"
+    ],
+    "crates/norn-checker/src/grades.rs": [
+      "local_law_evidence_cannot_certify_the_implementation"
+    ],
+    "crates/norn-checker/src/ifc/v2/admission.rs": [
+      "bounded_heterogeneous_record_list_rule_is_total_and_oversized_is_fallible",
+      "collect_match_rule_enforces_canonical_byte_limit",
+      "typed_record_list_and_untyped_empty_list_satisfy_declared_list_outputs",
+      "wrongly_typed_empty_list_escapes_declared_output"
+    ],
+    "crates/norn-checker/src/ifc/v2/lattice.rs": [
+      "dotted_hierarchy_requires_a_segment_boundary_for_unicode_ids",
+      "duplicate_markings_normalize_and_level_locality_and_exact_grants_are_enforced",
+      "every_child_compartment_must_have_a_grant",
+      "hierarchy_is_preserved_across_the_compiled_mask_boundary"
+    ],
+    "crates/norn-checker/src/inheritance/tests.rs": [
+      "cycle_rule_id_matches_registered_datalog_program"
+    ],
+    "crates/norn-checker/src/join_graph.rs": [
+      "detects_pk_anchored_shared_hub_bridge_and_rejects_unanchored_hub",
+      "equal_length_diamond_paths_fail_closed",
+      "longer_multi_role_branch_does_not_block_shorter_unambiguous_path",
+      "multi_role_ambiguity_fails_closed_until_default_or_override_declared",
+      "refuses_reverse_and_one_to_many_fan_out_hops",
+      "synthesizes_multi_hop_forward_many_to_one_path_from_effective_catalog"
+    ],
+    "crates/norn-checker/src/labels.rs": [
+      "only_a_visible_declared_refusal_can_own_a_translation"
+    ],
+    "crates/norn-checker/src/law_honesty.rs": [
+      "duplicate_artifact_cannot_receive_evidence_credit",
+      "only_exact_unique_structural_evidence_is_attached",
+      "stale_or_fabricated_checked_proofs_cannot_be_promoted",
+      "stale_structural_digest_is_not_attached"
+    ],
+    "crates/norn-checker/src/lcwa.rs": [
+      "check_lcwa_with_owa_enforces_unknown_policy_on_write_laws",
+      "dangling_contradiction_downgrades_closed_lcwa_slices_fail_closed",
+      "effective_closure_with_owa_downgrades_closed_slice_on_contradiction",
+      "slice_closure_status_at_enforces_watermark_freshness_and_presence"
+    ],
+    "crates/norn-checker/src/policy_targets.rs": [
+      "a_reveal_rule_may_name_a_declared_marking_or_all_of_them",
+      "every_name_in_a_policy_must_be_declared_by_the_set_or_its_base",
+      "no_read_rule_may_name_a_built_in_record_type"
+    ],
+    "crates/norn-checker/src/red_team/scope.rs": [
+      "only_a_pure_audit_grant_may_leave_out_the_branch"
+    ],
+    "crates/norn-checker/src/tool_effect.rs": [
+      "connector_effects_require_unique_commands_and_read_only_reconciliation"
+    ],
+    "crates/norn-checker/src/v2_ext/action_timers.rs": [
+      "admits_timer_targets_with_optional_inputs_or_link_derived_bindings",
+      "admits_valid_day_boundary_and_fixed_delay_timers_and_rejects_invalid_declarations",
+      "rejects_inherited_enclosing_overflow_date_returned_from_if_branches",
+      "rejects_review_mapped_timer_targets",
+      "rejects_timer_targets_requiring_unsupplied_inputs_or_unlinked_bindings"
+    ],
+    "crates/norn-checker/src/v2_ext/count.rs": [
+      "explicit_link_cannot_also_compute_a_target"
+    ],
+    "crates/norn-checker/src/v2_mc/tests.rs": [
+      "bound_types_pull_in_their_law_reads_and_transitive_writers",
+      "dependent_writes_exhaust_the_state_budget",
+      "depth_exhaustion_reports_the_search_counts",
+      "illegal_starts_do_not_use_the_sixteen_initial_slots",
+      "initial_candidate_scan_is_bounded_even_for_sparse_valid_states",
+      "invalid_initial_values_do_not_hide_a_failed_law_search",
+      "law_and_lifecycle_faults_are_incomplete_with_a_named_reason",
+      "law_follows_writes_and_refusals_before_grounding",
+      "linear_consumption_excludes_frozen_starts_and_successors",
+      "one_step_breaking_two_laws_reports_each_target_in_either_order",
+      "other_laws_constrain_starts_and_successors_without_hiding_the_target",
+      "replay_and_timer_steps_have_distinct_incomplete_reasons"
+    ],
+    "crates/norn-checker/tests/concept_ownership.rs": [
+      "a_concrete_difference_in_any_scope_dimension_separates_owners",
+      "compiled_owners_cannot_rename_or_waive_a_collision",
+      "diamond_reuses_one_canonical_pin_and_refuses_version_or_payload_drift",
+      "invalid_ids_cycles_dangling_parents_and_changed_inherited_keys_refuse",
+      "named_key_components_follow_the_visible_constraint_chain",
+      "tenant_extensions_are_additive_and_never_own_keys",
+      "visibility_includes_combined_scopes_but_keeps_workspaces_independent"
+    ],
+    "crates/norn-checker/tests/decision.rs": [
+      "scoped_counts_to_rolling_capacity_frontier"
+    ],
+    "crates/norn-checker/tests/extension_scope.rs": [
+      "extension_visibility_is_bound_to_each_reader_and_receipt"
+    ],
+    "crates/norn-checker/tests/inherited_rules.rs": [
+      "a_missing_interface_is_named_where_it_is_stated",
+      "an_interface_that_is_declared_twice_is_named_by_one_check"
+    ],
+    "crates/norn-checker/tests/law_preservation.rs": [
+      "a_conditional_write_is_proved_on_both_branches",
+      "a_counterexample_names_the_values_that_break_the_law",
+      "a_law_is_proved_exactly_when_every_action_keeps_it",
+      "a_model_over_the_alias_or_step_limit_stays_unknown",
+      "a_proof_expires_when_any_action_changes",
+      "a_state_the_law_does_not_read_must_be_unreachable",
+      "a_timer_or_event_that_moves_a_field_leaves_its_laws_unknown",
+      "a_write_wider_than_the_law_reads_leaves_the_law_unknown",
+      "a_writer_the_proof_cannot_read_leaves_the_law_unknown"
+    ],
+    "crates/norn-checker/tests/law_proofs.rs": [
+      "a_dropped_condition_inside_a_branch_is_checked_over_the_candidate_field_limit",
+      "a_dropped_condition_is_checked_over_the_candidate_field_limit",
+      "a_law_read_limit_inside_the_field_limit_is_part_of_the_law",
+      "a_number_limit_needs_both_declared_bounds_and_matching_nullability",
+      "a_subtype_field_limit_must_stay_inside_the_resolved_limit",
+      "a_text_or_enum_limit_must_be_declared_by_the_field",
+      "an_extension_that_declares_the_field_leaves_its_limit_unresolved",
+      "an_inherited_field_limit_comes_from_the_declaring_parent",
+      "certificates_bind_exact_laws_and_survive_reordering",
+      "child_override_must_preserve_the_nearest_inherited_law",
+      "raising_a_limit_keeps_unchanged_laws_and_refuses_weaker_ones",
+      "solver_can_veto_but_cannot_mint_evidence",
+      "standalone_predicate_keeps_its_condition_and_modality",
+      "upgrades_check_direction_replay_and_named_approval"
+    ],
+    "crates/norn-checker/tests/osi_interchange.rs": [
+      "exports_ossie_020_stripping_x_norn_and_roundtrips_native_model",
+      "imports_count_distinct_and_refuses_opaque_sql",
+      "imports_ossie_020_with_bound_relationship_quoted_idents_and_multidialect",
+      "refuses_unbound_and_conflicting_relationships_with_exact_pointers"
+    ],
+    "crates/norn-checker/tests/presence_reads.rs": [
+      "a_repeated_value_id_is_refused_and_leaves_every_read_counted"
+    ],
+    "crates/norn-checker/tests/quantity_ledger_properties.rs": [
+      "admitting_a_ledger_requires_every_leg_and_partition_prefix_to_fit",
+      "exact_runtime_limits_and_correlated_cancellation_still_admit",
+      "prefix_checks_use_completed_amounts_and_preserve_correlated_extrema"
+    ],
+    "crates/norn-checker/tests/v2_extension.rs": [
+      "v2_checker_admits_valid_refusal_message_and_fails_closed_on_malformed_refusals"
+    ],
+    "crates/norn-checker/tests/weighted_goal.rs": [
+      "a_weighted_goal_answers_under_the_access_of_every_objective",
+      "a_weighted_goal_is_admitted_only_over_declared_laws_measures_units_and_bounds",
+      "a_weighted_goal_names_no_law_over_data_its_access_reveals_to_nobody"
+    ],
+    "crates/norn-cli/src/authoring/base_packs.rs": [
+      "base_identity_conflicts_are_not_shadowed_by_order",
+      "embedded_foundation_matches_cache_digest_and_general_merge",
+      "generated_interface_stub_equivalence_ignores_only_source_path",
+      "manifest_refusals_replay_stderr_and_track_policy_changes",
+      "monetary_views_require_a_fixed_or_visible_currency",
+      "named_fields_bind_the_scoped_registry_and_report_all_bad_sites",
+      "only_real_installed_interfaces_replace_base_stubs",
+      "relative_source_cache_isolates_project_paths",
+      "source_hits_replay_receipts_refusals_and_rendered_bytes",
+      "source_key_tracks_files_bases_and_flags_and_repairs_corruption",
+      "temporal_columns_admit_from_source_and_compiled_artifacts",
+      "typed_money_requires_a_reachable_currency_and_explicit_additivity",
+      "untrusted_cache_falls_back_to_no_cache_with_identical_check_output"
+    ],
+    "crates/norn-cli/src/authoring/compile_scope.rs": [
+      "a_base_pack_takes_the_timezone_of_the_project_that_owns_it",
+      "a_malformed_project_timezone_is_refused",
+      "relative_project_lookup_rejects_replaced_directories"
+    ],
+    "crates/norn-cli/src/authoring/relationship_reachability.rs": [
+      "typed_paths_require_installed_roots_and_declared_references"
+    ],
+    "crates/norn-cli/src/authoring/security_tests.rs": [
+      "build_tools_are_found_as_commands_not_as_text"
+    ],
+    "crates/norn-cli/src/cache.rs": [
+      "resolve_dir_prefers_cli_flag_then_env_override",
+      "unix_metadata_check_enforces_symlink_kind_owner_and_write_bits",
+      "untrusted_cache_dirs_from_flag_or_env_disable_cache_with_one_warning",
+      "untrusted_stage_dirs_and_entry_files_fall_back_without_overwriting"
+    ],
+    "crates/norn-cli/src/cell.rs": [
+      "definition_change_pack_accepts_four_megabytes_and_refuses_over_eight"
+    ],
+    "crates/norn-cli/src/cell_source.rs": [
+      "remote_shadow_refusal_removes_only_the_named_synthesized_stub"
+    ],
+    "crates/norn-cli/src/check_render.rs": [
+      "compact_reuse_keeps_invalid_waivers_and_incomplete_checks_visible",
+      "feature_summary_omits_private_detail_and_rejects_stale_admission"
+    ],
+    "crates/norn-cli/src/cli_contract.rs": [
+      "the_cli_contract_matches_its_snapshot"
+    ],
+    "crates/norn-cli/src/introspect/command.rs": [
+      "steward_flag_parses_and_persists_sidecar_ledger"
+    ],
+    "crates/norn-cli/src/introspect/profiler.rs": [
+      "currency_inference_and_outliers_share_the_declared_domain"
+    ],
+    "crates/norn-cli/src/introspect/tests.rs": [
+      "column_profile_tracks_ratios_top_k_and_exact_numeric_stats",
+      "composite_sqlite_fk_preservation",
+      "contradictory_slash_dates_fail_closed_under_majority",
+      "dense_integer_coincidence_guard_and_schema_twin_isolation",
+      "dirty_column_majority_infers_type_and_quarantines_outlier",
+      "drifted_overridden_steward_entries_fail_closed_on_emission",
+      "junction_table_detection",
+      "multi_format_dates_ambiguous_refusal_mixed_shapes_and_value_formats",
+      "numeric_storage_does_not_authorize_summing_ratios",
+      "pii_marked_columns_redact_sample_values_and_keep_aggregates",
+      "sensitive_keys_propagate_and_do_not_grant_reveal",
+      "steward_sidecar_certification_and_canonical_roundtrip",
+      "steward_sidecar_drift_invalidation_and_override_preservation",
+      "untagged_child_links_to_live_parent_not_archive_or_old_twins"
+    ],
+    "crates/norn-cli/src/local/pack.rs": [
+      "base_sources_share_only_generated_interface_stubs",
+      "base_sources_still_reject_conflicting_real_artifacts"
+    ],
+    "crates/norn-cli/src/local/perform.rs": [
+      "perform_preserves_unverified_service_identity"
+    ],
+    "crates/norn-cli/src/local/scenario_tests.rs": [
+      "a_local_rename_cannot_flip_a_module_predicate",
+      "a_repeat_returns_the_recorded_result_only_while_its_authority_holds",
+      "a_resolution_keeps_the_markings_of_its_candidates_and_cases",
+      "a_snapshot_returns_only_what_the_caller_can_read",
+      "an_active_grant_issued_by_the_counter_does_not_authorize_a_count",
+      "an_installed_policy_cannot_widen_a_scoped_role",
+      "keyed_list_corrections_keep_surviving_groups_in_one_bounded_pass",
+      "list_rule_refuses_only_executions_that_exhaust_the_meter",
+      "live_count_pins_scopes_and_records_once",
+      "owned_line_resolves_only_its_bound_document",
+      "resolution_policies_settle_or_send_to_review",
+      "reveal_requires_the_granted_role_and_marking",
+      "scoped_access_admits_exactly_the_callers_company_and_branch",
+      "skipped_group_labels_do_not_evaluate_their_value_branch",
+      "snapshot_text_invariant_meters_declared_bytes_and_still_refuses_invalid_values",
+      "write_only_pin_uses_the_linked_target"
+    ],
+    "crates/norn-cli/src/local/scenario_tests/reuse.rs": [
+      "a_file_cannot_satisfy_another_cases_directory_input",
+      "builtin_aliases_share_the_same_admission",
+      "fresh_stores_retain_private_receipts_and_their_own_installation_times",
+      "json_bases_cannot_hide_mixed_case_typescript",
+      "shared_scopes_and_overlays_admit_once_across_different_clocks",
+      "sibling_manifests_resolve_their_own_base_and_reject_repeat_definitions",
+      "upgrades_before_or_after_first_action_keep_actions_and_grants_local",
+      "warm_runs_recheck_source_permissions_and_project_rules"
+    ],
+    "crates/norn-cli/src/local/serve/drive.rs": [
+      "the_enterprise_fixture_matches_the_installed_workflow"
+    ],
+    "crates/norn-cli/src/local/serve/service_plan/tests.rs": [
+      "a_collector_behind_a_support_service_is_refused"
+    ],
+    "crates/norn-cli/src/local/serve/service_units/tests.rs": [
+      "a_different_or_replaced_process_is_refused",
+      "a_mount_is_refused_only_where_it_can_replace_the_program",
+      "a_recorded_healthy_service_passes_and_every_changed_property_is_refused",
+      "a_root_id_is_found_in_any_of_the_four_places",
+      "an_altered_start_command_is_refused",
+      "an_unreadable_program_and_a_reloading_type_say_what_is_missing",
+      "every_dependency_outside_the_layout_is_refused_whatever_its_kind",
+      "the_start_time_is_read_after_a_name_with_spaces_and_brackets"
+    ],
+    "crates/norn-cli/src/local/serve_seal.rs": [
+      "decode_hex_or_b64url_accepts_both_encodings_and_rejects_wrong_length"
+    ],
+    "crates/norn-cli/src/local/serve_tests.rs": [
+      "numbering_continues_after_the_project_timezone_changes",
+      "route_commit_detection_publishes_when_commit_seq_advances_regardless_of_status",
+      "scoped_static_token_decodes_unicode_escaped_json_keys_before_plain_fallback",
+      "scoped_static_token_enforces_org_and_env_across_load_verify_and_reload",
+      "serve_jwt_jwks_and_labels_etag_parity_enforce_issuer_audience_env_and_expiry",
+      "serve_live_websocket_closes_with_4401_when_jwt_expires",
+      "serve_live_websocket_does_not_apply_jwt_expiry_to_dotted_static_token",
+      "serve_live_websocket_interrupts_incomplete_frame_on_shutdown",
+      "serve_live_websocket_parity_streams_snapshots_and_drains_cleanly",
+      "signed_action_replay_preserves_receipt_after_restart_and_backup",
+      "signed_upgrade_rechecks_required_fields_after_an_empty_plan",
+      "wal_checkpoint_policy_and_sustained_writes_stay_bounded_without_stalling",
+      "wal_checkpointer_requeues_when_passive_is_busy_or_incomplete"
+    ],
+    "crates/norn-cli/src/local/serve_tests/guest.rs": [
+      "a_named_field_retains_its_mask_and_the_guest_has_no_reveal_action",
+      "offline_expiry_and_clock_failures_are_enforced_locally",
+      "same_ids_are_cell_local_through_bulk_revocation_reissue_and_restart",
+      "signed_evidence_is_named_minimal_and_cannot_be_used_as_a_member",
+      "signed_guest_envelope_refuses_mixed_authority_services_and_untrusted_contexts"
+    ],
+    "crates/norn-cli/src/local/serve_tests/guest/proposals.rs": [
+      "expiry_at_the_publication_receipt_rolls_back_both_install_and_audit",
+      "only_an_exact_staging_view_change_can_be_submitted_under_a_live_preflight",
+      "reviewed_staging_submission_replays_after_restart_and_publishes_only_as_the_reviewer",
+      "revoking_after_review_fences_customer_publication_and_the_persisted_guest_retry",
+      "source_read_alone_cannot_sponsor_review_or_publish_a_named_view_change"
+    ],
+    "crates/norn-cli/src/local/serve_tests/keyed_view.rs": [
+      "a_change_is_named_by_what_its_commit_left_and_by_what_is_there_now",
+      "a_shelf_does_not_name_the_seller_of_a_sale_the_reader_cannot_open",
+      "activity_lists_signed_changes_and_never_a_built_in_record",
+      "built_in_records_are_refused_on_every_public_read",
+      "capability_and_snapshot_routes_enforce_the_mandate",
+      "installed_definitions_pass_the_upgrade_check_with_the_foundation_they_hold",
+      "moving_a_link_keeps_the_names_of_both_commits",
+      "signed_aggregate_uses_every_authorized_page_at_the_view_snapshot",
+      "signed_snapshots_consider_the_object_marking_even_without_property_marks",
+      "signed_view_reads_intersect_the_selected_policy_with_row_and_marking_access",
+      "the_view_policy_limits_identity_evidence_before_filtering_or_counting",
+      "view_lookup_preserves_snapshot_projection_filter_and_clearance",
+      "view_lookup_refuses_non_keys_hidden_fields_and_aggregate_views"
+    ],
+    "crates/norn-cli/src/local/serve_tests/saved_input.rs": [
+      "a_reported_source_is_hidden_when_its_call_filled_a_protected_field_it_does_not_list",
+      "a_result_protected_later_is_withheld_from_the_caller_who_resubmits_its_input",
+      "a_snapshot_returns_a_saved_input_only_to_the_caller_who_resubmits_it"
+    ],
+    "crates/norn-cli/src/local/serve_tests/weighted_goal.rs": [
+      "a_goal_is_refused_whole_when_one_objective_is_withheld",
+      "a_goal_scores_its_objectives_under_declared_and_live_weights"
+    ],
+    "crates/norn-cli/src/mcp.rs": [
+      "mcp_dispatches_norn_check_answerable_with_server_filled_clearance",
+      "mcp_row_counts_require_the_requested_population"
+    ],
+    "crates/norn-cli/src/mcp_tools_tests.rs": [
+      "platform_tools_list_stays_within_token_budget"
+    ],
+    "crates/norn-cli/src/osi_cmd.rs": [
+      "osi_export_yaml_and_json_strip_x_norn",
+      "osi_import_ossie_020_with_explicit_binding",
+      "osi_scaffold_and_introspect_v2_accept_three_file_bundle_and_legacy_yaml",
+      "osi_scaffold_runs_brownfield_match_and_emits_v2_draft_with_placeholders",
+      "osi_scaffold_sanitizes_ts_comment_breakout_in_yaml_names"
+    ],
+    "crates/norn-cli/src/pack_lock/tests.rs": [
+      "a_project_check_refuses_today_without_the_project_timezone",
+      "compatible_source_bundle_enforces_format_and_pack_receipt",
+      "explicit_installed_inputs_obey_the_consuming_scope_and_layout",
+      "first_add_requires_a_name_and_a_paired_local_scope",
+      "first_install_never_publishes_over_new_files_or_an_incomplete_stage",
+      "first_pack_install_checks_the_project_before_publishing_it",
+      "installed_app_sources_join_the_project_graph_without_adopting_pack_scope",
+      "legacy_pending_update_format_is_refused_with_guidance",
+      "multi_pack_staged_updates_and_conflict_continue_stay_independent",
+      "source_v2_kind_is_integrity_bound_and_only_source_v2_is_discovered",
+      "updates_refuse_upstream_kind_changes"
+    ],
+    "crates/norn-cli/src/red_team.rs": [
+      "a_declared_authority_needs_a_check_that_the_action_cannot_change",
+      "a_read_rule_that_a_parent_binding_skips_is_refused",
+      "access_warnings_are_reported_and_admitted",
+      "count_recording_requires_typed_authority_and_immutable_observation",
+      "decision_basis_requires_pins_and_limits_recording_effects",
+      "disjunctive_refusals_preserve_the_same_lifecycle_and_duty_findings",
+      "each_action_has_one_unambiguous_transition_per_object_type",
+      "reopening_requires_a_fresh_revision_and_independent_approval",
+      "strict_anchoring_requires_a_complete_analysis_and_accepts_empty_findings",
+      "unavailable_ancestry_survives_scope_order_and_only_refuses_strict_checks"
+    ],
+    "crates/norn-cli/src/red_team/structural.rs": [
+      "structural_duplicates_fail_closed_on_absent_malformed_and_incomplete_reports",
+      "structural_duplicates_fail_closed_on_missing_or_invalid_entry_fields",
+      "structural_duplicates_keeps_dual_cli_and_manifest_policy_rules",
+      "structural_duplicates_merge_preserves_unavailable_dominance_and_rejects_malformed_scopes",
+      "structural_duplicates_preserves_prior_refusal_diagnostics",
+      "structural_duplicates_refuses_witnessed_pairs_and_invalid_waivers_but_admits_valid_waiver"
+    ],
+    "crates/norn-cli/src/structural_duplicates_tests.rs": [
+      "a_manifest_is_strict_until_it_opts_out_with_a_warning",
+      "a_shared_renderer_is_admitted_only_with_a_warning",
+      "compiled_artifacts_strict_anchoring_reports_compact_diagnostics_and_waivers",
+      "forbid_structural_duplicates_checks_authored_base_original_and_waiver",
+      "whole_project_strict_modes_allow_waiver_and_different_max_bytes",
+      "whole_project_strict_modes_refuse_exact_and_renamed_reordered_clones"
+    ],
+    "crates/norn-core/src/abs.rs": [
+      "currency_membership_matches_the_published_domain"
+    ],
+    "crates/norn-core/src/check.rs": [
+      "bounded_heterogeneous_record_list_is_total_and_oversized_traps",
+      "collect_match_table_enforces_canonical_byte_limit",
+      "conditional_record_or_empty_list_is_total",
+      "opaque_json_list_still_traps_with_list_too_long"
+    ],
+    "crates/norn-core/src/temporal.rs": [
+      "resolve_next_local_day_start_handles_normal_dst_skipped_and_repeated_midnights",
+      "resolve_next_local_day_start_rejects_invalid_dates_timezones_and_ranges"
+    ],
+    "crates/norn-core/tests/cases.rs": [
+      "optional_rule_outputs_lift_stamps_once_and_preserve_bounds"
+    ],
+    "crates/norn-core/tests/lists.rs": [
+      "agreement_observes_surviving_members_and_nested_reads",
+      "membership_charges_one_index_per_immutable_input_and_execution",
+      "missing_and_ambiguous_keys_never_pick_a_row",
+      "positional_read_preserves_order_and_absence"
+    ],
+    "crates/norn-datalog/tests/exec.rs": [
+      "interleaved_deltas_preserve_secondary_lookups_and_exact_work",
+      "marking_masks_match_sparse_closure_and_budget_boundaries"
+    ],
+    "crates/norn-git-lake/src/tests.rs": [
+      "concurrent_push_cas_conflict_returns_ref_conflict",
+      "corrupt_pack_layer_is_refused_with_digest_mismatch",
+      "delta_copy_oom_bomb_is_rejected_before_allocation",
+      "lsm_compaction_and_cold_restart_after_cache_wipe",
+      "manifest_path_traversal_and_cross_tenant_layer_escape_are_rejected",
+      "nist_sha1_vectors_and_git_object_oids",
+      "pack_v2_roundtrip_with_ofs_delta_and_ref_delta",
+      "push_policy_judge_refusal_leaves_manifest_unchanged",
+      "smart_http_incremental_fetch_negotiates_haves",
+      "smart_http_push_and_full_clone",
+      "zlib_roundtrip_stored_fixed_and_dynamic_huffman"
+    ],
+    "crates/norn-ir/src/access_scope.rs": [
+      "a_rule_scopes_rows_by_its_conditions_alone",
+      "a_wide_rule_beside_a_caller_match_conflicts_on_every_surface"
+    ],
+    "crates/norn-ir/src/v2/owa.rs": [
+      "acyclic_head_reaching_supersession_cycle_does_not_supersede_cyclic_claims",
+      "confidence_bps_above_max_fails_closed_on_deserialize_and_validate",
+      "dangling_and_cyclic_supersession_fail_closed",
+      "duplicate_claim_ids_and_dangling_contradictions_fail_closed",
+      "epistemic_envelope_downgrades_closed_for_every_non_clean_frontier_signal",
+      "epistemic_envelope_partitions_core_and_frontier_and_roundtrips",
+      "graph_digest_deduplicates_nfc_and_nfd_claims_canonically",
+      "graph_digest_is_order_independent_and_schema_emits",
+      "graph_digest_is_order_independent_for_claims_differing_only_in_value",
+      "self_loop_and_dangling_target_supersession_fail_closed",
+      "unresolved_contradictions_clear_after_steward_supersession"
+    ],
+    "crates/norn-ir/src/v2/refusal.rs": [
+      "optional_refusal_message_deserializer_fails_closed_on_malformed_values",
+      "refusal_message_accepts_bounded_plain_human_text_and_rejects_malformed_inputs"
+    ],
+    "crates/norn-ir/src/v2/timer.rs": [
+      "action_timer_spec_roundtrips_fixed_delay_and_day_boundary_schedules"
+    ],
+    "crates/norn-ir/tests/membership.rs": [
+      "a_record_counts_only_with_days_of_the_calendar"
+    ],
+    "crates/norn-ir/tests/osi.rs": [
+      "parses_osi_011_wrapped_document",
+      "parses_ossie_020_flat_document_and_roundtrips",
+      "rejects_ambiguous_version_mismatched_and_unknown_field_documents",
+      "validates_three_file_ossie_bundle_and_refuses_dangling_references"
+    ],
+    "crates/norn-ir/tests/suites.rs": [
+      "envelope_labels_match_the_typed_catalog",
+      "payload_root_schemas_are_checked_in_and_current"
+    ],
+    "crates/norn-ir/tests/v2_contracts.rs": [
+      "label_set_deserialization_defaults_omitted_integrity_to_untrusted"
+    ],
+    "crates/norn-kernel/src/action_commit/review.rs": [
+      "history_rejects_supersession_cycles_and_accepts_acyclic_corrections"
+    ],
+    "crates/norn-kernel/src/action_commit/v2_bind.rs": [
+      "creation_errors_are_uniform",
+      "resolve_linked_target_enforces_link_edge_ifc_markings"
+    ],
+    "crates/norn-kernel/src/action_commit/v2_confidential.rs": [
+      "replay_refusal_requires_clearance_and_the_original_markings"
+    ],
+    "crates/norn-kernel/src/action_commit/v2_constraints.rs": [
+      "overlaps_preserves_valid_inverted_and_incomparable_semantics"
+    ],
+    "crates/norn-kernel/src/action_commit/v2_effects_clauses.rs": [
+      "plan_validates_fixed_delay_and_day_boundary_timer_schedules"
+    ],
+    "crates/norn-kernel/src/action_commit/v2_mandate.rs": [
+      "count_measurement_accepts_decimal_wire_values",
+      "grant_window_is_half_open_and_bound_to_the_actual_subject"
+    ],
+    "crates/norn-kernel/src/action_commit/v2_rules.rs": [
+      "named_writes_intersect_registry_constraints_with_core_refinements"
+    ],
+    "crates/norn-kernel/src/decision_commit.rs": [
+      "exact_event_objects_decode_independently_of_operation_order",
+      "fact_events_reject_unknown_mixed_and_duplicate_fields"
+    ],
+    "crates/norn-kernel/src/naming_series.rs": [
+      "a_stored_counter_accepts_a_new_timezone_and_no_other_change"
+    ],
+    "crates/norn-kernel/src/read_envelope.rs": [
+      "read_token_validation_matches_exact_and_any_laws"
+    ],
+    "crates/norn-kernel/src/refusal.rs": [
+      "authored_message_respects_protected_categories_and_omits_when_absent"
+    ],
+    "crates/norn-kernel/tests/canonical_key.rs": [
+      "canonical_key_unifies_subtype_claims_and_legacy_family",
+      "claim_fence_held_enforces_modes_across_canonical_aliases",
+      "declared_parent_map_and_key_scope_match_catalog",
+      "empty_dangling_and_cyclic_scopes_fail_closed"
+    ],
+    "crates/norn-kernel/tests/interface_laws.rs": [
+      "a_law_decides_only_the_saves_that_change_what_it_reads",
+      "a_law_on_a_computed_field_follows_the_fields_it_is_computed_from",
+      "a_law_that_needs_more_than_the_record_is_left_to_the_action",
+      "a_text_over_its_limit_is_kept_only_when_it_stays_the_same",
+      "an_incomplete_interface_contract_keeps_its_known_laws",
+      "every_inherited_interface_law_governs_a_commit"
+    ],
+    "crates/norn-kernel/tests/saved_input.rs": [
+      "a_compared_row_that_the_call_does_not_name_leaves_the_input_untraced",
+      "a_quantity_effect_is_followed_only_when_the_action_writes_its_property",
+      "a_read_is_followed_only_when_it_is_a_direct_read_of_the_bound_row",
+      "a_source_mapping_that_fills_nothing_leaves_the_other_inputs_traced",
+      "an_input_is_traced_only_through_steps_the_engine_follows",
+      "an_input_takes_the_marks_of_every_field_it_is_compared_or_combined_with",
+      "an_undeclared_action_or_binding_is_unknown",
+      "built_in_records_that_hold_saved_values_are_protected",
+      "every_stored_property_has_a_decision"
+    ],
+    "crates/norn-match/tests/soundness.rs": [
+      "enum_routing",
+      "interval_default",
+      "missing_variant",
+      "priority"
+    ],
+    "crates/norn-mc/tests/suites.rs": [
+      "packed_budget_keeps_the_frontier",
+      "packed_swap_reads_the_old_state",
+      "replay_checks_layout_and_preserves_domain_refusals",
+      "resting_states_still_admit_outgoing_transitions",
+      "undeclared_transition_destination_is_invalid"
+    ],
+    "crates/norn-olap-datafusion/src/snapshot_bus.rs": [
+      "dotted_hierarchy_in_bits_and_overflow_follows_lattice",
+      "snapshot_bus_with_catalog_enforces_dotted_hierarchy",
+      "unknown_bits_unknown_overflow_and_catalogless_markings_fail_closed",
+      "untrusted_source_never_flows_to_trusted_clearance"
+    ],
+    "crates/norn-olap-datafusion/src/v2_view.rs": [
+      "reused_branch_scratch_matches_scalar_traps_reads_and_fuel",
+      "reused_row_scratch_matches_scalar_reports_and_read_errors"
+    ],
+    "crates/norn-olap-datafusion/src/v2_view/grouped.rs": [
+      "avg_reduction_checks_accumulation_types_and_empty_groups",
+      "exact_avg_handles_half_even_ties_and_negative_fractions"
+    ],
+    "crates/norn-pack-lock/src/tests.rs": [
+      "compatible_source_bundle_enforces_format_and_pack_receipt"
+    ],
+    "crates/norn-projections/src/mcp.rs": [
+      "check_answerable_tool_is_read_only_closed_and_well_formed"
+    ],
+    "crates/norn-tests-runtime/tests/avg_views.rs": [
+      "amounts_keep_their_currency_in_group_keys_and_presented_rows",
+      "avg_checker_and_runtime_reject_ratio_narrow_scale_and_nullable_ir",
+      "avg_checker_enforces_currency_and_allows_non_additive",
+      "avg_compiles_types_and_rejects_invalid_targets",
+      "avg_executes_exact_ties_negatives_empty_and_grouped_with_markings",
+      "avg_never_discards_a_unit_or_a_currency_label",
+      "avg_streaming_grouped_view_accumulates_globally_without_partials",
+      "empty_rows_still_require_a_stored_average_path_and_exact_rounding",
+      "linked_price_uses_the_same_link_for_its_currency",
+      "presented_measures_bind_currency_paths_to_the_stored_field",
+      "quantity_averages_bind_the_visible_unit_vocabulary",
+      "unit_dimensions_stay_visible_for_each_summary_measure"
+    ],
+    "crates/norn-tests-runtime/tests/capacity_journey.rs": [
+      "authored_attendance_to_closed_periods_and_capacity"
+    ],
+    "crates/norn-tests-runtime/tests/marked_places.rs": [
+      "the_publish_check_reads_a_marking_the_same_wherever_it_is_stated"
+    ],
+    "crates/norn-tests-runtime/tests/presentation.rs": [
+      "malformed_display_sources_are_not_silently_discarded",
+      "presentation_is_bound_to_the_declared_columns"
+    ],
+    "crates/norn-tests-runtime/tests/review_journey.rs": [
+      "compiled_review_survives_correction_commit_and_reopen"
+    ],
+    "crates/norn-tests-runtime/tests/temporal_views.rs": [
+      "aggregate_never_returns_a_partial_prefix",
+      "aggregate_over_ten_thousand_rows_sorts_once_and_uses_the_last_batch",
+      "stored_time_extrema_follow_visible_chronology"
+    ],
+    "verification/kernel-v2/drivers/approval.rs": [
+      "trace_approval"
+    ],
+    "verification/kernel-v2/drivers/migration.rs": [
+      "trace_migration"
+    ],
+    "verification/kernel-v2/drivers/outbox.rs": [
+      "trace_outbox"
+    ],
+    "verification/kernel-v2/drivers/overlay.rs": [
+      "trace_overlay"
+    ],
+    "verification/kernel-v2/drivers/timers.rs": [
+      "trace_timers"
+    ],
+    "verification/kernel-v2/drivers/visibility.rs": [
+      "trace_visibility"
+    ]
+  }
+}

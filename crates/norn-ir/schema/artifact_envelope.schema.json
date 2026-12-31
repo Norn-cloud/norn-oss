@@ -16692,7 +16692,7 @@
       "type": "object"
     },
     "WidgetBehavior": {
-      "description": "A UI SDK foundation behaviour a node requires, `<area>/<module>` in the\ncatalog `norn-ui-checker` generates from the pinned `@ui-sdk/core`. It\nsays what the control must do for keyboard, focus and assistive\ntechnology, never how it looks.",
+      "description": "A UI SDK foundation behaviour a node requires, `<area>/<module>` as named by the\npinned `@ui-sdk/core`. It says what the control must do for keyboard, focus and\nassistive technology, never how it looks.",
       "type": "string"
     },
     "WidgetCallOutcome": {
@@ -19799,7 +19799,7 @@
     },
     "WidgetView": {
       "additionalProperties": false,
-      "description": "A page's place in the UI ontology.\n\nA view is a semantic, typed UI concept, never a visual one. Its four\ncontracts are the page's typed data bindings (data), its `machine`\n(interaction), the `behaviors` on its nodes (accessibility), and the\ncapability catalog `norn-ui-checker` derives from the contract\n(what a renderer must implement to draw it). Renderers are compile\ntargets of this contract; swapping one never touches the page.",
+      "description": "A page's place in the UI ontology.\n\nA view is a semantic, typed UI concept, never a visual one. Its four\ncontracts are the page's typed data bindings (data), its `machine`\n(interaction), the `behaviors` on its nodes (accessibility), and the\ncapability catalog derived from the contract (what a renderer must\nimplement to draw it). Renderers are compile targets of this contract;\nswapping one never touches the page.",
       "properties": {
         "kind": {
           "$ref": "#/$defs/WidgetViewKind",

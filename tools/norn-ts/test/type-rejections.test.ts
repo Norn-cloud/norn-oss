@@ -44,6 +44,23 @@ export const Balance = Norn.goal(ops,{id:"balance",constraints:[someStops],objec
     ],
   },
   {
+    prelude: `import { Norn, T } from ${at("src/v2/index.ts")}
+const desk = Norn.domain({ namespace:"desk", version:"1.0.0", scope:["org","environment"], access:"desk.read" })
+const properties = { person:T.text({maxBytes:48}), role:T.text({maxBytes:16}), rank:T.int({lo:1,hi:5}), since:T.date() }
+const Plain = Norn.object(desk,{name:"Plain",properties})
+const Staged = Norn.object(desk,{name:"Staged",properties,lifecycle:{states:["active","ended"],initial:"active"}})
+const rest = {id:"members",subject:"person",active:["active"],timezone:"UTC",keepers:{property:"role",anyOf:["owner"]}} as const
+export const Staff = Norn.membership(desk,{...rest,on:Staged,status:"status"})
+export const Listed = Norn.membership(desk,{...rest,on:Plain,status:"role"})`,
+    cases: [
+      control,
+      { name: "A type without a lifecycle has no status of its own.", source: 'void Norn.membership(desk,{...rest,on:Plain,status:"status"})' },
+      { name: "A membership status is text.", source: 'void Norn.membership(desk,{...rest,on:Staged,status:"rank"})' },
+      { name: "The lifecycle status names no person.", source: 'void Norn.membership(desk,{...rest,on:Staged,subject:"status",status:"status"})' },
+      { name: "The lifecycle status is no first day.", source: 'void Norn.membership(desk,{...rest,on:Staged,status:"status",from:"status"})' },
+    ],
+  },
+  {
     prelude: `import type { CoreOp, RulePayloadV3 } from ${at("src/v2/core-wire.ts")}`,
     cases: [
       control,
@@ -166,6 +183,35 @@ export const Balance = Norn.goal(ops,{id:"balance",constraints:[someStops],objec
   },
   {
     prelude: [
+      `import { Norn, T, type WriteShape } from ${at("src/v2/index.ts")}`,
+      'const desk = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org"], access: "desk.ops" })',
+      'const Ticket = Norn.object(desk, { name: "Ticket", properties: { code: T.text({ maxBytes: 32 }), note: T.prose({ maxBytes: 4096 }), reply: T.option(T.prose({ maxBytes: 4096 })), secret: T.protected("desk.private", T.prose({ maxBytes: 4096 })), starts: T.date(), ends: T.date() }, titleProperty: "code", summaryColumns: ["note"], fields: { note: { label: "Note" } }, unique: [["code"]] })',
+      'const Child = Norn.object(desk, { name: "Child", extends: Ticket, properties: { extra: T.prose({ maxBytes: 64 }) } })',
+      'export const free = Norn.noOverlap(desk, { id: "free", on: Ticket, partitionBy: ["code"], start: "starts", end: "ends" })',
+      'const Room = Norn.object(desk, { name: "Room", properties: { code: T.text({ maxBytes: 32 }) } })',
+      'const Booking = Norn.object(desk, { name: "Booking", properties: { room: T.link(Room, "one"), note: T.prose({ maxBytes: 64 }), starts: T.date(), ends: T.date() } })',
+      'export const perRoom = Norn.noOverlap(desk, { id: "per_room", on: Booking, partitionBy: ["room"], start: "starts", end: "ends" })',
+      'export const write: WriteShape<typeof Ticket> = { note: "one", reply: null, secret: "two" }',
+      'export const ops = Norn.access(desk, { id: "ops", grants: { lead: [Norn.edits(Ticket), Norn.edits(Child, "note")] }, abac: { rules: [{ roles: ["owner"], actions: [Norn.edits(Ticket, "secret"), "desk.close"], resource: { code: "open" } }] } })',
+    ].join("\n"),
+    cases: [
+      control,
+      { name: "Shared text needs a byte limit.", source: "void T.prose({})" },
+      { name: "Shared text cannot be a key.", source: 'void Norn.object(desk, { name: "Bad", properties: { note: T.prose({ maxBytes: 64 }) }, unique: [["note"]] })' },
+      { name: "Protected shared text cannot be a key.", source: 'void Norn.object(desk, { name: "Bad", properties: { note: T.protected("desk.private", T.prose({ maxBytes: 64 })) }, unique: [["note"]] })' },
+      { name: "Inherited shared text cannot be a key.", source: 'void Norn.object(desk, { name: "Bad", extends: Ticket, properties: {}, unique: [["reply"]] })' },
+      { name: "Shared text cannot be the display name.", source: 'void Norn.object(desk, { name: "Bad", properties: { note: T.prose({ maxBytes: 64 }) }, titleProperty: "note" })' },
+      { name: "Shared text cannot partition a booking.", source: 'void Norn.noOverlap(desk, { id: "bad", on: Ticket, partitionBy: ["note"], start: "starts", end: "ends" })' },
+      { name: "Optional shared text cannot partition a booking.", source: 'void Norn.noOverlap(desk, { id: "bad", on: Ticket, partitionBy: ["reply"], start: "starts", end: "ends" })' },
+      { name: "Protected shared text cannot partition a booking.", source: 'void Norn.noOverlap(desk, { id: "bad", on: Ticket, partitionBy: ["secret"], start: "starts", end: "ends" })' },
+      { name: "Shared text beside a link cannot partition a booking.", source: 'void Norn.noOverlap(desk, { id: "bad", on: Booking, partitionBy: ["room", "note"], start: "starts", end: "ends" })' },
+      { name: "Shared text cannot bound a booking.", source: 'void Norn.noOverlap(desk, { id: "bad", on: Ticket, start: "note", end: "ends" })' },
+      { name: "Edit grants name shared text only.", source: 'void Norn.edits(Ticket, "code")' },
+      { name: "A link has no edit grant.", source: 'void Norn.edits(Booking, "room")' },
+    ],
+  },
+  {
+    prelude: [
       `import { actionCaller, type Refusal } from ${at("src/client/index.ts")}`,
       'type Refused = { readonly code: "treasury.variance_out_of_band"; readonly payload: { readonly band: "exact" | "major" } } | { readonly code: "treasury.shift_closed" }',
       'const reconcile = actionCaller<{ readonly ids: Readonly<Record<string, never>>; readonly input: Readonly<Record<string, never>> }, unknown, "treasury.reconcile_count", Refused>("treasury.reconcile_count", {}, {}, { "treasury.variance_out_of_band": { band: { kind: "enum", values: ["exact", "major"] } }, "treasury.shift_closed": {} })',
@@ -180,6 +226,39 @@ export const Balance = Norn.goal(ops,{id:"balance",constraints:[someStops],objec
       { name: "Projected refusal payload requires a null check before reading fields.", source: 'export const uncheckedBand: "exact" | "major" | null = projected && projected.code === "treasury.variance_out_of_band" ? projected.payload.band : null' },
       { name: "Projected refusal codes narrow to declared codes.", source: 'export const unknownCode = projected !== null && projected.code === "treasury.unknown"' },
       { name: "No-payload projected refusals keep payload typed as null.", source: 'export const closedPayload: { readonly band: "exact" | "major" } | null = projected && projected.code === "treasury.shift_closed" ? (projected.payload as { readonly band: "exact" | "major" }) : null' },
+    ],
+  },
+  {
+    prelude: [
+      `import { E, Norn, T, type Decimal, type ObjectView, type Operand } from ${at("src/v2/index.ts")}`,
+      'const books = Norn.domain({ namespace: "books", version: "1.0.0", scope: ["org", "environment"], access: "books.ops" })',
+      'const amount = T.option(T.decimal({ scale: 2, lo: "0.00", hi: "100.00" }))',
+      'const Payment = Norn.object(books, { name: "Payment", properties: { bank: amount, erp: amount, label: T.option(T.text({ maxBytes: 32 })), paid: T.decimal({ scale: 2, lo: "0.00", hi: "100.00" }) } })',
+      'declare const row: ObjectView<typeof Payment>',
+      'const open = Norn.resolve({ bank: row.bank, erp: row.erp })',
+      'const settled = open.when(["bank", "erp"], v => E.abs(v.bank - v.erp) > E.dec("1.00"), Norn.review("differs")).when("erp", () => row.paid > E.dec("0.00"), "erp").prefer("bank").fallback("erp").onMissing("review").onConflict("preferHighest", "the bank is final")',
+      'export const value: Operand<Decimal | null> = settled.value',
+      'export const source: Operand<"bank" | "erp" | null> = settled.source',
+    ].join("\n"),
+    cases: [
+      control,
+      { name: "A resolution has no value before its conflict policy.", source: 'void open.prefer("bank").fallback("erp").value' },
+      { name: "A resolution cannot skip its fallback order.", source: 'void open.onConflict("review")' },
+      { name: "Every declared source is ranked.", source: 'void open.prefer("bank").onConflict("review")' },
+      { name: "A source is ranked once.", source: 'void open.prefer("bank").fallback("bank")' },
+      { name: "A ranked source is declared.", source: 'void open.prefer("crm")' },
+      { name: "A present source is declared.", source: 'void open.when("crm", () => true, "bank")' },
+      { name: "A case names at least one present source.", source: 'void open.when([], () => true, Norn.review("differs"))' },
+      { name: "A predicate reads only the sources it requires.", source: 'void open.when("bank", v => v.erp > E.dec("1.00"), "bank")' },
+      { name: "A winner must be present.", source: 'void open.when("bank", () => true, "erp")' },
+      { name: "A case states its winner or a review.", source: 'void open.when("bank", () => true)' },
+      { name: "Preferring the highest source needs a reason.", source: 'void open.prefer("bank").fallback("erp").onConflict("preferHighest")' },
+      { name: "A conflict reason is not empty.", source: 'void open.prefer("bank").fallback("erp").onConflict("preferHighest", "")' },
+      { name: "A review reason is not empty.", source: 'void Norn.review("")' },
+      { name: "A review reason is not a built-in one.", source: 'void Norn.review("currency_mismatch")' },
+      { name: "A chain is not a promise.", source: 'void open.prefer("bank").then' },
+      { name: "Candidates share one type.", source: 'void Norn.resolve({ bank: row.bank, label: row.label })' },
+      { name: "A resolved value may be absent.", source: 'export const paid: Operand<Decimal> = settled.value' },
     ],
   },
 ]

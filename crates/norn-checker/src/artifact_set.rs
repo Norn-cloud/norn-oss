@@ -42,10 +42,10 @@ pub struct ResolvedArtifactSet<'a> {
 pub const fn may_reference(from: &ArtifactKind, to: &ArtifactKind) -> bool {
     use ArtifactKind::{
         Action, BusinessPack, Connector, Customization, DefinedConcept, Derived, Entity, Labels,
-        Law, Mapping, Model, Policy, Relation, Rule, Setting, SourceSchema, Widget,
+        Law, Mapping, Membership, Model, Policy, Relation, Rule, Setting, SourceSchema, Widget,
     };
     match from {
-        Entity | Model => matches!(to, Entity),
+        Entity | Model | Membership => matches!(to, Entity),
         DefinedConcept => matches!(to, Entity | DefinedConcept),
         Labels => matches!(to, Entity | Action | Rule | Law | Widget),
         Relation => matches!(to, Entity | Relation),
@@ -502,6 +502,7 @@ const fn kind_name(kind: &ArtifactKind) -> &'static str {
         ArtifactKind::DefinedConcept => "defined_concept",
         ArtifactKind::Labels => "labels",
         ArtifactKind::Model => "model",
+        ArtifactKind::Membership => "membership",
     }
 }
 

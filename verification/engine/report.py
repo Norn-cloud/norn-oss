@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 import unittest
 
@@ -15,7 +16,9 @@ import impact
 import replay_keys
 
 from controls import (BRIDGES, CAS, COMPOSITIONS, CONTROLS, COUNTER, HISTORY, LOCAL_COMPOSITIONS, POLICY, REPLAY,
-                      RESOLUTION, ROOT, bridge_material, check_bridge_queries, mutate, sha)
+                      RESOLUTION, ROOT, batch_material, bridge_material, check_bridge_queries,
+                      evolution_cli_runtime_material, evolution_engine_runtime_material, match_material, mutate,
+                      runtime_material, sha)
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
 import modules
@@ -579,6 +582,8 @@ def check_locality(contracts, interfaces, features):
         require(edited(weakened, True) == (endpoints, adjacent, dependent), f"{module}: missed public change")
     rust_cases = {
         "verification/engine/booking_handoff.rs": {"commit"},
+        "verification/engine/checked_batch.rs": {"durable"},
+        "verification/engine/search_noninterference.rs": {"derived"},
         "verification/engine/marking_to_grid.rs": {"durable", "authority", "derived"},
     }
     for path, domains in rust_cases.items():
@@ -829,14 +834,27 @@ def check_lean(lean, policy):
 
 
 def check_controls(controls, units):
+    require(controls.get("match_runtime") == match_material()[0], "missing or stale match runtime controls")
+    require(controls.get("batch_runtime") == batch_material()[0], "missing or stale batch runtime controls")
+    require(controls.get("evolution_engine_runtime") == evolution_engine_runtime_material()[0],
+            "missing or stale evolution engine runtime controls")
+    require(controls.get("evolution_cli_runtime") == evolution_cli_runtime_material()[0],
+            "missing or stale evolution cli runtime controls")
     require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
-    require(set(BRIDGES) == {"grid", "fields", "search", "versions"} and controls["handoffs"] == {
-        key: bridge_material(key)[0] for key in BRIDGES}, "missing or stale handoff proof")
-    require(set(LOCAL_COMPOSITIONS) == {"catalogue", "overflow", "booking"} and controls.get("local_compositions") == {
+    require(controls.get("runtime") == runtime_material()[0], "missing or stale runtime mutations")
+    require(set(BRIDGES) == {"grid", "fields", "search", "versions", "evolution_source", "evolution_execution"}
+            and controls["handoffs"] == {key: bridge_material(key)[0] for key in BRIDGES},
+            "missing or stale handoff proof")
+    require(set(LOCAL_COMPOSITIONS) == {"catalogue", "overflow", "booking", "checked_batch", "noninterference"} and controls.get("local_compositions") == {
         key: bridge_material(key)[0] for key in LOCAL_COMPOSITIONS}, "missing or stale domain composition")
     require(controls["modules"].keys() == {item[2] for item in CONTROLS}, "unbound mutation input")
     require(len(CONTROLS) == len(controls["controls"])
             and set(controls["controls"]) == {item[0] for item in CONTROLS}, "missing or duplicated negative control")
+    require("reject-valid-packed-state" in controls["controls"], "missing packing completeness control")
+    search_faults = controls["local_compositions"]["noninterference"]["rejected_mutants"]
+    require(all(search_faults.get(name, {}).get("function") == "row_equivalent"
+                for name in ("search-model-filter-hidden-field", "search-model-skip-filter")),
+            "missing search model visibility controls")
     markings = units["crates/norn-cell/src/marking_evidence.rs"]
     require("slot_count_after" in markings["executable_contracts"]
             and {"slot_edit_preserves_complete_read", "complete_read_iff_exact_revision_and_count"}
@@ -911,6 +929,12 @@ def check_controls(controls, units):
                  "booking_nonvacuous_fair_expiry"}
             <= resolution["theorem_statements"].keys(),
             "unbound reservation decision or booking conservation theorem")
+    evolution = units["crates/norn-kernel/src/limits_core.rs"]
+    require({"SliceMeterCore::new", "SliceMeterCore::admit_record",
+             "order_engine_storage", "admit_engine_release", "check_envelope_bound"}
+            <= evolution["executable_contracts"].keys()
+            and "release_window_upgrade_invalidates_older_storage" in evolution["theorem_statements"],
+            "unbound evolution release or execution bounds theorem")
     for name, law, module, function, before, after in CONTROLS:
         source = (ROOT / module).read_bytes()
         mutant, _ = mutate(source.decode(), function, before, after)
@@ -1091,7 +1115,61 @@ def challenge_source_binding(bridge, units):
         reject(lambda k=key, v=value: source_version_decision({**bridge, k: v}, units), f"substituted version {key}")
 
 
-def progress(engine, units, controls):
+FORMAL_CONTROL_KEYS = (
+    "scope",
+    "policy_sha256",
+    "modules",
+    "controls",
+    "handoffs",
+    "local_compositions",
+)
+
+
+def check_controls_report(controls_report, controls, verus=None):
+    require(
+        isinstance(controls_report, dict)
+        and controls_report.get("ok") is True
+        and type(controls_report.get("material_schema")) is int
+        and controls_report.get("material_schema") == 1,
+        "stale or failed controls replay",
+    )
+    if verus is not None:
+        require(
+            controls_report.get("tool_fingerprints") == verus.get("tool_fingerprints"),
+            "controls replay tool fingerprint mismatch",
+        )
+    embedded = controls_report.get("controls")
+    require(
+        isinstance(embedded, dict)
+        and set(embedded) == set(FORMAL_CONTROL_KEYS)
+        and all(embedded[key] == controls.get(key) for key in FORMAL_CONTROL_KEYS),
+        "controls replay report differs from controls payload",
+    )
+    raw_units = controls_report.get("units")
+    require(isinstance(raw_units, list) and bool(raw_units), "missing controls replay units")
+    outcomes = {}
+    for unit in raw_units:
+        require(
+            isinstance(unit, dict)
+            and isinstance(unit.get("id"), str)
+            and unit["id"] not in outcomes
+            and unit.get("failure") is None
+            and unit.get("outcome") in {"proved", "cached"}
+            and isinstance(unit.get("key"), str)
+            and re.fullmatch("[0-9a-f]{64}", unit["key"]) is not None,
+            "missing, repeated or failed formal control unit",
+        )
+        outcomes[unit["id"]] = unit["outcome"]
+    expected_ids = (
+        {f"verus-control:module:{module}" for module in controls["modules"]}
+        | {f"verus-control:handoff:{key}" for key in controls["handoffs"]}
+        | {f"verus-control:local_composition:{key}" for key in controls["local_compositions"]}
+    )
+    require(outcomes.keys() == expected_ids, "formal controls replay unit inventory mismatch")
+    return outcomes
+
+
+def progress(engine, units, controls, controls_report):
     def coverage(rows):
         return {"checked": sum(row["status"] == "checked-proof" for row in rows), "required": len(rows)}
     network = engine["review"]["network"]
@@ -1107,6 +1185,33 @@ def progress(engine, units, controls):
                 "cached": sum(count(unit) for unit in matching if unit["evidence"] == "cached-verdict"),
                 "required": sum(map(count, matching))}
     rust = {path: unit for path, unit in units.items() if unit["scope"] == "implementation-contract"}
+    control_outcomes = check_controls_report(controls_report, controls)
+    formal_cached = 0
+    formal_fresh = 0
+    for record in controls["controls"].values():
+        unit_id = f"verus-control:module:{record['module']}"
+        if control_outcomes[unit_id] == "cached":
+            formal_cached += 1
+        else:
+            formal_fresh += 1
+    for group, prefix in (("handoffs", "handoff"), ("local_compositions", "local_composition")):
+        for key, item in controls[group].items():
+            count = len(item["rejected_mutants"])
+            unit_id = f"verus-control:{prefix}:{key}"
+            if control_outcomes[unit_id] == "cached":
+                formal_cached += count
+            else:
+                formal_fresh += count
+    runtime_rejected = (
+        len(controls["match_runtime"]["rejected_mutants"])
+        + len(controls["batch_runtime"]["rejected_mutants"])
+        + len(controls["evolution_engine_runtime"]["rejected_mutants"])
+        + len(controls["evolution_cli_runtime"]["rejected_mutants"])
+        + len(controls["runtime"]["rejected_mutants"])
+    )
+    fresh_rejected = formal_fresh + runtime_rejected
+    cached_rejected = formal_cached
+    total_rejected = fresh_rejected + cached_rejected
     return {
         "journeys": coverage(engine["journeys"]), "handoffs": coverage(network["links"].values()),
         "rust_modules": local("implementation-contract"),
@@ -1122,9 +1227,14 @@ def progress(engine, units, controls):
         "spock_models": local("protocol-model"),
         "spock_traces_and_scripts": local("trace-or-script"),
         "faults": {
-            "rejected": len(controls["controls"]) + sum(len(item["rejected_mutants"])
-                       for group in ("handoffs", "local_compositions") for item in controls[group].values()),
-            "required": len(CONTROLS) + sum(len(faults) for bridge in COMPOSITIONS.values()
+            "rejected": total_rejected,
+            "fresh": fresh_rejected,
+            "cached": cached_rejected,
+            "required": len(CONTROLS) + len(match_material()[0]["rejected_mutants"])
+                        + len(batch_material()[0]["rejected_mutants"])
+                        + len(evolution_engine_runtime_material()[0]["rejected_mutants"])
+                        + len(evolution_cli_runtime_material()[0]["rejected_mutants"])
+                        + len(runtime_material()[0]["rejected_mutants"]) + sum(len(faults) for bridge in COMPOSITIONS.values()
                                            for _, faults in bridge.queries.values()),
             "evidence": "sampled",
         },
@@ -1155,15 +1265,104 @@ def rekeyed_admission(replay, scopes, backend, unit_id, admission):
     return {**replay, "units": updated_units, "key": aggregate}, updated_scopes
 
 
-def combine(folder, revision, base, expected):
+ENGINE_RUNTIME_CONTROL_KEYS = ("runtime",)
+MATCH_RUNTIME_CONTROL_KEYS = ("match_runtime",)
+BATCH_RUNTIME_CONTROL_KEYS = ("batch_runtime",)
+EVOLUTION_ENGINE_RUNTIME_CONTROL_KEYS = ("evolution_engine_runtime",)
+EVOLUTION_CLI_RUNTIME_CONTROL_KEYS = ("evolution_cli_runtime",)
+
+
+def merge_runtime_controls(
+    controls,
+    runtime_controls,
+    match_runtime_controls,
+    batch_runtime_controls,
+    evolution_engine_runtime_controls,
+    evolution_cli_runtime_controls,
+):
+    parts = (
+        ("runtime", runtime_controls, ENGINE_RUNTIME_CONTROL_KEYS),
+        ("match runtime", match_runtime_controls, MATCH_RUNTIME_CONTROL_KEYS),
+        ("batch runtime", batch_runtime_controls, BATCH_RUNTIME_CONTROL_KEYS),
+        ("evolution engine runtime", evolution_engine_runtime_controls, EVOLUTION_ENGINE_RUNTIME_CONTROL_KEYS),
+        ("evolution cli runtime", evolution_cli_runtime_controls, EVOLUTION_CLI_RUNTIME_CONTROL_KEYS),
+    )
+    all_keys = tuple(key for _, _, keys in parts for key in keys)
+    require(not any(key in controls for key in all_keys),
+            "duplicate runtime control entries")
+    merged = {**controls}
+    for label, report, keys in parts:
+        require(report.get("policy_sha256") == controls.get("policy_sha256"),
+                f"mismatched {label} control policy")
+        other_keys = tuple(key for key in all_keys if key not in keys)
+        require(not any(key in report for key in other_keys),
+                f"unexpected foreign runtime control entries in {label} report")
+        require(all(key in report for key in keys),
+                f"incomplete {label} control entries")
+        for key in keys:
+            merged[key] = report[key]
+    return merged
+
+
+def lean_evidence(outcome):
+    require(outcome in {"proved", "cached"}, "invalid lean outcome")
+    return "cached-verdict" if outcome == "cached" else "checked-proof"
+
+
+def build_claims(policy, controls, lean_outcome):
+    model_evidence = lean_evidence(lean_outcome)
+    return {law: {
+        "domain": definition["domain"],
+        "conditional_model": model_evidence,
+        "theorem": definition["theorem"],
+        "implementation": "unknown",
+        "rejected_mutations": [k for k, v in controls["controls"].items() if v["law"] == law],
+        "requires": definition["requires"],
+    } for law, definition in policy["laws"].items()}
+
+
+def combine(folder, revision, base, expected, lean_outcome):
+    lean_evidence(lean_outcome)
     names = ("engine", "lean", "verus", "spock", "controls")
+    require("controls_report" in expected, "missing controls report digest")
+    require("runtime_controls" in expected, "missing runtime controls digest")
+    require("match_runtime_controls" in expected, "missing match runtime controls digest")
+    require("batch_runtime_controls" in expected, "missing batch runtime controls digest")
+    require("evolution_engine_runtime_controls" in expected,
+            "missing evolution engine runtime controls digest")
+    require("evolution_cli_runtime_controls" in expected,
+            "missing evolution cli runtime controls digest")
     files = {name: folder / (name + ".json") for name in names}
+    files["controls_report"] = folder / "controls-report.json"
+    files["runtime_controls"] = folder / "runtime-controls.json"
+    files["match_runtime_controls"] = folder / "match-runtime-controls.json"
+    files["batch_runtime_controls"] = folder / "batch-runtime-controls.json"
+    files["evolution_engine_runtime_controls"] = folder / "evolution-engine-runtime-controls.json"
+    files["evolution_cli_runtime_controls"] = folder / "evolution-cli-runtime-controls.json"
     digests = {name: digest(file) for name, file in files.items()}
     for name, pinned in expected.items():
         require(digests[name] == pinned, f"wrong job output for {name}")
     engine, lean, verus, spock, controls = [read(files[name]) for name in names]
-    check_binding(engine, revision)
+    controls_report = read(files["controls_report"])
+    controls = merge_runtime_controls(
+        controls,
+        read(files["runtime_controls"]),
+        read(files["match_runtime_controls"]),
+        read(files["batch_runtime_controls"]),
+        read(files["evolution_engine_runtime_controls"]),
+        read(files["evolution_cli_runtime_controls"]),
+    )
+    check_controls_report(controls_report, controls, verus)
+    reject(lambda: check_controls_report({**controls_report, "ok": False}, controls, verus),
+           "failed controls replay")
+    reject(lambda: check_controls_report({**controls_report, "units": controls_report["units"][:-1]},
+                                         controls, verus),
+           "missing formal control unit")
+    reject(lambda: check_controls_report({**controls_report, "controls": {}}, controls, verus),
+           "mismatched controls payload")
     policy = read(POLICY)
+    check_lean(lean, policy)
+    check_binding(engine, revision)
     require(policy == engine["review"]["policy"], "policy differs across tools")
     layers, interfaces = check_journeys(engine)
     surfaces = engine["review"]["surfaces"]
@@ -1289,7 +1488,6 @@ def combine(folder, revision, base, expected):
     }
     reject(lambda: check_units(engine["binding"], bad_spock_scopes, {"verus": verus, "spock": cached_bad_spock}),
            "cached Spock verdict with stale admission")
-    check_lean(lean, policy)
     check_controls(controls, units)
     handoffs = partial_handoffs(controls, units, interfaces, network)
     source_versions = source_version_decision(handoffs["versions"], units)
@@ -1297,11 +1495,15 @@ def combine(folder, revision, base, expected):
     local_compositions = domain_compositions(controls, units, interfaces, network)
     reject(lambda: domain_compositions(controls, units, {**interfaces, "proof_inputs": {}}, network),
            "local composition without a domain binding")
-    totals = progress(engine, units, controls)
+    totals = progress(engine, units, controls, controls_report)
     script = next(name for name, result in units.items() if result["scope"] == "trace-or-script")
     mislabeled = {**units, script: {**units[script], "evidence": "checked-proof"}}
-    reject(lambda: progress(engine, mislabeled, controls), "trace counted as a proof")
-    require(totals["faults"]["required"] == totals["faults"]["rejected"], "missing rejection result")
+    reject(lambda: progress(engine, mislabeled, controls, controls_report), "trace counted as a proof")
+    require(
+        totals["faults"]["required"] == totals["faults"]["rejected"]
+        and totals["faults"]["fresh"] + totals["faults"]["cached"] == totals["faults"]["rejected"],
+        "missing rejection result",
+    )
     require(not totals["journeys"]["checked"] and not totals["handoffs"]["checked"],
             "local results promoted to complete proof")
     spock_pins = read(ROOT / SPOCK_OBLIGATIONS)
@@ -1345,6 +1547,13 @@ def combine(folder, revision, base, expected):
            "omitted Spock obligation statement")
     reject(lambda: partial_handoffs(controls, units, {**interfaces, "proof_inputs": {}}, network),
            "handoff proof without an interface binding")
+    reject(lambda: check_controls({**controls, "match_runtime": {}}, units), "missing match runtime controls")
+    reject(lambda: check_controls({**controls, "runtime": {}}, units), "missing runtime mutations")
+    reject(lambda: check_controls({**controls, "batch_runtime": {}}, units), "missing batch controls")
+    reject(lambda: check_controls({**controls, "evolution_engine_runtime": {}}, units),
+           "missing evolution engine runtime controls")
+    reject(lambda: check_controls({**controls, "evolution_cli_runtime": {}}, units),
+           "missing evolution cli runtime controls")
     first_unit = CONTROLS[0][2]
     first_check = scopes[first_unit]["check"]
     first_pins = read(ROOT / impact.OBLIGATIONS)[first_unit]
@@ -1419,14 +1628,7 @@ def combine(folder, revision, base, expected):
     reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
     reject(lambda: check_binding({**engine, "release_composition": "checked-proof"}, revision),
            "invented journey proof composition")
-    claims = {law: {
-        "domain": definition["domain"],
-        "conditional_model": "checked-proof",
-        "theorem": definition["theorem"],
-        "implementation": "unknown",
-        "rejected_mutations": [k for k, v in controls["controls"].items() if v["law"] == law],
-        "requires": definition["requires"],
-    } for law, definition in policy["laws"].items()}
+    claims = build_claims(policy, controls, lean_outcome)
     return {
         "format": "norn/assurance-replay@1", "binding": engine["binding"], "inputs_sha256": digests,
         "proof_minimum": policy["minimum"], "claims": claims, "units": units,
@@ -1436,6 +1638,10 @@ def combine(folder, revision, base, expected):
         "upstream": lean["upstream"],
         "negative_model_theorems": {name: row["counterexample"] for name, row in lean["required_laws"].items()},
         "partial_handoff_checks": handoffs, "local_compositions": local_compositions, "progress": totals,
+        "runtime_mutations": controls["runtime"], "match_runtime": controls["match_runtime"],
+        "batch_runtime": controls["batch_runtime"],
+        "evolution_engine_runtime": controls["evolution_engine_runtime"],
+        "evolution_cli_runtime": controls["evolution_cli_runtime"],
         "open_providers": open_providers,
         "source_versions": source_versions,
         "marking_storage": {
@@ -1547,6 +1753,317 @@ class ReportTest(unittest.TestCase):
         check_lean(synthetic_lean, policy)
         reject(lambda: check_lean({**synthetic_lean, "checked_declarations": ["unrelated"]}, policy), "irrelevant")
         reject(lambda: check_lean({**synthetic_lean, "modules": {}}, policy), "missing modules")
+        formal = {"policy_sha256": "abc", "controls": {}}
+        runtime = {"policy_sha256": "abc", "runtime": {"c": 3}}
+        match_runtime = {"policy_sha256": "abc", "match_runtime": {"a": 1}}
+        batch_runtime = {"policy_sha256": "abc", "batch_runtime": {"b": 2}}
+        evo_engine = {"policy_sha256": "abc", "evolution_engine_runtime": {"d": 4}}
+        evo_cli = {"policy_sha256": "abc", "evolution_cli_runtime": {"e": 5}}
+        merged = merge_runtime_controls(formal, runtime, match_runtime, batch_runtime, evo_engine, evo_cli)
+        self.assertEqual(merged["runtime"], {"c": 3})
+        self.assertEqual(merged["match_runtime"], {"a": 1})
+        self.assertEqual(merged["batch_runtime"], {"b": 2})
+        self.assertEqual(merged["evolution_engine_runtime"], {"d": 4})
+        self.assertEqual(merged["evolution_cli_runtime"], {"e": 5})
+        all_reports = [runtime, match_runtime, batch_runtime, evo_engine, evo_cli]
+        all_entry_keys = ("runtime", "match_runtime", "batch_runtime",
+                          "evolution_engine_runtime", "evolution_cli_runtime")
+        for idx, entry_key in enumerate(all_entry_keys):
+            bad_policy = list(all_reports)
+            bad_policy[idx] = {**all_reports[idx], "policy_sha256": "def"}
+            reject(lambda bp=bad_policy: merge_runtime_controls(formal, *bp), f"policy mismatch {entry_key}")
+            reject(lambda k=entry_key: merge_runtime_controls({**formal, k: {}}, *all_reports),
+                   f"duplicate {entry_key}")
+            foreign_key = all_entry_keys[(idx + 1) % len(all_entry_keys)]
+            bad_foreign = list(all_reports)
+            bad_foreign[idx] = {**all_reports[idx], foreign_key: {}}
+            reject(lambda bf=bad_foreign: merge_runtime_controls(formal, *bf),
+                   f"foreign {foreign_key} in {entry_key}")
+            missing_entry = list(all_reports)
+            missing_entry[idx] = {"policy_sha256": "abc"}
+            reject(lambda me=missing_entry: merge_runtime_controls(formal, *me),
+                   f"missing {entry_key}")
+        for key, filename, missing_msg in (
+            ("controls_report", "controls-report.json", "missing controls report digest"),
+            ("runtime_controls", "runtime-controls.json", "missing runtime controls digest"),
+            ("match_runtime_controls", "match-runtime-controls.json", "missing match runtime controls digest"),
+            ("batch_runtime_controls", "batch-runtime-controls.json", "missing batch runtime controls digest"),
+            ("evolution_engine_runtime_controls", "evolution-engine-runtime-controls.json",
+             "missing evolution engine runtime controls digest"),
+            ("evolution_cli_runtime_controls", "evolution-cli-runtime-controls.json",
+             "missing evolution cli runtime controls digest"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                payloads = {
+                    "engine.json": json.dumps({"binding": {"revision": "deadbeef"}}),
+                    "lean.json": "{}",
+                    "verus.json": "{}",
+                    "spock.json": "{}",
+                    "controls.json": json.dumps(formal),
+                    "controls-report.json": "{}",
+                    "runtime-controls.json": json.dumps(runtime),
+                    "match-runtime-controls.json": json.dumps(match_runtime),
+                    "batch-runtime-controls.json": json.dumps(batch_runtime),
+                    "evolution-engine-runtime-controls.json": json.dumps(evo_engine),
+                    "evolution-cli-runtime-controls.json": json.dumps(evo_cli),
+                }
+                for name, content in payloads.items():
+                    (folder / name).write_text(content)
+                expected = {
+                    "verus": digest(folder / "verus.json"),
+                    "spock": digest(folder / "spock.json"),
+                    "controls": digest(folder / "controls.json"),
+                    "controls_report": digest(folder / "controls-report.json"),
+                    "runtime_controls": digest(folder / "runtime-controls.json"),
+                    "match_runtime_controls": digest(folder / "match-runtime-controls.json"),
+                    "batch_runtime_controls": digest(folder / "batch-runtime-controls.json"),
+                    "evolution_engine_runtime_controls": digest(folder / "evolution-engine-runtime-controls.json"),
+                    "evolution_cli_runtime_controls": digest(folder / "evolution-cli-runtime-controls.json"),
+                }
+                with self.assertRaisesRegex(ValueError, missing_msg):
+                    combine(folder, "deadbeef", "base", {k: v for k, v in expected.items() if k != key}, "proved")
+                with self.assertRaisesRegex(ValueError, f"wrong job output for {key}"):
+                    combine(folder, "deadbeef", "base", {**expected, key: "0" * 64}, "proved")
+                (folder / filename).write_text("{corrupt")
+                with self.assertRaises(json.JSONDecodeError):
+                    combine(folder, "deadbeef", "base", {**expected, key: digest(folder / filename)}, "proved")
+                (folder / filename).unlink()
+                with self.assertRaises(FileNotFoundError):
+                    combine(folder, "deadbeef", "base", expected, "proved")
+
+    def test_progress_separates_fresh_and_cached_controls(self):
+        engine = {"journeys": [], "review": {"network": {"links": {}}}}
+        units = {
+            "crates/mod.rs": {
+                "scope": "implementation-contract",
+                "evidence": "checked-proof",
+                "direct_callers": {"f": ["a"]},
+                "without_direct_caller": [],
+                "executable_contracts": {"f": "0" * 64},
+                "theorem_statements": {"t": "1" * 64},
+            },
+            "spock:prove:m": {"scope": "protocol-model", "evidence": "checked-proof"},
+            "spock:traces": {"scope": "trace-or-script", "evidence": "sampled"},
+        }
+        formal_controls = {
+            "scope": "sampled implementation mutations",
+            "policy_sha256": digest(POLICY),
+            "modules": {item[2]: "a" * 64 for item in CONTROLS},
+            "controls": {
+                name: {
+                    "law": law,
+                    "module": module,
+                    "function": function,
+                    "mutant_sha256": "b" * 64,
+                    "failure": "postcondition",
+                }
+                for name, law, module, function, _, _ in CONTROLS
+            },
+            "handoffs": {key: bridge_material(key)[0] for key in BRIDGES},
+            "local_compositions": {key: bridge_material(key)[0] for key in LOCAL_COMPOSITIONS},
+        }
+        merged_controls = {
+            **formal_controls,
+            "runtime": runtime_material()[0],
+            "match_runtime": match_material()[0],
+            "batch_runtime": batch_material()[0],
+            "evolution_engine_runtime": evolution_engine_runtime_material()[0],
+            "evolution_cli_runtime": evolution_cli_runtime_material()[0],
+        }
+        runtime_total = (
+            len(merged_controls["runtime"]["rejected_mutants"])
+            + len(merged_controls["match_runtime"]["rejected_mutants"])
+            + len(merged_controls["batch_runtime"]["rejected_mutants"])
+            + len(merged_controls["evolution_engine_runtime"]["rejected_mutants"])
+            + len(merged_controls["evolution_cli_runtime"]["rejected_mutants"])
+        )
+        formal_total = (
+            len(CONTROLS)
+            + sum(len(item["rejected_mutants"]) for item in formal_controls["handoffs"].values())
+            + sum(len(item["rejected_mutants"]) for item in formal_controls["local_compositions"].values())
+        )
+        expected_total = formal_total + runtime_total
+
+        def make_controls_report(cached_ids):
+            unit_ids = (
+                [f"verus-control:module:{m}" for m in sorted(formal_controls["modules"])]
+                + [f"verus-control:handoff:{k}" for k in sorted(formal_controls["handoffs"])]
+                + [f"verus-control:local_composition:{k}" for k in sorted(formal_controls["local_compositions"])]
+            )
+            return {
+                "ok": True,
+                "material_schema": 1,
+                "tool_fingerprints": {"verus": "c" * 64},
+                "units": [
+                    {
+                        "id": unit_id,
+                        "key": "d" * 64,
+                        "outcome": "cached" if unit_id in cached_ids else "proved",
+                        "elapsed_ms": 0,
+                        "failure": None,
+                    }
+                    for unit_id in unit_ids
+                ],
+                "controls": formal_controls,
+            }
+
+        cold_report = make_controls_report(set())
+        cold = progress(engine, units, merged_controls, cold_report)
+        self.assertEqual(cold["faults"]["fresh"], expected_total)
+        self.assertEqual(cold["faults"]["cached"], 0)
+        self.assertEqual(cold["faults"]["rejected"], expected_total)
+
+        cached_module = sorted(formal_controls["modules"])[0]
+        cached_handoff = "grid"
+        cached_comp = "noninterference"
+        partial_ids = {
+            f"verus-control:module:{cached_module}",
+            f"verus-control:handoff:{cached_handoff}",
+            f"verus-control:local_composition:{cached_comp}",
+        }
+        expected_partial_cached = (
+            sum(1 for rec in formal_controls["controls"].values() if rec["module"] == cached_module)
+            + len(formal_controls["handoffs"][cached_handoff]["rejected_mutants"])
+            + len(formal_controls["local_compositions"][cached_comp]["rejected_mutants"])
+        )
+        partial = progress(engine, units, merged_controls, make_controls_report(partial_ids))
+        self.assertGreater(expected_partial_cached, 0)
+        self.assertEqual(partial["faults"]["cached"], expected_partial_cached)
+        self.assertEqual(partial["faults"]["fresh"], expected_total - expected_partial_cached)
+        self.assertEqual(partial["faults"]["rejected"], expected_total)
+
+        all_ids = {item["id"] for item in cold_report["units"]}
+        warm = progress(engine, units, merged_controls, make_controls_report(all_ids))
+        self.assertEqual(warm["faults"]["cached"], formal_total)
+        self.assertEqual(warm["faults"]["fresh"], runtime_total)
+        self.assertEqual(warm["faults"]["rejected"], expected_total)
+
+        verus_fp = {"tool_fingerprints": {"verus": "c" * 64}}
+        check_controls_report(cold_report, merged_controls, verus_fp)
+        reject(lambda: check_controls_report({**cold_report, "ok": False}, merged_controls, verus_fp),
+               "failed controls report")
+        reject(lambda: check_controls_report({**cold_report, "material_schema": 2}, merged_controls, verus_fp),
+               "wrong controls material schema")
+        reject(lambda: check_controls_report({**cold_report, "material_schema": True}, merged_controls, verus_fp),
+               "boolean controls material schema")
+        reject(lambda: check_controls_report({k: v for k, v in cold_report.items() if k != "material_schema"},
+                                             merged_controls, verus_fp),
+               "missing controls material schema")
+        reject(lambda: check_controls_report({**cold_report, "tool_fingerprints": {"verus": "e" * 64}},
+                                             merged_controls, verus_fp),
+               "wrong controls tool fingerprint")
+        reject(lambda: check_controls_report({**cold_report, "units": cold_report["units"][:-1]},
+                                             merged_controls, verus_fp),
+               "omitted control unit")
+        dup_units = [*cold_report["units"], cold_report["units"][0]]
+        reject(lambda: check_controls_report({**cold_report, "units": dup_units},
+                                             merged_controls, verus_fp),
+               "duplicate control unit")
+        failed_unit = [{**cold_report["units"][0], "failure": "rejected"}, *cold_report["units"][1:]]
+        reject(lambda: check_controls_report({**cold_report, "units": failed_unit},
+                                             merged_controls, verus_fp),
+               "control unit with non-null failure")
+        bad_key = [{**cold_report["units"][0], "key": "not-hex"}, *cold_report["units"][1:]]
+        reject(lambda: check_controls_report({**cold_report, "units": bad_key},
+                                             merged_controls, verus_fp),
+               "invalid control unit key")
+        bad_outcome = [{**cold_report["units"][0], "outcome": "missing"}, *cold_report["units"][1:]]
+        reject(lambda: check_controls_report({**cold_report, "units": bad_outcome},
+                                             merged_controls, verus_fp),
+               "missing control outcome")
+        reject(lambda: check_controls_report({**cold_report, "controls": {**formal_controls, "scope": "other"}},
+                                             merged_controls, verus_fp),
+               "controls payload drift")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            base_files = {
+                "engine.json": json.dumps({"binding": {"revision": "deadbeef"}}),
+                "lean.json": "{}",
+                "verus.json": json.dumps(verus_fp),
+                "spock.json": "{}",
+                "controls.json": json.dumps(formal_controls),
+                "controls-report.json": json.dumps(cold_report),
+                "runtime-controls.json": json.dumps({"policy_sha256": formal_controls["policy_sha256"], "runtime": {}}),
+                "match-runtime-controls.json": json.dumps({"policy_sha256": formal_controls["policy_sha256"], "match_runtime": {}}),
+                "batch-runtime-controls.json": json.dumps({"policy_sha256": formal_controls["policy_sha256"], "batch_runtime": {}}),
+                "evolution-engine-runtime-controls.json": json.dumps({"policy_sha256": formal_controls["policy_sha256"], "evolution_engine_runtime": {}}),
+                "evolution-cli-runtime-controls.json": json.dumps({"policy_sha256": formal_controls["policy_sha256"], "evolution_cli_runtime": {}}),
+            }
+            for name, content in base_files.items():
+                (folder / name).write_text(content)
+
+            def expected_digests():
+                return {
+                    "verus": digest(folder / "verus.json"),
+                    "spock": digest(folder / "spock.json"),
+                    "controls": digest(folder / "controls.json"),
+                    "controls_report": digest(folder / "controls-report.json"),
+                    "runtime_controls": digest(folder / "runtime-controls.json"),
+                    "match_runtime_controls": digest(folder / "match-runtime-controls.json"),
+                    "batch_runtime_controls": digest(folder / "batch-runtime-controls.json"),
+                    "evolution_engine_runtime_controls": digest(folder / "evolution-engine-runtime-controls.json"),
+                    "evolution_cli_runtime_controls": digest(folder / "evolution-cli-runtime-controls.json"),
+                }
+
+            for mutated_report, expected_error in (
+                ({**cold_report, "tool_fingerprints": {"verus": "e" * 64}}, "controls replay tool fingerprint mismatch"),
+                ({**cold_report, "material_schema": 2}, "stale or failed controls replay"),
+                ({**cold_report, "units": dup_units}, "missing, repeated or failed formal control unit"),
+                ({**cold_report, "units": failed_unit}, "missing, repeated or failed formal control unit"),
+                ({**cold_report, "units": bad_key}, "missing, repeated or failed formal control unit"),
+            ):
+                (folder / "controls-report.json").write_text(json.dumps(mutated_report))
+                with self.assertRaisesRegex(ValueError, expected_error):
+                    combine(folder, "deadbeef", "base", expected_digests(), "proved")
+
+            (folder / "controls-report.json").write_text(json.dumps(cold_report))
+            expected = expected_digests()
+            policy_data = read(POLICY)
+            tampered_inputs = dict(snapshot.capture(ROOT))
+            first_input = next(iter(tampered_inputs))
+            tampered_inputs[first_input] = "0" * 64
+            tampered_lean = {
+                "status": "passed",
+                "implementation_correspondence": "unknown",
+                "axiom_parser_fixtures": "passed",
+                "errors": [],
+                "warnings": [],
+                "proof_holes": False,
+                "unexpected_axioms": {},
+                "missing_declarations": [],
+                "custom_axiom_declarations": [],
+                "required_laws": {law: {} for law in policy_data["laws"]},
+                "policy_sha256": digest(POLICY),
+                "input_sha256": tampered_inputs,
+            }
+            (folder / "lean.json").write_text(json.dumps(tampered_lean))
+            with self.assertRaisesRegex(ValueError, "stale proof inputs"):
+                combine(folder, "deadbeef", "base", expected, "proved")
+            (folder / "lean.json").write_text("{}")
+            for bad_outcome in ("", "reused", "checked-proof", None, True):
+                with self.assertRaisesRegex(ValueError, "invalid lean outcome"):
+                    combine(folder, "deadbeef", "base", expected, bad_outcome)
+            self.assertEqual(lean_evidence("proved"), "checked-proof")
+            self.assertEqual(lean_evidence("cached"), "cached-verdict")
+            sample_policy = {"laws": {"admission-soundness": {"domain": "admission", "theorem": "admission_soundness", "requires": []}}}
+            sample_controls = {"controls": {"c1": {"law": "admission-soundness"}}}
+            self.assertEqual(
+                build_claims(sample_policy, sample_controls, "proved")["admission-soundness"]["conditional_model"],
+                "checked-proof",
+            )
+            self.assertEqual(
+                build_claims(sample_policy, sample_controls, "cached")["admission-soundness"]["conditional_model"],
+                "cached-verdict",
+            )
+            with self.assertRaisesRegex(ValueError, "missing controls report digest"):
+                combine(folder, "deadbeef", "base", {k: v for k, v in expected.items() if k != "controls_report"}, "proved")
+            with self.assertRaisesRegex(ValueError, "wrong job output for controls_report"):
+                combine(folder, "deadbeef", "base", {**expected, "controls_report": "0" * 64}, "proved")
+            (folder / "controls-report.json").unlink()
+            with self.assertRaises(FileNotFoundError):
+                combine(folder, "deadbeef", "base", expected, "proved")
 
 
 class TestSpockPins(unittest.TestCase):
@@ -1620,6 +2137,39 @@ class TestSpockPins(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    folder, revision, base, verus, spock, controls = sys.argv[1:]
-    report = combine(Path(folder), revision, base, {"verus": verus, "spock": spock, "controls": controls})
+    args = sys.argv[1:]
+    if len(args) != 13:
+        raise SystemExit(
+            "usage: report.py FOLDER REVISION BASE VERUS SPOCK CONTROLS "
+            "RUNTIME_CONTROLS MATCH_RUNTIME_CONTROLS BATCH_RUNTIME_CONTROLS "
+            "EVOLUTION_ENGINE_RUNTIME_CONTROLS EVOLUTION_CLI_RUNTIME_CONTROLS "
+            "CONTROLS_REPORT LEAN_OUTCOME"
+        )
+    (
+        folder,
+        revision,
+        base,
+        verus,
+        spock,
+        controls,
+        runtime_controls,
+        match_runtime_controls,
+        batch_runtime_controls,
+        evolution_engine_runtime_controls,
+        evolution_cli_runtime_controls,
+        controls_report,
+        lean_outcome,
+    ) = args
+    expected = {
+        "verus": verus,
+        "spock": spock,
+        "controls": controls,
+        "controls_report": controls_report,
+        "runtime_controls": runtime_controls,
+        "match_runtime_controls": match_runtime_controls,
+        "batch_runtime_controls": batch_runtime_controls,
+        "evolution_engine_runtime_controls": evolution_engine_runtime_controls,
+        "evolution_cli_runtime_controls": evolution_cli_runtime_controls,
+    }
+    report = combine(Path(folder), revision, base, expected, lean_outcome)
     print(json.dumps(report, indent=2, sort_keys=True))

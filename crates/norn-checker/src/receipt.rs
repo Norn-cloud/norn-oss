@@ -120,6 +120,15 @@ pub struct CheckedArtifactSet {
 }
 
 impl CheckedArtifactSet {
+    #[must_use]
+    pub fn may_be_installed(&self, untouched: impl Fn(&str) -> bool) -> bool {
+        self.diagnostics.iter().any(|found| {
+            found.severity == DiagnosticSeverity::Error
+                && crate::v2_ext::codes::MARKED_PARTS.contains(&found.code.as_str())
+                && found.artifact_id.as_deref().is_some_and(&untouched)
+        })
+    }
+
     pub fn over_installed(
         mut self,
         installed: &[Diagnostic],

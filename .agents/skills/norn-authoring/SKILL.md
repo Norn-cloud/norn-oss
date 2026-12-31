@@ -5,7 +5,9 @@ description: Use for Norn projects, typed domain packs, policies, laws, connecto
 
 # Author a Norn app
 
-Identify who acts, in which organization and environment, what they may read, what they change, what must be refused, and what remains afterwards. Then find the nearest `norn.json`, any pack lock, and the pinned CLI. Run `norn version --json`. Check that the installed CLI and SDK match the project pins before diagnosing source errors.
+The rules, anti-patterns and known gaps are in the domain spec, `.ael/domain.k` in the engine checkout. This page is the short path.
+
+First name who acts, in which organization and environment, what they may read and change, what is refused and what remains. Find the nearest `norn.json` and any pack lock. Run `norn version --json` and match the CLI and SDK to the project pins.
 
 ## Reuse, then declare
 
@@ -60,18 +62,27 @@ export const duties = Norn.access(leave, {
 })
 ```
 
-## Model rules
+## Write it like the business
 
-- **Anchor to the foundation.** Every object implements a foundation type (`core`, `rea`, `org`, `place`, `time`, `canon` and others) or links to one that does. Set `"foundation": true` and `"strictAnchoring": true`. If a structural duplicate is reported, reuse the existing object. Use `distinctFrom` with a reason only for records that are governed separately.
-- **Use real links and units.** Use `T.link` rather than copied names, a currency source on every amount, decimals rather than floats, and explicit bounds.
-- **Put each rule in one place.** What is always true is an invariant. When an action must stop is a named refusal. Who may act is a grant. Who must be someone else is `separationOfDuties`. Never enforce a rule in a screen.
-- **Record movements as events.** Money and stock change through balanced, append-only postings in the same action. History, reconciliation and lineage depend on them.
-- **Keep limits in the model.** Declare thresholds and currencies as settings or fields.
-- **Mark private data at its source** and grant reveal separately. Check that totals do not disclose what rows withhold.
+- **Use fluent typed TypeScript.** Write domain-driven, Effect-style values: bounded domains, objects, lifecycles, actions, named refusals. Name each step with a `const` and compare with native operators. Use `E` only for what TypeScript cannot say exactly. Never write IR by hand.
+- **State meaning, let the compiler infer plumbing.** Thresholds, currencies, roles, transitions and refusals are explicit. Write lists, versions and idempotency are inferred.
+- **Anchor by meaning.** Set `"foundation": true`. Strict anchoring is on unless `norn.json` sets `"strictAnchoring": false`, which reports a warning. A courier is a `core.Agent`, a parcel a `core.Resource`, a payout a `core.Commitment`. `core.Process` is for work that moves through stages, not a default: a domain that puts most of its objects directly on `core.Process` is reported. Reuse a reported duplicate. Use `distinctFrom` only for records that are governed separately, with a reason that names the concrete difference; a heuristic warns when the reason has fewer than 20 characters or two specific words, though it cannot judge whether the reason is true.
+- **Use actions for facts.** Stock, money, payouts, approvals and status change only through typed actions with balanced, append-only events.
+- **Use `T.prose` for running text.** Type notes, briefs and messages as `T.prose({ maxBytes })`, up to 32,768 bytes, and grant the generated edit action with `Norn.edits(Object, "field")`. Each save replaces the whole field; edits by two people are not merged. Send `seen` with a save so that it is refused when the text has changed since it was opened. Without `seen`, the later save replaces the earlier one with no warning. Use `T.text` for names, codes and keys.
+- **Put each rule in one place.** Always true is an invariant. A stop is a named refusal. Who may act is a grant. Who must differ is `separationOfDuties`. A screen enforces nothing.
+- **Spend holds and approvals once.** Declare them affine or linear.
+- **Keep amounts exact.** Use bounded decimals, a currency source and `T.link` instead of copied names.
+- **Mark private data at its source** and grant reveal separately. Totals must not disclose withheld rows.
 
 ## Connect a source
 
-Draft from samples with `norn introspect` and review every field. Give each external event one stable key, and keep its source, digest and times. Imported and extracted values are observations. They become facts through a reviewed action, and a correction appends rather than overwrites. Treat missing observations as unknown. Credentials and customer records stay out of reusable source.
+Draft with `norn introspect` and review every field. Observations are read-only and keep their stable key, source, digest and times. A reviewed action turns one into a fact, and a correction appends.
+
+- **Write source priority down.** For each field name the sources in order and the condition that overrides it. The SDK has no survivorship declaration yet, so put the order in the reviewed action and keep losing values as observations.
+- **Ask about ambiguous matches.** Offer candidates with evidence and never link by similarity alone.
+- **Quarantine bad rows in sight.** Show how many a figure leaves out. Missing means unknown, not zero.
+
+Keep credentials and customer records out of reusable source.
 
 ## Check
 
@@ -81,12 +92,12 @@ norn check
 norn test --source . <scenarios>
 ```
 
-Check the assembled project from its root. Confirm the scope, bases and installed packs. Older releases require explicit pack directories in the manifest and `norn check --source . --json`. Break each new rule on purpose and confirm the installed CLI refuses it.
+Check the assembled project from its root. Older releases need explicit pack directories and `norn check --source . --json`. Break each new rule on purpose and confirm the refusal.
 
-Use the existing signed session for reads, preflight and commit. For a disposable loopback trial use `withSignedCell` from `@norn/authoring/testing` as in `tools/norn-ts/examples/signed-project.ts`. Cover an allowed action with its receipt and reload, the wrong role, the same person approving, stale input, another workspace, and a replay that returns the same receipt. Never borrow a stronger identity to make it pass. A hosted change needs an authorized plan against the expected revision.
+Use the existing signed session for reads, preflight and commit, or `withSignedCell` from `@norn/authoring/testing` for a disposable trial. Cover an allowed action with its receipt and reload, the wrong role, the same person approving, stale input, another workspace and a replay that returns the same receipt. Never borrow a stronger identity. A hosted change needs an authorized plan against the expected revision.
 
-For screens follow [norn-ui-authoring](../norn-ui-authoring/SKILL.md). Apps, packs and SDK consumers have **no CI, no build and no separate frontend or login**. If the runtime lacks something, record a shared gap and leave the feature visibly unavailable.
+Apps, packs and SDK consumers have **no CI, no build and no separate frontend or login**. If the runtime lacks something, record a shared gap and leave the feature visibly unavailable. For screens follow [norn-ui-authoring](../norn-ui-authoring/SKILL.md).
 
-Report what was admitted, sampled at runtime, proved or left unknown. Name the assumptions of any proof.
+Report what was admitted, sampled at runtime, proved or left unknown, with the assumptions of any proof.
 
-In the engine checkout see `docs/authoring/agent-handbook.md`, `crates/norn-authoring/README.md`, `packs/README.md` and `fixtures/examples/purchase-requests`.
+Worked references in the engine checkout: `packs/README.md` for packs and `tools/norn-ts/examples/signed-project.ts` for a signed trial.

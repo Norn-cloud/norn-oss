@@ -7,6 +7,7 @@ use flate2::{Compress, Compression, FlushCompress, Status};
 use norn_api::live::{
     CHANGES_PROTOCOL, Doorway, LiveCell, LiveReads, LiveSession, MAX_MESSAGE,
     MAX_PERSON_CONNECTIONS, Outgoing, PULSE_MS, Position, SUBSCRIBE_PATH, TOO_SLOW, TOO_SLOW_MS,
+    closing,
 };
 use norn_api::scope::CellScope;
 use norn_api::{CellRuntime, HttpRequest};
@@ -247,6 +248,9 @@ async fn serve(
     let (Some(_permit), Ok(_seat)) = (live.admit(), follower.seat()) else {
         return TOO_MANY;
     };
+    if let Err(closed) = follower.open().await {
+        return closed;
+    }
     let mut commits = live.commits.subscribe();
     let mut pulse = interval(PULSE);
     pulse.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -337,8 +341,33 @@ impl Follower {
 
     async fn sign_in(&mut self) -> Result<(), (u16, &'static str)> {
         let caller = self.caller().await.ok_or(EXPIRED)?;
-        self.person = caller.as_ref().map(|actor| actor.user_id.clone());
-        self.session = Some(LiveSession::new(Some(CHANGES_PROTOCOL), caller));
+        self.person = caller.map(|actor| actor.user_id);
+        Ok(())
+    }
+
+    async fn open(&mut self) -> Result<(), (u16, &'static str)> {
+        let caller = self.caller().await.ok_or(EXPIRED)?;
+        let current = caller.as_ref().map(|actor| actor.user_id.as_str());
+        if !crate::live_delivery::same_reader(self.person.as_deref(), current) {
+            return Err(EXPIRED);
+        }
+        let scope = self.scope.clone();
+        let opened = self
+            .actor
+            .cell
+            .call(move |slot| {
+                let runtime = runtime_on_slot(slot, scope, now_ms()).ok()?;
+                Some(LiveSession::admitted(
+                    Some(CHANGES_PROTOCOL),
+                    caller,
+                    runtime,
+                ))
+            })
+            .await
+            .ok()
+            .flatten()
+            .ok_or((1011, "cell unavailable"))?;
+        self.session = Some(opened.map_err(|refusal| closing(&refusal))?);
         Ok(())
     }
 

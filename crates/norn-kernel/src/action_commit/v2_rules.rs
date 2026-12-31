@@ -110,7 +110,9 @@ fn named_writes_intersect_registry_constraints_with_core_refinements()
         .into();
         let pending = [(FactKey::new("demo.Item", "sample"), row)].into();
         assert_eq!(
-            policy.check_named::<()>(&catalog, &pending).is_ok(),
+            policy
+                .check_named::<()>(&catalog, &pending, |_, _, _| false)
+                .is_ok(),
             ok,
             "{code} {amount:?}"
         );
@@ -362,7 +364,7 @@ impl V2Policy {
         value: &JsonValue,
         known: impl Fn(&InterfaceName) -> bool,
     ) -> Vec<InterfaceName> {
-        super::inherit::stated_interfaces(value, known)
+        norn_checker::inherited_rules::stated_interfaces(value, known)
     }
 
     fn object_policy(&mut self, name: &ObjectTypeName, declared: ObjectExt) {
@@ -389,13 +391,20 @@ impl V2Policy {
         &self,
         catalog: &crate::decision_commit::TypeCatalog<'_>,
         pending: &BTreeMap<FactKey, JsonObject>,
+        kept: impl Fn(&FactKey, &str, Option<&RuntimeValue>) -> bool,
     ) -> Result<(), Refused<X>> {
         for (key, values) in pending {
+            let kept = |id: &str| kept(key, id, values.get(id));
             let refinement = self
                 .field_types
                 .get(&key.object_type)
                 .map(|types| move |id: &str| types.get(id));
-            if !catalog.named_fields_in_range(&key.object_type, values, None, refinement.as_ref()) {
+            if !catalog.named_fields_in_range(
+                &key.object_type,
+                (values, &kept),
+                None,
+                refinement.as_ref(),
+            ) {
                 return Err(typed(
                     "core.out_of_range",
                     RefusalCategory::Precondition,
@@ -924,10 +933,20 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 framed.insert((row.key.clone(), rule.id));
                 continue;
             }
-            if law_flow::holds(program, (&alias, &row.name), writes, shape) && rule.facts.total() {
+            let governs = (alias.as_str(), row.name.as_str());
+            let total = rule.facts.total();
+            if total && law_flow::holds(program, governs, writes, shape) {
                 continue;
             }
+            let presence = if total {
+                law_flow::only_presence(program, governs, writes, shape)
+            } else {
+                BTreeSet::new()
+            };
             for path in rule.reads.into_keys() {
+                if presence.contains(&path) {
+                    continue;
+                }
                 let alias = row.name.clone();
                 paths.push(ReadPath { alias, ..path });
             }

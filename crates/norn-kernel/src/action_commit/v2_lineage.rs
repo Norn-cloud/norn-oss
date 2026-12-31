@@ -112,6 +112,13 @@ pub(super) fn beyond_empty(
         .collect()
 }
 
+fn deciding(
+    rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>,
+    summary: &IfcSummary,
+) -> Vec<(FactExpectation, Vec<String>)> {
+    operands(&inherited(summary), rows)
+}
+
 pub(super) fn proof<E, C, I>(
     catalog: &TypeCatalog<'_>,
     commit: &CellCommit<E, C, I>,
@@ -122,7 +129,7 @@ pub(super) fn proof<E, C, I>(
     if summary.writes.len() != targets.len() {
         return None;
     }
-    let counter = operands(&inherited(summary), rows);
+    let counter = deciding(rows, summary);
     let values = summary
         .writes
         .iter()
@@ -162,7 +169,7 @@ pub(super) fn proof<E, C, I>(
         event_count: commit.events.len(),
         effect_count: commit.effects.len(),
         laws_digest,
-        cleared_link_markings: BTreeSet::new(),
         action_call_markings: BTreeSet::new(),
+        result_sources: None,
     })
 }

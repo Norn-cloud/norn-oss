@@ -17,6 +17,7 @@ enum Field {
     Decimal(Bounds),
     Quantity(Bounds),
     Text(u64),
+    Prose(u64),
     Enum(Vec<String>),
     Option(Box<Field>),
     List(Box<Field>, u64),
@@ -41,6 +42,7 @@ struct Object {
 }
 
 struct Action {
+    local: String,
     ids: Vec<(String, String)>,
     input: Fields,
     refusals: BTreeMap<String, Fields>,
@@ -121,7 +123,11 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
             let mut fields = Fields::new();
             let mut markings = BTreeMap::new();
             for (id, property) in entries(&object["properties"]) {
-                fields.insert(id.clone(), field(&property["type"])?);
+                let mut ty = field(&property["type"])?;
+                if property["prose"] == true {
+                    ty = prose(ty);
+                }
+                fields.insert(id.clone(), ty);
                 let marks = strings(&property["markings"], "a marking")?;
                 if !marks.is_empty() {
                     markings.insert(id.clone(), marks);
@@ -183,9 +189,18 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
                 || has_money(action)
                 || has_money(payload);
             let typed = is_typed_ui(action) || is_typed_ui(payload);
+            let id = text(&contract["actionId"], "an action id")?;
+            let local = ids
+                .first()
+                .filter(|_| extension.get("proseEdit").is_some())
+                .and_then(|(_, object_type)| object_type.rsplit_once('.'))
+                .and_then(|(namespace, _)| id.strip_prefix(namespace)?.strip_prefix('.'))
+                .unwrap_or_else(|| local_name(&id))
+                .to_owned();
             actions.insert(
-                text(&contract["actionId"], "an action id")?,
+                id,
                 Action {
+                    local,
                     ids,
                     input,
                     refusals,
@@ -204,8 +219,9 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
         let local = pascal(local_name(checked(name)?));
         exports_once(&mut exports, [format!("{local}Row"), local])?;
     }
-    for id in actions.keys() {
-        let local = local_name(checked(id)?);
+    for (id, action) in &actions {
+        checked(id)?;
+        let local = action.local.as_str();
         exports_once(
             &mut exports,
             [
@@ -263,8 +279,8 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
         sections.push(render_object(name, object, &mut uses));
     }
     for (id, action) in &actions {
-        let local = pascal(local_name(id));
-        let name = camel(local_name(id));
+        let local = pascal(&action.local);
+        let name = camel(&action.local);
         docs.push(format!("  readonly {local}Call: \"A `{id}` call: the id of every bound object and the checked input.\""));
         docs.push(format!(
             "  readonly {local}Refusal: \"Every refusal `{id}` may raise, with its typed payload.\""
@@ -452,6 +468,23 @@ fn field(ty: &Value) -> Result<Field, String> {
     })
 }
 
+fn prose(field: Field) -> Field {
+    match field {
+        Field::Text(max) => Field::Prose(max),
+        Field::Option(inner) => Field::Option(Box::new(prose(*inner))),
+        other @ (Field::Plain(_)
+        | Field::Int(..)
+        | Field::Count { .. }
+        | Field::Decimal(_)
+        | Field::Quantity(_)
+        | Field::Prose(_)
+        | Field::Enum(_)
+        | Field::List(..)
+        | Field::Record(_)
+        | Field::Link(..)) => other,
+    }
+}
+
 fn link_field(link: &Value) -> Result<Field, String> {
     let target = text(&link["target"], "a link target")?;
     let cardinality = &link["cardinality"];
@@ -487,6 +520,9 @@ fn literal(field: &Field) -> String {
         Field::Decimal(b) => format!("{{\"kind\":\"decimal\",{}}}", bounds(b)),
         Field::Quantity(b) => format!("{{\"kind\":\"quantity\",\"amount\":{{{}}}}}", bounds(b)),
         Field::Text(max) => format!("{{\"kind\":\"text\",\"maxBytes\":{max}}}"),
+        Field::Prose(max) => {
+            format!("{{\"kind\":\"text\",\"maxBytes\":{max},\"prose\":true}}")
+        }
         Field::Enum(values) => {
             let values: Vec<String> = values.iter().map(|value| quote(value)).collect();
             format!("{{\"kind\":\"enum\",\"values\":[{}]}}", values.join(","))
@@ -538,7 +574,7 @@ fn type_of(field: &Field, uses: &mut BTreeSet<&'static str>) -> String {
             uses.insert("Decimal");
             "Decimal".to_owned()
         }
-        Field::Text(_) => "string".to_owned(),
+        Field::Text(_) | Field::Prose(_) => "string".to_owned(),
         Field::Enum(values) if values.is_empty() => "never".to_owned(),
         Field::Enum(values) => {
             let sorted: BTreeSet<String> = values.iter().map(|value| quote(value)).collect();
@@ -620,8 +656,8 @@ fn render_object(name: &str, object: &Object, uses: &mut BTreeSet<&'static str>)
     row + &codec
 }
 
-fn render_refusals(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>) -> String {
-    let local = pascal(local_name(id));
+fn render_refusals(action: &Action, uses: &mut BTreeSet<&'static str>) -> String {
+    let local = pascal(&action.local);
     let doc = format!("export type {local}Refusal =");
     if action.refusals.is_empty() {
         return format!("{doc} never");
@@ -674,7 +710,7 @@ fn render_action(
     objects: &BTreeMap<String, Object>,
     uses: &mut BTreeSet<&'static str>,
 ) -> String {
-    let local = pascal(local_name(id));
+    let local = pascal(&action.local);
     let ids: Fields = action
         .ids
         .iter()
@@ -691,13 +727,13 @@ fn render_action(
         shape(&ids, uses, "    "),
         shape(&action.input, uses, "    "),
     );
-    let refusals = render_refusals(id, action, uses);
+    let refusals = render_refusals(action, uses);
     let payloads: Vec<String> = action
         .refusals
         .iter()
         .map(|(code, payload)| format!("{}:{}", quote(code), fields_literal(payload)))
         .collect();
-    let name = camel(local_name(id));
+    let name = camel(&action.local);
     let caller = format!(
         "export const {name} = actionCaller<{local}Call, unknown, {action_quoted}, {local}Refusal>({action_quoted}, {{{}}}, {}, {{{}}}, {})",
         ids_literal.join(","),

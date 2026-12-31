@@ -21,6 +21,7 @@ use crate::system::{
 };
 
 mod batch;
+mod holders;
 mod late_markings;
 mod ledger;
 mod links;
@@ -34,6 +35,7 @@ pub(crate) use batch::RECORD_READ_EVIDENCE_BYTES;
 pub(crate) use batch::{
     EVIDENCE_ROW_BYTES, answered_prefix, batch_binding, evidence_budget_binding, read_batched,
 };
+pub use holders::day_in;
 pub use ledger::{LedgerEntry, LedgerHead};
 pub use links::{
     LinkDirection, LinkEdgeRecord, LinkPagePosition, LinkReadPage, LinkRecord, LinkRef,
@@ -486,6 +488,12 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             },
             joined_markings: None,
         }
+    }
+    pub fn in_snapshot<T>(
+        &self,
+        read: impl FnOnce() -> Result<T, CellError>,
+    ) -> Result<T, CellError> {
+        self.conn.read_snapshot(read)
     }
     pub(crate) const fn with_joined_markings(
         mut self,

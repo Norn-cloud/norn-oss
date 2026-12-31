@@ -33,6 +33,8 @@ struct StoredSight {
 pub struct StoredSights {
     gaps: Vec<SightGap>,
     rows: Vec<StoredSight>,
+    #[serde(skip)]
+    unread_at: Option<u64>,
 }
 
 impl StoredSights {
@@ -40,7 +42,35 @@ impl StoredSights {
         Self {
             gaps: vec![gap],
             rows: Vec::new(),
+            unread_at: None,
         }
+    }
+
+    pub(crate) fn through(self, cut: u64) -> Self {
+        Self {
+            gaps: self
+                .gaps
+                .into_iter()
+                .filter_map(|gap| {
+                    crate::companion_core::within(gap.from_commit, gap.through_commit, cut).map(
+                        |end| SightGap {
+                            through_commit: end,
+                            ..gap
+                        },
+                    )
+                })
+                .collect(),
+            rows: self
+                .rows
+                .into_iter()
+                .filter(|row| row.commit_seq <= cut)
+                .collect(),
+            unread_at: self.unread_at.filter(|at| *at <= cut),
+        }
+    }
+
+    pub(crate) const fn unread_at(&self) -> Option<u64> {
+        self.unread_at
     }
 
     pub(crate) fn into_gaps(self) -> Vec<SightGap> {
@@ -61,25 +91,30 @@ pub(crate) fn read_gaps<E: SqlEngine>(conn: &E) -> Result<Vec<SightGap>, CellErr
     )
 }
 
+fn stored_text(row: &SqlRow, index: usize) -> Result<String, CellError> {
+    String::from_utf8(row.get(index)?).map_err(|error| CellError::Engine(error.to_string()))
+}
+
 pub(crate) fn read_sights<E: SqlEngine>(conn: &E, through: u64) -> Result<StoredSights, CellError> {
-    let rows = if has_table(conn, TABLE)? {
-        conn.query(
-            r#"SELECT "commit_seq","call","body" FROM "_norn_action_sight" WHERE "commit_seq" <= ?1 ORDER BY "commit_seq""#,
+    let (mut rows, mut unread_at) = (Vec::new(), None);
+    if has_table(conn, TABLE)? {
+        for values in conn.query(
+            r#"SELECT "commit_seq",CASE WHEN typeof("call")='text' THEN CAST("call" AS BLOB) END,CASE WHEN typeof("body")='text' THEN CAST("body" AS BLOB) END FROM "_norn_action_sight" WHERE "commit_seq" <= ?1 ORDER BY "commit_seq""#,
             params![to_i64(through, "sight cut")?],
-        )?
-        .into_iter()
-        .map(|values| {
+        )? {
             let row = SqlRow(values);
-            Ok(StoredSight {
-                commit_seq: to_u64(row.get(0)?, "sight commit")?,
-                call: row.get(1)?,
-                body: row.get(2)?,
-            })
-        })
-        .collect::<Result<_, CellError>>()?
-    } else {
-        Vec::new()
-    };
+            let commit_seq = to_u64(row.get(0)?, "sight commit")?;
+            let (Ok(call), Ok(body)) = (stored_text(&row, 1), stored_text(&row, 2)) else {
+                unread_at = Some(commit_seq);
+                break;
+            };
+            rows.push(StoredSight {
+                commit_seq,
+                call,
+                body,
+            });
+        }
+    }
     Ok(StoredSights {
         gaps: read_gaps(conn)?
             .into_iter()
@@ -93,6 +128,7 @@ pub(crate) fn read_sights<E: SqlEngine>(conn: &E, through: u64) -> Result<Stored
             })
             .collect(),
         rows,
+        unread_at,
     })
 }
 
@@ -100,8 +136,10 @@ pub(crate) fn restore_sights<E: SqlEngine>(
     conn: &E,
     sights: &StoredSights,
     records: &[ExportRecord],
+    restoring: &mut Option<u64>,
 ) -> Result<(), CellError> {
     for row in &sights.rows {
+        *restoring = Some(row.commit_seq);
         let written = row
             .commit_seq
             .checked_sub(1)
@@ -119,6 +157,7 @@ pub(crate) fn restore_sights<E: SqlEngine>(
             params![to_i64(row.commit_seq, "sight commit")?, row.call, row.body],
         )?;
     }
+    *restoring = None;
     if !sights.gaps.is_empty() {
         meta_insert(conn, GAPS_SLOT, &canonical_json(&sights.gaps)?)?;
     }

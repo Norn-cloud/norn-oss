@@ -62,12 +62,10 @@ and run its `codegen` command.
 
 ## From a release (`cli-<sha>`)
 
-Every `main` push publishes the Linux x86-64 native CLI and registry archives,
-with `SHA256SUMS`, on GitHub ([release workflow](.github/workflows/release.yml)).
-Verify the checksum before extracting the CLI:
+Scheduled, tagged, and manual [release workflow](.github/workflows/release.yml) runs publish the Linux x86-64 native CLI and registry archives, with `SHA256SUMS`, on GitHub. Pick the latest published `cli-*` tag and verify the checksum before extracting the CLI:
 
 ```sh
-TAG="cli-$(git rev-parse HEAD)"
+TAG="$(gh release list -R Norn-cloud/norn-oss --limit 20 --json tagName,isDraft --jq '[.[] | select(.isDraft == false and (.tagName | startswith("cli-")))][0].tagName')"
 curl -fsSLO "https://github.com/Norn-cloud/norn-oss/releases/download/$TAG/SHA256SUMS"
 curl -fsSLO "https://github.com/Norn-cloud/norn-oss/releases/download/$TAG/norn-linux-x86_64.tar.gz"
 grep "  norn-linux-x86_64[.]tar[.]gz$" SHA256SUMS | sha256sum -c -
@@ -97,7 +95,7 @@ Load foundation packs and `privacy` markings with `--base std` on `norn serve`. 
 
 For native V2 actions, `norn serve` returns an opaque `receiptHash`. An authorized retry with the same idempotency key keeps that handle after restart, reopening a post-action SQLite backup, or using `norn cell restore` on that database with a prefix containing the action. Journal exports alone exclude the key. Protect the database and backups because they contain the cell’s receipt key. Upgrading from a host with a process-local key changes existing handles once. Use the original idempotency key to retry.
 
-`norn cell backup` writes a journal export that leaves out which version of a record a person had open when they saved. Add `--companion <file> --companion-key <keyfile>` to keep that in a sealed file next to the export; both files must stay outside the export directory. The key file holds exactly 32 random bytes and only its owner may read it (`(umask 077; head -c 32 /dev/urandom > companion.key)`). Use one key per cell, store it away from the backups, and run these commands by hand on a trusted workstation: never put the key on a host that serves the cell or takes backups unattended. To restore, pass the export directory as the source of `norn cell restore` with the same two options. Without the companion, or with a lost key, only `--without-version-records` goes on, and the restored cell records which commits lack this information. Actions saved by an older engine, by a timer or by a guest never have such a record, and a restore doesn't list those as missing. The size of a companion file shows roughly how much it holds.
+`norn cell backup` writes a journal export that leaves out which version of a record a person had open when they saved. Add `--companion <file> --companion-key <keyfile>` to keep that in a sealed file next to the export; both files must stay outside the export directory. The key file holds exactly 32 random bytes and only its owner may read it (`(umask 077; head -c 32 /dev/urandom > companion.key)`). Use one key per cell, store it away from the backups, and run these commands by hand on a trusted workstation: never put the key on a host that serves the cell or takes backups unattended. To restore, pass the export directory as the source of `norn cell restore` with the same two options. Without the companion, or with a lost key, only `--without-version-records` goes on, and the restored cell records which commits lack this information. Actions saved by an older engine, by a timer or by a guest never have such a record, and a restore doesn't list those as missing. The size of a companion file shows roughly how much it holds. A backup doesn't show by itself that it can be restored: add `--try-restore DIR` to restore it into a scratch file in that directory, which is then deleted. DIR holds full, readable copies of the cell meanwhile, and they stay behind if the process is killed, so give it the same protection as the cell file and enough free space. The command fails if the restore stops or covers only part of the history. If it stops, it names the last commit that restores, if there is one.
 
 For local execution, run an ephemeral loopback cell with `norn dev --source <path> --org <org> --env <env> [--foundation]`. Use `norn serve --source <path> --org <org> --env <env> --data-dir <path>` when the cell needs durable local state, restart recovery, probes, and operator authentication. Use `norn cell plan|apply` against a provisioned hosted cell for governed hosted pack changes. See the [authoring handbook](docs/authoring/agent-handbook.md).
 

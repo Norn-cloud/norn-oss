@@ -290,6 +290,7 @@ pub(crate) fn open_regular_file_no_follow(path: &Path) -> Result<std::fs::File, 
     Ok(file)
 }
 
+#[cfg(not(unix))]
 pub(crate) fn read_regular_file_bytes_bounded(
     path: &Path,
     limit: u64,

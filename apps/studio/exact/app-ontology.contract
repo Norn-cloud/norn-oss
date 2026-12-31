@@ -4,11 +4,13 @@ use ObjectGovernance from "./object-governance.contract"
 use Viewport, Line, Island, Tool, SampleChip, PageStep, RecordLabel, GraphNode from "./app-frame.contract"
 use Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
 use RelatedType, TypeField, ObjectType, GraphLayout, OntologyIndex, SystemMark, SourceTile, mappingSummary, LinkProperty, GraphQuery, graphSlice from "./app-ontology-model.contract"
+use Membership, MembershipRules from "./app-membership.contract"
 use ObjectBrowser, BrowserFrame, RecordsSkeleton from "./app-records.contract"
 
 component ObjectSpace
   props
     catalog: OntologyIndex
+    membership: Membership
     loading: bool
     unavailable: bool
     retry: action
@@ -28,7 +30,9 @@ component ObjectSpace
   resource viewport = exactViewport() as shape Viewport
   state mode = ""
   state directory = false
-  derive single = width < 1110 or tab == "Records"
+  state showingRules = false
+  derive rules = showingRules and membership.state != ""
+  derive single = width < 1110 or (tab == "Records" and !rules)
   action toggleDirectory
     directory = !directory
   state traceTarget = ""
@@ -44,15 +48,21 @@ component ObjectSpace
   derive panelLabel = match first(catalog.tabs.items.filter(option => option.id == tab)) { case some(option) => option.label, case none => tab }
   derive results = catalog.items.filter(t => t.search.includes(needle))
   derive active = match first(catalog.items.filter(t => t.id == selected)) { case some(t) => t.id, case none => catalog.initial }
+  derive marked = rules ? "" : active
   action find(value: string)
     term = value
+  action openRules
+    directory = false
+    showingRules = true
   action chooseMode(value: string)
     directory = false
+    showingRules = false
     mode = value
   action searchNodes(value: string)
     filter = value
   action focusType(id: string)
     directory = false
+    showingRules = false
     traceTarget = ""
     sourceId = ""
     if map and active != id
@@ -60,6 +70,7 @@ component ObjectSpace
     remember(id)
   action inspect(id: string)
     directory = false
+    showingRules = false
     sourceId = ""
     traceTarget = ""
     remember(id)
@@ -159,6 +170,7 @@ component ObjectSpace
             if expected == ""
               SampleChip()
           text t("Object types appear here once this workspace defines them.") font="type.row" color="ink.muted"
+          MembershipRules(rules=membership)
       else
         match first(catalog.items.filter(t => t.id == active))
           case none
@@ -167,7 +179,7 @@ component ObjectSpace
             if map
               for plan in catalog.layouts.filter(p => p.id == grouping) key=plan.id
                 OntologyMap(catalog=catalog, listed=(width < 1110), chooseMode=chooseMode, plan=plan, item=item, focus=focusType, inspect=inspect, group=regroup, hidden=hidden, toggle=toggleNode, isolate=isolate, toggleFocus=toggleFocus, controls=controls, toggleControls=toggleControls, clearFilters=clearFilters, term=filter, search=searchNodes, sample=(expected == ""))
-            else if tab == "Records" and !directory
+            else if tab == "Records" and !directory and !rules
               SubjectBar(tid=`object-subject-${item.id}`)
                 button class=RailView press=toggleDirectory aria-label=t("Browse object types") testId="open-directory" min-height=34 min-width=0 max-width="100%"
                   image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
@@ -198,15 +210,27 @@ component ObjectSpace
                         if results.length == 0
                           text "No matching types" padding=12 font="type.row" color="ink.muted"
                         for t in results key=t.id
-                          button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
-                            TypeTile(tint=(active == t.id ? tagInk(t.tone) : softColor(t.tone)))
-                              image iconSource(t.icon) font-size=15 color=(active == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
-                            text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
+                          button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(marked == t.id ? "true" : "false") background-color=(marked == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
+                            TypeTile(tint=(marked == t.id ? tagInk(t.tone) : softColor(t.tone)))
+                              image iconSource(t.icon) font-size=15 color=(marked == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
+                            text t.label flex=1 min-width=0 font=(marked == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
+                    if membership.state != ""
+                      column padding="8px 10px 0" border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+                        button class=RailView press=openRules testId="open-membership" aria-current=(rules ? "true" : "false") background-color=(rules ? "surface.selection" : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
+                          image glyph("lock") class=IconControl color="ink.muted" aria-hidden=true
+                          text t("Who has active access") flex=1 min-width=0 font=(rules ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
                     if expected != ""
                       text "Workspace definitions" padding="14px 22px" font="type.meta" color="ink.muted"
                 if !single
                   PaneRule()
-                if !single or !directory
+                if rules and (!single or !directory)
+                  scroll flex=1 min-height=0 min-width=0
+                    TypeDetailColumn(width=width)
+                      if single
+                        button class=Tool press=toggleDirectory testId="open-directory" aria-label=t("Browse object types") width="segment.compact" height="segment.compact"
+                          image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
+                      MembershipRules(rules=membership)
+                if !rules and (!single or !directory)
                   scroll flex=1 min-height=0 min-width=0
                     TypeDetailColumn(width=width)
                       row gap=12 align-items="center" flex-wrap="wrap" testId=`object-subject-${item.id}`

@@ -77,6 +77,8 @@ struct CompactBatch {
     marking_events: Vec<u64>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     marking_action_call_labels: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result_sources: Option<norn_kernel::action_commit::v2_exec::ResultSources>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     facts: Vec<FactChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -183,7 +185,7 @@ fn intern_context(
     )? {
         return Ok(existing);
     }
-    let stored_ddl = crate::compression::encode_payload(ddl_sql, None);
+    let stored_ddl = crate::compression::encode_payload_with_conn(engine, ddl_sql, None)?;
     engine.execute_ref(
         r#"INSERT OR IGNORE INTO "_norn_export_context" ("store_format", "ddl_hash", "model_hash", "bindings_hash", "ddl_sql", "bindings") VALUES (?1, ?2, ?3, ?4, ?5, ?6)"#,
         params_ref![
@@ -289,6 +291,7 @@ fn reconstruct_normalized(
         marking_value_reads: env.batch.marking_value_reads,
         marking_events: env.batch.marking_events,
         marking_action_call_labels: env.batch.marking_action_call_labels,
+        result_sources: env.batch.result_sources,
         facts: env.batch.facts,
         marking_declassifications: env.batch.marking_declassifications,
         links: env.batch.links,
@@ -378,6 +381,20 @@ pub(crate) fn read_record(
         return Ok(None);
     };
     decode_stored_record(engine, commit_seq, &stored_hash, &raw_value, None).map(Some)
+}
+
+pub(crate) fn initial_model(
+    engine: &impl SqlEngine,
+) -> Result<(String, crate::model::ModelDefinitionSnapshot), CellError> {
+    if let Some(record) = read_record(engine, 1)?
+        && let ExportInitialModel::Snapshot(initial) = record.initial_model
+    {
+        return Ok((record.ddl_hash, initial));
+    }
+    Err(CellError::LedgerCorrupt {
+        seq: 1,
+        reason: "first export record has no typed initial model".to_owned(),
+    })
 }
 
 pub(crate) fn head_hash(engine: &impl SqlEngine) -> Result<Option<(u64, String)>, CellError> {
@@ -576,6 +593,7 @@ pub(crate) fn record<E: SqlEngine>(
         marking_value_reads: batch.marking_value_reads.clone(),
         marking_events: batch.marking_events.clone(),
         marking_action_call_labels: batch.marking_action_call_labels.clone(),
+        result_sources: batch.result_sources.clone(),
         facts: batch.facts.clone(),
         marking_declassifications: batch.marking_declassifications.clone(),
         links: batch.links.clone(),
@@ -615,6 +633,15 @@ pub(crate) fn record<E: SqlEngine>(
         params_ref![cseq_sql, export_hash, stored_record],
     )?;
     Ok(export_hash)
+}
+
+impl<E: SqlEngine> HostReader<'_, E> {
+    pub fn result_sources(
+        &self,
+        commit_seq: u64,
+    ) -> Result<Option<norn_kernel::action_commit::v2_exec::ResultSources>, CellError> {
+        Ok(read_record(self.conn, commit_seq)?.and_then(|record| record.batch.result_sources))
+    }
 }
 
 impl<E: SqlEngine> HostStore<E> {
@@ -665,5 +692,44 @@ impl<E: SqlEngine> HostStore<E> {
     ) -> Result<crate::outbox_generations::RestoreFence, CellError> {
         self.read().check_live()?;
         crate::outbox_generations::RestoreFence::load(&self.conn, command_id)
+    }
+}
+
+#[cfg(all(test, feature = "native", not(target_arch = "wasm32")))]
+mod tests {
+    use super::{BTreeMap, CONTEXT_DDL, SqlEngine, intern_context};
+    use crate::hegel_support::{assert_hegel, draw};
+    use crate::{PayloadLimit, StoreOptions, engine::NativeEngine};
+
+    #[test]
+    fn a_table_description_is_kept_exactly_when_it_is_within_the_limit() {
+        assert_hegel(48, |tc| {
+            let limit = draw(&tc, 0..4_000_usize);
+            let length = match draw(&tc, 0..3_u8) {
+                0 => limit,
+                1 => limit.saturating_add(1),
+                _ => draw(&tc, 0..8_000_usize),
+            };
+            let folder = tempfile::tempdir().unwrap();
+            let options = StoreOptions {
+                payload_limit: PayloadLimit::at_most(limit),
+                ..StoreOptions::default()
+            };
+            let engine =
+                NativeEngine::open_unsynced(&folder.path().join("cell.sqlite"), options).unwrap();
+            engine.execute_batch(CONTEXT_DDL).unwrap();
+            let tables = "t".repeat(length);
+            let kept = intern_context(&engine, "1", "ddl", "model", &tables, &BTreeMap::new());
+            let rows = engine
+                .query(r#"SELECT "id" FROM "_norn_export_context""#, &[])
+                .unwrap();
+            match kept {
+                Ok(_) => assert!(length <= limit && rows.len() == 1),
+                Err(error) => {
+                    assert!(length > limit && rows.is_empty());
+                    assert_eq!(error.payload_limit(), Some(limit));
+                }
+            }
+        });
     }
 }

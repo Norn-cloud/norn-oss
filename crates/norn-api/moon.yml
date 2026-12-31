@@ -7,7 +7,6 @@ dependsOn:
   - norn-ir
   - norn-kernel
   - norn-olap-datafusion
-  - norn-ui-checker
 project:
   devDependsOn:
     - norn-testkit

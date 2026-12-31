@@ -11,10 +11,13 @@ import {
   currentEnv,
   currentProcess,
   ensureDir,
+  isRegularFile,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileBytes,
   readFileText,
+  readdirSync,
   renameSync,
   repoRootFromScript,
   request,
@@ -34,8 +37,14 @@ export interface InteropPin {
   readonly members?: Readonly<Record<string, string>>
 }
 
-interface LockFile {
+export interface LockFile {
   readonly interop: Readonly<Record<string, InteropPin>>
+}
+
+export interface VerifyCacheOptions {
+  readonly root?: string
+  readonly env?: EnvMap
+  readonly lock?: LockFile
 }
 
 export type FetchPinFn = (url: string, accept: string) => Effect.Effect<Uint8Array, AppError>
@@ -73,10 +82,62 @@ function parseDataUrl(url: string): Effect.Effect<Uint8Array, ScriptError> {
   })
 }
 
+export const MAX_RETRY_AFTER_MS = 60_000
+
+export function parseRetryAfterMs(
+  headerValue: string | null | undefined,
+  nowMs = Date.now(),
+  maxMs = MAX_RETRY_AFTER_MS,
+): number | null {
+  if (headerValue === null || headerValue === undefined) return null
+  const trimmed = headerValue.trim()
+  if (trimmed.length === 0) return null
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number.parseInt(trimmed, 10)
+    if (!Number.isFinite(seconds) || seconds < 0) return null
+    return Math.min(maxMs, seconds * 1000)
+  }
+  if (!/[A-Za-z]{3}/.test(trimmed)) return null
+  const parsedMs = Date.parse(trimmed)
+  if (!Number.isFinite(parsedMs)) return null
+  return Math.max(0, Math.min(maxMs, parsedMs - nowMs))
+}
+
+export function computeRetryDelayMs(
+  attempt: number,
+  status?: number,
+  retryAfterHeader?: string | null,
+  nowMs = Date.now(),
+  maxMs = MAX_RETRY_AFTER_MS,
+): number {
+  const baseMs = Math.min(maxMs, 2 ** (attempt + 1) * 1000)
+  if (status === 429 || status === 503) {
+    const retryAfterMs = parseRetryAfterMs(retryAfterHeader, nowMs, maxMs)
+    if (retryAfterMs !== null) {
+      return Math.min(maxMs, Math.max(baseMs, retryAfterMs))
+    }
+  }
+  return baseMs
+}
+
+export interface FetchBytesOptions {
+  readonly requestFn?: (url: string, init: RequestInit) => Effect.Effect<Response, ScriptError>
+  readonly sleepFn?: (ms: number) => Effect.Effect<void>
+  readonly nowMs?: () => number
+  readonly maxRetryAfterMs?: number
+}
+
+interface FetchFailure {
+  readonly error: ScriptError
+  readonly status?: number
+  readonly retryAfter?: string | null
+}
+
 export function fetchBytes(
   url: string,
   accept: string,
   attempts = 5,
+  opts?: FetchBytesOptions,
 ): Effect.Effect<Uint8Array, AppError> {
   if (url.startsWith("data:")) {
     return parseDataUrl(url)
@@ -85,22 +146,32 @@ export function fetchBytes(
     "User-Agent": "Norn-runtime-test-inputs/1.0",
     Accept: accept,
   }
+  const doRequest =
+    opts?.requestFn ??
+    ((u: string, init: RequestInit) =>
+      request(u, init).pipe(Effect.mapError(cause => new ScriptError({ message: `${u}: ${String(cause)}` }))))
+  const doSleep = opts?.sleepFn ?? ((ms: number) => Effect.sleep(`${ms} millis`))
+  const nowMs = opts?.nowMs ?? (() => Date.now())
+  const maxMs = opts?.maxRetryAfterMs ?? MAX_RETRY_AFTER_MS
+
   const attemptFetch = (attempt: number): Effect.Effect<Uint8Array, AppError> =>
     Effect.gen(function* () {
       const outcome = yield* Effect.result(
         Effect.gen(function* () {
-          const response = yield* request(url, {
+          const response = yield* doRequest(url, {
             headers,
             signal: AbortSignal.timeout(60_000),
-          }).pipe(Effect.mapError(cause => new ScriptError({ message: `${url}: ${String(cause)}` })))
+          }).pipe(Effect.mapError((error): FetchFailure => ({ error })))
           if (!response.ok) {
-            return yield* Effect.fail(
-              new ScriptError({ message: `${url}: HTTP ${response.status} ${response.statusText}` }),
-            )
+            return yield* Effect.fail<FetchFailure>({
+              error: new ScriptError({ message: `${url}: HTTP ${response.status} ${response.statusText}` }),
+              status: response.status,
+              retryAfter: response.headers.get("retry-after"),
+            })
           }
           const buf = yield* Effect.tryPromise({
             try: () => response.arrayBuffer(),
-            catch: cause => new ScriptError({ message: `${url}: ${String(cause)}` }),
+            catch: (cause): FetchFailure => ({ error: new ScriptError({ message: `${url}: ${String(cause)}` }) }),
           })
           return new Uint8Array(buf)
         }),
@@ -109,9 +180,16 @@ export function fetchBytes(
         return outcome.success
       }
       if (attempt >= attempts - 1) {
-        return yield* Effect.fail(outcome.failure)
+        return yield* Effect.fail(outcome.failure.error)
       }
-      yield* Effect.sleep(`${2 ** (attempt + 1)} seconds`)
+      const delayMs = computeRetryDelayMs(
+        attempt,
+        outcome.failure.status,
+        outcome.failure.retryAfter,
+        nowMs(),
+        maxMs,
+      )
+      yield* doSleep(delayMs)
       return yield* attemptFetch(attempt + 1)
     })
   return attemptFetch(0)
@@ -156,16 +234,57 @@ export function store(
     yield* Effect.result(
       Effect.try({
         try: () => {
-          mkdirSync(directory, { recursive: true })
-          const temporary = mkdtempSync(join(directory, ".norn-interop-"))
-          const pending = join(temporary, "schema")
-          writeFileSync(pending, raw)
-          renameSync(pending, join(directory, name))
-          rmSync(temporary, { recursive: true, force: true })
+          let temporary: string | undefined
+          try {
+            mkdirSync(directory, { recursive: true })
+            temporary = mkdtempSync(join(directory, ".norn-interop-"))
+            const pending = join(temporary, "schema")
+            writeFileSync(pending, raw)
+            renameSync(pending, join(directory, name))
+          } finally {
+            if (temporary !== undefined) {
+              rmSync(temporary, { recursive: true, force: true })
+            }
+          }
         },
         catch: () => "best-effort-cache",
       }),
     )
+  })
+}
+
+export function verifyCache(opts?: VerifyCacheOptions): Effect.Effect<boolean, AppError> {
+  return Effect.gen(function* () {
+    const directory = yield* cacheDir(opts)
+    if (directory === undefined) return false
+    const dirStat = lstatSync(directory, { throwIfNoEntry: false })
+    if (!dirStat?.isDirectory()) return false
+    const lock =
+      opts?.lock ??
+      (yield* readFileText(join(resolve(opts?.root ?? ROOT), "scripts/importers/erpnext-runtime.lock.json")).pipe(
+        Effect.flatMap(parseLockFile),
+      ))
+    const expectedEntries = Object.entries(lock.interop)
+    if (expectedEntries.length === 0) return false
+    const actualRes = yield* Effect.result(
+      Effect.try({
+        try: () => readdirSync(directory),
+        catch: cause => new ScriptError({ message: String(cause) }),
+      }),
+    )
+    if (Result.isFailure(actualRes)) return false
+    const actualNames = actualRes.success
+    if (actualNames.length !== expectedEntries.length) return false
+    const actualSet = new Set(actualNames)
+    for (const [name, pin] of expectedEntries) {
+      if (!actualSet.has(name)) return false
+      const entryPath = join(directory, name)
+      if (!isRegularFile(entryPath)) return false
+      const bytesRes = yield* Effect.result(readFileBytes(entryPath))
+      if (Result.isFailure(bytesRes)) return false
+      if (sha256Bytes(bytesRes.success) !== pin.sha256) return false
+    }
+    return true
   })
 }
 
@@ -298,10 +417,15 @@ export function acquireInterop(
   })
 }
 
-function parseCli(argv: readonly string[]): Effect.Effect<{ readonly output: string }, ScriptError> {
-  return Effect.suspend(() => {
+type CliCommand =
+  | { readonly mode: "acquire"; readonly output: string }
+  | { readonly mode: "verify-cache" }
+
+function parseCli(argv: readonly string[]): Effect.Effect<CliCommand, ScriptError> {
+  return Effect.suspend((): Effect.Effect<CliCommand, ScriptError> => {
     let output: string | undefined
     let interopOnly = false
+    let verifyCacheMode = false
     for (let i = 0; i < argv.length; i++) {
       const arg = argv[i]
       if (arg === "--output") {
@@ -310,10 +434,12 @@ function parseCli(argv: readonly string[]): Effect.Effect<{ readonly output: str
         output = arg.slice("--output=".length)
       } else if (arg === "--interop-only") {
         interopOnly = true
+      } else if (arg === "--verify-cache") {
+        verifyCacheMode = true
       } else if (arg === "-h" || arg === "--help") {
         return Effect.fail(
           new ScriptError({
-            message: "usage: erpnext-runtime.ts --output DIR --interop-only",
+            message: "usage: erpnext-runtime.ts (--output DIR --interop-only | --verify-cache)",
             exitCode: 0,
           }),
         )
@@ -321,28 +447,50 @@ function parseCli(argv: readonly string[]): Effect.Effect<{ readonly output: str
         return Effect.fail(new ScriptError({ message: `unexpected argument: ${arg}`, exitCode: 2 }))
       }
     }
+    if (verifyCacheMode) {
+      if (output !== undefined || interopOnly) {
+        return Effect.fail(
+          new ScriptError({ message: "--verify-cache cannot be combined with --output or --interop-only", exitCode: 2 }),
+        )
+      }
+      return Effect.succeed({ mode: "verify-cache" as const })
+    }
     if (!output) {
       return Effect.fail(new ScriptError({ message: "the following arguments are required: --output", exitCode: 2 }))
     }
     if (!interopOnly) {
       return Effect.fail(new ScriptError({ message: "the following arguments are required: --interop-only", exitCode: 2 }))
     }
-    return Effect.succeed({ output })
+    return Effect.succeed({ mode: "acquire" as const, output })
   })
 }
 
-const main = Effect.gen(function* () {
-  const { output: rawOutput } = yield* parseCli(currentProcess().argv.slice(2))
-  const output = resolve(rawOutput)
-  if (isSameOrInside(ROOT, output)) {
-    return yield* Effect.fail(
-      new ScriptError({ message: "upstream test inputs must remain outside the source tree" }),
-    )
-  }
-  yield* ensureDir(output)
-  yield* acquireInterop(output)
-})
+export function runInteropCli(
+  argv: readonly string[],
+  opts?: VerifyCacheOptions,
+): Effect.Effect<number, AppError> {
+  return Effect.gen(function* () {
+    const command = yield* parseCli(argv)
+    if (command.mode === "verify-cache") {
+      const ok = yield* verifyCache(opts)
+      if (!ok) {
+        return yield* Effect.fail(new ScriptError({ message: "interop cache is incomplete or unverified", exitCode: 1 }))
+      }
+      return 0
+    }
+    const root = resolve(opts?.root ?? ROOT)
+    const output = resolve(command.output)
+    if (isSameOrInside(root, output)) {
+      return yield* Effect.fail(
+        new ScriptError({ message: "upstream test inputs must remain outside the source tree" }),
+      )
+    }
+    yield* ensureDir(output)
+    yield* acquireInterop(output, opts)
+    return 0
+  })
+}
 
 if (import.meta.main) {
-  await Effect.runPromise(runMain(main))
+  await Effect.runPromise(runMain(runInteropCli(currentProcess().argv.slice(2))))
 }

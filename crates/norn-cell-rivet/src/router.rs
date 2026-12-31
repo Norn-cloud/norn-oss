@@ -8,6 +8,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse as _, Response};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
+use norn_api::runtime::{percent_decode_path, percent_decode_query};
 use norn_api::scope::CellScope;
 use rivetkit::client::{Client, GetOrCreateOptions};
 use serde_json::json;
@@ -189,25 +190,55 @@ impl Router {
         }
     }
 
-    async fn dispatch(&self, request: Request) -> Response {
-        let path = request.uri().path().to_owned();
-        if !self.services.enabled(ActorKind::for_path(&path)) {
-            return json_refusal(
+    fn answered_here(&self, method: &Method, path: &str, query: &str) -> Option<Response> {
+        let refused = |status, code, message| Some(json_refusal(status, code, message));
+        let unavailable = || {
+            refused(
                 StatusCode::NOT_FOUND,
                 "route.not_found",
                 "the requested route is unavailable",
+            )
+        };
+        if !arrives_unchanged(path) {
+            return refused(
+                StatusCode::BAD_REQUEST,
+                "route.invalid_path",
+                "the path is not in its plain form",
             );
         }
-        if request.method() == Method::OPTIONS {
-            return StatusCode::NO_CONTENT.into_response();
+        if uses_reserved_name(query) {
+            return refused(
+                StatusCode::BAD_REQUEST,
+                "request.invalid",
+                "query names that start with `rvt-` are reserved",
+            );
         }
-        if norn_api::route_table::is_public_health(request.method().as_str(), &path) {
-            if path == "/readyz" && !self.ready() {
-                return (StatusCode::SERVICE_UNAVAILABLE, "unavailable").into_response();
-            }
-            return (StatusCode::OK, "ok").into_response();
+        if !self.services.enabled(ActorKind::for_path(path)) {
+            return unavailable();
         }
+        if method == Method::OPTIONS {
+            return Some(StatusCode::NO_CONTENT.into_response());
+        }
+        if norn_api::route_table::is_public_health(method.as_str(), path) {
+            let answer = if path == "/readyz" && !self.ready() {
+                (StatusCode::SERVICE_UNAVAILABLE, "unavailable")
+            } else {
+                (StatusCode::OK, "ok")
+            };
+            return Some(answer.into_response());
+        }
+        if path == crate::access::ADMISSION {
+            return unavailable();
+        }
+        None
+    }
+
+    async fn dispatch(&self, request: Request) -> Response {
+        let path = request.uri().path().to_owned();
         let query = request.uri().query().unwrap_or_default().to_owned();
+        if let Some(answer) = self.answered_here(request.method(), &path, &query) {
+            return answer;
+        }
         let target = match parse_route_target(&path, &query) {
             Ok(target) => target,
             Err(err) => return json_refusal(StatusCode::BAD_REQUEST, err.code, &err.message),
@@ -428,6 +459,36 @@ fn parse_git_route_target(path: &str) -> Result<RouteTarget, RouteError> {
     })
 }
 
+fn arrives_unchanged(path: &str) -> bool {
+    let Ok(plain) = percent_decode_path(path) else {
+        return false;
+    };
+    let steps_aside = |path: &str| {
+        path.split('/').any(|segment| {
+            matches!(
+                segment.to_ascii_lowercase().replace("%2e", ".").as_str(),
+                "." | ".."
+            )
+        })
+    };
+    !path.starts_with("//")
+        && !plain.starts_with("//")
+        && !path.contains('\\')
+        && !steps_aside(path)
+        && !steps_aside(&plain)
+        && (plain == path
+            || (![crate::access::ADMISSION, crate::access::PROJECTIONS].contains(&plain.as_str())
+                && ActorKind::for_path(&plain) == ActorKind::for_path(path)))
+}
+
+fn uses_reserved_name(query: &str) -> bool {
+    query.split('&').any(|pair| {
+        let name = pair.split('=').next().unwrap_or_default();
+        percent_decode_query(name)
+            .map_or(true, |plain| plain.to_ascii_lowercase().starts_with("rvt-"))
+    })
+}
+
 fn validate_route_path(path: &str) -> Result<(), RouteError> {
     let lower = path.to_ascii_lowercase();
     if path.contains('\\')
@@ -553,14 +614,7 @@ fn actor_unavailable(message: &str) -> Response {
 }
 
 fn json_refusal(status: StatusCode, code: &str, message: &str) -> Response {
-    let body = json!({
-        "format": "norn/refusal@2",
-        "code": code,
-        "message": message,
-        "explanation": message,
-        "retryable": status.is_server_error(),
-    })
-    .to_string();
+    let body = crate::blob_store::refusal_body(status, code, message);
     (status, [("content-type", "application/json")], body).into_response()
 }
 

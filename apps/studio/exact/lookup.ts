@@ -28,7 +28,7 @@ function grams(token: string) {
   return out
 }
 
-export function ranker(raw: string, documents: readonly string[][] = [], all = false) {
+function ranker(raw: string, documents: readonly string[][] = [], all = false) {
   const query = words(raw)
   if (!query) return (_values: string[]) => 1
   const parts = [...new Set(query.split(" "))].slice(-16)

@@ -6,10 +6,10 @@ use norn_ir::{
     entitlement::{Entitlement, EntitlementGrantee},
 };
 use norn_projections::{CedarAttribute, CedarLoss, CedarPrincipalAttribute, CedarSchemaProjection};
-use norn_testkit::hegel::{Hegel, Settings, generators as gs};
+use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
 use serde_json::json;
 
-use crate::tests::{attrs, grant, request, scope_key};
+use crate::tests::{MARKING_SCHEMA, attrs, grant, request, scope_key};
 use crate::{
     AccessRequest, AttrValue, AuthzCode, AuthzSchema, DenyReason, EntitlementCatalog,
     EntitlementInput, EntitlementValidationError, Pdp, PdpDecision, ScopeKey,
@@ -432,4 +432,160 @@ fn synchronous_writer_schema_conjuncts_and_unbound_refusal() {
     })
     .settings(Settings::new().test_cases(64))
     .run();
+}
+
+fn drawn_access(tc: &TestCase) -> AccessIr {
+    let flag = || tc.draw(gs::booleans());
+    let draw = |max: usize| tc.draw(gs::integers::<usize>().max_value(max));
+    let mut rules = Vec::new();
+    for at in 0..draw(5) {
+        let role = ["Reader", "Writer"][draw(1)];
+        let mut all_of = vec![json!({"role": {"anyOf": [role]}})];
+        let conditions = [
+            None,
+            Some(json!({"resource": {"name": "state", "op": "eq", "value": "open"}})),
+            Some(json!({"resource": {"name": "enabled", "op": "eq", "value": true}})),
+            Some(json!({"resource": {"name": "total", "op": "eq", "value": 7}})),
+        ];
+        all_of.extend(conditions[draw(3)].clone());
+        let kinds = [
+            &["commerce.Order"][..],
+            &["commerce.SpecialOrder"][..],
+            &["commerce.Order", "commerce.SpecialOrder"][..],
+        ][draw(2)];
+        let action = ["orders.read", "norn.read"][draw(1)];
+        for kind in kinds {
+            rules.push(
+                json!({"ruleId": format!("r{at}:{kind}"), "actions": [action],
+                "resourceType": kind, "scope": {"dimensions": ["org"]}, "allOf": all_of}),
+            );
+        }
+    }
+    for action in ["norn.reveal", "norn.declassify"] {
+        if flag() {
+            rules.push(
+                json!({"ruleId": action, "actions": [action], "resourceType": "norn.Marking",
+                "scope": {"dimensions": ["org"]},
+                "allOf": [{"marking": {"anyOf": ["pii.contact"]}}]}),
+            );
+        }
+    }
+    let templates: BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(include_str!("../tests/fixtures/entitlement_templates.json"))
+            .expect("generic rule templates");
+    let generic: Vec<_> = templates.into_values().filter(|_| flag()).collect();
+    serde_json::from_value(json!({"accessVersion": "0.1", "policyId": "drawn",
+        "rules": rules, "genericRules": generic}))
+    .expect("drawn policy")
+}
+
+fn drawn_request(tc: &TestCase) -> AccessRequest {
+    let flag = || tc.draw(gs::booleans());
+    let draw = |max: usize| tc.draw(gs::integers::<usize>().max_value(max));
+    let fits = flag();
+    let roles =
+        [&["Reader", "Writer"][..], &["Reader"], &["Writer"], &[]][if fits { 0 } else { draw(3) }];
+    let person = if flag() {
+        str_set("entitlement_roles", "role-7")
+    } else {
+        BTreeMap::new()
+    };
+    let mut request = pdp_request(person, roles);
+    request.resource.object_type = [
+        "commerce.Order",
+        "commerce.SpecialOrder",
+        "commerce.Unknown",
+        "norn.Marking",
+        "not a type",
+    ][draw(if fits { 1 } else { 4 })]
+    .to_owned();
+    let action = ["orders.read", "norn.read", "norn.reveal"][draw(if fits { 1 } else { 2 })];
+    action.clone_into(&mut request.action_id);
+    action.clone_into(&mut request.capability);
+    let values = [
+        ("state", AttrValue::String("open".to_owned())),
+        ("enabled", AttrValue::Bool(true)),
+        ("total", AttrValue::Long(7)),
+        ("total", AttrValue::String("seven".to_owned())),
+    ];
+    for (at, (name, value)) in values.into_iter().enumerate() {
+        let given = if fits { at < 3 } else { flag() };
+        if given {
+            request.resource.attributes.insert(name.to_owned(), value);
+        }
+    }
+    if fits {
+        return request;
+    }
+    match draw(7) {
+        0 => request.scope = None,
+        1 => request.resource.scope = pdp_scope("other"),
+        2 => request.scope = Some(pdp_scope("other")),
+        3 => request.resource.attributes.clear(),
+        _ => {}
+    }
+    request
+}
+
+#[test]
+fn a_decision_and_its_explanation_are_those_of_all_rules() {
+    let (mut reads, mut markings) = (0_u64, 0_u64);
+    Hegel::new(|tc: TestCase| {
+        let access = drawn_access(&tc);
+        let base = projection();
+        let principal = infer_principal_attributes(std::slice::from_ref(&access), &base)
+            .expect("drawn principal attributes");
+        let mut proj = projection_with_principal_attributes(principal);
+        let special = "entity SpecialOrder in [Order] = { scope: Norn::Scope";
+        assert!(proj.schema.contains(special));
+        proj.schema = proj.schema.replace(
+            special,
+            &format!(
+                "{special}, total?: Long, enabled?: Bool, state?: String, business_unit?: String"
+            ),
+        );
+        let schema =
+            AuthzSchema::from_projected_cedarschema_fragments(&[&proj.schema, MARKING_SCHEMA])
+                .expect("schema with markings");
+        let caps = ["orders.read", "norn.read", "norn.reveal", "norn.declassify"];
+        let compiled = || {
+            compile_all_projected(&schema, std::slice::from_ref(&access), &proj)
+                .expect("drawn policy compiles")
+        };
+        let divided = pdp_with(compiled(), &caps);
+        let undivided = pdp_with(compiled().undivided().expect("unshared rules"), &caps);
+        let (mut read, mut marked) = (false, false);
+        for _ in 0..8 {
+            let request = drawn_request(&tc);
+            read |= undivided.decide(&request).is_allow();
+            let status = ["enforced", "shadow"][usize::from(tc.draw(gs::booleans()))];
+            let rows = [entitlement_input(status, "role-7", "finance")];
+            assert_eq!(divided.decide(&request), undivided.decide(&request));
+            assert_eq!(
+                divided.decide_with_entitlements(&request, &rows),
+                undivided.decide_with_entitlements(&request, &rows)
+            );
+            assert_eq!(
+                divided.explain_with_entitlements(&request, &rows),
+                undivided.explain_with_entitlements(&request, &rows)
+            );
+            for marking in ["pii.contact", "pii.health"] {
+                let expected = undivided.explain_marking(&request, marking, "norn.reveal");
+                assert_eq!(
+                    divided.explain_marking(&request, marking, "norn.reveal"),
+                    expected
+                );
+                marked |= expected.decision.is_allow();
+            }
+        }
+        reads = reads.saturating_add(u64::from(read));
+        markings = markings.saturating_add(u64::from(marked));
+    })
+    .settings(norn_testkit::hegel_settings(128))
+    .run();
+    let least = norn_testkit::effective_cases(128) / 4;
+    assert!(
+        reads >= least && markings >= least,
+        "allowed reads in {reads} cases, allowed markings in {markings}"
+    );
 }

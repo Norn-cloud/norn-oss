@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use norn_cell::{InstalledDefinitionSet, Model};
 use norn_ir::ArtifactEnvelope;
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::kernel_set::Serving;
@@ -78,20 +79,29 @@ impl CompiledPack {
         );
         let policy_snapshot = Arc::new(PolicySnapshot::from_artifacts(&model, artifacts));
         let markings = build_marking_catalog(artifacts);
+        let envelopes: Result<Vec<Value>, String> =
+            serde_json::from_str(&set.canonical_set).map_err(|error| error.to_string());
         let views = Arc::new(
-            ViewIndex::from_canonical_set(&set.receipt_sha256, &set.canonical_set).unwrap_or_else(
-                |_err| {
-                    ViewIndex::from_canonical_set(&set.receipt_sha256, "[]")
-                        .unwrap_or_else(|_empty| unreachable!("empty JSON array always parses"))
-                },
-            ),
+            envelopes
+                .as_ref()
+                .ok()
+                .and_then(|envelopes| {
+                    ViewIndex::from_envelopes(&set.receipt_sha256, envelopes).ok()
+                })
+                .unwrap_or_else(|| {
+                    ViewIndex::from_envelopes(&set.receipt_sha256, &[])
+                        .unwrap_or_else(|_empty| unreachable!("no definitions have no views"))
+                }),
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let v2_pack = crate::actions::v2::SharedV2Pack::from_canonical_set(
-            &set.canonical_set,
-            &set.receipt_sha256,
-        )
-        .map(|opt| opt.map(Arc::new));
+        let v2_pack = envelopes.and_then(|envelopes| {
+            crate::actions::v2::SharedV2Pack::from_canonical_set(
+                &envelopes,
+                &set.receipt_sha256,
+                || Ok(artifacts.into()),
+            )
+            .map(|opt| opt.map(Arc::new))
+        });
 
         #[cfg(not(target_arch = "wasm32"))]
         let v2_bytes = v2_pack

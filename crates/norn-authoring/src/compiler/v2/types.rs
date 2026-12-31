@@ -30,7 +30,7 @@ fn option_member(scope: &Scope, node: P<Node>) -> Option<P<Node>> {
 pub(super) fn property_type(
     scope: &Scope,
     input: P<Node>,
-) -> Result<(PropertyContract, CoreType), CompileError> {
+) -> Result<(PropertyContract, CoreType, bool), CompileError> {
     let mut contract = PropertyContract::default();
     let mut optional = option_member(scope, input);
     let mut node = optional.unwrap_or_else(|| scope.deref(input));
@@ -59,10 +59,17 @@ pub(super) fn property_type(
             node = inner;
         }
     }
+    let mut prose = false;
     let ty = if let Some((Namespace::Type, "decimal", call)) = scope.builder_call(node)
         && let [spec] = call.as_call_expression().arguments().nodes()
     {
         decimal(scope, *spec, Some(&mut contract))?
+    } else if let Some((Namespace::Type, "prose", call)) = scope.builder_call(node)
+        && let [spec] = call.as_call_expression().arguments().nodes()
+        && contract.named.is_none()
+    {
+        prose = true;
+        super::dx_prose::prose_type(scope, *spec)?
     } else {
         nested(scope, node, usize::from(optional.is_some()))?
     };
@@ -89,7 +96,7 @@ pub(super) fn property_type(
     } else {
         ty
     };
-    Ok((contract, ty))
+    Ok((contract, ty, prose))
 }
 
 fn nested(scope: &Scope, input: P<Node>, depth: usize) -> Result<CoreType, CompileError> {
@@ -123,6 +130,12 @@ fn nested(scope: &Scope, input: P<Node>, depth: usize) -> Result<CoreType, Compi
             CoreType::Text {
                 max_bytes: scope.unsigned(spec.require("maxBytes")?)?,
             }
+        }
+        ("prose", _) => {
+            return Err(super::dx_prose::prose_error(
+                call,
+                "T.prose({ maxBytes }) types a whole object property; use T.text here",
+            ));
         }
         ("enum", [values]) => enumeration(scope, *values)?,
         ("option", [inner]) => CoreType::Option {

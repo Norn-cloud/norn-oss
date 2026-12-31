@@ -4,6 +4,11 @@ tasks:
     inputs:
       - "group://rust-shared"
       - "/.config/nextest.toml"
+      - "/scripts/ci/affected.ts"
+      - "/scripts/ci/features.ts"
+      - "/scripts/ci/rust-nextest.ts"
+      - "/scripts/ci/test-report.ts"
+      - "/scripts/ci/test-tiers.ts"
       - "!/fixtures/authoring_v2/**/*.ts"
       # The checker scans TypeScript sources for diagnostics. Keep JSON
       # vectors shared because other Rust suites embed them.
@@ -125,14 +130,17 @@ tasks:
       - "$NORN_CI_CRATES"
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"
+      - "$NORN_NEXTEST_SHARD"
     outputs:
-      - "target/tests/rust-tests-2.xml"
+      - "target/tests/rust-tests-2*"
     deps:
       - "~:refresh"
       - "authoring:install"
   admission-doctests:
-    command: "cargo test --locked --doc -p norn-authz -p norn-api"
+    command: "cargo test --locked --doc -p norn-authz -p norn-api -p norn-cell"
     inputs:
+      - "/crates/norn-cell/src/store/checked.rs"
+      - "/crates/norn-cell/Cargo.toml"
       - "/crates/norn-authz/src/request.rs"
       - "/crates/norn-api/src/kernel_set.rs"
       - "/crates/norn-authz/Cargo.toml"
@@ -231,7 +239,7 @@ tasks:
           exit 0
         fi
       fi
-      scope_args=$(bun scripts/ci/affected.ts cargo-args)
+      scope_args=$(bun scripts/ci/affected.ts cargo-args --no-dev)
       mapfile -t scope <<< "$scope_args"
       RUSTDOCFLAGS="-D warnings" cargo doc --locked "${scope[@]}" --no-deps
     env:

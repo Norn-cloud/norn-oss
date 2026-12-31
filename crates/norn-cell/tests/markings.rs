@@ -7,7 +7,7 @@
 )]
 
 use crate::hegel_support::{TestCase, cases, draw, gs};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlRow, SqlValue};
@@ -439,33 +439,40 @@ fn legacy_sparse_fact_with_marking_slots_is_not_adopted_as_unmarked() {
 
 #[test]
 fn unknown_persisted_marking_property_is_not_treated_as_unmarked() {
-    let dir = tempfile::tempdir().expect("dir");
-    let path = dir.path().join("cell.sqlite");
-    let m = contact_model("email", &[CONTACT]);
-    let mut store = open(&path, &m);
-    store.bind("scope", SCOPE).expect("scope");
-    write(
-        &mut store,
-        1,
-        vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
-    );
-    drop(store);
+    for (table, version) in [
+        ("_norn_marking_current", None),
+        ("_norn_marking_version", Some(1)),
+    ] {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("cell.sqlite");
+        let m = contact_model("email", &[CONTACT]);
+        let mut store = open(&path, &m);
+        store.bind("scope", SCOPE).expect("scope");
+        write(
+            &mut store,
+            1,
+            vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
+        );
+        assert!(eff(&store, CONTACT_TYPE, "contact", version).contains_key("email"));
+        drop(store);
 
-    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
-    eng.execute(
-        "UPDATE _norn_marking_current SET property = 'email_typo' WHERE property = 'email'",
-        &[],
-    )
-    .expect("corrupt");
+        let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+        eng.execute(
+            &format!("UPDATE {table} SET property = 'email_typo' WHERE property = 'email'"),
+            &[],
+        )
+        .expect("corrupt");
 
-    let store = open(&path, &m);
-    assert!(
-        store
-            .read()
-            .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", None)
-            .expect("read")
-            .is_none()
-    );
+        let store = open(&path, &m);
+        assert!(
+            store
+                .read()
+                .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", version)
+                .expect("read")
+                .is_none(),
+            "{table}"
+        );
+    }
 }
 
 #[test]
@@ -1191,4 +1198,43 @@ fn current_markings_bind_evolved_schema_to_the_committed_values() {
         );
         assert!(rest.iter().all(|row| row.markings.is_none()));
     }
+}
+
+#[hegel::test(cases(40))]
+fn whether_a_record_is_surely_withheld_does_not_depend_on_the_records_asked_with_it(tc: TestCase) {
+    let mut store =
+        HostStore::open_in_memory(contact_model("email", &["pii.contact"])).expect("store");
+    let ids: Vec<String> = (0..draw(&tc, 1..12_usize))
+        .map(|at| format!("c{at}"))
+        .collect();
+    let mut released = BTreeSet::new();
+    for (time, id) in (1_u64..).zip(&ids) {
+        let time = time.saturating_mul(2);
+        write(
+            &mut store,
+            time,
+            vec![put(CONTACT_TYPE, id, &[("email", "a@b")])],
+        );
+        if tc.draw(gs::booleans()) {
+            let change = declass(CONTACT_TYPE, id, "email", 1, &["pii.contact"]);
+            store
+                .commit(&declassify(time.saturating_add(1), vec![change]))
+                .expect("release");
+            released.insert(id.clone());
+        }
+    }
+    let long = "x".repeat(draw(&tc, 1..6_000_usize));
+    let beside: Vec<String> = (0..draw(&tc, 0..600_usize))
+        .map(|at| {
+            let place = if at % 2 == 0 { "a" } else { "z" };
+            format!("{place}{at}{long}")
+        })
+        .collect();
+    let asked = ids.iter().chain(&beside).map(String::as_str).collect();
+    let sure = store
+        .read()
+        .surely_withheld(MAIN_WORLD, CONTACT_TYPE, &asked, &BTreeSet::new())
+        .expect("answer");
+    let kept = ids.iter().filter(|id| !released.contains(*id));
+    assert_eq!(sure, kept.chain(&beside).cloned().collect());
 }

@@ -11,8 +11,8 @@ use serde_json::Value;
 
 use super::envelope::EXTENSION_KEY;
 use super::model::{
-    CollaborativeDecl, InheritedMembers, LifecycleDecl, LinkDecl, NamingSeriesDecl, ObjectDecl,
-    OwnedRowsDecl, PropertyContract, PropertyDecl,
+    InheritedMembers, LifecycleDecl, LinkDecl, NamingSeriesDecl, ObjectDecl, OwnedRowsDecl,
+    PropertyContract, PropertyDecl,
 };
 
 #[cfg(test)]
@@ -356,29 +356,11 @@ fn parse_v2_properties(
                 contract,
                 ty,
                 markings,
-                collaborative: parse_v2_collaborative(prop),
+                prose: prop.get("prose").and_then(Value::as_bool).unwrap_or(false),
             },
         );
     }
     Some(properties)
-}
-
-fn parse_v2_collaborative(prop: &Value) -> Option<CollaborativeDecl> {
-    let spec = prop.get("collaborative")?;
-    let driver = spec.get("driver")?.as_str()?.to_owned();
-    let checkpoint_action = spec
-        .get("checkpointAction")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let presence = spec
-        .get("presence")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    Some(CollaborativeDecl {
-        driver,
-        checkpoint_action,
-        presence,
-    })
 }
 
 fn parse_entity_properties(
@@ -409,7 +391,7 @@ fn parse_entity_properties(
                 contract: resolved.contract,
                 ty,
                 markings,
-                collaborative: None,
+                prose: false,
             },
         );
     }

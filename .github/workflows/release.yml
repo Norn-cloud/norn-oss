@@ -1,8 +1,9 @@
 name: CLI release
 on:
   push:
-    branches: [main]
     tags: ["v*", "release-*"]
+  schedule:
+    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
       rivet_only:
@@ -18,8 +19,40 @@ concurrency:
   group: cli-release-${{ github.sha }}
   cancel-in-progress: false
 jobs:
+  check:
+    name: Check release eligibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: Decide whether to cut a release
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ $EVENT_NAME != schedule ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag="cli-$GITHUB_SHA"
+          state=$(gh release view "$tag" --repo "$REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [[ $state == false ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No new commits on main since $tag; skipping scheduled release." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          echo "Publishing scheduled release $tag." >> "$GITHUB_STEP_SUMMARY"
+
   build:
-    if: ${{ !inputs.rivet_only }}
+    needs: [check]
+    if: ${{ needs.check.outputs.run == 'true' && !inputs.rivet_only }}
     name: Build norn for linux-x86_64
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -58,6 +91,8 @@ jobs:
           retention-days: 7
 
   rivet:
+    needs: [check]
+    if: ${{ needs.check.outputs.run == 'true' }}
     name: Build norn-cell-rivet for linux-x86_64
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -108,8 +143,9 @@ jobs:
       from_release: true
 
   heavy-verify:
+    needs: [check]
     name: Release heavy property, simulation, VOPR, and TS verification
-    if: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && !inputs.rivet_only && inputs.run_heavy_verification != false) }}
+    if: ${{ needs.check.outputs.run == 'true' && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && !inputs.rivet_only && inputs.run_heavy_verification != false)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -156,6 +192,12 @@ jobs:
         with:
           tool: nextest@0.9.152,wasm-bindgen@0.2.129,mold@3.0.0
           fallback: none
+      - name: Restore pinned interop test fixtures cache
+        id: interop-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/norn-interop-cache
+          key: interop-fixtures-${{ hashFiles('scripts/importers/erpnext-runtime.lock.json') }}
       - name: Run full-workspace heavy Rust property, Hegel, simulation, DST, and DPOR suites
         run: |
           set -euo pipefail

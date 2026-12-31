@@ -1,7 +1,9 @@
 import { join } from "node:path"
 import {
   type AppError,
+  type EnvMap,
   Effect,
+  ScriptError,
   currentEnv,
   currentProcess,
   runChecked,
@@ -9,6 +11,20 @@ import {
   runMain,
   withTempDir,
 } from "./lib/runtime.ts"
+
+export function discoverScriptTests(cwd: string, env: EnvMap): Effect.Effect<readonly string[], AppError> {
+  return Effect.gen(function* () {
+    const listed = yield* runChecked(
+      ["git", "ls-files", "-z", "--", "scripts/*.test.ts", "scripts/**/*.test.ts"],
+      { cwd, env },
+    )
+    const files = [...new Set(listed.stdout.split("\0").filter(Boolean))].sort()
+    if (files.length === 0) {
+      return yield* Effect.fail(new ScriptError({ message: "no git-tracked *.test.ts files found under scripts/" }))
+    }
+    return files
+  })
+}
 
 export function runPythonChecks(): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
@@ -36,37 +52,29 @@ export function runPythonChecks(): Effect.Effect<number, AppError> {
         if (commentCode !== 0) return commentCode
         const contentCode = yield* runInherit(["bun", "scripts/ci/business-content.ts"], { cwd, env: pyEnv })
         if (contentCode !== 0) return contentCode
-        const [nameGateCode, bunTestsCode, sdkTestCode] = yield* Effect.all(
+        const scriptTests = yield* discoverScriptTests(cwd, pyEnv)
+        const [nameGateCode, bunTestsCode, sdkTestCode, controlsTestCode] = yield* Effect.all(
           [
             runInherit(["bun", "scripts/ci/name-gate.ts", "tree"], { cwd, env: pyEnv }),
-            runInherit(
-              [
-                "bun",
-                "test",
-                "--timeout",
-                "30000",
-                "scripts/ci/name-gate.test.ts",
-                "scripts/ci/affected.test.ts",
-                "scripts/ci/comparison-base.test.ts",
-                "scripts/ci/test-tiers.test.ts",
-                "scripts/ci/test-report.test.ts",
-                "scripts/ci/local-fast-loop.test.ts",
-              ],
-              {
-                cwd,
-                env: pyEnv,
-              },
-            ),
+            runInherit(["bun", "test", "--timeout", "30000", ...scriptTests], {
+              cwd,
+              env: pyEnv,
+            }),
             runInherit(["python3", "-B", "sdks/python/regression/test_receipt.py"], {
               cwd,
               env: { ...pyEnv, PYTHONPATH: join(cwd, "sdks/python/regression") },
+            }),
+            runInherit(["python3", "-B", "verification/engine/test_controls.py"], {
+              cwd,
+              env: pyEnv,
             }),
           ],
           { concurrency: "unbounded" },
         )
         if (nameGateCode !== 0) return nameGateCode
         if (bunTestsCode !== 0) return bunTestsCode
-        return sdkTestCode
+        if (sdkTestCode !== 0) return sdkTestCode
+        return controlsTestCode
       }),
     )
   })

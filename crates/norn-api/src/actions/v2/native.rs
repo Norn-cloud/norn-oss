@@ -52,15 +52,20 @@ fn response(result: Result<Option<ActionReceipt>, Refusal>) -> (StatusCode, Stri
 pub(super) struct Asked {
     msg: ActionMsg,
     seen: Option<BTreeMap<String, String>>,
+    outcome: Option<confidential::OutcomeChoice>,
 }
 
 impl Asked {
-    pub(super) const fn new(msg: ActionMsg, seen: Option<BTreeMap<String, String>>) -> Self {
-        Self { msg, seen }
+    pub(super) const fn new(
+        msg: ActionMsg,
+        seen: Option<BTreeMap<String, String>>,
+        outcome: Option<confidential::OutcomeChoice>,
+    ) -> Self {
+        Self { msg, seen, outcome }
     }
 
     pub(super) fn unmarked(self) -> Option<ActionMsg> {
-        self.seen.is_none().then_some(self.msg)
+        (self.seen.is_none() && self.outcome.is_none()).then_some(self.msg)
     }
 }
 
@@ -81,7 +86,7 @@ impl std::ops::DerefMut for Asked {
 fn unmarked(asked: Asked) -> Result<ActionMsg, Refusal> {
     asked
         .unmarked()
-        .ok_or_else(|| Refusal::invalid("seen is not accepted here"))
+        .ok_or_else(|| Refusal::invalid("seen and outcome are not accepted here"))
 }
 
 fn request(action: &str, body: &str, preview: bool) -> Result<Asked, Refusal> {
@@ -291,7 +296,13 @@ fn execute<E: SqlEngine>(
         )
     })?;
     let action = artifact.root()?;
-    let Asked { msg, seen } = msg;
+    let Asked { msg, seen, outcome } = msg;
+    let confidential = confidential::confidential_outcome_markings(action).is_some();
+    let opens = if matches!(mode, Execution::Preview) {
+        None
+    } else {
+        confidential::opened(host, &retained.policy, action, &subject, outcome)?
+    };
     let (seen, _sight) = match mode {
         Execution::Commit => {
             let found = subjects(&cell, action, &msg.ids);
@@ -343,10 +354,12 @@ fn execute<E: SqlEngine>(
     }
     let model = cell.owner().model().clone();
     let catalog = model.action_catalog();
+    let told = std::cell::Cell::new(false);
     let authority = KernelAuthorizer(
         host.authorizer.as_ref(),
         host.scope(),
         Some(&retained.policy),
+        opens.is_some().then_some(&told),
     );
     let result = cell
         .with_definitions_version(retained.version, |cell| match mode {
@@ -362,19 +375,49 @@ fn execute<E: SqlEngine>(
         })
         .map_err(Refusal::host)?
         .map_err(|err| {
+            if let Some(purpose) = opens.as_ref().filter(|_purpose| told.get())
+                && let Err(unopened) = confidential::record_opening(
+                    host,
+                    &mut cell,
+                    (&catalog, &retained.policy),
+                    &call,
+                    purpose,
+                )
+            {
+                return unopened;
+            }
+            if confidential
+                && opens.is_none()
+                && let Some(refusal) = confidential::unconfirmed(&err)
+            {
+                return refusal;
+            }
             let detail = matches!(&err, ActionRefusal::SeenChanged { .. })
                 || super::may_disclose(host, &call.actor, action_id);
             Refusal::from_action_host_error(&err)
                 .unwrap_or_else(|| Refusal::from_kernel(err.refusal(), detail))
         })?;
+    let refused = confidential::told_refused(result.as_ref());
+    if let Some(purpose) = &opens {
+        if refused {
+            return Err(confidential::unopened());
+        }
+        confidential::record_opening(
+            host,
+            &mut cell,
+            (&catalog, &retained.policy),
+            &call,
+            purpose,
+        )?;
+    }
     let Some(outcome) = result else {
         return Ok(None);
     };
-    if confidential::should_redact_outcome(host, &retained.policy, action, &call.actor)
-        || matches!(&outcome, ActionOutcome::Replayed { record }
-            if record.effect_kind() == Some(norn_kernel::CONFIDENTIAL_REFUSED_EFFECT)
-                || !same_outcome_policy(&cell, &call))
-    {
+    let closed = confidential
+        || refused
+        || matches!(&outcome, ActionOutcome::Replayed { .. })
+            && confidential::stays_closed(cell.owner(), action_id, &call.idempotency_key);
+    if closed && opens.is_none() {
         return Ok(Some(confidential::opaque_receipt(
             action_id,
             &call.idempotency_key,
@@ -456,25 +499,6 @@ fn named_marks(
             }
         })
         .collect()
-}
-
-fn same_outcome_policy<E: SqlEngine>(cell: &ActionCell<E>, call: &ActionCall<'_>) -> bool {
-    let key = format!("{}/{}", call.action.action_id, call.idempotency_key);
-    let read = cell.owner().read();
-    let ty = norn_kernel::ACTION_CALL_TYPE;
-    let Ok(version) = read.version(MAIN_WORLD, ty, &key) else {
-        return false;
-    };
-    let Ok(Some(recorded)) = read.fact_occurrence_markings(MAIN_WORLD, ty, &key, Some(version))
-    else {
-        return false;
-    };
-    let current = confidential::confidential_outcome_markings(call.action)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|marking| marking.0)
-        .collect::<std::collections::BTreeSet<_>>();
-    recorded == current
 }
 
 pub(super) fn receipt_unavailable() -> Refusal {
@@ -559,6 +583,7 @@ pub(super) fn authorizes<E: SqlEngine>(
         host.authorizer.as_ref(),
         host.scope(),
         Some(&retained.policy),
+        None,
     );
     let verdict = authority.authorize(&ActionAuthzRequest {
         action,

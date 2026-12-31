@@ -68,6 +68,9 @@
     "anchoring.capability.mapping_requires_observation": {
       "message": "mapping {$mapping} map {$map} targets object type {$target} without core.Observation or core.Evidence ancestry"
     },
+    "anchoring.domain.anchor_collapse": {
+      "message": "domain {$domain} anchors {$collapsed} of {$total} object types directly to core.Process although their fields and lifecycles differ"
+    },
     "anchoring.domain.bare_process_escape": {
       "message": "domain object type {$object_type} anchors only to bare core.Process without L2 extension or REA, agent, interval, governance, or agreement semantics"
     },
@@ -77,6 +80,9 @@
     "anchoring.domain.materialized_projection_object": {
       "message": "domain object type {$object_type} materializes a read-only projection or snapshot without a write-backed REA, Commitment, or Evidence anchor"
     },
+    "anchoring.domain.thin_waiver": {
+      "message": "object type {$object_type} claims to be distinct from {$target} without naming a concrete difference"
+    },
     "anchoring.domain.unanchored_object": {
       "message": "domain object type {$object_type} does not transitively implement or extend any L1/L2 foundation interface or type"
     },
@@ -85,6 +91,9 @@
     },
     "anchoring.domain.workflow_wrapper_bloat": {
       "message": "domain object type {$object_type} duplicates an approval or review lifecycle without composing gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement"
+    },
+    "anchoring.policy.strict_opt_out": {
+      "message": "norn.json sets strictAnchoring to false, so unanchored objects do not refuse the project and structural duplicates do so only with --forbid-structural-duplicates"
     },
     "artifact_set.access.subtype_read_intersection": {
       "message": "Read access granted on `{$subtype}` also requires a grant on each governing type. Missing roles: {$conflicts}"
@@ -1460,6 +1469,27 @@
     "mapping.vendor.invalid_contract": {
       "message": "vendor-qualified mapping has an invalid sparse source contract: {$detail}"
     },
+    "membership.admission.property_kind": {
+      "message": "a membership property has a kind the declaration cannot use: {$detail}"
+    },
+    "membership.admission.several_declarations": {
+      "message": "a workspace has one membership declaration, and this set has more: {$detail}"
+    },
+    "membership.admission.unknown_property": {
+      "message": "the membership declaration names a property its object type does not have: {$detail}"
+    },
+    "membership.admission.unknown_type": {
+      "message": "the membership declaration names an object type that neither the set nor the installed base declares: {$detail}"
+    },
+    "membership.admission.unknown_value": {
+      "message": "the membership declaration names a value its enum property does not declare: {$detail}"
+    },
+    "membership.validation.invalid_declaration": {
+      "message": "a membership declaration cannot be applied: {$detail}"
+    },
+    "membership.validation.invalid_payload": {
+      "message": "membership payload does not match its strict root"
+    },
     "metric.validation.complexity_limit": {
       "message": "Metric dependencies and link paths are bounded to 64 levels."
     },
@@ -1874,6 +1904,9 @@
     "policy.validation.invalid_payload": {
       "message": "PolicyIR payload is invalid at {$path}: {$detail}"
     },
+    "project.policy.shared_renderer": {
+      "message": "norn.json sets renderer to true, so renderer source and host runtime modules do not refuse the project"
+    },
     "property_type.validation.bound_exceeds_scale": {
       "message": "{$member} {$bound} has more fraction digits than the declared scale {$scale}"
     },
@@ -2141,6 +2174,15 @@
     "sealing.upgrade.monotonic_violation": {
       "message": "base upgrades cannot weaken or remove an existing seal without kernel migration authority"
     },
+    "setting.dates.never_in_force": {
+      "message": "a setting version ends on or before the day it starts, so any rule that reads the setting will refuse: {$detail}"
+    },
+    "setting.dates.overlap": {
+      "message": "two versions of a setting are in force on the same day, so any rule that reads the setting will refuse: {$detail}"
+    },
+    "setting.dates.unreadable": {
+      "message": "a setting's date can't be read, so any definition change that keeps it is refused: {$detail}"
+    },
     "setting.validation.invalid_payload": {
       "message": "SettingIR payload is invalid at {$path}: {$detail}"
     },
@@ -2254,6 +2296,9 @@
     },
     "v2.mc.stranded_linear": {
       "message": "{$type}: linear {$object} can be left live with no step that can ever consume it: {$trace}"
+    },
+    "v2.prose.no_editor": {
+      "message": "{$field}: a role that should edit this T.prose field has no grant for it, or lacks a right that the edit needs"
     },
     "verification.analysis.advisory": {
       "message": "Static verification finding: {$detail}"
@@ -2484,7 +2529,7 @@
       "message": "widget references '{$artifactId}' without declaring it as a dependency"
     },
     "widget.validation.ring1_required": {
-      "message": "widget artifacts require Ring-1 norn-ui-checker validation and cannot be admitted by Ring-0 norn-checker alone"
+      "message": "widget artifacts are not admitted by norn-checker"
     },
     "widget.validation.unsafe_action_binding": {
       "message": "action binding must target a Norn action or process command, not a raw mutation"

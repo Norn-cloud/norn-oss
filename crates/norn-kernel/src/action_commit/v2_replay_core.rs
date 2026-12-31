@@ -76,7 +76,7 @@ pub(crate) enum StoredCall<'a, R> {
     Present {
         record: R,
         identity: CallIdentity<'a>,
-        same_payload: bool,
+        payloads: (&'a str, &'a str),
     },
 }
 
@@ -154,7 +154,7 @@ verus! {
     spec fn same_call_spec(
         recorded: CallIdentity,
         call: CallIdentity,
-        same_payload: bool,
+        payloads: (&str, &str),
     ) -> bool {
         recorded.action_id@ == call.action_id@
             && recorded.object_type@ == call.object_type@
@@ -163,13 +163,13 @@ verus! {
             && optional_text_eq(recorded.rule_binding, call.rule_binding)
             && trace_eq(recorded.trace, call.trace)
             && claim_digest_eq(recorded.claim_binding, call.claim_binding)
-            && same_payload
+            && payloads.0@ == payloads.1@
     }
 
     pub(crate) closed spec fn authorized_call_matches(
-        approved: AuthorizedCall, submitted: AuthorizedCall, same_inputs: bool,
+        approved: AuthorizedCall, submitted: AuthorizedCall, inputs: (&str, &str),
     ) -> bool {
-        same_call_spec(submitted.identity, approved.identity, same_inputs)
+        same_call_spec(submitted.identity, approved.identity, inputs)
             && approved.slot@ == submitted.slot@
             && approved.turn@ == submitted.turn@
             && optional_text_eq(approved.artifact, submitted.artifact)
@@ -211,11 +211,11 @@ verus! {
 
     #[verifier::verify]
     proof fn published_request_replays_its_record<'a, 'b, 'c, R>(
-        approved: AuthorizedCall<'a>, submitted: AuthorizedCall<'b>, same_inputs: bool,
+        approved: AuthorizedCall<'a>, submitted: AuthorizedCall<'b>, inputs: (&'b str, &'b str),
         delta: ClaimDeltaShape, computed: ComputedDigest<'c>, record: R,
     )
         requires
-            authorized_call_matches(approved, submitted, same_inputs),
+            authorized_call_matches(approved, submitted, inputs),
             delta_bound_spec(approved.identity.claim_binding, computed, delta),
         ensures
             approved.identity.actor@ == submitted.identity.actor@,
@@ -224,9 +224,9 @@ verus! {
             approved.identity.object_key@ == submitted.identity.object_key@,
             approved.turn@ == submitted.turn@,
             approved.slot@ == submitted.slot@,
-            same_inputs,
+            inputs.0@ == inputs.1@,
             decide_replay_spec(approved.identity, computed, delta, StoredCall::Present {
-                record, identity: submitted.identity, same_payload: same_inputs,
+                record, identity: submitted.identity, payloads: inputs,
             }) == V2ReplayDecision::Replayed(record),
     {}
 
@@ -244,9 +244,9 @@ verus! {
                 StoredCall::Present {
                     record,
                     identity,
-                    same_payload,
+                    payloads,
                 } => {
-                    if same_call_spec(identity, call, same_payload) {
+                    if same_call_spec(identity, call, payloads) {
                         V2ReplayDecision::Replayed(record)
                     } else {
                         V2ReplayDecision::ReplayMismatch
@@ -308,7 +308,7 @@ verus! {
             StoredCall::Present {
                 record: _,
                 identity: _,
-                same_payload: _,
+                payloads: _,
             } => {},
         }
     }
@@ -320,7 +320,7 @@ verus! {
         delta: ClaimDeltaShape,
         record: R,
         identity: CallIdentity<'c>,
-        same_payload: bool,
+        payloads: (&'c str, &'c str),
     )
         requires
             decide_replay_spec(
@@ -330,12 +330,12 @@ verus! {
                 StoredCall::Present {
                     record,
                     identity,
-                    same_payload,
+                    payloads,
                 },
             ) == V2ReplayDecision::Replayed(record),
         ensures
             delta_bound_spec(call.claim_binding, computed, delta),
-            same_call_spec(identity, call, same_payload),
+            same_call_spec(identity, call, payloads),
             delta_bound_spec(identity.claim_binding, computed, delta),
     {
         match call.claim_binding {
@@ -366,11 +366,11 @@ verus! {
         delta: ClaimDeltaShape,
         record: R,
         identity: CallIdentity<'c>,
-        same_payload: bool,
+        payloads: (&'c str, &'c str),
     )
         requires
             delta_bound_spec(call.claim_binding, computed, delta),
-            !same_call_spec(identity, call, same_payload),
+            !same_call_spec(identity, call, payloads),
         ensures
             decide_replay_spec(
                 call,
@@ -379,7 +379,7 @@ verus! {
                 StoredCall::Present {
                     record,
                     identity,
-                    same_payload,
+                    payloads,
                 },
             ) == V2ReplayDecision::ReplayMismatch,
     {}
@@ -448,12 +448,12 @@ pub(crate) fn claim_delta_bound(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-    result == same_call_spec(*recorded, *call, same_payload),
+    result == same_call_spec(*recorded, *call, payloads),
 ))]
 fn same_call_identity(
     recorded: &CallIdentity<'_>,
     call: &CallIdentity<'_>,
-    same_payload: bool,
+    payloads: (&str, &str),
 ) -> bool {
     recorded.action_id == call.action_id
         && recorded.object_type == call.object_type
@@ -462,7 +462,7 @@ fn same_call_identity(
         && same_optional_text(recorded.rule_binding, call.rule_binding)
         && same_trace(recorded.trace, call.trace)
         && same_claim_digest(recorded.claim_binding, call.claim_binding)
-        && same_payload
+        && payloads.0 == payloads.1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -482,9 +482,9 @@ pub(crate) fn decide_v2_replay<R>(
         StoredCall::Present {
             record,
             identity,
-            same_payload,
+            payloads,
         } => {
-            if same_call_identity(&identity, call, same_payload) {
+            if same_call_identity(&identity, call, payloads) {
                 V2ReplayDecision::Replayed(record)
             } else {
                 V2ReplayDecision::ReplayMismatch
@@ -494,14 +494,14 @@ pub(crate) fn decide_v2_replay<R>(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-    result == authorized_call_matches(*approved, *submitted, same_inputs),
+    result == authorized_call_matches(*approved, *submitted, inputs),
 ))]
 pub(crate) fn same_authorized_call(
     approved: &AuthorizedCall<'_>,
     submitted: &AuthorizedCall<'_>,
-    same_inputs: bool,
+    inputs: (&str, &str),
 ) -> bool {
-    same_call_identity(&submitted.identity, &approved.identity, same_inputs)
+    same_call_identity(&submitted.identity, &approved.identity, inputs)
         && approved.slot == submitted.slot
         && approved.turn == submitted.turn
         && same_optional_text(approved.artifact, submitted.artifact)

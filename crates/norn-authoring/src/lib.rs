@@ -16,8 +16,9 @@ pub use fmt::{
     FormatCodeSettings, format_source, format_source as format_ts, norn_format_settings,
 };
 pub use imports::{
-    ExtractedUiString, ModuleImports, extract_module_imports, extract_relative_module_specifiers,
-    is_ui_dependency, project_ui_dependency, scan_t_call_sites,
+    ExtractedUiString, ModuleImports, ProjectDependencies, extract_module_imports,
+    extract_relative_module_specifiers, is_stack_dependency, is_ui_dependency,
+    scan_project_dependencies, scan_t_call_sites,
 };
 pub use program::{AuthoringProgram, DiagnosticDoc, Profile, default_compiler_options};
 pub use vfs::{BoundedVfs, VfsLimits, normalize_virtual_path};

@@ -4,7 +4,7 @@ use std::error::Error;
 use norn_authoring::{EnvelopeOptions, v2};
 use norn_cell::{
     InstalledDefinitionInput, MAIN_WORLD, Model, SqliteCell, StoreOptions,
-    kernel_record_types_recording_claim_deltas,
+    function_command_record_type, kernel_record_types_recording_claim_deltas,
 };
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue, provenance::FactRef};
 use norn_kernel::action_commit::v2_exec::{
@@ -44,16 +44,24 @@ impl ActionAuthorizer for Reviewer {
     }
 }
 
-pub(super) fn definitions(
-    source: &str,
-) -> ResultOf<(Model, Vec<ArtifactEnvelope>, InstalledDefinitionInput)> {
+pub(super) type Installable = (Model, Vec<ArtifactEnvelope>, InstalledDefinitionInput);
+
+pub(super) fn definitions(source: &str) -> ResultOf<Installable> {
+    installable(documents(source)?)
+}
+
+pub(super) fn documents(source: &str) -> ResultOf<Vec<Value>> {
     let v2::Outcome::Ok(output) = v2::compile_source("/review.ts", source, &v2::Options::default())
         .map_err(|e| format!("{e:?}"))?
     else {
         return Err("review fixture rejected".into());
     };
-    let mut docs = v2::envelopes(&output, &EnvelopeOptions::default())?;
+    Ok(v2::envelopes(&output, &EnvelopeOptions::default())?)
+}
+
+pub(super) fn installable(mut docs: Vec<Value>) -> ResultOf<Installable> {
     let mut objects = kernel_record_types_recording_claim_deltas();
+    objects.push(function_command_record_type());
     for object in docs
         .iter()
         .filter_map(|doc| doc.pointer("/payload/objectType"))

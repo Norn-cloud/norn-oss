@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::{ActionContractV2, ActionVersionV2, BindingMode, ResourceBinding};
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Op, ReadPath};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Op, ReadPath, RulePayloadV3};
 use norn_ir::v2::proof::OriginMap;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{MarkingId, ObjectTypeName, PropertyId, SliceDeclaration, SliceKey};
@@ -10,13 +10,16 @@ use tsrs_core::P;
 
 use super::anf::{Core, Env, LexicalScope};
 use super::core_ty;
-use super::dx::{Registry, local_id, name_error, object_ref, rule_payload, value_type};
+use super::dx::{
+    Registry, declared_property, local_id, name_error, object_ref, rule_payload, value_type,
+};
 use super::dx_effects::{ID_TYPE, Transfer, bound_target, is_ctx_member};
 use super::lambda::{Lambda, input_uses, lambda};
 use super::model::{
     ActionDecl, DomainDecl, GuardDecl, LinkWriteDecl, RefusalDecl, TransferDecl, WriteDecl,
 };
 use super::syntax::{Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id};
+use super::used::used_parts;
 use crate::compiler::types::CompileError;
 
 const ACTION_MEMBERS: [&str; 19] = [
@@ -107,6 +110,7 @@ pub(super) fn action(
         }
         inputs.insert(field, ID_TYPE);
     }
+    let money = money_inputs(scope, registry, &record, &decide, &targets)?;
     let system = super::dx_effects::system_params(&decide);
     let mut params = inputs.clone();
     params.extend(system.clone());
@@ -124,6 +128,7 @@ pub(super) fn action(
         objects: &registry.objects,
         base_objects: &registry.base_objects,
         settings: &registry.locals.settings,
+        money: Some(&money),
     };
     let lowered = lower(scope, &env, &action_id, targets, refuses, moves)?;
     let read = read_aliases(&lowered);
@@ -138,7 +143,7 @@ pub(super) fn action(
     let slice = slice(registry, &bindings, &read, &written);
     let access = parse_action_access(scope, &record, domain)?;
     let commands = super::dx_effects::commands(scope, &record, &inputs, &bindings)?;
-    let finished = finish(lowered, &params, &slice);
+    let mut finished = finish(lowered, &params, &slice, spec)?;
     let timers = super::dx_effects::timers(scope, registry, &record, &bindings, &finished.writes)?;
     let mut link_writes = bound;
     link_writes.extend(finished.links);
@@ -152,6 +157,19 @@ pub(super) fn action(
         preflight_only: flag(scope, &record, "preflightOnly")?,
         global: flag(scope, &record, "global")?,
     };
+    let blanks = super::dx_prose::blanks(
+        registry,
+        &contract,
+        &params,
+        &slice,
+        &finished.writes,
+        receipt.as_ref(),
+        spec,
+    )?;
+    for (write, core) in blanks {
+        finished.cores.push((write.rule.rule_id.clone(), core));
+        finished.writes.push(write);
+    }
     let (decision_basis, count_binding) = match record.get("decisionBasis") {
         Some(node) if scope.deref(node).kind() == Kind::ObjectLiteralExpression => {
             let (basis, binding) =
@@ -202,6 +220,7 @@ pub(super) fn action(
         decision_basis,
         count_binding,
         authority,
+        prose: None,
     };
     if decl.authority.is_some() {
         decl.system_params.insert(
@@ -312,18 +331,26 @@ fn finish(
     lowered: Lowered,
     inputs: &BTreeMap<String, CoreType>,
     slice: &[SliceDeclaration],
-) -> Finished {
+    at: P<Node>,
+) -> Result<Finished, CompileError> {
     let mut cores = Vec::new();
-    let mut payload = |pending: Pending| {
+    let mut payload = |pending: Pending| -> Result<RulePayloadV3, CompileError> {
+        let used = used_parts(&pending.core, inputs, slice).ok_or_else(|| {
+            CompileError::new(
+                "NORN-V2-INPUT",
+                format!("the inputs of rule {} can't be numbered", pending.rule_id),
+                at,
+            )
+        })?;
         let rule = rule_payload(
             &pending.rule_id,
-            inputs.clone(),
+            used.params,
             pending.output,
-            slice.to_vec(),
-            &pending.core,
+            used.slice,
+            &used.core,
         );
-        cores.push((pending.rule_id, pending.core));
-        rule
+        cores.push((pending.rule_id, used.core));
+        Ok(rule)
     };
     let mut writes = Vec::new();
     for (target, pending) in lowered.writes {
@@ -331,15 +358,15 @@ fn finish(
             binding: target.binding,
             object_type: target.object_type,
             property: PropertyId(target.property),
-            rule: payload(pending),
+            rule: payload(pending)?,
         });
     }
     let mut preconditions = Vec::new();
     for (refusal, when, fields) in lowered.guards {
-        let rule = payload(when);
+        let rule = payload(when)?;
         let mut operands = BTreeMap::new();
         for (field, pending) in fields {
-            operands.insert(field, payload(pending));
+            operands.insert(field, payload(pending)?);
         }
         preconditions.push(GuardDecl {
             refusal,
@@ -355,7 +382,7 @@ fn finish(
             link: target.property,
             target_type: target.link.unwrap_or_else(|| ObjectTypeName(String::new())),
             target_binding: None,
-            rule: Some(payload(pending)),
+            rule: Some(payload(pending)?),
         });
     }
     let mut transfers = Vec::new();
@@ -365,16 +392,16 @@ fn finish(
             from: transfer.from,
             to: transfer.to,
             property: PropertyId(transfer.property),
-            amount: payload(pending),
+            amount: payload(pending)?,
         });
     }
-    Finished {
+    Ok(Finished {
         writes,
         preconditions,
         links,
         transfers,
         cores,
-    }
+    })
 }
 
 impl Lowered {
@@ -758,6 +785,37 @@ fn inputs(
         }
     }
     Ok(schema)
+}
+
+fn money_inputs(
+    scope: &Scope,
+    registry: &Registry,
+    record: &Record,
+    decide: &Lambda,
+    targets: &[Target],
+) -> Result<BTreeSet<String>, CompileError> {
+    let mut out = BTreeSet::new();
+    if let Some(node) = record.get("input") {
+        for (name, value, _) in scope.entries(node)? {
+            if declared_property(scope, registry, Scope::unwrap(value))
+                .is_some_and(|prop| prop.contract.currency_source.is_some())
+            {
+                out.insert(name.to_owned());
+            }
+        }
+    }
+    for target in targets {
+        if let Some(segments) = decide.ctx_path(target.value)
+            && let ["input", name] = segments.as_slice()
+            && registry
+                .local_or_base_object(&target.object_type.0)
+                .and_then(|decl| decl.properties.get(&target.property))
+                .is_some_and(|prop| prop.contract.currency_source.is_some())
+        {
+            out.insert((*name).to_owned());
+        }
+    }
+    Ok(out)
 }
 
 fn refuses(

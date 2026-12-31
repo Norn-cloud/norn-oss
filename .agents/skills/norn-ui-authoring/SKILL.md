@@ -12,6 +12,14 @@ Check which controls the installed renderer supports. The map and agent overlay 
 
 Business rules stay in the model. A screen shows what the cell allows. It never decides it.
 
+The rules for requests, refusals, feeds and process drawings are in `.ael/ui.k`. An app with its own contracts runs the same check on its own folder. Add `--write` once to create its budget, and `--list` to see every finding:
+
+```sh
+bun <engine>/apps/studio/scripts/check-screen-states.ts --contracts exact --scripts scripts --model model.json --budget screen-states.budget.json --spec .ael/ui.k
+```
+
+`--model` takes the output of `norn compile .` or a project folder. `--spec` adds the app's own `ScreenExemption` list and may be left out. `--bindings` names the file that declares binding effects. The default is `binding-admission.ts` in the scripts folder, and without that file every binding counts as a request.
+
 ## Layout
 
 - **Ground, rail, two islands.** The rail sits on the ground. A collection opens as two islands for list and detail at about **1:2**, with the list between 300 and 360px. Each island has one 48px header row.

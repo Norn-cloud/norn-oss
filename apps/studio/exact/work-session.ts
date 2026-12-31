@@ -192,7 +192,7 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
   throw Error("Too many records for this workspace")
 }
 
-const revealed = new Map<string, { until: number; value: string }>()
+const revealed = new Map<string, { until: number; value: string | null }>()
 let disclosureEpoch = 0
 
 export function hideProtected() {
@@ -221,10 +221,11 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   if (response.status === 412) throw new StaleSelection()
   if (!response.ok) throw Error("Reveal unavailable")
   const { document, numbers } = readDocument<unknown>(await response.text(), "live")
-  const value = numbers.get("/value")
+  const value = record(document) && document.value === null ? null : numbers.get("/value")
   const receipt = record(document) && document.receipt
   if (!record(receipt) || receipt.objectType !== objectType || receipt.id !== id || receipt.version !== version ||
-      receipt.actor !== active.actor || receipt.property !== property || !value || !/^-?\d+(\.\d+)?$/.test(value) ||
+      receipt.actor !== active.actor || receipt.property !== property ||
+      value === undefined || (value !== null && !/^-?\d+(\.\d+)?$/.test(value)) ||
       receipt.purpose !== purpose || typeof receipt.receiptHash !== "string" ||
       !/^[a-f0-9]{64}$/.test(receipt.receiptHash)) throw Error("Unconfirmed disclosure")
   await check()
@@ -232,7 +233,7 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   for (const [k,v] of revealed) if (v.until < Date.now() || !k.startsWith("[" + JSON.stringify(active.pin) + ",")) revealed.delete(k)
   if (revealed.size >= 16) revealed.clear()
   revealed.set(key, { value, until: Date.now() + 120000 })
-  return receipt.receiptHash
+  return { receipt: receipt.receiptHash, empty: value === null }
 }
 
 export const accessEnded = (status: number) => status >= 400 && status < 500 && ![408,425,429].includes(status)

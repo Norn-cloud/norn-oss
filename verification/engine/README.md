@@ -27,11 +27,14 @@ The gate records the Git revision, source tree, digest including changed paths a
 
 CI runs the evidence reader with only Git and Python 3.11 or later on its search path and with Python site packages disabled. To reproduce the report, use a clean checkout of the exact tested commit, including its comparison base in the Git history. For a pull request the tested commit can be a temporary merge commit. Check the artifact digests against the trusted workflow run before extracting them.
 
-Place `engine.json`, `lean.json`, `verus.json`, `spock.json` and `controls.json` from the three evidence artifacts in one directory outside the checkout. Use the tested revision, base and the three report digests from the same run. Compare the output byte for byte with the published `assessment.json`.
+Place `engine.json`, `lean.json`, `verus.json`, `spock.json`, `controls.json`, `controls-report.json`, `runtime-controls.json`, `match-runtime-controls.json`, `batch-runtime-controls.json`, `evolution-engine-runtime-controls.json` and `evolution-cli-runtime-controls.json` from the eight evidence artifacts in one directory outside the checkout. Use the tested revision, base and the report digests from the same run. Pass `proved` or `cached` as `$lean_outcome` (`cached` when the `lean` job reused a `main` verdict and `proved` when Lean ran fresh, also shown in `LEAN_OUTCOME` on the `engine assurance` combine step). Compare the output byte for byte with the published `assessment.json`.
 
 ```sh
 python3 -BS verification/engine/report.py "$evidence" "$revision" "$base" \
-  "$verus_sha256" "$spock_sha256" "$controls_sha256" | cmp - "$evidence/assessment.json"
+  "$verus_sha256" "$spock_sha256" "$controls_sha256" "$runtime_controls_sha256" \
+  "$match_runtime_controls_sha256" "$batch_runtime_controls_sha256" \
+  "$evolution_engine_runtime_controls_sha256" "$evolution_cli_runtime_controls_sha256" \
+  "$controls_report_sha256" "$lean_outcome" | cmp - "$evidence/assessment.json"
 ```
 
 This checks the binding to source, the required evidence and its interpretation. It relies on the provenance of the artifacts. Rechecking the mathematical proofs requires the [pinned proof tools](../assurance/README.md).

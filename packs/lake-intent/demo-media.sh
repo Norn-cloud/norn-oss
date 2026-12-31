@@ -15,7 +15,7 @@ PY
 ffmpeg -v error -f lavfi -i "flite=text='go forward ten meters':voice=slt" -ar 16000 "$work/demo.wav"
 ffmpeg -v error -loop 1 -framerate 1 -i "$work/demo.png" -i "$work/demo.wav" -t 2 -c:v libx264 -threads 1 -pix_fmt yuv420p -movflags +faststart -c:a aac "$work/demo.mp4"
 ffmpeg -v error -itsoffset 2.25 -i "$work/demo.mp4" -map 0:v -c copy -movflags +faststart "$work/delayed.mp4"
-python adapter/media.py video "$work/delayed.mp4" --tessdata "$TESSDATA" >"$work/delayed.json"
+python ../../scripts/tools/media-extract/media.py video "$work/delayed.mp4" --tessdata "$TESSDATA" >"$work/delayed.json"
 python - <<'CHECK'
 import json, os, subprocess, sys
 from pathlib import Path
@@ -25,7 +25,7 @@ assert {s["sampleMs"] for s in frames} == {2250, 3250}, frames
 for unit, count in (("x", 65536), ("😀", 32768)):
     path = work / "limit.txt"
     path.write_text(unit * count)
-    command = [sys.executable, "adapter/media.py", "text", str(path)]
+    command = [sys.executable, "../../scripts/tools/media-extract/media.py", "text", str(path)]
     subprocess.run(command, stdout=subprocess.DEVNULL, check=True)
     path.write_text(unit * count + "x")
     result = subprocess.run(command, capture_output=True)
@@ -33,7 +33,7 @@ for unit, count in (("x", 65536), ("😀", 32768)):
 CHECK
 for entry in image:png pdf:pdf audio:wav video:mp4; do
   kind="${entry%:*}"
-  python adapter/media.py "$kind" "$work/demo.${entry#*:}" --tessdata "$TESSDATA" --with-audio >"$work/media.json"
+  python ../../scripts/tools/media-extract/media.py "$kind" "$work/demo.${entry#*:}" --tessdata "$TESSDATA" --with-audio >"$work/media.json"
   bun inbox.ts --media "$work/media.json" >"$work/result.json"
   python - "$kind" <<'PY'
 import os, json, sys

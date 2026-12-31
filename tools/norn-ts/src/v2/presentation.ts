@@ -9,10 +9,10 @@ export interface FieldPresentation {
 }
 
 /** Optional fields: `title`, `description`, `titleProperty`, `summaryColumns`, `fields`. */
-export interface Presentation<K extends string = string> {
+export interface Presentation<K extends string = string, Title extends string = K> {
   readonly title?: string
   readonly description?: string
-  readonly titleProperty?: K
+  readonly titleProperty?: Title
   readonly summaryColumns?: readonly [K, ...K[]]
   readonly fields?: Readonly<Partial<Record<K, FieldPresentation>>>
 }

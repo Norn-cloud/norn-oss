@@ -1,9 +1,8 @@
-use super::store::{Files, checked_relative};
+use norn_pack_lock::{Files, MAX_FILE_BYTES as MAX_BYTES, checked_relative};
 use std::path::{Path, PathBuf};
 
 const MAX_FILES: usize = 10_000;
 const MAX_DEPTH: usize = 32;
-pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) struct Root {
     display: PathBuf,
@@ -20,10 +19,13 @@ fn segments(rel: &str) -> Result<Vec<String>, String> {
 mod imp {
     use super::{Files, MAX_BYTES, MAX_DEPTH, MAX_FILES, Root, segments};
     use crate::authoring::{final_dir_flags, format_dir_open_error};
+    use crate::pack_lock::store::render_lock;
+    use norn_pack_lock::Project;
     use rustix::fs::{
         AtFlags, FileType, Mode, OFlags, mkdirat, openat, renameat, statat, unlinkat,
     };
     use rustix::io::Errno;
+    use serde_json::Value;
     use std::io::{Read as _, Write as _};
     use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
     use std::path::Path;
@@ -153,52 +155,6 @@ mod imp {
             Ok(self.dir(&parts, create)?.map(|fd| (fd, name)))
         }
 
-        pub(in super::super) fn lock(&self) -> Result<Guard, String> {
-            let (dir, name) = self.parent(".norn/pack.lock", true)?.ok_or_else(|| {
-                format!(
-                    "{}: cannot create its directory",
-                    self.shown(".norn/pack.lock")
-                )
-            })?;
-            let fd = openat(
-                dir.as_fd(),
-                name.as_str(),
-                OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH,
-            )
-            .map_err(|error| format!("{}: {error}", self.shown(".norn/pack.lock")))?;
-            for _attempt in 0..LOCK_ATTEMPTS {
-                match rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-                    Ok(()) => return Ok(Guard { _fd: fd }),
-                    Err(error) if error == Errno::WOULDBLOCK => {
-                        std::thread::sleep(std::time::Duration::from_millis(LOCK_PAUSE_MS));
-                    }
-                    Err(error) => {
-                        return Err(format!("{}: {error}", self.shown(".norn/pack.lock")));
-                    }
-                }
-            }
-            Err(format!(
-                "another norn pack command holds {}; wait for it to finish",
-                self.shown(".norn/pack.lock")
-            ))
-        }
-
-        pub(in super::super) fn read(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
-            let Some((dir, name)) = self.parent(rel, false)? else {
-                return Ok(None);
-            };
-            match kind(dir.as_fd(), &name)
-                .map_err(|error| format!("{}: {error}", self.shown(rel)))?
-            {
-                None => Ok(None),
-                Some(found) if found != FileType::RegularFile => {
-                    Err(format!("{}: not a regular file", self.shown(rel)))
-                }
-                Some(_regular) => read_regular_at(dir.as_fd(), &name, &self.shown(rel)).map(Some),
-            }
-        }
-
         pub(in super::super) fn write(&self, rel: &str, bytes: &[u8]) -> Result<(), String> {
             let (dir, name) = self
                 .parent(rel, true)?
@@ -237,8 +193,66 @@ mod imp {
             }
             renamed
         }
+    }
 
-        pub(in super::super) fn remove(&self, rel: &str) -> Result<(), String> {
+    impl Project for Root {
+        type Guard = Guard;
+
+        fn lock(&self) -> Result<Guard, String> {
+            let (dir, name) = self.parent(".norn/pack.lock", true)?.ok_or_else(|| {
+                format!(
+                    "{}: cannot create its directory",
+                    self.shown(".norn/pack.lock")
+                )
+            })?;
+            let fd = openat(
+                dir.as_fd(),
+                name.as_str(),
+                OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH,
+            )
+            .map_err(|error| format!("{}: {error}", self.shown(".norn/pack.lock")))?;
+            for _attempt in 0..LOCK_ATTEMPTS {
+                match rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+                    Ok(()) => return Ok(Guard { _fd: fd }),
+                    Err(error) if error == Errno::WOULDBLOCK => {
+                        std::thread::sleep(std::time::Duration::from_millis(LOCK_PAUSE_MS));
+                    }
+                    Err(error) => {
+                        return Err(format!("{}: {error}", self.shown(".norn/pack.lock")));
+                    }
+                }
+            }
+            Err(format!(
+                "another norn pack command holds {}; wait for it to finish",
+                self.shown(".norn/pack.lock")
+            ))
+        }
+
+        fn read(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
+            let Some((dir, name)) = self.parent(rel, false)? else {
+                return Ok(None);
+            };
+            match kind(dir.as_fd(), &name)
+                .map_err(|error| format!("{}: {error}", self.shown(rel)))?
+            {
+                None => Ok(None),
+                Some(found) if found != FileType::RegularFile => {
+                    Err(format!("{}: not a regular file", self.shown(rel)))
+                }
+                Some(_regular) => read_regular_at(dir.as_fd(), &name, &self.shown(rel)).map(Some),
+            }
+        }
+
+        fn write_file(&self, rel: &str, bytes: &[u8]) -> Result<(), String> {
+            self.write(rel, bytes)
+        }
+
+        fn write_document(&self, rel: &str, document: &Value) -> Result<(), String> {
+            self.write(rel, render_lock(document).as_bytes())
+        }
+
+        fn remove(&self, rel: &str) -> Result<(), String> {
             let Some((dir, name)) = self.parent(rel, false)? else {
                 return Ok(());
             };
@@ -254,7 +268,7 @@ mod imp {
             }
         }
 
-        pub(in super::super) fn read_tree(&self, rel: &str) -> Result<Files, String> {
+        fn read_tree(&self, rel: &str) -> Result<Files, String> {
             let mut files = Files::new();
             if let Some(dir) = self.dir(&segments(rel)?, false)? {
                 walk(self, &dir, rel, "", 0, &mut files)?;
@@ -262,7 +276,7 @@ mod imp {
             Ok(files)
         }
 
-        pub(in super::super) fn layout(&self, rel: &str) -> Result<Vec<(String, bool)>, String> {
+        fn layout(&self, rel: &str) -> Result<Vec<(String, bool)>, String> {
             let mut out = Vec::new();
             if let Some(dir) = self.dir(&segments(rel)?, false)? {
                 list(self, &dir, rel, "", 0, &mut out)?;
@@ -270,7 +284,7 @@ mod imp {
             Ok(out)
         }
 
-        pub(in super::super) fn remove_tree(&self, rel: &str) -> Result<(), String> {
+        fn remove_tree(&self, rel: &str) -> Result<(), String> {
             let mut parts = segments(rel)?;
             let name = parts
                 .pop()
@@ -335,7 +349,7 @@ mod imp {
                 renameat_with(&from.fd, name, &to.fd, name, RenameFlags::NOREPLACE)
                     .map_err(|e| format!("{}: {e}", to.shown(name)))
             };
-            let names = [top, super::super::store::LOCK_FILE, "norn.json"];
+            let names = [top, norn_pack_lock::LOCK_FILE, "norn.json"];
             for (index, name) in names.iter().enumerate() {
                 if let Err(error) = move_new(staged, self, name) {
                     for prior in names.iter().take(index).rev() {
@@ -527,6 +541,8 @@ mod imp {
 #[cfg(not(unix))]
 mod imp {
     use super::{Files, Root};
+    use norn_pack_lock::Project;
+    use serde_json::Value;
     use std::path::Path;
 
     const REFUSED: &str =
@@ -538,25 +554,36 @@ mod imp {
         pub(in super::super) fn open(_path: &Path) -> Result<Self, String> {
             Err(REFUSED.to_owned())
         }
-        pub(in super::super) fn lock(&self) -> Result<Guard, String> {
-            Err(REFUSED.to_owned())
-        }
-        pub(in super::super) fn layout(&self, _rel: &str) -> Result<Vec<(String, bool)>, String> {
-            Err(REFUSED.to_owned())
-        }
-        pub(in super::super) fn read(&self, _rel: &str) -> Result<Option<Vec<u8>>, String> {
-            Err(REFUSED.to_owned())
-        }
         pub(in super::super) fn write(&self, _rel: &str, _bytes: &[u8]) -> Result<(), String> {
             Err(REFUSED.to_owned())
         }
-        pub(in super::super) fn remove(&self, _rel: &str) -> Result<(), String> {
+    }
+
+    impl Project for Root {
+        type Guard = Guard;
+
+        fn lock(&self) -> Result<Guard, String> {
             Err(REFUSED.to_owned())
         }
-        pub(in super::super) fn read_tree(&self, _rel: &str) -> Result<Files, String> {
+        fn layout(&self, _rel: &str) -> Result<Vec<(String, bool)>, String> {
             Err(REFUSED.to_owned())
         }
-        pub(in super::super) fn remove_tree(&self, _rel: &str) -> Result<(), String> {
+        fn read(&self, _rel: &str) -> Result<Option<Vec<u8>>, String> {
+            Err(REFUSED.to_owned())
+        }
+        fn remove(&self, _rel: &str) -> Result<(), String> {
+            Err(REFUSED.to_owned())
+        }
+        fn read_tree(&self, _rel: &str) -> Result<Files, String> {
+            Err(REFUSED.to_owned())
+        }
+        fn remove_tree(&self, _rel: &str) -> Result<(), String> {
+            Err(REFUSED.to_owned())
+        }
+        fn write_file(&self, rel: &str, bytes: &[u8]) -> Result<(), String> {
+            self.write(rel, bytes)
+        }
+        fn write_document(&self, _rel: &str, _document: &Value) -> Result<(), String> {
             Err(REFUSED.to_owned())
         }
     }
@@ -574,12 +601,5 @@ impl Root {
 
     pub(super) fn path(&self) -> &Path {
         &self.display
-    }
-
-    pub(super) fn write_tree(&self, dir: &str, files: &Files) -> Result<(), String> {
-        for (relative, bytes) in files {
-            self.write(&format!("{dir}/{relative}"), bytes)?;
-        }
-        Ok(())
     }
 }

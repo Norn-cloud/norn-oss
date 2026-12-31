@@ -22,7 +22,6 @@ pub const NORN_IR_SCHEMA_WIDGET_MODULES: &[&str] = &[
 ];
 pub const RING0_UI_MIGRATION_ISSUE: &str = "#1613";
 pub const RING1_UI_INTERNAL_FEATURE: &str = "ring1-ui-internal";
-pub const RING1_UI_OWNER_CRATE: &str = "norn-ui-checker";
 pub const RING1_UI_SEALED_IDENTS: &[&str] = &[
     "__ring1_ui_seam",
     "__ring1_ui",
@@ -33,7 +32,7 @@ pub const RING1_UI_SEALED_IDENTS: &[&str] = &[
 
 const HOST_ADAPTERS: &str = "norn-cell norn-cell-rivet norn-api norn-cli norn-checker-wasm norn-dataplane rusqlite libsqlite3-sys axum tokio worker rivetkit hyper tower reqwest sqlx mio socket2 async-std smol ureq wasmtime rquickjs helix-db";
 const OLAP_LAKE: &str = "duckdb libduckdb-sys datafusion arrow parquet polars object_store iceberg deltalake clickhouse lance vortex norn-analytics";
-const UI_FRAMEWORKS: &str = "norn-ui-checker yew leptos dioxus egui iced tauri";
+const UI_FRAMEWORKS: &str = "yew leptos dioxus egui iced tauri";
 const DIRECT_UI: &str = "wasm-bindgen web-sys js-sys";
 
 fn matches_prefix(dep: &str, p: &str) -> bool {

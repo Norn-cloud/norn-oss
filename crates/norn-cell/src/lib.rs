@@ -1,16 +1,18 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 mod action_sight;
+#[cfg(feature = "native")]
+mod added_fields;
 pub use action_sight::{ActionSight, GivenVersion, KeptSight, RecordSight};
-pub mod analytics;
+#[cfg(feature = "native")]
+pub use added_fields::{AddedField, AddedFieldReason, AddedFields};
 pub mod cell_identity;
 pub mod classification;
 mod codec;
-pub mod compose;
 mod compression;
+pub use compression::PayloadLimit;
 pub mod compute;
 mod count_groups;
-pub mod dataset_manifest;
 mod definition_scope;
 pub mod disclosure;
 pub use disclosure::CellStore;
@@ -33,7 +35,6 @@ pub mod flow_run;
 pub mod fork;
 pub mod fork_evidence;
 pub mod function_receipt;
-pub mod git_lake;
 mod history;
 pub mod history_selection;
 pub mod host;
@@ -126,12 +127,12 @@ pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapsh
 pub use observation_quality::AuthoritativePage;
 pub use read::{
     HostReader, LedgerEntry, LedgerHead, LinkRecord, ObjectRecord, PendingCommand,
-    PendingObservation, PendingTimer, ReportedMarkings, RunRecord,
+    PendingObservation, PendingTimer, ReportedMarkings, RunRecord, day_in,
 };
 #[cfg(feature = "native")]
 pub use restore::{
-    HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, RestoreSights, StoreDiagnosis,
-    UnprovenEntry, WithoutSights,
+    HistoryDiagnosis, PrefixBackup, PrefixRestore, RestoreError, RestoreReport, RestoreSights,
+    RestoreStop, RestoreTrial, StoreDiagnosis, UnprovenEntry, WithoutSights,
 };
 pub use sealed_fields::{
     SEALED_FIELD_VERSION, SealedFieldEnvelope, SealedFieldError, ShredReceipt, SubjectKey,
@@ -139,13 +140,14 @@ pub use sealed_fields::{
 };
 pub use shown_seal::{SealBinding, SealPurpose, ShownSeal};
 pub use store::{
-    AtomicBackfillSpan, CommitBatch, CommitOutcome, CommitPoint, Consumption,
-    DefinitionInstallRecord, DefinitionReadmission, DroppedMarking, EffectRow, FactWriteRow,
-    GuardedError, HostStore, InstalledDefinitionInput, InstalledDefinitionSet, JournalMode,
-    LinkChange, LinkedRow, MAIN_WORLD, MOST_LINKS_COUNTED, MarkingChanges, MarkingDeclassification,
-    MarkingReveal, OpenedReport, OpenedReports, OutboxCommand, QuantityIntentPin, Receipt,
-    ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults, RefusedAcceptance, StoreOptions,
-    TimerEntry, WrittenRow,
+    AtomicBackfillSpan, CommitBatch, CommitOutcome, CommitPoint, Consumption, CopiedMarkings,
+    DefinitionInstallRecord, DefinitionReadmission, DroppedMarking, EarlierSet, EffectRow,
+    EmergencyAccess, FactWriteRow, FlowWalk, GuardedError, HeldTexts, HostStore,
+    InstalledDefinitionInput, InstalledDefinitionSet, JournalMode, LinkChange, LinkedRow,
+    MAIN_WORLD, MOST_LINKS_COUNTED, MarkingChanges, MarkingDeclassification, MarkingReveal,
+    NewlyMarked, OpenedReport, OpenedReports, OutboxCommand, QuantityIntentPin, Receipt,
+    ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults, RefusedAcceptance, SavesGoal,
+    StoreOptions, TimerEntry, WrittenRow,
 };
 
 #[cfg(feature = "native")]

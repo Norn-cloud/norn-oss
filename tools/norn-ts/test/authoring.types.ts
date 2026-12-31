@@ -53,6 +53,15 @@ const Case = Norn.object(pay, {
   properties: { id: T.text({ maxBytes: 32 }), revision: T.int({ lo: 1, hi: 10 }) },
   lifecycle: { states: ["open", "closed"], initial: "open" },
 })
+const WorkerCase = Norn.object(pay, {
+  name: "WorkerCase",
+  properties: { worker: T.text({ maxBytes: 32 }), role: T.text({ maxBytes: 16 }), first_day: T.option(T.date()) },
+  lifecycle: { states: ["active", "ended"], initial: "active" },
+})
+Norn.membership(pay, {
+  id: "workers", on: WorkerCase, subject: "worker", status: "status", active: ["active"],
+  from: "first_day", timezone: "UTC", keepers: { property: "role", anyOf: ["owner"] },
+})
 const Revision = Norn.object(pay, {
   name: "Revision",
   properties: { id: T.text({ maxBytes: 32 }), alternate: T.link(Case, "optional") },

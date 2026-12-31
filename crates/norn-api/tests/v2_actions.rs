@@ -506,6 +506,9 @@ mod confidential_outcome {
         fn reveals_marking(&self, actor: &str, marking_id: &str) -> bool {
             Authorizer::reveal(&TreasuryAuthz, actor, marking_id)
         }
+        fn opens_outcome(&self) -> bool {
+            true
+        }
         fn declassifies_marking(&self, actor: &str, marking_id: &str) -> bool {
             self.actor_release && actor == "cashier" && marking_id == "treasury.blind_count"
         }
@@ -724,6 +727,30 @@ mod confidential_outcome {
             },
             output: RuntimeValue::Null,
         })
+    }
+
+    #[test]
+    fn an_installed_rule_that_reads_other_records_is_refused_alike() {
+        use super::super::outcome_choice::{COMPARED, comparing};
+        for place in COMPARED {
+            let changed: Vec<ArtifactEnvelope> =
+                serde_json::from_value(comparing(place).unwrap().into()).unwrap();
+            let mut f = fixture_with(500, false);
+            f.policy = V2Policy::from_artifacts(&changed).unwrap();
+            f.action = changed[3].payload.to_json_value().decode().unwrap();
+            let before = f.cell.owner().read().head_commit_seq().unwrap();
+            for actor in ["operator", "auditor"] {
+                for amount in [3, 900] {
+                    let key = format!("{actor}-{amount}");
+                    let now = LogicalTime::from_millis(10_000);
+                    let told = commit_vault(&mut f, actor, &key, disburse_input(amount), now);
+                    let code = told.unwrap_err().refusal().code;
+                    assert_eq!(code, "ifc.v2.flow", "{place} {key}");
+                    let after = f.cell.owner().read().head_commit_seq().unwrap();
+                    assert_eq!(after, before, "{place} {key}");
+                }
+            }
+        }
     }
 
     fn jstr(v: &impl serde::Serialize) -> String {
@@ -2725,6 +2752,30 @@ mod confidential_outcome {
         docs
     }
 
+    fn ledger_link(target: &str, present: bool) -> norn_cell::LinkChange {
+        let (object_type, link) = ("treasury.Vault".to_owned(), "ledger".to_owned());
+        let (source, target) = ("other".to_owned(), target.to_owned());
+        let target_type = Some("treasury.Ledger".to_owned());
+        if present {
+            norn_cell::LinkChange::Add {
+                object_type,
+                link,
+                source,
+                target,
+                values: BTreeMap::new(),
+                target_type,
+            }
+        } else {
+            norn_cell::LinkChange::Remove {
+                object_type,
+                link,
+                source,
+                target,
+                target_type,
+            }
+        }
+    }
+
     #[test]
     fn a_moved_link_hides_a_name_only_where_marked_links_are_held() {
         for case in 0_u8..32 {
@@ -2743,29 +2794,7 @@ mod confidential_outcome {
             &linked_documents(),
             &[(0, "till", 1, 70), (1, "till", 2, 70)],
         );
-        let link = |present: bool| {
-            let (object_type, link) = ("treasury.Vault".to_owned(), "ledger".to_owned());
-            let (source, target) = ("other".to_owned(), "l2".to_owned());
-            let target_type = Some("treasury.Ledger".to_owned());
-            if present {
-                norn_cell::LinkChange::Add {
-                    object_type,
-                    link,
-                    source,
-                    target,
-                    values: BTreeMap::new(),
-                    target_type,
-                }
-            } else {
-                norn_cell::LinkChange::Remove {
-                    object_type,
-                    link,
-                    source,
-                    target,
-                    target_type,
-                }
-            }
-        };
+        let link = |present: bool| ledger_link("l2", present);
         let rows = vec![
             labelled("treasury.Vault", "desk", 3),
             labelled("treasury.Safe", "spare", 8),
@@ -2811,6 +2840,122 @@ mod confidential_outcome {
                 expected,
                 "{actor} {removed} {again} {deleted} {held} {here}"
             );
+        }
+    }
+
+    #[test]
+    fn a_name_needs_the_markings_of_the_action_record() {
+        for links in [
+            [None; 3],
+            [None, Some(true), None],
+            [None, Some(true), Some(false)],
+            [Some(true), Some(false), None],
+        ] {
+            for marked in [false, true] {
+                named_by_its_record(links, marked);
+            }
+        }
+    }
+
+    fn mark_the_call(engine: &NativeEngine) {
+        use norn_cell::engine::SqlEngine as _;
+        let values = [
+            norn_kernel::ACTION_CALL_TYPE.into(),
+            "treasury.disburse/kim".into(),
+            json!(["treasury.balance"]).to_string().into(),
+        ];
+        for (sql, count) in [
+            (
+                "INSERT OR IGNORE INTO _norn_marking_subject (world, object_type, id) SELECT world, object_type, id FROM _norn_marking_snapshot WHERE object_type=?1 AND id=?2 AND is_current=1",
+                2,
+            ),
+            (
+                "INSERT INTO _norn_marking_current (world, object_type, subject, property, version, markings) SELECT s.world, s.object_type, m.subject, '', s.version, ?3 FROM _norn_marking_snapshot AS s JOIN _norn_marking_subject AS m ON m.world=s.world AND m.object_type=s.object_type AND m.id=s.id WHERE s.object_type=?1 AND s.id=?2 AND s.is_current=1",
+                3,
+            ),
+            (
+                "INSERT INTO _norn_marking_version (world, object_type, subject, property, version, markings) SELECT s.world, s.object_type, m.subject, '', s.version, ?3 FROM _norn_marking_snapshot AS s JOIN _norn_marking_subject AS m ON m.world=s.world AND m.object_type=s.object_type AND m.id=s.id WHERE s.object_type=?1 AND s.id=?2 AND s.is_current=0",
+                3,
+            ),
+            (
+                "UPDATE _norn_marking_snapshot SET nonempty_slots=nonempty_slots+1 WHERE object_type=?1 AND id=?2",
+                2,
+            ),
+        ] {
+            engine.execute(sql, &values[..count]).unwrap();
+        }
+    }
+
+    fn only_the_call_is_marked(store: &HostStore<NativeEngine>, marked: bool) {
+        let read = store.read();
+        let call = norn_kernel::ACTION_CALL_TYPE;
+        for (ty, key, expected) in [
+            (call, "treasury.disburse/kim", marked),
+            ("treasury.Ledger", "l1", false),
+        ] {
+            let version = Some(read.version(norn_cell::MAIN_WORLD, ty, key).unwrap());
+            let marks = read
+                .fact_occurrence_markings(norn_cell::MAIN_WORLD, ty, key, version)
+                .unwrap()
+                .unwrap();
+            assert_eq!(marks.contains("treasury.balance"), expected, "{ty}");
+            if ty != call {
+                let fields = read
+                    .effective_markings(norn_cell::MAIN_WORLD, ty, key, version)
+                    .unwrap()
+                    .unwrap();
+                let note = &fields["note"];
+                assert!(!note.iter().any(|mark| mark == "treasury.balance"));
+            }
+        }
+    }
+
+    fn named_by_its_record(links: [Option<bool>; 3], marked: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            NativeEngine::open(&dir.path().join("record.sqlite"), StoreOptions::default()).unwrap()
+        };
+        let mut store = revised_store_on(
+            open(),
+            &linked_documents(),
+            &[(0, "till", 1, 70), (1, "till", 2, 70)],
+        );
+        let counted = put_row("treasury.Ledger", "l1", [("note", "counted".into())]);
+        let taken = vec![counted, call_by_kim(&store, "treasury.Ledger", "l1")];
+        for (day, (rows, link)) in (2_u64..).zip([vec![], taken, vec![]].into_iter().zip(links)) {
+            if rows.is_empty() && link.is_none() {
+                continue;
+            }
+            let mut batch = writes("org_demo/dev".into(), day.saturating_mul(DAY_MS), rows);
+            batch.links = link
+                .map(|present| ledger_link("l1", present))
+                .into_iter()
+                .collect();
+            store.commit(&batch).unwrap();
+        }
+        if marked {
+            mark_the_call(&open());
+        }
+        only_the_call_is_marked(&store, marked);
+        let host = dev_host(store, demo_scope(), Shelved).unwrap();
+        let moved = links[1].is_some();
+        for (actor, expected) in [
+            ("kim", true),
+            ("auditor", true),
+            ("operator", !marked && !moved),
+            ("supervisor", !marked || !moved),
+        ] {
+            let asked = ActivityParams {
+                object_type: Some("treasury.Ledger".into()),
+                id: Some("l1".into()),
+                ..ActivityParams::default()
+            };
+            let page = activity(&host, actor, &asked).unwrap();
+            let change = &page["entries"][0]["change"];
+            let word = if expected { "recorded" } else { "unclear" };
+            assert_eq!(change["attribution"], word, "{actor} {links:?} {marked}");
+            let count = change["actions"].as_array().unwrap().len();
+            assert_eq!(count, usize::from(expected), "{actor} {links:?} {marked}");
         }
     }
 

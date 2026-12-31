@@ -1,6 +1,23 @@
 use std::collections::BTreeMap;
 
+use crate::persisted::parse_instant_nanos;
 use crate::value::{Date, Value};
+
+const NANOS_PER_DAY: i128 = 86_400_000_000_000;
+
+#[must_use]
+pub fn utc_day(text: &str) -> Option<Date> {
+    if let Some(date) = Date::parse(text) {
+        return Some(date);
+    }
+    let days = i64::try_from(parse_instant_nanos(text)?.div_euclid(NANOS_PER_DAY)).ok()?;
+    let (year, month, day) = norn_ir::calendar::civil_from_days(days)?;
+    Date::new(
+        u16::try_from(year).ok()?,
+        u8::try_from(month).ok()?,
+        u8::try_from(day).ok()?,
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingVersion {
@@ -14,7 +31,8 @@ impl SettingVersion {
         self.from <= on && self.to.is_none_or(|to| on < to)
     }
 
-    fn overlaps(&self, other: &Self) -> bool {
+    #[must_use]
+    pub fn overlaps(&self, other: &Self) -> bool {
         let before = |a: &Self, b: &Self| a.to.is_some_and(|to| to <= b.from);
         !before(self, other) && !before(other, self)
     }
@@ -35,7 +53,8 @@ impl Settings {
         }
     }
 
-    pub(crate) fn ambiguous(&self) -> Option<&str> {
+    #[must_use]
+    pub fn ambiguous(&self) -> Option<&str> {
         self.versions.iter().find_map(|(key, versions)| {
             let empty = versions
                 .iter()

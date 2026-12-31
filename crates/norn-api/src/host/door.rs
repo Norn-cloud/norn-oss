@@ -1,0 +1,457 @@
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use norn_cell::{
+    CellError, EmergencyAccess, HeldTexts, HostReader, HostStore, MAIN_WORLD, Model, day_in,
+    engine::SqlEngine,
+};
+use norn_ir::{MembershipRoot, PropertyId, RuntimeObject, RuntimeValue};
+use norn_kernel::LogicalTime;
+use norn_kernel::authz::ActorKind;
+
+use super::{ActionCell, DevHost};
+use crate::clock::{Clock as _, ManualClock};
+use crate::object_routes::{StoreState, row_readable};
+use crate::policy::{self, LocalActor, PolicyObjectAccess};
+use crate::principal::is_reserved_principal;
+use crate::refusal::{Refusal, codes};
+
+const EMERGENCY_MS: u64 = 8 * 60 * 60 * 1_000;
+const LONGEST_ENTRY_TEXT: usize = 500;
+
+static NEXT_DOOR: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Admission {
+    door: u64,
+    state: StoreState,
+    day: String,
+}
+
+#[derive(Default)]
+pub(crate) struct Losing {
+    pub callers: Vec<String>,
+    pub owners_stay: bool,
+    pub cut_short: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct SavedCallers {
+    pub held: HeldTexts,
+    pub all: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Lookup {
+    Indexed,
+    EveryRecord,
+}
+
+pub(super) struct Door {
+    id: u64,
+    clock: Arc<ManualClock>,
+    reached: Arc<AtomicU64>,
+    emergency: OnceLock<EmergencyAccess>,
+}
+
+impl Door {
+    pub(super) fn new(clock: Arc<ManualClock>, reached: Arc<AtomicU64>) -> Self {
+        Self {
+            id: NEXT_DOOR.fetch_add(1, Ordering::Relaxed),
+            clock,
+            reached,
+            emergency: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn with_clock(&self, clock: Arc<ManualClock>) -> Self {
+        Self::new(clock, Arc::clone(&self.reached))
+    }
+
+    pub(super) fn admit<E: SqlEngine>(&self, store: &HostStore<E>) -> Result<(), Refusal> {
+        self.admit_at(store, || StoreState::now(&store.read()))
+    }
+
+    pub(super) fn admit_at<E: SqlEngine>(
+        &self,
+        store: &HostStore<E>,
+        state: impl FnOnce() -> Result<StoreState, Refusal>,
+    ) -> Result<(), Refusal> {
+        let Some(root) = store.model().membership() else {
+            return Ok(());
+        };
+        if !policy::has_person() {
+            return Ok(());
+        }
+        if self.emergency.get().is_some()
+            && policy::person_to_admit(None).is_some_and(|caller| self.is_let_in(&caller))
+        {
+            return Ok(());
+        }
+        let reader = store.read();
+        let admission = Admission {
+            door: self.id,
+            state: state()?,
+            day: self.today(root)?,
+        };
+        let Some(caller) = policy::person_to_admit(Some(&admission)) else {
+            return Ok(());
+        };
+        if !has_access(&reader, root, &caller, &admission.day, Lookup::Indexed)? {
+            return Err(no_active_access());
+        }
+        policy::remember_admission(admission);
+        Ok(())
+    }
+
+    pub(super) fn admit_request<E: SqlEngine>(&self, store: &HostStore<E>) -> Result<(), Refusal> {
+        if store.model().membership().is_some() && !policy::has_person() {
+            return Err(no_active_access());
+        }
+        self.admit(store)
+    }
+
+    pub(super) fn admit_declaration<E: SqlEngine>(
+        &self,
+        host: &DevHost<E>,
+        cell: &ActionCell<E>,
+        candidate: &Model,
+    ) -> Result<(), Refusal> {
+        let installed = cell.owner().model().membership();
+        let Some(root) = candidate.membership() else {
+            if installed.is_none() {
+                return Ok(());
+            }
+            return Err(Refusal::new(
+                http::StatusCode::CONFLICT,
+                codes::DECLARATION_KEPT,
+                "These definitions leave out who may use this workspace.",
+                "the installed set has a membership declaration and this one has none; add the installed declaration to the definitions",
+            ));
+        };
+        if installed == Some(root) || policy::is_starting() {
+            return keeper_stays(&cell.owner().read(), root, &self.today(root)?);
+        }
+        let Some(caller) = policy::person_to_admit(None).filter(|_caller| policy::has_person())
+        else {
+            return if installed.is_some() {
+                Err(no_active_access())
+            } else {
+                keeper_stays(&cell.owner().read(), root, &self.today(root)?)
+            };
+        };
+        if let Some(held) = installed
+            && !self.is_let_in(&caller)
+            && !is_keeper(&cell.owner().read(), held, &caller, &self.today(held)?)?
+        {
+            return Err(Refusal::new(
+                http::StatusCode::FORBIDDEN,
+                codes::KEEPER_REQUIRED,
+                "Only someone who can restore access may change who has it.",
+                "the installed membership declaration names no record of this caller as a keeper that is in force today without an end date",
+            ));
+        }
+        let day = self.today(root)?;
+        let reader = cell.owner().read();
+        if reads_withheld(host, &reader, root, &caller.user_id)? {
+            return Err(Refusal::new(
+                http::StatusCode::FORBIDDEN,
+                codes::CONFIDENTIAL_RECORDS,
+                "Some of the records this declaration would read are confidential to you.",
+                "let someone who may read the named properties of every record of this type install the membership declaration",
+            ));
+        }
+        if !has_access(&reader, root, &caller, &day, Lookup::EveryRecord)? {
+            return Err(Refusal::new(
+                http::StatusCode::CONFLICT,
+                codes::INSTALLER_WITHOUT_ACCESS,
+                "Installing this would end your own access.",
+                "the membership declaration finds no record of you that is in force today; add one first, or let someone with a record install it",
+            ));
+        }
+        keeper_stays(&reader, root, &day)
+    }
+
+    pub(super) fn losing_access<E: SqlEngine>(
+        &self,
+        host: &DevHost<E>,
+        cell: &ActionCell<E>,
+        candidate: &Model,
+        saved: &SavedCallers,
+    ) -> Result<Losing, Refusal> {
+        let Some((next, caller)) = names_callers(host, cell, candidate)? else {
+            return Ok(Losing::default());
+        };
+        let (reader, installed) = (cell.owner().read(), cell.owner().model().membership());
+        let let_in = |root: &MembershipRoot| admitted(&reader, root, &self.today(root)?);
+        let before = installed.map(let_in).transpose()?;
+        let after = let_in(next)?;
+        let owners_stay = !has_records(&reader, next.object_type.as_str())?;
+        let ends = |id: &&String| {
+            !is_reserved_principal(id)
+                && **id != caller.user_id
+                && before.as_ref().is_none_or(|held| held.contains(*id))
+                && !after.contains(*id)
+        };
+        Ok(Losing {
+            callers: saved.held.texts().iter().filter(ends).cloned().collect(),
+            owners_stay,
+            cut_short: !saved.all,
+        })
+    }
+
+    pub(super) fn open_for<E: SqlEngine>(
+        &self,
+        cell: &mut ActionCell<E>,
+        (person, operator, reason): (&str, &str, &str),
+    ) -> Result<EmergencyAccess, Refusal> {
+        if cell.owner().model().membership().is_none() {
+            return Err(Refusal::invalid(
+                "the installed definitions have no membership declaration, so nobody needs emergency access",
+            ));
+        }
+        if person.strip_prefix("user:").is_none_or(str::is_empty) {
+            return Err(Refusal::invalid(
+                "emergency access is for one person, named by their full id (user:ada)",
+            ));
+        }
+        let stated = |text: &str| {
+            !text.is_empty()
+                && text.trim() == text
+                && text.len() <= LONGEST_ENTRY_TEXT
+                && !text.chars().any(char::is_control)
+        };
+        if ![person, operator, reason].into_iter().all(stated) {
+            return Err(Refusal::invalid(
+                "emergency access needs the person, the operator and a reason, each on one line of at most 500 bytes without spaces around it",
+            ));
+        }
+        if self.emergency.get().is_some() {
+            return Err(Refusal::invalid("this start already lets one person in"));
+        }
+        let from = self.now();
+        cell.advance_to(LogicalTime::from_millis(from));
+        let entry = EmergencyAccess {
+            person: person.to_owned(),
+            operator: operator.to_owned(),
+            reason: reason.to_owned(),
+            from,
+            until: from.saturating_add(EMERGENCY_MS),
+        };
+        let _recorded = cell
+            .record_emergency_access(&entry)
+            .map_err(Refusal::host)?;
+        Ok(self.emergency.get_or_init(|| entry).clone())
+    }
+
+    fn is_let_in(&self, caller: &LocalActor) -> bool {
+        self.emergency.get().is_some_and(|entry| {
+            caller.actor_kind == ActorKind::User
+                && caller.user_id == entry.person
+                && self.now() < entry.until
+        })
+    }
+
+    fn now(&self) -> u64 {
+        let reached = self.reached.load(Ordering::SeqCst);
+        self.clock.now().as_millis().max(reached)
+    }
+
+    fn today(&self, root: &MembershipRoot) -> Result<String, Refusal> {
+        day_in(self.now(), &root.timezone).map_err(Refusal::host)
+    }
+}
+
+fn no_active_access() -> Refusal {
+    Refusal::new(
+        http::StatusCode::FORBIDDEN,
+        codes::NO_ACTIVE_ACCESS,
+        "You have no active access to this company.",
+        "the installed membership declaration finds no record of this caller that is in force today",
+    )
+}
+
+fn keeper_stays<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    root: &MembershipRoot,
+    day: &str,
+) -> Result<(), Refusal> {
+    let object_type = root.object_type.as_str();
+    let ever_had_members =
+        reader.has_had_members().map_err(Refusal::host)? || has_records(reader, object_type)?;
+    let has_keeper = || {
+        Ok::<_, Refusal>(
+            reader.model().has_type(object_type)
+                && reader
+                    .any_of_type(MAIN_WORLD, object_type, |record| {
+                        root.keeps(&record.values, day)
+                    })
+                    .map_err(Refusal::host)?,
+        )
+    };
+    if ever_had_members && !has_keeper()? {
+        return Err(Refusal::from_cell_error(&CellError::LastKeeper));
+    }
+    Ok(())
+}
+
+pub(super) fn names_callers<'c, E: SqlEngine>(
+    host: &DevHost<E>,
+    cell: &ActionCell<E>,
+    candidate: &'c Model,
+) -> Result<Option<(&'c MembershipRoot, LocalActor)>, Refusal> {
+    let (reader, installed) = (cell.owner().read(), cell.owner().model().membership());
+    let changed = candidate
+        .membership()
+        .filter(|next| installed != Some(*next));
+    let auditor = || policy::person_to_admit(None).filter(|c| host.audits(&c.user_id));
+    let Some((next, caller)) = changed.and_then(|next| Some((next, auditor()?))) else {
+        return Ok(None);
+    };
+    if !reader.model().has_type(norn_kernel::ACTION_CALL_TYPE) {
+        return Ok(None);
+    }
+    if let Some(held) = installed
+        && reads_withheld(host, &reader, held, &caller.user_id)?
+    {
+        return Ok(None);
+    }
+    Ok(Some((next, caller)))
+}
+
+fn reads_withheld<E: SqlEngine>(
+    host: &DevHost<E>,
+    reader: &HostReader<'_, E>,
+    root: &MembershipRoot,
+    caller: &str,
+) -> Result<bool, Refusal> {
+    let object_type = root.object_type.as_str();
+    if !reader.model().has_type(object_type) {
+        return Ok(false);
+    }
+    let marked = reader.applies_markings().map_err(Refusal::host)?;
+    let reveals = |marking: &String| {
+        marking != norn_ir::marking_wire::UNREADABLE_MARKING && host.reveals(caller, marking)
+    };
+    reader
+        .any_of_type(MAIN_WORLD, object_type, |record| {
+            if !row_readable(host, &PolicyObjectAccess, caller, record) {
+                return true;
+            }
+            if !marked {
+                return false;
+            }
+            let (of, id) = (record.object_type.as_str(), record.id.as_str());
+            let Ok(Some((fields, occurrence))) =
+                reader.field_and_occurrence_markings(MAIN_WORLD, of, id, Some(record.version))
+            else {
+                return true;
+            };
+            !occurrence.iter().all(reveals)
+                || root.properties().any(|property| {
+                    fields.get(property.as_str()).map_or_else(
+                        || record.values.contains_key(property.as_str()),
+                        |markings| !markings.iter().all(reveals),
+                    )
+                })
+        })
+        .map_err(Refusal::host)
+}
+
+fn admitted<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    root: &MembershipRoot,
+    day: &str,
+) -> Result<BTreeSet<String>, Refusal> {
+    let mut ids: BTreeSet<String> = root.without_record.iter().cloned().collect();
+    let object_type = root.object_type.as_str();
+    if reader.model().has_type(object_type) {
+        let _every_record_seen = reader
+            .any_of_type(MAIN_WORLD, object_type, |record| {
+                if let Some(RuntimeValue::String(id)) = record.values.get(root.subject.as_str())
+                    && root.in_force(&record.values, day)
+                {
+                    ids.insert(id.clone());
+                }
+                false
+            })
+            .map_err(Refusal::host)?;
+    }
+    Ok(ids)
+}
+
+fn has_records<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    object_type: &str,
+) -> Result<bool, Refusal> {
+    Ok(reader.model().has_type(object_type)
+        && reader
+            .ever_held(MAIN_WORLD, object_type)
+            .map_err(Refusal::host)?)
+}
+
+fn is_keeper<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    root: &MembershipRoot,
+    caller: &LocalActor,
+    day: &str,
+) -> Result<bool, Refusal> {
+    let (id, object_type) = (caller.user_id.as_str(), root.object_type.as_str());
+    let kept = |record: &norn_cell::ObjectRecord| {
+        root.is_of(&record.values, id) && root.keeps(&record.values, day)
+    };
+    if !has_records(reader, object_type)? {
+        return Ok(caller.has_any(&["owner"]));
+    }
+    reader
+        .any_of_type(MAIN_WORLD, object_type, kept)
+        .map_err(Refusal::host)
+}
+
+fn has_access<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    root: &MembershipRoot,
+    caller: &LocalActor,
+    day: &str,
+    lookup: Lookup,
+) -> Result<bool, Refusal> {
+    let id = caller.user_id.as_str();
+    if root.needs_no_record(id) {
+        return Ok(true);
+    }
+    let object_type = root.object_type.as_str();
+    if !reader.model().has_type(object_type) {
+        return Ok(caller.has_any(&["owner"]));
+    }
+    let judged: Vec<&str> = root.properties().map(PropertyId::as_str).collect();
+    let any = |of: &str, accepts: &dyn Fn(&RuntimeObject) -> bool| {
+        match lookup {
+            Lookup::Indexed => reader.any_holding(
+                MAIN_WORLD,
+                object_type,
+                (root.subject.as_str(), of),
+                &judged,
+                accepts,
+            ),
+            Lookup::EveryRecord => {
+                reader.any_of_type(MAIN_WORLD, object_type, |record| accepts(&record.values))
+            }
+        }
+        .map_err(Refusal::host)
+    };
+    let in_force = |of: &str| any(of, &|values| root.admits(values, of, day));
+    if in_force(id)? {
+        return Ok(true);
+    }
+    if let Some(person) = caller.responsible.as_deref() {
+        let own_record = reader
+            .any_stored(MAIN_WORLD, object_type, (root.subject.as_str(), id))
+            .map_err(Refusal::host)?;
+        return Ok(!own_record && (root.needs_no_record(person) || in_force(person)?));
+    }
+    Ok(caller.has_any(&["owner"])
+        && !reader
+            .ever_held(MAIN_WORLD, object_type)
+            .map_err(Refusal::host)?)
+}

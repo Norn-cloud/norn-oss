@@ -384,6 +384,7 @@ fn exact_proof_scope_never_promotes_a_model_or_trace_to_a_journey() -> Result<()
             elapsed_ms: 0,
             failure: None,
         }],
+        controls: None,
     };
     assert_eq!(evidence(removed, &scope, Some(&run)).kind, "unknown");
     let trace = units.get("spock:traces").ok_or("trace")?;

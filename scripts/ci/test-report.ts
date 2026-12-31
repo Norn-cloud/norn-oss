@@ -7,8 +7,10 @@ import {
   currentEnv,
   currentProcess,
   ensureDir,
+  existsSync,
   isRegularFile,
   readFileText,
+  readdirSync,
   removePath,
   runMain,
   writeLine,
@@ -31,7 +33,7 @@ export const GATED: Readonly<Record<string, string>> = {
 
 export const ELSEWHERE = [
   "The nightly repeats these tests with more generated cases per law.",
-  "The nightly repeats norn-canonical, norn-ir, norn-checker and norn-ui-checker with non-default features.",
+  "The nightly repeats norn-canonical, norn-ir and norn-checker with non-default features.",
   "The nightly runs documentation tests and the DataFusion feature tests.",
 ] as const
 
@@ -60,11 +62,35 @@ export interface Account {
 }
 
 const recordFile = (suite: Suite) => `${suite.replace(":", "-")}.xml`
+const shardRecordFile = (suite: Suite, index: number, total: number) =>
+  `${suite.replace(":", "-")}-shard-${index}-of-${total}.xml`
+const shardExpectedFile = (suite: Suite, index: number, total: number) =>
+  `${suite.replace(":", "-")}-expected-${index}-of-${total}.json`
 
 export function recordPath(root: string, suite: Suite): Effect.Effect<string, AppError> {
   return Effect.gen(function* () {
     const dir = join(root, "target/tests")
     const path = join(dir, recordFile(suite))
+    yield* ensureDir(dir)
+    yield* removePath(path)
+    return path
+  })
+}
+
+export function shardRecordPath(root: string, suite: Suite, index: number, total: number): Effect.Effect<string, AppError> {
+  return Effect.gen(function* () {
+    const dir = join(root, "target/tests")
+    const path = join(dir, shardRecordFile(suite, index, total))
+    yield* ensureDir(dir)
+    yield* removePath(path)
+    return path
+  })
+}
+
+export function shardExpectedPath(root: string, suite: Suite, index: number, total: number): Effect.Effect<string, AppError> {
+  return Effect.gen(function* () {
+    const dir = join(root, "target/tests")
+    const path = join(dir, shardExpectedFile(suite, index, total))
     yield* ensureDir(dir)
     yield* removePath(path)
     return path
@@ -81,13 +107,92 @@ const unescape = (text: string) =>
 
 const attribute = (attrs: string, name: string) => unescape(new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(attrs)?.[1] ?? "")
 
-export function casesRun(suite: Suite, xml: string): readonly string[] {
+export function rawCasesRun(suite: Suite, xml: string): readonly string[] {
   const ran: string[] = []
   for (const [, attrs = "", body = ""] of xml.matchAll(/<testcase\b((?:[^>"]|"[^"]*")*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)) {
     if (/<skipped\b/.test(body)) continue
     ran.push(suite.startsWith("rust:") ? `${attribute(attrs, "classname")} ${attribute(attrs, "name")}` : attribute(attrs, "file"))
   }
-  return [...new Set(ran)]
+  return ran
+}
+
+export function casesRun(suite: Suite, xml: string): readonly string[] {
+  return [...new Set(rawCasesRun(suite, xml))]
+}
+
+export interface ShardedReconciliation {
+  readonly ids: readonly string[]
+  readonly errors: readonly string[]
+}
+
+export function reconcileShardedRecords(
+  suite: Suite,
+  total: number,
+  shardRan: ReadonlyMap<number, readonly string[]>,
+  shardExpected: ReadonlyMap<number, readonly string[]>,
+): ShardedReconciliation {
+  const errors: string[] = []
+  if (total < 1) {
+    return { ids: [], errors: [`${suite}: invalid shard total ${total}`] }
+  }
+  for (let i = 1; i <= total; i += 1) {
+    if (!shardRan.has(i)) errors.push(`${suite}: missing JUnit record for shard ${i}/${total}`)
+    if (!shardExpected.has(i)) errors.push(`${suite}: missing nextest expected list for shard ${i}/${total}`)
+  }
+  for (const key of shardRan.keys()) {
+    if (key < 1 || key > total) errors.push(`${suite}: unexpected shard JUnit index ${key}/${total}`)
+  }
+  for (const key of shardExpected.keys()) {
+    if (key < 1 || key > total) errors.push(`${suite}: unexpected shard expected list index ${key}/${total}`)
+  }
+
+  let canonicalExpected: readonly string[] | null = null
+  for (let i = 1; i <= total; i += 1) {
+    const list = shardExpected.get(i)
+    if (!list) continue
+    const sorted = [...new Set(list)].sort((a, b) => a.localeCompare(b))
+    if (sorted.length === 0) {
+      errors.push(`${suite}: empty nextest expected list for shard ${i}/${total}`)
+      continue
+    }
+    if (canonicalExpected === null) {
+      canonicalExpected = sorted
+    } else if (
+      canonicalExpected.length !== sorted.length ||
+      canonicalExpected.some((id, idx) => id !== sorted[idx])
+    ) {
+      errors.push(`${suite}: shard ${i}/${total} nextest expected list differs from earlier shards`)
+    }
+  }
+
+  const seenCounts = new Map<string, number>()
+  const allRan: string[] = []
+  for (let i = 1; i <= total; i += 1) {
+    const ran = shardRan.get(i) ?? []
+    for (const id of ran) {
+      allRan.push(id)
+      seenCounts.set(id, (seenCounts.get(id) ?? 0) + 1)
+    }
+  }
+
+  const duplicates = [...seenCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id).sort()
+  for (const id of duplicates) {
+    errors.push(`${suite}: duplicate test executed across shards: ${id}`)
+  }
+
+  if (canonicalExpected !== null) {
+    const expectedSet = new Set(canonicalExpected)
+    const missing = canonicalExpected.filter(id => !seenCounts.has(id))
+    for (const id of missing) {
+      errors.push(`${suite}: test in nextest list did not run in any shard: ${id}`)
+    }
+    const unknown = [...seenCounts.keys()].filter(id => !expectedSet.has(id)).sort()
+    for (const id of unknown) {
+      errors.push(`${suite}: unknown test ran outside nextest list: ${id}`)
+    }
+  }
+
+  return { ids: [...seenCounts.keys()].sort((a, b) => a.localeCompare(b)), errors }
 }
 
 export function rustId(test: Pick<RustTestCase, "package" | "targetKind" | "targetName" | "fullName">): string {
@@ -161,15 +266,99 @@ const parseSelection = (raw: string | undefined) =>
     catch: cause => new ScriptError({ message: `invalid CI selection JSON: ${String(cause)}`, exitCode: 1 }),
   })
 
-export function readRecords(dir: string): Effect.Effect<ReadonlyMap<Suite, readonly string[]>, AppError> {
+export interface ReadRecordsResult {
+  readonly records: ReadonlyMap<Suite, readonly string[]>
+  readonly shardErrors: readonly string[]
+}
+
+export function plannedNativeTestShardCount(selection: Selection | null): number | null {
+  if (selection === null) return null
+  const shardGroups = Object.keys(selection.targets).filter(name => /^native-tests-[1-9]\d*$/.test(name))
+  return shardGroups.length > 0 ? shardGroups.length : null
+}
+
+export function readRecordsDetailed(
+  dir: string,
+  selection: Selection | null = null,
+): Effect.Effect<ReadRecordsResult, AppError> {
   return Effect.gen(function* () {
     const records = new Map<Suite, readonly string[]>()
+    const shardErrors: string[] = []
+    const entries = existsSync(dir) ? readdirSync(dir) : []
+
     for (const suite of SUITES) {
+      const prefix = suite.replace(":", "-")
+      const shardXmlRe = new RegExp(`^${prefix}-shard-([1-9]\\d*)-of-([1-9]\\d*)\\.xml$`)
+      const shardExpRe = new RegExp(`^${prefix}-expected-([1-9]\\d*)-of-([1-9]\\d*)\\.json$`)
+      const plannedTotal = suite === "rust:tests-2" ? plannedNativeTestShardCount(selection) : null
+
+      const shardRan = new Map<number, readonly string[]>()
+      const shardExpected = new Map<number, readonly string[]>()
+      const totals = new Set<number>()
+
+      for (const name of entries) {
+        const xm = shardXmlRe.exec(name)
+        if (xm) {
+          const idx = Number.parseInt(xm[1]!, 10)
+          const tot = Number.parseInt(xm[2]!, 10)
+          totals.add(tot)
+          const filePath = join(dir, name)
+          if (isRegularFile(filePath)) {
+            shardRan.set(idx, rawCasesRun(suite, yield* readFileText(filePath)))
+          }
+          continue
+        }
+        const em = shardExpRe.exec(name)
+        if (em) {
+          const idx = Number.parseInt(em[1]!, 10)
+          const tot = Number.parseInt(em[2]!, 10)
+          totals.add(tot)
+          const filePath = join(dir, name)
+          if (isRegularFile(filePath)) {
+            const rawText = yield* readFileText(filePath)
+            const parsed = yield* Effect.try({
+              try: () => JSON.parse(rawText) as { shard?: unknown; total?: unknown; tests?: unknown },
+              catch: cause => new ScriptError({ message: `invalid expected shard file ${name}: ${String(cause)}`, exitCode: 1 }),
+            })
+            if (
+              parsed.shard !== idx ||
+              parsed.total !== tot ||
+              !Array.isArray(parsed.tests) ||
+              parsed.tests.some(t => typeof t !== "string")
+            ) {
+              shardErrors.push(`${suite}: malformed expected shard file ${name}`)
+            } else {
+              shardExpected.set(idx, parsed.tests as readonly string[])
+            }
+          }
+        }
+      }
+
+      if (shardRan.size > 0 || shardExpected.size > 0 || plannedTotal !== null) {
+        if (totals.size > 1) {
+          shardErrors.push(`${suite}: conflicting shard totals found (${[...totals].sort().join(", ")})`)
+        }
+        const effectiveTotal = plannedTotal ?? [...totals][0] ?? 0
+        if (plannedTotal !== null && totals.size > 0 && !totals.has(plannedTotal)) {
+          shardErrors.push(`${suite}: planned ${plannedTotal} shards but found totals ${[...totals].sort().join(", ")}`)
+        }
+        const reconciled = reconcileShardedRecords(suite, effectiveTotal, shardRan, shardExpected)
+        shardErrors.push(...reconciled.errors)
+        if (shardRan.size > 0) {
+          records.set(suite, reconciled.ids)
+        }
+        continue
+      }
+
       const path = join(dir, recordFile(suite))
       if (isRegularFile(path)) records.set(suite, casesRun(suite, yield* readFileText(path)))
     }
-    return records
+    return { records, shardErrors }
   })
+}
+
+export function readRecords(dir: string): Effect.Effect<ReadonlyMap<Suite, readonly string[]>, AppError> {
+  return Effect.map(readRecordsDetailed(dir), res => res.records)
 }
 
 export function runTestReport(argv: readonly string[]): Effect.Effect<number, AppError> {
@@ -179,16 +368,23 @@ export function runTestReport(argv: readonly string[]): Effect.Effect<number, Ap
       return yield* Effect.fail(new ScriptError({ message: "usage: test-report.ts <folder with the test records>", exitCode: 2 }))
     }
     const env = currentEnv()
-    const records = yield* readRecords(dir)
-    const result = account(casesOf(yield* scanWorkspaceTests(REPO)), records, yield* parseSelection(env.NORN_CI_SELECTION))
-    const report = render(result)
+    const selection = yield* parseSelection(env.NORN_CI_SELECTION)
+    const { records, shardErrors } = yield* readRecordsDetailed(dir, selection)
+    const result = account(casesOf(yield* scanWorkspaceTests(REPO)), records, selection)
+    const extraSection =
+      shardErrors.length > 0
+        ? ["### Shard reconciliation errors", "", ...shardErrors.map(err => `- ${err}`), ""].join("\n")
+        : ""
+    const report = extraSection ? `${render(result)}\n${extraSection}` : render(result)
     const summary = env.GITHUB_STEP_SUMMARY
     if (summary) yield* Effect.sync(() => appendFileSync(summary, `${report}\n`, "utf8"))
     else yield* writeLine(report)
     const title = report.slice(3, report.indexOf("\n"))
-    yield* writeLine(`::${result.unexplained.length > 0 ? "error" : "notice"} title=Tests::${title.slice("Tests: ".length)}`)
+    const failed = result.unexplained.length > 0 || shardErrors.length > 0
+    yield* writeLine(`::${failed ? "error" : "notice"} title=Tests::${title.slice("Tests: ".length)}`)
     for (const each of result.unexplained) yield* writeLine(`missing: ${each.id}: ${each.reason}`)
-    return result.unexplained.length > 0 ? 1 : 0
+    for (const err of shardErrors) yield* writeLine(`shard error: ${err}`)
+    return failed ? 1 : 0
   })
 }
 

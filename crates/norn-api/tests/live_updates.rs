@@ -10,11 +10,13 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use hegel::generators as gs;
+use http::StatusCode;
 use norn_api::LocalActor;
 use norn_api::live::{
     CHANGES_PROTOCOL, Doorway, LiveCell, LiveReads, LiveSession, MAX_UNSIGNED, Outgoing, Question,
-    Reply, Rules, Written,
+    Reply, Rules, Written, closing,
 };
+use norn_api::refusal::{Refusal, codes};
 use serde_json::{Value, json};
 
 const PEOPLE: [&str; 3] = ["ana", "ben", "cara"];
@@ -85,6 +87,10 @@ fn person(question: &Question) -> usize {
 }
 
 impl LiveCell for Cell {
+    fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     fn now_ms(&self) -> u64 {
         self.0.borrow().seq
     }
@@ -201,13 +207,11 @@ fn apply(document: &mut Value, op: &Value) {
 }
 
 impl Screen {
-    fn open(person: usize) -> Self {
+    fn open(person: usize, cell: &dyn LiveCell) -> Self {
+        let actor = LocalActor::new(PEOPLE[person], vec![]);
         Self {
             person,
-            session: LiveSession::new(
-                Some(CHANGES_PROTOCOL),
-                Some(LocalActor::new(PEOPLE[person], vec![])),
-            ),
+            session: LiveSession::admitted(Some(CHANGES_PROTOCOL), Some(actor), cell).unwrap(),
             held: None,
             scope: None,
             at: 0,
@@ -367,13 +371,13 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
         }
         match action {
             7 => {
-                let mut screen = Screen::open(who);
+                let mut screen = Screen::open(who, &cell);
                 screen.subscribe(&cell, &reads, false);
                 screens.insert(slot, screen);
             }
             8 => {
                 if let Some(screen) = screens.get_mut(&slot) {
-                    let mut again = Screen::open(screen.person);
+                    let mut again = Screen::open(screen.person, &cell);
                     again.held = screen.held.take();
                     again.scope = screen.scope.take();
                     again.subscribe(&cell, &reads, true);
@@ -445,6 +449,10 @@ struct Busy {
 }
 
 impl LiveCell for Busy {
+    fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     fn now_ms(&self) -> u64 {
         self.cell.now_ms() + *self.waited.borrow()
     }
@@ -521,7 +529,7 @@ fn a_read_that_keeps_moving_sends_nothing_and_loses_no_change(tc: hegel::TestCas
         });
     }
     let reads = LiveReads::default();
-    let mut screen = Screen::open(0);
+    let mut screen = Screen::open(0, &busy);
     let ask = r#"{"type":"subscribe","id":"s","path":"/v1/objects/demo.Row?limit=50"}"#;
     let first = screen.session.receive(&reads, &busy, ask);
     busy.show(&mut screen, first);
@@ -563,7 +571,7 @@ fn a_writer_is_caught_up_only_with_every_own_change_shown(tc: hegel::TestCase) {
         readers: [0].into(),
     });
     let reads = LiveReads::default();
-    let mut screen = Screen::open(0);
+    let mut screen = Screen::open(0, &busy);
     screen.subscribe(&busy.cell, &reads, false);
     for _ in 0..tc.draw(crate::ints(1_usize, 6)) {
         let before = busy.cell.head();
@@ -610,7 +618,7 @@ fn a_screen_that_returns_during_a_moving_read_is_not_told_its_answer_is_current(
         readers: [0].into(),
     });
     let reads = LiveReads::default();
-    let mut screen = Screen::open(0);
+    let mut screen = Screen::open(0, &busy);
     screen.subscribe(&busy.cell, &reads, false);
     let held = screen.held.as_ref().unwrap().0.clone();
     {
@@ -620,7 +628,7 @@ fn a_screen_that_returns_during_a_moving_read_is_not_told_its_answer_is_current(
     }
     reads.committed(&busy, Some(PEOPLE[1]));
     *busy.moves.borrow_mut() = tc.draw(crate::ints(0_u32, 20));
-    screen.session = Screen::open(0).session;
+    screen.session = Screen::open(0, &busy).session;
     let ask = json!({
         "type": "subscribe", "id": "s", "path": "/v1/objects/demo.Row?limit=50", "since": held
     });
@@ -645,7 +653,7 @@ fn a_waiting_page_hears_so_at_every_pulse_and_again_when_it_is_current(tc: hegel
         readers: [0].into(),
     });
     let reads = LiveReads::default();
-    let mut screen = Screen::open(0);
+    let mut screen = Screen::open(0, &busy);
     screen.subscribe(&busy.cell, &reads, false);
     let mut missed_at = None;
     for _ in 0..tc.draw(crate::ints(1_usize, 16)) {
@@ -703,7 +711,7 @@ fn a_waiting_page_reads_less_the_longer_it_waits(tc: hegel::TestCase) {
     };
     let reads = LiveReads::default();
     let mut screens = (0..tc.draw(crate::ints(1_usize, 4)))
-        .map(|_| Screen::open(0))
+        .map(|_| Screen::open(0, &busy))
         .collect::<Vec<_>>();
     let ask = r#"{"type":"subscribe","id":"s","path":"/v1/objects/demo.Row?limit=50"}"#;
     for screen in &mut screens {
@@ -733,6 +741,10 @@ struct Refuses {
 }
 
 impl LiveCell for Refuses {
+    fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     fn now_ms(&self) -> u64 {
         self.cell.now_ms()
     }
@@ -771,7 +783,7 @@ fn only_a_read_that_moved_is_held_back(tc: hegel::TestCase) {
         moves: tc.draw(gs::booleans()),
     };
     let reads = LiveReads::default();
-    let mut screen = Screen::open(0);
+    let mut screen = Screen::open(0, &refuses);
     let ask = r#"{"type":"subscribe","id":"s","path":"/v1/objects/demo.Row?limit=50"}"#;
     let out = screen.session.receive(&reads, &refuses, ask);
     screen.take(&refuses.cell, out);
@@ -781,6 +793,97 @@ fn only_a_read_that_moved_is_held_back(tc: hegel::TestCase) {
         screen.held.map(|(_, status, _)| status),
         (!held_back).then_some(409)
     );
+}
+
+struct Door {
+    cell: Cell,
+    refuses: RefCell<Option<&'static str>>,
+}
+
+impl LiveCell for Door {
+    fn now_ms(&self) -> u64 {
+        self.cell.now_ms()
+    }
+
+    fn head(&self) -> u64 {
+        self.cell.head()
+    }
+
+    fn rules(&self) -> Rules {
+        self.cell.rules()
+    }
+
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
+        self.cell.written_after(seq)
+    }
+
+    fn ask(&self, question: &Question) -> Reply {
+        self.cell.ask(question)
+    }
+
+    fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
+        self.refuses.borrow().map_or(Ok(()), |code| {
+            Err(Refusal::new(StatusCode::FORBIDDEN, code, "", ""))
+        })
+    }
+}
+
+#[hegel::test(crate::hegel_cases(300))]
+fn a_page_stays_open_only_while_its_reader_is_admitted(tc: hegel::TestCase) {
+    const ANSWERS: [(Option<&str>, u16); 3] = [
+        (None, 0),
+        (Some(codes::NO_ACTIVE_ACCESS), 4401),
+        (Some("cell.unavailable"), 1013),
+    ];
+    let door = Door {
+        cell: Cell(RefCell::default(), RefCell::default()),
+        refuses: RefCell::default(),
+    };
+    let reads = LiveReads::default();
+    let answer = || ANSWERS[tc.draw(crate::ints(0_usize, 5)).saturating_sub(3)];
+    let actor = |roles: Vec<String>| Some(LocalActor::new(PEOPLE[0], roles));
+    let (refusal, code) = answer();
+    *door.refuses.borrow_mut() = refusal;
+    let mut session = match LiveSession::admitted(Some(CHANGES_PROTOCOL), actor(vec![]), &door) {
+        Ok(session) => session,
+        Err(told) => {
+            assert_eq!(Some(told.code.as_str()), refusal);
+            assert_eq!(closing(&told).0, code);
+            return;
+        }
+    };
+    assert_eq!(refusal, None);
+    if tc.draw(gs::booleans()) {
+        let ask = r#"{"type":"subscribe","id":"s","path":"/v1/objects/demo.Row?limit=50"}"#;
+        assert_eq!(session.receive(&reads, &door, ask).len(), 2);
+    }
+    for step in 0..tc.draw(crate::ints(1_usize, 8)) {
+        if tc.draw(gs::booleans()) {
+            door.cell.0.borrow_mut().seq += 1;
+            reads.committed(&door, None);
+        }
+        let (refusal, code) = answer();
+        *door.refuses.borrow_mut() = refusal;
+        let turn = tc.draw(crate::ints(0_u8, 4));
+        let out = match turn {
+            0 => session.refresh_likely(&reads, &door),
+            1 => session.refresh(&reads, &door),
+            2 => session.pulse(&reads, &door),
+            3 => session.hold(&reads, &door, actor(vec![format!("role-{step}")])),
+            _ => session.renew(&reads, &door, actor(vec![format!("role-{step}")])),
+        };
+        let closed = |sent: &Outgoing| match sent {
+            Outgoing::Close { code, .. } => Some(*code),
+            Outgoing::Message(_) | Outgoing::Renew { .. } => None,
+        };
+        if refusal.is_none() {
+            assert!(out.iter().all(|sent| closed(sent).is_none()), "{out:?}");
+            continue;
+        }
+        assert_eq!(out.first().and_then(closed), Some(code), "{turn}: {out:?}");
+        assert!(out.iter().all(|sent| closed(sent).is_some()), "{out:?}");
+        return;
+    }
 }
 
 #[hegel::test(crate::hegel_cases(200))]
@@ -810,9 +913,10 @@ fn a_read_that_asks_for_marks_is_not_followed(tc: hegel::TestCase) {
         let ask = json!({
             "type": "subscribe", "id": "s", "path": format!("/v1/objects/{path}?{query}"),
         });
-        let out = Screen::open(0)
-            .session
-            .receive(&LiveReads::default(), &cell, &ask.to_string());
+        let out =
+            Screen::open(0, &cell)
+                .session
+                .receive(&LiveReads::default(), &cell, &ask.to_string());
         let codes: Vec<Value> = out
             .into_iter()
             .map(|sent| match sent {

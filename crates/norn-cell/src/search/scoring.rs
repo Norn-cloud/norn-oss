@@ -9,6 +9,7 @@ use super::types::{
     EmbeddingPin, FilterPredicate, SearchError, SearchHit, SearchMode, SearchQuery, VectorMetric,
     VisibilitySet,
 };
+use super::visibility_core::scan_complete;
 use super::visibility_core::{Access, DocumentBinding, include_bound_document};
 
 pub const BM25_K1: f64 = 1.2;
@@ -391,15 +392,12 @@ impl Bm25WandPlanner {
     }
 
     fn can_prune(&self, upper_bound: f64) -> bool {
-        if self.top_k == 0 {
-            return true;
-        }
-        if self.top_hits.len() < self.top_k {
-            return false;
-        }
-        self.top_hits
-            .last()
-            .is_some_and(|lowest_top| upper_bound < lowest_top.score)
+        scan_complete(
+            self.top_k,
+            self.top_hits.len(),
+            upper_bound.to_bits(),
+            self.top_hits.last().map(|lowest| lowest.score.to_bits()),
+        )
     }
 
     fn score_candidate(&self, candidate: &CandidateDocPlan) -> f64 {

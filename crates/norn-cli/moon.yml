@@ -5,6 +5,7 @@ dependsOn:
   - norn-authoring
   - wasm
   - norn-ir
+  - norn-pack-lock
 project:
   devDependsOn:
     - norn-testkit

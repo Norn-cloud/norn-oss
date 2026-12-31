@@ -7,7 +7,8 @@ use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
     ActionSight, CellError, CompanionKey, GivenVersion, HostStore, Model, RecordSight,
-    RestoreError, RestoreReport, RestoreSights, SightGap, StoreOptions, WithoutSights,
+    RestoreError, RestoreReport, RestoreSights, RestoreTrial, SightGap, StoreOptions,
+    WithoutSights,
 };
 use norn_ir::RuntimeValue;
 use serde_json::json;
@@ -136,6 +137,7 @@ impl Place {
             &self.at(out),
             Some((&file, key)),
             VARIED,
+            None,
         )?;
         Ok(std::fs::read(file)?)
     }
@@ -149,6 +151,7 @@ impl Place {
         HostStore::restore_export_sync(
             &self.at(export),
             &self.at(target),
+            None,
             StoreOptions::default(),
             sights,
         )
@@ -168,12 +171,14 @@ fn round_trip(steps: &[Step], later: &[Step], flip: usize, bit: u8) -> Checked {
     append(&place.at("source"), steps, 1)?;
     append(&place.at("stranger"), steps, 1)?;
     let companion = place.backup("source", "export", &right)?;
-    let (_, manifest) = HostStore::backup_proven_prefix_sync(
+    let manifest = HostStore::backup_proven_prefix_sync(
         &place.at("source"),
         &place.at("plain"),
         None,
         VARIED,
-    )?;
+        None,
+    )?
+    .manifest;
     ensure(
         exported(&place.at("export"))? == exported(&place.at("plain"))?,
         "the export is the same with and without a companion",
@@ -215,6 +220,7 @@ fn round_trip(steps: &[Step], later: &[Step], flip: usize, bit: u8) -> Checked {
             &place.at("export"),
             Some((&file, &right)),
             VARIED,
+            None,
         );
         ensure(
             matches!(answer, Err(RestoreError::CompanionUnwritten(..)))
@@ -300,4 +306,198 @@ fn a_companion_restores_every_entry_or_is_refused(tc: TestCase) {
     let (flip, bit) = (draw(&tc, 0_usize..4_096), draw(&tc, 0_u32..8));
     let law = round_trip(&first, &later, flip, 1_u8.rotate_left(bit));
     assert!(law.is_ok(), "{law:?} for {first:?} then {later:?}");
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Damage {
+    Nothing,
+    ReceiptKey,
+    Gaps,
+    SightOfWrongType(u64),
+    SightWithBrokenText(u64),
+    SightWithoutCall(u64),
+    LostHistory(u64),
+    UnreadableHistory(u64),
+}
+
+impl Damage {
+    fn apply(self, path: &Path) -> Checked {
+        let (statement, at) = match self {
+            Self::Nothing => return Ok(()),
+            Self::ReceiptKey => (
+                r#"UPDATE "_norn_meta" SET "value"='zz' WHERE "key"='private:receipt-handle:v1'"#,
+                None,
+            ),
+            Self::Gaps => (
+                r#"INSERT INTO "_norn_meta" ("key","value") VALUES ('restore:action_sight_gaps','{')"#,
+                None,
+            ),
+            Self::SightOfWrongType(at) => (
+                r#"UPDATE "_norn_action_sight" SET "body"=x'00' WHERE "commit_seq"=?1"#,
+                Some(at),
+            ),
+            Self::SightWithBrokenText(at) => (
+                r#"UPDATE "_norn_action_sight" SET "body"=CAST(x'ff' AS TEXT) WHERE "commit_seq"=?1"#,
+                Some(at),
+            ),
+            Self::SightWithoutCall(at) => (
+                r#"UPDATE "_norn_action_sight" SET "call"='act/absent' WHERE "commit_seq"=?1"#,
+                Some(at),
+            ),
+            Self::LostHistory(at) => (
+                r#"DELETE FROM "_norn_export_journal" WHERE "commit_seq">=?1"#,
+                Some(at),
+            ),
+            Self::UnreadableHistory(at) => (
+                r#"UPDATE "_norn_export_journal" SET "record"='{' WHERE "commit_seq"=?1"#,
+                Some(at),
+            ),
+        };
+        let values = at
+            .map(|at| i64::try_from(at).map(SqlValue::Integer))
+            .transpose()?;
+        NativeEngine::open(path, StoreOptions::default())?.execute(statement, values.as_slice())?;
+        Ok(())
+    }
+
+    const fn sight(self) -> Option<u64> {
+        match self {
+            Self::SightOfWrongType(at)
+            | Self::SightWithBrokenText(at)
+            | Self::SightWithoutCall(at) => Some(at),
+            Self::Nothing
+            | Self::ReceiptKey
+            | Self::Gaps
+            | Self::LostHistory(_)
+            | Self::UnreadableHistory(_) => None,
+        }
+    }
+
+    const fn restorable(self, commits: u64, without: Option<WithoutSights>) -> u64 {
+        match self {
+            Self::Nothing => commits,
+            Self::Gaps
+            | Self::SightOfWrongType(_)
+            | Self::SightWithBrokenText(_)
+            | Self::SightWithoutCall(_)
+                if without.is_some() =>
+            {
+                commits
+            }
+            Self::ReceiptKey | Self::Gaps | Self::UnreadableHistory(_) => 0,
+            Self::SightOfWrongType(at)
+            | Self::SightWithBrokenText(at)
+            | Self::SightWithoutCall(at)
+            | Self::LostHistory(at) => at.saturating_sub(1),
+        }
+    }
+}
+
+fn receipt_key(path: &Path, fresh: fn(&mut [u8]) -> Result<(), CellError>) -> Checked<[u8; 32]> {
+    let store = HostStore::open(path, model()?, StoreOptions::default())?;
+    Ok(*store.receipt_handle_key(|bytes| fresh(bytes))?)
+}
+
+const FRESH: fn(&mut [u8]) -> Result<(), CellError> = |bytes| {
+    bytes.fill(9);
+    Ok(())
+};
+
+fn trial_agrees(commits: u64, damage: Damage, without: Option<WithoutSights>) -> Checked {
+    let place = Place(tempfile::tempdir()?);
+    let source = place.at("source");
+    let calls: Vec<_> = (1..=commits).map(|at| Step::Call(Some(at))).collect();
+    append(&source, &calls, 1)?;
+    let kept = receipt_key(&source, VARIED)?;
+    damage.apply(&source)?;
+
+    let scratch = place.at("scratch");
+    std::fs::create_dir(&scratch)?;
+    let tried = HostStore::diagnose_and_try_sync(&source, None, &scratch, without)
+        .map_err(RestoreError::from)
+        .and_then(|(_, tried)| tried);
+    ensure(
+        std::fs::read_dir(&scratch)?.count() == 0,
+        "a trial leaves nothing behind",
+    )?;
+    let restore = |name: &str, through| {
+        HostStore::restore_proven_prefix_sync(
+            &source,
+            &place.at(name),
+            &place.at(&format!("{name}-staging")),
+            through,
+            StoreOptions::default(),
+            without,
+        )
+    };
+    let last = damage.restorable(commits, without);
+    let works = tried.as_ref().is_ok_and(RestoreTrial::works);
+    ensure(
+        works == restore("whole", None).is_ok() && works == (last == commits),
+        "a trial works exactly when the restore does",
+    )?;
+    if works {
+        ensure(
+            receipt_key(&place.at("whole"), FRESH)? == kept,
+            "a restore from the cell file keeps the receipt key",
+        )?;
+    }
+    if let Some(at) = damage.sight().filter(|_| without.is_none()) {
+        let trial = tried?;
+        ensure(
+            trial.stopped.is_some_and(|stop| stop.commit == Some(at))
+                && trial.restorable_through == Some(last).filter(|last| *last > 0),
+            "a trial names the damaged commit and the last one before it",
+        )?;
+    }
+    for cut in 1..=commits {
+        ensure(
+            restore(&format!("cut-{cut}"), Some(cut)).is_ok() == (cut <= last),
+            "a cut restores exactly when the damage is after it",
+        )?;
+    }
+    if matches!(damage, Damage::ReceiptKey) {
+        let sealing = key(7)?;
+        let companion = place.backup("source", "export", &sealing)?;
+        place.restore("export", "from-export", Some(sealed(&companion, &sealing)))?;
+        ensure(
+            receipt_key(&place.at("from-export"), FRESH)? == [9; 32],
+            "a restore from a backup directory works without the key and gets a new one",
+        )?;
+    }
+    Ok(())
+}
+
+fn trials_agree(without: Option<WithoutSights>) -> Checked {
+    for commits in 1..=3 {
+        let placed = (1..=commits).flat_map(|at| {
+            [
+                Damage::SightOfWrongType(at),
+                Damage::SightWithBrokenText(at),
+                Damage::SightWithoutCall(at),
+                Damage::LostHistory(at),
+                Damage::UnreadableHistory(at),
+            ]
+        });
+        for damage in [Damage::Nothing, Damage::ReceiptKey, Damage::Gaps]
+            .into_iter()
+            .chain(placed)
+        {
+            trial_agrees(commits, damage, without)
+                .map_err(|error| format!("{error} for {damage:?} in {commits}"))?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tried_restore_agrees_with_the_restore_from_the_cell_file() {
+    let law = trials_agree(None);
+    assert!(law.is_ok(), "{law:?}");
+}
+
+#[test]
+fn a_tried_restore_without_version_records_agrees_with_that_restore() {
+    let law = trials_agree(Some(WithoutSights { restored_at: None }));
+    assert!(law.is_ok(), "{law:?}");
 }

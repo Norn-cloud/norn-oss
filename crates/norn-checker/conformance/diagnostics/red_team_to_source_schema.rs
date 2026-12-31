@@ -52,6 +52,9 @@ decls! {
     "sealing.overlay.tenant_namespace_required", T3, Error, "additive tenant customization requires a tenant namespace", "0.1.0";
     "sealing.runtime.capability_denied", T6, Error, "custom code receives no handle to sealed nodes unless an extension point grants capabilities", "0.1.0";
     "sealing.upgrade.monotonic_violation", T4, Error, "base upgrades cannot weaken or remove an existing seal without kernel migration authority", "0.1.0";
+    "setting.dates.never_in_force", T3, Warning, "a setting version ends on or before the day it starts, so any rule that reads the setting will refuse: {detail}", "0.2.0";
+    "setting.dates.overlap", T3, Warning, "two versions of a setting are in force on the same day, so any rule that reads the setting will refuse: {detail}", "0.2.0";
+    "setting.dates.unreadable", T3, Warning, "a setting's date can't be read, so any definition change that keeps it is refused: {detail}", "0.2.0";
     "setting.validation.invalid_payload", T2, Error, "SettingIR payload is invalid at {path}: {detail}", "0.1.0";
     "source_schema.validation.blank_value", T2, Error, "the value must not be blank", "0.1.0";
     "source_schema.validation.constraint_shape", T2, Error, "constraint {id}: {detail}", "0.1.0";

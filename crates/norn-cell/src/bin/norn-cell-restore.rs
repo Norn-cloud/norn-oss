@@ -59,6 +59,7 @@ fn run(args: &[String]) -> Result<Value, String> {
                 "diagnosis": diagnosis(&restored.diagnosis),
                 "restored": {
                     "commits": restored.report.ledger_head.commits,
+                    "commitsLeftOut": restored.report.left_out,
                     "ledgerSeq": restored.report.ledger_head.seq,
                     "ledgerHash": restored.report.ledger_head.hash,
                     "exportHead": restored.report.manifest.head_hash,

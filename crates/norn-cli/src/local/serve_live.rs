@@ -316,9 +316,9 @@ pub(super) fn complete_handshake(
     stream: &mut TcpStream,
     hub: &Arc<LiveHub>,
     (accept, protocol): (&str, Option<&str>),
-    person: Option<String>,
+    session: &LiveSession,
 ) -> Result<SocketPermit, HttpResponse> {
-    let Some(permit) = hub.try_acquire(person) else {
+    let Some(permit) = hub.try_acquire(session.person().map(str::to_owned)) else {
         return Err(synthetic_refusal(
             503,
             "live.too_many_readers",
@@ -357,7 +357,7 @@ pub(super) fn serve_live_socket(
     runtime: &LiveRuntime<'_>,
     stream: TcpStream,
     initial_bytes: Vec<u8>,
-    (caller, protocol): (LiveCaller, Option<&'static str>),
+    (caller, protocol, session): (LiveCaller, Option<&'static str>, LiveSession),
     permit: SocketPermit,
 ) {
     let _write_timeout = stream.set_write_timeout(Some(WRITE_TIMEOUT));
@@ -390,7 +390,7 @@ pub(super) fn serve_live_socket(
         } else {
             let mut socket = Socket {
                 runtime,
-                session: LiveSession::new(protocol, caller.actor.clone()),
+                session,
                 caller,
                 changes: protocol == Some(CHANGES_PROTOCOL),
             };

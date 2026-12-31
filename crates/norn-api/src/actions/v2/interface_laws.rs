@@ -5,6 +5,7 @@ use norn_cell_wasm::{
 };
 use norn_ir::ObjectTypeName;
 use norn_kernel::ActionCallRecord;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
 use super::SharedV2Pack;
@@ -72,7 +73,11 @@ fn documents(governed: bool) -> TestResult<Vec<Value>> {
 }
 
 fn pack(documents: &[Value]) -> Result<SharedV2Pack, String> {
-    SharedV2Pack::from_canonical_set(&json!(documents).to_string(), "receipt")?
+    let artifacts = || {
+        crate::kernel_set::retained_artifacts(&json!(documents).to_string())
+            .map(std::borrow::Cow::Owned)
+    };
+    SharedV2Pack::from_canonical_set(documents, "receipt", artifacts)?
         .ok_or_else(|| "pack".to_owned())
 }
 
@@ -174,4 +179,45 @@ fn the_browser_pack_decides_with_inherited_interface_laws() -> TestResult {
         }
     }
     Ok(())
+}
+
+fn keeps_ledger(field: &str, generated: bool) -> TestResult<bool> {
+    let mut documents = documents(false)?;
+    let mut edit = documents
+        .iter()
+        .find(|doc| doc.pointer("/payload/actionId").is_some())
+        .cloned()
+        .ok_or("action")?;
+    let id = format!("stock.bin.{field}.edit");
+    *edit.pointer_mut("/artifactId").ok_or("artifact")? = json!(format!("{id}.action"));
+    *edit.pointer_mut("/payload/actionId").ok_or("action id")? = json!(id);
+    let extension = edit
+        .pointer_mut("/payload/extensions/norn.v2~11.0.0")
+        .ok_or("extension")?;
+    *extension
+        .pointer_mut("/action/contract/actionId")
+        .ok_or("contract")? = json!(id);
+    if generated {
+        extension
+            .as_object_mut()
+            .ok_or("clauses")?
+            .insert("proseEdit".to_owned(), json!(field));
+    }
+    documents.push(edit);
+    let ledger = r#""declassify":{"ledgerCategory":"stock"}"#;
+    Ok(pack(&documents)?
+        .definitions_template
+        .prefix
+        .contains(ledger))
+}
+
+#[test]
+fn a_generated_edit_stays_in_the_ledger_of_its_record_type() {
+    norn_testkit::assert_hegel(24, |tc| {
+        let field = tc.draw(gs::from_regex("[a-z]{1,12}").fullmatch(true));
+        for generated in [true, false] {
+            let kept = keeps_ledger(&field, generated).map_err(|error| error.to_string());
+            assert_eq!(kept, Ok(generated), "{field}");
+        }
+    });
 }

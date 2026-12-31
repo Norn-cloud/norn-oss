@@ -54,7 +54,7 @@ fn principal_admission_binds_identity_and_rejects_reserved_claims() {
 
 const PROJECTED: &str = include_str!("../tests/fixtures/order.cedarschema");
 const ORDER_ACCESS: &str = include_str!("../tests/fixtures/order_access.json");
-const MARKING_SCHEMA: &str = r#"
+pub(crate) const MARKING_SCHEMA: &str = r#"
 namespace norn {
   entity Marking = { scope: Norn::Scope, id: String };
 }
@@ -180,10 +180,11 @@ fn decide(policies: &ValidatedPolicySet, patch: &Value) -> Decision {
         .expect("context conforms to the schema");
     let alice = uid(r#"Norn::Actor::"alice""#);
     let so1 = uid(r#"commerce::SalesOrder::"so1""#);
+    let applicable = policies.applicable(so1.type_name());
     let request = Request::new(alice, action, so1, context, Some(schema))
         .expect("request conforms to the schema");
     Authorizer::new()
-        .is_authorized(&request, policies.cedar_policies(), &entities)
+        .is_authorized(&request, applicable, &entities)
         .decision()
 }
 

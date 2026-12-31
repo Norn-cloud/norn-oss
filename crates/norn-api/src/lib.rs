@@ -4,6 +4,7 @@ pub mod authz;
 pub mod cell_definitions;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod cell_restore;
+pub mod change_lock;
 pub mod clock;
 pub mod contracts;
 pub mod declared_reads;
@@ -37,7 +38,6 @@ pub mod openapi;
 pub mod pack_registry;
 pub mod policy;
 pub mod principal;
-pub mod principal_member;
 pub mod privacy;
 pub mod provision;
 pub mod refusal;

@@ -78,8 +78,6 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       }
     })
 
-    yield* ensureDir(join(replayRoot, "crates/norn-ui-checker/src"))
-
     const codes = [
       "invalid_contract",
       "missing_provider",
@@ -322,6 +320,49 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
     }
     yield* writeFileText(commentProbe, '#[doc = "CLI help"]\n#[derive(clap::Args)] struct Args {}\nconst TEXT: &str = r#"// /*"#;')
     yield* checkRule("source-comments", "source-comment", 0)
+
+    const dockerProbe = join(replayRoot, "Dockerfile.probe")
+    yield* writeFileText(dockerProbe, "FROM scratch\n  # comment\n")
+    yield* checkRule("source-comments", "source-comment", 1)
+    yield* writeFileText(dockerProbe, "FROM scratch\n")
+    yield* checkRule("source-comments", "source-comment", 0)
+
+    const leanProbe = join(replayRoot, "tests/model_probe.lean")
+    yield* writeFileText(leanProbe, "def s := \"-- ok\"\ndef x := 1 -- comment\n")
+    yield* checkRule("source-comments", "source-comment", 1)
+    yield* writeFileText(leanProbe, "def s := \"-- ok\"\n/- outer /- inner -/ -/\n")
+    yield* checkRule("source-comments", "source-comment", 1)
+    yield* writeFileText(leanProbe, "def s := \"-- ok\"\ndef x := 1\n")
+    yield* checkRule("source-comments", "source-comment", 0)
+
+    const quintProbe = join(replayRoot, "tests/model_probe.qnt")
+    yield* writeFileText(quintProbe, "val s = \"// ok\"\nval x = 1 // comment\n")
+    yield* checkRule("source-comments", "source-comment", 1)
+    yield* writeFileText(quintProbe, "val s = \"// ok\"\nval x = 1\n")
+    yield* checkRule("source-comments", "source-comment", 0)
+
+    const spockProbe = join(replayRoot, "tests/model_probe.spock")
+    yield* writeFileText(spockProbe, "/* outer /* inner */ */\n")
+    yield* checkRule("source-comments", "source-comment", 1)
+    yield* writeFileText(spockProbe, "const s = \"/* ok */\"\n")
+    yield* checkRule("source-comments", "source-comment", 0)
+
+    const rivetDir = join(replayRoot, "crates/norn-cell-rivet/src")
+    yield* ensureDir(rivetDir)
+    const rivetRoot = join(rivetDir, "lib.rs")
+    yield* writeFileText(rivetRoot, "pub mod probe;\n")
+    yield* checkRule("source-comments", "rivet-doc", 1)
+    yield* writeFileText(rivetRoot, '#![doc = module_path!()]\n\n#[doc = "`pub mod probe`"]\npub mod probe;\n')
+    yield* checkRule("source-comments", "rivet-doc", 0)
+
+    const rivetProbe = join(rivetDir, "probe.rs")
+    yield* writeFileText(rivetProbe, "pub fn ping() -> Result<(), ()> {\n    Ok(())\n}\n")
+    yield* checkRule("source-comments", "rivet-doc", 1)
+    yield* writeFileText(
+      rivetProbe,
+      '#[doc = "`pub fn ping() -> Result<(), ()>`\\n\\n# Errors\\n\\n`Result<(), ()>`"]\npub fn ping() -> Result<(), ()> {\n    Ok(())\n}\n',
+    )
+    yield* checkRule("source-comments", "rivet-doc", 0)
 
     for (const [change, expected] of [
       [{ aliases: [] }, 1],
@@ -570,7 +611,7 @@ export function runGuardSuite(argv: readonly string[]): Effect.Effect<number, Ap
                 const code = yield* runInherit([nornGuard, ...args], { cwd, env })
                 if (code !== 0) return code
               }
-              return 0
+              return yield* runInherit(["bun", "scripts/ci/affected.ts", "check-cargo-features"], { cwd, env })
             }),
 
           dependencyPolicy: () =>

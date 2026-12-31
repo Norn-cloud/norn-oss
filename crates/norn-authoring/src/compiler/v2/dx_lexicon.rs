@@ -84,7 +84,7 @@ pub(super) fn lexicon(
         None => LexiconLayer::Base,
     };
     let required_locales = match record.get("requiredLocales") {
-        Some(node) => string_list(scope, node)?,
+        Some(node) => scope.strings(node)?,
         None => Vec::new(),
     };
     let default_review = match record.get("reviewStatus") {
@@ -92,7 +92,7 @@ pub(super) fn lexicon(
         None => None,
     };
     let needs_review = match record.get("needsReview") {
-        Some(node) => string_list(scope, node)?,
+        Some(node) => scope.strings(node)?,
         None => Vec::new(),
     };
     let mut entries = Vec::new();
@@ -485,14 +485,6 @@ fn parse_glossary_lock(scope: &Scope, item: P<Node>) -> Result<GlossaryLock, Com
         mode,
         case_sensitive,
     })
-}
-
-fn string_list(scope: &Scope, node: P<Node>) -> Result<Vec<String>, CompileError> {
-    scope
-        .list(node)?
-        .into_iter()
-        .map(|item| scope.string(item).map(str::to_owned))
-        .collect()
 }
 
 pub(super) fn lexicon_payload(lexicon: &LexiconDecl) -> Result<serde_json::Value, String> {

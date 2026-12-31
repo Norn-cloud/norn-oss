@@ -13,27 +13,13 @@ export type Cardinality = "one" | "optional" | "many" | "oneOrMore"
 export type { Consumption }
 
 /** Required fields: `kind`, `marking`, `spec`. */
-export interface Marked<S extends TypeSpec<unknown> | Collaborative<TypeSpec<unknown>>> {
+export interface Marked<S extends TypeSpec<unknown>> {
   readonly kind: "marked"
   readonly marking: string
   readonly spec: S
 }
 
-/** Optional fields: `driver`, `checkpointAction`, `presence`. */
-export interface CollaborativeOptions {
-  readonly driver?: "loro" | "yrs"
-  readonly checkpointAction?: QualifiedId
-  readonly presence?: boolean
-}
-
-/** Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. */
-export interface Collaborative<S extends TypeSpec<unknown> | Marked<TypeSpec<unknown>>> {
-  readonly kind: "collaborative"
-  readonly spec: S
-  readonly driver: "loro" | "yrs"
-  readonly checkpointAction: QualifiedId | null
-  readonly presence: boolean
-}
+export type ProseSpec<V extends string | null = string> = TypeSpec<V, "norn.prose">
 
 /** Required fields: `kind`, `target`, `cardinality`. */
 export interface LinkSpec<Target, C extends Cardinality = Cardinality> {
@@ -45,14 +31,12 @@ export interface LinkSpec<Target, C extends Cardinality = Cardinality> {
 type ValueOf<S> = S extends TypeSpec<infer V> ? V : never
 type Unwrapped<S> = S extends Marked<infer Inner>
   ? Unwrapped<Inner>
-  : S extends Collaborative<infer Inner>
-    ? Unwrapped<Inner>
-    : ValueOf<S>
+  : ValueOf<S>
 type Unmarked<S> = Unwrapped<S>
-type ValueSpec =
-  | TypeSpec<unknown>
-  | Marked<TypeSpec<unknown> | Collaborative<TypeSpec<unknown>>>
-  | Collaborative<TypeSpec<unknown> | Marked<TypeSpec<unknown>>>
+type ValueSpec = TypeSpec<unknown> | Marked<TypeSpec<unknown>>
+type IsProse<S> = S extends Marked<infer Inner> ? IsProse<Inner> : S extends LinkSpec<unknown> ? false : S extends TypeSpec<unknown, "norn.prose"> ? true : false
+type ProseKeys<Props> = { [K in keyof Props]: IsProse<Props[K]> extends true ? K : never }[keyof Props] & string
+type KeyableFields<Props> = Exclude<keyof Props & string, ProseKeys<Props>>
 type PropertySpecs = Readonly<Record<string, ValueSpec | LinkSpec<unknown>>>
 type LinkSpecs = Readonly<Record<string, LinkSpec<unknown>>>
 type ValueSpecs = Readonly<Record<string, ValueSpec>>
@@ -307,6 +291,14 @@ type KnownDecision<B, R> = OnlyFields<R, Decision<B>> & (R extends { readonly wr
   : unknown)
 
 type ActionRef = Pick<ActionDef, "kind" | "actionId"> | QualifiedId
+
+/** Required fields: `kind`, `objectType`, `field`. */
+export interface EditsRef {
+  readonly kind: "edits"
+  readonly objectType: string
+  readonly field: string | null
+}
+type GrantRef = ActionRef | EditsRef
 type Reference<In, B> = `input.${keyof In & string}` | `ids.${BindingName<B>}`
 
 /** Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. */
@@ -441,7 +433,7 @@ export interface AccessDef<Id extends string = string> {
   readonly kind: "access"
   readonly policyId: Id
   readonly roles: ReadonlyArray<string>
-  readonly grants: Readonly<Record<string, ReadonlyArray<Pick<ActionDef, "kind" | "actionId"> | QualifiedId>>>
+  readonly grants: Readonly<Record<string, ReadonlyArray<GrantRef>>>
   readonly reveal: Readonly<Record<string, ReadonlyArray<string>>>
   readonly declassify: Readonly<Record<string, ReadonlyArray<string>>>
   readonly abac: Abac | null
@@ -485,7 +477,7 @@ export interface Abac {
   readonly makerChecker?: ReadonlyArray<{ readonly action: ActionRef; readonly requesterField: string; readonly binding?: string }>
   readonly rules?: ReadonlyArray<
     { readonly roles: readonly [string, ...string[]]; readonly resource: Readonly<Record<string, string | PrincipalRef>> } & (
-      | { readonly actions: readonly [ActionRef, ...ActionRef[]]; readonly reads?: ObjectRef }
+      | { readonly actions: readonly [GrantRef, ...GrantRef[]]; readonly reads?: ObjectRef }
       | { readonly actions?: never; readonly reads: ObjectRef }
     )
   >
@@ -507,7 +499,26 @@ export interface NoOverlapDef<Id extends string = string, D = unknown> {
   readonly end: string
 }
 
-type TemporalKeys<D> = D extends ObjectDef<string, infer Props> ? { [K in keyof Props]: Unmarked<Props[K]> extends CalendarDate | string ? K : never }[keyof Props] & string : string
+type KeysHolding<D, V> = D extends ObjectDef<string, infer Props> ? { [K in KeyableFields<Props>]: Unmarked<Props[K]> extends V | null ? K : never }[KeyableFields<Props>] : string
+
+type StatusOf<D> = KeysHolding<D, string> | (D extends ObjectDef<string, PropertySpecs, LinkSpecs, infer State> ? [State] extends [never] ? never : "status" : never)
+
+/** Required fields: `kind`, `id`, `on`, `subject`, `status`, `active`, `from`, `until`, `timezone`, `keepers`, `withoutRecord`. */
+export interface MembershipDef<Id extends string = string, D = unknown> {
+  readonly kind: "membership"
+  readonly id: Id
+  readonly on: D
+  readonly subject: string
+  readonly status: string
+  readonly active: ReadonlyArray<string>
+  readonly from: string | null
+  readonly until: string | null
+  readonly timezone: string
+  readonly keepers: { readonly property: string; readonly anyOf: ReadonlyArray<string> }
+  readonly withoutRecord: ReadonlyArray<string>
+}
+
+type TemporalKeys<D> = D extends ObjectDef<string, infer Props> ? { [K in KeyableFields<Props>]: Unmarked<Props[K]> extends CalendarDate | string ? K : never }[KeyableFields<Props>] : string
 type NumericKeys<D> = D extends ObjectDef<string, infer Props> ? { [K in keyof Props]: Unmarked<Props[K]> extends number | Decimal ? K : never }[keyof Props] & string : string
 
 export type Pattern = { readonly pat: string; readonly args: ReadonlyArray<unknown> } | boolean | number | string
@@ -531,21 +542,10 @@ export const P = {
   range: <B extends number | `${number}`>(lo: B, hi: B): Pattern => pat("range", lo, hi),
 } as const
 
-export const marking = <S extends TypeSpec<unknown> | Collaborative<TypeSpec<unknown>>>(id: string, spec: S): Marked<S> => ({
+export const marking = <S extends TypeSpec<unknown>>(id: string, spec: S): Marked<S> => ({
   kind: "marked",
   marking: id,
   spec,
-})
-
-export const collaborative = <S extends TypeSpec<unknown> | Marked<TypeSpec<unknown>>>(
-  spec: S,
-  options?: CollaborativeOptions,
-): Collaborative<S> => ({
-  kind: "collaborative",
-  spec,
-  driver: options?.driver ?? "loro",
-  checkpointAction: options?.checkpointAction ?? null,
-  presence: options?.presence ?? true,
 })
 
 export const link = <const Target extends ObjectRef, const C extends Cardinality>(target: Target, cardinality: C): LinkSpec<Target, C> => ({
@@ -573,7 +573,10 @@ export const Define = {
     const Rows extends Collections = NoSpecs,
   >(
     domain: DomainDef<NS>,
-    spec: Presentation<NoInfer<DisplayKeys<Merged<BaseProps<Base>, Props>, State>>> & {
+    spec: Presentation<
+      NoInfer<DisplayKeys<Merged<BaseProps<Base>, Props>, State>>,
+      NoInfer<Exclude<DisplayKeys<Merged<BaseProps<Base>, Props>, State>, ProseKeys<Merged<BaseProps<Base>, Props>>>>
+    > & {
       readonly name: Name
       readonly conceptId?: ConceptId
       readonly extends?: Base
@@ -583,7 +586,7 @@ export const Define = {
       readonly links?: Links
       readonly lifecycle?: Lifecycle<State>
       readonly markings?: ReadonlyArray<string>
-      readonly unique?: ReadonlyArray<readonly [keyof Merged<BaseProps<Base>, Props> & string, ...(keyof Merged<BaseProps<Base>, Props> & string)[]]>
+      readonly unique?: ReadonlyArray<readonly [KeyableFields<Merged<BaseProps<Base>, Props>>, ...KeyableFields<Merged<BaseProps<Base>, Props>>[]]>
       readonly catalog?: Catalog<NoInfer<Merged<BaseProps<Base>, Props>>>
       readonly namingSeries?: NamingSeries
       readonly ownedRows?: Rows
@@ -714,12 +717,17 @@ export const Define = {
     unit: spec.unit ?? null,
     negative: spec.negative ?? false,
   }),
+  edits: <const D extends ObjectRef>(object: D, field?: NoInfer<ProseKeys<BaseProps<D>>>): EditsRef => ({
+    kind: "edits",
+    objectType: typeof object === "string" ? object : object.objectType,
+    field: field ?? null,
+  }),
   access: <const NS extends string, const Id extends string>(
     domain: DomainDef<NS>,
     spec: {
       readonly id: Id
       readonly roles?: readonly [string, ...string[]]
-      readonly grants?: Readonly<Record<string, ReadonlyArray<Pick<ActionDef, "kind" | "actionId"> | QualifiedId>>>
+      readonly grants?: Readonly<Record<string, ReadonlyArray<GrantRef>>>
       readonly reveal?: Readonly<Record<string, ReadonlyArray<string>>>
       readonly declassify?: Readonly<Record<string, ReadonlyArray<string>>>
       readonly abac?: Abac
@@ -740,7 +748,7 @@ export const Define = {
     spec: {
       readonly id: Id
       readonly on: D
-      readonly partitionBy?: ReadonlyArray<(D extends ObjectDef<string, infer Props, infer Links> ? keyof Props | keyof Links : never) & string>
+      readonly partitionBy?: ReadonlyArray<(D extends ObjectDef<string, infer Props, infer Links> ? KeyableFields<Props> | keyof Links : never) & string>
       readonly start: TemporalKeys<D>
       readonly end: TemporalKeys<D>
     },
@@ -751,6 +759,33 @@ export const Define = {
     partitionBy: spec.partitionBy ?? [],
     start: spec.start,
     end: spec.end,
+  }),
+  membership: <const NS extends string, const Id extends string, const D extends ObjectDef>(
+    domain: DomainDef<NS>,
+    spec: {
+      readonly id: Id
+      readonly on: D
+      readonly subject: KeysHolding<D, string>
+      readonly status: StatusOf<D>
+      readonly active: readonly [string, ...string[]]
+      readonly from?: KeysHolding<D, CalendarDate>
+      readonly until?: KeysHolding<D, CalendarDate>
+      readonly timezone: string
+      readonly keepers: { readonly property: KeysHolding<D, string>; readonly anyOf: readonly [string, ...string[]] }
+      readonly withoutRecord?: ReadonlyArray<string>
+    },
+  ): MembershipDef<`${NS}.${Id}`, D> => ({
+    kind: "membership",
+    id: `${domain.namespace}.${spec.id}`,
+    on: spec.on,
+    subject: spec.subject,
+    status: spec.status,
+    active: spec.active,
+    from: spec.from ?? null,
+    until: spec.until ?? null,
+    timezone: spec.timezone,
+    keepers: spec.keepers,
+    withoutRecord: spec.withoutRecord ?? [],
   }),
   refuseIf: <const R extends RefusalDef>(
     when: Operand<boolean>,

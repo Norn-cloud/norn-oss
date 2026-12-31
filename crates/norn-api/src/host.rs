@@ -1,5 +1,11 @@
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod admission_law;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod callers_law;
 mod definition_cache;
+mod door;
 use definition_cache::{CachedCatalog, CachedViewResults, CachedViews};
+pub(crate) use door::{Admission, SavedCallers};
 mod install_backfill;
 mod pack_seal;
 mod reads;
@@ -41,6 +47,7 @@ pub struct DevHost<E: SqlEngine> {
     view_results: Mutex<CachedViewResults>,
     compiled_pack: RwLock<Option<Arc<crate::pack_registry::CompiledPack>>>,
     scenario: bool,
+    door: door::Door,
     pub(crate) timers: crate::timer_service::TimerPolicy,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
@@ -172,6 +179,7 @@ impl<E: SqlEngine> DevHost<E> {
             .map(|source| Arc::new(ReadPool::new(source)));
         let authorizer: Arc<dyn Authorizer> = Arc::new(DenyAll);
         let mut cell = ActionCell::new(store, scope.key(), responder).map_err(Refusal::host)?;
+        let reached = cell.reached();
         bind_result_authz(&mut cell, &scope, &authorizer);
         Ok(Self {
             scope,
@@ -189,10 +197,17 @@ impl<E: SqlEngine> DevHost<E> {
             view_results: Mutex::new(CachedViewResults::default()),
             compiled_pack: RwLock::new(None),
             scenario,
+            door: door::Door::new(Arc::default(), reached),
             timers: crate::timer_service::TimerPolicy::default(),
             #[cfg(not(target_arch = "wasm32"))]
             hosted_v2: std::sync::Mutex::default(),
         })
+    }
+
+    #[must_use]
+    pub(crate) fn with_clock(mut self, clock: Arc<crate::clock::ManualClock>) -> Self {
+        self.door = self.door.with_clock(clock);
+        self
     }
 
     #[must_use]
@@ -329,7 +344,37 @@ impl<E: SqlEngine> DevHost<E> {
             .is_ok();
         matches && allowed
     }
-    pub(crate) fn cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
+    pub(crate) fn admit_request(&self) -> Result<(), Refusal> {
+        if let Some(answer) = self.admit_during_a_save() {
+            return answer;
+        }
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        let guard = self.cell.lock();
+        self.waiting.fetch_sub(1, Ordering::AcqRel);
+        let guard = guard.map_err(Refusal::host)?;
+        let cell = guard
+            .as_ref()
+            .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
+        self.door.admit_request(cell.owner())
+    }
+    fn admit_during_a_save(&self) -> Option<Result<(), Refusal>> {
+        if self.readers.is_none()
+            || !matches!(
+                self.cell.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
+        {
+            return None;
+        }
+        let answer = self
+            .reads()
+            .to_admit(|store| self.door.admit_request(store));
+        match answer {
+            Err(refusal) if refusal.code != crate::refusal::codes::NO_ACTIVE_ACCESS => None,
+            answer => Some(answer),
+        }
+    }
+    fn locked_cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
         self.waiting.fetch_add(1, Ordering::AcqRel);
         let guard = self.cell.lock();
         self.waiting.fetch_sub(1, Ordering::AcqRel);
@@ -340,7 +385,11 @@ impl<E: SqlEngine> DevHost<E> {
         Refusal::check_scrub(cell.owner().scrub_status())?;
         Ok(CellGuard(guard))
     }
-
+    pub(crate) fn cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
+        let cell = self.locked_cell()?;
+        self.door.admit(cell.owner())?;
+        Ok(cell)
+    }
     pub fn ingest(
         &self,
         rows: &[(
@@ -558,6 +607,7 @@ impl<E: SqlEngine> DevHost<E> {
         let cell = slot
             .as_mut()
             .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
+        self.door.admit(cell.owner())?;
         Ok(step(cell))
     }
 
@@ -587,40 +637,6 @@ impl<E: SqlEngine> DevHost<E> {
         {
             std::thread::yield_now();
         }
-    }
-
-    pub fn install_artifacts(
-        &self,
-        added: &[norn_ir::ArtifactEnvelope],
-        installed_at: u64,
-    ) -> Result<u64, String> {
-        let active = self
-            .active_definitions()
-            .map_err(|r| r.message)?
-            .ok_or("the cell has no definitions to extend")?;
-        let admitted = crate::kernel_set::admit_over(
-            &active.canonical_set,
-            active.admission_receipt.as_deref(),
-            added,
-        )
-        .map_err(|refusal| match refusal {
-            crate::kernel_set::KernelRefusal::Refused(findings) => findings
-                .iter()
-                .map(|f| format!("{}: {}", f.code, f.message))
-                .collect::<Vec<_>>()
-                .join("; "),
-            crate::kernel_set::KernelRefusal::Invalid(detail) => detail,
-        })?;
-        let installed = self
-            .install_definitions_with(
-                None,
-                admitted.into_install(installed_at.max(active.installed_at)),
-                Some(active.version),
-                |_| Ok(()),
-                &[],
-            )
-            .map_err(|r| format!("{}: {}", r.code, r.message))?;
-        Ok(installed.version)
     }
 
     pub fn serves_object_type(&self, name: &str) -> Result<bool, Refusal> {
@@ -672,13 +688,6 @@ impl<E: SqlEngine> DevHost<E> {
             .object_types()
             .map(|object_type| object_type.name.as_str().to_owned())
             .collect())
-    }
-
-    pub fn analytics_tables(&self) -> Result<Vec<norn_cell::analytics::TableSchema>, Refusal> {
-        self.cell()?
-            .owner()
-            .analytics_tables()
-            .map_err(Refusal::host)
     }
 
     pub fn retained_definition(
@@ -805,6 +814,7 @@ impl<E: SqlEngine> DevHost<E> {
         self.enforce_pack_seal(cell.owner(), &mut input, expected_version)?;
         self.timers.admit(&input.canonical_set)?;
         let candidate_model = model(&input.canonical_set, serves_actions(cell.owner().model()))?;
+        self.check_declaration(&cell, &candidate_model)?;
         let installed = if let Some(snapshot) = snapshot {
             cell.install_reviewed_definitions(candidate_model, &input, expected_version, snapshot)
         } else if riding.is_empty() {
@@ -816,6 +826,65 @@ impl<E: SqlEngine> DevHost<E> {
         self.model_changed(&cell);
         self.accepted_sets.forget_other_than(&installed);
         Ok(installed)
+    }
+
+    pub(crate) fn open_for(
+        &self,
+        entry: (&str, &str, &str),
+    ) -> Result<norn_cell::EmergencyAccess, Refusal> {
+        let mut cell = self.cell()?;
+        self.door.open_for(&mut cell, entry)
+    }
+
+    pub(crate) fn admit_declaration(
+        &self,
+        cell: &ActionCell<E>,
+        candidate: &Model,
+        saved: &SavedCallers,
+    ) -> Result<door::Losing, Refusal> {
+        self.check_declaration(cell, candidate)?;
+        self.door.losing_access(self, cell, candidate, saved)
+    }
+
+    pub(crate) fn cell_with_callers(
+        &self,
+        candidate: Option<&Model>,
+        a_turn: u32,
+    ) -> Result<(CellGuard<'_, E>, SavedCallers), Refusal> {
+        let mut cell = self.cell()?;
+        let mut saved = SavedCallers::default();
+        let named = candidate.map(|candidate| door::names_callers(self, &cell, candidate));
+        if !matches!(named, Some(Ok(Some(_)))) {
+            return Ok((cell, saved));
+        }
+        let (mut turns, mut failures) = (None, 0_u8);
+        loop {
+            drop(cell);
+            self.let_waiting_requests_in();
+            cell = self.cell()?;
+            let actors = (norn_kernel::ACTION_CALL_TYPE, "actor");
+            let left = cell
+                .owner()
+                .read_held_texts(actors, &mut saved.held, a_turn);
+            let caught_up = saved.all;
+            saved.all = matches!(left, Ok(0));
+            if let Ok(left) = left {
+                let most = turns.get_or_insert_with(|| {
+                    let needed = left.div_ceil(u64::from(a_turn.max(1)));
+                    needed.saturating_mul(2).saturating_add(SPARE_TURNS)
+                });
+                *most = most.saturating_sub(1);
+            } else {
+                failures = failures.saturating_add(1);
+            }
+            if (caught_up && saved.all) || turns == Some(0) || failures == MOST_FAILURES {
+                return Ok((cell, saved));
+            }
+        }
+    }
+
+    fn check_declaration(&self, cell: &ActionCell<E>, candidate: &Model) -> Result<(), Refusal> {
+        self.door.admit_declaration(self, cell, candidate)
     }
 
     pub(crate) fn model_changed(&self, cell: &ActionCell<E>) {
@@ -846,6 +915,9 @@ impl<E: SqlEngine> DevHost<E> {
 pub const PAGE_ROWS: usize = 100;
 
 const YIELD_BOUND: std::time::Duration = std::time::Duration::from_millis(250);
+pub(crate) const CALLS_A_TURN: u32 = 10_000;
+const SPARE_TURNS: u64 = 16;
+const MOST_FAILURES: u8 = 3;
 
 #[must_use]
 pub fn page_count(

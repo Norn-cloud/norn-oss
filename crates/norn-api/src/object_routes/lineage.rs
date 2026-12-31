@@ -1,12 +1,16 @@
 use super::{
-    HostReader, MAIN_WORLD, ObjectAccess, ObjectRecord, ReadCapability, Refusal, ScopeQuery,
-    SqlEngine, collection, locked, not_found, permitted, row_readable,
+    HostReader, MAIN_WORLD, ObjectAccess, ObjectRecord, ReadCapability, Refusal,
+    RowVisibilityCache, ScopeQuery, SqlEngine, collection, locked, not_found, permitted,
 };
 use crate::host::{DevHost, Reads};
 use crate::privacy::MarkingCatalog;
 use norn_ir::RuntimeValue;
+use norn_kernel::action_commit::v2_exec::SavedInputPolicy;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
 use utoipa::ToSchema;
 
 const LIMIT: usize = 32;
@@ -111,7 +115,7 @@ pub(super) fn written_calls(receipt: &norn_cell::Receipt) -> usize {
         .count()
 }
 
-pub(super) fn recorded_calls<E: SqlEngine>(
+fn recorded_calls<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     row: &ObjectRecord,
     receipt: &norn_cell::Receipt,
@@ -140,7 +144,70 @@ pub(super) fn recorded_calls<E: SqlEngine>(
     Ok(calls)
 }
 
+type CommitCalls = (String, String, Rc<[ObjectRecord]>);
+
+pub(super) struct Settled<'a, E: SqlEngine> {
+    rows: RefCell<RowVisibilityCache<'a, E>>,
+    sources: RefCell<BTreeMap<String, bool>>,
+    calls: RefCell<Option<CommitCalls>>,
+}
+
+impl<'a, E: SqlEngine> Settled<'a, E> {
+    pub(super) fn new(host: &'a DevHost<E>, access: &'a dyn ObjectAccess, actor: &'a str) -> Self {
+        Self {
+            rows: RefCell::new(RowVisibilityCache::new(host, access, actor)),
+            sources: RefCell::default(),
+            calls: RefCell::default(),
+        }
+    }
+
+    fn readable(&self, row: &ObjectRecord) -> bool {
+        let mut rows = self.rows.borrow_mut();
+        if rows.decide(row) != (true, true) {
+            return false;
+        }
+        let asked = || {
+            permitted(
+                rows.host,
+                rows.access,
+                rows.actor,
+                row,
+                ReadCapability::Sources,
+            )
+        };
+        if !matches!(rows.by_type.get(&row.object_type), Some(Some(_))) {
+            return asked();
+        }
+        let mut sources = self.sources.borrow_mut();
+        if let Some(known) = sources.get(&row.object_type) {
+            return *known;
+        }
+        let allowed = asked();
+        sources.insert(row.object_type.clone(), allowed);
+        allowed
+    }
+
+    pub(super) fn calls(
+        &self,
+        reader: &HostReader<'_, E>,
+        row: &ObjectRecord,
+        receipt: &norn_cell::Receipt,
+    ) -> Result<Rc<[ObjectRecord]>, Refusal> {
+        let mut kept = self.calls.borrow_mut();
+        if let Some((at, scope, calls)) = kept.as_ref()
+            && *at == receipt.hash
+            && *scope == row.scope
+        {
+            return Ok(Rc::clone(calls));
+        }
+        let calls: Rc<[ObjectRecord]> = Rc::from(recorded_calls(reader, row, receipt)?);
+        *kept = Some((receipt.hash.clone(), row.scope.clone(), Rc::clone(&calls)));
+        Ok(calls)
+    }
+}
+
 fn reported_source<E: SqlEngine>(
+    settled: &Settled<'_, E>,
     reader: &HostReader<'_, E>,
     row: &ObjectRecord,
     receipt: &norn_cell::Receipt,
@@ -149,15 +216,16 @@ fn reported_source<E: SqlEngine>(
     if written_calls(receipt) != 1 {
         return Ok(None);
     }
-    let Some(call) = recorded_calls(reader, row, receipt)?.pop() else {
+    let calls = settled.calls(reader, row, receipt)?;
+    let Some(call) = calls.last() else {
         return Ok(None);
     };
-    let Some(source) = parse_source(row, &call) else {
+    let Some(source) = parse_source(row, call) else {
         return Ok(None);
     };
     let fields = source.fields.keys().map(String::as_str);
     let found = reader
-        .reported_markings(MAIN_WORLD, &call, row, fields)
+        .reported_markings(MAIN_WORLD, call, row, fields)
         .map_err(|_error| not_found())?;
     let readable: BTreeSet<String> = found
         .listed
@@ -259,11 +327,51 @@ pub(super) fn calendar_day(day: u64) -> Result<String, Refusal> {
     Ok(format!("{year:04}-{month:02}-{date:02}"))
 }
 
+#[derive(Default)]
+pub(super) struct ClosedOutcomes(RefCell<BTreeMap<u64, Option<Arc<SavedInputPolicy>>>>);
+
+impl ClosedOutcomes {
+    fn holds<E: SqlEngine>(
+        &self,
+        reader: &HostReader<'_, E>,
+        receipt: &norn_cell::Receipt,
+    ) -> Result<bool, Refusal> {
+        let calls: Vec<_> = receipt
+            .body
+            .written
+            .iter()
+            .filter(|write| write.object_type == norn_kernel::ACTION_CALL_TYPE)
+            .collect();
+        if calls.is_empty() {
+            return Ok(false);
+        }
+        let version = receipt.body.definitions_version;
+        let known = self.0.borrow().get(&version).cloned();
+        let policy = if let Some(policy) = known {
+            policy
+        } else {
+            let policy = reader
+                .saved_input_policy(version)
+                .map_err(|_error| not_found())?;
+            self.0.borrow_mut().insert(version, policy.clone());
+            policy
+        };
+        Ok(calls.iter().any(|call| match &policy {
+            Some(policy) => call
+                .key
+                .split_once('/')
+                .is_none_or(|(action, _key)| policy.closes_outcome(action)),
+            None => crate::actions::confidential::keeps_markings(reader, &call.key, call.version),
+        }))
+    }
+}
+
 struct Seen {
     values: BTreeMap<String, RuntimeValue>,
     changes: FieldChanges,
     source: Option<FoundSource>,
     hidden: BTreeSet<String>,
+    closed: bool,
 }
 
 struct Entry {
@@ -271,6 +379,7 @@ struct Entry {
     source: Option<FoundSource>,
     changed: BTreeMap<String, Option<u64>>,
     veiled: bool,
+    closed: bool,
 }
 
 struct Walk {
@@ -323,6 +432,7 @@ impl Walk {
                 source: seen.source,
                 changed: BTreeMap::new(),
                 veiled,
+                closed: seen.closed,
             });
         }
         self.held
@@ -370,9 +480,13 @@ impl Entry {
         let Self {
             mut changes,
             source,
-            changed,
+            mut changed,
             veiled,
+            closed,
         } = self;
+        if closed {
+            changed.clear();
+        }
         if !every && changed.is_empty() && (veiled || partial) {
             return None;
         }
@@ -398,7 +512,7 @@ pub(super) struct Trail {
 
 impl Trail {
     pub(super) fn new<E: SqlEngine>(
-        history: &History<'_, E>,
+        history: &History<'_, '_, E>,
         protected: &BTreeSet<String>,
         newest: u64,
         depth: u64,
@@ -425,7 +539,7 @@ impl Trail {
 
     pub(super) fn next<E: SqlEngine>(
         &mut self,
-        history: &History<'_, E>,
+        history: &History<'_, '_, E>,
         start: &mut Pin,
         until: u64,
     ) -> Result<Option<FieldChanges>, Refusal> {
@@ -446,25 +560,19 @@ impl Trail {
 
 pub(super) type Pin = Option<(u64, Option<(u64, u64)>)>;
 
-pub(super) struct History<'a, E: SqlEngine> {
+pub(super) struct History<'a, 's, E: SqlEngine> {
     pub(super) host: &'a Reads<'a, E>,
     pub(super) access: &'a dyn ObjectAccess,
-    pub(super) actor: &'a str,
+    pub(super) settled: &'a Settled<'s, E>,
     pub(super) current: &'a ObjectRecord,
     pub(super) revealed: &'a BTreeSet<String>,
     pub(super) audits: bool,
+    pub(super) closed: &'a ClosedOutcomes,
 }
 
-impl<E: SqlEngine> History<'_, E> {
+impl<E: SqlEngine> History<'_, '_, E> {
     pub(super) fn readable(&self, row: &ObjectRecord) -> bool {
-        row_readable(self.host, self.access, self.actor, row)
-            && permitted(
-                self.host,
-                self.access,
-                self.actor,
-                row,
-                ReadCapability::Sources,
-            )
+        self.settled.readable(row)
     }
 
     fn seen(&self, start: &mut Pin, version: u64, sources: bool) -> Result<Option<Seen>, Refusal> {
@@ -488,8 +596,9 @@ impl<E: SqlEngine> History<'_, E> {
                 return Ok(None);
             }
             let receipt = receipt.ok_or_else(not_found)?;
+            let closed = self.closed.holds(reader, &receipt)?;
             let source = if sources {
-                reported_source(reader, &row, &receipt, self.revealed)?
+                reported_source(self.settled, reader, &row, &receipt, self.revealed)?
             } else {
                 None
             };
@@ -503,21 +612,23 @@ impl<E: SqlEngine> History<'_, E> {
                 reported_source_hidden: false,
                 earlier: BTreeMap::new(),
             };
-            Ok(Some((row, changes, source, hidden)))
+            Ok(Some((row, changes, source, hidden, closed)))
         })?;
-        Ok(seen.and_then(|(row, changes, source, hidden)| {
+        Ok(seen.and_then(|(row, changes, source, hidden, closed)| {
             match hidden.filter(|_hidden| self.readable(&row)) {
                 Some(hidden) => Some(Seen {
                     values: row.values,
                     changes,
                     source,
                     hidden,
+                    closed,
                 }),
                 None => self.audits.then(|| Seen {
                     values: BTreeMap::new(),
                     changes,
                     source: None,
                     hidden: current.values.keys().cloned().collect(),
+                    closed,
                 }),
             }
         }))
@@ -617,13 +728,16 @@ pub fn get_object_lineage<E: SqlEngine>(
         let protected = withheld_fields(reader, &row, None, &revealed)?.ok_or_else(not_found)?;
         Ok((row, revealed, protected))
     })?;
+    let settled = Settled::new(host, access, &actor);
+    let closed = ClosedOutcomes::default();
     let history = History {
         host,
         access,
-        actor: &actor,
+        settled: &settled,
         current: &current,
         revealed: &revealed,
         audits: false,
+        closed: &closed,
     };
     if !history.readable(&current) {
         return Err(not_found());
@@ -662,6 +776,15 @@ mod tests {
         base: u64,
         every: bool,
     ) -> Vec<(u64, Vec<String>)> {
+        shown_beside(history, protected, (base, every), None)
+    }
+
+    fn shown_beside(
+        history: &[Version],
+        protected: &BTreeSet<String>,
+        (base, every): (u64, bool),
+        closed: Option<u64>,
+    ) -> Vec<(u64, Vec<String>)> {
         let current: BTreeMap<String, RuntimeValue> = NAMES
             .map(|name| (name.to_owned(), RuntimeValue::Null))
             .into();
@@ -693,6 +816,7 @@ mod tests {
                     .filter(|(_, (_, hidden))| *opaque || *hidden)
                     .map(|(name, _)| (*name).to_owned())
                     .collect(),
+                closed: closed == Some(version),
             };
             found.extend(walk.older(version, (every || !opaque).then_some(seen)));
         }
@@ -751,6 +875,40 @@ mod tests {
             let listed = found.iter().any(|(version, _)| *version == newest);
             assert_eq!(listed, compared);
             assert_eq!(found.last().unwrap().0, 1);
+        }
+    }
+
+    #[hegel::test(crate::hegel_cases(256))]
+    fn a_closed_result_is_listed_the_same_whatever_it_was(tc: hegel::TestCase) {
+        let value = || gs::integers::<i64>().min_value(0).max_value(2);
+        let version = norn_testkit::hegel::tuples!(value(), value());
+        let drawn: Vec<(i64, i64)> = tc.draw(gs::vecs(version).min_size(2).max_size(LIMIT));
+        let last = u64::try_from(drawn.len()).unwrap_or(2);
+        let closed = tc.draw(gs::integers::<u64>().min_value(2).max_value(last));
+        let base = tc.draw(gs::integers::<u64>().max_value(last.saturating_sub(1)));
+        let raised = |by: i64| -> Vec<Version> {
+            (1_u64..)
+                .zip(&drawn)
+                .map(|(version, (left, right))| {
+                    let added = if version >= closed { by } else { 0 };
+                    let left = left.saturating_add(added);
+                    (false, [(left, false), (*right, false)])
+                })
+                .collect()
+        };
+        for protected in [BTreeSet::new(), BTreeSet::from(["right".to_owned()])] {
+            for every in [false, true] {
+                let told = |by| shown_beside(&raised(by), &protected, (base, every), Some(closed));
+                let found = told(0);
+                assert_eq!(found, told(7), "{drawn:?}");
+                let mut others = shown(&raised(0), &protected, base, every);
+                others.retain(|(version, _)| *version != closed);
+                let (own, listed): (Vec<_>, Vec<_>) = found
+                    .into_iter()
+                    .partition(|(version, _)| *version == closed);
+                assert_eq!(listed, others, "{drawn:?}");
+                assert!(own.iter().all(|(_, names)| names.is_empty()), "{drawn:?}");
+            }
         }
     }
 

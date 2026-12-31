@@ -47,9 +47,6 @@ pub enum LakeStoreError {
     Json(#[from] serde_json::Error),
     #[error("object storage: {0}")]
     Storage(String),
-    #[cfg(feature = "native")]
-    #[error("cache io: {0}")]
-    Io(#[from] std::io::Error),
 }
 
 #[must_use]

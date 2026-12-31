@@ -131,7 +131,7 @@ fn validate_kind_payload(artifact: &ArtifactEnvelope, diagnostics: &mut Vec<Diag
     if matches!(artifact.payload, ArtifactPayload::Widget(_)) {
         diagnostics.push(invalid_diagnostic(
             WIDGET_RING1_REQUIRED,
-            "widget artifacts require Ring-1 norn-ui-checker validation and cannot be admitted by Ring-0 norn-checker alone",
+            "widget artifacts are not admitted by norn-checker",
             "payload",
             artifact_id,
         ));
@@ -166,6 +166,7 @@ const fn artifact_payload_validation_code(kind: &ArtifactKind) -> &'static str {
         ArtifactKind::DefinedConcept => "defined_concept.validation.invalid_payload",
         ArtifactKind::Labels => "labels.validation.invalid_payload",
         ArtifactKind::Model => "model.validation.invalid_payload",
+        ArtifactKind::Membership => "membership.validation.invalid_payload",
     }
 }
 

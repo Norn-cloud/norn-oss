@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::blob_store::{
-    BlobError, DisaggregatedBlobStore, DisposableByteCache, ObjectVersion, blob_store,
+    BlobError, BlockKey, DisaggregatedBlobStore, DisposableByteCache, ObjectVersion, blob_store,
     json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key, validate_blob_key,
     validate_safe_segment,
 };
@@ -190,12 +190,19 @@ impl SearchActorService {
         validate_safe_segment("environment_id", &scope.environment_id)
             .map_err(|err| SearchError::InvalidManifest(err.to_string()))?;
         let prefix = format!("search/{}/{}", scope.org_id, scope.environment_id);
+        let coordination = store.storage_scope(&prefix);
         Ok(Self {
-            coordination: store.storage_scope(&prefix),
+            cache: DisposableByteCache::scoped(
+                SEARCH_ACTOR,
+                &scope,
+                norn_cell::MAIN_WORLD,
+                Arc::clone(&coordination),
+                cache_max_bytes,
+            ),
+            coordination,
             store,
             scope,
             prefix,
-            cache: DisposableByteCache::new(cache_max_bytes),
             stats: Mutex::new(SearchServiceStats::default()),
         })
     }
@@ -735,10 +742,10 @@ impl SearchActorService {
         end: u64,
         expected_sha256: &str,
         label: &str,
-    ) -> Result<Vec<u8>, SearchError> {
+    ) -> Result<Arc<[u8]>, SearchError> {
         self.validate_segment_path(object_path)?;
-        let cache_key = format!("{object_path}@{start}..{end}:{expected_sha256}");
-        if let Some(cached) = self.cache.get_verified(&cache_key, expected_sha256) {
+        let cache_key = BlockKey::range(object_path, start, end, expected_sha256);
+        if let Some(cached) = self.cache.shared_verified(&cache_key) {
             self.record_cache_hit();
             return Ok(cached);
         }
@@ -758,7 +765,8 @@ impl SearchActorService {
                 actual,
             });
         }
-        self.cache.put(&cache_key, &bytes);
+        let bytes = Arc::<[u8]>::from(bytes);
+        self.cache.insert(cache_key, Arc::clone(&bytes));
         Ok(bytes)
     }
 

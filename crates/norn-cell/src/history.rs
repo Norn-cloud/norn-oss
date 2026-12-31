@@ -753,7 +753,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if stored == supplied {
             return true;
         }
-        let Ok(eff) = self.model().type_catalog().effective_object_values(
+        let Ok((eff, _)) = self.model().type_catalog().normalized_object_values(
             &norn_ir::ObjectTypeName(snapshot.object_type.clone()),
             supplied,
         ) else {

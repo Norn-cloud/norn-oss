@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use base64::Engine as _;
@@ -8,8 +8,9 @@ use norn_cell::export::EXPORT_FORMAT;
 use norn_cell::restore::HistoryDiagnosis;
 use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
 use norn_cell::{
-    CellError, CommitDecides, HostStore, ListedRecords, RestoreReport, RestoreSights,
-    SavedRecordsUnderLaws, SightGap, StoreOptions, WithoutSights,
+    AddedField, CellError, CommitDecides, DroppedMarking, HostStore, ListedRecords, PrefixBackup,
+    RestoreError, RestoreReport, RestoreSights, RestoreTrial, SavedRecordsUnderLaws, SightGap,
+    StoreDiagnosis, StoreOptions, WithoutSights,
 };
 use serde_json::{Value, json};
 
@@ -40,15 +41,67 @@ fn missing_json(gaps: &[SightGap]) -> Value {
         .collect()
 }
 
+fn added_fields_json(fields: &[AddedField]) -> Value {
+    fields
+        .iter()
+        .map(|added| {
+            json!({
+                "objectType": added.object_type,
+                "field": added.field,
+                "commit": added.commit,
+                "reason": added.reason.text(),
+            })
+        })
+        .collect()
+}
+
 fn restored_json(report: &RestoreReport) -> Value {
     json!({
         "commits": report.ledger_head.commits,
+        "commitsLeftOut": report.left_out,
         "ledgerSeq": report.ledger_head.seq,
         "ledgerHash": report.ledger_head.hash,
         "exportHead": report.manifest.head_hash,
         "fencedCommands": report.fenced_commands,
         "versionRecordsMissing": missing_json(&report.sight_gaps),
+        "addedFieldsNotCompared": added_fields_json(&report.not_compared),
     })
+}
+
+fn told_trial(tried: &Result<RestoreTrial, RestoreError>) -> (Value, bool) {
+    let told = match tried {
+        Ok(trial) => json!({
+            "works": trial.works(),
+            "headCommit": trial.head_commit,
+            "provenInFull": trial.proven_in_full,
+            "through": trial.through,
+            "restorableThrough": trial.restorable_through,
+            "addedFieldsRefused": added_fields_json(&trial.added_fields.refused),
+            "addedFieldsNotCompared": added_fields_json(&trial.added_fields.not_compared),
+            "stopped": trial.stopped.as_ref().map(|stop| json!({
+                "commit": stop.commit,
+                "reason": stop.reason,
+            })),
+        }),
+        Err(error) => json!({"unreadable": error.without_record_details()}),
+    };
+    (told, tried.as_ref().is_ok_and(RestoreTrial::works))
+}
+
+pub fn diagnose_and_try(
+    source: &Path,
+    scratch: &Path,
+    without_version_records: bool,
+) -> Result<(Value, bool), String> {
+    let (found, tried) = HostStore::diagnose_and_try_sync(
+        source,
+        crate::http_server::wall_clock_ms(),
+        scratch,
+        without_version_records.then(without_sights),
+    )
+    .map_err(|error| error.to_string())?;
+    let (told, works) = told_trial(&tried);
+    Ok((store_json(&found, &told), works))
 }
 
 fn listed(records: &ListedRecords) -> Value {
@@ -98,9 +151,26 @@ fn links_json(types: &BTreeMap<String, u64>) -> Value {
         .collect()
 }
 
+fn markings_json(found: &BTreeSet<DroppedMarking>) -> Value {
+    found
+        .iter()
+        .map(|lost| {
+            json!({
+                "objectType": lost.object_type,
+                "property": lost.property,
+                "marking": lost.marking,
+            })
+        })
+        .collect()
+}
+
 pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
-    let found = HostStore::diagnose_store(source, crate::http_server::wall_clock_ms())
-        .map_err(|error| error.to_string())?;
+    HostStore::diagnose_store(source, crate::http_server::wall_clock_ms())
+        .map(|found| store_json(&found, &Value::Null))
+        .map_err(|error| error.to_string())
+}
+
+fn store_json(found: &StoreDiagnosis, tried: &Value) -> Value {
     let missing = found
         .sight_gaps
         .as_ref()
@@ -108,6 +178,10 @@ pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
     let links = found.marked_links.as_ref().map_or_else(
         || json!({"unreadable": "only a part of the cell's history can be proven, so no links are counted"}),
         |links| links.as_ref().map_or_else(unreadable, links_json),
+    );
+    let markings = found.markings_to_state_again.as_ref().map_or_else(
+        || json!({"unreadable": "only a part of the cell's history can be proven, so no earlier markings are compared"}),
+        |markings| markings.as_ref().map_or_else(unreadable, markings_json),
     );
     let laws = found.laws.as_ref().map_or_else(
         || {
@@ -119,26 +193,34 @@ pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
         },
         |laws| laws.as_ref().map_or_else(unreadable, laws_json),
     );
-    Ok(json!({
+    json!({
         "format": "norn.cell.diagnosis/1",
         "savedRecordsUnderLaws": laws,
         "newlyMarkedWithLinks": links,
+        "markingsToStateAgain": markings,
         "cellExportFormat": EXPORT_FORMAT,
         "diagnosis": diagnosis_json(&found.history),
         "versionRecordsMissing": missing,
-    }))
+        "restoreTried": tried,
+    })
 }
 
 pub fn backup_cell(
     source: &Path,
     out_dir: &Path,
     companion: Option<(&Path, &CompanionKey)>,
-) -> Result<Value, String> {
-    let (diagnosis, manifest) = HostStore::backup_proven_prefix_sync(
+    scratch: Option<&Path>,
+) -> Result<(Value, bool), String> {
+    let PrefixBackup {
+        diagnosis,
+        manifest,
+        trial,
+    } = HostStore::backup_proven_prefix_sync(
         source,
         out_dir,
         companion,
         crate::actions::v2::entropy,
+        scratch,
     )
     .map_err(|error| error.to_string())?;
     let cell_id = match (
@@ -164,7 +246,8 @@ pub fn backup_cell(
         }
         (None, _) => None,
     };
-    Ok(json!({
+    let (tried, accepted) = trial.as_ref().map_or((Value::Null, true), told_trial);
+    let report = json!({
         "format": "norn.cell.backup/1",
         "cellExportFormat": EXPORT_FORMAT,
         "cellId": cell_id,
@@ -178,7 +261,9 @@ pub fn backup_cell(
             "modelHash": manifest.model_hash,
         },
         "versionRecordsIncluded": companion.is_some(),
-    }))
+        "restoreTried": tried,
+    });
+    Ok((report, accepted))
 }
 
 fn without_sights() -> WithoutSights {
@@ -224,6 +309,7 @@ pub enum ExportSights<'a> {
 pub fn restore_export(
     source: &Path,
     target: &Path,
+    through: Option<u64>,
     sights: ExportSights<'_>,
 ) -> Result<Value, String> {
     let sights = match sights {
@@ -231,8 +317,9 @@ pub fn restore_export(
         ExportSights::Companion { file, key } => Some(RestoreSights::Companion { file, key }),
         ExportSights::Without => Some(RestoreSights::Without(without_sights())),
     };
-    let report = HostStore::restore_export_sync(source, target, StoreOptions::default(), sights)
-        .map_err(|error| error.to_string())?;
+    let report =
+        HostStore::restore_export_sync(source, target, through, StoreOptions::default(), sights)
+            .map_err(|error| error.to_string())?;
     Ok(json!({
         "format": "norn.cell.restore/1",
         "cellExportFormat": EXPORT_FORMAT,

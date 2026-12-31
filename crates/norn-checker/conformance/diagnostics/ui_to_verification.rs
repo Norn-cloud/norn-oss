@@ -24,6 +24,7 @@ decls! {
     "v2.mc.deadlock", T3, Warning, "{type}: {object} can be stuck in non-terminal state {state} with no step that can ever move it: {trace}", "0.2.0";
     "v2.mc.law_violation", T3, Error, "{law}: modelled steps reach a state of {object} that violates it: {trace}", "0.2.0";
     "v2.mc.stranded_linear", T3, Error, "{type}: linear {object} can be left live with no step that can ever consume it: {trace}", "0.2.0";
+    "v2.prose.no_editor", T3, Warning, "{field}: a role that should edit this T.prose field has no grant for it, or lacks a right that the edit needs", "0.2.0";
     "verification.analysis.advisory", T3, Warning, "Static verification finding: {detail}", "0.2.0";
     "verification.analysis.refused", T3, Error, "A required verification pass could not complete: {detail}", "0.2.0";
     "verification.guard.ambiguous", T3, Warning, "Guards potentially overlap: {detail}", "0.2.0";

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use norn_cell::lake_store::manifest::{ReaderPinRegistry, sha256_hex};
@@ -592,76 +593,334 @@ pub struct ByteCacheStats {
     pub entry_count: u64,
 }
 
-#[derive(Debug)]
+const PROCESS_BYTES: u64 = 201_326_592;
+const TENANT_BYTES: u64 = 67_108_864;
+const ENTRY_OVERHEAD: u64 = 256;
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct ActorScope {
+    namespace: &'static str,
+    sub_scope: String,
+    backend: usize,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct BlockKey {
+    object: Box<str>,
+    range: Option<(u64, u64)>,
+    digest: Box<str>,
+}
+
+impl BlockKey {
+    pub(crate) fn range(object: &str, start: u64, end: u64, digest: &str) -> Self {
+        Self {
+            object: object.into(),
+            range: Some((start, end)),
+            digest: digest.into(),
+        }
+    }
+
+    fn whole(object: &str, digest: &str) -> Self {
+        Self {
+            object: object.into(),
+            range: None,
+            digest: digest.into(),
+        }
+    }
+}
+
 struct CachedBytes {
     bytes: Arc<[u8]>,
     size: u64,
     last_access: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct ByteCacheInner {
-    entries: BTreeMap<String, CachedBytes>,
-    lru_order: BTreeMap<u64, String>,
-    next_tick: u64,
+    views: usize,
+    hits: Arc<AtomicU64>,
+    entries: BTreeMap<Arc<BlockKey>, CachedBytes>,
+    lru: BTreeMap<u64, Arc<BlockKey>>,
     stats: ByteCacheStats,
 }
 
 impl ByteCacheInner {
-    fn tick(&mut self) -> u64 {
-        self.next_tick = self.next_tick.saturating_add(1);
-        self.next_tick
-    }
-
-    fn touch(&mut self, key: &str) {
-        let Some(old_tick) = self.entries.get(key).map(|entry| entry.last_access) else {
-            return;
-        };
-        let _removed = self.lru_order.remove(&old_tick);
-        let next = self.tick();
-        if let Some(entry) = self.entries.get_mut(key) {
-            entry.last_access = next;
-            let _prev = self.lru_order.insert(next, key.to_owned());
-        }
-    }
-
-    fn remove_entry(&mut self, key: &str) {
+    fn remove(&mut self, key: &BlockKey, retired: &mut Vec<Arc<[u8]>>) {
         if let Some(entry) = self.entries.remove(key) {
-            let _removed = self.lru_order.remove(&entry.last_access);
+            retired.push(entry.bytes);
+            self.lru.remove(&entry.last_access);
             self.stats.cached_bytes = self.stats.cached_bytes.saturating_sub(entry.size);
-            self.stats.entry_count = u64::try_from(self.entries.len()).unwrap_or(u64::MAX);
+            self.stats.entry_count = self.stats.entry_count.saturating_sub(1);
         }
     }
 
-    fn evict_to_fit(&mut self, incoming: u64, max_bytes: u64) {
-        while self.stats.cached_bytes.saturating_add(incoming) > max_bytes {
-            let Some((_tick, victim_key)) = self.lru_order.pop_first() else {
+    fn evict(&mut self, retired: &mut Vec<Arc<[u8]>>) -> bool {
+        let Some((_, key)) = self.lru.pop_first() else {
+            return false;
+        };
+        self.remove(&key, retired);
+        self.stats.evictions = self.stats.evictions.saturating_add(1);
+        true
+    }
+
+    fn lookup(&mut self, key: &BlockKey, tick: u64) -> Option<Arc<[u8]>> {
+        let Some(entry) = self.entries.get_mut(key) else {
+            self.stats.misses = self.stats.misses.saturating_add(1);
+            return None;
+        };
+        if let Some(owned) = self.lru.remove(&entry.last_access) {
+            self.lru.insert(tick, owned);
+        }
+        entry.last_access = tick;
+        Some(Arc::clone(&entry.bytes))
+    }
+}
+
+#[derive(Default)]
+struct TenantCache {
+    bytes: u64,
+    tick: u64,
+    actors: BTreeMap<ActorScope, ByteCacheInner>,
+}
+
+impl TenantCache {
+    fn update<T>(
+        &mut self,
+        scope: &ActorScope,
+        f: impl FnOnce(&mut ByteCacheInner) -> T,
+    ) -> Option<T> {
+        let actor = self.actors.get_mut(scope)?;
+        let before = actor.stats.cached_bytes;
+        let result = f(actor);
+        self.bytes = self
+            .bytes
+            .saturating_sub(before)
+            .saturating_add(actor.stats.cached_bytes);
+        Some(result)
+    }
+
+    fn evict_lru(&mut self, retired: &mut Vec<Arc<[u8]>>) -> bool {
+        let Some(victim) = self
+            .actors
+            .iter()
+            .filter_map(|(id, actor)| actor.lru.first_key_value().map(|(tick, _)| (*tick, id)))
+            .min()
+            .map(|(_, id)| id.clone())
+        else {
+            return false;
+        };
+        self.update(&victim, |actor| actor.evict(retired)) == Some(true)
+    }
+
+    fn insert(
+        &mut self,
+        scope: &ActorScope,
+        key: BlockKey,
+        entry: CachedBytes,
+        limit: u64,
+        available: u64,
+        retired: &mut Vec<Arc<[u8]>>,
+    ) {
+        self.update(scope, |actor| {
+            actor.remove(&key, retired);
+            while actor.stats.cached_bytes > limit.saturating_sub(entry.size)
+                && actor.evict(retired)
+            {}
+        });
+        while self.bytes > available.saturating_sub(entry.size) {
+            if !self.evict_lru(retired) {
+                retired.push(entry.bytes);
+                return;
+            }
+        }
+        self.update(scope, |actor| {
+            let key = Arc::new(key);
+            actor.stats.cached_bytes = actor.stats.cached_bytes.saturating_add(entry.size);
+            actor.stats.entry_count = actor.stats.entry_count.saturating_add(1);
+            actor.lru.insert(entry.last_access, Arc::clone(&key));
+            actor.entries.insert(key, entry);
+        });
+    }
+}
+
+#[derive(Default)]
+struct CachePool {
+    bytes: u64,
+    tenants: BTreeMap<(String, String), TenantCache>,
+}
+
+impl CachePool {
+    fn reclaim(&mut self, budget: u64, share: u64, retired: &mut Vec<Arc<[u8]>>) {
+        while self.bytes > budget {
+            let Some(donor) = self
+                .tenants
+                .values_mut()
+                .filter(|tenant| tenant.bytes > share)
+                .max_by_key(|tenant| tenant.bytes)
+            else {
                 break;
             };
-            if let Some(victim) = self.entries.remove(&victim_key) {
-                self.stats.cached_bytes = self.stats.cached_bytes.saturating_sub(victim.size);
-                self.stats.evictions = self.stats.evictions.saturating_add(1);
-                self.stats.entry_count = u64::try_from(self.entries.len()).unwrap_or(u64::MAX);
+            let before = donor.bytes;
+            if !donor.evict_lru(retired) {
+                break;
             }
+            self.bytes = self
+                .bytes
+                .saturating_sub(before.saturating_sub(donor.bytes));
         }
     }
 }
 
-#[derive(Debug)]
+struct SharedByteCache {
+    budget: u64,
+    quota: u64,
+    pool: Mutex<CachePool>,
+}
+
+impl SharedByteCache {
+    fn new(budget: u64, quota: u64) -> Self {
+        Self {
+            budget,
+            quota: quota.min(budget),
+            pool: Mutex::default(),
+        }
+    }
+
+    fn scoped(
+        self: &Arc<Self>,
+        namespace: &'static str,
+        scope: &norn_api::scope::CellScope,
+        sub_scope: &str,
+        backend: Arc<StorageScope>,
+        max_bytes: u64,
+    ) -> DisposableByteCache {
+        let actor = ActorScope {
+            namespace,
+            sub_scope: sub_scope.to_owned(),
+            backend: Arc::as_ptr(&backend).addr(),
+        };
+        let tenant = (scope.org_id.clone(), scope.environment_id.clone());
+        let max_bytes = max_bytes.min(self.quota);
+        let hits = if max_bytes == 0 {
+            Arc::default()
+        } else {
+            let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+            let bucket = pool
+                .tenants
+                .entry(tenant.clone())
+                .or_default()
+                .actors
+                .entry(actor.clone())
+                .or_default();
+            bucket.views = bucket.views.saturating_add(1);
+            Arc::clone(&bucket.hits)
+        };
+        DisposableByteCache {
+            shared: Arc::clone(self),
+            tenant,
+            actor,
+            _backend: backend,
+            hits,
+            max_bytes,
+        }
+    }
+}
+
+static BYTE_CACHE: OnceLock<Arc<SharedByteCache>> = OnceLock::new();
+
 #[doc = "`pub struct DisposableByteCache`"]
 pub struct DisposableByteCache {
+    shared: Arc<SharedByteCache>,
+    tenant: (String, String),
+    actor: ActorScope,
+    _backend: Arc<StorageScope>,
+    hits: Arc<AtomicU64>,
     max_bytes: u64,
-    inner: Mutex<ByteCacheInner>,
+}
+
+impl fmt::Debug for DisposableByteCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DisposableByteCache")
+            .field("max_bytes", &self.max_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for DisposableByteCache {
+    fn drop(&mut self) {
+        if self.max_bytes == 0 {
+            return;
+        }
+        let mut pool = self
+            .shared
+            .pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(tenant) = pool.tenants.get_mut(&self.tenant) else {
+            return;
+        };
+        let Some(bucket) = tenant.actors.get_mut(&self.actor) else {
+            return;
+        };
+        bucket.views = bucket.views.saturating_sub(1);
+        if bucket.views != 0 {
+            return;
+        }
+        let removed = bucket.stats.cached_bytes;
+        let retired = tenant.actors.remove(&self.actor);
+        tenant.bytes = tenant.bytes.saturating_sub(removed);
+        if tenant.actors.is_empty() {
+            pool.tenants.remove(&self.tenant);
+        }
+        pool.bytes = pool.bytes.saturating_sub(removed);
+        drop(pool);
+        drop(retired);
+    }
 }
 
 impl DisposableByteCache {
+    pub(crate) fn scoped(
+        namespace: &'static str,
+        scope: &norn_api::scope::CellScope,
+        sub_scope: &str,
+        backend: Arc<StorageScope>,
+        max_bytes: u64,
+    ) -> Self {
+        BYTE_CACHE
+            .get_or_init(|| Arc::new(SharedByteCache::new(PROCESS_BYTES, TENANT_BYTES)))
+            .scoped(namespace, scope, sub_scope, backend, max_bytes)
+    }
+
     #[must_use]
     #[doc = "`pub fn new(max_bytes: u64) -> Self`"]
     pub fn new(max_bytes: u64) -> Self {
-        Self {
+        Arc::new(SharedByteCache::new(max_bytes, max_bytes)).scoped(
+            "standalone",
+            &norn_api::scope::CellScope {
+                org_id: String::new(),
+                environment_id: String::new(),
+            },
+            "",
+            Arc::default(),
             max_bytes,
-            inner: Mutex::new(ByteCacheInner::default()),
+        )
+    }
+
+    fn with_tenant<T>(&self, f: impl FnOnce(&mut TenantCache) -> T) -> Option<T> {
+        if self.max_bytes == 0 {
+            return None;
         }
+        let mut pool = self
+            .shared
+            .pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let total = pool.bytes;
+        let tenant = pool.tenants.get_mut(&self.tenant)?;
+        let others = total.saturating_sub(tenant.bytes);
+        let result = f(tenant);
+        pool.bytes = others.saturating_add(tenant.bytes);
+        Some(result)
     }
 
     #[must_use]
@@ -673,32 +932,54 @@ impl DisposableByteCache {
     #[must_use]
     #[doc = "`pub fn stats(&self) -> ByteCacheStats`"]
     pub fn stats(&self) -> ByteCacheStats {
-        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.stats
+        self.with_tenant(|tenant| {
+            tenant.actors.get(&self.actor).map(|actor| ByteCacheStats {
+                hits: self.hits.load(Ordering::Relaxed),
+                ..actor.stats
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     #[must_use]
-    #[doc = "`pub fn get_verified(&self, key: &str, expected_sha256: &str) -> Option<Vec<u8>>`"]
-    pub fn get_verified(&self, key: &str, expected_sha256: &str) -> Option<Vec<u8>> {
-        self.shared_verified(key, expected_sha256)
-            .map(|bytes| bytes.to_vec())
+    #[doc = "`pub fn get_verified(&self, key: &str, expected_sha256: &str) -> Option<Arc<[u8]>>`"]
+    pub fn get_verified(&self, key: &str, expected_sha256: &str) -> Option<Arc<[u8]>> {
+        self.shared_verified(&BlockKey::whole(key, expected_sha256))
     }
 
-    pub(crate) fn shared_verified(&self, key: &str, expected_sha256: &str) -> Option<Arc<[u8]>> {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(bytes) = inner.entries.get(key).map(|entry| Arc::clone(&entry.bytes)) else {
-            inner.stats.misses = inner.stats.misses.saturating_add(1);
-            return None;
-        };
-        if sha256_hex(&bytes) != expected_sha256 {
-            inner.remove_entry(key);
-            inner.stats.corrupt_rejections = inner.stats.corrupt_rejections.saturating_add(1);
-            inner.stats.misses = inner.stats.misses.saturating_add(1);
-            return None;
+    pub(crate) fn shared_verified(&self, key: &BlockKey) -> Option<Arc<[u8]>> {
+        self.read_with_digest(key, sha256_hex)
+    }
+
+    fn read_with_digest(
+        &self,
+        key: &BlockKey,
+        digest: impl FnOnce(&[u8]) -> String,
+    ) -> Option<Arc<[u8]>> {
+        let bytes = self.with_tenant(|tenant| {
+            tenant.tick = tenant.tick.saturating_add(1);
+            tenant.actors.get_mut(&self.actor)?.lookup(key, tenant.tick)
+        })??;
+        if digest(&bytes) == key.digest.as_ref() {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Some(bytes);
         }
-        inner.touch(key);
-        inner.stats.hits = inner.stats.hits.saturating_add(1);
-        Some(bytes)
+        let mut retired = Vec::new();
+        self.with_tenant(|tenant| {
+            tenant.update(&self.actor, |actor| {
+                if actor
+                    .entries
+                    .get(key)
+                    .is_some_and(|entry| Arc::ptr_eq(&bytes, &entry.bytes))
+                {
+                    actor.remove(key, &mut retired);
+                }
+                actor.stats.corrupt_rejections = actor.stats.corrupt_rejections.saturating_add(1);
+                actor.stats.misses = actor.stats.misses.saturating_add(1);
+            })
+        });
+        None
     }
 
     #[doc = "`pub fn put_verified(&self, key: &str, expected_sha256: &str, bytes: &[u8]) -> Result<(), BlobError>`\n\n# Errors\n\n`Result<(), BlobError>`"]
@@ -708,54 +989,124 @@ impl DisposableByteCache {
         expected_sha256: &str,
         bytes: &[u8],
     ) -> Result<(), BlobError> {
-        let actual = sha256_hex(bytes);
-        if actual != expected_sha256 {
+        self.put_block_verified(BlockKey::whole(key, expected_sha256), bytes)
+    }
+
+    pub(crate) fn put_block_verified(&self, key: BlockKey, bytes: &[u8]) -> Result<(), BlobError> {
+        if sha256_hex(bytes) != key.digest.as_ref() {
             return Err(BlobError::Internal(format!(
-                "cache insert digest mismatch for `{key}`: expected `{expected_sha256}`, got `{actual}`"
+                "cache insert digest mismatch for `{}`",
+                key.object
             )));
         }
-        self.put(key, bytes);
+        if u64::try_from(bytes.len()).is_ok_and(|size| size < self.max_bytes) {
+            self.insert(key, Arc::from(bytes));
+        }
         Ok(())
     }
 
     #[doc = "`pub fn put(&self, key: &str, bytes: &[u8])`"]
     pub fn put(&self, key: &str, bytes: &[u8]) {
-        let Ok(size) = u64::try_from(bytes.len()) else {
-            return;
-        };
-        if self.max_bytes == 0 || size > self.max_bytes {
+        if u64::try_from(bytes.len()).is_ok_and(|size| size < self.max_bytes) {
+            self.insert(BlockKey::whole(key, &sha256_hex(bytes)), Arc::from(bytes));
+        }
+    }
+
+    pub(crate) fn insert(&self, key: BlockKey, bytes: Arc<[u8]>) {
+        let size = [
+            self.tenant.0.len(),
+            self.tenant.1.len(),
+            self.actor.namespace.len(),
+            self.actor.sub_scope.len(),
+            key.object.len(),
+            key.digest.len(),
+            bytes.len(),
+        ]
+        .into_iter()
+        .fold(ENTRY_OVERHEAD, |acc, n| {
+            acc.saturating_add(u64::try_from(n).unwrap_or(u64::MAX))
+        });
+        if size > self.max_bytes {
             return;
         }
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.remove_entry(key);
-        inner.evict_to_fit(size, self.max_bytes);
-        let tick = inner.tick();
-        inner.entries.insert(
-            key.to_owned(),
-            CachedBytes {
-                bytes: Arc::from(bytes),
-                size,
-                last_access: tick,
-            },
+        let mut retired = Vec::new();
+        let mut pool = self
+            .shared
+            .pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let active = u64::try_from(pool.tenants.len()).unwrap_or(u64::MAX);
+        let share = self
+            .shared
+            .budget
+            .checked_div(active)
+            .unwrap_or_default()
+            .min(self.shared.quota);
+        let total = pool.bytes;
+        let Some(tenant) = pool.tenants.get_mut(&self.tenant) else {
+            return;
+        };
+        let others = total.saturating_sub(tenant.bytes);
+        let available = self
+            .shared
+            .budget
+            .saturating_sub(others)
+            .max(share)
+            .min(self.shared.quota);
+        if size > available {
+            return;
+        }
+        tenant.tick = tenant.tick.saturating_add(1);
+        let entry = CachedBytes {
+            bytes,
+            size,
+            last_access: tenant.tick,
+        };
+        tenant.insert(
+            &self.actor,
+            key,
+            entry,
+            self.max_bytes,
+            available,
+            &mut retired,
         );
-        let _prev = inner.lru_order.insert(tick, key.to_owned());
-        inner.stats.cached_bytes = inner.stats.cached_bytes.saturating_add(size);
-        inner.stats.entry_count = u64::try_from(inner.entries.len()).unwrap_or(u64::MAX);
+        pool.bytes = others.saturating_add(tenant.bytes);
+        pool.reclaim(self.shared.budget, share, &mut retired);
+        drop(pool);
+        drop(retired);
     }
 
     #[doc = "`pub fn wipe(&self)`"]
     pub fn wipe(&self) {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.entries.clear();
-        inner.lru_order.clear();
-        inner.stats.cached_bytes = 0;
-        inner.stats.entry_count = 0;
+        let retired = self.with_tenant(|tenant| {
+            tenant.update(&self.actor, |actor| {
+                actor.stats.cached_bytes = 0;
+                actor.stats.entry_count = 0;
+                (
+                    std::mem::take(&mut actor.entries),
+                    std::mem::take(&mut actor.lru),
+                )
+            })
+        });
+        drop(retired);
     }
 
     #[doc = "`pub fn remove(&self, key: &str)`"]
     pub fn remove(&self, key: &str) {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.remove_entry(key);
+        let mut retired = Vec::new();
+        self.with_tenant(|tenant| {
+            tenant.update(&self.actor, |actor| {
+                let keys: Vec<_> = actor
+                    .entries
+                    .keys()
+                    .filter(|k| k.object.as_ref() == key)
+                    .cloned()
+                    .collect();
+                for owned in keys {
+                    actor.remove(&owned, &mut retired);
+                }
+            })
+        });
     }
 }
 
@@ -850,21 +1201,20 @@ pub(crate) fn json_rivet_response(status: u16, body: String) -> rivetkit::Respon
         .unwrap_or_else(|_err| rivetkit::Response::new(Vec::new()))
 }
 
+pub(crate) fn refusal_body(status: http::StatusCode, code: &str, message: &str) -> String {
+    let mut refusal = norn_api::refusal::Refusal::new(status, code, message, message);
+    refusal.retryable = status.is_server_error();
+    norn_api::HttpResponse::refusal(&refusal).body
+}
+
 pub(crate) fn json_refusal_rivet_response(
     status: u16,
     code: &str,
     message: &str,
 ) -> rivetkit::Response {
-    let retryable = status >= 500;
-    let body = serde_json::json!({
-        "format": "norn/refusal@2",
-        "code": code,
-        "message": message,
-        "explanation": message,
-        "retryable": retryable,
-    })
-    .to_string();
-    json_rivet_response(status, body)
+    let named =
+        http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
+    json_rivet_response(status, refusal_body(named, code, message))
 }
 
 pub(crate) async fn collect_body(
@@ -953,4 +1303,216 @@ pub(crate) async fn finish_cleanup(
     }
     store.delete(&key).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::{Arc, BlockKey, DisposableByteCache, SharedByteCache, StorageScope, sha256_hex};
+    use norn_api::scope::CellScope;
+
+    #[test]
+    fn identical_objects_are_isolated_by_tenant_repository_backend_range_and_digest() {
+        let pool = Arc::new(SharedByteCache::new(4096, 2048));
+        let backend = Arc::<StorageScope>::default();
+        let scoped = |org: &str, env: &str, namespace, repo: &str, store| {
+            pool.scoped(
+                namespace,
+                &CellScope {
+                    org_id: org.into(),
+                    environment_id: env.into(),
+                },
+                repo,
+                store,
+                2048,
+            )
+        };
+        let a = scoped("a", "dev", "git", "one", Arc::clone(&backend));
+        let replica = scoped("a", "dev", "git", "one", Arc::clone(&backend));
+        let b = scoped("b", "dev", "git", "one", Arc::clone(&backend));
+        let digest = sha256_hex(b"ok");
+        let key = || BlockKey::range("same", 0, 2, &digest);
+        let payload = Arc::<[u8]>::from(&b"ok"[..]);
+        a.insert(key(), Arc::clone(&payload));
+        assert!(
+            replica
+                .shared_verified(&key())
+                .is_some_and(|hit| Arc::ptr_eq(&hit, &payload))
+        );
+        for isolated in [
+            &b,
+            &scoped("a", "prod", "git", "one", Arc::clone(&backend)),
+            &scoped("a", "dev", "lake", "one", Arc::clone(&backend)),
+            &scoped("a", "dev", "git", "two", backend),
+            &scoped("a", "dev", "git", "one", Arc::default()),
+        ] {
+            assert!(isolated.shared_verified(&key()).is_none());
+        }
+        assert!(
+            a.shared_verified(&BlockKey::range("same", 2, 4, &digest))
+                .is_none()
+        );
+        assert!(
+            a.shared_verified(&BlockKey::range("same", 0, 2, &sha256_hex(b"no")))
+                .is_none()
+        );
+        assert!(
+            a.shared_verified(&BlockKey::range("other", 0, 2, &digest))
+                .is_none()
+        );
+        b.insert(key(), Arc::clone(&payload));
+        a.insert(key(), Arc::from(&b"xx"[..]));
+        assert!(replica.shared_verified(&key()).is_none());
+        assert_eq!(a.stats().corrupt_rejections, 1);
+        assert_eq!(a.stats().cached_bytes, 0);
+        a.insert(key(), payload);
+        a.wipe();
+        assert!(replica.shared_verified(&key()).is_none());
+        assert!(b.shared_verified(&key()).is_some());
+    }
+
+    #[test]
+    fn verification_releases_the_pool_and_rejects_only_the_corrupt_generation() {
+        let pool = Arc::new(SharedByteCache::new(4096, 2048));
+        let cache = pool.scoped(
+            "git",
+            &CellScope {
+                org_id: "a".into(),
+                environment_id: "dev".into(),
+            },
+            "repo",
+            Arc::default(),
+            2048,
+        );
+        let key = BlockKey::whole("layer", &sha256_hex(b"good"));
+        cache.insert(key.clone(), Arc::from(b"bad".as_slice()));
+        let rejected = cache.read_with_digest(&key, |bytes| {
+            assert!(pool.pool.try_lock().is_ok());
+            cache.put("layer", b"good");
+            sha256_hex(bytes)
+        });
+        assert!(rejected.is_none());
+        assert_eq!(cache.stats().hits, 0);
+        assert_eq!(cache.stats().misses, 1);
+        assert_eq!(cache.stats().corrupt_rejections, 1);
+        let accepted = cache.read_with_digest(&key, |bytes| {
+            assert!(pool.pool.try_lock().is_ok());
+            sha256_hex(bytes)
+        });
+        assert_eq!(accepted.as_deref(), Some(b"good".as_slice()));
+        assert_eq!(cache.stats().hits, 1);
+    }
+
+    #[test]
+    fn saturated_pool_shares_capacity_among_four_then_ten_tenants() {
+        const BUDGET: u64 = 60 * 512;
+        const QUOTA: u64 = 20 * 512;
+        let pool = Arc::new(SharedByteCache::new(BUDGET, QUOTA));
+        let mut tenants = Vec::new();
+        let payload = [7_u8; 178];
+        let digest = sha256_hex(&payload);
+        for id in 0..10 {
+            let cache = pool.scoped(
+                "git",
+                &CellScope {
+                    org_id: id.to_string(),
+                    environment_id: "dev".into(),
+                },
+                "repo",
+                Arc::default(),
+                QUOTA,
+            );
+            for block in 0..20 {
+                cache.put(&format!("k{block:02}"), &payload);
+            }
+            assert!(cache.get_verified("k19", &digest).is_some());
+            tenants.push(cache);
+            let total: u64 = tenants.iter().map(|view| view.stats().cached_bytes).sum();
+            if tenants.len() >= 3 {
+                assert_eq!(total, BUDGET);
+            }
+            if tenants.len() == 3 {
+                for view in &tenants {
+                    assert_eq!(view.stats().cached_bytes, QUOTA);
+                    assert!(view.get_verified("k00", &digest).is_some());
+                }
+            }
+            if matches!(tenants.len(), 4 | 10) {
+                let expected: u64 = if tenants.len() == 4 { 15 } else { 6 };
+                for view in &tenants {
+                    assert_eq!(view.stats().entry_count, expected);
+                    assert_eq!(view.stats().cached_bytes, expected.saturating_mul(512));
+                    assert!(view.get_verified("k19", &digest).is_some());
+                }
+                for view in tenants.iter().take(3) {
+                    assert!(view.get_verified("k00", &digest).is_some());
+                    assert!(view.get_verified("k01", &digest).is_none());
+                }
+            }
+        }
+        if let Some(noisy) = tenants.pop() {
+            for block in 20..99 {
+                noisy.put(&format!("k{block:02}"), &payload);
+            }
+            assert_eq!(noisy.stats().entry_count, 6);
+            noisy.wipe();
+            assert_eq!(noisy.stats().cached_bytes, 0);
+        }
+        for view in &tenants {
+            assert_eq!(view.stats().entry_count, 6);
+            assert!(view.get_verified("k19", &digest).is_some());
+        }
+    }
+
+    #[test]
+    fn quota_counts_empty_blocks_across_namespaces_and_never_charges_a_peer() {
+        let pool = Arc::new(SharedByteCache::new(1400, 1024));
+        let scoped = |org: &str, namespace| {
+            pool.scoped(
+                namespace,
+                &CellScope {
+                    org_id: org.into(),
+                    environment_id: "dev".into(),
+                },
+                "repo",
+                Arc::default(),
+                1024,
+            )
+        };
+        let a = scoped("a", "git");
+        let search = scoped("a", "search");
+        let b = scoped("b", "git");
+        b.put("pinned", b"b");
+        for n in 0..100 {
+            a.put(&format!("item-{n}"), b"");
+            search.put(&format!("item-{n}"), b"");
+            let charge = a
+                .stats()
+                .cached_bytes
+                .saturating_add(search.stats().cached_bytes);
+            assert!(charge <= 1024);
+            assert!(charge.saturating_add(b.stats().cached_bytes) <= 1400);
+        }
+        assert!(a.stats().evictions > 0);
+        assert!(search.stats().cached_bytes > 0);
+        assert!(b.get_verified("pinned", &sha256_hex(b"b")).is_some());
+        a.wipe();
+        assert!(search.stats().cached_bytes > 0);
+        assert_eq!(b.stats().evictions, 0);
+        let zero = DisposableByteCache::new(0);
+        zero.put("anything", b"");
+        assert_eq!(zero.stats().entry_count, 0);
+    }
+
+    #[test]
+    fn standalone_caches_stay_isolated_from_each_other_and_process_pool() {
+        let first = DisposableByteCache::new(1024);
+        let second = DisposableByteCache::new(1024);
+        let payload = b"isolated";
+        let digest = sha256_hex(payload);
+        first.put("k", payload);
+        assert!(first.get_verified("k", &digest).is_some());
+        assert!(second.get_verified("k", &digest).is_none());
+        second.wipe();
+        assert!(first.get_verified("k", &digest).is_some());
+    }
 }

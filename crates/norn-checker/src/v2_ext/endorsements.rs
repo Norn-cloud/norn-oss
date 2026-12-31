@@ -43,7 +43,7 @@ pub(super) fn record(
         return;
     }
     let mut operands = BTreeMap::new();
-    super::law_flow::each_let(core, &mut |binding| {
+    core.each_let(&mut |binding| {
         if let super::Op::Endorse { value, .. } = &binding.op {
             operands.insert(binding.id, *value);
         }

@@ -18,6 +18,9 @@ pub(super) struct BackupArgs {
     #[doc = " Owner-only file with the 32-byte key that seals the companion file."]
     #[arg(long, requires = "companion")]
     pub(super) companion_key: Option<PathBuf>,
+    #[doc = " Also restore the written backup into a scratch file in this existing directory, report how far it gets, and delete the file. It fails if the restore stops or covers only part of the history. The directory holds full, readable copies meanwhile, so protect it like the cell file."]
+    #[arg(long, value_name = "DIR")]
+    pub(super) try_restore: Option<PathBuf>,
     #[doc = " Print the machine-readable JSON backup report."]
     #[arg(long)]
     pub(super) json: bool,
@@ -41,7 +44,7 @@ pub(super) struct RestoreArgs {
     #[doc = " Absent target SQLite path to rebuild into (required when `--mode restore`)."]
     #[arg(long)]
     pub(super) target: Option<PathBuf>,
-    #[doc = " Staging directory for the verified export journal (required when restoring a SQLite cell file)."]
+    #[doc = " Empty staging directory for the verified export journal (required when restoring a SQLite cell file)."]
     #[arg(long)]
     pub(super) staging: Option<PathBuf>,
     #[doc = " Companion file written with the backup directory."]
@@ -57,9 +60,12 @@ pub(super) struct RestoreArgs {
     #[doc = " Restore without the records of which version a person had open; the restored store records the gap."]
     #[arg(long)]
     pub(super) without_version_records: bool,
-    #[doc = " Acknowledge restoring through exactly this diagnosed commit sequence."]
+    #[doc = " Restore only through this commit and leave out the later ones, including any definition, marking or access changes made in them; the report says how many. It can't be past the proven history or inside a group of commits that belong together."]
     #[arg(long)]
     pub(super) through: Option<u64>,
+    #[doc = " With `--mode diagnose`: also restore the cell file into a scratch file in this existing directory, report how far it gets, and delete the file. It fails if the restore stops or covers only part of the history. The directory holds full, readable copies meanwhile, so protect it like the cell file."]
+    #[arg(long, value_name = "DIR")]
+    pub(super) try_restore: Option<PathBuf>,
     #[doc = " Operation mode: `restore` (default) or `diagnose`."]
     #[arg(long, value_enum, default_value_t = RestoreMode::Restore)]
     pub(super) mode: RestoreMode,
@@ -130,10 +136,11 @@ pub(super) fn execute_backup(args: &BackupArgs) -> Result<(String, bool), String
             read_key(key, &args.out_dir).map(|key| (file, key))
         })
         .transpose()?;
-    let report = norn_api::cell_restore::backup_cell(
+    let (report, accepted) = norn_api::cell_restore::backup_cell(
         &args.source,
         &args.out_dir,
         companion.as_ref().map(|(file, key)| (*file, key)),
+        args.try_restore.as_deref(),
     )?;
     let included = if companion.is_some() {
         "which version a person had open when they saved is in the companion file"
@@ -141,7 +148,7 @@ pub(super) fn execute_backup(args: &BackupArgs) -> Result<(String, bool), String
         "which version a person had open when they saved is not included; keep it with --companion and --companion-key"
     };
     if args.json {
-        return Ok((report.to_string(), true));
+        return Ok((report.to_string(), accepted));
     }
     let commits = report
         .pointer("/manifest/headCommitSeq")
@@ -153,18 +160,30 @@ pub(super) fn execute_backup(args: &BackupArgs) -> Result<(String, bool), String
         .unwrap_or_default();
     Ok((
         format!(
-            "backed up {commits} commits to {} (head {head})\n{included}",
-            args.out_dir.display()
+            "backed up {commits} commits to {} (head {head})\n{included}{}{}",
+            args.out_dir.display(),
+            later_commits_line(
+                &report,
+                "This backup holds only those, and a later restore from it won't mention the missing ones"
+            ),
+            trial_lines(&report)
         ),
-        true,
+        accepted,
     ))
 }
 
 pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), String> {
     if args.mode == RestoreMode::Diagnose {
-        let report = norn_api::cell_restore::diagnose_cell(&args.source)?;
+        let (report, accepted) = match args.try_restore.as_deref() {
+            Some(scratch) => norn_api::cell_restore::diagnose_and_try(
+                &args.source,
+                scratch,
+                args.without_version_records,
+            )?,
+            None => (norn_api::cell_restore::diagnose_cell(&args.source)?, true),
+        };
         if args.json {
-            return Ok((report.to_string(), true));
+            return Ok((report.to_string(), accepted));
         }
         let proven = report
             .pointer("/diagnosis/provenThrough")
@@ -176,13 +195,22 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
             .unwrap_or(0);
         return Ok((
             format!(
-                "cell history proven through commit {proven} of {head}{}{}{}",
+                "cell history proven through commit {proven} of {head}{}{}{}{}{}{}",
                 missing_lines(&report, "/versionRecordsMissing"),
                 marked_lines(&report),
-                law_lines(&report)
+                earlier_marking_lines(&report),
+                law_lines(&report),
+                later_commits_line(
+                    &report,
+                    "A restore of this file without --through is refused"
+                ),
+                trial_lines(&report)
             ),
-            true,
+            accepted,
         ));
+    }
+    if args.try_restore.is_some() {
+        return Err("--try-restore belongs to --mode diagnose or to a backup".to_owned());
     }
     let target = args
         .target
@@ -219,12 +247,125 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
         .unwrap_or(0);
     Ok((
         format!(
-            "restored {commits} commits into {} ({fenced} commands fenced){}",
+            "restored {commits} commits into {} ({fenced} commands fenced){}{}{}",
             target.display(),
+            left_out_line(&report),
+            not_compared_line(&report, "/restored/addedFieldsNotCompared"),
             missing_lines(&report, "/restored/versionRecordsMissing"),
         ),
         true,
     ))
+}
+
+fn left_out_line(report: &serde_json::Value) -> String {
+    match report
+        .pointer("/restored/commitsLeftOut")
+        .and_then(serde_json::Value::as_u64)
+    {
+        None | Some(0) => String::new(),
+        Some(lost) => {
+            format!(
+                "\n{lost} later commits are left out and are not in the restored file, including any definition, marking or access changes made in them"
+            )
+        }
+    }
+}
+
+fn not_compared_line(report: &serde_json::Value, path: &str) -> String {
+    let fields: Vec<_> = report
+        .pointer(path)
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|added| {
+            let named = |key: &str| added.get(key).and_then(serde_json::Value::as_str);
+            Some(format!("{}.{}", named("objectType")?, named("field")?))
+        })
+        .collect();
+    if fields.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nthe default of these added fields isn't compared with the original, because their type had no records when they were added: {}",
+        fields.join(", ")
+    )
+}
+
+fn also_refused_line(tried: &serde_json::Value, reason: &str) -> String {
+    let fields: Vec<_> = tried
+        .get("addedFieldsRefused")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|added| {
+            let named = |key: &str| added.get(key).and_then(serde_json::Value::as_str);
+            let place = added
+                .get("commit")
+                .and_then(serde_json::Value::as_u64)
+                .map_or_else(String::new, |commit| format!(", added at commit {commit}"));
+            Some(format!(
+                "`{}.{}`{place}: {}",
+                named("objectType")?,
+                named("field")?,
+                named("reason")?
+            ))
+        })
+        .filter(|field| !reason.contains(field.as_str()))
+        .collect();
+    if fields.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nthese added fields are refused too: {}",
+        fields.join("; ")
+    )
+}
+
+fn later_commits_line(report: &serde_json::Value, consequence: &str) -> String {
+    let number = |path: &str| report.pointer(path).and_then(serde_json::Value::as_u64);
+    number("/diagnosis/provenThrough")
+        .zip(number("/diagnosis/headCommit"))
+        .filter(|(proven, head)| proven < head)
+        .map_or_else(String::new, |(proven, head)| {
+            format!("\nonly commits 1 to {proven} of {head} are proven. {consequence}")
+        })
+}
+
+fn trial_lines(report: &serde_json::Value) -> String {
+    let Some(tried) = report.get("restoreTried").filter(|tried| !tried.is_null()) else {
+        return "\na restore hasn't been tried; --try-restore DIR tries one".to_owned();
+    };
+    if let Some(reason) = tried.get("unreadable").and_then(serde_json::Value::as_str) {
+        return format!("\na restore couldn't be tried: {reason}");
+    }
+    let not_compared = not_compared_line(report, "/restoreTried/addedFieldsNotCompared");
+    let number = |name: &str| tried.get(name).and_then(serde_json::Value::as_u64);
+    let through = number("through").unwrap_or_default();
+    let head = number("headCommit").unwrap_or_default();
+    let Some(stop) = tried.get("stopped").filter(|stop| !stop.is_null()) else {
+        return format!("\na restore was tried and works through commit {through}{not_compared}");
+    };
+    let reason = stop
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let place = stop
+        .get("commit")
+        .and_then(serde_json::Value::as_u64)
+        .map_or_else(String::new, |commit| format!(" at commit {commit}"));
+    let rest = number("restorableThrough").map_or_else(
+        || "no earlier commit is known to restore".to_owned(),
+        |last| {
+            format!(
+                "a restore through commit {last} works (--through {last}) and leaves out {} commits, including any definition, marking or access changes made in them",
+                head.saturating_sub(last)
+            )
+        },
+    );
+    let also_refused = also_refused_line(tried, reason);
+    format!(
+        "\na restore was tried and stopped{place}: {reason}{also_refused}\n{rest}{not_compared}"
+    )
 }
 
 fn marked_lines(report: &serde_json::Value) -> String {
@@ -253,6 +394,31 @@ fn marked_lines(report: &serde_json::Value) -> String {
                 name.unwrap_or_default(),
                 if at_least { "at least " } else { "" },
                 links.unwrap_or(0)
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+fn earlier_marking_lines(report: &serde_json::Value) -> String {
+    let markings = report.pointer("/markingsToStateAgain");
+    if let Some(reason) = markings
+        .and_then(|found| found.get("unreadable"))
+        .and_then(serde_json::Value::as_str)
+    {
+        return format!("\nwhich earlier markings have to be stated again can't be read: {reason}");
+    }
+    markings
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|found| {
+            let text = |name| found.get(name).and_then(serde_json::Value::as_str);
+            let name = text("objectType").unwrap_or_default();
+            let marking = text("marking").unwrap_or_default();
+            text("property").map_or_else(
+                || format!("\n{name} had the marking {marking} in an earlier version of these definitions and has records from that time or before. State the marking on the type again"),
+                |property| format!("\n{name}.{property} had the marking {marking} in an earlier version of these definitions, and {name} has records from that time or before. State the marking on the field again. If the field is gone, bring it back with the marking"),
             )
         })
         .collect::<Vec<_>>()
@@ -371,12 +537,11 @@ fn missing_lines(report: &serde_json::Value, at: &str) -> String {
 }
 
 fn restore_directory(args: &RestoreArgs, target: &Path) -> Result<serde_json::Value, String> {
-    if args.through.is_some() || args.staging.is_some() {
-        return Err(
-            "--through and --staging belong to a cell file, not to a backup directory".to_owned(),
-        );
+    if args.staging.is_some() {
+        return Err("--staging belongs to a cell file, not to a backup directory".to_owned());
     }
-    let restore = |sights| norn_api::cell_restore::restore_export(&args.source, target, sights);
+    let restore =
+        |sights| norn_api::cell_restore::restore_export(&args.source, target, args.through, sights);
     if args.without_version_records {
         return restore(ExportSights::Without);
     }
@@ -429,4 +594,59 @@ pub(super) fn execute_verify_proof(args: &VerifyProofArgs) -> Result<(String, bo
         .and_then(serde_json::Value::as_str)
         .unwrap_or("proof");
     Ok((format!("verified RFC 6962 {kind} proof"), true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trial_lines;
+    use crate::test_support::{assert_hegel, flag, range};
+    use serde_json::json;
+
+    #[test]
+    fn a_tried_restore_names_every_refused_field_once() {
+        assert_hegel(64, |tc| {
+            let (told, texts): (Vec<_>, Vec<_>) = (0..range(&tc, 0, 5))
+                .map(|at| {
+                    let commit = flag(&tc).then(|| range(&tc, 1, 12));
+                    let place = commit
+                        .map_or_else(String::new, |commit| format!(", added at commit {commit}"));
+                    (
+                        json!({
+                            "objectType": "Order",
+                            "field": format!("field_{at}"),
+                            "commit": commit,
+                            "reason": "its default can't be read",
+                        }),
+                        format!("`Order.field_{at}`{place}: its default can't be read"),
+                    )
+                })
+                .unzip();
+            let first = range(&tc, 0, texts.len());
+            let reason = texts
+                .iter()
+                .take(first)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ");
+            let shown = trial_lines(&json!({
+                "restoreTried": {
+                    "headCommit": 12,
+                    "through": 12,
+                    "restorableThrough": null,
+                    "addedFieldsRefused": told,
+                    "addedFieldsNotCompared": [],
+                    "stopped": {"commit": 3, "reason": reason},
+                }
+            }));
+            for text in &texts {
+                assert_eq!(shown.matches(text.as_str()).count(), 1, "{shown}");
+            }
+            assert_eq!(
+                shown.contains("are refused too"),
+                first < texts.len(),
+                "{shown}"
+            );
+            Ok(())
+        });
+    }
 }

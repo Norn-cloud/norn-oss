@@ -19,7 +19,7 @@ use norn_ir::{ArtifactKind, ArtifactLifecycle, direct_artifact_write_allowed};
 fn every_authority_bearing_kind_requires_governed_approval_and_activation() {
     use hegel::generators as gs;
     let wire = |name: &str| serde_json::Value::String(name.to_owned());
-    let kinds = "entity relation action rule connector customization setting business_pack policy widget derived source_schema mapping law defined_concept labels model";
+    let kinds = "entity relation action rule connector customization setting business_pack policy widget derived source_schema mapping law defined_concept labels model membership";
     let lifecycles = "draft proposed approved active deprecated superseded rejected";
     let names = |closed: &str| format!("{}|[a-z_]{{1,16}}", closed.replace(' ', "|"));
     crate::assert_hegel(256, |tc| {

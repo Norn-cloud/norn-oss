@@ -8,6 +8,7 @@ use super::{
     prepare_change, submission,
 };
 use crate::actions::v2::native::ScenarioActions;
+use crate::change_lock::ChangeLock;
 use crate::kernel_set;
 use crate::local_cell::{LocalCell, ScenarioBase, ScenarioCell};
 use crate::policy::with_actor;
@@ -62,9 +63,11 @@ impl<'a> ScenarioBatch<'a> {
         let inner = self.base.fresh(clock_ms)?;
         if !self.artifacts.is_empty() {
             let (owner, scope) = inner.startup_owner();
-            with_actor(Some(&owner), || {
-                authorize_write(inner.host(), &scope, Some(&owner.user_id))?;
-                self.install(&inner)
+            crate::policy::at_startup(|| {
+                with_actor(Some(&owner), || {
+                    authorize_write(inner.host(), &scope, Some(&owner.user_id))?;
+                    self.install(&inner)
+                })
             })?;
             self.compiled.refresh(&inner)?;
         }
@@ -74,6 +77,8 @@ impl<'a> ScenarioBatch<'a> {
 
     fn install(&self, cell: &LocalCell) -> Result<(), Refusal> {
         let host = cell.host();
+        let changes = ChangeLock::default();
+        let turn = changes.whenever_free();
         let mut slot = self.checked.lock().map_err(Refusal::host)?;
         if let Some(checked) = slot.clone() {
             drop(slot);
@@ -87,7 +92,8 @@ impl<'a> ScenarioBatch<'a> {
         self.admissions.fetch_add(1, Ordering::Relaxed);
         let result = submission(host.scope(), &body);
         let result = match &result {
-            Ok((request, added)) => kernel_set::Accepted::check(&active, added)
+            Ok((request, added)) => kernel_set::AcceptedSets::default()
+                .admit(&turn, &active, added)
                 .map(|accepted| (request.expected_version, accepted))
                 .map_err(|refusal| not_admitted(refusal, added.artifacts())),
             Err(refusal) => Err(refusal.clone()),

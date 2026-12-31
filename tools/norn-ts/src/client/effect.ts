@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Queue, Stream } from "effect"
-import type { ActionHookState, SubmitResult } from "../v2/hooks.ts"
+import type { ActionHookState, SubmitOptions, SubmitResult } from "../v2/hooks.ts"
 import type { ActionCaller, NornClient, ObjectDecoder, ObjectId, ObjectState } from "./index.ts"
 
 export class NornActions extends Context.Service<NornActions, NornClient>()("@norn/authoring/client/NornActions") {}
@@ -47,5 +47,5 @@ export const actionStates = <Id extends string, In, Out>(action: ActionCaller<Id
 export const checkAction = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In): Effect.Effect<ActionHookState<In, Out, Id>, never, NornActions> =>
   NornActions.use((client) => Effect.promise(() => client.check(action, call)))
 
-export const submitAction = <Id extends string, In, Out>(state: ActionHookState<In, Out, Id>, input: In): Effect.Effect<SubmitResult<Out>> =>
-  state.canRun ? Effect.promise(() => state.submit(input, state.proof)) : Effect.succeed({ ok: false, status: "refused", refusal: state.refusal })
+export const submitAction = <Id extends string, In, Out>(state: ActionHookState<In, Out, Id>, input: In, options?: Pick<SubmitOptions, "openResult">): Effect.Effect<SubmitResult<Out>> =>
+  state.canRun ? Effect.promise(() => state.submit(input, state.proof, options)) : Effect.succeed({ ok: false, status: "refused", refusal: state.refusal })

@@ -113,6 +113,7 @@ fn an_input_is_traced_only_through_steps_the_engine_follows() -> Res {
         (&trim, None, &flat, true),
         (&trim, None, &foreign, false),
         (&trim, Some("quantityEffects"), &enveloped, true),
+        (&trim, Some("proseEdit"), &enveloped, true),
         (&trim, Some("commands"), &enveloped, false),
         (&trim, Some("unheardOf"), &enveloped, false),
         (&join, None, &enveloped, true),

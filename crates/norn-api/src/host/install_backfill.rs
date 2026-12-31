@@ -56,7 +56,7 @@ impl<E: SqlEngine> DevHost<E> {
                 input,
                 expected_version,
                 backfill,
-                &KernelAuthorizer(self.authorizer.as_ref(), &self.scope, None),
+                &KernelAuthorizer(self.authorizer.as_ref(), &self.scope, None, None),
             )
             .map_err(map_install_error)?;
         self.model_changed(&cell);
@@ -69,6 +69,9 @@ pub(super) fn map_install_error(error: CellError) -> Refusal {
         .or_else(|| crate::cell_definitions::live_law_refusal(&error))
     {
         return refusal;
+    }
+    if let Some(limit) = error.payload_limit() {
+        return crate::cell_definitions::too_large(limit);
     }
     if matches!(error, CellError::DefinitionSnapshotConflict) {
         return crate::cell_definitions::stale_snapshot();
@@ -103,6 +106,9 @@ pub(super) fn map_install_error(error: CellError) -> Refusal {
             "the candidate definitions cannot carry the cell's live data",
             reason.clone(),
         );
+    }
+    if matches!(error, CellError::LastKeeper) {
+        return Refusal::from_cell_error(&error);
     }
     Refusal::host(error)
 }

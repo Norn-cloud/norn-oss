@@ -1,6 +1,8 @@
 {
   "format": "norn-project/1",
   "name": "norn-code",
+  "foundation": true,
+  "strictAnchoring": true,
   "sources": [
     "src"
   ],

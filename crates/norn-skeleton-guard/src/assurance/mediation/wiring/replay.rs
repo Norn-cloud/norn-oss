@@ -85,13 +85,24 @@ const REPLAY_BODY: &str = r"{
     if !claim_delta_bound(call.claim_binding, computed, delta) {
         return Err(V2Stop::DeltaDigestUnbound);
     }
+    let digests;
     let stored = match self.plan.recorded {
         None => StoredCall::Empty,
-        Some(recorded) => StoredCall::Present {
-            record: recorded,
-            identity: call_identity(recorded),
-            same_payload: recorded.input == self.plan.record.input,
-        },
+        Some(recorded) => {
+            let digest = |input| {
+                norn_ir::canonical::canonical_json_exact_of(input)
+                    .map(|bytes| {
+                        norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes)
+                    })
+                    .map_err(|_error| V2Stop::ReplayMismatch)
+            };
+            digests = (digest(&recorded.input)?, digest(&self.plan.record.input)?);
+            StoredCall::Present {
+                record: recorded,
+                identity: call_identity(recorded),
+                payloads: (&digests.0, &digests.1),
+            }
+        }
     };
     match decide_v2_replay(&call, computed, delta, stored) {
         V2ReplayDecision::Fresh => Ok(()),
@@ -644,18 +655,18 @@ mod tests {
                 ),
                 (
                     "skip input payload equality",
-                    "same_payload: recorded.input == self.plan.record.input,",
-                    "same_payload: true,",
+                    "payloads: (&digests.0, &digests.1),",
+                    "payloads: (&digests.1, &digests.1),",
                 ),
                 (
                     "self-compare input payload",
-                    "same_payload: recorded.input == self.plan.record.input,",
-                    "same_payload: recorded.input == recorded.input,",
+                    "payloads: (&digests.0, &digests.1),",
+                    "payloads: (&digests.0, &digests.0),",
                 ),
                 (
                     "compare effective_input instead of input",
-                    "same_payload: recorded.input == self.plan.record.input,",
-                    "same_payload: recorded.effective_input == self.plan.record.effective_input,",
+                    "digest(&recorded.input)?",
+                    "digest(&recorded.effective_input)?",
                 ),
                 (
                     "return incoming record on replay",

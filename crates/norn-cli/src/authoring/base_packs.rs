@@ -40,6 +40,68 @@ pub(crate) fn foundation_artifacts_json() -> &'static str {
     })
 }
 
+const FOUNDATION_SHA256: &str = "d524fe6e360bf32c76f4fd38bea31d5987e7f20e24d8cd81541b464e33cdc927";
+
+pub(crate) struct FoundationIndex {
+    context: String,
+    pub(crate) context_hash: String,
+    pub(super) entries: Vec<Box<RawValue>>,
+    pub(crate) advisory: std::sync::Arc<crate::red_team::AdvisoryContext>,
+    names: BTreeSet<String>,
+}
+
+static FOUNDATION: OnceLock<Result<FoundationIndex, String>> = OnceLock::new();
+
+pub(crate) fn foundation_index(context: &str) -> Option<&'static FoundationIndex> {
+    let index = FOUNDATION.get()?.as_ref().ok()?;
+    (index.context == context).then_some(index)
+}
+
+fn load_foundation() -> Result<FoundationIndex, String> {
+    let text = foundation_artifacts_json();
+    let entries: Vec<Box<RawValue>> =
+        serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let base = entries
+        .iter()
+        .map(|item| parse_base_artifact_envelope(Path::new("<foundation>"), item.get()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut ids = BTreeSet::new();
+    let context = format!(r#"{{"base":{text}}}"#);
+    if u64::try_from(context.len()).unwrap_or(u64::MAX) > MAX_CHECK_CONTEXT_BYTES {
+        return Err("merged context with base packs exceeds 16 MiB check input limit".to_owned());
+    }
+    let names = base
+        .iter()
+        .filter_map(|artifact| {
+            let payload = artifact.payload.as_object_map();
+            ["interface", "objectType"].into_iter().find_map(|field| {
+                Some(
+                    payload
+                        .get(field)?
+                        .as_object()?
+                        .get("name")?
+                        .as_str()?
+                        .to_owned(),
+                )
+            })
+        })
+        .collect();
+    let simple = !text.contains("synthesizedStub")
+        && base
+            .iter()
+            .all(|artifact| ids.insert(artifact.artifact_id.as_str()));
+    if !simple {
+        return Err("embedded foundation requires merging".to_owned());
+    }
+    Ok(FoundationIndex {
+        entries,
+        context_hash: crate::cache::sha256_hex(context.as_bytes()),
+        context,
+        names,
+        advisory: std::sync::Arc::new(crate::red_team::AdvisoryContext::from(base)),
+    })
+}
+
 pub(crate) fn is_foundation_alias(path: &Path) -> bool {
     matches!(path.to_str(), Some("std" | "foundation"))
 }
@@ -157,10 +219,16 @@ pub(crate) fn strip_shadowed_v2_interface_stubs(
     {
         return Ok(artifacts_json.to_owned());
     }
-    let Ok(context) = serde_json::from_str::<ContextBaseOnly>(context_json) else {
-        return Ok(artifacts_json.to_owned());
+    let names;
+    let base_names = if let Some(index) = foundation_index(context_json) {
+        &index.names
+    } else {
+        let Ok(context) = serde_json::from_str::<ContextBaseOnly>(context_json) else {
+            return Ok(artifacts_json.to_owned());
+        };
+        names = collect_base_type_names_typed(context.base);
+        &names
     };
-    let base_names = collect_base_type_names_typed(context.base);
     if base_names.is_empty() {
         return Ok(artifacts_json.to_owned());
     }
@@ -169,11 +237,11 @@ pub(crate) fn strip_shadowed_v2_interface_stubs(
     };
     if !artifacts
         .iter()
-        .any(|artifact| is_shadowed_v2_stub(artifact, &base_names))
+        .any(|artifact| is_shadowed_v2_stub(artifact, base_names))
     {
         return Ok(artifacts_json.to_owned());
     }
-    artifacts.retain(|artifact| !is_shadowed_v2_stub(artifact, &base_names));
+    artifacts.retain(|artifact| !is_shadowed_v2_stub(artifact, base_names));
     serde_json::to_string(&artifacts).map_err(|err| format!("serialize filtered artifacts: {err}"))
 }
 
@@ -269,21 +337,33 @@ pub(super) fn parse_manifest_base_packs(
     Ok(base_packs)
 }
 
-pub(super) fn parse_manifest_strict_anchoring(
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) enum AnchoringPolicy {
+    #[default]
+    Unset,
+    DefaultStrict,
+    Strict,
+    OptedOut,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ManifestPolicy {
+    pub(crate) anchoring: AnchoringPolicy,
+    pub(crate) renderer: bool,
+}
+
+pub(super) fn parse_manifest_policy(
     parsed: &Value,
     manifest_display: &Path,
-) -> Result<bool, String> {
-    let Some(raw) = parsed.get("strictAnchoring") else {
-        return Ok(false);
+) -> Result<ManifestPolicy, String> {
+    let anchoring = match manifest_flag(parsed, manifest_display, "strictAnchoring")? {
+        None => AnchoringPolicy::DefaultStrict,
+        Some(true) => AnchoringPolicy::Strict,
+        Some(false) => AnchoringPolicy::OptedOut,
     };
-    if raw.is_null() {
-        return Ok(false);
-    }
-    raw.as_bool().ok_or_else(|| {
-        format!(
-            "{}: `strictAnchoring` must be a boolean",
-            manifest_display.display()
-        )
+    Ok(ManifestPolicy {
+        anchoring,
+        renderer: manifest_flag(parsed, manifest_display, "renderer")?.unwrap_or(false),
     })
 }
 
@@ -291,25 +371,22 @@ pub(super) fn parse_manifest_foundation(
     parsed: &Value,
     manifest_display: &Path,
 ) -> Result<bool, String> {
-    let Some(raw) = parsed.get("foundation") else {
-        return Ok(false);
-    };
-    if raw.is_null() {
-        return Ok(false);
+    Ok(manifest_flag(parsed, manifest_display, "foundation")?.unwrap_or(false))
+}
+
+fn manifest_flag(parsed: &Value, display: &Path, key: &str) -> Result<Option<bool>, String> {
+    match parsed.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(_) => Err(format!("{}: `{key}` must be a boolean", display.display())),
     }
-    raw.as_bool().ok_or_else(|| {
-        format!(
-            "{}: `foundation` must be a boolean",
-            manifest_display.display()
-        )
-    })
 }
 
 pub(crate) fn read_manifest_check_options_from_dir(
     app_root: &TrustedDir,
     budget: &mut InvocationBudget,
-) -> Result<(Vec<PathBuf>, bool), String> {
-    read_manifest_options(app_root, budget).map(|(packs, strict, _)| (packs, strict))
+) -> Result<(Vec<PathBuf>, ManifestPolicy), String> {
+    read_manifest_options(app_root, budget).map(|(packs, policy, _)| (packs, policy))
 }
 
 pub(super) fn read_check_manifest(
@@ -318,36 +395,36 @@ pub(super) fn read_check_manifest(
 ) -> Result<
     (
         Vec<PathBuf>,
-        bool,
+        ManifestPolicy,
         Option<super::relationship_reachability::Policy>,
     ),
     String,
 > {
-    let (packs, strict, parsed) = read_manifest_options(app_root, budget)?;
-    let policy = parsed
+    let (packs, policy, parsed) = read_manifest_options(app_root, budget)?;
+    let reachability = parsed
         .as_ref()
         .map(super::relationship_reachability::Policy::from_manifest)
         .transpose()?
         .flatten();
-    Ok((packs, strict, policy))
+    Ok((packs, policy, reachability))
 }
 
 fn read_manifest_options(
     app_root: &TrustedDir,
     budget: &mut InvocationBudget,
-) -> Result<(Vec<PathBuf>, bool, Option<Value>), String> {
+) -> Result<(Vec<PathBuf>, ManifestPolicy, Option<Value>), String> {
     let Some(raw) = app_root.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
-        return Ok((Vec::new(), false, None));
+        return Ok((Vec::new(), ManifestPolicy::default(), None));
     };
     let manifest_display = app_root.display_path().join("norn.json");
     let parsed: Value = serde_json::from_str(&raw)
         .map_err(|err| format!("{}: invalid JSON: {err}", manifest_display.display()))?;
     let base_packs = parse_manifest_base_packs(&parsed, &manifest_display)?;
-    let strict_anchoring = parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
+    let policy = parse_manifest_policy(&parsed, &manifest_display)?;
     let foundation = parse_manifest_foundation(&parsed, &manifest_display)?;
     Ok((
         expand_foundation_base(foundation, &base_packs),
-        strict_anchoring,
+        policy,
         Some(parsed),
     ))
 }
@@ -360,23 +437,74 @@ pub(crate) fn merge_base_packs_into_context(
     scope: &BasePackScope<'_>,
     budget: &mut InvocationBudget,
 ) -> Result<String, AuthoringFailure> {
-    let _stage = crate::cache::stage("base_compile");
-    if manifest_base_packs.is_empty() && cli_base_paths.is_empty() {
-        return Ok(context_json.to_owned());
+    prepare_base_packs(app_root, manifest_base_packs, cli_base_paths, scope, budget)?
+        .merge(context_json)
+}
+
+pub(super) struct PreparedBases {
+    loaded: Vec<Box<RawValue>>,
+    foundation_at: Option<usize>,
+    requested: bool,
+}
+
+impl PreparedBases {
+    pub(super) fn key(&self) -> (Option<(usize, &'static str)>, Vec<String>) {
+        (
+            self.foundation_at.map(|index| (index, FOUNDATION_SHA256)),
+            self.loaded
+                .iter()
+                .map(|item| crate::cache::sha256_hex(item.get().as_bytes()))
+                .collect(),
+        )
     }
-    let mut loaded: Vec<Box<RawValue>> = Vec::new();
-    let mut loaded_foundation = false;
-    let mut push_foundation = |out: &mut Vec<Box<RawValue>>| -> Result<(), AuthoringFailure> {
-        if loaded_foundation {
-            return Ok(());
+
+    pub(super) fn first_failure(
+        self,
+        context: &str,
+        failure: AuthoringFailure,
+    ) -> AuthoringFailure {
+        self.merge(context).err().unwrap_or(failure)
+    }
+
+    pub(super) fn merge(mut self, context: &str) -> Result<String, AuthoringFailure> {
+        if !self.requested {
+            return Ok(context.to_owned());
         }
-        loaded_foundation = true;
-        push_json_artifacts(Path::new("<foundation>"), foundation_artifacts_json(), out)
-            .map_err(AuthoringFailure::Io)
-    };
+        let _stage = crate::cache::stage("base_merge");
+        if let Some(at) = self.foundation_at {
+            if let Ok(index) = FOUNDATION.get_or_init(load_foundation) {
+                if self.loaded.is_empty() && context == "{}" {
+                    return Ok(index.context.clone());
+                }
+                self.loaded.splice(at..at, index.entries.iter().cloned());
+            } else {
+                let mut entries = Vec::new();
+                push_json_artifacts(
+                    Path::new("<foundation>"),
+                    foundation_artifacts_json(),
+                    &mut entries,
+                )
+                .map_err(AuthoringFailure::Io)?;
+                self.loaded.splice(at..at, entries);
+            }
+        }
+        merge_raw_base_artifacts(context, self.loaded).map_err(AuthoringFailure::Io)
+    }
+}
+
+pub(super) fn prepare_base_packs(
+    app_root: Option<&TrustedDir>,
+    manifest_base_packs: &[PathBuf],
+    cli_base_paths: &[PathBuf],
+    scope: &BasePackScope<'_>,
+    budget: &mut InvocationBudget,
+) -> Result<PreparedBases, AuthoringFailure> {
+    let _stage = crate::cache::stage("base_compile");
+    let mut loaded = Vec::new();
+    let mut foundation_at = None;
     for rel in manifest_base_packs {
         if is_foundation_alias(rel) {
-            push_foundation(&mut loaded)?;
+            foundation_at.get_or_insert(loaded.len());
         } else if let Some(root) = app_root {
             let pinned = open_rel_source_target(root, rel).map_err(AuthoringFailure::Io)?;
             load_pinned_base_pack(pinned, scope, budget, &mut loaded)?;
@@ -384,13 +512,17 @@ pub(crate) fn merge_base_packs_into_context(
     }
     for path in cli_base_paths {
         if is_foundation_alias(path) {
-            push_foundation(&mut loaded)?;
+            foundation_at.get_or_insert(loaded.len());
         } else {
             let pinned = open_source_target_pinned(path).map_err(AuthoringFailure::Io)?;
             load_pinned_base_pack(pinned, scope, budget, &mut loaded)?;
         }
     }
-    merge_raw_base_artifacts(context_json, loaded).map_err(AuthoringFailure::Io)
+    Ok(PreparedBases {
+        loaded,
+        foundation_at,
+        requested: !manifest_base_packs.is_empty() || !cli_base_paths.is_empty(),
+    })
 }
 
 fn load_pinned_base_pack(
@@ -672,7 +804,7 @@ fn push_json_artifacts(
             )
         })?;
         for item in items {
-            validate_base_artifact_envelope(display_path, item.get())?;
+            parse_base_artifact_envelope(display_path, item.get())?;
             out.push(item);
         }
         return Ok(());
@@ -684,14 +816,14 @@ fn push_json_artifacts(
         }
         if let Ok(bundle) = serde_json::from_str::<PackJsonBaseBundle>(trimmed) {
             for item in bundle.artifacts {
-                validate_base_artifact_envelope(display_path, item.get())?;
+                parse_base_artifact_envelope(display_path, item.get())?;
                 out.push(item);
             }
             return Ok(());
         }
         let item: Box<RawValue> = serde_json::from_str(trimmed)
             .map_err(|err| format!("{}: invalid JSON artifact: {err}", display_path.display()))?;
-        validate_base_artifact_envelope(display_path, item.get())?;
+        parse_base_artifact_envelope(display_path, item.get())?;
         out.push(item);
         return Ok(());
     }
@@ -701,14 +833,16 @@ fn push_json_artifacts(
     ))
 }
 
-fn validate_base_artifact_envelope(display_path: &Path, raw: &str) -> Result<(), String> {
-    let _ = serde_json::from_str::<norn_ir::ArtifactEnvelope>(raw).map_err(|err| {
+fn parse_base_artifact_envelope(
+    display_path: &Path,
+    raw: &str,
+) -> Result<norn_ir::ArtifactEnvelope, String> {
+    serde_json::from_str(raw).map_err(|err| {
         format!(
             "{}: invalid base artifact envelope: {err}",
             display_path.display()
         )
-    })?;
-    Ok(())
+    })
 }
 
 pub(crate) fn remove_shadowed_base_stubs(base: &mut Vec<Box<RawValue>>) {
@@ -945,7 +1079,7 @@ mod tests {
                 ),
                 (json!([bad]), None, 2, "stay inside"),
             ] {
-                let m = json!({"format":"norn-project/1","name":"base-pack-app","sources":["src"],"basePacks":packs,"scope":{"orgId":org,"environmentId":env}});
+                let m = json!({"format":"norn-project/1","name":"base-pack-app","sources":["src"],"basePacks":packs,"strictAnchoring":false,"scope":{"orgId":org,"environmentId":env}});
                 scratch.write("norn.json", &m.to_string())?;
                 let out = check_source(scratch.path(), None, None, false, root);
                 assert_eq!(out.exit_code, exit, "{} {}", out.stdout, out.stderr);
@@ -1231,6 +1365,340 @@ export const totals=Norn.view(rows,{{id:"totals",from:{from},{clause}select:{{{s
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_foundation_matches_cache_digest_and_general_merge() -> TestResult {
+        assert_eq!(
+            crate::cache::sha256_hex(super::foundation_artifacts_json().as_bytes()),
+            super::FOUNDATION_SHA256
+        );
+        let index = super::load_foundation()?;
+        assert_eq!(
+            super::merge_raw_base_artifacts("{}", index.entries)?,
+            index.context
+        );
+        let parsed: super::ContextBaseOnly = serde_json::from_str(&index.context)?;
+        assert_eq!(
+            super::collect_base_type_names_typed(parsed.base),
+            index.names
+        );
+        Ok(())
+    }
+
+    fn cached_check(
+        source: &std::path::Path,
+        base: &[PathBuf],
+        strict: bool,
+        format: Option<crate::check_render::CheckFormat>,
+    ) -> crate::check_render::CheckRun {
+        use crate::authoring::{CheckSourceRequest, ExplicitScope, execute_check_source_formatted};
+        let args = CheckArgs {
+            strict_anchoring: strict,
+            ..CheckArgs::default()
+        };
+        execute_check_source_formatted(
+            &CheckSourceRequest {
+                source: Some(source),
+                context: None,
+                base,
+                scope: ExplicitScope {
+                    org: Some("org_demo"),
+                    env: Some("dev"),
+                },
+                forbid_unsafe_zen: false,
+                tool_root: None,
+                boundary_root: None,
+            },
+            crate::red_team::CheckPolicy::from(&args),
+            format,
+        )
+    }
+
+    #[test]
+    fn relative_source_cache_isolates_project_paths() -> TestResult {
+        use crate::authoring::{
+            CompileDirOptions, CompileSourceOptions, ExplicitScope, InvocationBudget, TrustedDir,
+            cached_source_run, compile_prepared, prepare_check_target, ts,
+        };
+        use std::path::Path;
+        let scratch = TempWorkspace::new("source-paths")?;
+        for name in ["x", "y"] {
+            scratch.write(&format!("{name}/model.ts"), OBS_TS)?;
+        }
+        let opts = CompileDirOptions {
+            org: "org_demo",
+            env: "dev",
+            boundary_root: None,
+            sources: CompileSourceOptions {
+                allow_empty: false,
+                provenance_root: scratch.path(),
+                timezone: None,
+            },
+        };
+        let scope = ExplicitScope {
+            org: Some(opts.org),
+            env: Some(opts.env),
+        };
+        let check = |name: &str| -> Result<String, Box<dyn Error>> {
+            let cwd = TrustedDir::open(&scratch.path().join(name))?;
+            let relative = Path::new("model.ts");
+            let mut budget = InvocationBudget::new();
+            let target = super::open_rel_source_target(&cwd, relative)?;
+            let prepared = prepare_check_target(target, None, &opts, &mut budget)
+                .map_err(|error| format!("{:?}", error.into_output()))?;
+            let entry = prepared.cache_entry((relative, &scope));
+            let run = cached_source_run(entry, None, || {
+                let context = super::PreparedBases {
+                    loaded: Vec::new(),
+                    foundation_at: Some(0),
+                    requested: true,
+                }
+                .merge("{}")?;
+                let artifacts = ts::v2::with_base_context_json(&context, || {
+                    compile_prepared(prepared, &opts, &mut budget)
+                })?;
+                Ok(super::run_checked_with_context(
+                    &crate::red_team::CheckPolicy::default(),
+                    &artifacts,
+                    context,
+                    &scope,
+                ))
+            })
+            .map_err(|error| format!("{:?}", error.into_output()))?;
+            assert_eq!(run.output.exit_code, 0, "{:?}", run.output);
+            let artifacts: Vec<Value> =
+                serde_json::from_str(run.artifacts_json.as_deref().ok_or("missing artifacts")?)?;
+            let expected = format!("{name}/model.ts");
+            assert!(artifacts.iter().any(|artifact| {
+                artifact
+                    .pointer("/provenance/sourcePath")
+                    .and_then(Value::as_str)
+                    == Some(expected.as_str())
+            }));
+            let report: Value = serde_json::from_str(&run.output.stdout)?;
+            Ok(report
+                .get("receiptSha256")
+                .and_then(Value::as_str)
+                .ok_or("missing receipt")?
+                .to_owned())
+        };
+        crate::cache::with_test_cache(&scratch.path().join("cache"), || -> TestResult {
+            let x = check("x")?;
+            let y = check("y")?;
+            assert_ne!(x, y);
+            assert_eq!(check("x")?, x);
+            assert_eq!(check("y")?, y);
+            assert_eq!(crate::cache::counts("check_source"), (2, 2));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn source_hits_replay_receipts_refusals_and_rendered_bytes() -> TestResult {
+        use crate::check_render::{CheckFormat, render_run};
+        let scratch = TempWorkspace::new("source-replay")?;
+        let file = scratch.write("model.ts", OBS_TS)?;
+        for (base, code) in [(vec![PathBuf::from("foundation")], 0), (vec![], 1)] {
+            let raw = cached_check(&file, &base, true, None);
+            assert_eq!(raw.output.exit_code, code, "{:?}", raw.output);
+            let report: Value = serde_json::from_str(&raw.output.stdout)?;
+            assert!(report.get("diagnostics").is_some());
+            if code == 0 {
+                assert!(report.get("receiptSha256").is_some_and(Value::is_string));
+            }
+            crate::cache::with_test_cache(&scratch.path().join(format!("cache-{code}")), || {
+                for (i, format) in [
+                    None,
+                    Some(CheckFormat::Text),
+                    Some(CheckFormat::Compact),
+                    Some(CheckFormat::Json),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let cold = cached_check(&file, &base, true, format);
+                    let warm = cached_check(&file, &base, true, format);
+                    assert_eq!(cold.output, warm.output);
+                    assert_eq!(cold.artifacts_json, warm.artifacts_json);
+                    assert_eq!(cold.context_json, warm.context_json);
+                    let expected = match format {
+                        None => raw.output.clone(),
+                        Some(format) => render_run(
+                            crate::check_render::CheckRun {
+                                output: raw.output.clone(),
+                                artifacts_json: raw.artifacts_json.clone(),
+                                context_json: raw.context_json.clone(),
+                                prove: raw.prove,
+                            },
+                            format,
+                        ),
+                    };
+                    assert_eq!(expected, warm.output);
+                    let runs = i.saturating_add(1);
+                    assert_eq!(crate::cache::counts("check_source"), (runs, runs));
+                }
+            });
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn source_key_tracks_files_bases_and_flags_and_repairs_corruption() -> TestResult {
+        use crate::check_render::CheckFormat;
+        let scratch = TempWorkspace::new("source-mutations")?;
+        let root = scratch.path().join("src");
+        let source = scratch.write("src/model.ts", OBS_TS)?;
+        let base = scratch.write("extra.json", "[]")?;
+        let dir = scratch.path().join("cache");
+        crate::cache::with_test_cache(&dir, || -> TestResult {
+            let run = |strict| {
+                cached_check(
+                    &root,
+                    std::slice::from_ref(&base),
+                    strict,
+                    Some(CheckFormat::Json),
+                )
+                .output
+            };
+            let cold = run(true);
+            assert_eq!(cold.exit_code, 1, "{cold:?}");
+            let entry = std::fs::read_dir(dir.join("check_source"))?
+                .next()
+                .ok_or("missing source entry")??
+                .path();
+            let original = std::fs::read(&entry)?;
+            let mut corrupted = original.clone();
+            *corrupted.last_mut().ok_or("empty entry")? ^= 1;
+            std::fs::write(&entry, corrupted)?;
+            assert_eq!(run(true), cold);
+            assert_eq!(std::fs::read(&entry)?, original);
+            assert_eq!(run(true), cold);
+            assert_eq!(crate::cache::counts("check_source"), (1, 2));
+            std::fs::write(&source, format!("{OBS_TS}\n"))?;
+            assert_eq!(run(true).exit_code, 1);
+            std::fs::write(&base, "[ ]")?;
+            assert_eq!(run(true).exit_code, 1);
+            let relaxed = run(false);
+            assert_eq!(crate::cache::counts("check_source"), (1, 5));
+            assert_eq!(run(false), relaxed);
+            let retained = r#"{"kind":"approval","id":"same","payload":{}}"#;
+            std::fs::write(root.join("first.json"), retained)?;
+            std::fs::write(root.join("duplicate.json"), retained)?;
+            let duplicate = run(false);
+            assert_eq!(duplicate.exit_code, 1, "{duplicate:?}");
+            assert_eq!(run(false), duplicate);
+            assert_eq!(crate::cache::counts("check_source"), (3, 6));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn manifest_refusals_replay_stderr_and_track_policy_changes() -> TestResult {
+        use crate::check_render::CheckFormat;
+        let scratch = TempWorkspace::new("source-policy")?;
+        let root = scratch.path().join("app");
+        scratch.write("app/src/model.ts", OBS_TS)?;
+        crate::cache::with_test_cache(&scratch.path().join("cache"), || -> TestResult {
+            for name in ["missing.One", "missing.Two"] {
+                let manifest = json!({"sources":["src"],"relationshipReachability":{"roots":[name],"namespaces":["acme"],"direction":"either"}});
+                std::fs::write(root.join("norn.json"), manifest.to_string())?;
+                let run = || cached_check(&root, &[], false, Some(CheckFormat::Text)).output;
+                let cold = run();
+                assert_eq!(cold.exit_code, 1, "{cold:?}");
+                assert!(cold.stderr.contains(name), "{cold:?}");
+                assert_eq!(run(), cold);
+            }
+            assert_eq!(crate::cache::counts("check_source"), (2, 2));
+            Ok(())
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn untrusted_cache_falls_back_to_no_cache_with_identical_check_output() -> TestResult {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        use clap::Parser as _;
+
+        use crate::check_render::CheckFormat;
+
+        let scratch = TempWorkspace::new("source-cache-trust")?;
+        let file = scratch.write("model.ts", OBS_TS)?;
+        let base = vec![PathBuf::from("foundation")];
+        let expected_ok = cached_check(&file, &base, true, Some(CheckFormat::Json)).output;
+        assert_eq!(expected_ok.exit_code, 0, "{expected_ok:?}");
+        let expected_fail = cached_check(&file, &[], true, Some(CheckFormat::Text)).output;
+        assert_eq!(expected_fail.exit_code, 1, "{expected_fail:?}");
+
+        let writable = scratch.path().join("group-writable-cache");
+        std::fs::create_dir(&writable)?;
+        std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o775))?;
+        let link_target = scratch.path().join("link-target");
+        std::fs::create_dir(&link_target)?;
+        std::fs::set_permissions(&link_target, std::fs::Permissions::from_mode(0o700))?;
+        let symlink_cache = scratch.path().join("symlink-cache");
+        symlink(&link_target, &symlink_cache)?;
+
+        for untrusted in [&writable, &symlink_cache] {
+            let cli = crate::Cli::try_parse_from([
+                "norn",
+                "check",
+                "--cache-dir",
+                untrusted.to_str().ok_or("utf8 path")?,
+                "--source",
+                "model.ts",
+            ])?;
+            crate::cache::Context::current().run(|| {
+                crate::cache::begin(cli.cache, false);
+                assert_eq!(
+                    cached_check(&file, &base, true, Some(CheckFormat::Json)).output,
+                    expected_ok
+                );
+                assert_eq!(
+                    cached_check(&file, &[], true, Some(CheckFormat::Text)).output,
+                    expected_fail
+                );
+                assert_eq!(crate::cache::warnings().len(), 1);
+            });
+            crate::cache::with_test_env_cache_dir(untrusted, || {
+                assert_eq!(
+                    cached_check(&file, &base, true, Some(CheckFormat::Json)).output,
+                    expected_ok
+                );
+                assert_eq!(crate::cache::warnings().len(), 1);
+            });
+        }
+        assert_eq!(std::fs::read_dir(&writable)?.count(), 0);
+        assert_eq!(std::fs::read_dir(&link_target)?.count(), 0);
+
+        let private_dir = scratch.path().join("private-cache");
+        crate::cache::with_test_cache(&private_dir, || {
+            assert_eq!(
+                cached_check(&file, &base, true, Some(CheckFormat::Json)).output,
+                expected_ok
+            );
+            assert_eq!(
+                cached_check(&file, &base, true, Some(CheckFormat::Json)).output,
+                expected_ok
+            );
+            assert_eq!(crate::cache::counts("check_source"), (1, 1));
+            assert_eq!(crate::cache::warnings(), Vec::<String>::new());
+        });
+
+        let entry_path = std::fs::read_dir(private_dir.join("check_source"))?
+            .next()
+            .ok_or("missing cache entry")??
+            .path();
+        std::fs::set_permissions(&entry_path, std::fs::Permissions::from_mode(0o620))?;
+        crate::cache::with_test_cache(&private_dir, || {
+            assert_eq!(
+                cached_check(&file, &base, true, Some(CheckFormat::Json)).output,
+                expected_ok
+            );
+            assert_eq!(crate::cache::warnings().len(), 1);
+        });
         Ok(())
     }
 

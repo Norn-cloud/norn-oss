@@ -1,6 +1,13 @@
 use super::{CodeDecl, Severity, Tier};
 
 decls! {
+    "membership.admission.property_kind", T2, Error, "a membership property has a kind the declaration cannot use: {detail}", "0.2.0";
+    "membership.admission.several_declarations", T2, Error, "a workspace has one membership declaration, and this set has more: {detail}", "0.2.0";
+    "membership.admission.unknown_property", T2, Error, "the membership declaration names a property its object type does not have: {detail}", "0.2.0";
+    "membership.admission.unknown_type", T2, Error, "the membership declaration names an object type that neither the set nor the installed base declares: {detail}", "0.2.0";
+    "membership.admission.unknown_value", T2, Error, "the membership declaration names a value its enum property does not declare: {detail}", "0.2.0";
+    "membership.validation.invalid_declaration", T2, Error, "a membership declaration cannot be applied: {detail}", "0.2.0";
+    "membership.validation.invalid_payload", T2, Error, "membership payload does not match its strict root", "0.2.0";
     "metric.validation.complexity_limit", T3, Error, "Metric dependencies and link paths are bounded to 64 levels.", "0.2.0";
     "metric.validation.currency_source_mismatch", T3, Error, "Metric currency must match the amount type's authoritative currency source.", "0.2.0";
     "metric.validation.cycle", T3, Error, "Ratio dependencies must be acyclic.", "0.2.0";

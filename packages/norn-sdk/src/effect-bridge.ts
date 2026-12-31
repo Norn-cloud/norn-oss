@@ -201,5 +201,3 @@ export function bridgeClient<M extends ActionMapShape<M>, O extends ObjectMapSha
 
 export type EffectNornClient<M extends ActionMapShape<M> = UntypedActions, O extends ObjectMapShape<O> = UntypedObjects> =
   ReturnType<typeof createEffectNornClient<M, O>>
-
-export { liveSubscriptionIterable, type LiveStreamItem } from "./live-iterable.ts"

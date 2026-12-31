@@ -19,6 +19,7 @@ pub enum CheckPhase {
     PrincipalInputs,
     Mappings,
     Markings,
+    Membership,
     DeonticOrder,
     Laws,
     CorePreservation,

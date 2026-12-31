@@ -8,30 +8,6 @@ use crate::store::{FactWriteRow, LinkChange};
 use crate::system::LINK_MARKINGS;
 use crate::write::Writer;
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct HostLinkContext<'a> {
-    pub(crate) cleared_markings: Option<&'a BTreeSet<String>>,
-    pub(crate) link_reads: &'a [norn_kernel::LinkReadExpectation],
-}
-
-impl<'a> HostLinkContext<'a> {
-    pub(crate) const fn new(
-        cleared_markings: Option<&'a BTreeSet<String>>,
-        link_reads: &'a [norn_kernel::LinkReadExpectation],
-    ) -> Self {
-        Self {
-            cleared_markings,
-            link_reads,
-        }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct WriterLinkContext<'a> {
-    pub(crate) cleared_markings: Option<&'a BTreeSet<String>>,
-    pub(crate) extra_read_markings: BTreeSet<String>,
-}
-
 fn endpoint_lineage<E: SqlEngine>(
     writer: &Writer<'_, E>,
     object_type: &str,
@@ -63,11 +39,11 @@ fn endpoint_lineage<E: SqlEngine>(
         }
     }
     let created = writer
-        .batch
+        .batch()
         .writes
         .iter()
         .map(FactWriteRow::target)
-        .chain(writer.batch.facts.iter().map(Writer::<E>::fact_target))
+        .chain(writer.batch().facts.iter().map(Writer::<E>::fact_target))
         .find(|(ty, id)| *id == key && writer.model.is_a(ty, object_type))
         .map_or(object_type, |(ty, _)| ty);
     if !writer.model.has_type(created) {
@@ -90,7 +66,7 @@ pub(crate) fn endpoint_markings<E: SqlEngine>(
     writer: &Writer<'_, E>,
 ) -> Result<BTreeSet<String>, CellError> {
     let mut labels = BTreeSet::new();
-    for change in &writer.batch.links {
+    for change in &writer.batch().links {
         let (src_ty, link, src, tgt_ty, tgt) = match change {
             LinkChange::Add {
                 object_type,
@@ -131,7 +107,7 @@ pub(crate) fn fact_property_markings<E: SqlEngine>(
     properties: Option<&[&str]>,
 ) -> Result<Option<BTreeSet<String>>, CellError> {
     let unknown = || "norn.unknown-lineage".to_owned();
-    let Some(mut labels) = reader.fact_occurrence_markings(
+    let Some((snap, mut labels)) = reader.field_and_occurrence_markings(
         crate::MAIN_WORLD,
         key.object_type.as_str(),
         &key.key,
@@ -139,16 +115,6 @@ pub(crate) fn fact_property_markings<E: SqlEngine>(
     )?
     else {
         return Ok(Some(BTreeSet::from([unknown()])));
-    };
-    let Some(snap) = reader.effective_markings(
-        crate::MAIN_WORLD,
-        key.object_type.as_str(),
-        &key.key,
-        Some(version.0),
-    )?
-    else {
-        labels.insert(unknown());
-        return Ok(Some(labels));
     };
     match properties {
         Some(props) => {
@@ -237,7 +203,7 @@ pub(crate) fn record_link_metadata<E: SqlEngine>(
         );
     }
     if matches!(
-        writer.batch.consumes,
+        writer.batch().consumes,
         Some(crate::Consumption::Observation { .. })
     ) {
         return Ok(());

@@ -157,22 +157,79 @@ pub(super) fn scan_sources(
     })
 }
 
+#[derive(Default)]
+struct Layout {
+    findings: Vec<Value>,
+    renderers: Vec<PathBuf>,
+    hosts: Vec<(String, String)>,
+}
+
+impl Layout {
+    fn report(&mut self, file: &str, code: &str, message: &str) {
+        self.findings
+            .push(json!({"code": code, "severity": "error", "file": file, "message": message}));
+    }
+
+    fn report_stack(&mut self, file: &str, dependency: &str) {
+        self.report(
+            file,
+            "NORN-PROJECT-STACK",
+            &format!("Store records and serve requests through Norn instead of {dependency}."),
+        );
+    }
+}
+
 pub(super) fn check_layout(
     root: &TrustedDir,
     budget: &mut InvocationBudget,
 ) -> Result<(), AuthoringFailure> {
-    let mut findings = Vec::new();
-    visit(root, Path::new(""), 0, budget, &mut findings).map_err(AuthoringFailure::Io)?;
-    if findings.is_empty() {
+    let mut layout = Layout::default();
+    visit(root, Path::new(""), 0, budget, &mut layout).map_err(AuthoringFailure::Io)?;
+    let settled = layout.renderers.is_empty() && layout.hosts.is_empty();
+    if !settled && !shared_renderer(root, budget)? {
+        for (file, module) in std::mem::take(&mut layout.hosts) {
+            layout.report_stack(&file, &module);
+        }
+        let locked = locked_sources(root, budget).map_err(AuthoringFailure::Io)?;
+        for file in std::mem::take(&mut layout.renderers) {
+            if !locked.iter().any(|dir| file.starts_with(dir)) {
+                layout.report(
+                    &display_posix_path(&file),
+                    "NORN-PROJECT-UI",
+                    "Use an admitted screen or a shared UI pack instead of renderer source. Only the shared renderer sets renderer to true in norn.json.",
+                );
+            }
+        }
+    }
+    if layout.findings.is_empty() {
         return Ok(());
     }
     Err(AuthoringFailure::Diagnostics(
         json!({
             "ok": false,
-            "diagnostics": findings,
+            "diagnostics": layout.findings,
         })
         .to_string(),
     ))
+}
+
+fn shared_renderer(
+    root: &TrustedDir,
+    budget: &mut InvocationBudget,
+) -> Result<bool, AuthoringFailure> {
+    let (_, policy) = super::base_packs::read_manifest_check_options_from_dir(root, budget)
+        .map_err(AuthoringFailure::Io)?;
+    Ok(policy.renderer)
+}
+
+fn locked_sources(
+    root: &TrustedDir,
+    budget: &mut InvocationBudget,
+) -> Result<Vec<PathBuf>, String> {
+    match root.try_read_regular_file_rel(Path::new("norn-packs.lock.json"), budget)? {
+        Some(raw) => crate::pack_lock::project_sources(raw.as_bytes()),
+        None => Ok(Vec::new()),
+    }
 }
 
 fn visit(
@@ -180,7 +237,7 @@ fn visit(
     relative: &Path,
     depth: usize,
     budget: &mut InvocationBudget,
-    findings: &mut Vec<Value>,
+    layout: &mut Layout,
 ) -> Result<(), String> {
     if depth > MAX_WALK_DEPTH {
         return Err(format!(
@@ -190,7 +247,7 @@ fn visit(
     }
     for_each_child_no_follow(dir, budget, &mut |name, path, entry, budget| {
         let rel = relative.join(name);
-        let opened = match entry {
+        match entry {
             DirEntryKind::Dir(child) => {
                 if matches!(name, ".git" | ".norn")
                     || (name == "target"
@@ -203,57 +260,122 @@ fn visit(
                 {
                     return Ok(());
                 }
-                return visit(&child, &rel, depth.saturating_add(1), budget, findings);
+                visit(&child, &rel, depth.saturating_add(1), budget, layout)
             }
-            DirEntryKind::File(file) => file,
-        };
-        let file = display_posix_path(&rel);
-        let lower = file.to_ascii_lowercase();
-        let basename = name.to_ascii_lowercase();
-        let extension = basename.rsplit_once('.').map_or("", |(_, ext)| ext);
-        let mut report = |code: &str, message: &str| {
-            findings
-                .push(json!({"code": code, "severity": "error", "file": file, "message": message}));
-        };
-        if is_pipeline(&lower, &basename, extension) {
-            report(
-                "NORN-PROJECT-CI",
-                "Remove the downstream CI pipeline. Check the project and run its scenarios with the installed Norn CLI.",
-            );
-        } else if matches!(extension, "jsx" | "vue" | "svelte" | "astro")
-            || basename == "index.html"
-        {
-            report(
-                "NORN-PROJECT-UI",
-                "Use an admitted screen or a shared UI pack instead of a separate frontend.",
-            );
-        } else if matches!(
-            extension,
-            "js" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"
-        ) || matches!(basename.as_str(), "package.json" | "norn-packs.lock.json")
-        {
-            budget.charge_accepted_file(&path)?;
-            let content = read_opened_file_budgeted(opened, &path, budget)?;
-            let ui = match basename.as_str() {
-                "norn-packs.lock.json" => {
-                    let _sources = crate::pack_lock::project_sources(content.as_bytes())?;
-                    None
-                }
-                "package.json" => {
-                    package_ui(&content).map_err(|error| format!("{file}: {error}"))?
-                }
-                _ => norn_authoring::project_ui_dependency(&basename, &content)
-                    .map_err(|error| format!("{file}: {error}"))?,
-            };
-            if let Some(dependency) = ui {
-                report(
-                    "NORN-PROJECT-UI",
-                    &format!("Use an admitted screen or a shared UI pack instead of {dependency}."),
-                );
-            }
+            DirEntryKind::File(file) => inspect(name, &rel, &path, file, budget, layout),
         }
-        Ok(())
     })
+}
+
+fn inspect(
+    name: &str,
+    rel: &Path,
+    path: &Path,
+    opened: std::fs::File,
+    budget: &mut InvocationBudget,
+    layout: &mut Layout,
+) -> Result<(), String> {
+    let file = display_posix_path(rel);
+    let basename = name.to_ascii_lowercase();
+    let extension = basename.rsplit_once('.').map_or("", |(_, ext)| ext);
+    if is_pipeline(&file.to_ascii_lowercase(), &basename, extension) {
+        layout.report(
+            &file,
+            "NORN-PROJECT-CI",
+            "Remove the downstream CI pipeline. Check the project and run its scenarios with the installed Norn CLI.",
+        );
+    } else if is_build_file(&basename, extension) {
+        layout.report(
+            &file,
+            "NORN-PROJECT-CI",
+            "Remove the container, compiler or build file. The released Norn runtime builds and runs the project.",
+        );
+    } else if is_python_file(&basename, extension) {
+        layout.report(
+            &file,
+            "NORN-PROJECT-STACK",
+            "Declare the rule, import or calculation in Norn instead of a separate Python program.",
+        );
+    } else if matches!(
+        extension,
+        "jsx" | "tsx" | "vue" | "svelte" | "astro" | "html" | "htm"
+    ) {
+        layout.report(
+            &file,
+            "NORN-PROJECT-UI",
+            "Use an admitted screen or a shared UI pack instead of a separate frontend.",
+        );
+    } else if matches!(extension, "forma" | "contract") {
+        layout.renderers.push(rel.to_owned());
+    } else if matches!(extension, "js" | "mjs" | "cjs" | "ts" | "mts" | "cts")
+        || matches!(basename.as_str(), "package.json" | "norn-packs.lock.json")
+    {
+        budget.charge_accepted_file(path)?;
+        let content = read_opened_file_budgeted(opened, path, budget)?;
+        let found = match basename.as_str() {
+            "norn-packs.lock.json" => {
+                let _sources = crate::pack_lock::project_sources(content.as_bytes())?;
+                return Ok(());
+            }
+            "package.json" => {
+                let package: Value =
+                    serde_json::from_str(&content).map_err(|error| format!("{file}: {error}"))?;
+                if let Some(script) = package_script(&package) {
+                    layout.report(
+                        &file,
+                        "NORN-PROJECT-CI",
+                        &format!("Remove the {script} script. The released Norn runtime needs no compiler or container step."),
+                    );
+                }
+                norn_authoring::ProjectDependencies {
+                    ui: package_dependency(&package, norn_authoring::is_ui_dependency),
+                    stack: package_dependency(&package, norn_authoring::is_stack_dependency),
+                    host: None,
+                }
+            }
+            _ => norn_authoring::scan_project_dependencies(&basename, &content)
+                .map_err(|error| format!("{file}: {error}"))?,
+        };
+        report_dependencies(&file, found, layout);
+    }
+    Ok(())
+}
+
+fn report_dependencies(
+    file: &str,
+    found: norn_authoring::ProjectDependencies,
+    layout: &mut Layout,
+) {
+    if let Some(dependency) = found.ui {
+        layout.report(
+            file,
+            "NORN-PROJECT-UI",
+            &format!("Use an admitted screen or a shared UI pack instead of {dependency}."),
+        );
+    }
+    if let Some(dependency) = found.stack {
+        layout.report_stack(file, &dependency);
+    }
+    if let Some(module) = found.host {
+        layout.hosts.push((file.to_owned(), module));
+    }
+}
+
+fn is_python_file(name: &str, extension: &str) -> bool {
+    matches!(extension, "py" | "ipynb") || matches!(name, "pyproject.toml" | "requirements.txt")
+}
+
+fn is_build_file(name: &str, extension: &str) -> bool {
+    let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
+    let document = matches!(extension, "md" | "mdx" | "txt" | "rst" | "adoc");
+    (matches!(stem, "dockerfile" | "containerfile") && !document)
+        || matches!(extension, "dockerfile" | "containerfile" | "rs")
+        || matches!(
+            name,
+            "cargo.toml" | "go.mod" | "makefile" | "gnumakefile" | "justfile" | ".justfile"
+        )
+        || (matches!(extension, "yml" | "yaml")
+            && (matches!(stem, "compose" | "taskfile") || stem.starts_with("docker-compose")))
 }
 
 fn is_pipeline(path: &str, name: &str, ext: &str) -> bool {
@@ -284,25 +406,51 @@ fn is_pipeline(path: &str, name: &str, ext: &str) -> bool {
         || (stem == "pipeline" && within(".buildkite"))
 }
 
-fn package_ui(content: &str) -> Result<Option<String>, serde_json::Error> {
-    let doc: Value = serde_json::from_str(content)?;
-    for key in [
+fn package_script(package: &Value) -> Option<&str> {
+    let scripts = package.get("scripts")?.as_object()?;
+    scripts
+        .iter()
+        .find(|(_, command)| command.as_str().is_some_and(runs_build_tool))
+        .map(|(name, _)| name.as_str())
+}
+
+pub(super) fn runs_build_tool(script: &str) -> bool {
+    script
+        .split(['&', '|', ';', '(', ')', '`', '\n'])
+        .filter_map(|command| {
+            command
+                .split_whitespace()
+                .map(|word| word.trim_matches(['"', '\'']))
+                .find(|word| !is_command_prefix(word))
+        })
+        .any(|word| {
+            let program = word.rsplit('/').next().unwrap_or(word);
+            matches!(
+                program,
+                "cargo" | "docker" | "docker-compose" | "podman" | "make"
+            )
+        })
+}
+
+fn is_command_prefix(word: &str) -> bool {
+    word.starts_with('-')
+        || word.contains('=')
+        || matches!(
+            word,
+            "" | "bash" | "command" | "cross-env" | "env" | "exec" | "sh" | "sudo" | "time"
+        )
+}
+
+fn package_dependency(package: &Value, matches: fn(&str) -> bool) -> Option<String> {
+    [
         "dependencies",
         "devDependencies",
         "optionalDependencies",
         "peerDependencies",
-    ] {
-        if let Some(entries) = doc.get(key).and_then(Value::as_object) {
-            for (name, version) in entries {
-                if norn_authoring::is_ui_dependency(name)
-                    || version
-                        .as_str()
-                        .is_some_and(norn_authoring::is_ui_dependency)
-                {
-                    return Ok(Some(name.clone()));
-                }
-            }
-        }
-    }
-    Ok(None)
+    ]
+    .into_iter()
+    .filter_map(|key| package.get(key)?.as_object())
+    .flatten()
+    .find(|(name, version)| matches(name) || version.as_str().is_some_and(matches))
+    .map(|(name, _)| name.clone())
 }
