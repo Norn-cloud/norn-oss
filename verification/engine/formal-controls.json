@@ -2083,6 +2083,70 @@
       "after": "None => u64::MAX,"
     },
     {
+      "name": "confuse-left-binding",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "lower",
+      "before": "binding.name == lhs",
+      "after": "binding.name == rhs"
+    },
+    {
+      "name": "forget-predicate-read",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "lower",
+      "before": "reads | (1_u64 << bit)",
+      "after": "reads"
+    },
+    {
+      "name": "omit-result-weight",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "lower",
+      "before": "let mut fuel = 4_u64;",
+      "after": "let mut fuel = 2_u64;"
+    },
+    {
+      "name": "drop-input-charge",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "lower",
+      "before": "fuel.saturating_add(2)",
+      "after": "fuel.saturating_add(1)"
+    },
+    {
+      "name": "reverse-predicate-order",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "compare",
+      "before": "if a < b",
+      "after": "if a > b"
+    },
+    {
+      "name": "refuse-exact-budget",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "compare",
+      "before": "budget < code.fuel",
+      "after": "budget <= code.fuel"
+    },
+    {
+      "name": "allow-short-budget",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "compare",
+      "before": "budget < code.fuel",
+      "after": "false"
+    },
+    {
+      "name": "bypass-equality",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "compare",
+      "before": "else if a == b",
+      "after": "else if a < b"
+    },
+    {
       "name": "reuse-exhausted-fuel",
       "law": "progress",
       "module": "crates/norn-core/src/fuel_core.rs",

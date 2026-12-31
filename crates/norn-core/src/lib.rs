@@ -14,6 +14,7 @@ mod ops;
 mod pat;
 pub mod persisted;
 mod predicate;
+mod predicate_core;
 pub mod scaled;
 pub mod scaled_alignment;
 pub mod scaled_policy;

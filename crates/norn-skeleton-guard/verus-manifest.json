@@ -33,6 +33,7 @@
     "crates/norn-checker/src/obligations/translation_text_core.rs",
     "crates/norn-core/src/fuel_core.rs",
     "crates/norn-core/src/observation_core.rs",
+    "crates/norn-core/src/predicate_core.rs",
     "crates/norn-core/src/scaled_alignment.rs",
     "crates/norn-core/src/scaled_policy.rs",
     "crates/norn-core/src/scaled_quotient.rs",

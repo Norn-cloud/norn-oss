@@ -1618,7 +1618,7 @@ impl Lowerer<'_> {
     }
 }
 
-pub(crate) const fn cmp_flag_of(fun: BinOp) -> Option<u8> {
+const fn cmp_flag_of(fun: BinOp) -> Option<u8> {
     match fun {
         BinOp::Eq => Some(CMP_EQ),
         BinOp::Ne => Some(CMP_NE),

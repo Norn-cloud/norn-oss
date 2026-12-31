@@ -1,18 +1,13 @@
 use std::sync::Arc;
 
-use norn_ir::v2::core::{CoreProgram, Footprint, Literal, Op, ReadPath};
+use norn_ir::v2::core::{BinOp, CoreProgram, Footprint, Literal, Op, ReadPath};
 use norn_ir::v2::idx::Idx;
 use norn_ir::v2::ty::CoreType;
 
 use crate::eval::{CompleteReads, EvalExit, EvalReport, ExecutedReads, ValidatedInputs};
 use crate::value::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Operand {
-    Literal(i64),
-    Read(u16),
-    Param(u16),
-}
+use crate::predicate_core::{self, Binding, Code, Operand, Relation};
 
 impl Operand {
     #[inline]
@@ -31,10 +26,7 @@ impl Operand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Predicate {
-    left: Operand,
-    right: Operand,
-    relation: u8,
-    fuel: u64,
+    code: Code,
     reads: Arc<Footprint>,
 }
 
@@ -56,10 +48,24 @@ impl Predicate {
         let Op::Bin { fun, lhs, rhs } = &last.op else {
             return None;
         };
-        let relation = crate::vm::cmp_flag_of(*fun)?;
-        let mut left = None;
-        let mut right = None;
-        let mut observed = 0_u64;
+        let relation = match fun {
+            BinOp::Eq => Relation::Equal,
+            BinOp::Ne => Relation::Different,
+            BinOp::Lt => Relation::Less,
+            BinOp::Le => Relation::AtMost,
+            BinOp::Gt => Relation::Greater,
+            BinOp::Ge => Relation::AtLeast,
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Min
+            | BinOp::Max
+            | BinOp::TryMul
+            | BinOp::NearestQuotients
+            | BinOp::And
+            | BinOp::Or => return None,
+        };
+        let mut sources = Vec::with_capacity(bindings.len());
         for binding in bindings {
             let CoreType::Int(range) = &binding.ty else {
                 return None;
@@ -74,7 +80,6 @@ impl Predicate {
                 Operand::Literal(*value)
             } else if let Op::Read { path } = &binding.op {
                 let index = u16::try_from(paths.binary_search(path).ok()?).ok()?;
-                observed = crate::observation_core::observe(observed, u32::from(index));
                 Operand::Read(index)
             } else if let Op::Param { param } = &binding.op {
                 if program.params.get(*param)?.ty != binding.ty {
@@ -84,35 +89,30 @@ impl Predicate {
             } else {
                 return None;
             };
-            if binding.id == *lhs {
-                left = Some(operand);
-            }
-            if binding.id == *rhs {
-                right = Some(operand);
-            }
+            sources.push(Binding {
+                name: binding.id.raw(),
+                source: operand,
+            });
         }
+        let code = predicate_core::lower(&sources, lhs.raw(), rhs.raw(), relation)?;
         Some(Self {
-            left: left?,
-            right: right?,
-            relation,
-            fuel: u64::try_from(bindings.len())
-                .ok()?
-                .checked_mul(2)?
-                .checked_add(4)?,
-            reads: full.for_reads(observed)?,
+            code,
+            reads: full.for_reads(code.observed)?,
         })
     }
 
     #[inline]
     pub(crate) fn evaluate(&self, inputs: &ValidatedInputs, budget: u64) -> Option<EvalReport> {
-        if self.fuel > budget {
-            return None;
-        }
-        let order = self.left.load(inputs)?.cmp(&self.right.load(inputs)?);
+        let answer = predicate_core::compare(
+            self.code,
+            self.code.left.load(inputs)?,
+            self.code.right.load(inputs)?,
+            budget,
+        )?;
         Some(EvalReport {
-            exit: EvalExit::Value(Value::Bool(crate::vm::eval_cmp_ord(self.relation, order))),
+            exit: EvalExit::Value(Value::Bool(answer)),
             executed_reads: ExecutedReads::shared(&self.reads),
-            fuel_used: self.fuel,
+            fuel_used: self.code.fuel,
         })
     }
 }
