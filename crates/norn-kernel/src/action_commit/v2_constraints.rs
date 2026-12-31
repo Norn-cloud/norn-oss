@@ -32,13 +32,14 @@ impl Clauses {
         let mut reads: Vec<PredicateReadExpectation> = Vec::new();
         for decl in &self.unique {
             let row = binding(bound, &decl.binding)?;
-            for held in family(catalog, (bound, owned), row) {
-                settle(held, &decl.fields);
-            }
+            settle(row, &decl.fields);
             let values = post(row, pending);
             let Some(filter) = filter(&values, &decl.fields) else {
                 continue;
             };
+            for held in family(catalog, (bound, owned), row) {
+                settle(held, &decl.fields);
+            }
             if !others(host, row, changes, filter, &mut reads)?.is_empty() {
                 let code = decl.refusal.as_deref().unwrap_or("v2.unique");
                 return Err(conflict(code, &row.key, &values, &decl.fields));
@@ -70,10 +71,11 @@ impl Clauses {
             let code = refusal.unwrap_or("v2.no_overlap");
             let own = filter(&post(row, pending), &law.partition_by);
             settle(row, [&law.start, &law.end]);
-            for held in family(catalog, (bound, owned), row) {
+            settle(row, &law.partition_by);
+            let peers = own.is_some().then(|| family(catalog, (bound, owned), row));
+            for held in peers.into_iter().flatten() {
                 settle(held, &law.partition_by);
-                let other = filter(&post(held, pending), &law.partition_by);
-                if own.is_some() && other == own {
+                if filter(&post(held, pending), &law.partition_by) == own {
                     settle(held, [&law.start, &law.end]);
                 }
             }

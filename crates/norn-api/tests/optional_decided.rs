@@ -160,6 +160,17 @@ fn twin_law() -> Value {
     }])
 }
 
+fn paired(documents: &mut [Value]) -> Result<(), Failure> {
+    let form = found(documents, LOOK, FORM)?;
+    let bindings = form["action"]["contract"]["bindings"].as_array_mut();
+    let again = json!({"mode": "pin", "name": "again", "objectType": CASE});
+    bindings.ok_or("no bindings")?.push(again);
+    let ids = found(documents, LOOK, "/payload/inputSchema/properties/ids")?;
+    ids["required"] = json!(["again", "case"]);
+    ids["properties"]["again"] = json!({"type": "string"});
+    Ok(())
+}
+
 fn asking(reason: Reason, (guarded, linked): (bool, bool), hidden: bool) -> Result<Asked, Failure> {
     let documents = definitions(None, reason.copies(), (false, true))?;
     let mut documents = extended(documents, &[])?;
@@ -210,12 +221,7 @@ fn asking(reason: Reason, (guarded, linked): (bool, bool), hidden: bool) -> Resu
     }
     if reason == Reason::Again {
         form["makerChecker"] = json!([{"binding": "again", "requesterField": "label"}]);
-        let bindings = form["action"]["contract"]["bindings"].as_array_mut();
-        let again = json!({"mode": "pin", "name": "again", "objectType": CASE});
-        bindings.ok_or("no bindings")?.push(again);
-        let ids = found(&mut documents, LOOK, "/payload/inputSchema/properties/ids")?;
-        ids["required"] = json!(["again", "case"]);
-        ids["properties"]["again"] = json!({"type": "string"});
+        paired(&mut documents)?;
     }
     if reason == Reason::Computed {
         found(&mut documents, CASE_ENTITY, FORM)?["laws"] = twin_law();
@@ -352,7 +358,7 @@ fn saved_plainly(yard: &mut Yard, case: &FactKey) -> Result<(), Failure> {
     let now = yard.asked.saturating_add(10_000);
     yard.cell.advance_to(LogicalTime::from_millis(now));
     let mut values = yard.cell.load(case)?.values.ok_or("no record")?;
-    values.insert("seen".to_owned(), false.into());
+    values.insert("seen".to_owned(), true.into());
     let row = FactWriteRow::Put {
         object_type: CASE.to_owned(),
         key: case.key.clone(),
@@ -490,7 +496,7 @@ fn spanning(mut documents: Vec<Value>) -> Result<Vec<Value>, Failure> {
 
 fn spanned(
     yard: &mut Yard,
-    (status, span): (&str, Span),
+    (status, span): (Option<&str>, Span),
     peer: Option<&str>,
 ) -> Result<(FactKey, BTreeMap<&'static str, String>), Failure> {
     let used = &mut yard.ends[0].1;
@@ -502,13 +508,15 @@ fn spanned(
     let action = &mut found(&mut documents, LOOK, FORM)?["action"];
     let writes = action["writes"].as_array_mut().ok_or("no writes")?;
     writes.remove(0);
-    text_write(action, "status", status)?;
+    if let Some(status) = status {
+        text_write(action, "status", status)?;
+    }
     number_write(action, "until", span.end)?;
     if let Some(peer) = peer {
         action["linkWrites"] = link_write("peer", CASE, peer);
     }
     let told = yard.ask(&Asked::of(&documents)?, (false, false), (&case, &ids))?;
-    assert_eq!(told, None, "{status} {span:?}");
+    assert_eq!(told, None, "{status:?} {span:?}");
     Ok((case, ids))
 }
 
@@ -526,11 +534,11 @@ fn a_compared_peer_counts(spans: [Span; 2]) -> Result<(), Failure> {
         let label = format!("{own:?} {other:?} {marks} {compares}");
         let status = format!("p{at}");
         yard.judged = if marks { None } else { NO_FIELD };
-        let (peer, _) = spanned(&mut yard, (&status, other), None)?;
+        let (peer, _) = spanned(&mut yard, (Some(&status), other), None)?;
         yard.judged = NO_FIELD;
         assert_eq!(hides(&yard, &peer, "copied")?, marks, "{label}");
         assert!(!hides(&yard, &peer, "seen")?, "{label}");
-        let (case, ids) = spanned(&mut yard, (&status, own), Some(&peer.key))?;
+        let (case, ids) = spanned(&mut yard, (Some(&status), own), Some(&peer.key))?;
         assert!(!hides(&yard, &case, "copied")?, "{label}");
         let documents = definitions(None, Written::Kept, (false, true))?;
         let mut documents = spanning(documents)?;
@@ -557,6 +565,87 @@ fn a_compared_peer_counts(spans: [Span; 2]) -> Result<(), Failure> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    Stays,
+    Joins,
+    Leaves,
+    Apart,
+    Nowhere,
+}
+
+fn a_pinned_peer_counts([own, other]: [Span; 2]) -> Result<(), Failure> {
+    let mut plain = spanning(definitions(None, Written::Kept, (false, true))?)?;
+    marked(&mut plain, LABEL)?;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("yard.sqlite");
+    let mut yard = Yard::with(&path, &[End::Filled], Held::Nothing, (&plain, None))?;
+    for place in [
+        Place::Stays,
+        Place::Joins,
+        Place::Leaves,
+        Place::Apart,
+        Place::Nowhere,
+    ] {
+        for marks in [false, true] {
+            let label = format!("{own:?} {other:?} {place:?} {marks}");
+            let here = format!("here{place:?}{marks}");
+            let away = format!("away{place:?}{marks}");
+            let (before, after, together) = match place {
+                Place::Stays => (&here, None, true),
+                Place::Joins => (&away, Some(&here), true),
+                Place::Leaves => (&here, Some(&away), false),
+                Place::Apart | Place::Nowhere => (&away, None, false),
+            };
+            yard.judged = if marks { None } else { NO_FIELD };
+            let nowhere = matches!(place, Place::Nowhere);
+            let group = nowhere.then_some(before.as_str());
+            let (peer, only) = spanned(&mut yard, (group, other), None)?;
+            yard.judged = NO_FIELD;
+            let first = definitions(None, Written::Kept, (false, false))?;
+            let mut first = spanning(first)?;
+            let action = &mut found(&mut first, LOOK, FORM)?["action"];
+            text_write(action, "status", before)?;
+            let writes = action["writes"].as_array_mut().ok_or("no writes")?;
+            writes.drain(..2);
+            if !nowhere {
+                let told = yard.ask(&Asked::of(&first)?, (false, false), (&peer, &only))?;
+                assert_eq!(told, None, "{label}");
+            }
+            let grouped = nowhere && marks;
+            for (field, hidden) in [("copied", marks), ("until", marks), ("status", grouped)] {
+                assert_eq!(hides(&yard, &peer, field)?, hidden, "{label} {field}");
+            }
+            let (case, mut ids) =
+                spanned(&mut yard, ((!nowhere).then_some(here.as_str()), own), None)?;
+            ids.insert("again", peer.key.clone());
+            let documents = definitions(None, Written::Kept, (false, true))?;
+            let mut documents = spanning(documents)?;
+            paired(&mut documents)?;
+            let form = found(&mut documents, LOOK, FORM)?;
+            let writes = form["action"]["writes"].as_array_mut().ok_or("no writes")?;
+            writes.truncate(1);
+            if let Some(after) = after {
+                text_write(&mut form["action"], "status", after)?;
+                form["action"]["writes"][1]["alias"] = json!("again");
+            }
+            form["noOverlap"] = json!([{
+                "binding": "case", "partition": ["status"], "start": "copied", "end": "until"
+            }]);
+            if nowhere {
+                form["unique"] = json!([{"binding": "case", "fields": ["status"]}]);
+            }
+            let told = yard.ask(&Asked::of(&documents)?, (false, false), (&case, &ids))?;
+            let meets = own.start < other.end && other.start < own.end;
+            assert_eq!(told.is_some(), together && meets, "{label} {told:?}");
+            if told.is_none() {
+                assert_eq!(hides(&yard, &case, "seen")?, together && marks, "{label}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[hegel::test(crate::hegel_cases(8))]
 fn a_record_compared_with_another_counts_what_was_compared(tc: hegel::TestCase) {
     let spans = [(), ()].map(|()| {
@@ -565,7 +654,7 @@ fn a_record_compared_with_another_counts_what_was_compared(tc: hegel::TestCase) 
         let end = start.saturating_add(long);
         Span { start, end }
     });
-    let result = a_compared_peer_counts(spans);
+    let result = a_compared_peer_counts(spans).and_then(|()| a_pinned_peer_counts(spans));
     assert_eq!(result.map_err(|error| error.to_string()), Ok(()));
 }
 

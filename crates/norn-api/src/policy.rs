@@ -1274,12 +1274,45 @@ mod caller_kind_tests {
             }))
             .expect("policy")
         };
-        let model = norn_cell::Model::from_definitions(&[], &[]).expect("model");
+        let text = |id: &str| serde_json::json!({"id": id, "type": {"kind": "text"}});
+        let expense: norn_ir::ObjectTypeDef = serde_json::from_value(serde_json::json!({
+            "name": "floor.Expense", "properties": [text("company"), text("asked_by")]
+        }))
+        .expect("type");
+        let model = norn_cell::Model::from_definitions(&[expense], &[]).expect("model");
+        let action = |policy: &str| -> norn_ir::ActionRoot {
+            serde_json::from_value(serde_json::json!({
+                "actionId": "floor.approve", "scopeRequired": ["orgId", "environmentId"],
+                "idempotent": true, "ledgered": true, "inputSchema": {}, "outputSchema": {},
+                "access": {"artifactId": policy},
+                "extensions": {"norn.v2/1.0.0": {"action": {"contract": {"bindings": [
+                    {"name": "expense", "objectType": "floor.Expense", "mode": "pin"}
+                ]}}}}
+            }))
+            .expect("action")
+        };
+        let mut approve = serde_json::to_value(policy("floor.desk", false)).expect("envelope");
+        approve["artifactId"] = "floor.approve.action".into();
+        approve["kind"] = "action".into();
+        approve["payload"] = serde_json::to_value(action("floor.approving")).expect("payload");
+        let approve: norn_ir::ArtifactEnvelope = serde_json::from_value(approve).expect("action");
+        let mut approving = serde_json::to_value(policy("floor.approving", false)).expect("policy");
+        let rule = &mut approving["payload"]["rules"][0];
+        rule["actions"] = serde_json::json!(["floor.approve"]);
+        rule["allOf"][1]["resource"]["name"] = "asked_by".into();
+        let approving: norn_ir::ArtifactEnvelope =
+            serde_json::from_value(approving).expect("policy");
+        let both = ["asked_by", "company"].map(str::to_owned);
         for (wide, failure) in [
             (false, None),
             (true, Some("rule read of floor.desk scopes norn.read")),
         ] {
-            let artifacts = [policy("floor.desk", false), policy("floor.wide", wide)];
+            let artifacts = [
+                policy("floor.desk", false),
+                policy("floor.wide", wide),
+                approve.clone(),
+                approving.clone(),
+            ];
             let engine = PolicyEngine::new();
             engine
                 .set_snapshot(ActivePolicy {
@@ -1287,6 +1320,14 @@ mod caller_kind_tests {
                     identity: Some((1, "receipt".to_owned())),
                 })
                 .expect("snapshot");
+            let judged = |action: Option<&norn_ir::ActionRoot>| {
+                engine.judged_fields(action, "floor.Expense")
+            };
+            let told =
+                |names: &[String]| failure.is_none().then(|| names.iter().cloned().collect());
+            assert_eq!(judged(None), told(&both[1..]));
+            assert_eq!(judged(Some(&action("floor.approving"))), told(&both));
+            assert_eq!(judged(Some(&action("floor.unknown"))), None);
             let reason = engine.authority_failure();
             assert_eq!(engine.authority_identity().is_none(), failure.is_some());
             assert_eq!(reason.is_some(), failure.is_some(), "{reason:?}");
