@@ -1371,7 +1371,8 @@ impl<E: SqlEngine> HostStore<E> {
         crate::system::init_core_tables(conn)?;
         export_journal::init(conn)?;
         crate::migration::upgrade_raw_property_columns(conn, model)?;
-        for statement in model.schema().statements() {
+        let forget = crate::identity::forget_other_rules(model)?;
+        for statement in model.schema().statements().chain([forget.as_str()]) {
             conn.execute_batch(statement)?;
         }
         let current_seq = conn
