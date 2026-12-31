@@ -1167,7 +1167,7 @@
           {
             "name": "totalPending",
             "in": "query",
-            "description": "With `true`, an unsorted, unfiltered first page does not wait for the\ncollection to be counted; it answers `totalPending` instead.",
+            "description": "With `true`, an unsorted, unfiltered first page answers `totalPending`\ninstead of a total while the collection is still being counted.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -3595,7 +3595,7 @@
         "properties": {
           "approximate": {
             "type": "boolean",
-            "description": "The count is a lower bound: the collection is larger than one scan."
+            "description": "The count is a lower bound: the collection is larger than one scan, or\nits records are still being counted after an install or an opening."
           },
           "count": {
             "type": "integer",

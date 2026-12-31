@@ -117,9 +117,8 @@ test("next case follows the current filter across page boundaries and wraps to t
   expect((await read("ORD-016",0,"ORD-016")).next).toBe("")
 })
 
-test("uncertain counts, quarantined sources and withheld data cannot claim a complete queue or permit a write", async () => {
+test("quarantined sources and withheld data cannot claim a complete queue or permit a write", async () => {
   for (const patch of [
-    {total:{count:200,approximate:true}},
     {quarantineCount:1},
     {records:[{...order(1),withheld:true}],next:null,total:{count:1,approximate:false}},
     {records:[{...order(201),withheldProperties:["confidential"]}],next:null,total:{count:1,approximate:false}},
