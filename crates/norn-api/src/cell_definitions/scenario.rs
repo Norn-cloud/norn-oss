@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use norn_cell::InstalledDefinitionSet;
 use serde_json::value::RawValue;
 
 use super::{
@@ -92,13 +93,12 @@ impl<'a> ScenarioBatch<'a> {
         self.admissions.fetch_add(1, Ordering::Relaxed);
         let result = submission(host.scope(), &body);
         let result = match &result {
-            Ok((request, added)) => kernel_set::AcceptedSets::default()
+            Ok((_, added)) => kernel_set::AcceptedSets::default()
                 .admit(&turn, &active, added)
-                .map(|accepted| (request.expected_version, accepted))
                 .map_err(|refusal| not_admitted(refusal, added.artifacts())),
             Err(refusal) => Err(refusal.clone()),
         };
-        let (version, accepted) = match result {
+        let accepted = match result {
             Ok(valid) => valid,
             Err(refusal) => {
                 *slot = Some(Checked::Rejected(Arc::new(refusal.clone())));
@@ -106,15 +106,19 @@ impl<'a> ScenarioBatch<'a> {
             }
         };
         let checked = prepare_change(host, active, &accepted, true, None, None)?;
-        let _installed = checked.change().install_if_changed(
-            host,
-            &checked.active,
-            version,
-            &checked.plan,
-            cell.clock_ms(),
-        )?;
+        let mut change = checked.change();
+        change.set_time(cell, &checked.active);
+        let _installed =
+            change.install_if_changed(host, &checked.active, checked.plan.unchanged)?;
         *slot = Some(Checked::Admitted(Arc::new(checked)));
         Ok(())
+    }
+}
+
+impl DefinitionInstall<'_> {
+    fn set_time(&mut self, cell: &LocalCell, active: &InstalledDefinitionSet) {
+        let next = active.installed_at.saturating_add(1);
+        self.input.installed_at = cell.clock_ms().max(next);
     }
 }
 
@@ -139,13 +143,8 @@ impl Candidate {
                 preflight_version(store, change.model, &change.input, active.version)?;
             }
         }
-        let _installed = change.install_if_changed(
-            host,
-            &active,
-            Some(self.plan.base_version),
-            &self.plan,
-            cell.clock_ms(),
-        )?;
+        change.set_time(cell, &active);
+        let _installed = change.install_if_changed(host, &active, self.plan.unchanged)?;
         Ok(())
     }
 }
