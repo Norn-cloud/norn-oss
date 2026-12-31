@@ -265,7 +265,7 @@ impl EffectiveProperty {
             && takes_others
     }
 
-    fn keeps(&self, written: &CoreType, held: &[&Self]) -> bool {
+    fn keeps(&self, held: &[&Self]) -> bool {
         let limits = |field: &Self| {
             let each = field.constraints.iter().cloned();
             let each = each.map(|limit| PropertyConstraints {
@@ -277,7 +277,6 @@ impl EffectiveProperty {
         };
         let own = limits(self);
         !held.is_empty()
-            && (self.nullable || !is_optional(written))
             && held.iter().all(|field| {
                 field.kind == self.kind
                     && field.named_type == self.named_type
@@ -318,7 +317,7 @@ impl EffectiveProperty {
             | CoreType::JsonExt
             | CoreType::Duration
             | CoreType::Text { .. }
-                if held.is_some_and(|held| self.keeps(written, held)) =>
+                if held.is_some_and(|held| self.keeps(held)) =>
             {
                 true
             }
