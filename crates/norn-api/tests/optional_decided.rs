@@ -577,9 +577,6 @@ enum Place {
 fn a_pinned_peer_counts([own, other]: [Span; 2]) -> Result<(), Failure> {
     let mut plain = spanning(definitions(None, Written::Kept, (false, true))?)?;
     marked(&mut plain, LABEL)?;
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("yard.sqlite");
-    let mut yard = Yard::with(&path, &[End::Filled], Held::Nothing, (&plain, None))?;
     for place in [
         Place::Stays,
         Place::Joins,
@@ -588,6 +585,9 @@ fn a_pinned_peer_counts([own, other]: [Span; 2]) -> Result<(), Failure> {
         Place::Nowhere,
     ] {
         for marks in [false, true] {
+            let directory = tempfile::tempdir()?;
+            let path = directory.path().join("yard.sqlite");
+            let mut yard = Yard::with(&path, &[End::Filled], Held::Nothing, (&plain, None))?;
             let label = format!("{own:?} {other:?} {place:?} {marks}");
             let here = format!("here{place:?}{marks}");
             let away = format!("away{place:?}{marks}");
