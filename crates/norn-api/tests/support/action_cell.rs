@@ -2,56 +2,12 @@
     dead_code,
     clippy::unwrap_used,
     clippy::expect_used,
-    clippy::indexing_slicing,
     reason = "shared fixture module included by multiple test targets"
 )]
 use std::collections::BTreeSet;
 
-use norn_cell::{HostStore, InstalledDefinitionInput, Model, engine::NativeEngine};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model};
 use serde_json::Value;
-
-pub(crate) const MELT_ACTION: &str = "constitution.melt.convert";
-pub(crate) const MELT: &str = "constitution.Melt";
-pub(crate) const DERIVES_LOSS: &str = "withLoss";
-pub(crate) const OMITS_LOSS: &str = "withoutLoss";
-
-fn documents(set: &str) -> Vec<Value> {
-    let [units, process, conversion, fixture] = [
-        include_str!("../../../../registry/core/artifacts/core.units.json"),
-        include_str!("../../../../registry/packs/rea/artifacts/core.Process.interface.json"),
-        include_str!("../../../../registry/packs/rea/artifacts/core.Conversion.interface.json"),
-        include_str!("../../../norn-cell/tests/fixtures/constitution.json"),
-    ]
-    .map(|text| serde_json::from_str::<Value>(text).unwrap());
-    let candidates = fixture[set].as_array().unwrap().iter().cloned();
-    [units, process, conversion]
-        .into_iter()
-        .chain(candidates)
-        .collect()
-}
-
-pub(crate) fn melt_store<X: std::fmt::Debug>(
-    set: &str,
-    prepare: impl FnOnce(&Model) -> Result<Model, X>,
-) -> HostStore<NativeEngine> {
-    admitted_store(&documents(set), prepare)
-}
-
-pub(crate) fn admitted_store<X: std::fmt::Debug>(
-    documents: &[Value],
-    prepare: impl FnOnce(&Model) -> Result<Model, X>,
-) -> HostStore<NativeEngine> {
-    admitted_store_on(NativeEngine::open_in_memory().unwrap(), documents, prepare)
-}
-
-#[allow(dead_code, reason = "only the crash tests open a melt cell on a file")]
-pub(crate) fn melt_store_on<E: norn_cell::engine::SqlEngine, X: std::fmt::Debug>(
-    engine: E,
-    set: &str,
-    prepare: impl FnOnce(&Model) -> Result<Model, X>,
-) -> HostStore<E> {
-    admitted_store_on(engine, &documents(set), prepare)
-}
 
 pub(crate) fn admitted_store_on<E: norn_cell::engine::SqlEngine, X: std::fmt::Debug>(
     engine: E,
@@ -60,27 +16,6 @@ pub(crate) fn admitted_store_on<E: norn_cell::engine::SqlEngine, X: std::fmt::De
 ) -> HostStore<E> {
     let (model, input) = admitted_install(documents, prepare, 1);
     HostStore::provision_definitions(engine, model, &input, "org_demo/dev").unwrap()
-}
-
-#[allow(dead_code, reason = "only the approval tests install a later revision")]
-pub(crate) fn melt_install<X: std::fmt::Debug>(
-    set: &str,
-    prepare: impl FnOnce(&Model) -> Result<Model, X>,
-    installed_at: u64,
-) -> (Model, InstalledDefinitionInput) {
-    admitted_install(&documents(set), prepare, installed_at)
-}
-
-#[allow(dead_code, reason = "only approval tests edit revisions")]
-pub(crate) fn melt_install_edited<X: std::fmt::Debug>(
-    set: &str,
-    edit: impl FnOnce(&mut Vec<Value>),
-    prepare: impl FnOnce(&Model) -> Result<Model, X>,
-    installed_at: u64,
-) -> (Model, InstalledDefinitionInput) {
-    let mut edited = documents(set);
-    edit(&mut edited);
-    admitted_install(&edited, prepare, installed_at)
 }
 
 pub(crate) fn admitted_install<X: std::fmt::Debug>(
@@ -94,11 +29,4 @@ pub(crate) fn admitted_install<X: std::fmt::Debug>(
         .expect("fixture admission");
     let input = norn_api::provision::install_input(&admitted, installed_at);
     (prepare(admitted.model()).unwrap(), input)
-}
-
-#[must_use]
-pub(crate) fn melt_body(id: &str, input: &str, output: &str, key: &str) -> String {
-    format!(
-        r#"{{"input":{{"id":"{id}","input_fine_g":"{input}","output_fine_g":"{output}"}},"idempotencyKey":"{key}"}}"#
-    )
 }
