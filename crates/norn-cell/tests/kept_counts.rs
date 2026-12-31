@@ -1634,9 +1634,10 @@ impl Unchecked {
         ];
         let first = first.into_iter().flatten().min();
         let after = after.filter(|after| after.root == PAPER);
-        after.map_or(first.is_none(), |after| {
-            first.is_none_or(|first| record_id(*first, false) > after.after)
-        })
+        after.map_or_else(
+            || first.is_none(),
+            |after| first.is_none_or(|first| record_id(*first, false) > after.after),
+        )
     }
 
     fn one_turn(&mut self, tc: &TestCase, desk: &mut Desk, slow: u8) -> Outcome<bool> {
