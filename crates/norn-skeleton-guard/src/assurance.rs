@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::baseline_shrink::git;
 use crate::ci::cache::scan_summaries;
 use crate::production_ast::ModuleGraph;
+use crate::retirements::Retirements;
 use crate::workspace_policy::read;
 use crate::{Violation, proofs, route_authz, workspace};
 
@@ -21,6 +22,8 @@ mod policy;
 mod production;
 mod surfaces;
 
+#[cfg(test)]
+mod retirement_tests;
 #[cfg(test)]
 mod tests;
 
@@ -59,6 +62,10 @@ struct Review {
     findings: Vec<Violation>,
 }
 
+pub(crate) fn retirements(root: &Path) -> Result<Retirements, String> {
+    Ok(Contracts::parse(&read(&root.join(CONTRACTS))?)?.retired)
+}
+
 fn review(root: &Path, graph: &ModuleGraph<'_>, base: Option<&str>) -> Result<Review, String> {
     let policy = policy::Policy::load(root)?;
     let contracts = Contracts::parse(&read(&root.join(CONTRACTS))?)?;
@@ -68,6 +75,7 @@ fn review(root: &Path, graph: &ModuleGraph<'_>, base: Option<&str>) -> Result<Re
     mediation::check(root, graph, &contracts, &mut findings)?;
     let surfaces = Inventory::scan(root, graph, &mut findings)?;
     surfaces.reconcile(&contracts, &mut findings);
+    contracts.remaining(root, &surfaces, &mut findings)?;
     let commit = base
         .map(|name| contracts.compare(root, name, graph, &surfaces, &mut findings))
         .transpose()?;

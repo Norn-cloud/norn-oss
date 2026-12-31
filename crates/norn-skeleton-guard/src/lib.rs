@@ -23,6 +23,7 @@ mod norn_style;
 mod production_ast;
 pub mod proofs;
 pub mod release;
+mod retirements;
 pub mod ring0_boundary;
 mod route_authz;
 mod soundness_guards;

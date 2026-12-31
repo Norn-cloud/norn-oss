@@ -1,3 +1,4 @@
+use crate::retirements::Retirements;
 use crate::{Violation, violation};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,7 +53,13 @@ impl Command {
             && self.format.as_deref() == Some("norn-cli-contract/2")
     }
 
-    pub(crate) fn compare(&self, old: &Self, path: &str, out: &mut Vec<Violation>) {
+    pub(crate) fn compare(
+        &self,
+        old: &Self,
+        path: &str,
+        retired: &Retirements,
+        out: &mut Vec<Violation>,
+    ) {
         let mut reject = |detail: String| {
             out.push(violation(
                 "cli-contract",
@@ -75,8 +82,11 @@ impl Command {
         for (name, cmd) in &old.subcommands {
             let child = format!("{path} {name}");
             if let Some(new) = self.subcommands.get(name) {
-                new.compare(cmd, &child, out);
-            } else {
+                new.compare(cmd, &child, retired, out);
+            } else if !child
+                .strip_prefix("norn ")
+                .is_some_and(|name| retired.entry(&format!("cli {name}")))
+            {
                 out.push(violation(
                     "cli-contract",
                     format!("{PATH}: removed {child}"),

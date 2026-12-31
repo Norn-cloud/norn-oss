@@ -47,6 +47,9 @@ fn changed_obligations(before: &str, after: &str, contracts: &Contracts) -> Resu
             },
             |entries| (Some(entries), None),
         );
+        if prior.is_none() && contracts.retired.unit(module) {
+            continue;
+        }
         for name in pins.keys() {
             if prior.is_none_or(|entries| !entries.contains_key(name)) {
                 return Err(format!("{OBLIGATIONS}: removed obligation {module}#{name}"));
@@ -1080,6 +1083,39 @@ mod tests {
             );
         let prior = serde_json::to_string(&prior_pins).map_err(|error| error.to_string())?;
         assert!(changed_obligations(&prior, &unchanged, &contracts).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_postconditions_leave_only_with_their_retired_module() -> Result<(), String> {
+        let text = include_str!("../../../../../crates/norn-skeleton-guard/verus-obligations.json");
+        let original = crate::proofs::parse_contracts(text)?;
+        for (module, pins) in &original {
+            let mut without = original.clone();
+            without.remove(module);
+            let after = serde_json::to_string(&without).map_err(|error| error.to_string())?;
+            let mut contracts = Contracts::parse(SPEC)?;
+            assert!(changed_obligations(text, &after, &contracts).is_err());
+            let record = crate::retirements::Retirement {
+                units: Names::from([module.clone()]),
+                ..Default::default()
+            };
+            contracts.retired =
+                crate::retirements::Retirements(BTreeMap::from([("test".to_owned(), record)]));
+            assert_eq!(
+                changed_obligations(text, &after, &contracts)?,
+                Names::new(),
+                "{module}"
+            );
+            let mut fewer = original.clone();
+            let kept = fewer.get_mut(module).ok_or("module")?;
+            kept.remove(pins.keys().next().ok_or("pin")?);
+            let after = serde_json::to_string(&fewer).map_err(|error| error.to_string())?;
+            assert!(
+                changed_obligations(text, &after, &contracts).is_err(),
+                "{module}"
+            );
+        }
         Ok(())
     }
 

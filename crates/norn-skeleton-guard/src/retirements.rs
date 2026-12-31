@@ -1,0 +1,291 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
+use std::path::{Component, Path};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Violation, violation};
+
+const RULE: &str = "retired-surface";
+const HTTP: &[&str] = &["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
+type Names = BTreeSet<String>;
+
+#[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Retirement {
+    pub(crate) approval: String,
+    pub(crate) reason: String,
+    pub(crate) paths: Names,
+    #[serde(default)]
+    pub(crate) features: Names,
+    #[serde(default)]
+    pub(crate) entries: Names,
+    #[serde(default)]
+    pub(crate) units: Names,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(transparent)]
+pub(crate) struct Retirements(pub(crate) BTreeMap<String, Retirement>);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Item<'a> {
+    Feature(&'a str),
+    Entry(&'a str),
+    Unit(&'a str),
+    Path(&'a str),
+}
+
+#[derive(Default)]
+pub(crate) struct Surface {
+    features: Names,
+    entries: Names,
+    units: Names,
+}
+
+fn route(entry: &str) -> Option<String> {
+    let mut words = entry.split(' ');
+    let (Some(method), Some(path)) = (words.next(), words.next()) else {
+        return None;
+    };
+    if !HTTP.contains(&method) || !path.starts_with('/') {
+        return None;
+    }
+    let mut key = format!("{method} ");
+    let mut named = false;
+    for c in path.chars() {
+        named = (named || c == '{') && c != '}';
+        if !named || c == '{' {
+            key.push(c);
+        }
+    }
+    Some(key)
+}
+
+fn key(entry: &str) -> String {
+    route(entry).unwrap_or_else(|| entry.to_owned())
+}
+
+fn covers(folder: &str, path: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn relative(path: &str) -> bool {
+    !path.contains(['\\', ':'])
+        && path.split('/').all(|part| !part.is_empty() && part != ".")
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+fn reference(text: &str) -> bool {
+    text.strip_prefix('#').is_some_and(|number| {
+        !number.is_empty()
+            && !number.starts_with('0')
+            && number.bytes().all(|digit| digit.is_ascii_digit())
+    })
+}
+
+fn removable(entry: &str) -> bool {
+    match entry.split_once(' ') {
+        Some(("cli" | "sdk" | "actor", name)) => !name.trim().is_empty() && name == name.trim(),
+        Some(_) => route(entry).is_some() && entry.split(' ').count() == 4,
+        None => false,
+    }
+}
+
+pub(crate) fn present(root: &Path, path: &str) -> Result<bool, String> {
+    match root.join(path).symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(false)
+        }
+        Err(error) => Err(format!("{path}: {error}")),
+    }
+}
+
+impl Surface {
+    pub(crate) fn new<'a>(
+        features: impl Iterator<Item = &'a String>,
+        entries: impl Iterator<Item = &'a String>,
+        units: impl Iterator<Item = &'a String>,
+    ) -> Self {
+        Self {
+            features: features.cloned().collect(),
+            entries: entries.map(|entry| key(entry)).collect(),
+            units: units.cloned().collect(),
+        }
+    }
+
+    fn has(
+        &self,
+        item: Item<'_>,
+        path: &mut impl FnMut(&str) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        Ok(match item {
+            Item::Feature(id) => self.features.contains(id),
+            Item::Entry(entry) => self.entries.contains(&key(entry)),
+            Item::Unit(unit) => self.units.contains(unit),
+            Item::Path(name) => path(name)?,
+        })
+    }
+}
+
+impl Retirement {
+    fn items(&self) -> impl Iterator<Item = Item<'_>> {
+        let features = self.features.iter().map(|id| Item::Feature(id));
+        let entries = self.entries.iter().map(|entry| Item::Entry(entry));
+        let units = self.units.iter().map(|unit| Item::Unit(unit));
+        let paths = self.paths.iter().map(|path| Item::Path(path));
+        features.chain(entries).chain(units).chain(paths)
+    }
+
+    fn problem(&self) -> Option<String> {
+        if !reference(&self.approval) {
+            return Some(format!(
+                "approval {:?} is not an issue or pull request number such as #12",
+                self.approval
+            ));
+        }
+        if self.reason.trim().is_empty() || self.reason != self.reason.trim() {
+            return Some("no reason".to_owned());
+        }
+        if self.paths.is_empty() {
+            return Some("no deleted path".to_owned());
+        }
+        if self.features.is_empty() && self.entries.is_empty() && self.units.is_empty() {
+            return Some("nothing retired".to_owned());
+        }
+        if let Some(path) = self.paths.iter().find(|path| !relative(path)) {
+            return Some(format!("invalid path {path:?}"));
+        }
+        if let Some(entry) = self.entries.iter().find(|entry| !removable(entry)) {
+            return Some(format!("entry {entry:?} cannot be retired this way"));
+        }
+        self.units
+            .iter()
+            .find(|unit| {
+                Path::new(unit).extension().is_none_or(|end| end != "rs")
+                    || !self.paths.iter().any(|path| covers(path, unit))
+            })
+            .map(|unit| format!("unit {unit:?} is not a deleted Rust file"))
+    }
+}
+
+impl Retirements {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let mut seen = BTreeSet::new();
+        for (id, record) in &self.0 {
+            if let Some(problem) = record.problem() {
+                return Err(format!("retired {id}: {problem}"));
+            }
+            for item in record.items() {
+                if !matches!(item, Item::Path(_)) && !seen.insert(item) {
+                    return Err(format!("retired {id}: {item:?} is retired more than once"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn feature(&self, id: &str) -> bool {
+        self.0.values().any(|record| record.features.contains(id))
+    }
+
+    pub(crate) fn entry(&self, entry: &str) -> bool {
+        self.0.values().any(|record| record.entries.contains(entry))
+    }
+
+    pub(crate) fn operation(&self, route: &str, id: &str) -> bool {
+        self.entry(&format!("sdk {id}"))
+            && self
+                .0
+                .values()
+                .flat_map(|record| &record.entries)
+                .any(|entry| {
+                    entry
+                        .strip_prefix(route)
+                        .is_some_and(|rest| rest.starts_with(' '))
+                })
+    }
+
+    pub(crate) fn unit(&self, unit: &str) -> bool {
+        self.0.values().any(|record| record.units.contains(unit))
+    }
+
+    pub(crate) fn path(&self, path: &str) -> bool {
+        self.0
+            .values()
+            .flat_map(|record| &record.paths)
+            .any(|deleted| covers(deleted, path))
+    }
+
+    pub(crate) fn remaining(
+        &self,
+        now: &Surface,
+        mut on_disk: impl FnMut(&str) -> Result<bool, String>,
+        out: &mut Vec<Violation>,
+    ) -> Result<(), String> {
+        for (id, record) in &self.0 {
+            for item in record.items() {
+                if now.has(item, &mut on_disk)? {
+                    out.push(violation(RULE, format!("{id}: {item:?} is still there")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn compare(
+        &self,
+        old: &Self,
+        base: &Surface,
+        now: &Surface,
+        mut in_base: impl FnMut(&str) -> Result<bool, String>,
+        mut on_disk: impl FnMut(&str) -> Result<bool, String>,
+        out: &mut Vec<Violation>,
+    ) -> Result<(), String> {
+        for (id, record) in &self.0 {
+            let known: BTreeSet<_> = old
+                .0
+                .get(id)
+                .into_iter()
+                .flat_map(Retirement::items)
+                .collect();
+            for item in record.items().filter(|item| !known.contains(item)) {
+                if !base.has(item, &mut in_base)? {
+                    out.push(violation(
+                        RULE,
+                        format!("{id}: the comparison base has no {item:?}"),
+                    ));
+                }
+            }
+        }
+        for (id, record) in &old.0 {
+            let kept = self.0.get(id);
+            if kept
+                .is_some_and(|new| new.approval != record.approval || new.reason != record.reason)
+            {
+                out.push(violation(
+                    RULE,
+                    format!("{id}: the recorded approval or reason changed"),
+                ));
+            }
+            let kept: BTreeSet<_> = kept.into_iter().flat_map(Retirement::items).collect();
+            for item in record.items().filter(|item| !kept.contains(item)) {
+                if !now.has(item, &mut on_disk)? {
+                    out.push(violation(
+                        RULE,
+                        format!("{id}: the record of {item:?} was removed"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
