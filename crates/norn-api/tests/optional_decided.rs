@@ -1,10 +1,10 @@
-use norn_kernel::SeenRecord;
+use norn_kernel::{CellHost as _, SeenRecord};
 use serde_json::{Value, json};
 
 use super::presence::{Written, admitted, definitions};
 use super::{
-    Asked, BTreeMap, BTreeSet, CASE, CLASSIFIED, CellHost as _, End, FORM, FactKey, Failure, Held,
-    Judged, MARKING, PURSE, SLOT, SeenRecords, UNCLEARED, Yard, found,
+    Asked, BTreeMap, BTreeSet, CASE, CLASSIFIED, End, FORM, FactKey, Failure, Held, Judged,
+    MARKING, PURSE, SLOT, SeenRecords, UNCLEARED, Yard, found,
 };
 
 const CASE_ENTITY: &str = "yard.Case.entity";
