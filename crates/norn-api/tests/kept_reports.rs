@@ -376,9 +376,12 @@ fn check(items: &[Item], tools: Tools, trouble: Trouble) -> Result<(), Failure> 
     follow(&runtime, false)?;
     same(true);
     if trouble.outside {
-        NativeEngine::open_unsynced(&path, StoreOptions::default())?
-            .execute_batch("UPDATE _norn_meta SET value = value")?;
+        NativeEngine::open_unsynced(&path, StoreOptions::default())?.execute_batch(
+            "INSERT INTO _norn_meta (key, value) VALUES ('outside', 'x');
+                DELETE FROM _norn_meta WHERE key = 'outside'",
+        )?;
         same(false);
+        assert!(runtime.next_proof_turn().is_some());
         follow(&runtime, false)?;
         same(true);
     }

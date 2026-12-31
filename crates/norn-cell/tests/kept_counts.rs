@@ -784,8 +784,10 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         desk.finish_counting()?;
     }
     assert_eq!(desk.store()?.next_turn(), None);
-    NativeEngine::open(&desk.path, Desk::options())?
-        .execute_batch("UPDATE _norn_meta SET value = value")?;
+    NativeEngine::open(&desk.path, Desk::options())?.execute_batch(
+        "INSERT INTO _norn_meta (key, value) VALUES ('outside', 'x');
+                DELETE FROM _norn_meta WHERE key = 'outside'",
+    )?;
     assert!(desk.store()?.wants_tally_plans()?);
     assert!(desk.store()?.next_turn().is_some());
     desk.finish_counting()?;
