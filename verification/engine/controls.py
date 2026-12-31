@@ -243,6 +243,30 @@ KERNEL_LIMITS = "crates/norn-kernel/src/limits.rs"
 PACK_LOCK_STORE = "crates/norn-pack-lock/src/store.rs"
 PACK_LOCK_MOD = "crates/norn-pack-lock/src/lib.rs"
 ENGINE_RUNTIME = {
+    "ignore-caller-limit": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/eval.rs", "core.budget().min(limit),\n        tzdb,",
+          "core.budget(),\n        tzdb,"),)),
+    "reverse-scalar-branch": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/vm.rs", "if !cond {\n                    pc = usize::from(instr.b);",
+          "if cond {\n                    pc = usize::from(instr.b);"),)),
+    "reverse-batch-branch": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/batch.rs", "let then_mask = active & cond_bits;",
+          "let then_mask = active & !cond_bits;"),)),
+    "exchange-lane-components": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/batch.rs", "ExecutedMask::from_words(r_mask, e_mask)",
+          "ExecutedMask::from_words(e_mask, r_mask)"),)),
+    "decline-complete-observations": (
+        "observations", "complete_observations_require_both_components", "complete observations must share storage",
+        (("crates/norn-core/src/eval.rs", "if let Some(full) = &compiled.complete",
+          "if let Some(full) = compiled.complete.as_ref().filter(|_| false)"),)),
+    "disable-batch-spill-gate": (
+        "observations", "divergent_paths_exceed_one_observation_word", "assertion `left == right` failed",
+        (("crates/norn-core/src/vm.rs", "&& compiled.read_paths.len() <= 64",
+          "&& compiled.read_paths.len() <= 128"),)),
     "swap-path-index": (
         "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
         (("crates/norn-core/src/compiled.rs", ".binary_search(path)",

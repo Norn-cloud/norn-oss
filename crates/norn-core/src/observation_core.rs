@@ -14,6 +14,20 @@ verus! {
         forall |p: u32| #[trigger] contains(actual, p) == contains(expected, p)
     }
 
+    closed spec fn member(low: u64, high: Seq<u64>, p: nat) -> bool {
+        if p < 64 {
+            contains(low, p as u32)
+        } else {
+            let word = (p as int) / 64 - 1;
+            0 <= word < high.len() && contains(high[word], (p % 64) as u32)
+        }
+    }
+
+    closed spec fn represents(low: u64, high: Seq<u64>, expected: u64) -> bool {
+        forall |p: nat| #[trigger] member(low, high, p)
+            == (p < 64 && contains(expected, p as u32))
+    }
+
     closed spec fn records(before: u64, position: u32, after: u64) -> bool {
         forall |p: u32| #[trigger] contains(after, p) ==
             (contains(before, p) || (p < 64 && p == position))
@@ -47,6 +61,19 @@ verus! {
             assert((offset == 63u32
                 && ((left >> offset) & 1u64) == ((right >> offset) & 1u64))
                 ==> (left >> offset) == (right >> offset)) by (bit_vector);
+        }
+    }
+
+    #[verifier::verify]
+    proof fn no_spill(low: u64, high: Seq<u64>, expected: u64)
+        requires high.len() == 0, same_members(low, expected),
+        ensures represents(low, high, expected),
+    {
+        assert forall |p: nat| #[trigger] member(low, high, p)
+            == (p < 64 && contains(expected, p as u32)) by {
+            if p < 64 {
+                assert(contains(low, p as u32) == contains(expected, p as u32));
+            }
         }
     }
 
@@ -86,6 +113,8 @@ pub(crate) fn observe(word: u64, position: u32) -> u64 {
 #[inline]
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result == complete(reads, exists, high_reads@, high_exists@, all_reads, all_exists),
+    result ==> represents(reads, high_reads@, all_reads),
+    result ==> represents(exists, high_exists@, all_exists),
 ))]
 pub(crate) fn can_share(
     reads: u64,
@@ -99,6 +128,10 @@ pub(crate) fn can_share(
     proof! {
         extensional(reads, all_reads);
         extensional(exists, all_exists);
+        if complete(reads, exists, high_reads@, high_exists@, all_reads, all_exists) {
+            no_spill(reads, high_reads@, all_reads);
+            no_spill(exists, high_exists@, all_exists);
+        }
     }
     reads == all_reads && exists == all_exists && high_reads.is_empty() && high_exists.is_empty()
 }

@@ -368,9 +368,63 @@ fn complete_observations_require_both_components() {
                     expected.push(report);
                 }
                 check_reports(&core, &batch, &expected);
+                if budget == 4 {
+                    let lanes = eval_batch(&core, &batch).unwrap();
+                    for (report, lane) in expected.iter().zip(&lanes) {
+                        assert!(
+                            std::ptr::eq(&*report.executed_reads, &*lane.executed_reads),
+                            "complete observations must share storage"
+                        );
+                    }
+                }
             }
         },
     );
+}
+
+#[test]
+fn divergent_paths_exceed_one_observation_word() {
+    let arm = |base: u32| {
+        block(
+            (base..base.saturating_add(40))
+                .map(|id| read(id, &format!("field{id:03}"), int(0, 100)))
+                .collect(),
+        )
+    };
+    let core = admit_core(
+        source(vec![
+            read(0, "choose", CoreType::Bool),
+            bind(1, int(0, 100), ite(v(0), arm(2), arm(42))),
+        ]),
+        &env(84),
+    )
+    .unwrap();
+    let mut batch = Vec::new();
+    let mut expected = Vec::new();
+    super::super::check_property(0_u32..8, |lane| {
+        let first = lane % 2 == 0;
+        let mut values = BTreeMap::from([(row("choose"), Value::Bool(first))]);
+        let mut paths = Footprint::default();
+        paths.reads.insert(row("choose"));
+        for id in 2_u32..82 {
+            let path = row(&format!("field{id:03}"));
+            values.insert(path.clone(), Value::Int(i64::from(id)));
+            if first == (id < 42) {
+                paths.reads.insert(path);
+            }
+        }
+        let data = ValidatedInputs::new(&core, vec![], values).unwrap();
+        let report = eval(&core, &data).unwrap();
+        assert_eq!(report.fuel_used, 84);
+        assert_eq!(report.executed_reads, paths);
+        assert_eq!(
+            report.exit,
+            EvalExit::Value(Value::Int(if first { 41 } else { 81 }))
+        );
+        expected.push(report);
+        batch.push(data);
+    });
+    check_reports(&core, &batch, &expected);
 }
 
 #[test]
