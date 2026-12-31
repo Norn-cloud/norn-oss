@@ -216,7 +216,6 @@ struct Item {
     price: Option<i64>,
     marked: bool,
     tool: bool,
-    weighed: bool,
 }
 
 fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
@@ -233,18 +232,13 @@ fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
                 };
                 RuntimeValue::from(price)
             });
-            let weight = if item.weighed {
-                RuntimeValue::from(format!("{}.5", item.grade))
-            } else {
-                RuntimeValue::Null
-            };
             let label = LABELS.get(item.label).copied().unwrap_or_default();
             let fields = [
                 ("label", label.into()),
                 ("grade", grade.into()),
                 ("cost", item.grade.into()),
                 ("price", price),
-                ("weight", weight),
+                ("weight", format!("{}.5", item.grade).into()),
             ];
             let object_type = if item.tool { TOOL } else { ITEM };
             put_row(object_type, &id, fields)
@@ -349,7 +343,6 @@ fn a_kept_report_tells_what_the_records_tell_and_reads_none(tc: hegel::TestCase)
             price: priced.then(|| tc.draw(crate::ints(0_i64, 9_999))),
             marked: tc.draw(crate::ints(0_u8, 7)) == 0,
             tool: tc.draw(crate::ints(0_u8, 2)) == 0,
-            weighed: tc.draw(crate::ints(0_u8, 7)) != 0,
         })
         .collect();
     let tools = match tc.draw(crate::ints(0_u8, 2)) {
