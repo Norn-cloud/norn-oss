@@ -53,7 +53,7 @@ mod migration;
 pub mod model;
 mod observation_quality;
 mod open_checkpoint;
-pub use open_checkpoint::CheckpointKey;
+pub use open_checkpoint::{CheckedHistories, CheckedHistory, CheckpointKey};
 mod outbox_generations;
 pub(crate) mod outbox_ledger;
 mod predicate_scan;

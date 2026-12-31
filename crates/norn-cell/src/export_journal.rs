@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{FactChange, RuntimeValue as Value};
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{canonical_json, hash_json};
-use crate::engine::{SqlEngine, SqlRow, SqlValue, params, params_ref};
+use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params, params_ref};
 use crate::error::CellError;
 use crate::export::{
     EXPORT_FORMAT, ExportInitialModel, ExportInitialModelRef, ExportRecord, ExportStorageVersion,
@@ -132,13 +132,111 @@ struct NormalizedEnvelope {
     storage_version: ExportStorageVersion,
 }
 
+const COMMITS_AHEAD: i64 = 32;
+const BYTES_AHEAD: u32 = 4 * 1_024 * 1_024;
+const BYTES_A_ROW: u32 = 512;
+pub(crate) const ROWS_AHEAD: u32 = BYTES_AHEAD / BYTES_A_ROW + 1;
+
+pub(crate) const RECEIPT_TEXTS: [&str; 5] = [
+    "world",
+    "idempotency_key",
+    "request_hash",
+    "receipt",
+    "receipt_hash",
+];
+
+pub(crate) fn last_read_together(
+    (table, at): (&str, &str),
+    texts: &[&str],
+    (range, most): (&str, &str),
+) -> String {
+    let size = texts
+        .iter()
+        .map(|text| format!(r#"COALESCE(octet_length("{text}"), 0) + "#))
+        .collect::<Vec<_>>()
+        .concat();
+    let rows = format!(
+        r#"SELECT "{at}" AS "at", {size}{BYTES_A_ROW} AS "size" FROM "{table}" WHERE {range} AND typeof("{at}") = 'integer' ORDER BY "{at}" LIMIT {most}"#
+    );
+    format!(
+        r#"(SELECT MAX("at") FROM (SELECT "at", "size", SUM("size") OVER (ORDER BY "at") AS "sum" FROM (SELECT "at", SUM("size") AS "size" FROM ({rows}) GROUP BY "at")) WHERE "sum" <= {BYTES_AHEAD} OR "sum" = "size")"#
+    )
+}
+
+struct RowsAhead {
+    next: i64,
+    through: i64,
+    rows: VecDeque<(i64, Vec<SqlValue>)>,
+}
+
+impl Default for RowsAhead {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            through: -1,
+            rows: VecDeque::new(),
+        }
+    }
+}
+
+impl RowsAhead {
+    fn of_commit(
+        &mut self,
+        (commit, column): (i64, usize),
+        many: bool,
+        read: impl FnOnce(i64) -> Result<Vec<Vec<SqlValue>>, CellError>,
+    ) -> Result<Vec<Vec<SqlValue>>, CellError> {
+        if commit < self.next || commit > self.through {
+            let more = if many { COMMITS_AHEAD } else { 1 };
+            self.through = commit
+                .saturating_add(more.saturating_sub(1))
+                .min(MAX_SAFE_INTEGER);
+            self.rows.clear();
+            for values in read(self.through)? {
+                if let Some(SqlValue::Integer(found)) = values.get(column) {
+                    self.rows.push_back((*found, values));
+                }
+            }
+            if let Some((last, _)) = self.rows.back() {
+                self.through = *last;
+            }
+        }
+        self.next = commit.saturating_add(1);
+        while self.rows.front().is_some_and(|(found, _)| *found < commit) {
+            self.rows.pop_front();
+        }
+        let mut rows = Vec::new();
+        while let Some((_, row)) = self.rows.pop_front_if(|(found, _)| *found == commit) {
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct HistoryAhead {
+    many: bool,
+    contexts: BTreeMap<i64, ExportContext>,
+    receipts: RowsAhead,
+    entries: RowsAhead,
+}
+
+impl HistoryAhead {
+    pub(crate) fn many() -> Self {
+        Self {
+            many: true,
+            ..Self::default()
+        }
+    }
+}
+
 fn load_context(
     engine: &impl SqlEngine,
     context_id: i64,
     commit_seq: u64,
-    cache: Option<&mut BTreeMap<i64, ExportContext>>,
+    contexts: &mut BTreeMap<i64, ExportContext>,
 ) -> Result<ExportContext, CellError> {
-    if let Some(cached) = cache.as_ref().and_then(|map| map.get(&context_id)) {
+    if let Some(cached) = contexts.get(&context_id) {
         return Ok(cached.clone());
     }
     let ctx = engine
@@ -162,9 +260,7 @@ fn load_context(
             seq: commit_seq,
             reason: "export journal context row is missing".to_owned(),
         })?;
-    if let Some(map) = cache {
-        map.insert(context_id, ctx.clone());
-    }
+    contexts.insert(context_id, ctx.clone());
     Ok(ctx)
 }
 
@@ -206,14 +302,25 @@ fn intern_context(
         .ok_or_else(|| CellError::Engine("export context was not retained".to_owned()))
 }
 
-fn load_commit_receipt(engine: &impl SqlEngine, commit_seq: u64) -> Result<Receipt, CellError> {
+fn load_commit_receipt(
+    engine: &impl SqlEngine,
+    commit_seq: u64,
+    ahead: &mut HistoryAhead,
+) -> Result<Receipt, CellError> {
     let seq_sql = to_i64(commit_seq, "commit_seq")?;
-    let rows = engine.query_ref(
-        &format!(
-            "SELECT \"commit_seq\", \"world\", \"idempotency_key\", \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"{RECEIPT}\" WHERE \"commit_seq\" = ?1"
-        ),
-        params_ref![seq_sql],
-    )?;
+    let last = last_read_together(
+        (RECEIPT, "commit_seq"),
+        &RECEIPT_TEXTS,
+        (r#""commit_seq" BETWEEN ?1 AND ?2"#, &ROWS_AHEAD.to_string()),
+    );
+    let rows = ahead.receipts.of_commit((seq_sql, 0), ahead.many, |through| {
+        engine.query_ref(
+            &format!(
+                "SELECT \"commit_seq\", \"world\", \"idempotency_key\", \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"{RECEIPT}\" WHERE \"commit_seq\" >= ?1 AND \"commit_seq\" <= {last} ORDER BY \"commit_seq\""
+            ),
+            params_ref![seq_sql, through],
+        )
+    })?;
     decode_receipts(engine, rows)?
         .into_iter()
         .next()
@@ -227,14 +334,22 @@ fn load_commit_entries(
     engine: &impl SqlEngine,
     commit_seq: u64,
     fork_pin: Option<&crate::fork::ForkPin>,
+    ahead: &mut HistoryAhead,
 ) -> Result<Vec<LedgerEntry>, CellError> {
     let seq_sql = to_i64(commit_seq, "commit_seq")?;
-    let rows = engine.query_ref(
-        &format!(
-            "SELECT \"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\" FROM \"{LEDGER}\" WHERE \"commit_seq\" = ?1 ORDER BY \"seq\""
-        ),
-        params_ref![seq_sql],
-    )?;
+    let last = last_read_together(
+        (LEDGER, "commit_seq"),
+        &["world", "event", "prev_hash", "hash"],
+        (r#""commit_seq" BETWEEN ?1 AND ?2"#, &ROWS_AHEAD.to_string()),
+    );
+    let rows = ahead.entries.of_commit((seq_sql, 1), ahead.many, |through| {
+        engine.query_ref(
+            &format!(
+                "SELECT \"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\" FROM \"{LEDGER}\" WHERE \"commit_seq\" >= ?1 AND \"commit_seq\" <= {last} AND typeof(\"commit_seq\") = 'integer' ORDER BY \"commit_seq\", \"seq\""
+            ),
+            params_ref![seq_sql, through],
+        )
+    })?;
     let mut entries = Vec::with_capacity(rows.len());
     for values in rows {
         let row = SqlRow(values);
@@ -257,7 +372,7 @@ fn reconstruct_normalized(
     engine: &impl SqlEngine,
     commit_seq: u64,
     env: NormalizedEnvelope,
-    ctx_cache: Option<&mut BTreeMap<i64, ExportContext>>,
+    ahead: &mut HistoryAhead,
 ) -> Result<ExportRecord, CellError> {
     if env.norn_export_journal != NORMALIZED_JOURNAL_VERSION {
         return Err(CellError::LedgerCorrupt {
@@ -265,9 +380,9 @@ fn reconstruct_normalized(
             reason: "unsupported normalized export journal version".to_owned(),
         });
     }
-    let ctx = load_context(engine, env.context_id, commit_seq, ctx_cache)?;
-    let receipt = load_commit_receipt(engine, commit_seq)?;
-    let entries = load_commit_entries(engine, commit_seq, receipt.body.fork_pin.as_ref())?;
+    let ctx = load_context(engine, env.context_id, commit_seq, &mut ahead.contexts)?;
+    let receipt = load_commit_receipt(engine, commit_seq, ahead)?;
+    let entries = load_commit_entries(engine, commit_seq, receipt.body.fork_pin.as_ref(), ahead)?;
     let events = match env.batch.events_override {
         Some(ev) => ev,
         None => entries.iter().map(|e| e.event.clone()).collect(),
@@ -342,7 +457,7 @@ pub(crate) fn decode_stored_record(
     commit_seq: u64,
     stored_hash: &str,
     raw_value: &SqlValue,
-    ctx_cache: Option<&mut BTreeMap<i64, ExportContext>>,
+    ahead: &mut HistoryAhead,
 ) -> Result<ExportRecord, CellError> {
     let serialized = crate::compression::decode_payload(engine, raw_value)?;
     let record: ExportRecord = if serialized.contains("\"nornExportJournal\"") {
@@ -351,7 +466,7 @@ pub(crate) fn decode_stored_record(
                 seq: commit_seq,
                 reason: "export journal record does not verify".to_owned(),
             })?;
-        reconstruct_normalized(engine, commit_seq, env, ctx_cache)?
+        reconstruct_normalized(engine, commit_seq, env, ahead)?
     } else {
         serde_json::from_str(&serialized)?
     };
@@ -380,7 +495,14 @@ pub(crate) fn read_record(
     else {
         return Ok(None);
     };
-    decode_stored_record(engine, commit_seq, &stored_hash, &raw_value, None).map(Some)
+    decode_stored_record(
+        engine,
+        commit_seq,
+        &stored_hash,
+        &raw_value,
+        &mut HistoryAhead::default(),
+    )
+    .map(Some)
 }
 
 pub(crate) fn initial_model(

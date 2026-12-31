@@ -603,6 +603,11 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     #[must_use]
+    pub fn checked_history(&self) -> Option<norn_cell::CheckedHistory> {
+        self.host.cell().ok()?.owner().checked_history().ok()?
+    }
+
+    #[must_use]
     pub fn installs(&self) -> u64 {
         self.installs.load(std::sync::atomic::Ordering::Acquire)
     }
