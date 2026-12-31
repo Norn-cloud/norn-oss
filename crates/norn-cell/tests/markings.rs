@@ -1343,7 +1343,7 @@ fn install_refuses_weakening_mask_from_null_to_redacted_and_allows_strengthening
         .install_definitions(m.clone(), empty_catalog_input, Some(v2.version), SCOPE)
         .expect("removing unused catalog declaration remains allowed");
     let readded_weaker = store.install_definitions(
-        m,
+        m.clone(),
         make_input("readd-weaker", 5, "redacted"),
         Some(v3.version),
         SCOPE,
