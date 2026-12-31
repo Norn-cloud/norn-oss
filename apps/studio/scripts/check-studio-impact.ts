@@ -109,6 +109,8 @@ for (const pages of [1,2,3]) for (const last of [true,false]) for (const approxi
     const hides=at<pages && (quarantineCount>0 || (Object.keys(mark).length>0 && (unmasked || !("masked" in mark))))
     assert.equal(result.incomplete,hides)
     assert.equal(result.approximate,approximate)
+    const gone="withheld" in mark || "suppressed" in mark ? at : -1
+    assert.deepEqual(result.rows.map(row=>row.id),[..."012"].slice(0,pages).filter(id=>Number(id)!==gone).map(id=>"r"+id))
   }
 const endless=()=>{
   let page=0
