@@ -16,13 +16,13 @@ use crate::policy::{LocalActor, with_actor};
 use crate::refusal::Refusal;
 use crate::scope::demo_scope;
 
-const NOW_MS: u64 = 1_781_568_000_000;
+pub(super) const NOW_MS: u64 = 1_781_568_000_000;
 const TURN: u32 = 40;
 const ROUNDS: usize = 12;
 const SHOWING: usize = 4;
 const ATTEMPTS: usize = 1_000;
 
-type Outcome<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(super) type Outcome<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 struct Auditor;
 
@@ -36,15 +36,21 @@ impl Authorizer for Auditor {
 }
 
 fn model(declared: bool) -> Outcome<Model> {
+    let declaration = json!({"membershipVersion": "0.1", "objectType": "yard.Worker",
+        "subject": "person", "status": "status", "active": ["active"], "timezone": "UTC",
+        "keepers": {"property": "role", "anyOf": ["keeper"]}, "withoutRecord": []});
+    model_with(declared.then_some(declaration))
+}
+
+pub(super) fn model_with(declaration: Option<serde_json::Value>) -> Outcome<Model> {
     let properties =
         ["person", "status", "role"].map(|id| json!({"id": id, "type": {"kind": "text"}}));
     let mut object_types = norn_cell::kernel_record_types();
-    object_types.push(serde_json::from_value(
-        json!({"name": "yard.Worker", "properties": properties}),
-    )?);
-    let membership = json!({"membershipVersion": "0.1", "objectType": "yard.Worker",
-        "subject": "person", "status": "status", "active": ["active"], "timezone": "UTC",
-        "keepers": {"property": "role", "anyOf": ["keeper"]}, "withoutRecord": []});
+    for name in ["yard.Worker", "yard.Helper"] {
+        object_types.push(serde_json::from_value(
+            json!({"name": name, "properties": properties}),
+        )?);
+    }
     let snapshot = ModelDefinitionSnapshot {
         object_types,
         property_types: Vec::new(),
@@ -52,15 +58,16 @@ fn model(declared: bool) -> Outcome<Model> {
         binding_indexes: Vec::new(),
         law_artifacts: Vec::new(),
         setting_artifacts: Vec::new(),
-        membership: declared
-            .then(|| serde_json::from_value(membership))
-            .transpose()?,
+        membership: declaration.map(serde_json::from_value).transpose()?,
     };
     let stated = StatedMarkings::of_artifacts(&[])?;
     Ok(Model::from_snapshot(&snapshot, &stated)?)
 }
 
-fn save(host: &DevHost<NativeEngine>, callers: impl Iterator<Item = String>) -> Outcome<()> {
+pub(super) fn save(
+    host: &DevHost<NativeEngine>,
+    callers: impl Iterator<Item = String>,
+) -> Outcome<()> {
     let writes = callers.map(|caller| {
         let texts = [
             ("actionId", "yard.act"),

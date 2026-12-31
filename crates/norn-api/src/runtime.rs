@@ -356,13 +356,21 @@ fn open_or_provision_store<E: SqlEngine>(
         return Ok((store, Some(pack)));
     }
     let store = provision_fresh_store(engine, seal, scope, definitions, clock_ms)?;
-    let pack = intern_active_pack(&store);
+    let pack = intern_active_pack(&store, None);
     Ok((store, pack))
 }
 
-fn intern_active_pack<E: SqlEngine>(store: &HostStore<E>) -> Option<Arc<CompiledPack>> {
+fn intern_active_pack<E: SqlEngine>(
+    store: &HostStore<E>,
+    ahead: Option<Arc<CompiledPack>>,
+) -> Option<Arc<CompiledPack>> {
     let active = store.read().installed_definitions(None).ok()??;
     let model = store.model();
+    if active.admission_receipt.is_some()
+        && let Some(pack) = ahead.filter(|pack| pack.is_of(&active.receipt_sha256, model))
+    {
+        return Some(global_pack_registry().intern(pack));
+    }
     if active.admission_receipt.is_some()
         && let Some(pack) = global_pack_registry().get_by_hashes(
             &active.receipt_sha256,
@@ -560,7 +568,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     pub fn refresh_policies(&self) -> Result<(), Refusal> {
-        self.refresh_with(intern_active_pack)
+        self.refresh_with(|store| intern_active_pack(store, None))
     }
 
     fn refresh_with(
@@ -680,6 +688,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             check_change(&self.host, scope, actor_id, body, self.clock_ms(), &turn)
         })?;
         drop(checking);
+        let ahead = checked.compiled();
         let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let replaced = self.host.compiled_pack();
         let applied = with_actor(actor, || {
@@ -690,7 +699,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             self.installs
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         }
-        self.refresh_policies()?;
+        self.refresh_with(|store| intern_active_pack(store, ahead))?;
         let current = self.host.compiled_pack();
         if let Some(replaced) = replaced
             && !current.is_some_and(|pack| Arc::ptr_eq(&pack, &replaced))

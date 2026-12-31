@@ -67,12 +67,12 @@ impl CompiledPack {
     #[must_use]
     pub(crate) fn compile(
         model: Model,
-        set: &InstalledDefinitionSet,
+        (receipt_sha256, canonical_set): (&str, &str),
         artifacts: &[ArtifactEnvelope],
     ) -> Self {
         let serving = Serving::of(&model);
         let key = PackKey::from_parts(
-            &set.receipt_sha256,
+            receipt_sha256,
             model.model_hash(),
             model.ddl_hash(),
             serving,
@@ -80,26 +80,22 @@ impl CompiledPack {
         let policy_snapshot = Arc::new(PolicySnapshot::from_artifacts(&model, artifacts));
         let markings = build_marking_catalog(artifacts);
         let envelopes: Result<Vec<Value>, String> =
-            serde_json::from_str(&set.canonical_set).map_err(|error| error.to_string());
+            serde_json::from_str(canonical_set).map_err(|error| error.to_string());
         let views = Arc::new(
             envelopes
                 .as_ref()
                 .ok()
-                .and_then(|envelopes| {
-                    ViewIndex::from_envelopes(&set.receipt_sha256, envelopes).ok()
-                })
+                .and_then(|envelopes| ViewIndex::from_envelopes(receipt_sha256, envelopes).ok())
                 .unwrap_or_else(|| {
-                    ViewIndex::from_envelopes(&set.receipt_sha256, &[])
+                    ViewIndex::from_envelopes(receipt_sha256, &[])
                         .unwrap_or_else(|_empty| unreachable!("no definitions have no views"))
                 }),
         );
         #[cfg(not(target_arch = "wasm32"))]
         let v2_pack = envelopes.and_then(|envelopes| {
-            crate::actions::v2::SharedV2Pack::from_canonical_set(
-                &envelopes,
-                &set.receipt_sha256,
-                || Ok(artifacts.into()),
-            )
+            crate::actions::v2::SharedV2Pack::from_canonical_set(&envelopes, receipt_sha256, || {
+                Ok(artifacts.into())
+            })
             .map(|opt| opt.map(Arc::new))
         });
 
@@ -112,8 +108,7 @@ impl CompiledPack {
         #[cfg(target_arch = "wasm32")]
         let v2_bytes = 0usize;
 
-        let estimated_bytes = set
-            .canonical_set
+        let estimated_bytes = canonical_set
             .len()
             .saturating_mul(2)
             .saturating_add(views.estimated_bytes())
@@ -123,7 +118,7 @@ impl CompiledPack {
 
         Self {
             key,
-            receipt_sha256: set.receipt_sha256.clone(),
+            receipt_sha256: receipt_sha256.to_owned(),
             model,
             policy_snapshot,
             markings,
@@ -143,6 +138,12 @@ impl CompiledPack {
     #[must_use]
     pub fn receipt_sha256(&self) -> &str {
         &self.receipt_sha256
+    }
+
+    pub(crate) fn is_of(&self, receipt_sha256: &str, model: &Model) -> bool {
+        self.receipt_sha256 == receipt_sha256
+            && self.model.model_hash() == model.model_hash()
+            && self.model.ddl_hash() == model.ddl_hash()
     }
 
     #[must_use]
@@ -373,8 +374,9 @@ impl CompiledPackRegistry {
         set: &InstalledDefinitionSet,
         artifacts: &[ArtifactEnvelope],
     ) -> Arc<CompiledPack> {
+        let sources = (set.receipt_sha256.as_str(), set.canonical_set.as_str());
         if set.admission_receipt.is_none() {
-            return Arc::new(CompiledPack::compile(model, set, artifacts));
+            return Arc::new(CompiledPack::compile(model, sources, artifacts));
         }
         let key = PackKey::from_parts(
             &set.receipt_sha256,
@@ -385,7 +387,7 @@ impl CompiledPackRegistry {
         if let Some(existing) = self.get(&key) {
             return existing;
         }
-        let compiled = Arc::new(CompiledPack::compile(model, set, artifacts));
+        let compiled = Arc::new(CompiledPack::compile(model, sources, artifacts));
         self.intern(compiled)
     }
 }
