@@ -2744,4 +2744,55 @@ describe("GraphDrift", () => {
         assert(Result.isFailure(yield* Effect.result(selectStudioShard(studioDir, "1/3", "test", ["missing.test.ts"]))))
       }),
     ))
+
+  test("native-tests 3-way sharding activates for heavy shard-2 scopes and shares the native-2 mbx namespace", () =>
+    Effect.runPromise(
+      withTempDir("aff-native-shards-", root => {
+        writeFile(root, "crates/norn-api/Cargo.toml", '[package]\nname = "norn-api"\n')
+        writeFile(root, "crates/norn-pack-lock/Cargo.toml", '[package]\nname = "norn-pack-lock"\n')
+        const projects: MoonProject[] = [
+          { id: "crate-api", source: "crates/norn-api", config: { tags: [CRATE_TAG] } },
+          { id: "crate-lock", source: "crates/norn-pack-lock", config: { tags: [CRATE_TAG] } },
+        ]
+        const tasks = buildSyntheticTasks()
+        return Effect.gen(function* () {
+          const heavyPlan = new Plan(
+            tasks,
+            projects,
+            new Set(["rust:tests-2", "rivet-rust:check"]),
+            new Set(["crate-api"]),
+            { root },
+          )
+          assert.deepEqual(yield* heavyPlan.groups({ splitChecks: true, shardNativeTests: true }), [
+            "native-tests-1",
+            "native-tests-2",
+            "native-tests-3",
+            "native-aux",
+          ])
+          for (const shardGroup of ["native-tests-1", "native-tests-2", "native-tests-3"] as const) {
+            assert.deepEqual(yield* heavyPlan.targets(shardGroup), ["rust:tests-2"])
+            assert.equal(mbxNamespaceForGroup(shardGroup, ["rust:tests-2"]), "norn-oss-native-2")
+          }
+
+          const apiOnlyPlan = new Plan(tasks, projects, new Set(["rust:tests-2"]), new Set(["crate-api"]), { root })
+          assert.deepEqual(yield* apiOnlyPlan.groups({ splitChecks: true, shardNativeTests: true }), [
+            "native-tests-1",
+            "native-tests-2",
+            "native-tests-3",
+          ])
+
+          const tinyPlan = new Plan(
+            tasks,
+            projects,
+            new Set(["rust:tests-2", "rivet-rust:check"]),
+            new Set(["crate-lock"]),
+            { root },
+          )
+          assert.deepEqual(yield* tinyPlan.groups({ splitChecks: true, shardNativeTests: true }), [
+            "native-tests",
+            "native-aux",
+          ])
+        })
+      }),
+    ))
 })

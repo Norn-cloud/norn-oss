@@ -123,7 +123,11 @@ jobs:
           fi
           echo "is_writer=$is_writer" >> "$GITHUB_OUTPUT"
 
-          groups=$(bun scripts/ci/affected.ts groups --split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
+          group_args=(--split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
+          if [[ $is_writer != true ]]; then
+            group_args+=(--shard-native-tests)
+          fi
+          groups=$(bun scripts/ci/affected.ts groups "${group_args[@]}")
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
 
   gate:
@@ -483,7 +487,7 @@ jobs:
       NORN_TEST_PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' && 'staging' || 'default' }}
       NORN_CI_TASK: ${{ matrix.task }}
       # Keep the lint key outside the checks- prefix used for runtime restores.
-      NORN_CACHE_GROUP: ${{ (matrix.task == 'checks-lint' || matrix.task == 'checks-clippy' || matrix.task == 'checks-wasm') && 'lint' || matrix.task == 'checks-cell' && 'cell' || matrix.task == 'checks-runtime' && 'checks' || matrix.task == 'native-tests' && 'native-2' || matrix.task }}
+      NORN_CACHE_GROUP: ${{ (matrix.task == 'checks-lint' || matrix.task == 'checks-clippy' || matrix.task == 'checks-wasm') && 'lint' || matrix.task == 'checks-cell' && 'cell' || matrix.task == 'checks-runtime' && 'checks' || (matrix.task == 'native-tests' || startsWith(matrix.task, 'native-tests-')) && 'native-2' || matrix.task }}
       MOON_CACHE: ${{ needs.plan.outputs.is_writer == 'true' && 'read-write' || 'read' }}
     steps:
       - name: Start the matrix worker clock
@@ -625,7 +629,7 @@ jobs:
               unset CARGO_PROFILE_WASM_CELL_CODEGEN_UNITS
             fi
           fi
-          if [[ $NORN_CI_TASK == native-2 || $NORN_CI_TASK == native-tests ]]; then
+          if [[ $NORN_CI_TASK == native-2 || $NORN_CI_TASK == native-tests || $NORN_CI_TASK == native-tests-* ]]; then
             dir=$(mktemp -d "$RUNNER_TEMP/cli-contract.XXXXXX")
             export NORN_CLI_CONTRACT_CANDIDATE="$dir/cli.contract.json"
             echo "candidate=$NORN_CLI_CONTRACT_CANDIDATE" >> "$GITHUB_OUTPUT"
@@ -656,7 +660,7 @@ jobs:
           if-no-files-found: ignore
       - name: Check for a CLI contract mismatch
         id: contract
-        if: failure() && (matrix.task == 'native-2' || matrix.task == 'native-tests') && steps.tasks.outcome == 'failure'
+        if: failure() && (matrix.task == 'native-2' || matrix.task == 'native-tests' || startsWith(matrix.task, 'native-tests-')) && steps.tasks.outcome == 'failure'
         env:
           CANDIDATE: ${{ steps.tasks.outputs.candidate }}
         run: |
@@ -678,7 +682,7 @@ jobs:
         if: failure() && steps.contract.outcome == 'success' && steps.contract.outputs.candidate != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cli-contract-${{ github.sha }}-${{ github.run_attempt }}
+          name: cli-contract-${{ matrix.task }}-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ steps.contract.outputs.candidate }}
           retention-days: 7
           if-no-files-found: error
@@ -693,7 +697,7 @@ jobs:
             echo 'Download into a fresh directory, check the digest and review every difference.'
             echo '```bash'
             echo "dir=\$(mktemp -d) &&"
-            echo "gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n cli-contract-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT -D \"\$dir\" &&"
+            echo "gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n cli-contract-$NORN_CI_TASK-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT -D \"\$dir\" &&"
             echo "echo \"$DIGEST  \$dir/cli.contract.json\" | sha256sum -c - &&"
             echo "git diff --no-index -- crates/norn-cli/cli.contract.json \"\$dir/cli.contract.json\""
             echo '```'

@@ -1,6 +1,6 @@
 import { appendFileSync } from "node:fs"
 import { join } from "node:path"
-import { mbxBypassWarnings, mbxRemoteCacheWarning, readCompilerSessions } from "./affected.ts"
+import { NATIVE_TEST_SHARDS, isNativeTestShardGroup, mbxBypassWarnings, mbxRemoteCacheWarning, readCompilerSessions } from "./affected.ts"
 import {
   type AppError,
   Effect,
@@ -60,7 +60,7 @@ export function mbxNamespaceForGroup(requestedGroup: string, targets: readonly s
   ) {
     return "norn-oss-checks"
   }
-  if (requestedGroup === "native-tests") {
+  if (requestedGroup === "native-tests" || isNativeTestShardGroup(requestedGroup)) {
     return "norn-oss-native-2"
   }
   if (requestedGroup === "native-aux") {
@@ -154,6 +154,10 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
     ) {
       group = "checks"
     } else if (group === "native-tests") {
+      group = "native-2"
+    } else if (isNativeTestShardGroup(group)) {
+      const shardIndex = (NATIVE_TEST_SHARDS as readonly string[]).indexOf(group) + 1
+      env.NORN_NEXTEST_SHARD = `${shardIndex}/${NATIVE_TEST_SHARDS.length}`
       group = "native-2"
     }
 

@@ -29,6 +29,7 @@ import { scanWorkspaceTests } from "./test-tiers.ts"
 
 export const REPO = repoRootFromScript(import.meta.dir, 2)
 export const GROUPS = ["native-1", "native-2", "checks"] as const
+export const NATIVE_TEST_SHARDS = ["native-tests-1", "native-tests-2", "native-tests-3"] as const
 export const CHECKS_CLIPPY = new Set(["rust:clippy", "guard:clippy"])
 export const CHECKS_WASM = new Set(["wasm:target"])
 export const CHECKS_LINT = new Set([...CHECKS_CLIPPY, ...CHECKS_WASM])
@@ -111,6 +112,10 @@ function hasNonEmptyCollection(value: unknown): boolean {
   if (Array.isArray(value)) return value.length > 0
   if (isRecord(value)) return Object.keys(value).length > 0
   return Boolean(value)
+}
+
+export function isNativeTestShardGroup(group: string): boolean {
+  return (NATIVE_TEST_SHARDS as readonly string[]).includes(group)
 }
 
 export function splitCell(targets: readonly string[]): boolean {
@@ -266,6 +271,7 @@ export class Plan {
       const expandChecks = opts?.expandChecks ?? false
       if (
         group === "native-tests" ||
+        isNativeTestShardGroup(group) ||
         group === "native-aux" ||
         group === "checks-lint" ||
         group === "checks-clippy" ||
@@ -275,7 +281,7 @@ export class Plan {
       ) {
         let shard: string[]
         if (group.startsWith("native-")) {
-          const primary = group === "native-tests"
+          const primary = group === "native-tests" || isNativeTestShardGroup(group)
           const native2 = full ? getDeps("scripts:native-2") : yield* getTargets("native-2")
           shard = native2.filter(target => (target === "rust:tests-2") === primary)
         } else {
@@ -373,12 +379,14 @@ export class Plan {
     })
   }
 
-  groups(opts?: { readonly splitChecks?: boolean }): Effect.Effect<readonly string[], AppError> {
-    const { full } = this
+  groups(opts?: { readonly splitChecks?: boolean; readonly shardNativeTests?: boolean }): Effect.Effect<readonly string[], AppError> {
+    const { full, shard1Crates, untested } = this
     const getTargets = (g: string) => this.targets(g)
     const getDeps = (t: string) => this.deps(t)
+    const getCrates = () => this.crates()
     return Effect.gen(function* () {
       const splitChecks = opts?.splitChecks ?? false
+      const shardNativeTests = opts?.shardNativeTests ?? false
       const groups: string[] = []
       for (const group of GROUPS) {
         const t = yield* getTargets(group)
@@ -386,7 +394,30 @@ export class Plan {
       }
       if (splitChecks && groups.includes("native-2")) {
         const native2 = new Set(full ? getDeps("scripts:native-2") : yield* getTargets("native-2"))
-        if (native2.has("rust:tests-2") && (native2.has("rivet-rust:check") || native2.has("rust:features"))) {
+        const hasTests2 = native2.has("rust:tests-2")
+        const hasAux = [...native2].some(t => t !== "rust:tests-2")
+        let shouldShardTests = false
+        if (shardNativeTests && hasTests2) {
+          if (full) {
+            shouldShardTests = true
+          } else {
+            const selectedCrates = yield* getCrates()
+            if (selectedCrates === null) {
+              shouldShardTests = true
+            } else {
+              const activeShard2 = yield* shardPackages(
+                new Set(selectedCrates.filter(crate => !untested.has(crate))),
+                "shard-2",
+                shard1Crates,
+              )
+              shouldShardTests = activeShard2.has("norn-api") || activeShard2.size >= 4
+            }
+          }
+        }
+        if (hasTests2 && shouldShardTests) {
+          const idx = groups.indexOf("native-2")
+          groups.splice(idx, 1, ...NATIVE_TEST_SHARDS, ...(hasAux ? ["native-aux"] : []))
+        } else if (hasTests2 && (native2.has("rivet-rust:check") || native2.has("rust:features"))) {
           const idx = groups.indexOf("native-2")
           groups.splice(idx, 1, "native-tests", "native-aux")
         }
@@ -1026,12 +1057,14 @@ export function verifyCargoFeatureParity(root: string = REPO): Effect.Effect<voi
 
 export function formatPlanReport(
   plan: Plan,
-  opts?: { readonly splitChecks?: boolean },
+  opts?: { readonly splitChecks?: boolean; readonly shardNativeTests?: boolean },
 ): Effect.Effect<string, AppError> {
   return Effect.gen(function* () {
     const selectedCrates = yield* plan.crates()
     const lines = ["| group | targets |", "|---|---|"]
-    const groups = opts?.splitChecks ? yield* plan.groups({ splitChecks: true }) : GROUPS
+    const groups = opts?.splitChecks
+      ? yield* plan.groups({ splitChecks: true, ...(opts.shardNativeTests ? { shardNativeTests: true } : {}) })
+      : GROUPS
     const chosen = new Set<string>()
     const list = (names: readonly string[]) => names.map(name => `\`${name}\``).join(" ") || "none"
     for (const group of ["core", ...groups]) {
@@ -1846,6 +1879,7 @@ export function runAffected(
       let summaryPath: string | undefined
       let outputPath: string | undefined
       let splitChecks = false
+      let shardNativeTests = false
       for (let i = 0; i < rest.length; i += 1) {
         const arg = rest[i]!
         if (arg === "--summary") {
@@ -1856,12 +1890,14 @@ export function runAffected(
           i += 1
         } else if (arg === "--split-checks") {
           splitChecks = true
+        } else if (arg === "--shard-native-tests") {
+          shardNativeTests = true
         }
       }
       if (env.NORN_CI_FEATURES_MODE === "pr") {
         yield* plan.pruneEmptyFeatures({ env })
       }
-      const selectedGroups = yield* plan.groups({ splitChecks })
+      const selectedGroups = yield* plan.groups({ splitChecks, shardNativeTests })
       yield* writeLine(JSON.stringify(selectedGroups))
       if (outputPath && !plan.full) {
         const docs = canUseDocsChecks(yield* plan.targets("core")) && (yield* docsOnly(root, env))
@@ -1872,7 +1908,7 @@ export function runAffected(
         })
       }
       if (summaryPath) {
-        const md = `${yield* formatPlanReport(plan, { splitChecks })}\n`
+        const md = `${yield* formatPlanReport(plan, { splitChecks, shardNativeTests })}\n`
         yield* Effect.try({
           try: () => appendFileSync(summaryPath!, md, "utf8"),
           catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),

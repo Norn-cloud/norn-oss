@@ -10,6 +10,7 @@ import {
   isRegularFile,
   readFileText,
   removePath,
+  runCapture,
   runInherit,
   runMain,
   withTempDir,
@@ -18,10 +19,66 @@ import {
 } from "./lib/runtime.ts"
 import { type CargoFeatureResolver, cargoArgs, shardPackages, workspacePackages } from "./affected.ts"
 import { compilerReportEnv, defaultCargoTargetDir, ensureNextest, prepareInterop } from "./task-env.ts"
-import { recordPath } from "./test-report.ts"
+import { recordPath, shardExpectedPath, shardRecordPath } from "./test-report.ts"
 import { buildRustNextestFilter, resolveEffectiveTestTier, scanWorkspaceTests } from "./test-tiers.ts"
 
 const PACKAGE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
+const NEXTEST_SHARD_RE = /^([1-9]\d*)\/([1-9]\d*)$/
+
+export interface NextestPartition {
+  readonly index: number
+  readonly total: number
+}
+
+export function parseNextestShard(raw: string | undefined): Effect.Effect<NextestPartition | null, ScriptError> {
+  const trimmed = (raw ?? "").trim()
+  if (!trimmed) return Effect.succeed(null)
+  const m = NEXTEST_SHARD_RE.exec(trimmed)
+  if (!m) {
+    return Effect.fail(new ScriptError({ message: `invalid NORN_NEXTEST_SHARD ${JSON.stringify(raw)}; expected i/n`, exitCode: 2 }))
+  }
+  const index = Number.parseInt(m[1]!, 10)
+  const total = Number.parseInt(m[2]!, 10)
+  if (index < 1 || index > total) {
+    return Effect.fail(new ScriptError({ message: `NORN_NEXTEST_SHARD index ${index} out of bounds for total ${total}`, exitCode: 2 }))
+  }
+  return Effect.succeed({ index, total })
+}
+
+export function parseNextestListIds(rawJson: string): Effect.Effect<readonly string[], ScriptError> {
+  return Effect.gen(function* () {
+    const parsed = yield* Effect.try({
+      try: () => JSON.parse(rawJson) as unknown,
+      catch: cause => new ScriptError({ message: `failed to parse cargo nextest list JSON: ${String(cause)}`, exitCode: 1 }),
+    })
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return yield* Effect.fail(new ScriptError({ message: "nextest list JSON must be an object", exitCode: 1 }))
+    }
+    const suites = (parsed as Record<string, unknown>)["rust-suites"]
+    if (typeof suites !== "object" || suites === null || Array.isArray(suites)) {
+      return yield* Effect.fail(new ScriptError({ message: "nextest list JSON missing rust-suites object", exitCode: 1 }))
+    }
+    const ids: string[] = []
+    for (const [suiteKey, suiteVal] of Object.entries(suites as Record<string, unknown>)) {
+      if (typeof suiteVal !== "object" || suiteVal === null || Array.isArray(suiteVal)) continue
+      const suiteObj = suiteVal as Record<string, unknown>
+      const binaryId = typeof suiteObj["binary-id"] === "string" ? suiteObj["binary-id"] : suiteKey
+      const testcases = suiteObj["testcases"]
+      if (typeof testcases !== "object" || testcases === null || Array.isArray(testcases)) continue
+      for (const [testName, meta] of Object.entries(testcases as Record<string, unknown>)) {
+        if (typeof meta !== "object" || meta === null || Array.isArray(meta)) continue
+        const metaObj = meta as Record<string, unknown>
+        if (metaObj.ignored === true) continue
+        const matchObj = metaObj["filter-match"]
+        if (typeof matchObj === "object" && matchObj !== null && !Array.isArray(matchObj)) {
+          if ((matchObj as Record<string, unknown>).status !== "matches") continue
+        }
+        ids.push(`${binaryId} ${testName}`)
+      }
+    }
+    return [...new Set(ids)].sort((a, b) => a.localeCompare(b))
+  })
+}
 
 export interface NextestPlan {
   readonly scope: readonly string[]
@@ -94,16 +151,44 @@ export function resolveNextestPlan(
   })
 }
 
-export function buildNextestRunArgs(
+export function buildNextestListArgs(
   shard: "all" | "shard-1" | "shard-2",
   plan: NextestPlan,
   tierFilter: string | null,
 ): readonly [string, ...string[]] {
   const nextestProfile = shard === "shard-2" ? "ci" : "ci-rest-1"
   const effectiveFilter = combineNextestFilters(plan.packageFilter, tierFilter)
-  const testArgs = ["--no-tests=fail"]
+  const listArgs = ["--message-format", "json", "--no-tests=fail"]
+  if (effectiveFilter !== null) {
+    listArgs.push("-E", effectiveFilter)
+  }
+  return [
+    "cargo",
+    "nextest",
+    "--profile",
+    nextestProfile,
+    "list",
+    ...listArgs,
+    ...plan.scope,
+    "--locked",
+    "--ignore-default-filter",
+  ]
+}
+
+export function buildNextestRunArgs(
+  shard: "all" | "shard-1" | "shard-2",
+  plan: NextestPlan,
+  tierFilter: string | null,
+  partition: NextestPartition | null = null,
+): readonly [string, ...string[]] {
+  const nextestProfile = shard === "shard-2" ? "ci" : "ci-rest-1"
+  const effectiveFilter = combineNextestFilters(plan.packageFilter, tierFilter)
+  const testArgs = [partition ? "--no-tests=pass" : "--no-tests=fail"]
   if (effectiveFilter !== null) {
     testArgs.push("-E", effectiveFilter)
+  }
+  if (partition) {
+    testArgs.push("--partition", `hash:${partition.index}/${partition.total}`)
   }
   return [
     "cargo",
@@ -168,11 +253,35 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
         }
 
         const nextestProfile = shard === "shard-2" ? "ci" : "ci-rest-1"
+        const partition = shard === "shard-2" ? yield* parseNextestShard(baseEnv.NORN_NEXTEST_SHARD) : null
         const junit = join(targetDir, "nextest", nextestProfile, "junit.xml")
         yield* removePath(junit)
-        const cmd = buildNextestRunArgs(shard, plan, tierFilter)
+        if (partition !== null) {
+          const listRes = yield* runCapture(buildNextestListArgs(shard, plan, tierFilter), { cwd, env })
+          if (listRes.exitCode !== 0) {
+            if (listRes.stderr) yield* writeLine(listRes.stderr)
+            return listRes.exitCode
+          }
+          const expectedIds = yield* parseNextestListIds(listRes.stdout)
+          if (expectedIds.length === 0) {
+            return yield* Effect.fail(new ScriptError({ message: "nextest list returned zero tests for partitioned shard-2", exitCode: 1 }))
+          }
+          const expectedFile = yield* shardExpectedPath(cwd, "rust:tests-2", partition.index, partition.total)
+          yield* writeFileText(
+            expectedFile,
+            JSON.stringify({ shard: partition.index, total: partition.total, tests: expectedIds }),
+          )
+        }
+        const cmd = buildNextestRunArgs(shard, plan, tierFilter, partition)
         const code = yield* runInherit(cmd, { cwd, env })
-        if (isRegularFile(junit)) {
+        if (partition !== null) {
+          const outPath = yield* shardRecordPath(cwd, "rust:tests-2", partition.index, partition.total)
+          if (isRegularFile(junit)) {
+            yield* writeFileText(outPath, yield* readFileText(junit))
+          } else if (code === 0) {
+            yield* writeFileText(outPath, "<testsuites/>\n")
+          }
+        } else if (isRegularFile(junit)) {
           yield* writeFileText(yield* recordPath(cwd, shard === "shard-2" ? "rust:tests-2" : "rust:tests-1"), yield* readFileText(junit))
         }
         return code
