@@ -86,4 +86,27 @@ for (const [name, leave] of Object.entries(leavings)) for (let held = 0; ; held+
   paused++
 }
 assert(paused >= 6, String(paused))
+
+{
+  const sent: string[] = [], reached = Promise.withResolvers<void>(), over = Promise.withResolvers<void>()
+  const tab = createWorkspaceTab(async path => {
+    sent.push(path)
+    if (path === "/v1/check") return answers.busy!()
+    if (path === "/api/workspaces" || path.startsWith("/api/workspaces?")) return Response.json(legacy)
+    if (!path.endsWith("/activate")) return Response.json(account)
+    if (sent.filter(path => path.endsWith("/activate")).length > 1) return new Response(null, { status: 500 })
+    reached.resolve()
+    await over.promise
+    return Response.json({ success: true })
+  }, "https://studio.example.invalid")
+  const first = tab.select(pin, "south").catch(() => null)
+  await reached.promise
+  await assert.rejects(tab.select(pin, "south"))
+  const save = tab.capture()("/v1/check", { method: "POST" })
+  await new Promise(done => setTimeout(done, overloadWaits[0]! + 50))
+  over.resolve()
+  await Promise.all([first, save])
+  assert.equal(sent.filter(path => path === "/v1/check").length, 1)
+  paused++
+}
 console.log("Studio overload checks:", (tries + 1) * kinds.length * 2 + tries - 1 + paused)
