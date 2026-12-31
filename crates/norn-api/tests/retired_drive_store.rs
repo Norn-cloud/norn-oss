@@ -24,19 +24,21 @@ fn opens(path: &std::path::Path) -> Result<(), String> {
 fn law(source: &str, bound: bool) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let original = dir.path().join("original.db");
-    let mut input = retained("[]".to_owned(), "1".repeat(64), DEFAULT_LOCAL_CLOCK_MS);
     if bound {
+        let mut input = retained("[]".to_owned(), "1".repeat(64), DEFAULT_LOCAL_CLOCK_MS);
         input.diff = json!({
             (Store::SOURCE_BINDING): source,
             "packSealPolicy": Store::enterprise_pack_seal(source)?,
         });
+        drop(Store::provision_definitions(
+            NativeEngine::open(&original, StoreOptions::default())?,
+            Model::from_definitions(&[], &[])?,
+            &input,
+            &demo_scope().key(),
+        )?);
+    } else {
+        opens(&original)?;
     }
-    drop(Store::provision_definitions(
-        NativeEngine::open(&original, StoreOptions::default())?,
-        Model::from_definitions(&[], &[])?,
-        &input,
-        &demo_scope().key(),
-    )?);
     let restored = dir.path().join("restored.db");
     restore_cell(
         &original,
