@@ -1152,6 +1152,72 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn direct_predicates_keep_unused_input_observations() {
+        use crate::{EvalExit, ValidatedInputs, Value};
+        use norn_ir::v2::core::BinOp;
+        use norn_ir::v2::ty::IntRange;
+        norn_testkit::finite::check_property([i64::MIN, 0, i64::MAX], |x| {
+            let path = |property: &str| ReadPath {
+                alias: "event".into(),
+                hops: Vec::new(),
+                property: PropertyId(property.into()),
+            };
+            let read = |id, name| Let {
+                id: vid(id),
+                ty: CoreType::Int(IntRange {
+                    lo: i64::MIN,
+                    hi: i64::MAX,
+                }),
+                op: Op::Read { path: path(name) },
+            };
+            let lets = vec![
+                read(12, "z"),
+                read(4, "ignored"),
+                read(7, "a"),
+                Let {
+                    id: vid(18),
+                    ty: CoreType::Bool,
+                    op: Op::Bin {
+                        fun: BinOp::Gt,
+                        lhs: vid(7),
+                        rhs: vid(12),
+                    },
+                },
+            ];
+            let admitted = admit_core(program(lets.clone(), 18), &core_env())
+                .unwrap_or_else(|_| unreachable!("typed signed comparison"));
+            let Some(plan) = &admitted.compiled().predicate else {
+                unreachable!("direct comparison expected")
+            };
+            let reads = BTreeMap::from([
+                (path("z"), Value::Int(0)),
+                (path("ignored"), Value::Int(1)),
+                (path("a"), Value::Int(x)),
+            ]);
+            let expected = reads.keys().cloned().collect::<BTreeSet<_>>();
+            let data = ValidatedInputs::new(&admitted, vec![], reads)
+                .unwrap_or_else(|_| unreachable!("three integer inputs"));
+            assert!(plan.evaluate(&data, 9).is_none());
+            let Some(report) = plan.evaluate(&data, 10) else {
+                unreachable!("complete comparison")
+            };
+            assert_eq!(report.exit, EvalExit::Value(Value::Bool(x > 0)));
+            assert_eq!(report.fuel_used, 10);
+            assert_eq!(report.executed_reads.reads, expected);
+            assert!(report.executed_reads.exists.is_empty());
+            assert_eq!(crate::eval(&admitted, &data), Ok(report));
+            let other = admit_core(program(lets, 4), &core_env())
+                .unwrap_or_else(|_| unreachable!("read result"));
+            assert!(other.compiled().predicate.is_none());
+            assert_eq!(
+                crate::eval(&other, &data),
+                Err(crate::ContractError::ProgramMismatch)
+            );
+        });
+    }
+
     #[test]
     fn bounded_heterogeneous_record_list_is_total_and_oversized_traps() {
         let (rec_set, _) = record_let(

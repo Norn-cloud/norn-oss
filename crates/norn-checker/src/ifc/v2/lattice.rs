@@ -245,6 +245,34 @@ mod tests {
         });
     }
 
+    #[test]
+    fn an_inline_child_in_the_high_bit_keeps_its_classification() {
+        let marks: Vec<_> = (0..62)
+            .map(|id| marking(&format!("a{id:02}"), MarkingSeverity::Low))
+            .chain([
+                marking("z", MarkingSeverity::Low),
+                marking("z.child", MarkingSeverity::Critical),
+            ])
+            .collect();
+        let catalog = LabelCatalog::new(&marks);
+        norn_testkit::finite::check_property([false, true], |select_parent| {
+            let child = MarkingId("z.child".into());
+            let parent = MarkingId("z".into());
+            let ids = std::iter::once(&child).chain(select_parent.then_some(&parent));
+            let label = catalog.label(ids).unwrap();
+            assert_eq!(
+                label.bits,
+                if select_parent {
+                    1_u64 << 62
+                } else {
+                    1_u64 << 63
+                }
+            );
+            assert_eq!(label.level, 4);
+            assert!(label.overflow.is_empty());
+        });
+    }
+
     fn catalog() -> Vec<MarkingIr> {
         let tail = ["pii", "pii.contact", "pii.contact.phone", "local_only.ssn"];
         let ids = (0..62)

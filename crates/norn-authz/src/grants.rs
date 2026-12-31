@@ -513,6 +513,21 @@ mod differential_tests {
         let own = make_scope("org", Some("test"), Some("a"));
         let other = make_scope("org", Some("test"), Some("b"));
         let binding = make_binding(Some("v1"));
+        let changed = make_binding(Some("v2"));
+        let mut scopes = vec![
+            own.clone(),
+            other.clone(),
+            make_scope("other", Some("test"), Some("a")),
+            make_scope("org", None, Some("a")),
+        ];
+        scopes.push(ScopeKey {
+            workspace: Some("one".into()),
+            ..own.clone()
+        });
+        scopes.push(ScopeKey {
+            business_unit: Some("two".into()),
+            ..own.clone()
+        });
         crate::check_property([4_usize, 5], |count| {
             let grant = |scope: Option<&ScopeKey>, capabilities: Vec<String>| CapabilityGrant {
                 subject_id: "reader".into(),
@@ -526,6 +541,10 @@ mod differential_tests {
                 grant(Some(&own), (0..=64).map(|id| format!("cap.{id}")).collect()),
                 grant(Some(&other), vec!["cap.65".into(), "cap.65".into()]),
                 grant(None, vec!["cap.66".into()]),
+                CapabilityGrant {
+                    subject_id: "observer".into(),
+                    ..grant(Some(&own), vec!["cap.69".into()])
+                },
                 CapabilityGrant {
                     agent_session_id: Some("one".into()),
                     binding: Some(binding.clone()),
@@ -542,11 +561,12 @@ mod differential_tests {
                 let Ok(compiled) = CompiledGrants::compile(&grants) else {
                     unreachable!("valid exact grants")
                 };
-                for id in 0..=69 {
+                assert_eq!(compiled.by_subject.is_some(), count == 5);
+                for id in 0..=70 {
                     let name = format!("cap.{id}");
-                    for scope in [&own, &other] {
+                    for scope in &scopes {
                         for session in [None, Some("one"), Some("other")] {
-                            for bound in [None, Some(&binding)] {
+                            for bound in [None, Some(&binding), Some(&changed)] {
                                 for actor_kind in [ActorKind::User, ActorKind::Service] {
                                     let query = CapabilityQuery {
                                         subject_id: "reader",
@@ -559,7 +579,7 @@ mod differential_tests {
                                         && if id == 67 {
                                             scope == &own
                                                 && session == Some("one")
-                                                && bound.is_some()
+                                                && bound == Some(&binding)
                                         } else {
                                             session.is_none()
                                                 && bound.is_none()
