@@ -1,0 +1,247 @@
+use super::*;
+use crate::engine::params;
+use norn_cell::KnowledgeCutoff;
+use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
+use norn_ir::ResourceLimitProfile;
+use norn_kernel::LogicalTime;
+
+const TABLES: [&str; 7] = [
+    "_norn_saved_row",
+    "_norn_saved_kind",
+    "_norn_saved_root",
+    VERSIONS,
+    "_norn_export_journal",
+    "_norn_export_context",
+    "_norn_receipt",
+];
+const KEY: [&str; 4] = ["world", "root_type", "id", "version"];
+
+struct Asked {
+    world: String,
+    object_type: String,
+    id: String,
+    version: u64,
+}
+
+struct Damaged {
+    table: &'static str,
+    column: Option<String>,
+}
+
+fn papers_unknown() -> Outcome<Model> {
+    let source = object_types(0).pop().ok_or("a type")?;
+    let snapshot = ModelDefinitionSnapshot {
+        object_types: vec![serde_json::from_value(source)?],
+        property_types: Vec::new(),
+        interfaces: Vec::new(),
+        binding_indexes: Vec::new(),
+        law_artifacts: Vec::new(),
+        setting_artifacts: Vec::new(),
+        membership: None,
+    };
+    let markings = envelope(
+        "desk.marks.entity",
+        &json!({"entityVersion": "2.0", "markings": MARKS.map(marking)}),
+    );
+    let documents = serde_json::from_value::<Vec<ArtifactEnvelope>>(json!([markings]))?;
+    let stated = StatedMarkings::of_artifacts(&documents)?;
+    Ok(Model::from_snapshot(&snapshot, &stated)?)
+}
+
+fn asked(engine: &NativeEngine) -> Outcome<Vec<Asked>> {
+    let sql = format!(
+        r#"SELECT v."world", k."object_type", v."id", r."version" FROM "{FACT_VALUES}" AS r
+        JOIN "{VERSIONS}" AS v ON v."subject" = r."subject"
+        JOIN "_norn_saved_kind" AS k ON k."id" = r."kind" ORDER BY r."row""#
+    );
+    let mut found = Vec::new();
+    for row in engine.query(&sql, &[])? {
+        let [
+            SqlValue::Text(world),
+            SqlValue::Text(object_type),
+            SqlValue::Text(id),
+            SqlValue::Integer(version),
+        ] = row.as_slice()
+        else {
+            return Err("a saved version".into());
+        };
+        found.push(Asked {
+            world: world.clone(),
+            object_type: object_type.clone(),
+            id: id.clone(),
+            version: u64::try_from(*version)?,
+        });
+    }
+    Ok(found)
+}
+
+fn told(engine: &NativeEngine, models: &[Model; 2], asked: &Asked) -> Vec<Result<String, String>> {
+    let (world, object_type, id) = (&asked.world, &asked.object_type, &asked.id);
+    let mut answers = Vec::new();
+    for model in models {
+        let reader = HostReader::new(engine, model);
+        let saved = reader.object_and_receipt_at_version(world, object_type, id, asked.version);
+        let receipt = reader.receipt_for_fact_version(world, object_type, id, asked.version);
+        let next = asked.version.saturating_add(1);
+        let next = reader.object_and_receipt_at_version(world, object_type, id, next);
+        answers.push(
+            next.map(|saved| format!("{saved:?}"))
+                .map_err(|_error| String::new()),
+        );
+        answers.push(
+            saved
+                .map(|saved| format!("{saved:?}"))
+                .map_err(|error| error.to_string()),
+        );
+        answers.push(
+            receipt
+                .map(|saved| format!("{saved:?}"))
+                .map_err(|error| error.to_string()),
+        );
+    }
+    for model in models {
+        let mut budget = DecodeBudget::new(&ReactiveLimits::from_profile(
+            &ResourceLimitProfile::norn_limits_v1(),
+        ));
+        let known = HostReader::new(engine, model).fact_evidence_known_at_with_budget(
+            world,
+            object_type,
+            id,
+            KnowledgeCutoff {
+                recorded_at: LogicalTime::from_millis(1 << 40),
+                frontier: 1 << 20,
+            },
+            &mut budget,
+        );
+        answers.push(
+            known
+                .map(|known| format!("{known:?}"))
+                .map_err(|error| error.to_string()),
+        );
+    }
+    answers
+}
+
+fn damaged(engine: &NativeEngine, tc: &TestCase) -> Outcome<Damaged> {
+    let table = *TABLES.get(draw(tc, 0..TABLES.len())).ok_or("a table")?;
+    let rows = engine.query(
+        &format!(r#"SELECT rowid FROM "{table}" ORDER BY rowid"#),
+        &[],
+    )?;
+    let row = || -> Outcome<SqlValue> {
+        let row = rows
+            .get(draw(tc, 0..rows.len()))
+            .and_then(|row| row.first());
+        Ok(row.cloned().ok_or("a row")?)
+    };
+    let (at, other) = (row()?, row()?);
+    if draw(tc, 0..4_u8) == 0 {
+        engine.execute(&format!(r#"DELETE FROM "{table}" WHERE rowid = ?1"#), &[at])?;
+        return Ok(Damaged {
+            table,
+            column: None,
+        });
+    }
+    let columns = engine.query("SELECT name FROM pragma_table_info(?1)", params![table])?;
+    let column = columns
+        .get(draw(tc, 0..columns.len()))
+        .and_then(|row| row.first());
+    let Some(SqlValue::Text(column)) = column else {
+        return Err("a column".into());
+    };
+    let value = match draw(tc, 0..5_u8) {
+        0 => format!(r#"(SELECT "{column}" FROM "{table}" WHERE rowid = ?2)"#),
+        1 => format!(r#"CASE WHEN ?2 THEN "{column}" + 1 END"#),
+        2 => "CASE WHEN ?2 THEN 'other' END".to_owned(),
+        3 => "CASE WHEN ?2 THEN x'ff' END".to_owned(),
+        _ => "CASE WHEN ?2 THEN NULL END".to_owned(),
+    };
+    engine.execute(
+        &format!(r#"UPDATE OR IGNORE "{table}" SET "{column}" = {value} WHERE rowid = ?1"#),
+        &[at, other],
+    )?;
+    Ok(Damaged {
+        table,
+        column: Some(column.clone()),
+    })
+}
+
+fn finds_the_newest_version(damaged: &Damaged) -> bool {
+    match damaged.table {
+        FACT_VALUES => false,
+        VERSIONS => damaged
+            .column
+            .as_deref()
+            .is_none_or(|column| !KEY.contains(&column)),
+        _ => true,
+    }
+}
+
+fn a_damaged_row_never_changes_an_answer(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
+    desk.install()?;
+    let fields = ["first", "second"].map(|name| (name.to_owned(), RuntimeValue::from("x")));
+    let source = put_row(SOURCE, "source".to_owned(), BTreeMap::from(fields));
+    let many = *[4, 65].get(draw(tc, 0..2_usize)).ok_or("a size")?;
+    let seeds = (0..many)
+        .map(|record| desk.record(record, "seed"))
+        .collect();
+    for rows in [vec![source], seeds] {
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+    }
+    for _ in 0..draw(tc, 2..6_usize) {
+        if draw(tc, 0..4_u8) == 0 {
+            let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+            desk.change_definitions(*change)?;
+        }
+        let rows = (0..4)
+            .filter(|_| draw(tc, 0..2_u8) == 0)
+            .map(|record| desk.record(record, &draw(tc, "[a-z]{1,4}")))
+            .collect::<Vec<_>>();
+        if !rows.is_empty() {
+            let batch = desk.batch(rows);
+            let _written = desk.store()?.commit(&batch)?;
+        }
+    }
+    drop(desk.store.take());
+    let models = [model(desk.edition)?, papers_unknown()?];
+    let engine = NativeEngine::open(&desk.path, Desk::options())?;
+    let versions = asked(&engine)?;
+    let before = versions
+        .iter()
+        .map(|asked| told(&engine, &models, asked))
+        .collect::<Vec<_>>();
+    for answers in &before {
+        let unread = answers.iter().filter(|answer| answer.is_err()).count();
+        assert!(unread <= models.len(), "{answers:?}");
+    }
+    for _ in 0..12 {
+        engine
+            .conn
+            .execute_batch("PRAGMA foreign_keys = OFF; BEGIN")?;
+        let damaged = damaged(&engine, tc)?;
+        let newest = finds_the_newest_version(&damaged);
+        for (asked, before) in versions.iter().zip(&before) {
+            let now = told(&engine, &models, asked);
+            for (at, (now, before)) in now.iter().zip(before).enumerate() {
+                assert!(
+                    now.is_err() || now == before || (at >= 6 && !newest),
+                    "{} {:?}: {now:?} instead of {before:?}",
+                    damaged.table,
+                    damaged.column
+                );
+            }
+        }
+        engine.conn.execute_batch("ROLLBACK")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_damaged_row_gives_the_same_answer_or_an_error() {
+    assert_hegel(32, |tc| {
+        a_damaged_row_never_changes_an_answer(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}

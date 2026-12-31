@@ -59,7 +59,7 @@ pub fn convert_store_with(
     path: &Path,
     after: &mut dyn FnMut(ConversionStep) -> Result<(), CellError>,
 ) -> Result<Converted, CellError> {
-    let path = &path.canonicalize().map_err(failed)?;
+    let path = &path.canonicalize().map_err(|error| failed(&error))?;
     let from = Moving {
         held: EXPORTS.upgrades_from,
     }
@@ -77,9 +77,11 @@ pub fn convert_store_with(
     moving.compare(&from, &next)?;
     std::fs::set_permissions(
         &next,
-        std::fs::metadata(path).map_err(failed)?.permissions(),
+        std::fs::metadata(path)
+            .map_err(|error| failed(&error))?
+            .permissions(),
     )
-    .map_err(failed)?;
+    .map_err(|error| failed(&error))?;
     moving.synced(&next)?;
     after(ConversionStep::Compared)?;
     moving.mark(&from, &stamp)?;
@@ -91,7 +93,7 @@ pub fn convert_store_with(
     Ok(Converted { versions, backup })
 }
 
-fn failed(error: std::io::Error) -> CellError {
+fn failed(error: &std::io::Error) -> CellError {
     CellError::Engine(format!("the store was not converted: {error}"))
 }
 
@@ -165,15 +167,18 @@ impl Moving {
         if crate::marking_evidence::raised_version(self.held, LAYOUT_VERSION) != LAYOUT_VERSION {
             return Err(backwards());
         }
-        let file = OpenOptions::new().read(true).open(path).map_err(failed)?;
-        file.sync_all().map_err(failed)
+        let file = OpenOptions::new()
+            .read(true)
+            .open(path)
+            .map_err(|error| failed(&error))?;
+        file.sync_all().map_err(|error| failed(&error))
     }
 
     fn renamed(&self, from: &Path, to: &Path) -> Result<(), CellError> {
         if crate::marking_evidence::raised_version(self.held, LAYOUT_VERSION) != LAYOUT_VERSION {
             return Err(backwards());
         }
-        std::fs::rename(from, to).map_err(failed)?;
+        std::fs::rename(from, to).map_err(|error| failed(&error))?;
         to.parent().map_or(Ok(()), |folder| self.synced(folder))
     }
 
@@ -182,7 +187,7 @@ impl Moving {
             return Err(backwards());
         }
         match std::fs::remove_file(path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(failed(error)),
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(failed(&error)),
             Ok(()) | Err(_) => Ok(()),
         }
     }
@@ -192,7 +197,10 @@ impl Moving {
             return Err(backwards());
         }
         for ending in ["-wal", "-shm"] {
-            if beside(path, ending).try_exists().map_err(failed)? {
+            if beside(path, ending)
+                .try_exists()
+                .map_err(|error| failed(&error))?
+            {
                 return Err(stopped(OPENED));
             }
         }
@@ -201,7 +209,7 @@ impl Moving {
             Ok(bytes) if bytes.iter().take(8).all(|byte| *byte == 0) => self.removed(&journal),
             Ok(_) => Err(stopped("a transaction was left open")),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(failed(error)),
+            Err(error) => Err(failed(&error)),
         }
     }
 
@@ -259,7 +267,7 @@ impl Moving {
         self.synced(&partial)?;
         let mut backup = beside(path, ".before-21");
         let mut copies = 1_u32;
-        while backup.try_exists().map_err(failed)? {
+        while backup.try_exists().map_err(|error| failed(&error))? {
             copies = copies.saturating_add(1);
             backup = beside(path, &format!(".before-21-{copies}"));
         }

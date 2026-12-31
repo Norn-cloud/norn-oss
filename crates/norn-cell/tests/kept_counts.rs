@@ -37,6 +37,8 @@ use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, install_input, put_row, writes_batch};
 
+#[path = "damaged_history.rs"]
+mod damaged_history;
 #[path = "older_layout.rs"]
 mod older_layout;
 
