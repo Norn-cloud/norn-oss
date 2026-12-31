@@ -23,6 +23,7 @@ use crate::authz::{AccessRequest, Operation, read_denied};
 use crate::change_lock::Turn;
 use crate::host::{ActionCell, CALLS_A_TURN, DevHost, Members, SavedCallers, serves_actions};
 use crate::kernel_set::{self, Accepted, AdmittedSet, KernelRefusal, Submission};
+use crate::pack_registry::{CompiledPack, global_pack_registry};
 use crate::refusal::{Refusal, RefusalDiagnostic};
 use crate::scope::ScopeQuery;
 
@@ -1154,6 +1155,25 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
 pub(crate) struct CheckedChange {
     candidate: Candidate,
     guard: review::Guard,
+}
+
+impl CheckedChange {
+    pub(crate) fn compiled(&self) -> Option<Arc<CompiledPack>> {
+        let Candidate {
+            input, model, plan, ..
+        } = &self.candidate;
+        if plan.unchanged {
+            return None;
+        }
+        let (receipt, hash) = (input.receipt_sha256.as_str(), model.model_hash());
+        if let Some(pack) = global_pack_registry().get_by_hashes(receipt, hash, model.ddl_hash()) {
+            return Some(pack);
+        }
+        let artifacts = kernel_set::retained_artifacts(&input.canonical_set).ok()?;
+        let set = (receipt, input.canonical_set.as_str());
+        let compiled = CompiledPack::compile(model.clone(), set, &artifacts);
+        Some(Arc::new(compiled))
+    }
 }
 
 struct DefinitionInstall<'a> {

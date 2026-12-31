@@ -18,7 +18,9 @@ impl ScenarioPack {
     }
 
     fn bind(&self, store: &HostStore<NativeEngine>) -> Option<Arc<CompiledPack>> {
-        self.0.get_or_init(|| intern_active_pack(store)).clone()
+        self.0
+            .get_or_init(|| intern_active_pack(store, None))
+            .clone()
     }
 
     pub(crate) fn refresh(&self, cell: &LocalCell) -> Result<(), Refusal> {
