@@ -1347,9 +1347,6 @@ impl<E: SqlEngine> HostStore<E> {
         let Some((commits, export_hash)) = export_journal::head_hash(&self.conn)? else {
             return Ok(None);
         };
-        if commits != head.commits {
-            return Ok(None);
-        }
         crate::open_checkpoint::checked(
             &self.conn,
             &self.model,
