@@ -1338,7 +1338,7 @@ mod cache_tests {
         const QUOTA: u64 = 20 * 512;
         let pool = Arc::new(SharedByteCache::new(BUDGET, QUOTA));
         let mut tenants = Vec::new();
-        let payload = [7_u8; 178];
+        let payload = [7_u8; 174];
         let digest = sha256_hex(&payload);
         for id in 0..10 {
             let cache = pool.scoped(
@@ -1408,9 +1408,9 @@ mod cache_tests {
                 1024,
             )
         };
-        let a = scoped("a", "search");
+        let a = scoped("a", "lake");
         let search = scoped("a", "search");
-        let b = scoped("b", "search");
+        let b = scoped("b", "lake");
         b.put("pinned", b"b");
         for n in 0..100 {
             a.put(&format!("item-{n}"), b"");
