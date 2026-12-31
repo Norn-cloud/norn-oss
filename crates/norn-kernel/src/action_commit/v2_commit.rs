@@ -592,7 +592,8 @@ mod tests {
             }),
         };
         let mut opening = record.clone();
-        opening.claim_binding = ClaimBinding::Delta(claim_delta_digest(&delta).expect("digest"));
+        let digest = claim_delta_digest(&delta).map_err(|_| V2Stop::DeltaDigestUnbound)?;
+        opening.claim_binding = ClaimBinding::Delta(digest);
         let [named, generated] = [false, true].map(|generated| {
             attempt(|attempt| {
                 let slot = CallSlot::of(&record.action_id, &record.turn)

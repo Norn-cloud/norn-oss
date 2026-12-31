@@ -672,9 +672,13 @@ mod tests {
             3 => RuntimeValue::String(text(tc)),
             4 => {
                 let count = tc.draw(gs::integers::<usize>().max_value(2));
-                RuntimeValue::Array((0..count).map(|_| value(tc, depth - 1)).collect())
+                RuntimeValue::Array(
+                    (0..count)
+                        .map(|_| value(tc, depth.saturating_sub(1)))
+                        .collect(),
+                )
             }
-            _ => RuntimeValue::Object(object(tc, depth - 1)),
+            _ => RuntimeValue::Object(object(tc, depth.saturating_sub(1))),
         }
     }
 

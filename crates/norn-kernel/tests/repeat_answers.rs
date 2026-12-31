@@ -268,26 +268,32 @@ impl Shop {
         ]);
         let treasury = include_str!("../../norn-api/tests/fixtures/v2_confidential_treasury.json");
         let mut declared: Vec<Value> = serde_json::from_str(treasury)?;
-        let mut mandate = Value::Null;
+        let mut mandate = None;
         for artifact in &declared {
-            let ty = &artifact["payload"]["objectType"];
-            if !ty.is_null() {
+            if let Some(ty) = artifact.pointer("/payload/objectType") {
                 types.push(serde_json::from_value(ty.clone())?);
-                mandate = artifact.clone();
+                mandate = artifact.as_object().cloned();
             }
-            if artifact["artifactId"] == "treasury.disburse.action" {
+            let id = artifact.get("artifactId").and_then(Value::as_str);
+            let payload = artifact.get("payload").cloned().unwrap_or_default();
+            if id == Some("treasury.disburse.action") {
                 for name in ["pay", "pay_too_much"] {
-                    actions.insert(name, serde_json::from_value(artifact["payload"].clone())?);
+                    actions.insert(name, serde_json::from_value(payload.clone())?);
                 }
             }
         }
         let policy = V2Policy::from_artifacts(&artifacts(&declared)?)?;
         let ty = types.iter().find(|ty| ty.name.as_str() == MANDATE);
-        mandate["artifactId"] = json!("shop.Mandate.entity");
-        mandate["namespace"] = json!("shop");
-        mandate["name"] = json!("Mandate");
-        mandate["payload"] = json!({"entityVersion": "2.0", "objectType": ty});
-        declared.push(mandate);
+        let mut mandate = mandate.ok_or("an object type")?;
+        for (name, value) in [
+            ("artifactId", json!("shop.Mandate.entity")),
+            ("namespace", json!("shop")),
+            ("name", json!("Mandate")),
+            ("payload", json!({"entityVersion": "2.0", "objectType": ty})),
+        ] {
+            mandate.insert(name.to_owned(), value);
+        }
+        declared.push(Value::Object(mandate));
         Ok(Self {
             marked: V2Policy::from_artifacts(&artifacts(&declared)?)?,
             types,
@@ -319,8 +325,12 @@ impl Shop {
                 json!({"ids": {"item": "i1", "box": "b1"}, "input": {"value": who.value}})
             }
             "pay" | "pay_too_much" => {
-                let amount = if name == "pay" { 5 } else { 500 };
-                let amount = if who.value == "a" { amount } else { amount + 1 };
+                let amount = match (name, who.value == "a") {
+                    ("pay", true) => 5,
+                    ("pay", false) => 6,
+                    (_, true) => 500,
+                    (_, false) => 501,
+                };
                 json!({"ids": {"ledger": "l1", "vault": "v1"}, "input": {"amount": amount}})
             }
             _ => json!({"ids": {"item": "i1"}, "input": {"value": who.value}}),
@@ -745,7 +755,10 @@ impl CellHost for Store<'_> {
             .collect();
         let events = commit.events.iter().map(|event| {
             let event = serde_json::to_value(event).unwrap_or_default();
-            format!("event {}", event["op"].as_str().unwrap_or("?"))
+            format!(
+                "event {}",
+                event.get("op").and_then(Value::as_str).unwrap_or("?")
+            )
         });
         let written: Vec<_> = commit
             .writes
