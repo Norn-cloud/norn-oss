@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use norn_ir::RuntimeValue as Value;
 
-use crate::codec::canonical_json;
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::history::FactSnapshot;
@@ -389,7 +388,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .conn
             .query(
                 &older_hashes(),
-                params![MAIN_WORLD, root, canonical_json(&older)?],
+                params![MAIN_WORLD, root, crate::read::batch_binding(&older)?],
             )?
             .into_iter()
             .map(SqlRow)

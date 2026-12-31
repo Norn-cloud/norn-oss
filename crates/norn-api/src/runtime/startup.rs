@@ -1741,7 +1741,17 @@ mod tests {
             &json!({"name": note, "properties": [{"id": "label", "type": {"kind": "text"}}]}),
         )];
         let count = ROUTE_TABLE.len();
-        for route in ROUTE_TABLE.iter().cycle().skip(from).take(count) {
+        let again = ROUTE_TABLE
+            .iter()
+            .filter(|route| route.template == crate::cell_definitions::APPLY_PATH);
+        let mut installed = false;
+        for route in ROUTE_TABLE
+            .iter()
+            .cycle()
+            .skip(from)
+            .take(count)
+            .chain(again)
+        {
             let path = route
                 .template
                 .split('{')
@@ -1768,13 +1778,14 @@ mod tests {
             assert_eq!(counted, changed, "{path}");
             assert_eq!(
                 counted,
-                path == crate::cell_definitions::APPLY_PATH,
+                path == crate::cell_definitions::APPLY_PATH && !installed,
                 "{path}"
             );
             assert!(
                 !counted || installing(route.method, &path).is_some(),
                 "{path}"
             );
+            installed |= counted;
         }
         Ok(())
     }

@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::batch::{
-    EVIDENCE_ROW_BYTES, RECORD_READ_BATCH, answered_prefix, batch_binding, evidence_budget_binding,
+    EVIDENCE_ROW_BYTES, RECORD_READ_BATCH, answered_prefix, bounded_binding,
+    evidence_budget_binding,
 };
 use super::objects::{EffectiveMarkings, SLOT_COLUMNS, marking_header};
 use super::saved_input::StoredMarkings;
@@ -200,7 +201,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 .iter()
                 .map(|(_, record)| (&record.object_type, &record.id))
                 .collect();
-            let Some(binding) = batch_binding(&keys)? else {
+            let Some(binding) = bounded_binding(&keys)? else {
                 break;
             };
             let rows = self.conn.query(
@@ -340,7 +341,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if withheld.is_empty() || !self.model.joins_markings() {
             return Ok(sure);
         }
-        let Some(withheld) = batch_binding(&withheld)? else {
+        let Some(withheld) = bounded_binding(&withheld)? else {
             return Ok(sure);
         };
         let ids: Vec<&str> = ids.iter().copied().collect();
@@ -361,7 +362,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         withheld: &str,
         released: &mut BTreeSet<String>,
     ) -> Result<(), CellError> {
-        let Some(binding) = batch_binding(&ids)? else {
+        let Some(binding) = bounded_binding(&ids)? else {
             if let [id] = ids {
                 released.insert((*id).to_owned());
                 return Ok(());
@@ -531,7 +532,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if asked.is_empty() {
             return Ok(());
         }
-        let Some(binding) = batch_binding(&asked)? else {
+        let Some(binding) = bounded_binding(&asked)? else {
             if rows.len() < 2 {
                 return Err(CellError::OutOfRange("released marking read"));
             }

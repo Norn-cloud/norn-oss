@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::panic::resume_unwind;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak, mpsc};
 use std::task::Poll;
 use std::thread::ThreadId;
@@ -484,6 +484,7 @@ impl Desk {
         if extra {
             let owed = std::mem::take(&mut state.owes_extra);
             state.expect(owed, "an extra turn that was not due");
+            state.expect(waited == FULL_WAIT, "an extra turn with a wrong wait");
         } else {
             let (owed, known) = (std::mem::take(&mut state.owes_turn), state.waited);
             state.expect(owed, "two background turns for one place");
@@ -932,7 +933,19 @@ impl Gauge {
 struct Busy {
     all: Arc<Gauge>,
     extra: Arc<Gauge>,
-    left: AtomicUsize,
+    time: Arc<AtomicU64>,
+    turns: Arc<AtomicUsize>,
+    everyone_waits: Arc<AtomicBool>,
+}
+
+impl Busy {
+    fn serve(&self) {
+        while !self.everyone_waits.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_micros(50));
+        }
+        self.all.during();
+        self.time.fetch_add(400, Ordering::AcqRel);
+    }
 }
 
 impl Kept for Busy {
@@ -941,12 +954,11 @@ impl Kept for Busy {
     }
 
     fn next_turn(&self) -> Option<Duration> {
-        (self.left.load(Ordering::Acquire) > 0).then_some(Duration::from_millis(15))
+        Some(Duration::from_millis(15))
     }
 
     fn turn(&self, waited: Duration) -> Option<ProofStep> {
-        let left = self.left.load(Ordering::Acquire);
-        self.left.store(left.saturating_sub(1), Ordering::Release);
+        self.turns.fetch_add(1, Ordering::AcqRel);
         if waited == FULL_WAIT {
             self.extra.now.fetch_add(1, Ordering::AcqRel);
             let now = self.extra.now.load(Ordering::Acquire);
@@ -956,11 +968,7 @@ impl Kept for Busy {
         } else {
             self.all.during();
         }
-        Some(if left > 1 {
-            ProofStep::More
-        } else {
-            ProofStep::Rested
-        })
+        Some(ProofStep::More)
     }
 
     fn close(&mut self) {}
@@ -978,36 +986,66 @@ fn stores_share_a_fixed_number_of_workers(tc: TestCase) {
         all: Arc::new(Semaphore::new(workers)),
         extra: Arc::new(Semaphore::new(places)),
     };
-    let time = AtomicU64::new(0);
-    let clock: Clock =
-        Arc::new(move || Duration::from_millis(time.fetch_add(40, Ordering::AcqRel)));
+    let two_stay = (0..6).any(|line| {
+        let stays = leaves
+            .iter()
+            .skip(line)
+            .step_by(6)
+            .filter(|leaves| !**leaves);
+        stays.count() > 1
+    });
+    let everyone_waits = Arc::new(AtomicBool::new(true));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .unwrap();
     runtime.block_on(async {
         let lines = [(); 6].map(|()| {
+            let time = Arc::<AtomicU64>::default();
+            let turns = Arc::<AtomicUsize>::default();
             let busy = Busy {
                 all: Arc::clone(&all),
                 extra: Arc::clone(&extra),
-                left: AtomicUsize::new(20),
+                time: Arc::clone(&time),
+                turns: Arc::clone(&turns),
+                everyone_waits: Arc::clone(&everyone_waits),
             };
-            Arc::new(Line::new(busy, PLACES, shared.clone(), Arc::clone(&clock)))
+            let clock: Clock =
+                Arc::new(move || Duration::from_millis(time.load(Ordering::Acquire)));
+            (Line::new(busy, PLACES, shared.clone(), clock), turns)
         });
+        for (line, turns) in &lines {
+            line.call(|busy: &mut Busy| busy.serve(), |_, _| {})
+                .await
+                .unwrap();
+            while turns.load(Ordering::Acquire) == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+        everyone_waits.store(false, Ordering::Release);
+        let lines = lines.map(|(line, _)| Arc::new(line));
+        let joined = Arc::<AtomicUsize>::default();
         let mut calls = tokio::task::JoinSet::new();
         for (leaves, line) in leaves.iter().copied().zip(lines.iter().cycle()) {
-            let line = Arc::clone(line);
+            let (line, joined) = (Arc::clone(line), Arc::clone(&joined));
             calls.spawn(async move {
-                let call = line.call(|busy: &mut Busy| busy.all.during(), |_, _| {});
+                joined.fetch_add(1, Ordering::AcqRel);
+                let call = line.call(|busy: &mut Busy| busy.serve(), |_, _| {});
                 let patience = Duration::from_millis(if leaves { 2 } else { 60_000 });
                 tokio::time::timeout(patience, call).await.is_ok() || leaves
             });
         }
+        while joined.load(Ordering::Acquire) < leaves.len() {
+            tokio::task::yield_now().await;
+        }
+        everyone_waits.store(true, Ordering::Release);
         while let Some(answered) = calls.join_next().await {
             assert!(answered.unwrap());
         }
     });
     drop(runtime);
     assert!(all.most.load(Ordering::Acquire) <= workers);
-    assert!(extra.most.load(Ordering::Acquire) <= places);
+    let most = extra.most.load(Ordering::Acquire);
+    assert!(most <= places);
+    assert!(most > 0 || places == 0 || !two_stay);
 }

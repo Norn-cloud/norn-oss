@@ -303,7 +303,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             Which::After(after, window) => (format!("{id} > ?3"), (*after).to_owned(), *window),
             Which::These(ids) => (
                 format!("{id} IN (SELECT value FROM json_each(?3))"),
-                canonical_json(ids)?,
+                crate::read::batch_binding(ids)?,
                 ids.len(),
             ),
         };

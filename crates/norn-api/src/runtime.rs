@@ -21,8 +21,8 @@ use serde_json::{json, value::RawValue};
 
 use crate::actions::{ActionAnswer, ActionQuery};
 use crate::cell_definitions::{
-    APPLY_PATH, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions, authorize_write,
-    busy, plan_definitions,
+    APPLY_PATH, ApplyOutcome, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions,
+    authorize_write, busy, plan_definitions,
 };
 use crate::change_lock::{ChangeLock, Turn};
 use crate::clock::{Clock as _, ManualClock};
@@ -715,8 +715,10 @@ impl<E: SqlEngine> CellRuntime<E> {
         let applied = with_actor(actor, || {
             apply_definitions(&self.host, scope, actor_id, body, now_ms, turn, publication)
         })?;
-        self.installs
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if applied.outcome == ApplyOutcome::Installed {
+            self.installs
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
         self.refresh_policies()?;
         let current = self.host.compiled_pack();
         if let Some(replaced) = replaced

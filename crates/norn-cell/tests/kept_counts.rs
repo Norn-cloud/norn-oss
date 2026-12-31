@@ -90,6 +90,15 @@ enum Change {
 
 const CHANGES: [Change; 3] = [Change::AddField, Change::MarkCode, Change::MarkInterface];
 
+fn record_id(record: usize) -> String {
+    let accent = if record.is_multiple_of(3) {
+        "e\u{301}"
+    } else {
+        ""
+    };
+    format!("r{record:04}{accent}")
+}
+
 fn marking(id: &str) -> Json {
     json!({"id": id, "label": id, "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}})
 }
@@ -241,7 +250,7 @@ impl Desk {
     }
 
     fn record(record: usize, body: &str) -> FactWriteRow {
-        let key = format!("r{record:04}");
+        let key = record_id(record);
         let fields = [("code", key.as_str()), ("body", body)];
         let values = fields.map(|(name, value)| (name.to_owned(), RuntimeValue::from(value)));
         put_row(Self::kind(record), key.clone(), BTreeMap::from(values))
@@ -286,7 +295,7 @@ impl Desk {
         let mut rows = BTreeMap::new();
         for _ in 0..draw(tc, 1..5_usize) {
             let record = draw(tc, 0..RECORDS);
-            let key = format!("r{record:04}");
+            let key = record_id(record);
             let live = self.store()?.read().version(MAIN_WORLD, PAPER, &key)? > 0;
             let row = if live && draw(tc, 0..3_u8) == 0 {
                 delete_row(Self::kind(record), key)
@@ -370,7 +379,7 @@ impl Desk {
             let change = DAMAGE
                 .get(draw(tc, 0..DAMAGE.len()))
                 .ok_or("marking damage")?;
-            let key = format!("r{:04}", draw(tc, 0..RECORDS));
+            let key = record_id(draw(tc, 0..RECORDS));
             other.execute(change, &[SqlValue::from(key)])?;
         }
         Ok(())
@@ -395,7 +404,7 @@ impl Desk {
         );
         let mut found = Vec::new();
         for record in records {
-            let id = format!("r{record:04}");
+            let id = record_id(record);
             let object_type = Self::kind(*record).to_owned();
             let asked = [MAIN_WORLD, &object_type, PAPER, &id].map(SqlValue::from);
             let rows = other.query(&sql, &asked)?;
@@ -712,7 +721,7 @@ fn markings_read_together_equal_markings_read_alone(tc: &TestCase) -> Outcome<()
             drawn => DAMAGE.get(drawn.saturating_sub(1)),
         };
         if let Some(damage) = damage {
-            other.execute(damage, &[SqlValue::from(format!("r{record:04}"))])?;
+            other.execute(damage, &[SqlValue::from(record_id(record))])?;
         }
     }
     let mut asked = desk.marked_records(&records)?;
@@ -779,7 +788,7 @@ fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcom
         desk.save_record(record, "again", &[])?;
     }
     let unreadable = draw(tc, 0..SEEDED);
-    let key = format!("r{unreadable:04}");
+    let key = record_id(unreadable);
     let mut before = Vec::new();
     for object_type in TYPES {
         let total = desk.total(object_type)?;
@@ -900,7 +909,7 @@ fn alter(desk: &Desk, tc: &TestCase) -> Outcome<BTreeSet<usize>> {
     );
     let other = NativeEngine::open(&desk.path, Desk::options())?;
     for record in &altered {
-        other.execute(&alter, &[SqlValue::from(format!("r{record:04}"))])?;
+        other.execute(&alter, &[SqlValue::from(record_id(record))])?;
     }
     Ok(altered)
 }
@@ -1073,7 +1082,7 @@ fn a_record_without_a_hash_stays_in_the_answer(
         r#"SELECT id, hash, version, commit_seq FROM "{FACT_VALUES}"
         WHERE world = ?1 AND root_type = ?2 ORDER BY id < ?3, id, version LIMIT 1"#
     );
-    let start = format!("r{start:04}");
+    let start = record_id(start);
     let rows = other.query(&sql, &[MAIN_WORLD, root, &start].map(SqlValue::from))?;
     let Some(
         [
@@ -1122,7 +1131,7 @@ fn older_records_are_those_of_a_full_query(tc: &TestCase) -> Outcome<()> {
                 .map(|record| {
                     let fields = ["first", "second"]
                         .map(|name| (name.to_owned(), RuntimeValue::from("again")));
-                    put_row(SOURCE, format!("r{record:04}"), BTreeMap::from(fields))
+                    put_row(SOURCE, record_id(record), BTreeMap::from(fields))
                 })
                 .collect(),
             _ => records
@@ -1151,7 +1160,7 @@ fn older_records_are_those_of_a_full_query(tc: &TestCase) -> Outcome<()> {
         WHERE id = ?1 AND version = ?2"#
     );
     for _ in 0..draw(tc, 0..40_usize) {
-        let key = SqlValue::from(format!("r{:04}", draw(tc, 0..RECORDS)));
+        let key = SqlValue::from(record_id(draw(tc, 0..RECORDS)));
         if draw(tc, 0..4_u8) == 0 {
             other.execute(&remove, &[key])?;
         } else {
@@ -1194,7 +1203,7 @@ fn older_records_are_those_of_a_full_query(tc: &TestCase) -> Outcome<()> {
         assert_eq!(found, expected);
         let commit = draw(tc, 1..1_000_i64);
         let without_hash = Receipted {
-            id: format!("r{:04}", draw(tc, 0..RECORDS)),
+            id: record_id(draw(tc, 0..RECORDS)),
             stored: None,
             commit,
         };
@@ -1384,7 +1393,7 @@ fn a_portion_stops_or_moves_on(tc: &TestCase) -> Outcome<()> {
             after: String::new(),
             stopped: 0,
         });
-        let names = altered.iter().map(|record| format!("r{record:04}"));
+        let names = altered.iter().copied().map(record_id);
         let names = names.collect::<BTreeSet<_>>();
         let wrong = names.iter().map(String::as_str).collect();
         if place.root == PAPER {
