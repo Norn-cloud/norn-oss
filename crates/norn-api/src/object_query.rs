@@ -55,8 +55,8 @@ pub struct ObjectQueryParams {
     #[doc = " type, query, scope and caller, and only until the cell next commits."]
     #[param(nullable = false)]
     pub after: Option<String>,
-    #[doc = " With `true`, an unsorted, unfiltered first page does not wait for the"]
-    #[doc = " collection to be counted; it answers `totalPending` instead."]
+    #[doc = " With `true`, an unsorted, unfiltered first page answers `totalPending`"]
+    #[doc = " instead of a total while the collection is still being counted."]
     #[param(rename = "totalPending", value_type = Option<bool>, nullable = false)]
     pub total_pending: Option<String>,
 }

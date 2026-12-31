@@ -169,7 +169,8 @@ pub struct NornAppliedQuery {
 pub struct NornQueryTotal {
     #[doc = " The matching rows counted."]
     pub count: u64,
-    #[doc = " The count is a lower bound: the collection is larger than one scan."]
+    #[doc = " The count is a lower bound: the collection is larger than one scan, or"]
+    #[doc = " its records are still being counted after an install or an opening."]
     pub approximate: bool,
 }
 

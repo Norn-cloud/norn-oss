@@ -323,6 +323,7 @@ pub fn get_object<E: SqlEngine>(
 }
 
 pub const MAX_QUERY_SCAN: usize = 10_000;
+const FIRST_TOTAL: usize = 256;
 
 pub(crate) struct Scan {
     pub(crate) listed: Vec<DisclosedListed>,
@@ -772,7 +773,7 @@ pub fn get_object_query<E: SqlEngine>(
         object_type,
         params,
         access,
-        MAX_QUERY_SCAN,
+        (MAX_QUERY_SCAN, FIRST_TOTAL),
     )
 }
 
@@ -783,7 +784,7 @@ pub fn get_object_query_within<E: SqlEngine>(
     object_type: &str,
     params: &ObjectQueryParams,
     access: &dyn ObjectAccess,
-    max_scan: usize,
+    (max_scan, first_total): (usize, usize),
 ) -> Result<DisclosedObjectQueryPage, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let properties = effective_properties(host, object_type)?.ok_or_else(not_found)?;
@@ -818,7 +819,8 @@ pub fn get_object_query_within<E: SqlEngine>(
         )?
     };
     let page = query.limit.saturating_add(1);
-    let pending = query.accepts_pending && state == TotalState::Counting;
+    let counting = state == TotalState::Counting;
+    let pending = query.accepts_pending && counting;
     let kept = match state {
         TotalState::Counted(kept) => Some(kept),
         TotalState::Counting | TotalState::NotKept => None,
@@ -826,6 +828,7 @@ pub fn get_object_query_within<E: SqlEngine>(
     let (from, want) = match (&cursor, full) {
         (Some(cursor), false) => (Some(cursor.position.as_str()), page),
         (None, false) if pending || kept.is_some() => (None, page),
+        (None, false) if counting => (None, page.max(first_total)),
         _ => (None, usize::MAX),
     };
     let bounds = (from, want, max_scan, !pending);

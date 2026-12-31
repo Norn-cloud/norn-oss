@@ -65,6 +65,12 @@ impl Live {
         }
     }
 
+    pub(crate) fn counted(&self) {
+        self.reads.counted();
+        self.commits
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
     fn greet(self: &Arc<Self>) -> Stranger {
         let turned_away = CancellationToken::new();
         let (turn, longest) = self.doorway.enter(turned_away.clone());
@@ -416,6 +422,7 @@ impl Follower {
                 .actor
                 .cell
                 .call(move |slot| {
+                    slot.tell_when_counted(&live);
                     let runtime = runtime_on_slot(slot, scope, now_ms()).ok()?;
                     let reads = &live.reads;
                     let mut out = session.hold(reads, runtime, caller);

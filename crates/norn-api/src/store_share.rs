@@ -16,8 +16,54 @@ const REST: Duration = Duration::from_secs(3_600);
 pub trait Kept: Send + 'static {
     fn opened(&self) -> Option<u64>;
     fn next_turn(&self) -> Option<Duration>;
-    fn turn(&self, waited: Duration) -> Option<ProofStep>;
+    fn turn(&self, waited: Duration) -> Turned;
+    fn tell(&self, news: News);
     fn close(&mut self);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turned {
+    Closed,
+    Failed,
+    Did(ProofStep),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum News {
+    Failed,
+    Ended,
+    EndedAfterFailures,
+}
+
+#[derive(Debug, Default)]
+struct Check {
+    due: bool,
+    failed: bool,
+}
+
+impl Check {
+    fn after(&mut self, turned: Turned) -> Option<News> {
+        match turned {
+            Turned::Closed => None,
+            Turned::Failed => {
+                self.due = true;
+                let told = std::mem::replace(&mut self.failed, true);
+                (!told).then_some(News::Failed)
+            }
+            Turned::Did(ProofStep::Rested) => {
+                let ended = std::mem::take(self);
+                ended.due.then_some(if ended.failed {
+                    News::EndedAfterFailures
+                } else {
+                    News::Ended
+                })
+            }
+            Turned::Did(ProofStep::More | ProofStep::Counted | ProofStep::Paced) => {
+                self.due = true;
+                None
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,14 +135,29 @@ impl Share {
 struct Held<S> {
     kept: S,
     share: Share,
+    check: Check,
 }
 
 impl<S: Kept> Held<S> {
+    fn served(&mut self, replaced: bool, due: bool) {
+        if replaced {
+            self.share = Share::default();
+            self.check = Check::default();
+        }
+        self.check.due |= due;
+    }
+
     fn work(&mut self, waited: Duration, turn: Turn, clock: &Clock) -> Option<ProofStep> {
         let begun = clock();
-        let ended = catch_unwind(AssertUnwindSafe(|| self.kept.turn(waited)))
-            .ok()
-            .flatten();
+        let turned = catch_unwind(AssertUnwindSafe(|| self.kept.turn(waited)));
+        let ended = match turned {
+            Ok(Turned::Did(step)) => Some(step),
+            Ok(Turned::Failed) => Some(ProofStep::Paced),
+            Ok(Turned::Closed) | Err(_) => None,
+        };
+        if let Some(news) = self.check.after(turned.unwrap_or(Turned::Failed)) {
+            self.kept.tell(news);
+        }
         self.share.pay(nanos(clock().saturating_sub(begun)), turn);
         self.share.last = ended;
         ended
@@ -219,6 +280,7 @@ impl<S: Kept> Line<S> {
             store: Arc::new(Mutex::new(Held {
                 kept,
                 share: Share::default(),
+                check: Check::default(),
             })),
             clock,
             workers,
@@ -291,9 +353,7 @@ impl<S: Kept> Line<S> {
             if next.is_some() {
                 background.start_or_wake();
             }
-            if before != after {
-                held.share = Share::default();
-            }
+            held.served(before != after, next.is_some());
             let covered = next.is_some_and(|longest| held.share.covers(longest));
             let due = covered.then(extra_place).flatten();
             if let Some(extra) = due {
