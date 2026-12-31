@@ -3,7 +3,8 @@ use std::path::Path;
 use super::{Contracts, Inventory, effects, evidence, proofs, report, surfaces};
 use crate::production_ast::ModuleGraph;
 
-const SPEC: &str = include_str!("../../../../verification/engine/contracts.toml");
+pub(super) const SPEC: &str = include_str!("../../../../verification/engine/contracts.toml");
+pub(super) const OPENAPI: &str = include_str!("../../../../sdks/openapi/norn-api.openapi.json");
 
 fn parsed(text: &str) -> Result<syn::File, String> {
     syn::parse_file(text).map_err(|e| e.to_string())
@@ -107,9 +108,7 @@ fn only_current_generated_operations_enter_feature_contracts() -> Result<(), Str
         .flat_map(|f| f.entries.iter())
         .filter_map(|s| s.strip_prefix("sdk "))
         .collect();
-    let (active, _) = surfaces::api(include_str!(
-        "../../../../sdks/openapi/norn-api.openapi.json"
-    ))?;
+    let (active, _) = surfaces::api(OPENAPI)?;
     let (archived, _) = surfaces::api(include_str!(
         "../../../../sdks/openapi/norn-api.legacy.openapi.json"
     ))?;
