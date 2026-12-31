@@ -1,11 +1,14 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use norn_cell::TallyPlan;
 use norn_cell::disclosure::PermittedTally;
 use norn_cell::engine::SqlEngine;
+use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::RuntimeValue;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::v2::view::{AggFn, ViewIrV2, ViewValue};
+use norn_olap_datafusion::snapshot_bus::{ArrowSnapshotBus, SnapshotTable};
 use norn_olap_datafusion::v2_view::{KEPT_ROW, KeptTotal, query_kept_view};
 
 use super::{
@@ -17,6 +20,9 @@ use crate::object_routes::{
 };
 use crate::privacy::cell_disclosure::permitted_tally;
 use crate::refusal::Refusal;
+
+type Snapshot =
+    fn(&ViewIrV2, &str, Arc<LabelCatalog>, u64, SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>;
 
 fn summed_scale(object: &ViewObjectDescriptor, property: &str) -> Option<Option<u8>> {
     let mut ty = object.properties.get(property)?.ty.as_ref()?;
@@ -129,6 +135,7 @@ fn permitted<E: SqlEngine>(
 pub(super) fn read_kept<E: SqlEngine>(
     reading: &Reading<'_, E>,
     labels: &pages::Labels,
+    snapshot: Snapshot,
 ) -> Result<Option<Read>, Refusal> {
     let view = reading.view;
     let index = reading.definitions.2;
@@ -171,7 +178,8 @@ pub(super) fn read_kept<E: SqlEngine>(
         .clone()
         .with_kept_rows()
         .table(&open, &rows, &mut pages::Budget::new())?;
-    let page = reading.snapshot(&open, version, table)?;
+    let catalog = Arc::new(LabelCatalog::new(index.markings()));
+    let page = snapshot(&open, &reading.host.scope().key(), catalog, version, table)?;
     let (clearance, declassify) = labels.grants();
     let answered = query_kept_view(
         (&open, &page),

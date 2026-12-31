@@ -429,7 +429,11 @@ impl Wide {
             return Some(Self { high, low });
         }
         let low = self.low.wrapping_add(more.low);
-        let high = if more.low < 0 { high.checked_sub(1)? } else { high.checked_add(1)? };
+        let high = if more.low < 0 {
+            high.checked_sub(1)?
+        } else {
+            high.checked_add(1)?
+        };
         Some(Self { high, low })
     }
 
@@ -443,7 +447,11 @@ impl Wide {
             return Some(Self { high, low });
         }
         let low = self.low.wrapping_sub(less.low);
-        let high = if less.low < 0 { high.checked_add(1)? } else { high.checked_sub(1)? };
+        let high = if less.low < 0 {
+            high.checked_add(1)?
+        } else {
+            high.checked_sub(1)?
+        };
         Some(Self { high, low })
     }
 }
@@ -458,11 +466,22 @@ impl BucketSum {
     fn without(self, value: Option<i128>) -> Option<Self> {
         let records = self.records.checked_sub(1)?;
         let Some(value) = value else {
-            return Some(Self { records, present: self.present, sum: self.sum });
+            return Some(Self {
+                records,
+                present: self.present,
+                sum: self.sum,
+            });
         };
         let present = self.present.checked_sub(1)?;
-        let sum = self.sum.minus(Wide { high: 0, low: value })?;
-        Some(Self { records, present, sum })
+        let sum = self.sum.minus(Wide {
+            high: 0,
+            low: value,
+        })?;
+        Some(Self {
+            records,
+            present,
+            sum,
+        })
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(all => ensures
@@ -475,11 +494,22 @@ impl BucketSum {
     fn with(self, value: Option<i128>) -> Option<Self> {
         let records = self.records.checked_add(1)?;
         let Some(value) = value else {
-            return Some(Self { records, present: self.present, sum: self.sum });
+            return Some(Self {
+                records,
+                present: self.present,
+                sum: self.sum,
+            });
         };
         let present = self.present.checked_add(1)?;
-        let sum = self.sum.plus(Wide { high: 0, low: value })?;
-        Some(Self { records, present, sum })
+        let sum = self.sum.plus(Wide {
+            high: 0,
+            low: value,
+        })?;
+        Some(Self {
+            records,
+            present,
+            sum,
+        })
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(all => ensures
@@ -493,7 +523,11 @@ impl BucketSum {
         let records = self.records.checked_add(more.records)?;
         let present = self.present.checked_add(more.present)?;
         let sum = self.sum.plus(more.sum)?;
-        Some(Self { records, present, sum })
+        Some(Self {
+            records,
+            present,
+            sum,
+        })
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(all => ensures
@@ -503,8 +537,16 @@ impl BucketSum {
         (all.sum is Some) == (i128::MIN <= self.total() <= i128::MAX),
     ))]
     pub(crate) const fn totals(self) -> Totals {
-        let sum = if self.sum.high == 0 { Some(self.sum.low) } else { None };
-        Totals { records: self.records, present: self.present, sum }
+        let sum = if self.sum.high == 0 {
+            Some(self.sum.low)
+        } else {
+            None
+        };
+        Totals {
+            records: self.records,
+            present: self.present,
+            sum,
+        }
     }
 }
 
@@ -534,7 +576,11 @@ pub(crate) fn new_bucket(kept: &mut Vec<BucketSum>) -> usize {
     proof_decl! {
         let ghost first = kept@;
     }
-    kept.push(BucketSum { records: 0, present: 0, sum: Wide { high: 0, low: 0 } });
+    kept.push(BucketSum {
+        records: 0,
+        present: 0,
+        sum: Wide { high: 0, low: 0 },
+    });
     #[cfg(verus_keep_ghost)]
     proof! {
         assert forall |records: Map<Seq<char>, Placed>| #[trigger] all_recounted(records, first)
@@ -564,7 +610,11 @@ pub(crate) fn new_bucket(kept: &mut Vec<BucketSum>) -> usize {
         && (after matches Some(new) ==> new.bucket < old(kept)@.len())
         ==> written && all_recounted(#[trigger] after_write(records, id, after), final(kept)@),
 ))]
-pub(crate) fn write_record(kept: &mut Vec<BucketSum>, before: Option<Placed>, after: Option<Placed>) -> bool {
+pub(crate) fn write_record(
+    kept: &mut Vec<BucketSum>,
+    before: Option<Placed>,
+    after: Option<Placed>,
+) -> bool {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost first = kept@;
@@ -637,7 +687,11 @@ pub(crate) fn write_record(kept: &mut Vec<BucketSum>, before: Option<Placed>, af
 ))]
 pub(crate) fn joined_buckets(kept: &[BucketSum], at: &[usize]) -> Option<BucketSum> {
     let size = kept.len();
-    let mut all = BucketSum { records: 0, present: 0, sum: Wide { high: 0, low: 0 } };
+    let mut all = BucketSum {
+        records: 0,
+        present: 0,
+        sum: Wide { high: 0, low: 0 },
+    };
     let mut next = 0_usize;
     let mut seen = 0_usize;
     #[cfg(verus_keep_ghost)]

@@ -815,7 +815,7 @@ fn read_view<E: SqlEngine>(reading: &Reading<'_, E>) -> Result<Read, Refusal> {
     };
     let mut labels = pages::Labels::new(reading.view, reading.object, grants, reading.opened, key)
         .with_identity(reading.object, &identity);
-    if let Ok(Some(read)) = kept::read_kept(reading, &labels) {
+    if let Ok(Some(read)) = kept::read_kept(reading, &labels, execute) {
         return Ok(read);
     }
     for _ in 0..VIEW_ATTEMPTS {
@@ -921,18 +921,6 @@ fn open_columns(view: &ViewIrV2, closed: &norn_olap_datafusion::v2_view::ClosedP
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 impl<E: SqlEngine> Reading<'_, E> {
-    fn snapshot(
-        &self,
-        view: &ViewIrV2,
-        version: u64,
-        table: SnapshotTable,
-    ) -> Result<ArrowSnapshotBus, Refusal> {
-        let catalog = Arc::new(norn_checker::ifc::v2::lattice::LabelCatalog::new(
-            self.definitions.2.markings(),
-        ));
-        execute(view, &self.host.scope().key(), catalog, version, table)
-    }
-
     fn refuses(&self, closed: &norn_olap_datafusion::v2_view::ClosedParts) -> bool {
         closed.rows || (self.opened && !closed.columns.is_empty())
     }

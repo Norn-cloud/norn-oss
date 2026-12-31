@@ -180,7 +180,7 @@ impl Lists {
             None => &self.records,
             Some(name) => self.sums.get(name)?,
         };
-        joined_buckets(kept, at).map(BucketSum::totals)
+        Some(BucketSum::totals(joined_buckets(kept, at)?))
     }
 
     fn opened(&mut self) -> Option<usize> {

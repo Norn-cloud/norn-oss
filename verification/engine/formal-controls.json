@@ -1675,6 +1675,86 @@
       "after": "true"
     },
     {
+      "name": "keep-the-value-of-a-record-that-left",
+      "law": "incremental-equivalence",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "without",
+      "before": "self.sum.minus(Wide {\n            high: 0,\n            low: value,\n        })?",
+      "after": "Some(self.sum)?"
+    },
+    {
+      "name": "miss-the-value-of-a-record-that-came",
+      "law": "incremental-equivalence",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "with",
+      "before": "self.sum.plus(Wide {\n            high: 0,\n            low: value,\n        })?",
+      "after": "Some(self.sum)?"
+    },
+    {
+      "name": "carry-a-sum-the-wrong-way",
+      "law": "incremental-equivalence",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "plus",
+      "before": "if more.low < 0 {",
+      "after": "if more.low >= 0 {"
+    },
+    {
+      "name": "tell-a-sum-out-of-range",
+      "law": "incremental-equivalence",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "totals",
+      "before": "if self.sum.high == 0 {",
+      "after": "if true {"
+    },
+    {
+      "name": "count-one-group-twice",
+      "law": "incremental-equivalence",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "joined_buckets",
+      "before": "next = bucket.checked_add(1)?;",
+      "after": "next = bucket;"
+    },
+    {
+      "name": "pass-over-a-missing-group",
+      "law": "incremental-equivalence",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "joined_buckets",
+      "before": "if bucket < next || bucket >= size {",
+      "after": "if bucket < next {"
+    },
+    {
+      "name": "take-a-missing-group-as-no-record",
+      "law": "incremental-equivalence",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "write_record",
+      "before": "            None => return false,\n            Some(bucket) => match bucket.without",
+      "after": "            None => None,\n            Some(bucket) => match bucket.without"
+    },
+    {
+      "name": "keep-a-record-in-its-old-group",
+      "law": "incremental-equivalence",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "write_record",
+      "before": "replace(kept, at, rest);",
+      "after": "let _ = (at, rest);"
+    },
+    {
+      "name": "start-again-from-the-old-sum",
+      "law": "incremental-equivalence",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "write_record",
+      "before": "if at == new.bucket => rest,",
+      "after": "if at == new.bucket && at == usize::MAX => rest,"
+    },
+    {
+      "name": "open-a-group-that-is-not-empty",
+      "law": "incremental-equivalence",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "new_bucket",
+      "before": "        records: 0,\n        present: 0,",
+      "after": "        records: 1,\n        present: 0,"
+    },
+    {
       "name": "count-a-hidden-group",
       "law": "information-flow",
       "module": "crates/norn-cell/src/count_groups.rs",
