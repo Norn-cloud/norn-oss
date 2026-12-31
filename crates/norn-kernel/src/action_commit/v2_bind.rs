@@ -314,6 +314,14 @@ pub(super) fn bind_attempt<'a, 'id, H: CellHost + ?Sized>(
     today: Date,
     (log, clearance): (&LinkLog, Clearance<'_>),
 ) -> Result<SeriesBind<'a, 'id, H::Error>, Refused<H::Error>> {
+    if let Some(binding) = decl.contract.bindings.iter().find(|binding| {
+        binding.mode == BindingMode::Produce
+            && ids
+                .get(&binding.name)
+                .is_some_and(|id| norn_ir::canonical::nfc(id) != *id)
+    }) {
+        return Err(invalid(&format!("ids.{}", binding.name)));
+    }
     if has_series {
         bind_with_series(
             attempt,
