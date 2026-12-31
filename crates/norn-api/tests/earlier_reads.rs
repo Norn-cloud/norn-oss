@@ -18,7 +18,7 @@ use crate::later_markings::{Place, documents as marked_documents, without_target
 const RECORD: &str = r#"SELECT "hash", "record" FROM "_norn_export_journal""#;
 const SET: &str = r#"SELECT "version","receipt_sha256","canonical_set""#;
 const ONE: &str = r#"WHERE "version"=?1"#;
-const SAVED: &str = r#"SELECT "object_type", "commit_seq", "id", "version""#;
+const SAVED: &str = r#"SELECT k."object_type", r."commit_seq", r."subject", r."version""#;
 
 #[derive(Debug, Default)]
 struct Reads {

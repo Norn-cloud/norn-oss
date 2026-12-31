@@ -1134,6 +1134,7 @@ fn read_while_saving(step: usize) -> Outcome<()> {
     saved_in(&mut store, MAIN_WORLD, 15, &[BOX, BOX])?;
     let goal = store.read_saves_ahead(&candidate, None)?;
     assert!(goal.is_some(), "{step}");
+    raw.execute(SAME_KIND, rusqlite::params![BOX, last])?;
     assert_eq!(raw.execute(AS_KIND, rusqlite::params![BOX, last])?, 3);
     assert_eq!(store.read_saves_ahead(&candidate, goal)?, None, "{step}");
     let _unread = store.unread_definitions(&candidate)?;
