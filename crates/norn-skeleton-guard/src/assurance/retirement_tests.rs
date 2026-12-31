@@ -365,3 +365,30 @@ entries = ["cli gone", "GET /v1/gone CellAuthz Reads", "sdk gone", "actor Gone.c
     assert!(Contracts::parse(&twice).is_err());
     Ok(())
 }
+
+#[test]
+fn the_review_repeats_every_record_as_written() -> Result<(), String> {
+    let kinds = [
+        "features = [\"gone\"]\n",
+        "entries = [\"cli gone\"]\n",
+        "units = [\"crates/gone/src/lib.rs\"]\n",
+    ];
+    for chosen in 1_u8..8 {
+        let mut text = "[retired.example]\napproval = \"#12\"\nreason = \"Not used\"\npaths = [\"crates/gone\"]\n".to_owned();
+        for (bit, kind) in kinds.iter().enumerate() {
+            if chosen
+                & 1_u8
+                    .checked_shl(u32::try_from(bit).map_err(|e| e.to_string())?)
+                    .ok_or("bit")?
+                != 0
+            {
+                text.push_str(kind);
+            }
+        }
+        let written: serde_json::Value = toml::from_str(&text).map_err(|e| e.to_string())?;
+        let review = serde_json::to_value(Contracts::parse(&format!("{SPEC}\n{text}"))?)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(review.get("retired"), written.get("retired"), "{text}");
+    }
+    Ok(())
+}

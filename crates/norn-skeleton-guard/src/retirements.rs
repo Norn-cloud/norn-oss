@@ -16,11 +16,11 @@ pub(crate) struct Retirement {
     pub(crate) approval: String,
     pub(crate) reason: String,
     pub(crate) paths: Names,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) features: Names,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) entries: Names,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) units: Names,
 }
 
