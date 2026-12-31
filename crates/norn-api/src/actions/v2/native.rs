@@ -25,7 +25,7 @@ use crate::actions::{
 };
 use crate::authz::KernelAuthorizer;
 use crate::host::{ActionCell, DevHost};
-use crate::refusal::Refusal;
+use crate::refusal::{Refusal, codes::CELL_BUSY};
 
 pub(super) fn http<E: SqlEngine>(
     host: &DevHost<E>,
@@ -319,11 +319,17 @@ fn execute<E: SqlEngine>(
             let (seen, records) = match &shown {
                 Ok(shown) => {
                     let (seen, versions) = match given {
-                        Some(given) => crate::seen::SeenMarks::new(host, &key, retained.version)
-                            .and_then(|marks| crate::seen::compared(shown, &marks, given))
-                            .unwrap_or_else(|refusal| {
-                                (SeenRecords::Unread(refusal.code), BTreeMap::new())
-                            }),
+                        Some(given) => {
+                            match crate::seen::SeenMarks::new(host, &key, retained.version)
+                                .and_then(|marks| crate::seen::compared(shown, &marks, given))
+                            {
+                                Ok(compared) => compared,
+                                Err(refusal) if refusal.code == CELL_BUSY => return Err(refusal),
+                                Err(refusal) => {
+                                    (SeenRecords::Unread(refusal.code), BTreeMap::new())
+                                }
+                            }
+                        }
                         None => (SeenRecords::NotGiven, BTreeMap::new()),
                     };
                     let records = found.and_then(|subjects| shown.sights(subjects, &versions));

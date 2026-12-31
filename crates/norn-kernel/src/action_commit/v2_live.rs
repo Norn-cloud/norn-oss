@@ -1,10 +1,17 @@
 use super::types::ActionRefusal;
 use super::v2_commit::V2Stop;
+use super::v2_labels::LabelRefusal;
 
 pub(super) fn refusal<X>(stop: V2Stop<X>) -> ActionRefusal<X> {
     match stop {
         V2Stop::Host(error) => super::host_failure(error),
-        V2Stop::Labels(_) => ActionRefusal::TargetNotFound,
+        V2Stop::Labels(refusal) => {
+            if let LabelRefusal::Host(error) = *refusal {
+                super::host_failure(error)
+            } else {
+                ActionRefusal::TargetNotFound
+            }
+        }
         V2Stop::StaleRead { key, .. } => ActionRefusal::StalePreconditionRead { key, link: None },
         V2Stop::Unwired => v2_refused("the host does not enforce v2 commits"),
         V2Stop::Replayed(_) | V2Stop::ReplayMismatch => {

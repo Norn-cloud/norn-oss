@@ -8,6 +8,7 @@ use tokio::runtime::Handle;
 
 const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(120);
 const SQLITE_CONSTRAINT_UNIQUE_CODE: i32 = 2067;
+const SQLITE_BUSY_CODE: i32 = 5;
 
 #[doc = "`pub const PLATFORM_TABLE_GLOBS: &[&str]`"]
 pub const PLATFORM_TABLE_GLOBS: &[&str] = &["_rivet*", "__rivet*", "_norn_host_*"];
@@ -241,19 +242,17 @@ impl SqlEngine for RivetEngine {
             if let Err(rollback) = self.runtime.block_on(tx.rollback()) {
                 tracing::warn!(error = %rollback, "rollback after a failed commit failed");
             }
-            return Err(CellError::Engine(format!("Rivet SQLite: {error:#}")).into());
+            return Err(sqlite_error(&error).into());
         }
         Ok(value)
     }
 }
 
 fn sqlite_error(error: &anyhow::Error) -> CellError {
-    if error
-        .downcast_ref::<sqlite_embedded::query::SqliteStatementError>()
-        .is_some_and(|statement| statement.code == SQLITE_CONSTRAINT_UNIQUE_CODE)
-    {
-        CellError::UniqueConflict
-    } else {
-        CellError::Engine(format!("Rivet SQLite: {error:#}"))
+    let statement = error.downcast_ref::<sqlite_embedded::query::SqliteStatementError>();
+    match statement.map(|statement| statement.code) {
+        Some(SQLITE_CONSTRAINT_UNIQUE_CODE) => CellError::UniqueConflict,
+        Some(code) if code & 0xff == SQLITE_BUSY_CODE => CellError::StorageBusy,
+        _ => CellError::Engine(format!("Rivet SQLite: {error:#}")),
     }
 }
