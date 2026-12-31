@@ -1650,7 +1650,7 @@ fn a_busy_storage_never_changes_what_a_history_shows() -> Result<(), Failure> {
             let stored = directory.path().join("feed.sqlite");
             drop(lived(&stored, &steps, true)?);
             let actor = person(role, roles);
-            a_busy_read_is_never_told_as_an_answer(&stored, &actor, request, |told| told)
+            a_busy_read_is_never_told_as_an_answer(&stored, &actor, request, (false, |told| told))
         },
     )
 }

@@ -251,13 +251,13 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
         return Some((StatusCode::OK, rendered));
     }
     let subject = principal.subject.clone();
-    let decided = permitted_cell(host, || {
+    let permission = permitted_cell(host, || {
         message(action, verb, body.as_bytes()).map_or(Ok(false), |msg| {
             hosted.permits(host, (actor, &subject), (&msg, body), now_ms)
         })
     });
-    let (permitted, cell) = match decided {
-        Ok(decided) => decided,
+    let (permitted, cell) = match permission {
+        Ok(permission) => permission,
         Err(refusal) => return Some(undecided(&refusal)),
     };
     let readable = |cell: &Cell<E>, key: &FactKey| key_readable(host, access, &subject, cell, key);
@@ -562,11 +562,13 @@ pub struct HostedCell {
 
 pub type Cell<S> = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, S>;
 
+type Readable<'r, S> = dyn Fn(&Cell<S>, &FactKey) -> Result<bool, Refusal> + 'r;
+
 pub struct Caller<'r, S: SqlEngine> {
     pub principal: Principal,
     pub now_ms: u64,
     pub permitted: bool,
-    pub readable: &'r dyn Fn(&Cell<S>, &FactKey) -> Result<bool, Refusal>,
+    pub readable: &'r Readable<'r, S>,
 }
 
 #[derive(Deserialize)]
@@ -703,18 +705,16 @@ impl HostedCell {
         (msg, body): (&ActionMsg, &str),
         now_ms: u64,
     ) -> Result<bool, Refusal> {
-        let decided = if self.shared.defs.server_decides(&msg.action_id) {
+        let verdict = if self.shared.defs.server_decides(&msg.action_id) {
             native::run(host, actor, &msg.action_id, body, now_ms, true, None).map(|_done| true)
         } else {
             self.primary(msg).map_or(Ok(false), |target| {
                 native::authorizes(host, subject, msg, &target)
             })
         };
-        match decided {
-            Err(refusal) if refusal.status < StatusCode::INTERNAL_SERVER_ERROR.as_u16() => {
-                Ok(false)
-            }
-            decided => decided,
+        match verdict {
+            Err(refusal) if !refusal.is_host_failure() => Ok(false),
+            verdict => verdict,
         }
     }
 

@@ -13,8 +13,8 @@ use norn_cell_wasm::ActionMsg;
 use norn_ir::{ResourceLimitProfile, RuntimeObject, RuntimeValue};
 use norn_kernel::{
     ActionAuthorizer as _, ActionAuthzRequest, ActionCall, ActionOutcome, ActionRefusal,
-    CellHost as _, DecisionTurn, FactKey, LogicalTime, Refusable as _, SeenRecords, World,
-    commit_action,
+    CellHost as _, DecisionRefusal, DecisionTurn, FactKey, LogicalTime, Refusable as _,
+    SeenRecords, World, commit_action,
 };
 
 use super::{Mount, asked, original_receipt, output, response as wire};
@@ -398,6 +398,12 @@ fn execute<E: SqlEngine>(
                 && opens.is_none()
                 && let Some(refusal) = confidential::unconfirmed(&err)
             {
+                if matches!(mode, Execution::Preview)
+                    && let ActionRefusal::Decision(DecisionRefusal::Host(error)) = &err
+                    && error.is_storage_failure()
+                {
+                    return Refusal::host(error);
+                }
                 return refusal;
             }
             let detail = matches!(&err, ActionRefusal::SeenChanged { .. })

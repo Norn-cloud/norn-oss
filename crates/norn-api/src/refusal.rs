@@ -642,6 +642,13 @@ impl Refusal {
         .with_cause(cause)
     }
 
+    pub(crate) fn is_host_failure(&self) -> bool {
+        matches!(
+            self.code.as_str(),
+            codes::HOST_ERROR | codes::CELL_VERIFYING | codes::CELL_FENCED | codes::CELL_BUSY
+        )
+    }
+
     #[must_use]
     pub fn verifying() -> Self {
         let mut refusal = Self::new(
