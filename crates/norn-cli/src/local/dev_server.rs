@@ -179,6 +179,7 @@ fn run_maintenance_loop(
 }
 
 fn run_count_loop(cell: &LocalCell, live_hub: &LiveHub, ended: &mpsc::Receiver<()>) {
+    let mut told = None;
     loop {
         let pause = match cell.prove_next_records(Duration::ZERO) {
             Ok(ProofStep::Counted) => {
@@ -187,7 +188,15 @@ fn run_count_loop(cell: &LocalCell, live_hub: &LiveHub, ended: &mpsc::Receiver<(
             }
             Ok(ProofStep::More) => Duration::ZERO,
             Ok(ProofStep::Paced) => PROVE_PACE,
-            Ok(ProofStep::Rested) | Err(_) => COUNT_POLL,
+            Ok(ProofStep::Rested) => COUNT_POLL,
+            Err(refusal) => {
+                let cause = refusal.extra.and_then(|extra| extra.cause);
+                if let Some(cause) = cause.as_ref().filter(|_| cause != told) {
+                    log(&format!("warning: {cause}"));
+                }
+                told = cause;
+                COUNT_POLL
+            }
         };
         if ended.recv_timeout(pause) != Err(mpsc::RecvTimeoutError::Timeout) {
             break;

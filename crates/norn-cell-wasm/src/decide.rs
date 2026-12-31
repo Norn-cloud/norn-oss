@@ -805,6 +805,21 @@ fn bind<H: CellHost + ?Sized>(
     action: &Action,
     msg: &ActionMsg,
 ) -> Result<Vec<Bound>, Box<RefusalV2>> {
+    if let Some(binding) = action.def.contract.bindings.iter().find(|binding| {
+        binding.mode == BindingMode::Produce
+            && msg
+                .ids
+                .get(&binding.name)
+                .is_some_and(|id| norn_ir::canonical::nfc(id) != *id)
+    }) {
+        return Err(Box::new(invalid(
+            "input.invalid",
+            &format!(
+                "/ids/{} is not in Unicode Normalization Form C",
+                binding.name
+            ),
+        )));
+    }
     let mut out = Vec::with_capacity(action.def.contract.bindings.len());
     for binding in &action.def.contract.bindings {
         let id = msg.ids.get(&binding.name).ok_or_else(|| {
