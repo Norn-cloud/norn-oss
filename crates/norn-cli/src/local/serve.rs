@@ -24,7 +24,6 @@ use super::serve_live::LiveCaller;
 use super::serve_units::{BackupArgs, InitSystemdArgs, execute_backup, execute_init_systemd};
 use super::serve_wal::{WalCheckpointPolicy, WalCheckpointer};
 
-mod drive;
 mod service_plan;
 mod service_units;
 
@@ -44,10 +43,6 @@ pub(crate) struct ServeArgs {
 
 #[derive(Debug, Subcommand)]
 enum ServeAction {
-    #[command(
-        about = "Run a loopback approval workflow for one Microsoft 365 file with delegated Entra access"
-    )]
-    Drive(drive::DriveArgs),
     #[doc = " Print (or write with --out) systemd --user units for a self-hosted cell."]
     InitSystemd(InitSystemdArgs),
     #[command(about = "Check that production can run independently of collectors")]
@@ -302,10 +297,6 @@ pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
                 Ok(stdout) => CommandOutput::ok(stdout),
                 Err(message) => CommandOutput::usage_or_io_error(&message),
             },
-            ServeAction::Drive(args) => match drive::run(args) {
-                Ok(()) => CommandOutput::ok(String::new()),
-                Err(message) => CommandOutput::usage_or_io_error(&message),
-            },
         };
     }
     run_serve(&args.run)
@@ -449,11 +440,6 @@ pub(super) fn dispatch_serve_outcome(
             ));
         }
         return RoutedResponse::plain(cell.dispatch(req, None));
-    }
-    if req.path.starts_with("/v1/guest/") {
-        return super::dev_server::observe_dispatch(cell, req, || {
-            state.resolver.dispatch_guest(cell, req)
-        });
     }
     match state
         .resolver

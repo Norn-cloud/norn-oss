@@ -8,21 +8,13 @@ pub mod change_lock;
 pub mod clock;
 pub mod contracts;
 pub mod declared_reads;
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-mod enterprise_delivery;
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-mod enterprise_effect;
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-mod enterprise_guard;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub mod explore;
 pub mod goal_routes;
-pub mod guest;
 pub mod host;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 pub mod http_server;
 pub mod intelligence_routes;
-pub mod issue_routes;
 pub mod kernel_set;
 pub mod label_routes;
 pub mod live;

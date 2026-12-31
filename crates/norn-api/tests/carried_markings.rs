@@ -359,9 +359,7 @@ pub(crate) fn holds(value: &Value, wanted: i64) -> bool {
 
 const DEFINING: [&str; 3] = ["/definitions ", "/v1/defs", "/v1/labels"];
 const FIXED: &str = "/v1/openapi.json";
-const OUTSIDE_THIS_RUNTIME: [&str; 6] = [
-    "/v1/drive/",
-    "/v1/guest/",
+const OUTSIDE_THIS_RUNTIME: [&str; 4] = [
     "/v1/subscribe",
     "/v2/agents/",
     "/v2/analytics/",
@@ -419,10 +417,6 @@ fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<
         (
             "/v1/cell/definitions:apply",
             json!({"artifacts": [known], "expectedVersion": 1}),
-        ),
-        (
-            "/v1/issues/report",
-            json!({"category": "tool_garbage", "receiptId": "none"}),
         ),
         (
             "/v1/views/reveal",
