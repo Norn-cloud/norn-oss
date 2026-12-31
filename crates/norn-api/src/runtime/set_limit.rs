@@ -85,6 +85,17 @@ fn installed(cell: &Cell) -> Test<(u64, String)> {
 }
 
 fn sent(cell: &Cell, path: &str, artifacts: &[Value]) -> Test<(u16, Value)> {
+    let member = LocalActor::new("kim", vec!["member".to_owned()]).attested();
+    assert_eq!(sent_by(&member, cell, path, artifacts)?.0, 403);
+    sent_by(
+        &LocalActor::owner("casey").attested(),
+        cell,
+        path,
+        artifacts,
+    )
+}
+
+fn sent_by(actor: &LocalActor, cell: &Cell, path: &str, artifacts: &[Value]) -> Test<(u16, Value)> {
     let body = json!({"artifacts": artifacts, "expectedVersion": installed(cell)?.0});
     let request = HttpRequest {
         method: "POST".to_owned(),
@@ -93,8 +104,7 @@ fn sent(cell: &Cell, path: &str, artifacts: &[Value]) -> Test<(u16, Value)> {
         headers: BTreeMap::new(),
         body: body.to_string(),
     };
-    let owner = LocalActor::owner("casey").attested();
-    let answer = cell.dispatch(&request, Some(&owner));
+    let answer = cell.dispatch(&request, Some(actor));
     let told: Value = serde_json::from_str(&answer.body)?;
     Ok((answer.status, told.get("code").cloned().unwrap_or_default()))
 }

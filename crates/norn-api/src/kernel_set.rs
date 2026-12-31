@@ -159,7 +159,6 @@ pub fn admit_kernel_set(artifacts: &[ArtifactEnvelope]) -> Result<AdmittedSet, K
     admit_with(
         &ChangeLock::default().whenever_free(),
         artifacts,
-        Room::New,
         |_, artifact| is_reserved(&artifact.artifact_id),
     )
 }
@@ -176,7 +175,7 @@ pub(crate) fn admit_with_base(
     artifacts: &[ArtifactEnvelope],
     base: &BTreeSet<String>,
 ) -> Result<AdmittedSet, KernelRefusal> {
-    admit_with(turn, artifacts, Room::New, |_, artifact| {
+    admit_with(turn, artifacts, |_, artifact| {
         base.contains(&artifact.artifact_id)
     })
 }
@@ -248,7 +247,7 @@ pub(crate) fn admit_initial_base(
         })?;
         admitted(own)?;
     }
-    admit_with(turn, artifacts, Room::New, |_, _| true)
+    admit_with(turn, artifacts, |_, _| true)
 }
 
 type CheckedValues = (norn_checker::receipt::CheckedArtifactSet, String);
@@ -351,10 +350,10 @@ fn check_partition(
 fn admit_with(
     turn: &Turn<'_>,
     artifacts: &[ArtifactEnvelope],
-    room: Room<'_>,
     is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
 ) -> Result<AdmittedSet, KernelRefusal> {
-    admitted_set(artifacts, check_partition(turn, artifacts, room, is_base)?)
+    let checked = check_partition(turn, artifacts, Room::New, is_base)?;
+    admitted_set(artifacts, checked)
 }
 
 fn admitted_set(
