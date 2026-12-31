@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use http::StatusCode;
 use norn_cell::TallyPlan;
 use norn_cell::disclosure::PermittedTally;
 use norn_cell::engine::SqlEngine;
@@ -137,7 +138,7 @@ pub(super) fn report_unanswered<E: SqlEngine>(
     reading: &Reading<'_, E>,
     refusal: &Refusal,
 ) -> Result<(), Refusal> {
-    if refusal.status >= 500 {
+    if refusal.status == StatusCode::INTERNAL_SERVER_ERROR.as_u16() {
         let view = &reading.view.view_id;
         let _reported = reading.host.cell()?.owner().enforce_invariant_failed_fmt(
             "CELL-KEPT-TALLY-2",
@@ -173,7 +174,7 @@ pub(super) fn read_kept<E: SqlEngine>(
     for (row, (values, _)) in tally.rows().iter().enumerate() {
         let records = tally
             .total(None, &BTreeSet::from([row]))
-            .ok_or_else(pages::aggregate_bound_exceeded)?
+            .ok_or_else(|| Refusal::host("a missing kept total"))?
             .records;
         budget.charge_kept(values, plan.sums.keys(), records)?;
     }

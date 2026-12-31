@@ -320,9 +320,9 @@ impl KeptGroup {
             Some(Cell::Int(at)) => usize::try_from(*at).ok(),
             _ => None,
         };
-        let at = at.ok_or_else(|| mismatch(KEPT_ROW, "a missing kept row"))?;
+        let at = at.ok_or(ViewError::Kept("a missing kept row"))?;
         if !self.rows.insert(at) {
-            return Err(mismatch(KEPT_ROW, "a repeated kept row"));
+            return Err(ViewError::Kept("a repeated kept row"));
         }
         for (index, reduction) in &mut self.group.reductions {
             if matches!(reduction, Reduction::Min(_) | Reduction::Max(_)) {
@@ -343,7 +343,7 @@ impl KeptGroup {
         for (index, reduction) in &mut self.group.reductions {
             let (name, property) = aggregate_of(view, *index)?;
             let kept = |property| {
-                total(property, &self.rows).ok_or_else(|| mismatch(name, "a missing kept total"))
+                total(property, &self.rows).ok_or(ViewError::Kept("a missing kept total"))
             };
             match reduction {
                 Reduction::Count(records) => {

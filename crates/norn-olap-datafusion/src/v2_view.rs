@@ -175,6 +175,7 @@ pub enum ViewError {
     Trap(String),
     Column { column: String, detail: String },
     Bus(BusError),
+    Kept(&'static str),
 }
 
 impl fmt::Display for ViewError {

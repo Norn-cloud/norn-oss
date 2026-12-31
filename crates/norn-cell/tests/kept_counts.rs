@@ -1015,6 +1015,11 @@ fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcom
     assert_eq!(desk.total(PAPER)?, TotalState::NotKept);
     assert_eq!(desk.total(MEMO)?, TotalState::NotKept);
     assert_eq!(desk.total(SOURCE)?, source);
+    super::kept_tallies::fill(desk.store()?)?;
+    for body in ["again", "seed"] {
+        desk.save_record(unreadable, body, &[])?;
+        assert!(super::kept_tallies::is_filled(desk.store()?)?);
+    }
     Ok(())
 }
 

@@ -1,4 +1,3 @@
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -19,6 +18,7 @@ const BUCKETS: usize = 65_536;
 const TALLIES_PER_TYPE: usize = 16;
 const TALLIES: usize = 64;
 const BUCKET_BYTES: usize = 1_024;
+const UNMARKED: usize = 4_096;
 pub const AMOUNT_BYTES: usize = 40;
 const LARGEST_AMOUNT: u128 = 10_u128.pow(33);
 
@@ -79,6 +79,7 @@ struct Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Filled {
     Until(Option<String>),
+    Failed { again: u64 },
     All,
 }
 
@@ -86,6 +87,8 @@ enum Filled {
 struct Root {
     tallies: BTreeMap<Arc<TallyPlan>, Arc<Kept>>,
     filled: Filled,
+    unmarked: BTreeSet<String>,
+    pause: u64,
 }
 
 #[derive(Debug, Default)]
@@ -291,6 +294,16 @@ impl Buckets {
 }
 
 impl Kept {
+    const fn within(room: usize) -> Self {
+        Self {
+            examined: 0,
+            groups: BTreeMap::new(),
+            size: 0,
+            room,
+            too_large: false,
+        }
+    }
+
     pub(crate) fn groups(&self) -> impl Iterator<Item = (&RecordGroup, Option<&Buckets>)> {
         self.groups
             .iter()
@@ -376,7 +389,19 @@ impl Root {
         match &self.filled {
             Filled::All => true,
             Filled::Until(last) => last.as_ref().is_some_and(|last| id <= last.as_str()),
+            Filled::Failed { .. } => false,
         }
+    }
+
+    fn failed(&mut self, commit: u64) {
+        self.unmarked.clear();
+        for kept in self.tallies.values_mut() {
+            *kept = Arc::new(Kept::within(kept.room));
+        }
+        self.pause = self.pause.saturating_mul(2).max(1);
+        self.filled = Filled::Failed {
+            again: commit.saturating_add(self.pause),
+        };
     }
 
     fn write<E: SqlEngine>(
@@ -385,6 +410,16 @@ impl Root {
         before: Option<&Seen>,
         after: Option<&Seen>,
     ) -> Result<(), CellError> {
+        let unmarked = |seen: &&Seen| seen.marked.is_none();
+        if let Some(seen) = before.filter(unmarked) {
+            self.unmarked.remove(&seen.record.id);
+        }
+        if let Some(seen) = after.filter(unmarked) {
+            self.unmarked.insert(seen.record.id.clone());
+            if self.unmarked.len() > UNMARKED {
+                return Err(CellError::OutOfRange("records without readable markings"));
+            }
+        }
         for (plan, kept) in &mut self.tallies {
             let counted = |seen: &&Seen| {
                 let object_type = &seen.record.object_type;
@@ -427,6 +462,10 @@ impl KeptTallies {
             .iter()
             .find_map(|(name, root)| match &root.filled {
                 Filled::Until(last) => Some((name.clone(), last.clone())),
+                Filled::Failed { again } => self
+                    .at
+                    .filter(|at| at.commit >= *again)
+                    .map(|_| (name.clone(), None)),
                 Filled::All => None,
             })
     }
@@ -528,13 +567,8 @@ impl<E: SqlEngine> HostStore<E> {
                 count = count.saturating_add(1);
             }
         }
-        let kept = Arc::new(Kept {
-            examined: 0,
-            groups: BTreeMap::new(),
-            size: 0,
-            room: BUCKETS.checked_div(count).unwrap_or_default(),
-            too_large: false,
-        });
+        let room = BUCKETS.checked_div(count).unwrap_or_default();
+        let kept = Arc::new(Kept::within(room));
         let states = taken
             .into_iter()
             .map(|(name, plans)| {
@@ -542,8 +576,13 @@ impl<E: SqlEngine> HostStore<E> {
                     .into_iter()
                     .map(|plan| (Arc::new(plan), Arc::clone(&kept)))
                     .collect();
-                let filled = Filled::Until(None);
-                (name, Root { tallies, filled })
+                let root = Root {
+                    tallies,
+                    filled: Filled::Until(None),
+                    unmarked: BTreeSet::new(),
+                    pause: 0,
+                };
+                (name, root)
             })
             .collect();
         let mut kept = self.kept_tallies.borrow_mut();
@@ -569,7 +608,7 @@ impl<E: SqlEngine> HostStore<E> {
         let reader = self.served_reader();
         reader.check_live()?;
         self.conn.read_snapshot(|| {
-            self.refresh_kept_tallies(reader.head_commit_seq()?)?;
+            let now = self.refresh_kept_tallies(reader.head_commit_seq()?)?;
             let next = self.kept_tallies.borrow().unfilled();
             let Some((name, last)) = next else {
                 return Ok(true);
@@ -582,11 +621,10 @@ impl<E: SqlEngine> HostStore<E> {
                     Ok((reader.seen(records)?, last, ended))
                 });
             let mut kept = self.kept_tallies.borrow_mut();
-            let Entry::Occupied(mut root) = kept.roots.entry(name) else {
+            let Some(root) = kept.roots.get_mut(&name) else {
                 return Ok(true);
             };
             let filled = read.and_then(|(seen, last, ended)| {
-                let root = root.get_mut();
                 for record in seen.values() {
                     root.write(&reader, None, Some(record))?;
                 }
@@ -598,7 +636,7 @@ impl<E: SqlEngine> HostStore<E> {
                 Ok(())
             });
             if let Err(error) = filled {
-                root.remove();
+                root.failed(now.commit);
                 self.report_untallied(&error);
             }
             Ok(true)
@@ -643,7 +681,12 @@ impl<E: SqlEngine> HostStore<E> {
             .into_iter()
             .map(|(root, ids)| {
                 let seen = reader.seen_in(&root, &ids)?;
-                if seen.values().any(|seen| seen.marked.is_none()) {
+                let kept = self.kept_tallies.borrow();
+                let unmarked = kept.roots.get(&root).map(|state| &state.unmarked);
+                let counted_so = |(id, seen): (&String, &Seen)| {
+                    seen.marked.is_none() == unmarked.is_some_and(|ids| ids.contains(id))
+                };
+                if !seen.iter().all(counted_so) {
                     return Err(CellError::OutOfRange("record that was counted"));
                 }
                 Ok((root, (ids, seen)))
@@ -741,13 +784,7 @@ mod tests {
             sums: BTreeMap::from([("hours".to_owned(), None)]),
             marked: BTreeSet::new(),
         };
-        let mut kept = Kept {
-            examined: 0,
-            groups: BTreeMap::new(),
-            size: 0,
-            room: draw(tc, 1..200_usize),
-            too_large: false,
-        };
+        let mut kept = Kept::within(draw(tc, 1..200_usize));
         let mut stored = Vec::<Place>::new();
         for _ in 0..draw(tc, 1..12_usize) {
             let adds = draw(tc, 0..3_u8) != 0;

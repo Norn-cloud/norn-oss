@@ -1556,6 +1556,7 @@ fn view_refusal(view_id: &str, error: norn_olap_datafusion::v2_view::ViewError) 
             "the view reads data the caller may not see",
             format!("{view_id} reads data whose markings the caller's clearance does not reveal"),
         ),
+        ViewError::Kept(_) => Refusal::host(error),
         other @ (ViewError::NoColumns
         | ViewError::HopUnsupported(_)
         | ViewError::Admit(_)

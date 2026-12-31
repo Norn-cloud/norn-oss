@@ -35,6 +35,7 @@ enum Tools {
 struct Watched {
     inner: NativeEngine,
     reads: Rc<Cell<usize>>,
+    fails_at: Rc<Cell<Option<usize>>>,
 }
 
 impl SqlEngine for Watched {
@@ -45,6 +46,9 @@ impl SqlEngine for Watched {
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         if sql.contains(ITEM) {
             self.reads.set(self.reads.get().saturating_add(1));
+            if self.fails_at.get() == Some(self.reads.get()) {
+                return Err(CellError::StorageBusy);
+            }
         }
         self.inner.query(sql, params)
     }
@@ -61,6 +65,19 @@ pub(crate) fn fill<E: SqlEngine>(runtime: &CellRuntime<E>) -> Result<(), Failure
         }
     }
     Err("the totals are not ready".into())
+}
+
+fn follow<E: SqlEngine>(runtime: &CellRuntime<E>, may_fail: bool) -> Result<(), Failure> {
+    for _ in 0..STEPS {
+        if runtime.next_proof_turn().is_none() {
+            return Ok(());
+        }
+        match runtime.prove_next_records(Duration::ZERO) {
+            Err(refusal) if !may_fail => return Err(refusal.message.into()),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Err("the turns do not end".into())
 }
 
 fn column(name: &str, ty: &Value, fun: Option<&str>, property: Option<&str>) -> Value {
@@ -269,14 +286,22 @@ fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Failure> {
     Ok(())
 }
 
-fn check(items: &[Item], tools: Tools, limit: Option<u32>) -> Result<(), Failure> {
+#[derive(Debug, Clone, Copy)]
+struct Trouble {
+    limit: Option<u32>,
+    fails_at: Option<usize>,
+    outside: bool,
+}
+
+fn check(items: &[Item], tools: Tools, trouble: Trouble) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("shelf.sqlite");
     store(&path, items, tools)?;
-    let reads = Rc::new(Cell::new(0));
+    let (reads, fails_at) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
     let engine = Watched {
         inner: NativeEngine::open_unsynced(&path, StoreOptions::default())?,
         reads: Rc::clone(&reads),
+        fails_at: Rc::clone(&fails_at),
     };
     let packs = LocalCellPacks {
         base_artifacts: &[],
@@ -285,7 +310,7 @@ fn check(items: &[Item], tools: Tools, limit: Option<u32>) -> Result<(), Failure
     let mut runtime =
         CellRuntime::open_engine(engine, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs, None)
             .map_err(|error| format!("{error:?}"))?;
-    if let Some(limit) = limit {
+    if let Some(limit) = trouble.limit {
         runtime.scan_at_most(limit);
     }
     let answers = || {
@@ -322,16 +347,30 @@ fn check(items: &[Item], tools: Tools, limit: Option<u32>) -> Result<(), Failure
         })
     };
     let (scanned, opened) = (answers(), openings("before"));
-    fill(&runtime)?;
-    let kept = answers();
-    for ((answer, reads), (expected, scan)) in kept.into_iter().zip(scanned) {
-        assert_eq!(answer, expected);
-        let (role, report, (status, _)) = answer;
-        if status == 200 && tools != Tools::ShownByGrade {
-            assert_eq!((reads, scan > 0), (0, true), "{role} {report}");
+    let same = |filled: bool| {
+        for ((answer, reads), (expected, scan)) in answers().into_iter().zip(&scanned) {
+            assert_eq!(&answer, expected);
+            let (role, report, (status, _)) = answer;
+            if filled && status == 200 && tools != Tools::ShownByGrade {
+                assert_eq!((reads, *scan > 0), (0, true), "{role} {report}");
+            }
         }
-    }
+    };
+    reads.set(0);
+    fails_at.set(trouble.fails_at);
+    follow(&runtime, trouble.fails_at.is_some())?;
+    fails_at.set(None);
+    same(trouble.fails_at.is_none());
     assert_eq!(openings("after"), opened);
+    follow(&runtime, false)?;
+    same(true);
+    if trouble.outside {
+        NativeEngine::open_unsynced(&path, StoreOptions::default())?
+            .execute_batch("UPDATE _norn_meta SET value = value")?;
+        same(false);
+        follow(&runtime, false)?;
+        same(true);
+    }
     Ok(())
 }
 
@@ -353,9 +392,15 @@ fn a_kept_report_tells_what_the_records_tell_and_reads_none(tc: hegel::TestCase)
         1 => Tools::Shown,
         _ => Tools::ShownByGrade,
     };
-    let limit = tc
-        .draw(gs::booleans())
-        .then(|| tc.draw(crate::ints(1_u32, 14)));
-    let checked = check(&items, tools, limit).map_err(|error| error.to_string());
-    assert_eq!(checked, Ok(()), "{tools:?} {limit:?} {items:?}");
+    let trouble = Trouble {
+        limit: tc
+            .draw(gs::booleans())
+            .then(|| tc.draw(crate::ints(1_u32, 14))),
+        fails_at: tc
+            .draw(gs::booleans())
+            .then(|| tc.draw(crate::ints(1_usize, 12))),
+        outside: tc.draw(gs::booleans()),
+    };
+    let checked = check(&items, tools, trouble).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{tools:?} {trouble:?} {items:?}");
 }
