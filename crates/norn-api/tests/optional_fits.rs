@@ -23,6 +23,7 @@ enum Part {
     Held,
     Form,
     Limit,
+    Length,
     Narrower,
     Judged,
     Unique,
@@ -33,12 +34,13 @@ enum Part {
     Status,
 }
 
-const PARTS: [Part; 13] = [
+const PARTS: [Part; 14] = [
     Part::Copied,
     Part::Linked,
     Part::Held,
     Part::Form,
     Part::Limit,
+    Part::Length,
     Part::Narrower,
     Part::Judged,
     Part::Unique,
@@ -64,6 +66,7 @@ impl Part {
             | Self::Held
             | Self::Form
             | Self::Limit
+            | Self::Length
             | Self::Narrower
             | Self::Judged
             | Self::Unique => "can refuse the written value",
@@ -72,12 +75,13 @@ impl Part {
 
     const fn refuses(self, end: usize, is_high: bool) -> bool {
         match self {
-            Self::Limit | Self::Read | Self::Guard | Self::Later => is_high,
+            Self::Length | Self::Read | Self::Guard | Self::Later => is_high,
             Self::Missing => end == 1,
             Self::Copied
             | Self::Linked
             | Self::Held
             | Self::Form
+            | Self::Limit
             | Self::Narrower
             | Self::Judged
             | Self::Unique
@@ -88,6 +92,10 @@ impl Part {
 
 fn whole(hi: i64) -> Value {
     json!({"kind": "int", "lo": 0, "hi": hi})
+}
+
+fn words() -> Value {
+    json!({"kind": "text", "maxBytes": 16})
 }
 
 fn optional(inner: &Value) -> Value {
@@ -119,6 +127,10 @@ fn types(part: Part, marked: bool) -> Result<Vec<Value>, Failure> {
         fields.push(json!({"id": name, "type": time,
             "constraints": {"nullable": true}, "markings": markings}));
     }
+    for (name, longest) in [("note", 4), ("brief", 2)] {
+        fields.push(json!({"id": name, "type": {"kind": "text"},
+            "constraints": {"nullable": true, "maxLength": longest}, "markings": markings}));
+    }
     for at in [0, 2] {
         fields[at]["markings"] = markings.clone();
     }
@@ -128,6 +140,9 @@ fn types(part: Part, marked: bool) -> Result<Vec<Value>, Failure> {
     stated["kept"] = json!({"type": optional(&whole(limit))});
     for name in ["due", "moved"] {
         stated[name] = json!({"type": optional(&json!({"kind": "instant"}))});
+    }
+    for name in ["note", "brief"] {
+        stated[name] = json!({"type": optional(&words())});
     }
     let code = format!("{FIELDS}/0");
     found(&mut documents, "yard.Bay.entity", &code)?["markings"] = markings;
@@ -200,6 +215,11 @@ fn asking(part: Part, marked: bool, alone: bool) -> Result<Vec<Value>, Failure> 
         Part::Read => {
             let lets = json!([read(&narrow, &[], "copied")]);
             ("kept", narrow, 0, lets)
+        }
+        Part::Length => {
+            let ty = optional(&words());
+            let lets = json!([read(&ty, &[], "note")]);
+            ("brief", ty, 0, lets)
         }
         Part::Held => {
             let ty = optional(&instant);
@@ -274,6 +294,8 @@ fn filled(yard: &mut Yard, end: usize, (value, due): (i64, &str)) -> Result<Fact
     let mut values = yard.cell.load(&case)?.values.ok_or("no record")?;
     values.insert("copied".to_owned(), value.into());
     values.insert("due".to_owned(), due.into());
+    let note = if value > 500 { "long" } else { "in" };
+    values.insert("note".to_owned(), note.into());
     let row = FactWriteRow::Put {
         object_type: CASE.to_owned(),
         key: case.key.clone(),
