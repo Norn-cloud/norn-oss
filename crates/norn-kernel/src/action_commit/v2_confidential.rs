@@ -534,7 +534,7 @@ enum Settled<'a> {
 
 fn commit_confidential_refusal<'a, H>(
     (host, catalog, caller): (&mut H, &TypeCatalog<'_>, Caller<'a>),
-    ctx: &RefusalCommit<'_>,
+    ctx: &RefusalCommit<'a>,
     mut admitted: V2Admitted,
     capture: Option<&mut Option<PreparedIntent>>,
     refusal_code: &str,
@@ -652,11 +652,11 @@ fn bind_refusal_intent<H: CellHost + ?Sized>(
 fn classify_refusal_error<'a, H: CellHost + ?Sized>(
     host: &H,
     caller: Caller<'a>,
-    ctx: &RefusalCommit<'_>,
+    ctx: &RefusalCommit<'a>,
     record: &ActionCallRecord,
     error: CommitError<H::Error>,
 ) -> Result<Settled<'a>, Refused<H::Error>> {
-    match after_refused_refusal(host, caller, record, ctx.delta, &error)? {
+    match after_refused_refusal(host, (ctx.slot, caller), record, ctx.delta, &error)? {
         Some(repeat) => Ok(Settled::Lost(repeat)),
         None => Err(ActionRefusal::Decision(DecisionRefusal::from_commit(error))),
     }

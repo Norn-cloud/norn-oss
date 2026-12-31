@@ -140,6 +140,16 @@ impl VacantSlot<'_> {
     }
 }
 
+#[cfg(test)]
+impl VacantSlot<'_> {
+    pub(in crate::action_commit) fn generated(self) -> Self {
+        Self {
+            form: Form::Generated,
+            ..self
+        }
+    }
+}
+
 enum Recorded {
     Empty,
     Unreadable,
@@ -536,7 +546,7 @@ pub(super) enum LostRace<'a> {
 
 fn raced<'a, H: CellHost + ?Sized>(
     host: &H,
-    caller: Caller<'a>,
+    (slot, caller): (&'a VacantSlot<'a>, Caller<'a>),
     asked: &Asked<'_>,
     path: Path<'a>,
     error: &CommitError<H::Error>,
@@ -548,12 +558,15 @@ fn raced<'a, H: CellHost + ?Sized>(
         return Ok(None);
     }
     let state = host
-        .load(&caller.slot.key)
+        .load(&slot.slot.key)
         .map_err(super::super::host_failure)?;
     let record = found(&state, asked, caller.call)?;
     Ok(record.map(|record| PendingRepeat {
         record: Box::new(record),
-        caller,
+        caller: Caller {
+            slot: &slot.slot,
+            ..caller
+        },
         path,
     }))
 }
@@ -561,7 +574,7 @@ fn raced<'a, H: CellHost + ?Sized>(
 pub(super) fn after_refused_commit<'a, H: CellHost + ?Sized>(
     host: &H,
     caller: Caller<'a>,
-    attempted: &Attempted<'_>,
+    attempted: &Attempted<'a>,
     error: &CommitError<H::Error>,
 ) -> Result<LostRace<'a>, Refused<H::Error>> {
     let (asked, path) = match attempted.slot.form {
@@ -578,7 +591,7 @@ pub(super) fn after_refused_commit<'a, H: CellHost + ?Sized>(
             Path::GeneratedRace,
         ),
     };
-    if let Some(repeat) = raced(host, caller, &asked, path, error)? {
+    if let Some(repeat) = raced(host, (attempted.slot, caller), &asked, path, error)? {
         return Ok(LostRace::Repeat(repeat));
     }
     Ok(match (attempted.slot.form, error) {
@@ -593,17 +606,20 @@ pub(super) fn after_refused_commit<'a, H: CellHost + ?Sized>(
 
 pub(super) fn after_refused_refusal<'a, H: CellHost + ?Sized>(
     host: &H,
-    caller: Caller<'a>,
+    (slot, caller): (&'a VacantSlot<'a>, Caller<'a>),
     record: &ActionCallRecord,
     delta: &ClaimDelta,
     error: &CommitError<H::Error>,
 ) -> Result<Option<PendingRepeat<'a>>, Refused<H::Error>> {
+    if matches!(slot.form, Form::Generated) {
+        return Ok(None);
+    }
     let asked = Asked::Named {
         record,
         delta,
         earlier: None,
     };
-    raced(host, caller, &asked, Path::RefusalRace, error)
+    raced(host, (slot, caller), &asked, Path::RefusalRace, error)
 }
 
 #[cfg(test)]
@@ -701,7 +717,14 @@ mod tests {
     }
 
     #[test]
-    fn equal_nested_inputs_have_equal_texts_until_the_nesting_limit() {
+    fn equal_nested_inputs_repeat_until_the_nesting_limit() {
+        let mut asked: ActionCallRecord = serde_json::from_value(json!({
+            "actionId": "t.pay", "object": {"objectType": "t.P", "key": "p1"}, "input": {},
+            "actor": "a", "turn": "t1", "transition": "pay", "from": "", "to": ""
+        }))
+        .unwrap();
+        asked.attribution.effect_kind = Some("v2".to_owned());
+        let trigger_type = asked.object.object_type.clone();
         norn_testkit::finite::check_property(1..=MAX_JSON_NESTING_DEPTH + 4, |levels| {
             let nested = |inner: RuntimeValue| {
                 let value = (1..levels).fold(inner, |value, _| RuntimeValue::Array(vec![value]));
@@ -713,6 +736,37 @@ mod tests {
             if let Some(text) = exact_text(&input) {
                 assert_eq!(exact_text(&nested(RuntimeValue::Null)), Some(text.clone()));
                 assert_ne!(exact_text(&nested(RuntimeValue::Bool(true))), Some(text));
+            }
+            let mut record = asked.clone();
+            record.input = input.clone();
+            let state = FactState {
+                version: FactVersion(1),
+                values: Some(record.to_values()),
+            };
+            let expected = if exact_text(&input).is_some() {
+                V2ReplayDecision::Replayed(record.clone())
+            } else {
+                V2ReplayDecision::ReplayMismatch
+            };
+            let named = Asked::Named {
+                record: &record,
+                delta: &ClaimDelta::default(),
+                earlier: None,
+            };
+            let generated = Asked::Generated {
+                action_id: &record.action_id,
+                trigger_type: &trigger_type,
+                fixed_trigger: None,
+                actor: &record.actor,
+                trace: None,
+                input: &record.input,
+            };
+            assert_eq!(
+                ActionCallRecord::from_values(&record.to_values()).as_ref(),
+                Some(&record)
+            );
+            for form in [named, generated] {
+                assert!(decide(&state, &form) == expected, "{levels}");
             }
         });
     }

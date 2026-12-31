@@ -593,29 +593,34 @@ mod tests {
         };
         let mut opening = record.clone();
         opening.claim_binding = ClaimBinding::Delta(claim_delta_digest(&delta).expect("digest"));
-        attempt(|attempt| {
-            let slot = CallSlot::of(&record.action_id, &record.turn)
-                .read(attempt, &host)?
-                .resolve(&host, &opening, &delta)?;
-            check_v2_commit(&V2CommitPlan {
-                host: &host,
-                slot: &slot,
-                record,
-                authorize,
-                summary: &summary,
-                catalog: &catalog,
-                clearance: &clearance,
-                sinks: &sinks,
-                rows: &rows,
-                links: &links,
-                traced: &BTreeMap::new(),
-                delta: &delta,
-                claim_reads: &[],
-                laws,
-                now_ms: 100,
-                types: crate::KeyScope::Parents(&parents),
+        let [named, generated] = [false, true].map(|generated| {
+            attempt(|attempt| {
+                let slot = CallSlot::of(&record.action_id, &record.turn)
+                    .read(attempt, &host)?
+                    .resolve(&host, &opening, &delta)?;
+                let slot = if generated { slot.generated() } else { slot };
+                check_v2_commit(&V2CommitPlan {
+                    host: &host,
+                    slot: &slot,
+                    record,
+                    authorize,
+                    summary: &summary,
+                    catalog: &catalog,
+                    clearance: &clearance,
+                    sinks: &sinks,
+                    rows: &rows,
+                    links: &links,
+                    traced: &BTreeMap::new(),
+                    delta: &delta,
+                    claim_reads: &[],
+                    laws,
+                    now_ms: 100,
+                    types: crate::KeyScope::Parents(&parents),
+                })
             })
-        })
+        });
+        assert_eq!(named, generated);
+        named
     }
     #[test]
     fn exact_retries_replay_before_authorization_and_stale_coverage_refuses() {
@@ -697,46 +702,59 @@ mod tests {
     fn a_call_is_published_only_in_its_own_slot_and_with_an_exact_text() {
         use crate::cell_host::{CellCommit, FactKey, FactMutation, FactVersion, FactWrite};
         use norn_ir::RuntimeValue;
-        norn_testkit::finite::check_property(
-            1_usize..=norn_ir::canonical::MAX_JSON_NESTING_DEPTH + 4,
-            |levels| {
-                let mut value = RuntimeValue::Null;
-                for _ in 1..levels {
-                    value = RuntimeValue::Array(vec![value]);
-                }
-                let mut bound = record(1, true);
+        let (opening, delta) = (record(1, true), delta());
+        let parents = BTreeMap::from([(
+            norn_ir::entity_v2::object::ObjectTypeName("t.Tok".into()),
+            None,
+        )]);
+        let host = Stub {
+            v2: true,
+            marked: "",
+            recorded: None,
+        };
+        let publish = |levels: usize| -> Result<(), V2Stop<E>> {
+            attempt(|attempt| {
+                let slot = CallSlot::of("t.pay", "t1")
+                    .read(attempt, &host)?
+                    .resolve(&host, &opening, &delta)?;
+                let value = (1..levels).fold(RuntimeValue::Null, |value, _| {
+                    RuntimeValue::Array(vec![value])
+                });
+                let mut bound = opening.clone();
                 bound.input = [("n".to_owned(), value)].into();
                 let written = norn_ir::canonical::canonical_json_exact_of(&bound.input).is_ok();
-                let admitted = v2_contract_digest(&bound, &summary(), &delta()).is_ok();
+                let types = crate::KeyScope::Parents(&parents);
+                let publication =
+                    super::Publication::capture(&bound, &slot, &delta, &BTreeMap::new(), types)
+                        .expect("publication");
                 let published = |slot: &str, expected: FactVersion| {
-                    run(true, None, &bound, &[], &allow).is_ok_and(|admitted| {
-                        let commit = CellCommit::<(), (), ()> {
-                            writes: vec![FactWrite {
-                                key: FactKey::new(super::super::ACTION_CALL_TYPE, slot),
-                                expected,
-                                mutation: FactMutation::Put {
-                                    values: bound.to_values(),
-                                },
-                            }],
-                            ..CellCommit::empty()
-                        };
-                        admitted
-                            .check_publication::<_, _, _, E>(&commit, |_| Ok(FactVersion::ABSENT))
-                            .is_ok()
-                    })
+                    let commit = CellCommit::<(), (), ()> {
+                        writes: vec![FactWrite {
+                            key: FactKey::new(super::super::ACTION_CALL_TYPE, slot),
+                            expected,
+                            mutation: FactMutation::Put {
+                                values: bound.to_values(),
+                            },
+                        }],
+                        ..CellCommit::empty()
+                    };
+                    publication
+                        .check::<_, _, _, E>(&commit, |_| Ok(FactVersion::ABSENT))
+                        .is_ok()
                 };
                 let unused = FactVersion::ABSENT;
-                assert_eq!(
-                    published("t.pay/t1", unused),
-                    written && admitted,
-                    "{levels}"
-                );
+                assert_eq!(published("t.pay/t1", unused), written, "{levels}");
                 assert!(!published("t.pay/t2", unused), "another slot at {levels}");
                 assert!(
                     !published("t.pay/t1", FactVersion(1)),
                     "a used slot at {levels}"
                 );
-            },
+                Ok(())
+            })
+        };
+        norn_testkit::finite::check_property(
+            1_usize..=norn_ir::canonical::MAX_JSON_NESTING_DEPTH + 4,
+            |levels| assert_eq!(publish(levels), Ok(())),
         );
     }
     #[test]
