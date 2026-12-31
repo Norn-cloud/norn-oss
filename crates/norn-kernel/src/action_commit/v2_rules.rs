@@ -558,7 +558,7 @@ pub(super) struct ActionDecl {
     #[serde(default)]
     pub(super) scope: Vec<String>,
     #[serde(default)]
-    pub(super) confidential_outcome: Option<Vec<MarkingId>>,
+    pub(super) confidential_outcome: Option<norn_ir::v2::label::ConfidentialOutcome>,
     #[serde(default)]
     pub(super) review: Option<norn_ir::v2::review::ReviewMapping>,
     #[serde(default)]
