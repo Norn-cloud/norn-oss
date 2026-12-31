@@ -201,7 +201,7 @@ pub struct ActionDef {
     #[serde(default, deserialize_with = "count_map")]
     system_params: usize,
     #[serde(default)]
-    confidential_outcome: Option<Vec<IgnoredAny>>,
+    confidential_outcome: Option<norn_ir::v2::label::ConfidentialOutcome>,
     #[serde(default)]
     review: Option<norn_ir::v2::review::ReviewMapping>,
     #[serde(default)]

@@ -298,7 +298,7 @@ fn execute<E: SqlEngine>(
     })?;
     let action = artifact.root()?;
     let Asked { msg, seen, outcome } = msg;
-    let confidential = confidential::confidential_outcome_markings(action).is_some();
+    let confidential = confidential::has_confidential_outcome(action);
     let opens = if matches!(mode, Execution::Preview) {
         None
     } else {
