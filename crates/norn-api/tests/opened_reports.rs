@@ -378,6 +378,10 @@ fn first_totals(open: usize, hidden_every: Option<usize>, limit: usize) -> Resul
         rows.push((id, hidden));
         place = place.saturating_add(1);
     }
+    for _ in 0..hidden_every.unwrap_or_default() {
+        rows.push((format!("v-{place:04}"), true));
+        place = place.saturating_add(1);
+    }
     let filled = |name: &str, with_hidden: bool| {
         let path = directory.path().join(name);
         drop(opened(&path, &documents(false)?)?);
