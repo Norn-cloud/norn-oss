@@ -2,8 +2,10 @@
 mod callers_law;
 mod definition_cache;
 mod door;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod members_law;
 use definition_cache::{CachedCatalog, CachedViewResults, CachedViews};
-pub(crate) use door::{Admission, SavedCallers};
+pub(crate) use door::{Admission, Members, SavedCallers};
 mod install_backfill;
 mod pack_seal;
 use crate::{
@@ -774,7 +776,7 @@ impl<E: SqlEngine> DevHost<E> {
             expected_version,
             check,
             riding,
-            None,
+            (None, Members::default()),
             |canonical, serving| {
                 if let Some(model) = candidate_model {
                     check_reopens(&model, canonical, serving)?;
@@ -792,16 +794,14 @@ impl<E: SqlEngine> DevHost<E> {
         input: InstalledDefinitionInput,
         expected_version: u64,
         check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
-        snapshot: Option<norn_cell::store::guest::DefinitionReview<'_>>,
+        known: (
+            Option<norn_cell::store::guest::DefinitionReview<'_>>,
+            Members,
+        ),
     ) -> Result<InstalledDefinitionSet, Refusal> {
-        self.install_with_model(
-            input,
-            Some(expected_version),
-            check,
-            &[],
-            snapshot,
-            |_, _| Ok(model),
-        )
+        self.install_with_model(input, Some(expected_version), check, &[], known, |_, _| {
+            Ok(model)
+        })
     }
 
     fn install_with_model(
@@ -810,7 +810,10 @@ impl<E: SqlEngine> DevHost<E> {
         expected_version: Option<u64>,
         check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
-        snapshot: Option<norn_cell::store::guest::DefinitionReview<'_>>,
+        (snapshot, mut members): (
+            Option<norn_cell::store::guest::DefinitionReview<'_>>,
+            Members,
+        ),
         model: impl FnOnce(&str, Serving) -> Result<Model, Refusal>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
         let _epoch = self.definition_write()?;
@@ -820,7 +823,10 @@ impl<E: SqlEngine> DevHost<E> {
         self.enforce_pack_seal(cell.owner(), &mut input, expected_version)?;
         self.timers.admit(&input.canonical_set)?;
         let candidate_model = model(&input.canonical_set, serves_actions(cell.owner().model()))?;
-        self.check_declaration(&cell, &candidate_model)?;
+        let _caught_up = members.read_on(self, cell.owner(), 0);
+        self.door
+            .admit_declaration(self, &cell, &candidate_model, &members)?;
+        drop(members);
         let installed = if let Some(snapshot) = snapshot {
             cell.install_reviewed_definitions(candidate_model, &input, expected_version, snapshot)
         } else if riding.is_empty() {
@@ -848,7 +854,8 @@ impl<E: SqlEngine> DevHost<E> {
         candidate: &Model,
         saved: &SavedCallers,
     ) -> Result<door::Losing, Refusal> {
-        self.check_declaration(cell, candidate)?;
+        self.door
+            .admit_declaration(self, cell, candidate, &saved.members)?;
         self.door.losing_access(self, cell, candidate, saved)
     }
 
@@ -859,7 +866,19 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<(CellGuard<'_, E>, SavedCallers), Refusal> {
         let mut cell = self.cell()?;
         let mut saved = SavedCallers::default();
-        let named = candidate.map(|candidate| door::names_callers(self, &cell, candidate));
+        if let Some(candidate) = candidate {
+            saved.members = self.door.members_needed(&cell, candidate);
+        }
+        for _ in 0..MOST_MEMBER_TURNS {
+            if saved.members.read_on(self, cell.owner(), MEMBERS_A_TURN) {
+                break;
+            }
+            drop(cell);
+            self.let_waiting_requests_in();
+            cell = self.cell()?;
+        }
+        let named =
+            candidate.map(|candidate| door::names_callers(self, &cell, candidate, &saved.members));
         if !matches!(named, Some(Ok(Some(_)))) {
             return Ok((cell, saved));
         }
@@ -884,13 +903,10 @@ impl<E: SqlEngine> DevHost<E> {
                 failures = failures.saturating_add(1);
             }
             if (caught_up && saved.all) || turns == Some(0) || failures == MOST_FAILURES {
+                let _caught_up = saved.members.read_on(self, cell.owner(), 0);
                 return Ok((cell, saved));
             }
         }
-    }
-
-    fn check_declaration(&self, cell: &ActionCell<E>, candidate: &Model) -> Result<(), Refusal> {
-        self.door.admit_declaration(self, cell, candidate)
     }
 
     pub(crate) fn model_changed(&self, cell: &ActionCell<E>) {
@@ -921,7 +937,9 @@ impl<E: SqlEngine> DevHost<E> {
 pub const PAGE_ROWS: usize = 100;
 
 const YIELD_BOUND: std::time::Duration = std::time::Duration::from_millis(250);
-pub(crate) const CALLS_A_TURN: u32 = 10_000;
+pub(crate) const CALLS_A_TURN: u32 = 2_500;
+const MEMBERS_A_TURN: usize = 250;
+const MOST_MEMBER_TURNS: usize = 1_000;
 const SPARE_TURNS: u64 = 16;
 const MOST_FAILURES: u8 = 3;
 

@@ -10,6 +10,7 @@ use super::{
 };
 use crate::actions::v2::native::ScenarioActions;
 use crate::change_lock::ChangeLock;
+use crate::host::Members;
 use crate::kernel_set;
 use crate::local_cell::{LocalCell, ScenarioBase, ScenarioCell};
 use crate::policy::with_actor;
@@ -23,6 +24,7 @@ impl Candidate {
             input: self.input.clone(),
             disclosure_catalog: self.disclosure_catalog.as_ref(),
             snapshot: None,
+            members: Members::default(),
         }
     }
 }
