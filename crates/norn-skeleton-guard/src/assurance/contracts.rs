@@ -187,7 +187,8 @@ impl Contracts {
             self.features
                 .values()
                 .flat_map(|f| &f.entries)
-                .chain(inventory.entries.keys()),
+                .chain(inventory.entries.keys())
+                .chain(inventory.client.keys()),
             self.layers.values().flat_map(|layer| &layer.units),
         );
         self.retired

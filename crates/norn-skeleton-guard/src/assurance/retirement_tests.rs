@@ -126,6 +126,11 @@ fn a_retired_entry_is_gone_from_every_feature_and_from_the_code() -> Result<(), 
             assert_eq!(remaining(&new, &inventory)?, 1, "{entry} in the code");
             if let Some((method, rest)) = entry.split_once(" /") {
                 let path = format!("/{}", rest.split(' ').next().ok_or("path")?);
+                let mut inventory = Inventory::default();
+                inventory
+                    .client
+                    .insert(format!("{method} {path}"), "operation".to_owned());
+                assert_eq!(remaining(&new, &inventory)?, 1, "{entry} in the client");
                 for (method, path) in [
                     (Some(method.to_owned()), path.clone()),
                     (None, path.replace(['{', '}'], "")),
