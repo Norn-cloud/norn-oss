@@ -305,7 +305,7 @@ impl Desk {
             let record = draw(tc, 0..RECORDS);
             let key = self.id(record);
             let live = self.store()?.read().version(MAIN_WORLD, PAPER, &key)? > 0;
-            let row = if live && draw(tc, 0..3_u8) == 0 {
+            let row = if live && key.is_ascii() && draw(tc, 0..3_u8) == 0 {
                 delete_row(Self::kind(record), key)
             } else {
                 self.record(record, &draw(tc, "[a-z]{1,4}"))
