@@ -1,19 +1,22 @@
-use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, Weak};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use norn_api::CellRuntime;
 use norn_api::http_server::PrincipalResolver;
+#[doc = "`pub use norn_api::store_share::CellGone`"]
+pub use norn_api::store_share::CellGone;
+use norn_api::store_share::{Announced, Kept, Line, Workers};
 use norn_cell::ProofStep;
 use norn_cell::engine::SqlEngine as _;
 use rivetkit::SqliteDb;
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::alarm::HandedOver;
 use crate::config::{DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR};
 use crate::engine::RivetEngine;
+
+const MAX_CONCURRENT_EXTRA_TURNS: usize = MAX_CONCURRENT_CELL_OPS / 4;
 
 #[doc = "`pub struct Slot`"]
 pub struct Slot {
@@ -77,73 +80,42 @@ pub fn global_ingress_budget() -> &'static IngressBudget {
     BUDGET.get_or_init(|| IngressBudget::new(DEFAULT_GLOBAL_INGRESS_BYTES))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[doc = "`pub enum CellGone`"]
-pub enum CellGone {
-    #[doc = "`Panicked`"]
-    Panicked,
-    #[doc = "`Stopped`"]
-    Stopped,
-}
-
-impl std::fmt::Display for CellGone {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Panicked => f.write_str("cell call panicked"),
-            Self::Stopped => f.write_str("cell worker stopped"),
-        }
+fn workers() -> Workers {
+    static EXTRA: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    let extra = EXTRA.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_EXTRA_TURNS)));
+    Workers {
+        all: Arc::clone(global_workers()),
+        extra: Arc::clone(extra),
     }
 }
 
-impl std::error::Error for CellGone {}
-
-const PROVE_PACE: Duration = Duration::from_secs(1);
-const PROVE_REST: Duration = Duration::from_secs(3_600);
-
-struct Proving(Arc<AtomicBool>);
-
-impl Drop for Proving {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+impl Kept for Slot {
+    fn opened(&self) -> Option<u64> {
+        self.runtime.as_ref().map(CellRuntime::installs)
     }
-}
 
-async fn prove_records(owner: Weak<Mutex<Slot>>, proving: Proving, wake: Arc<Notify>) {
-    let _proving = proving;
-    loop {
-        let Some(slot) = owner.upgrade() else {
-            return;
-        };
-        let slot = slot.lock_owned().await;
-        let Ok(permit) = Arc::clone(global_workers()).acquire_owned().await else {
-            return;
-        };
-        let step = tokio::task::spawn_blocking(move || {
-            let _worker = permit;
-            let runtime = slot.runtime.as_ref()?;
-            let _advanced = runtime.advance_clock_to(crate::actor::now_ms());
-            Some(runtime.prove_next_records().unwrap_or(ProofStep::Paced))
-        })
-        .await;
-        let pause = match step {
-            Ok(Some(ProofStep::More | ProofStep::Counted)) => {
-                tokio::task::yield_now().await;
-                continue;
-            }
-            Ok(Some(ProofStep::Paced)) => PROVE_PACE,
-            Ok(Some(ProofStep::Rested)) => PROVE_REST,
-            Ok(None) | Err(_) => return,
-        };
-        let _woken = tokio::time::timeout(pause, wake.notified()).await;
+    fn next_turn(&self) -> Option<Duration> {
+        self.runtime.as_ref()?.next_proof_turn()
+    }
+
+    fn turn(&self, waited: Duration) -> Option<ProofStep> {
+        let runtime = self.runtime.as_ref()?;
+        let _advanced = runtime.advance_clock_to(crate::actor::now_ms());
+        Some(
+            runtime
+                .prove_next_records(waited)
+                .unwrap_or(ProofStep::Paced),
+        )
+    }
+
+    fn close(&mut self) {
+        self.runtime = None;
     }
 }
 
 #[doc = "`pub struct CellThread`"]
 pub struct CellThread {
-    slot: Arc<Mutex<Slot>>,
-    pending: Arc<Semaphore>,
-    proving: Arc<AtomicBool>,
-    prove: Arc<Notify>,
+    line: Line<Slot>,
     resolver: Arc<PrincipalResolver>,
 }
 
@@ -154,17 +126,23 @@ impl CellThread {
         handle: Handle,
         resolver: Arc<PrincipalResolver>,
     ) -> std::io::Result<Self> {
+        let slot = Slot {
+            runtime: None,
+            db,
+            handle,
+        };
+        let begun = Instant::now();
+        let clock = Arc::new(move || begun.elapsed());
         Ok(Self {
-            slot: Arc::new(Mutex::new(Slot {
-                runtime: None,
-                db,
-                handle,
-            })),
-            pending: Arc::new(Semaphore::new(MAX_PENDING_PER_ACTOR)),
-            proving: Arc::default(),
-            prove: Arc::default(),
+            line: Line::new(slot, MAX_PENDING_PER_ACTOR, workers(), clock),
             resolver,
         })
+    }
+
+    #[must_use]
+    #[doc = "`pub fn announce(&self) -> Announced`"]
+    pub fn announce(&self) -> Announced {
+        self.line.announce()
     }
 
     #[doc = "`pub async fn call<T: Send + 'static>(&self, f: impl FnOnce(&mut Slot) -> T + Send + 'static) -> Result<T, CellGone>`\n\n# Errors\n\n`Result<T, CellGone>`"]
@@ -172,67 +150,50 @@ impl CellThread {
         &self,
         f: impl FnOnce(&mut Slot) -> T + Send + 'static,
     ) -> Result<T, CellGone> {
-        let _pending_permit = Arc::clone(&self.pending)
-            .acquire_owned()
-            .await
-            .map_err(|_closed| CellGone::Stopped)?;
-        let mut slot = Arc::clone(&self.slot).lock_owned().await;
-        let _worker_permit = Arc::clone(global_workers())
-            .acquire_owned()
-            .await
-            .map_err(|_closed| CellGone::Stopped)?;
-        let prover = (
-            Arc::downgrade(&self.slot),
-            Arc::clone(&self.proving),
-            Arc::clone(&self.prove),
-        );
         let resolver = Arc::clone(&self.resolver);
-        tokio::task::spawn_blocking(move || {
-            let opening = slot.runtime.is_none();
-            let result =
-                std::panic::catch_unwind(AssertUnwindSafe(|| f(&mut slot))).map_err(|_panic| {
-                    slot.runtime = None;
-                    CellGone::Panicked
-                });
-            if opening && let Some(runtime) = &slot.runtime {
-                let ignored = runtime.ignored_rules().into_iter().map(|rule| {
-                    format!(
-                        "an installed rule has no effect; correct the policy and install it again: {rule}"
-                    )
-                });
-                let unverified = resolver.accepts_unverified_callers(runtime.scope());
-                let laws = runtime.laws_only_actions_decide();
-                for line in ignored
-                    .chain(runtime.access_refusals(unverified))
-                    .chain(laws)
-                {
-                    if let Some(line) = crate::ignored_rule::at_open(opening, &line) {
-                        tracing::warn!("{line}");
-                    }
-                }
-            }
-            if slot
-                .runtime
-                .as_ref()
-                .is_some_and(norn_api::CellRuntime::has_unproven_records)
+        let then = move |slot: &Slot, opening: bool| {
+            let Some(runtime) = slot.runtime.as_ref().filter(|_| opening) else {
+                return;
+            };
+            let ignored = runtime.ignored_rules().into_iter().map(|rule| {
+                format!(
+                    "an installed rule has no effect; correct the policy and install it again: {rule}"
+                )
+            });
+            let unverified = resolver.accepts_unverified_callers(runtime.scope());
+            let laws = runtime.laws_only_actions_decide();
+            for line in ignored
+                .chain(runtime.access_refusals(unverified))
+                .chain(laws)
             {
-                let (slot, proving, wake) = prover;
-                if proving.swap(true, Ordering::AcqRel) {
-                    wake.notify_one();
-                } else {
-                    tokio::spawn(prove_records(slot, Proving(proving), wake));
+                if let Some(line) = crate::ignored_rule::at_open(opening, &line) {
+                    tracing::warn!("{line}");
                 }
             }
-            result
-        })
-        .await
-        .map_err(|_join| CellGone::Stopped)?
+        };
+        self.line.call(f, then).await
+    }
+
+    #[doc = "`pub async fn call_announced<T: Send + 'static>(&self, f: impl FnOnce(&mut Slot) -> T + Send + 'static) -> Result<T, CellGone>`\n\n# Errors\n\n`Result<T, CellGone>`"]
+    pub async fn call_announced<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Slot) -> T + Send + 'static,
+    ) -> Result<T, CellGone> {
+        self.call_as(Some(self.announce()), f).await
+    }
+
+    pub(crate) async fn call_as<T: Send + 'static>(
+        &self,
+        announced: Option<Announced>,
+        f: impl FnOnce(&mut Slot) -> T + Send + 'static,
+    ) -> Result<T, CellGone> {
+        self.call(Announced::until_served(announced, f)).await
     }
 
     #[doc = "`pub async fn evict_and_shrink(&self, _handed: &HandedOver)`"]
     pub async fn evict_and_shrink(&self, _handed: &HandedOver) {
         let _ignored = self
-            .call(move |slot| {
+            .call_announced(move |slot| {
                 if let Some(runtime) = slot.runtime.take() {
                     runtime.shrink_memory();
                     drop(runtime);

@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use norn_ir::RuntimeValue as Value;
 
@@ -14,9 +15,16 @@ use crate::{HostStore, MAIN_WORLD, Receipt};
 const PROVEN_RECORDS: usize = 131_072;
 const RELEASES: usize = 256;
 const SHAPES: usize = 1_024;
-const PROVE_RECORDS: usize = 32;
-const PROVE_WINDOW: i64 = 1_024;
+const PROVE_RECORDS: usize = 16;
+const PROVE_PORTION: usize = 64;
+const PROVE_ROWS: usize = 256;
 const PROVE_AGAIN_MS: u64 = 86_400_000;
+const SHORT_WAIT: Duration = Duration::from_millis(50);
+const COUNTING_TURN: Duration = Duration::from_millis(50);
+const CHECKING_TURN: Duration = Duration::from_millis(15);
+const SLOW_READS: Duration = Duration::from_millis(20);
+const WAIT_SHARE: u32 = 5;
+const TRIES: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProofStep {
@@ -26,10 +34,75 @@ pub enum ProofStep {
     Rested,
 }
 
-struct Receipted {
-    id: String,
-    stored: String,
-    commit: i64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Portion {
+    Counting,
+    Checking,
+    Last(ProofStep),
+}
+
+fn turn_length(waited: Duration, longest: Duration) -> Duration {
+    if waited <= SHORT_WAIT {
+        return Duration::ZERO;
+    }
+    waited
+        .checked_div(WAIT_SHARE)
+        .unwrap_or_default()
+        .min(longest)
+}
+
+pub fn take_turn<E>(
+    waited: Duration,
+    clock: impl Fn() -> Duration,
+    mut portion: impl FnMut(&dyn Fn() -> Duration) -> Result<Portion, E>,
+) -> Result<ProofStep, E> {
+    let begun = clock();
+    let spent = || clock().saturating_sub(begun);
+    let mut before = Duration::ZERO;
+    let mut longest = Duration::ZERO;
+    loop {
+        let done = portion(&spent)?;
+        let now = spent();
+        longest = longest.max(now.saturating_sub(before));
+        before = now;
+        let another = match done {
+            Portion::Counting => now.saturating_add(longest) < turn_length(waited, COUNTING_TURN),
+            Portion::Checking => now < turn_length(waited, CHECKING_TURN),
+            Portion::Last(step) => return Ok(step),
+        };
+        if !another {
+            return Ok(ProofStep::More);
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Receipted {
+    pub(crate) id: String,
+    pub(crate) stored: Option<String>,
+    pub(crate) commit: i64,
+}
+
+pub(crate) fn older_records() -> String {
+    format!(
+        r#"SELECT v.id, v.version, (
+            SELECT f.commit_seq FROM "{FACT_VALUES}" AS f INDEXED BY "{FACT_VALUES}/key_frontier"
+            WHERE f.world = v.world AND f.id = v.id AND f.root_type = v.root_type
+                AND f.version = v.version ORDER BY f.commit_seq DESC LIMIT 1), (
+            SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
+            JOIN "{DEFINITION_VERSION}" AS d ON d.version = a.version WHERE a.id = 1)
+        FROM "{VERSIONS}" AS v
+        WHERE v.world = ?1 AND v.root_type = ?2 AND v.id > ?3 ORDER BY v.id LIMIT ?4"#
+    )
+}
+
+pub(crate) fn older_hashes() -> String {
+    format!(
+        r#"SELECT f.id, f.hash FROM json_each(?3) AS q
+        CROSS JOIN "{FACT_VALUES}" AS f ON f.world = ?1 AND f.root_type = ?2
+            AND f.id = json_extract(q.value, '$[0]')
+            AND f.version = json_extract(q.value, '$[1]')"#
+    )
 }
 
 fn commitment(text: &str) -> Option<Commitment> {
@@ -70,14 +143,39 @@ struct Shape {
     added: BTreeMap<String, Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub(crate) root: String,
+    pub(crate) after: String,
+    pub(crate) stopped: u8,
+}
+
+impl Place {
+    fn new(root: String, after: String) -> Self {
+        Self {
+            root,
+            after,
+            stopped: 0,
+        }
+    }
+
+    fn may_stop(&self) -> bool {
+        self.stopped.saturating_add(1) < TRIES
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Checked {
+    Stopped,
+    All(Vec<i64>),
+    Until { last: String, unproven: Vec<i64> },
+}
+
 #[derive(Debug, Default)]
 enum Walk {
     #[default]
     Start,
-    After {
-        root: String,
-        id: String,
-    },
+    At(Place),
     Rested {
         since: u64,
     },
@@ -107,6 +205,13 @@ impl RecordProofs {
             self.shapes.clear();
             self.walk = Walk::Start;
             self.again = false;
+        }
+    }
+
+    pub(crate) fn place(&self) -> Option<Place> {
+        match &self.walk {
+            Walk::At(place) => Some(place.clone()),
+            Walk::Start | Walk::Rested { .. } => None,
         }
     }
 
@@ -225,66 +330,130 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .map(str::to_owned)
     }
 
-    fn records_before_release(
+    pub(crate) fn records_before_release(
         &self,
         root: &str,
         after: &str,
+        spent: &dyn Fn() -> Duration,
     ) -> Result<(Vec<Receipted>, Option<String>), CellError> {
         if crate::history_selection::storage_root(root, self.model.chain(root)?) != Some(root) {
             return Err(CellError::UnknownObjectType(root.to_owned()));
         }
-        let rows = self.conn.query(
-            &format!(
-                r#"SELECT v.id, fv.hash, fv.commit_seq, fv.commit_seq < (
-                    SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
-                    JOIN "{DEFINITION_VERSION}" AS d ON d.version = a.version WHERE a.id = 1)
-                FROM "{VERSIONS}" AS v LEFT JOIN "{FACT_VALUES}" AS fv
-                    ON fv.world = v.world AND fv.root_type = v.root_type
-                    AND fv.id = v.id AND fv.version = v.version
-                WHERE v.world = ?1 AND v.root_type = ?2 AND v.id > ?3 ORDER BY v.id LIMIT ?4"#
-            ),
-            params![MAIN_WORLD, root, after, PROVE_WINDOW],
-        )?;
-        let mut last = None;
-        let mut found = Vec::new();
-        let full = i64::try_from(rows.len()).is_ok_and(|rows| rows == PROVE_WINDOW);
-        for row in rows.into_iter().map(SqlRow) {
-            let id: String = row.get(0)?;
-            last = Some(id.clone());
-            if row.get::<Option<i64>>(3)? == Some(1) {
-                found.push(Receipted {
-                    id,
-                    stored: row.get(1)?,
-                    commit: row.get(2)?,
-                });
+        let search = older_records();
+        let mut older: Vec<(String, i64, i64)> = Vec::new();
+        let mut last = after.to_owned();
+        let mut left = PROVE_ROWS;
+        let ended = loop {
+            let portion = left.min(PROVE_PORTION);
+            let limit =
+                i64::try_from(portion).map_err(|_error| CellError::OutOfRange("proof portion"))?;
+            let rows = self
+                .conn
+                .query(&search, params![MAIN_WORLD, root, last.as_str(), limit])?;
+            let short = rows.len() < portion;
+            for row in rows.into_iter().map(SqlRow) {
+                last = row.get(0)?;
+                let written: Option<i64> = row.get(2)?;
+                let installed: Option<i64> = row.get(3)?;
+                if let Some(commit) = written
+                    && installed.is_some_and(|installed| commit < installed)
+                {
+                    older.push((last.clone(), row.get(1)?, commit));
+                }
+                if older.len() >= PROVE_RECORDS {
+                    break;
+                }
             }
-            if found.len() == PROVE_RECORDS {
-                return Ok((found, last));
+            left = left.saturating_sub(portion);
+            let full = older.len() >= PROVE_RECORDS;
+            if short || full || left == 0 || spent() > SLOW_READS {
+                break short && !full;
             }
-        }
-        Ok((found, last.filter(|_| full)))
+        };
+        Ok((self.with_hashes(root, older)?, (!ended).then_some(last)))
     }
 
-    fn prove_afresh(&self, root: &str, rows: &[Receipted]) -> Result<Vec<i64>, CellError> {
-        let by_id: BTreeMap<&str, &Receipted> =
-            rows.iter().map(|row| (row.id.as_str(), row)).collect();
-        let ids: Vec<&str> = by_id.keys().copied().collect();
+    pub(crate) fn with_hashes(
+        &self,
+        root: &str,
+        older: Vec<(String, i64, i64)>,
+    ) -> Result<Vec<Receipted>, CellError> {
+        if crate::history_selection::storage_root(root, self.model.chain(root)?) != Some(root) {
+            return Err(CellError::UnknownObjectType(root.to_owned()));
+        }
+        if older.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut hashes = self
+            .conn
+            .query(
+                &older_hashes(),
+                params![MAIN_WORLD, root, crate::read::batch_binding(&older)?],
+            )?
+            .into_iter()
+            .map(SqlRow)
+            .map(|row| Ok((row.get(0)?, row.get(1)?)))
+            .collect::<Result<BTreeMap<String, String>, CellError>>()?;
+        Ok(older
+            .into_iter()
+            .map(|(id, _, commit)| Receipted {
+                stored: hashes.remove(&id),
+                id,
+                commit,
+            })
+            .collect())
+    }
+
+    pub(crate) fn prove_afresh(
+        &self,
+        root: &str,
+        rows: &[Receipted],
+        may_stop: bool,
+        spent: &dyn Fn() -> Duration,
+    ) -> Result<Checked, CellError> {
+        let stops = || may_stop && !rows.is_empty() && spent() > SLOW_READS;
+        if stops() {
+            return Ok(Checked::Stopped);
+        }
+        let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        let mut records: BTreeMap<String, ObjectRecord> = self
+            .governed_objects(MAIN_WORLD, root, &ids)?
+            .into_iter()
+            .map(|record| (record.id.clone(), record))
+            .collect();
+        if stops() {
+            return Ok(Checked::Stopped);
+        }
         let mut unproven = Vec::new();
-        for record in self.governed_objects(MAIN_WORLD, root, &ids)? {
-            let Some(row) = by_id.get(record.id.as_str()) else {
-                continue;
+        let mut left = rows.iter();
+        while let Some(row) = left.next() {
+            let matches = match (row.stored.as_deref(), records.remove(&row.id)) {
+                (None, _) => false,
+                (Some(_), None) => true,
+                (Some(stored), Some(record)) => {
+                    if let (Some(proofs), Some(stored)) = (self.record_proofs, commitment(stored)) {
+                        proofs.borrow_mut().proven.remove(&stored.words.0);
+                    }
+                    self.current_record_matches(MAIN_WORLD, &record, stored)
+                        .unwrap_or(false)
+                }
             };
-            if let (Some(proofs), Some(stored)) = (self.record_proofs, commitment(&row.stored)) {
-                proofs.borrow_mut().proven.remove(&stored.words.0);
-            }
-            if !self
-                .current_record_matches(MAIN_WORLD, &record, &row.stored)
-                .unwrap_or(false)
-            {
+            if !matches {
                 unproven.push(row.commit);
             }
+            if !left.as_slice().is_empty() && spent() > SLOW_READS {
+                return Ok(Checked::Until {
+                    last: row.id.clone(),
+                    unproven,
+                });
+            }
         }
-        Ok(unproven)
+        Ok(Checked::All(unproven))
+    }
+
+    fn next_place(&self, after: Option<&str>) -> Option<Place> {
+        self.next_root(after)
+            .map(|root| Place::new(root, String::new()))
     }
 }
 
@@ -297,9 +466,27 @@ impl<E: SqlEngine> HostStore<E> {
             || (!proofs.again && !matches!(proofs.walk, Walk::Rested { .. }))
     }
 
-    pub fn prove_next_records(&self, now_ms: u64) -> Result<ProofStep, CellError> {
+    #[must_use]
+    pub fn next_turn(&self) -> Option<Duration> {
+        if self.has_uncounted_records() {
+            Some(COUNTING_TURN)
+        } else {
+            self.has_unproven_records().then_some(CHECKING_TURN)
+        }
+    }
+
+    pub fn prove_next_records(
+        &self,
+        now_ms: u64,
+        spent: &dyn Fn() -> Duration,
+    ) -> Result<Portion, CellError> {
         if let Some(step) = self.count_next_records(now_ms)? {
-            return Ok(step);
+            return Ok(match step {
+                ProofStep::More => Portion::Counting,
+                step @ (ProofStep::Counted | ProofStep::Paced | ProofStep::Rested) => {
+                    Portion::Last(step)
+                }
+            });
         }
         let receipts = RefCell::default();
         let reader = self
@@ -310,46 +497,48 @@ impl<E: SqlEngine> HostStore<E> {
         let mut proofs = self.record_proofs.borrow_mut();
         if let Walk::Rested { since } = proofs.walk {
             if now_ms < since.saturating_add(PROVE_AGAIN_MS) {
-                return Ok(ProofStep::Rested);
+                return Ok(Portion::Last(ProofStep::Rested));
             }
             proofs.walk = Walk::Start;
             proofs.again = true;
         }
-        let position = match &proofs.walk {
-            Walk::After { root, id } => Some((root.clone(), id.clone())),
-            Walk::Start | Walk::Rested { .. } => {
-                reader.next_root(None).map(|root| (root, String::new()))
-            }
-        };
-        let Some((root, after)) = position else {
+        let Some(place) = proofs.place().or_else(|| reader.next_place(None)) else {
             proofs.walk = Walk::Rested { since: now_ms };
-            return Ok(ProofStep::Rested);
+            return Ok(Portion::Last(ProofStep::Rested));
         };
         drop(proofs);
-        let proved = self.conn.read_snapshot(|| {
-            let (rows, next) = reader.records_before_release(&root, &after)?;
-            Ok((reader.prove_afresh(&root, &rows)?, next))
+        let checked = self.conn.read_snapshot(|| {
+            let (rows, next) = reader.records_before_release(&place.root, &place.after, spent)?;
+            let checked = reader.prove_afresh(&place.root, &rows, place.may_stop(), spent)?;
+            Ok((checked, next))
         });
-        let (unproven, next, failed) = match proved {
-            Ok((unproven, next)) => (unproven, next, None),
-            Err(error) => (Vec::new(), None, Some(error)),
+        let Place { root, .. } = &place;
+        let following = || reader.next_place(Some(root));
+        let (unproven, next, early, failed) = match checked {
+            Ok((Checked::Stopped, _)) => {
+                let stopped = place.stopped.saturating_add(1);
+                let again = Place {
+                    stopped,
+                    ..place.clone()
+                };
+                (Vec::new(), Some(again), true, None)
+            }
+            Ok((Checked::Until { last, unproven }, _)) => {
+                (unproven, Some(Place::new(root.clone(), last)), true, None)
+            }
+            Ok((Checked::All(unproven), next)) => {
+                let next = next.map(|id| Place::new(root.clone(), id));
+                (unproven, next.or_else(following), false, None)
+            }
+            Err(error) => (Vec::new(), following(), false, Some(error)),
         };
         let mut proofs = self.record_proofs.borrow_mut();
-        proofs.walk = next
-            .map(|id| (root.clone(), id))
-            .or_else(|| {
-                reader
-                    .next_root(Some(&root))
-                    .map(|root| (root, String::new()))
-            })
-            .map_or(Walk::Rested { since: now_ms }, |(root, id)| Walk::After {
-                root,
-                id,
-            });
-        let step = match (&proofs.walk, proofs.again) {
-            (Walk::Rested { .. }, _) => ProofStep::Rested,
-            (_, true) => ProofStep::Paced,
-            (_, false) => ProofStep::More,
+        proofs.walk = next.map_or(Walk::Rested { since: now_ms }, Walk::At);
+        let done = match (&proofs.walk, proofs.again, early) {
+            (Walk::Rested { .. }, _, _) => Portion::Last(ProofStep::Rested),
+            (_, true, _) => Portion::Last(ProofStep::Paced),
+            (_, false, true) => Portion::Last(ProofStep::More),
+            (_, false, false) => Portion::Checking,
         };
         drop(proofs);
         if let Some(error) = failed {
@@ -364,6 +553,6 @@ impl<E: SqlEngine> HostStore<E> {
                 ),
             )?;
         }
-        Ok(step)
+        Ok(done)
     }
 }

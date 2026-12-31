@@ -19,7 +19,7 @@ const POLICY_CACHE_CAP: usize = 8;
 type Labels = BTreeSet<String>;
 type CachedPolicy = Option<Arc<SavedInputPolicy>>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StoredMarkings(EffectiveMarkings);
 
 impl StoredMarkings {
