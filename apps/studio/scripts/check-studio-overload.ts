@@ -61,12 +61,12 @@ const leavings: Record<string, (tab: Tab) => Promise<unknown>> = {
 }
 for (const [name, leave] of Object.entries(leavings)) {
   const sent: string[] = []
-  const over = Promise.withResolvers<void>()
+  const over = Promise.withResolvers<void>(), pending = Promise.withResolvers<void>()
   const tab = createWorkspaceTab(async path => {
     sent.push(path)
     if (path === "/v1/check") return answers.busy!()
     if (path === "/api/workspaces" || path.startsWith("/api/workspaces?")) return Response.json(legacy)
-    if (path === "/api/auth/sign-out" || path.endsWith("/activate")) { await over.promise; return Response.json({ success: true }) }
+    if (path === "/api/auth/sign-out" || path.endsWith("/activate")) { pending.resolve(); await over.promise; return Response.json({ success: true }) }
     return name === "restore" ? new Response(null, { status: 401 }) : Response.json(account)
   }, "https://studio.example.invalid")
   const waiting = assert.rejects(tab.capture()("/v1/check", { method: "POST" }), /Workspace changed/)
@@ -74,6 +74,13 @@ for (const [name, leave] of Object.entries(leavings)) {
   await waiting
   assert.equal(sent.filter(path => path === "/v1/check").length, 1, name)
   if (name !== "restore") assert(sent.some(path => path === "/api/auth/sign-out" || path.endsWith("/activate")), name + " " + sent)
+  if (name === "activate") {
+    await pending.promise
+    const begun = assert.rejects(tab.capture()("/v1/check", { method: "POST" }), /Workspace changed/)
+    over.resolve()
+    await begun
+    assert.equal(sent.filter(path => path === "/v1/check").length, 2)
+  }
   over.resolve()
   await leaving
 }

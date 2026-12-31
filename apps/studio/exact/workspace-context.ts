@@ -339,7 +339,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     if (!entry || entry.status !== "available") throw Error("Unavailable workspace")
     if (!direct) {
       leavings++
-      await changeSession(capture(), pin, entry.id)
+      try { await changeSession(capture(), pin, entry.id) } finally { leavings++ }
     } else {
       const context = discovery.contexts.get(entry.key)
       if (!context) throw Error("Unavailable workspace")
