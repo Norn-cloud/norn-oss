@@ -316,8 +316,8 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         cost_bound: cost_bound.saturating_add(index_bound),
     };
     let trapping: BTreeSet<ValueId> = report.traps.iter().map(|site| site.at).collect();
-    let footprints = footprint::infer(&program, &env.aliases, &trapping);
-    let compiled = compiled::compile_program(&program, &costs, &list_costs, &elidable)?;
+    let (footprints, all) = footprint::infer(&program, &env.aliases, &trapping);
+    let compiled = compiled::compile_program(&program, all, &costs, &list_costs, &elidable)?;
     let (read_abs, has_required_reads) = compiled::compile_read_abs(&compiled.read_paths, &reads)?;
     let setting_abs = compiled::compile_setting_abs(&settings)?;
     Ok(AdmittedCore {

@@ -224,6 +224,8 @@ def check_match(work):
 
 
 SUITES = {
+    "observations": (("-p", "norn-tests-core", "--test", "suites"), "norn_core::soundness::observations::",
+                     "crates/norn-core/tests/observations.rs"),
     "packed": (("-p", "norn-tests-core", "--test", "suites"), "norn_mc::", "crates/norn-mc/tests/suites.rs"),
     "search": (("-p", "norn-cell", "--lib"), "search::tests::", "crates/norn-cell/src/search/tests.rs"),
 }
@@ -241,6 +243,42 @@ KERNEL_LIMITS = "crates/norn-kernel/src/limits.rs"
 PACK_LOCK_STORE = "crates/norn-pack-lock/src/store.rs"
 PACK_LOCK_MOD = "crates/norn-pack-lock/src/lib.rs"
 ENGINE_RUNTIME = {
+    "swap-path-index": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/compiled.rs", ".binary_search(path)",
+          ".binary_search(path).map(|i| if i == 0 { 2 } else if i == 2 { 0 } else { i })"),)),
+    "swap-value-binding": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/eval/inputs.rs", "dense_reads.get_mut(index)",
+          "dense_reads.get_mut(if index == 0 { 2 } else if index == 2 { 0 } else { index })"),)),
+    "observe-presence-as-read": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/vm.rs", "executed.mark_exists(read_id);",
+          "executed.mark_read(read_id);"),)),
+    "reuse-first-lane-observations": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/batch.rs", "let r_mask = read_masks.get(lane)",
+          "let r_mask = read_masks.first()"),)),
+    "ignore-presence-on-share": (
+        "observations", "complete_observations_require_both_components", "assertion `left == right` failed",
+        (("crates/norn-core/src/eval.rs", "                full.exists,",
+          "                self.exists_lo,"),)),
+    "omit-presence-from-catalog": (
+        "observations", "complete_observations_require_both_components", "assertion `left == right` failed",
+        (("crates/norn-core/src/eval.rs", "if all.exists.contains(path) {",
+          "if false {"),)),
+    "ignore-batch-budget": (
+        "observations", "complete_observations_require_both_components", "assertion `left == right` failed",
+        (("crates/norn-core/src/batch.rs", "&& core.budget() >= core.report().cost_bound",
+          "&& core.report().cost_bound > 0"),)),
+    "resume-overflowed-lane": (
+        "observations", "overflow_in_a_branch_stops_before_the_merge", "assertion `left == right` failed",
+        (("crates/norn-core/src/batch.rs", "state.if_stack.pop();\n                active = saved_active & !trapped;",
+          "state.if_stack.pop();\n                active = saved_active;"),)),
+    "omit-spilled-observations": (
+        "observations", "missing_values_and_presence_probes_have_separate_masks", "assertion `left == right` failed",
+        (("crates/norn-core/src/eval.rs", "for (word_idx, &word) in hi.iter().enumerate() {",
+          "for (word_idx, &word) in hi.iter().enumerate().skip(1) {"),)),
     "write-fields-in-sequence": (
         "packed", "packed_swap_reads_the_old_state", "a write read an earlier write of the same step",
         (("crates/norn-mc/src/state.rs", "values.push(compute(action.action, write, &next)?);",

@@ -280,6 +280,13 @@
     "FuelState::new": "r => ensures\n        r.wf(), r.limit == limit, r.spent == 0, !r.exhausted,",
     "FuelState::remaining": "r =>\n        requires self.wf(),\n        ensures r as int == self.limit as int - self.spent as int,"
   },
+  "crates/norn-core/src/observation_core.rs": {
+    "@specification": "bd609a166601c8e4ee2ab8cab8b4627d1447b3772e8130604d440a03260e15f2",
+    "can_share": "result => ensures\n    result == complete(reads, exists, high_reads@, high_exists@, all_reads, all_exists),",
+    "observe": "result => ensures\n    records(word, position, result),\n    position >= 64 ==> result == word,",
+    "proof:equal_above": "proof fn equal_above(left: u64, right: u64, offset: u32)\n        requires offset < 64, same_members(left, right),\n        ensures (left >> offset) == (right >> offset),\n        decreases 64 - offset as int,",
+    "proof:extensional": "proof fn extensional(left: u64, right: u64)\n        ensures (left == right) == same_members(left, right),"
+  },
   "crates/norn-core/src/scaled_alignment.rs": {
     "@specification": "d8039de3fb928ba3dc203bf067469452d02759cf57e87c141425dbff48fbe860",
     "checked_mul_pos": "r =>\n    requires factor > 0,\n    ensures\n        r is Some <==> fits_i128((mantissa as int) * (factor as int)),\n        r matches Some(v) ==> v as int == (mantissa as int) * (factor as int),",

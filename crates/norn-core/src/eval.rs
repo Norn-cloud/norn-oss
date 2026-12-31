@@ -3,6 +3,7 @@ mod inputs;
 mod lists;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use norn_ir::Rounding;
 use norn_ir::v2::core::{ElisionCertificate, Footprint, ReadPath, ScaledOp, TrapKind, TrapSite};
@@ -32,7 +33,7 @@ pub enum EvalExit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvalReport {
     pub exit: EvalExit,
-    pub executed_reads: Footprint,
+    pub executed_reads: ExecutedReads,
     pub fuel_used: u64,
 }
 
@@ -62,6 +63,71 @@ impl EvalScratch {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ExecutedReads(ReadStorage);
+
+#[derive(Debug, Clone)]
+enum ReadStorage {
+    Shared(Arc<Footprint>),
+    Owned(Footprint),
+}
+
+impl std::ops::Deref for ExecutedReads {
+    type Target = Footprint;
+
+    fn deref(&self) -> &Footprint {
+        match &self.0 {
+            ReadStorage::Shared(paths) => paths,
+            ReadStorage::Owned(paths) => paths,
+        }
+    }
+}
+
+impl PartialEq for ExecutedReads {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for ExecutedReads {}
+
+impl PartialEq<Footprint> for ExecutedReads {
+    fn eq(&self, other: &Footprint) -> bool {
+        **self == *other
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompleteReads {
+    reads: u64,
+    exists: u64,
+    paths: Arc<Footprint>,
+}
+
+impl CompleteReads {
+    pub(crate) fn new(paths: &[ReadPath], all: Footprint) -> Option<Self> {
+        if paths.is_empty() || paths.len() > 64 {
+            return None;
+        }
+        let mut reads = 0_u64;
+        let mut exists = 0_u64;
+        for (index, path) in paths.iter().enumerate() {
+            let bit = 1_u64.checked_shl(u32::try_from(index).ok()?)?;
+            if all.reads.contains(path) {
+                reads |= bit;
+            }
+            if all.exists.contains(path) {
+                exists |= bit;
+            }
+        }
+        Some(Self {
+            reads,
+            exists,
+            paths: Arc::new(all),
+        })
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ExecutedMask {
     reads_lo: u64,
@@ -74,7 +140,7 @@ impl ExecutedMask {
     #[inline]
     pub(crate) fn mark_read(&mut self, read_id: usize) {
         if let Some(bit) = u32::try_from(read_id).ok().filter(|&b| b < 64) {
-            self.reads_lo |= 1_u64.checked_shl(bit).unwrap_or(0);
+            self.reads_lo = crate::observation_core::observe(self.reads_lo, bit);
         } else {
             mark_hi(&mut self.reads_hi, read_id.saturating_sub(64));
         }
@@ -83,24 +149,45 @@ impl ExecutedMask {
     #[inline]
     pub(crate) fn mark_exists(&mut self, read_id: usize) {
         if let Some(bit) = u32::try_from(read_id).ok().filter(|&b| b < 64) {
-            self.exists_lo |= 1_u64.checked_shl(bit).unwrap_or(0);
+            self.exists_lo = crate::observation_core::observe(self.exists_lo, bit);
         } else {
             mark_hi(&mut self.exists_hi, read_id.saturating_sub(64));
         }
     }
 
-    pub(crate) fn into_footprint(self, read_paths: &[ReadPath]) -> Footprint {
+    pub(crate) fn from_words(reads_lo: u64, exists_lo: u64) -> Self {
+        Self {
+            reads_lo,
+            exists_lo,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn into_footprint(self, compiled: &CompiledProgram) -> ExecutedReads {
+        if let Some(full) = &compiled.complete
+            && crate::observation_core::can_share(
+                self.reads_lo,
+                self.exists_lo,
+                &self.reads_hi,
+                &self.exists_hi,
+                full.reads,
+                full.exists,
+            )
+        {
+            return ExecutedReads(ReadStorage::Shared(Arc::clone(&full.paths)));
+        }
+        let read_paths = &compiled.read_paths;
         if self.reads_lo == 0
             && self.exists_lo == 0
             && self.reads_hi.is_empty()
             && self.exists_hi.is_empty()
         {
-            return Footprint::default();
+            return ExecutedReads(ReadStorage::Owned(Footprint::default()));
         }
         let mut out = Footprint::default();
         collect_mask_paths(self.reads_lo, &self.reads_hi, read_paths, &mut out.reads);
         collect_mask_paths(self.exists_lo, &self.exists_hi, read_paths, &mut out.exists);
-        out
+        ExecutedReads(ReadStorage::Owned(out))
     }
 }
 
@@ -111,7 +198,7 @@ fn mark_hi(words: &mut Vec<u64>, offset: usize) {
         words.resize(word.saturating_add(1), 0);
     }
     if let Some(slot) = words.get_mut(word) {
-        *slot |= 1_u64.checked_shl(bit).unwrap_or(0);
+        *slot = crate::observation_core::observe(*slot, bit);
     }
 }
 
@@ -394,7 +481,7 @@ fn run_on_slice(
     };
     Ok(EvalReport {
         exit,
-        executed_reads: machine.executed.into_footprint(&compiled.read_paths),
+        executed_reads: machine.executed.into_footprint(compiled),
         fuel_used,
     })
 }

@@ -1939,6 +1939,54 @@
       "after": "if used > limit {"
     },
     {
+      "name": "forget-earlier-observation",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/observation_core.rs",
+      "function": "observe",
+      "before": "word | (1_u64 << position)",
+      "after": "1_u64 << position"
+    },
+    {
+      "name": "toggle-repeat-observation",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/observation_core.rs",
+      "function": "observe",
+      "before": "word | (1_u64 << position)",
+      "after": "word ^ (1_u64 << position)"
+    },
+    {
+      "name": "share-partial-value-reads",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/observation_core.rs",
+      "function": "can_share",
+      "before": "reads == all_reads && ",
+      "after": ""
+    },
+    {
+      "name": "share-partial-presence-reads",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/observation_core.rs",
+      "function": "can_share",
+      "before": "exists == all_exists && ",
+      "after": ""
+    },
+    {
+      "name": "share-spilled-value-reads",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/observation_core.rs",
+      "function": "can_share",
+      "before": " && high_reads.is_empty()",
+      "after": ""
+    },
+    {
+      "name": "share-spilled-presence-reads",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/observation_core.rs",
+      "function": "can_share",
+      "before": " && high_exists.is_empty()",
+      "after": ""
+    },
+    {
       "name": "reuse-exhausted-fuel",
       "law": "progress",
       "module": "crates/norn-core/src/fuel_core.rs",
