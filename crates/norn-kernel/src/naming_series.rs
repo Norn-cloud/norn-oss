@@ -282,6 +282,7 @@ where
         .map_err(invalid)?;
         let target_key = FactKey::new(object_type.as_str(), rendered);
         crate::check_fact_key_identity(&target_key).map_err(DecisionRefusal::from_commit)?;
+        check_text_form(&target_key).map_err(invalid)?;
         let probe_key = commit_model.canonical_key(&target_key);
         crate::check_fact_key_identity(probe_key.as_fact_key())
             .map_err(DecisionRefusal::from_commit)?;
@@ -494,6 +495,14 @@ fn render_key(
 
 fn digits(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn check_text_form(key: &FactKey) -> Result<(), &'static str> {
+    if norn_ir::canonical::nfc(&key.key) == key.key {
+        Ok(())
+    } else {
+        Err("a naming-series key must be in Unicode Normalization Form C")
+    }
 }
 
 fn counter_fact_key(

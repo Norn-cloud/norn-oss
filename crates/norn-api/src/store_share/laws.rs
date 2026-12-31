@@ -12,8 +12,7 @@ use norn_cell::ProofStep;
 use tokio::sync::{Notify, Semaphore};
 
 use super::{
-    Announced, CellGone, Clock, Early, FULL_WAIT, Kept, Line, Share, Turn, Workers, lock_and_check,
-    nanos,
+    Announced, CellGone, Clock, Early, FULL_WAIT, Kept, Line, Share, Turn, Workers, nanos,
 };
 use crate::ints;
 
@@ -31,7 +30,6 @@ enum Kind {
     Install,
     Close,
     Crash,
-    Publish,
 }
 
 impl Kind {
@@ -54,11 +52,7 @@ struct Ask {
 
 impl Ask {
     fn who(&self) -> Who {
-        if self.kind == Kind::Publish {
-            Who::Publication(self.id)
-        } else {
-            Who::Ask(self.id)
-        }
+        Who::Ask(self.id)
     }
 
     fn plain(id: usize) -> Self {
@@ -80,7 +74,6 @@ impl Ask {
             3 => Kind::Install,
             4 => Kind::Close,
             5 => Kind::Crash,
-            6 => Kind::Publish,
             _ => Kind::Read,
         };
         let longest = *[10, 400, 3_000]
@@ -99,7 +92,7 @@ impl Ask {
             during: tc.draw(ints(0, 3_usize)),
             after: usize::from(tc.draw(ints(0, 3_u8)) == 0),
             gives_up: ending == 0,
-            leaves: ending == 1 && kind != Kind::Publish,
+            leaves: ending == 1,
             starved: ending > 8,
         }
     }
@@ -139,7 +132,6 @@ impl Planned {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Who {
     Ask(usize),
-    Publication(usize),
     Background,
 }
 
@@ -204,8 +196,7 @@ impl State {
     }
 
     fn waiting(&self) -> usize {
-        let asks = self.queue.iter().filter(|who| matches!(who, Who::Ask(_)));
-        asks.count()
+        self.in_line().len()
     }
 
     fn in_line(&self) -> Vec<Who> {
@@ -403,7 +394,7 @@ impl World {
     fn starve_the_next(self: &Arc<Self>) {
         let mut state = self.state();
         let next = match state.queue.front() {
-            Some(Who::Ask(id) | Who::Publication(id)) if state.starved.contains(id) => *id,
+            Some(Who::Ask(id)) if state.starved.contains(id) => *id,
             _ => return,
         };
         state.starving = Some(next);
@@ -464,7 +455,7 @@ impl Desk {
         world.work(ask.took);
         let before = self.opened();
         match ask.kind {
-            Kind::Read | Kind::Timer | Kind::Publish => self.open = true,
+            Kind::Read | Kind::Timer => self.open = true,
             Kind::Install => {
                 self.open = true;
                 self.installs = self.installs.saturating_add(1);
@@ -589,22 +580,6 @@ impl Kept for Desk {
     }
 }
 
-async fn publish(world: &Arc<World>, line: &Line<Desk>, ask: Ask) {
-    let world = Arc::clone(world);
-    let workers = Arc::clone(&line.workers.all);
-    let check = move |_: &Desk| {
-        world.let_others_settle();
-        world.state().lets_in(&ask);
-        world.arrive(ask.during);
-        world.work(ask.took);
-        let mut state = world.state();
-        state.history.push(Work::Asked { took: 0 });
-        drop(state);
-        true
-    };
-    drop(lock_and_check(Arc::clone(&line.store), workers, |_| true, check).await);
-}
-
 async fn client(world: Arc<World>, ask: Ask, joined: Option<mpsc::Sender<()>>) {
     let Some(line) = world.line() else {
         return;
@@ -624,10 +599,6 @@ async fn client(world: Arc<World>, ask: Ask, joined: Option<mpsc::Sender<()>>) {
     let leave = Arc::new(Notify::new());
     let (leaving, inside, outside) = (Arc::clone(&leave), Arc::clone(&world), Arc::clone(&world));
     let call = async {
-        if ask.kind == Kind::Publish {
-            publish(&world, &line, ask).await;
-            return Ok(ask.id);
-        }
         let run = move |desk: &mut Desk| {
             inside.let_others_settle();
             inside.state().lets_in(&ask);
@@ -876,11 +847,8 @@ async fn runs_by_the_rules(day: Day) -> Vec<String> {
     }
     let mut state = world.state();
     state.nothing_owed();
-    let (asks, waits, plans) = (state.waiting(), state.in_line(), state.plans.len());
-    state.expect(
-        asks == 0 && waits.is_empty(),
-        "a request was never answered",
-    );
+    let (waiting, plans) = (state.waiting(), state.plans.len());
+    state.expect(waiting == 0, "a request was never answered");
     state.expect(plans == 0, "the background work did not finish");
     let mut faults = std::mem::take(&mut state.faults);
     let found = turns_follow_the_rules(&state.history);

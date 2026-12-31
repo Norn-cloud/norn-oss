@@ -69,6 +69,7 @@ define_cell_error! {
     #[error("`{object_type}.{property}` is computed and read-only")] ReadOnlyProperty { object_type: String, property: String },
     #[error("`{object_type}.{property}` is a lifecycle property; it changes only through a transition")] LifecycleWrite { object_type: String, property: String },
     #[error("`{object_type}` `{id}` already exists in world `{world}`")] ObjectExists { object_type: String, id: String, world: String },
+    #[error("a new `{object_type}` record needs its id in Unicode Normalization Form C")] RecordIdForm { object_type: String },
     #[error("`{object_type}` `{id}` does not exist in world `{world}`")] ObjectMissing { object_type: String, id: String, world: String },
     #[error("membership.last_keeper: no active person who can restore access would remain")] LastKeeper,
     #[error("action.write.unique_conflict")]
@@ -156,6 +157,7 @@ impl CellError {
             self,
             Self::UniqueConflict
                 | Self::LastKeeper
+                | Self::RecordIdForm { .. }
                 | Self::PayloadTooLarge { .. }
                 | Self::EffectiveValues(_)
                 | Self::Value(_)

@@ -509,7 +509,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
         while let Some(row) = left.next() {
             let matches = match (row.stored.as_deref(), records.remove(&row.id)) {
                 (None, _) => false,
-                (Some(_), None) => true,
+                (Some(_), None) => self
+                    .was_deleted_last(MAIN_WORLD, root, &row.id)
+                    .unwrap_or(false),
                 (Some(stored), Some(record)) => {
                     if let (Some(proofs), Some(stored)) = (self.record_proofs, commitment(stored)) {
                         proofs.borrow_mut().proven.remove(&stored.words.0);

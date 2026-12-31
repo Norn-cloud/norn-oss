@@ -7,9 +7,11 @@ use norn_cell::engine::{NativeEngine, SqlEngine as _};
 use norn_cell::{MAIN_WORLD, MarkingReveal, StoreOptions};
 use norn_checker::v2_ext::codes::IFC_FLOW;
 use norn_ir::ArtifactEnvelope;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
 use super::carried_markings::{Failure, filled, kept, opened, opened_with, received, settled};
+use crate::LETTERS;
 use crate::cell_fixture::{demo_scope, put_row, writes};
 
 #[path = "outcome_sources.rs"]
@@ -233,6 +235,41 @@ fn a_result_is_told_only_when_asked_for_and_recorded() -> Result<(), Failure> {
     let first = closed.first().ok_or("no closed answer")?;
     assert!(closed.iter().all(|told| told == first), "{closed:#?}");
     Ok(())
+}
+
+fn keys_are_taken_as_given(keys: &[Vec<(&str, bool)>]) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("vault.sqlite");
+    vault(&stored)?;
+    for (at, letters) in keys.iter().enumerate() {
+        let mut key = format!("key-{at}");
+        for (letter, _) in letters {
+            key = format!("{key}-{letter}");
+        }
+        let accepted = letters.iter().all(|(_, accepted)| *accepted);
+        let before = state(&stored)?;
+        for (step, choice) in [("/preflight", Choice::Unsaid), ("", Choice::Closed)] {
+            let told = asked(&stored, HOLDER, step, &call(&key, 3, choice))?;
+            let wanted = if accepted {
+                (200, "")
+            } else {
+                (400, "action.idempotency_key")
+            };
+            assert_eq!((told.status, code(&told)), wanted, "{key:?} {step}");
+        }
+        assert_eq!(state(&stored)? == before, !accepted, "{key:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_key_is_answered_alike_in_a_trial_and_when_it_is_saved() {
+    norn_testkit::assert_hegel(12, |tc| {
+        let letters = gs::vecs(gs::sampled_from(LETTERS.to_vec())).max_size(4);
+        let keys = tc.draw(gs::vecs(letters).min_size(1).max_size(4));
+        let checked = keys_are_taken_as_given(&keys).map_err(|error| error.to_string());
+        assert_eq!(checked, Ok(()), "{keys:?}");
+    });
 }
 
 #[test]

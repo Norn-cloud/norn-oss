@@ -1,5 +1,8 @@
 use norn_ir::ArtifactEnvelope;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
+
+use crate::LETTERS;
 
 use super::{
     Asked, BAY, BTreeMap, CASE, CLASSIFIED, COLD, End, FORM, FactKey, Failure, Held, MARKING,
@@ -12,6 +15,7 @@ const SEALED: &str = "yard.sealed";
 const EVERY: [&str; 3] = [MARKING, UNTRUSTED, SEALED];
 const LIMIT: i64 = 45;
 const TAKEN: &str = "action.id_unavailable";
+const INVALID: &str = "action.invalid_input";
 const BOX: &str = "yard.Box";
 const CRATE: &str = "yard.Crate";
 const WITHIN: &str = "slot0";
@@ -533,6 +537,48 @@ fn a_taken_id_is_answered_from_the_new_values_only() -> Result<(), Failure> {
         })?;
     }
     Ok(())
+}
+
+fn ids_are_taken_as_given(last: bool, ids: &[(Vec<(&str, bool)>, bool)]) -> Result<(), Failure> {
+    let mut documents = definitions(&NEW)?;
+    if last {
+        let form = format!("{FORM}/action/contract/bindings");
+        let bindings = found(&mut documents, LOOK, &form)?;
+        bindings.as_array_mut().ok_or("no bindings")?.reverse();
+    }
+    installed(&NEW, &documents, |yard| {
+        for (letters, there) in ids {
+            let mut case = next(yard, Record::Created);
+            for (letter, _) in letters {
+                case = format!("{case}-{letter}");
+            }
+            let accepted = letters.iter().all(|(_, accepted)| *accepted);
+            let shelf = if *there { WITHIN } else { "nowhere" };
+            let told = answer(yard, &documents, (case.clone(), shelf), true)?;
+            let refused = told.as_deref() == Some(INVALID);
+            assert_eq!(refused, !accepted, "{case:?} {shelf} {told:?}");
+            assert_eq!(
+                told.is_none(),
+                accepted && *there,
+                "{case:?} {shelf} {told:?}"
+            );
+            assert_eq!(yard.untouched, told.is_some(), "{case:?} {shelf}");
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn a_new_id_is_answered_alike_before_and_when_it_is_saved() {
+    norn_testkit::assert_hegel(24, |tc| {
+        let letters = gs::vecs(gs::sampled_from(LETTERS.to_vec())).max_size(4);
+        let asked = norn_testkit::hegel::tuples!(letters, gs::booleans());
+        let ids = tc.draw(gs::vecs(asked).min_size(1).max_size(8));
+        let last = tc.draw(gs::booleans());
+        let checked = ids_are_taken_as_given(last, &ids).map_err(|error| error.to_string());
+        assert_eq!(checked, Ok(()), "{ids:?}");
+    });
 }
 
 #[test]
