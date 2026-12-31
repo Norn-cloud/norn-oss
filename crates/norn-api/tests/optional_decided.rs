@@ -627,7 +627,7 @@ fn a_pinned_peer_counts([own, other]: [Span; 2]) -> Result<(), Failure> {
             writes.truncate(1);
             if let Some(after) = after {
                 text_write(&mut form["action"], "status", after)?;
-                form["action"]["writes"][1]["alias"] = json!("again");
+                form["action"]["writes"][1]["binding"] = json!("again");
             }
             form["noOverlap"] = json!([{
                 "binding": "case", "partition": ["status"], "start": "copied", "end": "until"
