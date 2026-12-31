@@ -50,6 +50,15 @@ fn limit(tc: &TestCase) -> Option<i64> {
     tc.draw(gs::booleans()).then(|| tc.draw(ints(-3_i64, 3)))
 }
 
+fn state(held: &mut Value, name: &str, value: Value) {
+    let held = held.as_object_mut().expect("named values");
+    held.insert(name.to_owned(), value);
+}
+
+fn is(held: &Value, name: &str, value: impl Into<Value>) -> bool {
+    held.get(name) == Some(&value.into())
+}
+
 fn draw_case(tc: &TestCase) -> (Value, Value, Value, Vec<RuntimeValue>) {
     let nullable = tc.draw(gs::booleans());
     let optional = tc.draw(gs::booleans());
@@ -57,7 +66,7 @@ fn draw_case(tc: &TestCase) -> (Value, Value, Value, Vec<RuntimeValue>) {
     let (kind, mut ty, mut values) = if tc.draw(gs::booleans()) {
         for (name, bound) in [("minLength", limit(tc)), ("maxLength", limit(tc))] {
             if let Some(bound) = bound {
-                constraints[name] = json!(bound.unsigned_abs());
+                state(&mut constraints, name, json!(bound.unsigned_abs()));
             }
         }
         let max_bytes = tc.draw(ints(0_usize, 3));
@@ -68,7 +77,7 @@ fn draw_case(tc: &TestCase) -> (Value, Value, Value, Vec<RuntimeValue>) {
     } else {
         for (name, bound) in [("min", limit(tc)), ("max", limit(tc))] {
             if let Some(bound) = bound {
-                constraints[name] = json!(bound.to_string());
+                state(&mut constraints, name, json!(bound.to_string()));
             }
         }
         let scale = tc.draw(ints(0_u8, 1));
@@ -79,7 +88,7 @@ fn draw_case(tc: &TestCase) -> (Value, Value, Value, Vec<RuntimeValue>) {
         } else {
             let mut kind = json!({"kind": "decimal", "scale": tc.draw(ints(0_u8, 2))});
             if tc.draw(gs::booleans()) {
-                kind["rounding"] = json!("half_even");
+                state(&mut kind, "rounding", json!("half_even"));
             }
             kind
         };
@@ -110,8 +119,8 @@ fn the_answer_covers_every_value(tc: &TestCase) {
     let can = can_refuse([&held], None, &WrittenValue::calculated(&written(&ty)));
     let given = format!("{kind} {constraints} {ty}");
     assert!(can || !refused, "{given}");
-    let exact = !(kind["kind"] == "integer" && ty.to_string().contains("decimal"));
-    let rescaled = kind["scale"] == 0 && ty.to_string().contains("\"scale\":1");
+    let exact = !(is(&kind, "kind", "integer") && ty.to_string().contains("decimal"));
+    let rescaled = is(&kind, "scale", 0) && ty.to_string().contains("\"scale\":1");
     if exact && !rescaled {
         assert_eq!(can, refused, "{given}");
     }
@@ -176,7 +185,7 @@ fn findings(objects: &[Value], effects: &Value, others: &[ArtifactEnvelope]) -> 
         ]}
     });
     for (name, held) in effects.as_object().expect("effects by name") {
-        action[name.as_str()] = held.clone();
+        state(&mut action, name, held.clone());
     }
     let markings = json!([{
         "id": MARK, "label": MARK, "category": "m", "severity": "high",
@@ -210,7 +219,7 @@ fn findings(objects: &[Value], effects: &Value, others: &[ArtifactEnvelope]) -> 
         .into_iter()
         .filter(|finding| finding.code.as_str() == IFC_FLOW)
         .map(|finding| {
-            let pointer = finding.span.map(|span| span.pointer).unwrap_or_default();
+            let pointer = finding.span.map_or_default(|span| span.pointer);
             format!("{pointer} {}", finding.message)
         })
         .collect()
@@ -226,7 +235,7 @@ fn writes(ty: &Value) -> Value {
 fn a_copy_is_named_exactly_when_the_field_can_refuse_it(tc: &TestCase) {
     let (kind, constraints, ty, _) = draw_case(tc);
     let marked = tc.draw(gs::booleans());
-    let nullable = constraints["nullable"] == true;
+    let nullable = is(&constraints, "nullable", true);
     let mut fields = vec![field(&kind, &constraints)];
     let mut objects = vec![
         object(SOURCE, "from", &kind, &json!({"nullable": true}), marked),
@@ -234,14 +243,14 @@ fn a_copy_is_named_exactly_when_the_field_can_refuse_it(tc: &TestCase) {
     ];
     if tc.draw(gs::booleans()) {
         let (other, drawn, _, _) = draw_case(tc);
-        let same = (other["kind"] == "text") == (kind["kind"] == "text");
-        let mut constraints = if same { drawn } else { constraints.clone() };
+        let same = is(&other, "kind", "text") == is(&kind, "kind", "text");
+        let mut constraints = if same { drawn } else { constraints };
         if !nullable {
-            constraints["nullable"] = json!(false);
+            state(&mut constraints, "nullable", json!(false));
         }
         fields.push(field(&kind, &constraints));
         let mut narrow = object(NARROW, "held", &kind, &constraints, true);
-        narrow["extends"] = json!(TARGET);
+        state(&mut narrow, "extends", json!(TARGET));
         objects.push(narrow);
     }
     let written = written(&ty);
@@ -344,9 +353,9 @@ fn acting(id: &str, effects: &Value) -> ArtifactEnvelope {
     for (name, held) in effects.as_object().expect("effects by name") {
         let on_the_form = name == "unique" || name == "noOverlap";
         let place = if on_the_form { &mut form } else { &mut action };
-        place[name.as_str()] = held.clone();
+        state(place, name, held.clone());
     }
-    form["action"] = action;
+    state(&mut form, "action", action);
     let payload = json!({
         "actionId": id, "ledgered": true, "idempotent": false,
         "scopeRequired": ["orgId", "environmentId"],
@@ -406,7 +415,7 @@ fn each_judge() -> Vec<(&'static str, bool, Value, Vec<ArtifactEnvelope>)> {
             ("tight", json!({"maxLength": 1}), true),
         ] {
             let mut narrow = object(NARROW, "held", &json!({"kind": "text"}), &limits, true);
-            narrow["extends"] = json!(TARGET);
+            state(&mut narrow, "extends", json!(TARGET));
             let payload = json!({"entityVersion": "2.0", "objectType": narrow});
             let held = vec![placed("sample.narrow", "entity", &payload, unit)];
             cases.push((name, judged, none(), held));
@@ -498,13 +507,14 @@ fn status(name: &str, [marked, whole, lifecycle]: [bool; 3]) -> Value {
     let states = json!({"kind": "enum", "values": [{"value": "draft"}, {"value": "sent"}]});
     let mut held = object(name, "held", &states, &json!({}), marked);
     if whole {
-        held["markings"] = json!([MARK]);
+        state(&mut held, "markings", json!([MARK]));
     }
     if lifecycle {
-        held["lifecycles"] = json!([{
+        let lifecycles = json!([{
             "property": "held", "initial": ["draft"],
             "transitions": [{"id": "send", "from": ["draft"], "to": "sent"}]
         }]);
+        state(&mut held, "lifecycles", lifecycles);
     }
     held
 }
@@ -564,13 +574,13 @@ fn a_change_of_a_marked_status_depends_on_the_stored_one() {
 fn a_status_of_types_that_cannot_be_read_counts_as_marked() {
     let state = json!({"kind": "enum", "values": ["draft", "sent"]});
     check_property([false, true], |readable| {
-        let kind = if readable {
-            json!({"kind": "text"})
-        } else {
-            json!({"kind": "ref", "name": "sample.missing"})
-        };
-        let mut narrow = object(NARROW, "other", &kind, &json!({}), false);
+        let text = json!({"kind": "text"});
+        let mut narrow = object(NARROW, "other", &text, &json!({}), false);
         narrow["extends"] = json!(TARGET);
+        if !readable {
+            let field = narrow["properties"][0].clone();
+            narrow["properties"] = json!([field, field]);
+        }
         let objects = [
             status(SOURCE, [false; 3]),
             status(TARGET, [false, false, true]),
@@ -621,7 +631,7 @@ fn formed(name: &str, parent: Option<&str>, form: &Value, marked: bool) -> Artif
     let markings = marked.then_some(MARK).into_iter().collect::<Vec<_>>();
     let mut held = object(name, "from", &json!({"kind": "text"}), &json!({}), marked);
     if let Some(parent) = parent {
-        held["extends"] = json!(parent);
+        state(&mut held, "extends", json!(parent));
     }
     let payload = json!({
         "entityVersion": "2.0", "objectType": held,
