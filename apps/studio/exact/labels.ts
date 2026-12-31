@@ -65,8 +65,8 @@ const irregularLocales = new Set([
 ])
 
 export function isValidLocaleTag(tag: string): boolean {
-  const lower = tag.trim().toLowerCase()
-  if (!lower) return false
+  if (!tag || !/^[\x21-\x7e]+$/.test(tag)) return false
+  const lower = tag.toLowerCase()
   if (irregularLocales.has(lower)) return true
   const parts = lower.split("-")
   let index = 0

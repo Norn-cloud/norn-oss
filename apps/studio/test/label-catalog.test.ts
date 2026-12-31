@@ -159,7 +159,7 @@ test("fetchLabelCatalog validates payloads, isolates scopes, prevents post-clear
   expect(isValidLocaleTag("i-default")).toBe(true)
   expect(isValidLocaleTag("zh-Hant-TW")).toBe(true)
   expect(isValidLocaleTag("en-US-u-ca-gregory")).toBe(true)
-  for (const invalidTag of ["en_US!", "en-a", "en-x", "en-12", "en-u-ca-u-nu"]) {
+  for (const invalidTag of ["en_US!", "en-a", "en-x", "en-12", "en-u-ca-u-nu", " en ", "\u212aa"]) {
     expect(isValidLocaleTag(invalidTag)).toBe(false)
   }
   expect(parseLabelCatalog(sampleCatalog({ locale: "x-custom", direction: "ltr", rtl: false })).locale).toBe("x-custom")
