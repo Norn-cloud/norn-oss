@@ -187,7 +187,7 @@ impl Contracts {
             self.layers.values().flat_map(|layer| &layer.units),
         );
         self.retired
-            .dispatched(&inventory.dispatches, inventory.entries.keys(), findings);
+            .dispatched(&inventory.dispatches, &inventory.entries, findings);
         self.retired
             .remaining(&now, |path| present(root, path), findings)
     }

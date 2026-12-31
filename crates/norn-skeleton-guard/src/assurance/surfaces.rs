@@ -249,7 +249,7 @@ fn renames_actor(tree: &syn::UseTree) -> bool {
         syn::UseTree::Rename(new) => {
             (new.ident == "Actor" || new.ident == "Handler") && new.rename != "_"
         }
-        _ => false,
+        syn::UseTree::Name(_) | syn::UseTree::Glob(_) => false,
     }
 }
 

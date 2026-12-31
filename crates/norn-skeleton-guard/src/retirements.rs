@@ -239,10 +239,10 @@ impl Retirements {
         })
     }
 
-    pub(crate) fn dispatched<'a>(
+    pub(crate) fn dispatched(
         &self,
         sites: &[Dispatch],
-        current: impl Iterator<Item = &'a String> + Clone,
+        current: &BTreeMap<String, String>,
         out: &mut Vec<Violation>,
     ) {
         let parts = |entry: &str| {
@@ -261,7 +261,7 @@ impl Retirements {
                     answers(site, &method)
                         && template_matches(&template, &site.path)
                         && !current
-                            .clone()
+                            .keys()
                             .filter_map(|entry| parts(entry))
                             .any(|(method, path)| answers(site, &method) && path == site.path)
                 }) {
@@ -318,7 +318,9 @@ impl Retirements {
                     Some(_) => "was added to an approved record",
                     None if match item {
                         Item::Entry(entry) => base.entries.contains(entry),
-                        _ => base.has(item, &mut in_base)?,
+                        Item::Feature(_) | Item::Unit(_) | Item::Path(_) => {
+                            base.has(item, &mut in_base)?
+                        }
                     } =>
                     {
                         continue;

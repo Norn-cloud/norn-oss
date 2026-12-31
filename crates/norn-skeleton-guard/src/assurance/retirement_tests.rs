@@ -72,12 +72,13 @@ fn every_feature_leaves_only_with_a_complete_record() -> Result<(), String> {
         let mut full = record(&feature.entries);
         full.features.insert(id.clone());
         new.retired = retired(full.clone());
-        if new.retired.validate().is_err() {
-            assert!(feature.entries.iter().any(|entry| {
-                ["screen ", "mcp ", "checker ", "replica "]
-                    .iter()
-                    .any(|kind| entry.starts_with(kind))
-            }));
+        let kept = feature.entries.iter().any(|entry| {
+            ["screen ", "mcp ", "checker ", "replica "]
+                .iter()
+                .any(|kind| entry.starts_with(kind))
+        });
+        assert_eq!(new.retired.validate().is_err(), kept, "{id}");
+        if kept {
             continue;
         }
         removable = removable.saturating_add(1);
@@ -386,6 +387,10 @@ fn a_record_names_what_the_base_had_and_stays_until_it_returns() -> Result<(), S
         reworded.approval = "#2".to_owned();
         later.retired = retired(reworded);
         assert_eq!(history(&new, &later)?.len(), 1, "{id} approval");
+        let mut reworded = full.clone();
+        reworded.reason = "Another reason".to_owned();
+        later.retired = retired(reworded);
+        assert_eq!(history(&new, &later)?.len(), 1, "{id} reason");
         let mut without = spec()?;
         without.features.remove(id).ok_or("feature")?;
         assert_eq!(
