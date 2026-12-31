@@ -26,11 +26,12 @@ fn unique(held: &JsonValue) -> Option<Vec<String>> {
 }
 
 fn apart(held: &JsonValue) -> Option<Vec<String>> {
-    let partition = member(held, "partition").or_else(|| member(held, "partitionBy"));
-    let mut fields: Vec<String> = match partition {
-        Some(held) => held.decode().ok()?,
-        None => Vec::new(),
-    };
+    let mut fields = Vec::new();
+    for name in ["partition", "partitionBy"] {
+        if let Some(named) = member(held, name) {
+            fields.extend(named.decode::<Vec<String>>().ok()?);
+        }
+    }
     fields.extend([text(held, "start")?, text(held, "end")?]);
     Some(fields)
 }

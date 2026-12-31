@@ -940,3 +940,25 @@ fn a_value_without_a_checked_shape_is_not_sure_to_be_readable() {
         }
     });
 }
+
+#[test]
+fn a_stored_text_is_sure_to_fit_a_field_with_the_same_limits() {
+    let text = json!({"kind": "text"});
+    let limits = [
+        json!({"maxLength": 2}),
+        json!({"minLength": 1, "maxLength": 2}),
+        json!({"maxLength": 2, "pattern": "^a"}),
+    ];
+    check_property([false, true], |marked| {
+        for (at, from) in limits.iter().enumerate() {
+            for (other, to) in limits.iter().enumerate() {
+                let source = object(SOURCE, "from", &text, from, marked);
+                let target = object(TARGET, "held", &text, to, true);
+                let found = findings(&[source, target], &writes(&text_of(8)), &[]);
+                let named = marked && at != other;
+                let given = format!("{marked} {from} {to} {found:?}");
+                assert_eq!(found.len(), usize::from(named), "{given}");
+            }
+        }
+    });
+}

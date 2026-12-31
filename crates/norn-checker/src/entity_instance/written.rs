@@ -303,7 +303,6 @@ impl EffectiveProperty {
             CoreType::Quantity(quantity) => self.takes_decimals(&quantity.amount),
             CoreType::Currency => ISO_4217.iter().all(|code| self.takes(&text(code))),
             CoreType::Enum { values } => values.iter().all(|value| self.takes(&text(value))),
-            CoreType::Text { max_bytes } => self.takes_text(*max_bytes),
             CoreType::Instant => {
                 self.is_timestamp()
                     && held.is_some_and(|held| held.iter().all(|field| field.is_timestamp()))
@@ -318,10 +317,12 @@ impl EffectiveProperty {
             | CoreType::List { .. }
             | CoreType::JsonExt
             | CoreType::Duration
+            | CoreType::Text { .. }
                 if held.is_some_and(|held| self.keeps(written, held)) =>
             {
                 true
             }
+            CoreType::Text { max_bytes } => self.takes_text(*max_bytes),
             CoreType::Record { members } => {
                 let EffectiveKind::Base(PropertyType::Record { members: declared }) = &self.kind
                 else {
