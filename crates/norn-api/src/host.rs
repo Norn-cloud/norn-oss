@@ -628,40 +628,6 @@ impl<E: SqlEngine> DevHost<E> {
         }
     }
 
-    pub fn install_artifacts(
-        &self,
-        added: &[norn_ir::ArtifactEnvelope],
-        installed_at: u64,
-    ) -> Result<u64, String> {
-        let active = self
-            .active_definitions()
-            .map_err(|r| r.message)?
-            .ok_or("the cell has no definitions to extend")?;
-        let admitted = crate::kernel_set::admit_over(
-            &active.canonical_set,
-            active.admission_receipt.as_deref(),
-            added,
-        )
-        .map_err(|refusal| match refusal {
-            crate::kernel_set::KernelRefusal::Refused(findings) => findings
-                .iter()
-                .map(|f| format!("{}: {}", f.code, f.message))
-                .collect::<Vec<_>>()
-                .join("; "),
-            crate::kernel_set::KernelRefusal::Invalid(detail) => detail,
-        })?;
-        let installed = self
-            .install_definitions_with(
-                None,
-                admitted.into_install(installed_at.max(active.installed_at)),
-                Some(active.version),
-                |_| Ok(()),
-                &[],
-            )
-            .map_err(|r| format!("{}: {}", r.code, r.message))?;
-        Ok(installed.version)
-    }
-
     pub fn serves_object_type(&self, name: &str) -> Result<bool, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;

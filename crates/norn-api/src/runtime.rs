@@ -18,8 +18,7 @@ use serde_json::{json, value::RawValue};
 
 use crate::actions::{ActionAnswer, ActionQuery};
 use crate::cell_definitions::{
-    APPLY_PATH, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions_internal,
-    plan_definitions_at,
+    APPLY_PATH, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions, plan_definitions,
 };
 use crate::clock::{Clock as _, ManualClock};
 use crate::host::{DevHost, PackSeal, reopen_model};
@@ -615,7 +614,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         with_actor(actor, || {
-            plan_definitions_at(&self.host, scope, actor_id, body, Some(self.clock_ms()))
+            plan_definitions(&self.host, scope, actor_id, body, self.clock_ms())
         })
     }
 
@@ -640,7 +639,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let now_ms = self.clock_ms();
         let replaced = self.host.compiled_pack();
         let applied = with_actor(actor, || {
-            apply_definitions_internal(&self.host, scope, actor_id, body, now_ms, publication)
+            apply_definitions(&self.host, scope, actor_id, body, now_ms, publication)
         })?;
         self.refresh_policies()?;
         let current = self.host.compiled_pack();

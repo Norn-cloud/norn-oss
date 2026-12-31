@@ -993,27 +993,14 @@ fn unserved_object_types(served: &Model, model: &Model) -> Vec<String> {
 #[doc = " checker's findings; 409 `defs.live_data_refused`, `defs.migration_refused`,"]
 #[doc = " or `defs.not_installed`."]
 #[utoipa::path(post, path = "/v1/cell/definitions:plan", operation_id = "plan_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "What applying the submission would change.", body = DefinitionsPlan), (status = 400, description = "The request was refused as invalid, or names an artifact in a reserved namespace.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: stored objects break the candidate laws (`defs.live_data_refused`), the live data cannot be migrated, or the cell has no definitions.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
-pub fn plan_definitions<E: SqlEngine>(
+pub(crate) fn plan_definitions<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     body: &str,
-) -> Result<DefinitionsPlan, Refusal> {
-    plan_definitions_at(host, scope, actor, body, None)
-}
-
-pub(crate) fn plan_definitions_at<E: SqlEngine>(
-    host: &DevHost<E>,
-    scope: &ScopeQuery,
-    actor: Option<&str>,
-    body: &str,
-    at: Option<u64>,
+    now_ms: u64,
 ) -> Result<DefinitionsPlan, Refusal> {
     authorize_write(host, scope, actor)?;
-    let now_ms = match at {
-        Some(ms) => ms,
-        None => host.cell()?.now().as_millis(),
-    };
     let (candidate, _guard) = candidate(host, actor, body, review::Mode::Plan, now_ms)?;
     Ok(candidate.plan)
 }
@@ -1025,17 +1012,7 @@ pub(crate) fn plan_definitions_at<E: SqlEngine>(
 #[doc = " As [`plan_definitions`]; 400 without `expectedVersion`; 409 `defs.stale`"]
 #[doc = " when the active version is no longer the planned one."]
 #[utoipa::path(post, path = "/v1/cell/definitions:apply", operation_id = "apply_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "The definitions were installed, or already are the active set.", body = DefinitionsApplied), (status = 400, description = "The request was refused as invalid: no `expectedVersion`, a reserved or repeated artifact.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: the definitions changed since the plan (`defs.stale`), stored objects break the candidate laws (`defs.live_data_refused`), or the live data cannot be migrated.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
-pub fn apply_definitions<E: SqlEngine>(
-    host: &DevHost<E>,
-    scope: &ScopeQuery,
-    actor: Option<&str>,
-    body: &str,
-    now_ms: u64,
-) -> Result<DefinitionsApplied, Refusal> {
-    apply_definitions_internal(host, scope, actor, body, now_ms, None)
-}
-
-pub(crate) fn apply_definitions_internal<E: SqlEngine>(
+pub(crate) fn apply_definitions<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
