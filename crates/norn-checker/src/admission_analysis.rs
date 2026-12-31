@@ -14,9 +14,10 @@ fn analyze<A: Borrow<ArtifactEnvelope>>(
     base: &[A],
     pool: &[A],
     setting_dates: &[Value],
-    room: Option<&mut usize>,
+    listed_pairs: Option<&mut usize>,
 ) -> Value {
-    let (anchoring, structural, ontology_lint) = entity_reports(candidates, base, pool, room);
+    let (anchoring, structural, ontology_lint) =
+        entity_reports(candidates, base, pool, listed_pairs);
     json!({
         "redTeam": crate::red_team::analyze_red_team(pool.iter().map(Borrow::borrow)).to_json_value(),
         "anchoring": anchoring,
@@ -41,7 +42,7 @@ fn entity_reports<A: Borrow<ArtifactEnvelope>>(
     candidates: &[A],
     base: &[A],
     pool: &[A],
-    room: Option<&mut usize>,
+    listed_pairs: Option<&mut usize>,
 ) -> (Value, Value, Value) {
     let mut ancestry = Ancestry::default();
     let mut index = structural::Sources::default();
@@ -133,7 +134,7 @@ fn entity_reports<A: Borrow<ArtifactEnvelope>>(
     let ontology_lint = lint.report(&ancestry);
     (
         complete_anchoring_report(ancestry),
-        index.report(room),
+        index.report(listed_pairs),
         ontology_lint,
     )
 }
