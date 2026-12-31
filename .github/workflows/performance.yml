@@ -11,6 +11,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/performance.yml"
+      - ".ael/targets.k"
+      - "scripts/ci/targets-check.ts"
       - "benchmarks/performance/**"
       - "crates/*/examples/*_measure.rs"
 permissions: {}
@@ -99,6 +101,11 @@ jobs:
           retention-days: 90
       - name: Check sizes, list pages and the cost of kept counts
         run: bun benchmarks/performance/report.mjs budget performance.json
+      - name: Revalidate performance report against master targets baseline
+        run: |
+          args=(benchmarks/performance/targets-baseline.json performance.json)
+          if [[ "$RELEASE_BUILD" == true ]]; then args+=(--release-build); fi
+          bun scripts/ci/targets-check.ts compare "${args[@]}"
       - name: Require the 500 live subscriptions
         if: steps.crowd.outcome != 'success'
         run: exit 1
