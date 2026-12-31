@@ -14,6 +14,7 @@ import { assertHostBinding } from "./bindings.ts"
 import { changeSummary, changeTimeline, recordHistory, reportedField, sourceSummary } from "./record-history.ts"
 import { workActivity, workStream, workDirectory, intentHints } from "./studio-work-stream.ts"
 import { reviewLookup } from "./lookup.ts"
+import { retryOverloaded } from "./overloaded.ts"
 import { installedWork, reportPage, showReport } from "./installed-views.ts"
 import { installedGoals } from "./goals.ts"
 import { viewPage } from "./view-present.ts"
@@ -264,7 +265,7 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 }
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
-const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
+const tab = createWorkspaceTab(retryOverloaded((path, init) => fetch(studioOrigin + path, init)), studioOrigin,
   undefined, path => studioPath(operationsOrigin, path))
 
 export async function session(persisted = "") {

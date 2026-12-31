@@ -3,6 +3,7 @@ import { objectPageLimit } from "./objects.ts"
 import { purchasingViewIds } from "./view-sources.ts"
 import { hostedTransport } from "@norn/authoring/client"
 import { isCurrency } from "./work-items.ts"
+import { overloaded } from "./overloaded.ts"
 
 export class IncompletePurchase extends Error {}
 
@@ -122,7 +123,7 @@ function v2Transport(send: Send) {
         !/^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/preflight)?$/.test(url.pathname))
       throw Error("Invalid V2 action route")
     const response = await send(url.pathname, { ...init, credentials: "same-origin", cache: "no-store", redirect: "error" })
-    uncertain = response.status === 408 || response.status >= 500
+    uncertain = response.status === 408 || response.status >= 500 && !await overloaded(response)
     return response
   })
   return { client, uncertain: () => uncertain }
