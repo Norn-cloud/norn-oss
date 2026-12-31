@@ -47,7 +47,7 @@ jobs:
             git checkout -q --force "$sha"
             package=(-p norn-api --lib --features native,http-server)
             if [[ $filter == kept_counts* ]]; then package=(-p norn-cell --lib --features native); fi
-            if [[ $filter == a_* ]]; then package=(-p norn-api --test suites --features native,http-server); fi
+            if [[ $filter == a_* ]]; then package=(-p norn-api --test suites --features native,http-server,datafusion); fi
             echo "=== CASE $name $sha"
             code=0
             timeout 25m cargo test --locked "${package[@]}" -- "$filter" 2>&1 || code=$?
