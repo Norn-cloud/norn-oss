@@ -12,7 +12,10 @@ pub(crate) const SEEN_CHANGED_MESSAGE: &str =
 pub enum SeenRecord {
     Gone,
     Unusable,
-    Compared(BTreeSet<String>),
+    Compared {
+        changed: BTreeSet<String>,
+        unshown: BTreeSet<String>,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,8 +52,9 @@ impl Counted {
             .map_or_default(|counted| counted.intersection(changed).cloned().collect())
     }
 
-    fn decide(&self, row: &Bound) {
-        for property in self.0.get(&row.name).into_iter().flatten() {
+    fn decide(&self, row: &Bound, unshown: &BTreeSet<String>) {
+        let counted = self.0.get(&row.name).into_iter().flatten();
+        for property in counted.filter(|property| !unshown.contains(*property)) {
             row.state.decides(property);
         }
     }
@@ -101,8 +105,11 @@ pub(super) fn unchanged<X>(
     let mut changed = BTreeMap::new();
     for row in named {
         match records.get(&row.name) {
-            Some(SeenRecord::Compared(fields)) => {
-                counted.decide(row);
+            Some(SeenRecord::Compared {
+                changed: fields,
+                unshown,
+            }) => {
+                counted.decide(row, unshown);
                 let fields = counted.of(&row.name, fields);
                 if !fields.is_empty() {
                     changed.insert(row.name.clone(), fields);

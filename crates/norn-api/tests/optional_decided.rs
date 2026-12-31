@@ -27,6 +27,7 @@ enum Reason {
     Judged,
     Named,
     Shown,
+    Unshown,
     Narrower,
     Requester,
     State,
@@ -38,12 +39,13 @@ enum Reason {
     Target,
 }
 
-const REASONS: [Reason; 14] = [
+const REASONS: [Reason; 15] = [
     Reason::Nothing,
     Reason::Apart,
     Reason::Judged,
     Reason::Named,
     Reason::Shown,
+    Reason::Unshown,
     Reason::Narrower,
     Reason::Requester,
     Reason::State,
@@ -58,7 +60,7 @@ const REASONS: [Reason; 14] = [
 impl Reason {
     const fn reads(self, field: usize) -> bool {
         match self {
-            Self::Nothing | Self::Apart | Self::Target => false,
+            Self::Nothing | Self::Apart | Self::Unshown | Self::Target => false,
             Self::Judged | Self::Overlap => true,
             Self::Named | Self::Shown | Self::Narrower | Self::Unique | Self::Computed => {
                 field == COPIED
@@ -76,6 +78,7 @@ impl Reason {
             | Self::Judged
             | Self::Named
             | Self::Shown
+            | Self::Unshown
             | Self::Requester
             | Self::State
             | Self::Unique
@@ -187,7 +190,7 @@ fn asking(reason: Reason, (guarded, linked): (bool, bool), hidden: bool) -> Resu
     let writes = form["action"]["writes"].as_array_mut().ok_or("no writes")?;
     if !matches!(
         reason,
-        Reason::Apart | Reason::Shown | Reason::Narrower | Reason::Computed
+        Reason::Apart | Reason::Shown | Reason::Unshown | Reason::Narrower | Reason::Computed
     ) {
         writes.truncate(1);
     }
@@ -322,6 +325,7 @@ fn a_result_is_marked_by_what_decided_it(value: i64) -> Result<(), Failure> {
                         Reason::Nothing
                         | Reason::Apart
                         | Reason::Shown
+                        | Reason::Unshown
                         | Reason::Narrower
                         | Reason::Requester
                         | Reason::State
@@ -331,8 +335,12 @@ fn a_result_is_marked_by_what_decided_it(value: i64) -> Result<(), Failure> {
                         | Reason::Alone
                         | Reason::Again => NO_FIELD,
                     };
-                    if reason == Reason::Shown {
-                        let same = SeenRecord::Compared(BTreeSet::new());
+                    if matches!(reason, Reason::Shown | Reason::Unshown) {
+                        let unshown = (reason == Reason::Unshown).then(|| "copied".to_owned());
+                        let same = SeenRecord::Compared {
+                            changed: BTreeSet::new(),
+                            unshown: unshown.into_iter().collect(),
+                        };
                         let shown = BTreeMap::from([("case".to_owned(), same)]);
                         yard.shown_before = SeenRecords::Given(shown);
                     }

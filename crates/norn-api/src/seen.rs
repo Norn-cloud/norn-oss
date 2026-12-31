@@ -16,6 +16,7 @@ use crate::object_routes::{
 };
 use crate::objects::NornQueriedRecord;
 use crate::policy::PolicyObjectAccess;
+use crate::privacy::NornMaskMode;
 use crate::privacy::cell_disclosure::disclosed_batch;
 use crate::privacy::disclosure::project_listed_row;
 use crate::privacy::row_visibility::disclose_matching_rows;
@@ -126,7 +127,12 @@ impl SeenMarks {
             .filter(|(_, (then, now))| then != now)
             .map(|(property, _)| property.clone())
             .collect();
-        Ok((SeenRecord::Compared(changed), Some(version)))
+        let unshown = properties
+            .iter()
+            .filter(|property| shows_no_value(shown, property))
+            .cloned()
+            .collect();
+        Ok((SeenRecord::Compared { changed, unshown }, Some(version)))
     }
 }
 
@@ -325,6 +331,14 @@ impl<E: SqlEngine> ShownNow<'_, E> {
         values.retain(|field, _| !withheld.contains(field));
         Ok(withheld)
     }
+}
+
+fn shows_no_value(row: &NornQueriedRecord, field: &str) -> bool {
+    let mode = row.masked.get(field).map(|masked| masked.mode);
+    matches!(
+        mode,
+        Some(NornMaskMode::Redacted | NornMaskMode::Null | NornMaskMode::Refuse)
+    )
 }
 
 fn in_the_clear(row: &NornQueriedRecord, field: &str) -> bool {
