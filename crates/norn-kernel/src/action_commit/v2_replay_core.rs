@@ -452,6 +452,7 @@ verus! {
         pub(crate) input: int,
         pub(crate) claimed: bool,
         pub(crate) claims: Seq<AskedClaim>,
+        pub(crate) earlier_allowed: bool,
     }
 
     pub(crate) struct Kept {
@@ -516,10 +517,14 @@ verus! {
 
     spec fn earlier_shows(earlier: Option<&str>, asked: Asked, by: Encoding) -> bool {
         match earlier {
-            Some(digest) => declared_claims(asked) != canonical_claims(asked)
+            Some(digest) => names_earlier_claims(asked)
                 && digest@ == (by.digest)(declared_claims(asked)),
-            None => true,
+            None => !names_earlier_claims(asked),
         }
+    }
+
+    spec fn names_earlier_claims(asked: Asked) -> bool {
+        asked.earlier_allowed && declared_claims(asked) != canonical_claims(asked)
     }
 
     spec fn same_apart_from_claims(kept: Asked, asked: Asked, by: Encoding) -> bool {
@@ -544,7 +549,7 @@ verus! {
 
     spec fn repeats_earlier_claims(kept: Kept, asked: Asked, by: Encoding) -> bool {
         same_apart_from_claims(kept.asked, asked, by)
-            && declared_claims(asked) != canonical_claims(asked)
+            && names_earlier_claims(asked)
             && kept.asked.claimed
             && (by.digest)(kept_claims(kept)) == (by.digest)(declared_claims(asked))
     }
@@ -581,7 +586,6 @@ verus! {
             identity_shows(identity, kept.asked, kept_claims(kept), by),
             identity_shows(call.identity, asked, canonical_claims(asked), by),
             earlier_shows(call.earlier, asked, by),
-            call.earlier.is_some() <==> declared_claims(asked) != canonical_claims(asked),
             payloads.0@ == (by.text)(kept.asked.input),
             payloads.1@ == (by.text)(asked.input),
             delta_bound_spec(call.identity.claim_binding, call.computed, call.delta),

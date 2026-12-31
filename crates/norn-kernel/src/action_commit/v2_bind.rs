@@ -306,14 +306,10 @@ pub(super) fn bind_attempt<'a, 'id, H: CellHost + ?Sized>(
     catalog: &TypeCatalog<'_>,
     has_series: bool,
     (caller, gate): (Caller<'a>, &'a Gate<'a>),
-    (decl, ids, inputs): (
-        &ActionDecl,
-        &BTreeMap<String, String>,
-        &BTreeMap<String, Value>,
-    ),
-    today: Date,
+    (ids, inputs, today): (&BTreeMap<String, String>, &BTreeMap<String, Value>, Date),
     (log, clearance): (&LinkLog, Clearance<'_>),
 ) -> Result<SeriesBind<'a, 'id, H::Error>, Refused<H::Error>> {
+    let decl = caller.decl;
     if let Some(binding) = decl.contract.bindings.iter().find(|binding| {
         binding.mode == BindingMode::Produce
             && ids

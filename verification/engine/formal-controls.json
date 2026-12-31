@@ -763,6 +763,14 @@
       "after": "CallRequest::Named(call) => same_optional_text(effect_kind, Some(\"v2\")) && same_named_call(&identity, call, payloads)"
     },
     {
+      "name": "replay-named-as-generated",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "decide_v2_replay",
+      "before": "CallRequest::Named(call) => same_named_call(&identity, call, payloads)",
+      "after": "CallRequest::Named(call) => same_generated_call(&identity, effect_kind, &GeneratedCall { action_id: call.identity.action_id, object_type: call.identity.object_type, fixed_object: Some((call.identity.object_type, call.identity.object_key)), actor: call.identity.actor, trace: call.identity.trace }, payloads)"
+    },
+    {
       "name": "replay-generated-reads-rule",
       "law": "feature-completeness",
       "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",

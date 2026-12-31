@@ -24,9 +24,7 @@ use super::super::types::{
 use super::super::v2_commit::V2Admitted;
 use super::effects::Clauses;
 use super::lineage;
-use super::resolve::{
-    Attempted, Caller, LostRace, PendingRepeat, VacantSlot, after_refused_commit,
-};
+use super::resolve::{Caller, PendingRepeat, VacantSlot, after_refused_refusal};
 use super::rules::{ActionDecl, LinkLog, RefusalDecl, Snapshot, V2Policy, View};
 use super::sources::{self, ResultSources};
 use super::{Bound, Refused, invalid, typed, unwired};
@@ -658,15 +656,9 @@ fn classify_refusal_error<'a, H: CellHost + ?Sized>(
     record: &ActionCallRecord,
     error: CommitError<H::Error>,
 ) -> Result<Settled<'a>, Refused<H::Error>> {
-    let attempted = Attempted::Refusal {
-        record,
-        delta: ctx.delta,
-    };
-    match after_refused_commit(host, caller, &attempted, &error)? {
-        LostRace::Repeat(repeat) => Ok(Settled::Lost(repeat)),
-        LostRace::Retry | LostRace::Refuse => {
-            Err(ActionRefusal::Decision(DecisionRefusal::from_commit(error)))
-        }
+    match after_refused_refusal(host, caller, record, ctx.delta, &error)? {
+        Some(repeat) => Ok(Settled::Lost(repeat)),
+        None => Err(ActionRefusal::Decision(DecisionRefusal::from_commit(error))),
     }
 }
 

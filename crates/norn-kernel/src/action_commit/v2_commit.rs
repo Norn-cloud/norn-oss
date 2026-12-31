@@ -707,12 +707,13 @@ mod tests {
                 let mut bound = record(1, true);
                 bound.input = [("n".to_owned(), value)].into();
                 let written = norn_ir::canonical::canonical_json_exact_of(&bound.input).is_ok();
-                let published = |slot: &str| {
+                let admitted = v2_contract_digest(&bound, &summary(), &delta()).is_ok();
+                let published = |slot: &str, expected: FactVersion| {
                     run(true, None, &bound, &[], &allow).is_ok_and(|admitted| {
                         let commit = CellCommit::<(), (), ()> {
                             writes: vec![FactWrite {
                                 key: FactKey::new(super::super::ACTION_CALL_TYPE, slot),
-                                expected: FactVersion::ABSENT,
+                                expected,
                                 mutation: FactMutation::Put {
                                     values: bound.to_values(),
                                 },
@@ -724,8 +725,17 @@ mod tests {
                             .is_ok()
                     })
                 };
-                assert_eq!(published("t.pay/t1"), written, "{levels}");
-                assert!(!published("t.pay/t2"), "{levels}");
+                let unused = FactVersion::ABSENT;
+                assert_eq!(
+                    published("t.pay/t1", unused),
+                    written && admitted,
+                    "{levels}"
+                );
+                assert!(!published("t.pay/t2", unused), "another slot at {levels}");
+                assert!(
+                    !published("t.pay/t1", FactVersion(1)),
+                    "a used slot at {levels}"
+                );
             },
         );
     }

@@ -50,12 +50,13 @@ impl CallSlot {
         &self.key
     }
 
-    fn vacant<'id>(&self, _attempt: Attempt<'id>) -> VacantSlot<'id> {
+    fn vacant<'id>(&self, _attempt: Attempt<'id>, form: Form) -> VacantSlot<'id> {
         VacantSlot {
             slot: Self {
                 action_id: self.action_id.clone(),
                 key: self.key.clone(),
             },
+            form,
             attempt: PhantomData,
         }
     }
@@ -99,7 +100,7 @@ impl<'id> ReadSlot<'_, 'id> {
             earlier: None,
         };
         match decide(&self.state, &asked) {
-            V2ReplayDecision::Fresh => Ok(self.slot.vacant(self.attempt)),
+            V2ReplayDecision::Fresh => Ok(self.slot.vacant(self.attempt, Form::Named)),
             V2ReplayDecision::Replayed(_) => Err(V2Stop::Replayed),
             V2ReplayDecision::ReplayMismatch => Err(V2Stop::ReplayMismatch),
             V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),
@@ -107,8 +108,15 @@ impl<'id> ReadSlot<'_, 'id> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Form {
+    Named,
+    Generated,
+}
+
 pub struct VacantSlot<'id> {
     slot: CallSlot,
+    form: Form,
     attempt: PhantomData<&'id ()>,
 }
 
@@ -135,7 +143,7 @@ impl VacantSlot<'_> {
 enum Recorded {
     Empty,
     Unreadable,
-    Record(ActionCallRecord),
+    Record(Box<ActionCallRecord>),
 }
 
 fn recorded_call(state: &FactState) -> Recorded {
@@ -146,7 +154,9 @@ fn recorded_call(state: &FactState) -> Recorded {
             .values
             .as_ref()
             .and_then(ActionCallRecord::from_values)
-            .map_or(Recorded::Unreadable, Recorded::Record),
+            .map_or(Recorded::Unreadable, |record| {
+                Recorded::Record(Box::new(record))
+            }),
     }
 }
 
@@ -213,7 +223,7 @@ fn decide(state: &FactState, asked: &Asked<'_>) -> V2ReplayDecision<ActionCallRe
             texts = (exact_text(&record.input), exact_text(asked.input()));
             match &texts {
                 (Some(kept), Some(incoming)) => StoredCall::Present {
-                    record,
+                    record: record.as_ref(),
                     identity: call_identity(record),
                     effect_kind: record.effect_kind(),
                     payloads: (kept, incoming),
@@ -244,7 +254,7 @@ fn decide(state: &FactState, asked: &Asked<'_>) -> V2ReplayDecision<ActionCallRe
             fixed_trigger,
             actor,
             trace,
-            input: _,
+            ..
         } => CallRequest::Generated(GeneratedCall {
             action_id,
             object_type: trigger_type.as_str(),
@@ -463,7 +473,7 @@ pub(super) fn resolve_named<'a, 'id, H: CellHost + ?Sized>(
         earlier: earlier.as_ref(),
     };
     Ok(match found(&state, &asked, caller.call)? {
-        None => Resolved::Vacant(caller.slot.vacant(attempt)),
+        None => Resolved::Vacant(caller.slot.vacant(attempt, Form::Named)),
         Some(record) => Resolved::Repeat(PendingRepeat {
             record: Box::new(record),
             caller,
@@ -497,7 +507,7 @@ pub(super) fn resolve_generated<'a, 'id, H: CellHost + ?Sized>(
         .map(|row| &row.key);
     let asked = Asked::generated(caller.call, trigger_type, fixed_trigger);
     Ok(match found(&state, &asked, caller.call)? {
-        None => GeneratedSlot::Vacant(caller.slot.vacant(attempt), slots),
+        None => GeneratedSlot::Vacant(caller.slot.vacant(attempt, Form::Generated), slots),
         Some(record) => GeneratedSlot::Repeat(PendingRepeat {
             record: Box::new(record),
             caller,
@@ -509,20 +519,13 @@ pub(super) fn resolve_generated<'a, 'id, H: CellHost + ?Sized>(
     })
 }
 
-pub(super) enum Attempted<'a> {
-    Named {
-        record: &'a ActionCallRecord,
-        delta: &'a ClaimDelta,
-    },
-    Refusal {
-        record: &'a ActionCallRecord,
-        delta: &'a ClaimDelta,
-    },
-    Generated {
-        trigger_type: &'a ObjectTypeName,
-        fixed_trigger: Option<&'a FactKey>,
-        series_conflict_keys: &'a BTreeSet<FactKey>,
-    },
+pub(super) struct Attempted<'a> {
+    pub(super) slot: &'a VacantSlot<'a>,
+    pub(super) record: &'a ActionCallRecord,
+    pub(super) delta: &'a ClaimDelta,
+    pub(super) trigger_type: &'a ObjectTypeName,
+    pub(super) fixed_trigger: Option<&'a FactKey>,
+    pub(super) series_conflict_keys: &'a BTreeSet<FactKey>,
 }
 
 pub(super) enum LostRace<'a> {
@@ -531,69 +534,82 @@ pub(super) enum LostRace<'a> {
     Refuse,
 }
 
+fn raced<'a, H: CellHost + ?Sized>(
+    host: &H,
+    caller: Caller<'a>,
+    asked: &Asked<'_>,
+    path: Path<'a>,
+    error: &CommitError<H::Error>,
+) -> Result<Option<PendingRepeat<'a>>, Refused<H::Error>> {
+    if !matches!(
+        error,
+        CommitError::Conflict { .. } | CommitError::NotPending { .. }
+    ) {
+        return Ok(None);
+    }
+    let state = host
+        .load(&caller.slot.key)
+        .map_err(super::super::host_failure)?;
+    let record = found(&state, asked, caller.call)?;
+    Ok(record.map(|record| PendingRepeat {
+        record: Box::new(record),
+        caller,
+        path,
+    }))
+}
+
 pub(super) fn after_refused_commit<'a, H: CellHost + ?Sized>(
     host: &H,
     caller: Caller<'a>,
     attempted: &Attempted<'_>,
     error: &CommitError<H::Error>,
 ) -> Result<LostRace<'a>, Refused<H::Error>> {
-    if !matches!(
-        error,
-        CommitError::Conflict { .. } | CommitError::NotPending { .. }
-    ) {
-        return Ok(LostRace::Refuse);
-    }
-    let raced = host
-        .load(&caller.slot.key)
-        .map_err(super::super::host_failure)?;
-    let (asked, path) = match *attempted {
-        Attempted::Named { record, delta } => (
+    let (asked, path) = match attempted.slot.form {
+        Form::Named => (
             Asked::Named {
-                record,
-                delta,
+                record: attempted.record,
+                delta: attempted.delta,
                 earlier: None,
             },
             Path::NamedRace,
         ),
-        Attempted::Refusal { record, delta } => (
-            Asked::Named {
-                record,
-                delta,
-                earlier: None,
-            },
-            Path::RefusalRace,
-        ),
-        Attempted::Generated {
-            trigger_type,
-            fixed_trigger,
-            ..
-        } => (
-            Asked::generated(caller.call, trigger_type, fixed_trigger),
+        Form::Generated => (
+            Asked::generated(caller.call, attempted.trigger_type, attempted.fixed_trigger),
             Path::GeneratedRace,
         ),
     };
-    if let Some(record) = found(&raced, &asked, caller.call)? {
-        return Ok(LostRace::Repeat(PendingRepeat {
-            record: Box::new(record),
-            caller,
-            path,
-        }));
+    if let Some(repeat) = raced(host, caller, &asked, path, error)? {
+        return Ok(LostRace::Repeat(repeat));
     }
-    Ok(match (attempted, error) {
-        (
-            Attempted::Generated {
-                series_conflict_keys,
-                ..
-            },
-            CommitError::Conflict { key, .. },
-        ) if series_conflict_keys.contains(key) => LostRace::Retry,
+    Ok(match (attempted.slot.form, error) {
+        (Form::Generated, CommitError::Conflict { key, .. })
+            if attempted.series_conflict_keys.contains(key) =>
+        {
+            LostRace::Retry
+        }
         _ => LostRace::Refuse,
     })
+}
+
+pub(super) fn after_refused_refusal<'a, H: CellHost + ?Sized>(
+    host: &H,
+    caller: Caller<'a>,
+    record: &ActionCallRecord,
+    delta: &ClaimDelta,
+    error: &CommitError<H::Error>,
+) -> Result<Option<PendingRepeat<'a>>, Refused<H::Error>> {
+    let asked = Asked::Named {
+        record,
+        delta,
+        earlier: None,
+    };
+    raced(host, caller, &asked, Path::RefusalRace, error)
 }
 
 #[cfg(test)]
 mod tests {
     use norn_ir::RuntimeValue;
+    use norn_ir::canonical::MAX_JSON_NESTING_DEPTH;
     use norn_testkit::assert_hegel;
     use norn_testkit::hegel::{TestCase, generators as gs};
 
@@ -685,6 +701,23 @@ mod tests {
     }
 
     #[test]
+    fn equal_nested_inputs_have_equal_texts_until_the_nesting_limit() {
+        norn_testkit::finite::check_property(1..=MAX_JSON_NESTING_DEPTH + 4, |levels| {
+            let nested = |inner: RuntimeValue| {
+                let value = (1..levels).fold(inner, |value, _| RuntimeValue::Array(vec![value]));
+                JsonObject::from([("n".to_owned(), value)])
+            };
+            let input = nested(RuntimeValue::Null);
+            assert!(levels >= MAX_JSON_NESTING_DEPTH - 1 || exact_text(&input).is_some());
+            assert!(levels <= MAX_JSON_NESTING_DEPTH + 1 || exact_text(&input).is_none());
+            if let Some(text) = exact_text(&input) {
+                assert_eq!(exact_text(&nested(RuntimeValue::Null)), Some(text.clone()));
+                assert_ne!(exact_text(&nested(RuntimeValue::Bool(true))), Some(text));
+            }
+        });
+    }
+
+    #[test]
     fn a_slot_without_a_readable_record_is_empty_only_before_its_first_use() {
         assert_hegel(256, |tc| {
             let version = tc.draw(gs::integers::<u64>().max_value(3));
@@ -724,8 +757,8 @@ mod tests {
         .unwrap();
         let asked = ActionCallRecord::from_values(&kept).unwrap();
         let object = |ty: &str, key: &str| json!({"objectType": ty, "key": key});
-        let pin = json!([{"entry": "limit", "settingKey": "limit", "effectiveAt": "2026-01-01",
-            "setting": object("t.Setting", "limit"), "version": 1, "digest": digest("1")}]);
+        let pin = json!([{"entry": "limit", "objectType": "t.Limit", "key": "limit", "version": 1,
+            "effectiveAt": "2026-01-01"}]);
         let principal = json!({"principal": "a", "policyVersion": "1",
             "subject": object("t.P", "p1"), "values": {"role": "clerk"}});
         let changes = [

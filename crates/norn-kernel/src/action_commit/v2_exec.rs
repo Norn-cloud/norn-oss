@@ -488,8 +488,7 @@ where
         catalog,
         has_series,
         (caller, gate),
-        (decl, ids, inputs),
-        today,
+        (ids, inputs, today),
         (&log, (policy, labels, clearance)),
     )? {
         bind::SeriesBind::Repeat(repeat) => return repeat.release(&*host).map(Some),
@@ -1274,17 +1273,13 @@ where
         Err(error) => match resolve::after_refused_commit(
             &*host,
             caller,
-            &if has_series {
-                Attempted::Generated {
-                    trigger_type: &trigger_row.key.object_type,
-                    fixed_trigger: fixed_trigger.as_ref(),
-                    series_conflict_keys: &series_conflict_keys,
-                }
-            } else {
-                Attempted::Named {
-                    record: &record,
-                    delta: &delta,
-                }
+            &Attempted {
+                slot: &vacant,
+                record: &record,
+                delta: &delta,
+                trigger_type: &trigger_row.key.object_type,
+                fixed_trigger: fixed_trigger.as_ref(),
+                series_conflict_keys: &series_conflict_keys,
             },
             &error,
         )? {

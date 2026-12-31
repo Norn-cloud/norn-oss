@@ -104,7 +104,9 @@ const FUNCTIONS: &[(&str, &[&str], &str)] = &[
             .values
             .as_ref()
             .and_then(ActionCallRecord::from_values)
-            .map_or(Recorded::Unreadable, Recorded::Record),
+            .map_or(Recorded::Unreadable, |record| {
+                Recorded::Record(Box::new(record))
+            }),
     }
 }",
     ),
@@ -129,7 +131,7 @@ const FUNCTIONS: &[(&str, &[&str], &str)] = &[
             texts = (exact_text(&record.input), exact_text(asked.input()));
             match &texts {
                 (Some(kept), Some(incoming)) => StoredCall::Present {
-                    record,
+                    record: record.as_ref(),
                     identity: call_identity(record),
                     effect_kind: record.effect_kind(),
                     payloads: (kept, incoming),
@@ -160,7 +162,7 @@ const FUNCTIONS: &[(&str, &[&str], &str)] = &[
             fixed_trigger,
             actor,
             trace,
-            input: _,
+            ..
         } => CallRequest::Generated(GeneratedCall {
             action_id,
             object_type: trigger_type.as_str(),
@@ -221,7 +223,7 @@ const METHODS: &[(&str, &str, &str, &str)] = &[
         earlier: None,
     };
     match decide(&self.state, &asked) {
-        V2ReplayDecision::Fresh => Ok(self.slot.vacant(self.attempt)),
+        V2ReplayDecision::Fresh => Ok(self.slot.vacant(self.attempt, Form::Named)),
         V2ReplayDecision::Replayed(_) => Err(V2Stop::Replayed),
         V2ReplayDecision::ReplayMismatch => Err(V2Stop::ReplayMismatch),
         V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),
@@ -314,15 +316,15 @@ fn guards_the_resolver_adapter() {
         ),
         (
             "V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),",
-            "V2ReplayDecision::DeltaDigestUnbound => Ok(self.slot.vacant(self.attempt)),",
+            "V2ReplayDecision::DeltaDigestUnbound => Ok(self.slot.vacant(self.attempt, Form::Named)),",
         ),
         (
             "ReplaySlot::Unreadable => Recorded::Unreadable",
             "ReplaySlot::Unreadable => Recorded::Empty",
         ),
         (
-            "map_or(Recorded::Unreadable, Recorded::Record)",
-            "map_or(Recorded::Empty, Recorded::Record)",
+            "map_or(Recorded::Unreadable, |record|",
+            "map_or(Recorded::Empty, |record|",
         ),
         (
             "classify_replay_slot(state.version.0, state.exists())",

@@ -243,8 +243,8 @@ fn guards_v2_publication_capture_and_sqlite_handoff() {
     );
     bad(
         exec,
-        "delta: &delta,",
-        "delta: &ClaimDelta::default(),",
+        "delta: &delta,\n                claim_reads",
+        "delta: &ClaimDelta::default(),\n                claim_reads",
         valid_v2_exec,
     );
     let pc = "admitted.check_publication(&commit, |key| {\n                    version_of(reader, key).map_err(CommitError::Host)\n                })?;";
