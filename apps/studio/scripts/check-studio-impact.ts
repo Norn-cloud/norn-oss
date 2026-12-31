@@ -110,5 +110,11 @@ for (const pages of [1,2,3]) for (const last of [true,false]) for (const approxi
     assert.equal(result.incomplete,hides)
     assert.equal(result.approximate,approximate)
   }
+const endless=()=>{
+  let page=0
+  return async ()=>JSON.stringify({...snapshot,records:[{...visible,id:"r"+page++}],total:{count:1,approximate:true},next:"after-"+page})
+}
+await assert.rejects(readRows(endless(),scope,objectType),/Too many records/)
+assert((await readRows(endless(),scope,objectType,"west")).incomplete)
 await assert.rejects(readRows(async ()=>JSON.stringify(snapshot),"other/dev",objectType,undefined,true),/outside collection/)
 process.stdout.write("Studio release impact checks passed for schema, access, rules, routes, history, mappings, privacy, and bounds.\n")
