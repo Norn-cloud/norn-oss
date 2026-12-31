@@ -14,7 +14,7 @@ pub(super) fn refusal<X>(stop: V2Stop<X>) -> ActionRefusal<X> {
         }
         V2Stop::StaleRead { key, .. } => ActionRefusal::StalePreconditionRead { key, link: None },
         V2Stop::Unwired => v2_refused("the host does not enforce v2 commits"),
-        V2Stop::Replayed(_) | V2Stop::ReplayMismatch => {
+        V2Stop::Replayed | V2Stop::ReplayMismatch => {
             v2_refused("the call slot is already recorded")
         }
         V2Stop::DeltaDigestUnbound => v2_refused("the record does not bind the claim delta"),

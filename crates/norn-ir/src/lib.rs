@@ -166,10 +166,10 @@ pub use norn_canonical::{JsonNumber, JsonNumberKind, counters, json_tree_from_va
 
 pub mod canonical {
     pub use norn_canonical::{
-        CanonicalJsonError, HashProfile, JsonValue, canonical_json_byte_len,
-        canonical_json_exact_of, canonical_json_of, canonical_json_pretty_of, canonicalize_json,
-        digest_of, domain_hash_hex, legacy_hash_value, nfc, parse_json, parse_json_tokens,
-        parse_json_verbatim, serialize, write_canonical_string,
+        CanonicalJsonError, HashProfile, JsonValue, MAX_JSON_NESTING_DEPTH,
+        canonical_json_byte_len, canonical_json_exact_of, canonical_json_of,
+        canonical_json_pretty_of, canonicalize_json, digest_of, domain_hash_hex, legacy_hash_value,
+        nfc, parse_json, parse_json_tokens, parse_json_verbatim, serialize, write_canonical_string,
     };
 }
 

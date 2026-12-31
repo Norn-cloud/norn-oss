@@ -1097,7 +1097,7 @@ jobs:
                  (.partial_handoff_checks.evolution_source.rejected_mutants | length) == 9 and
                  (.partial_handoff_checks.evolution_execution.queries | length) == 9 and
                  (.partial_handoff_checks.evolution_execution.rejected_mutants | length) == 14 and
-                 (.runtime_mutations.rejected_mutants | length) == 8 and
+                 (.runtime_mutations.rejected_mutants | length) == 34 and
                  (.match_runtime.rejected_mutants | length) == 6 and
                  (.batch_runtime.rejected_mutants | length) == 11 and
                  (.evolution_engine_runtime.rejected_mutants | length) == 8 and
@@ -1368,7 +1368,7 @@ jobs:
                  (.handoffs.evolution_source.rejected_mutants | length) == 9 and
                  (.handoffs.evolution_execution.queries | length) == 9 and
                  (.handoffs.evolution_execution.rejected_mutants | length) == 14 and
-                 (.controls | length) == 254 and
+                 (.controls | length) == 278 and
                  (.modules | length) == 24' "$RUNNER_TEMP/controls.json"
       - id: digests
         run: |
@@ -1480,7 +1480,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B verification/engine/controls.py --engine-runtime > "$RUNNER_TEMP/runtime-controls.json"
-          jq -e '(.runtime.rejected_mutants | length) == 8' "$RUNNER_TEMP/runtime-controls.json"
+          jq -e '(.runtime.rejected_mutants | length) == 34' "$RUNNER_TEMP/runtime-controls.json"
       - id: digests
         run: |
           set -euo pipefail

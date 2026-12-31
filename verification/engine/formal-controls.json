@@ -2238,7 +2238,7 @@
         "crates/norn-kernel/src/counter_identity.rs",
         "verification/engine/version_handoff.rs"
       ],
-      "scope": "For complete supplied paths, the storage chain and commit key agree on the terminal type and preserve world and ID. With consistent parents, looking up that root again preserves the address, and addresses coincide exactly for intersecting paths in the same world with the same ID. When two strictly ordered type catalogs pass check_parent_compatibility, every surviving type keeps its ancestry, root definition, and resolved storage counter across the migration. The supplied source batch passes exactly when every path is complete and every captured version and optional same-key expectation matches the stored counter. Missing counters decode as zero and read errors refuse.",
+      "scope": "For complete supplied paths, the storage chain and commit key agree on the terminal type and preserve world and ID. With consistent parents, looking up that root again preserves the address, and addresses coincide exactly for intersecting paths in the same world with the same ID. When two strictly ordered type catalogs pass check_parent_compatibility, every surviving type keeps its ancestry, root definition, and resolved storage counter across the migration. The supplied source batch passes exactly when every path is complete and every captured version and optional same-key expectation matches the stored counter. Missing counters decode as zero and read errors refuse. In the model of one call slot, with any number of open attempts, publications decided by the version comparison and deletions, a slot is published at most once and its first record is never replaced.",
       "queries": {
         "resolve_version_key": {
           "mode": "exec",
@@ -2360,6 +2360,37 @@
         "consistent_aliases_have_one_version": {
           "mode": "proof",
           "faults": {}
+        },
+        "a_step_keeps_the_slot_sound": {
+          "mode": "proof",
+          "faults": {
+            "slot-opens-again-after-deletion": {
+              "target": "resolves_fresh",
+              "before": "slot.version == 0 && slot.live.is_none()",
+              "after": "slot.live.is_none()"
+            },
+            "slot-publishes-without-comparing": {
+              "target": "next",
+              "before": "                && observation((), slot.open[attempt], Ok::<u64, ()>(slot.version), Ok(None))\n",
+              "after": ""
+            },
+            "slot-replaces-its-first-record": {
+              "target": "next",
+              "before": "&& observation((), slot.open[attempt], Ok::<u64, ()>(slot.version), Ok(None))\n            {\n                Slot {\n                    version: (slot.version + 1) as u64,\n                    live: Some(record),\n                    open: slot.open.remove(attempt),\n                    published: slot.published.push(record),",
+              "after": "{\n                Slot {\n                    version: (slot.version + 1) as u64,\n                    live: Some(record),\n                    open: slot.open.remove(attempt),\n                    published: Seq::empty().push(record),"
+            },
+            "slot-deletion-restarts-the-version": {
+              "target": "next",
+              "before": "Slot { version: (slot.version + 1) as u64, live: None, ..slot }",
+              "after": "Slot { version: 0, live: None, ..slot }"
+            }
+          }
+        },
+        "a_slot_publishes_at_most_once": {
+          "mode": "proof"
+        },
+        "the_first_publication_is_never_replaced": {
+          "mode": "proof"
         }
       },
       "assumptions": [

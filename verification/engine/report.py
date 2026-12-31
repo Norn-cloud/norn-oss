@@ -903,8 +903,7 @@ def check_controls(controls, units):
             <= counter["theorem_statements"].keys()
             and {"storage_root", "decode_high_water"} <= history["executable_contracts"].keys()
             and "compare_version" in cas["executable_contracts"]
-            and {"cas_safe", "a_slot_publishes_at_most_once", "the_first_publication_is_never_replaced"}
-            <= cas["theorem_statements"].keys(),
+            and "cas_safe" in cas["theorem_statements"],
             "unbound counter identity or version comparison theorem")
     revisions = units["crates/norn-cell/src/search/revision_core.rs"]
     visibility = units["crates/norn-cell/src/search/visibility_core.rs"]

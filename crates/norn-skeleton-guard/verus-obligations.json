@@ -395,7 +395,7 @@
     "slice_complete": "r => ensures r == spec_closed(closure)"
   },
   "crates/norn-kernel/src/action_commit/v2_replay_core.rs": {
-    "@specification": "d9859f91161424d1766a8b5513ee16016fc6085ea488748b0dfd427d99a5478d",
+    "@specification": "e17e1cc4cdf6722b2e9a07802f8836d948f3badb22ed1d3909e301245f0daf8c",
     "check_publication_sources": "result => ensures\n    publication_check(sources@, live@, result),",
     "claim_delta_bound": "result => ensures\n    result == delta_bound_spec(claimed, computed, delta),",
     "classify_replay_slot": "result => ensures\n    replay_slot_matches(version, has_values, result),",
@@ -428,11 +428,9 @@
     "resolve": "r => ensures\n    #![verifier::proof_note(\"resolve\")]\n    row_after(puts@, change, r),"
   },
   "crates/norn-kernel/src/commit_versions.rs": {
-    "@specification": "03cbefdb89742e08729bede47329a8f61cb8ffedfc460f4ea6870f557c971be9",
+    "@specification": "93a28e0f63357b388f2f0306afaf890b1d275d755e30ba0fa372488b7fcdd3d1",
     "compare_version": "r => ensures\n    observation(key, expected, observed, r),",
-    "proof:a_slot_publishes_at_most_once": "proof fn a_slot_publishes_at_most_once<R>(steps: Seq<Move<R>>)\n        ensures\n            sound(run(fresh_slot::<R>(), steps)),\n            run(fresh_slot::<R>(), steps).published.len() <= 1,\n        decreases steps.len(),",
-    "proof:cas_safe": "proof fn cas_safe<K, E>(key: K, expected: u64, observed: Result<u64, E>)\n        ensures observation(key, expected, observed, Ok(None)) <==> observed == Ok(expected),",
-    "proof:the_first_publication_is_never_replaced": "proof fn the_first_publication_is_never_replaced<R>(steps: Seq<Move<R>>, later: Seq<Move<R>>)\n        requires run(fresh_slot::<R>(), steps).published.len() == 1,\n        ensures run(run(fresh_slot::<R>(), steps), later).published\n            == run(fresh_slot::<R>(), steps).published,\n            sound(run(run(fresh_slot::<R>(), steps), later)),\n        decreases later.len(),"
+    "proof:cas_safe": "proof fn cas_safe<K, E>(key: K, expected: u64, observed: Result<u64, E>)\n        ensures observation(key, expected, observed, Ok(None)) <==> observed == Ok(expected),"
   },
   "crates/norn-kernel/src/counter_identity.rs": {
     "@specification": "3b637e55b3015b9bb8de57d550fbd038a0ec8d990dad3175dfa4a761d99287ad",
@@ -490,22 +488,6 @@
     "@specification": "c3f22c98e243fe8f18dce70071d5caeef88edf546c344fdfc18e7f92db5e1615",
     "accepts": "r => ensures\n    r == (context == ContextMatch::Matched\n        && (requirement == ReadRequirementKind::Any\n            || fidelity == SnapshotFidelity::ExactComplete)),",
     "validate_read_token": "r => ensures\n    r == expected_read_token(context_matches, semantics, completeness, requirement),"
-  },
-  "crates/norn-kernel/src/replay_decision.rs": {
-    "@specification": "3b6aade0868e6d80381435af3e8d0cbd8603e09e28190fb032dc5a027351d199",
-    "classify_replay_slot": "r => ensures\n    replay_slot_matches(version, has_values, r),",
-    "decide_generated_replay": "r => ensures\n    generated_replay_decision_spec(recorded, *target, r),",
-    "decide_replay": "r => ensures\n    replay_decision_spec(recorded, *call, earlier, r),",
-    "disposition": "r => ensures\n    replay_result(recorded, same, r),",
-    "proof:an_earlier_claim_changes_nothing_else": "proof fn an_earlier_claim_changes_nothing_else<'a, 'b>(\n        recorded: CallIdentity<'a>,\n        call: CallIdentity<'b>,\n        earlier: Option<&str>,\n        same_input: bool,\n    )\n        requires repeats_spec(recorded, call, earlier, same_input),\n        ensures\n            same_input,\n            same_call_spec(with_claim(recorded, None), with_claim(call, None), same_input),\n            optional_text_eq(recorded.claim_binding, call.claim_binding)\n                || (earlier.is_some() && optional_text_eq(recorded.claim_binding, earlier)),",
-    "proof:fresh_iff_vacant": "proof fn fresh_iff_vacant<R>(slot: Recorded<R>, same: bool)\n        ensures replay_result(slot, same, ReplayDecision::Fresh) <==> slot == Recorded::Empty,",
-    "proof:generated_replay_requires_v2_and_same_identity": "proof fn generated_replay_requires_v2_and_same_identity<'a, 'b, R>(\n        record: R,\n        identity: GeneratedCall<'a>,\n        target: GeneratedTarget<'b>,\n        same_input: bool,\n        result: ReplayDecision<R>,\n    )\n        requires\n            generated_replay_decision_spec(\n                Recorded::Record((record, identity, same_input)),\n                target,\n                result,\n            ),\n        ensures\n            (result == ReplayDecision::Replay(record))\n                <==> same_generated_call_spec(identity, target, same_input),\n            (result == ReplayDecision::Replay(record))\n                ==> optional_text_eq(identity.effect_kind, Some(\"v2\")),\n            (result == ReplayDecision::Conflict)\n                <==> !same_generated_call_spec(identity, target, same_input),",
-    "proof:replay_binds_same_identity": "proof fn replay_binds_same_identity<'a, 'b, R>(\n        record: R,\n        identity: CallIdentity<'a>,\n        call: CallIdentity<'b>,\n        earlier: Option<&str>,\n        same_input: bool,\n        result: ReplayDecision<R>,\n    )\n        requires\n            replay_decision_spec(\n                Recorded::Record((record, identity, same_input)),\n                call,\n                earlier,\n                result,\n            ),\n        ensures\n            (result == ReplayDecision::Replay(record))\n                <==> repeats_spec(identity, call, earlier, same_input),\n            (result == ReplayDecision::Conflict)\n                <==> !repeats_spec(identity, call, earlier, same_input),\n            earlier.is_none() ==> ((result == ReplayDecision::Replay(record))\n                <==> same_call_spec(identity, call, same_input)),",
-    "repeats": "result => ensures\n    result == repeats_spec(*recorded, *call, earlier, same_input),",
-    "same_call": "result => ensures\n    result == same_call_spec(*recorded, *call, same_input),",
-    "same_generated_call": "result => ensures\n    result == same_generated_call_spec(*recorded, *target, same_input),",
-    "same_optional_text": "result => ensures\n    result == optional_text_eq(left, right),",
-    "same_trace": "result => ensures\n    result == trace_eq(left, right),"
   },
   "crates/norn-kernel/src/timer_schedule.rs": {
     "@specification": "138b9e0200c91ac4df5bfb477a37154c5f02682fc72b5064fdac455964b4ff66",

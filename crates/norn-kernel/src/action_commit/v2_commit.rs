@@ -7,7 +7,7 @@ use norn_ir::v2::claims::{ClaimDelta, ClaimRefusal};
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::label::{IfcSummary, LabelSet};
 
-use crate::cell_host::{CellHost, FactKey, FactState, FactVersion, LinkKey};
+use crate::cell_host::{CellHost, FactKey, FactVersion, LinkKey};
 use crate::commit::KeyScope;
 use crate::refusal::{Refusable, Refusal, RefusalCategory, RefusalReason};
 
@@ -33,10 +33,10 @@ pub(super) use publication::Publication;
 pub(super) mod replay_core;
 
 use replay_core::{
-    CallIdentity, CallRequest, ClaimDeltaShape, ClaimDigest, ComputedDigest, NamedCall, StoredCall,
-    TraceIdentity, V2ReplayDecision, claim_delta_bound, decide_v2_replay,
+    CallIdentity, ClaimDeltaShape, ClaimDigest, ComputedDigest, TraceIdentity, claim_delta_bound,
 };
 
+use super::v2_exec::resolve::VacantSlot;
 pub use super::v2_witness::V2Admitted;
 
 const V2_ADMITTED_CONTRACT_DOMAIN: &[u8] = b"norn.v2.admitted-contract/1\0";
@@ -87,8 +87,7 @@ pub struct WriteLaw {
 
 pub struct V2CommitPlan<'a, H: ?Sized> {
     pub host: &'a H,
-    pub idempotency_key: &'a str,
-    pub recorded: Option<&'a ActionCallRecord>,
+    pub slot: &'a VacantSlot<'a>,
     pub record: &'a ActionCallRecord,
     pub authorize: &'a dyn Fn(&ActionCallRecord) -> Result<(), String>,
     pub summary: &'a IfcSummary,
@@ -108,7 +107,7 @@ pub struct V2CommitPlan<'a, H: ?Sized> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum V2Stop<E> {
     Unwired,
-    Replayed(Box<ActionCallRecord>),
+    Replayed,
     ReplayMismatch,
     DeltaDigestUnbound,
     Unauthorized(String),
@@ -165,64 +164,40 @@ pub(super) fn call_identity(record: &ActionCallRecord) -> CallIdentity<'_> {
     }
 }
 
+pub(super) fn delta_claim<'d>(
+    delta: &ClaimDelta,
+    digest: Option<&'d norn_ir::function::Digest>,
+) -> (ComputedDigest<'d>, ClaimDeltaShape) {
+    let ClaimDelta {
+        consume,
+        produce,
+        pin,
+    } = delta;
+    let computed = match digest {
+        Some(digest) => ComputedDigest::Digest(digest.as_str()),
+        None => ComputedDigest::Unavailable,
+    };
+    let shape = ClaimDeltaShape {
+        consume: consume.len(),
+        produce: produce.len(),
+        pin: pin.len(),
+    };
+    (computed, shape)
+}
+
 impl<H: ?Sized> sealed::Sealed for Checks<'_, '_, H> {}
 
 impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
     type Refusal = V2Stop<H::Error>;
 
     fn replay(&mut self, _snap: Snap<'id>) -> Result<(), Self::Refusal> {
-        let bound = claim_delta_digest(self.plan.delta).ok();
-        let computed = match &bound {
-            Some(digest) => ComputedDigest::Digest(digest.as_str()),
-            None => ComputedDigest::Unavailable,
-        };
-        let ClaimDelta {
-            consume,
-            produce,
-            pin,
-        } = self.plan.delta;
-        let delta = ClaimDeltaShape {
-            consume: consume.len(),
-            produce: produce.len(),
-            pin: pin.len(),
-        };
+        let digest = claim_delta_digest(self.plan.delta).ok();
+        let (computed, shape) = delta_claim(self.plan.delta, digest.as_ref());
         let call = call_identity(self.plan.record);
-        if !claim_delta_bound(call.claim_binding, computed, delta) {
-            return Err(V2Stop::DeltaDigestUnbound);
-        }
-        let digests;
-        let stored = match self.plan.recorded {
-            None => StoredCall::Empty,
-            Some(recorded) => {
-                let digest = |input| {
-                    norn_ir::canonical::canonical_json_exact_of(input)
-                        .map(|bytes| {
-                            norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes)
-                        })
-                        .map_err(|_error| V2Stop::ReplayMismatch)
-                };
-                digests = (digest(&recorded.input)?, digest(&self.plan.record.input)?);
-                StoredCall::Present {
-                    record: recorded,
-                    identity: call_identity(recorded),
-                    effect_kind: recorded.effect_kind(),
-                    payloads: (&digests.0, &digests.1),
-                }
-            }
-        };
-        let request = CallRequest::Named(NamedCall {
-            identity: call,
-            computed,
-            delta,
-            earlier: None,
-        });
-        match decide_v2_replay(&request, stored) {
-            V2ReplayDecision::Fresh => Ok(()),
-            V2ReplayDecision::Replayed(recorded) => {
-                Err(V2Stop::Replayed(Box::new(recorded.clone())))
-            }
-            V2ReplayDecision::ReplayMismatch => Err(V2Stop::ReplayMismatch),
-            V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),
+        if claim_delta_bound(call.claim_binding, computed, shape) {
+            Ok(())
+        } else {
+            Err(V2Stop::DeltaDigestUnbound)
         }
     }
 
@@ -330,28 +305,15 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
         let contract_digest = v2_contract_digest(plan.record, plan.summary, plan.delta)
             .ok()
             .ok_or(V2Stop::DeltaDigestUnbound)?;
-        let publication = Publication::capture(
-            plan.record,
-            plan.idempotency_key,
-            plan.delta,
-            plan.rows,
-            plan.types,
-        )
-        .ok_or(V2Stop::DeltaDigestUnbound)?;
+        let publication =
+            Publication::capture(plan.record, plan.slot, plan.delta, plan.rows, plan.types)
+                .ok_or(V2Stop::DeltaDigestUnbound)?;
         Ok(CertifiedParts {
             publication,
             labels: std::mem::take(&mut self.labels),
             fences: std::mem::take(&mut self.fences),
             contract_digest,
         })
-    }
-}
-
-pub fn decode_v2_replay_slot(state: &FactState) -> Result<Option<ActionCallRecord>, V2Stop<()>> {
-    match super::recorded_call(state) {
-        crate::replay_decision::Recorded::Empty => Ok(None),
-        crate::replay_decision::Recorded::Record(record) => Ok(Some(record)),
-        crate::replay_decision::Recorded::Unreadable => Err(V2Stop::ReplayMismatch),
     }
 }
 
@@ -390,7 +352,7 @@ impl<E> Refusable for V2Stop<E> {
     fn refusal(&self) -> Refusal {
         let (code, category, message) = match self {
             Self::Unwired | Self::Host(_) => ("commit.v2.unwired", RefusalCategory::Internal, ""),
-            Self::Replayed(_) => (
+            Self::Replayed => (
                 "commit.v2.replayed",
                 RefusalCategory::Conflict,
                 "this exact call is already committed",
@@ -544,7 +506,10 @@ mod tests {
         stub::Stub,
         types::{ActionCallRecord, ClaimBinding},
         v2_claims::claim_delta_digest,
-        v2_exec::{V2Policy, observed_laws},
+        v2_exec::{
+            V2Policy, observed_laws,
+            resolve::{CallSlot, attempt},
+        },
         v2_lcwa::{
             LawAdmission::{self, EvidenceMissing, NeedsApproval, Violated},
             SliceCoverage, UnknownPolicy,
@@ -618,27 +583,38 @@ mod tests {
             norn_ir::entity_v2::object::ObjectTypeName("t.Tok".into()),
             None,
         )]);
-        check_v2_commit(&V2CommitPlan {
-            host: &Stub {
-                v2: wired,
-                marked: "",
-            },
-            idempotency_key: &record.turn,
-            recorded,
-            record,
-            authorize,
-            summary: &summary,
-            catalog: &catalog,
-            clearance: &clearance,
-            sinks: &sinks,
-            rows: &rows,
-            links: &links,
-            traced: &BTreeMap::new(),
-            delta: &delta,
-            claim_reads: &[],
-            laws,
-            now_ms: 100,
-            types: crate::KeyScope::Parents(&parents),
+        let host = Stub {
+            v2: wired,
+            marked: "",
+            recorded: recorded.map(|recorded| crate::cell_host::FactState {
+                version: crate::cell_host::FactVersion(1),
+                values: Some(recorded.to_values()),
+            }),
+        };
+        let mut opening = record.clone();
+        opening.claim_binding = ClaimBinding::Delta(claim_delta_digest(&delta).expect("digest"));
+        attempt(|attempt| {
+            let slot = CallSlot::of(&record.action_id, &record.turn)
+                .read(attempt, &host)?
+                .resolve(&host, &opening, &delta)?;
+            check_v2_commit(&V2CommitPlan {
+                host: &host,
+                slot: &slot,
+                record,
+                authorize,
+                summary: &summary,
+                catalog: &catalog,
+                clearance: &clearance,
+                sinks: &sinks,
+                rows: &rows,
+                links: &links,
+                traced: &BTreeMap::new(),
+                delta: &delta,
+                claim_reads: &[],
+                laws,
+                now_ms: 100,
+                types: crate::KeyScope::Parents(&parents),
+            })
         })
     }
     #[test]
@@ -670,14 +646,7 @@ mod tests {
                     true,
                     V2Stop::DeltaDigestUnbound,
                 ),
-                (
-                    true,
-                    Some(&bound),
-                    &bound,
-                    empty,
-                    false,
-                    V2Stop::Replayed(Box::new(bound.clone())),
-                ),
+                (true, Some(&bound), &bound, empty, false, V2Stop::Replayed),
                 (
                     true,
                     Some(&other),
@@ -722,15 +691,43 @@ mod tests {
             let digest = |r| v2_contract_digest(r, &summary(), &delta()).expect("contract digest");
             assert_eq!(admitted.contract_digest(), digest(&bound));
             assert_ne!(admitted.contract_digest(), digest(&other));
-            let slot = crate::cell_host::FactState {
-                version: crate::cell_host::FactVersion(1),
-                values: Some(bound.to_values()),
-            };
-            assert!(matches!(
-                super::super::replay::<E>(&slot, &bound, None, "k"),
-                Ok(Some(super::super::ActionOutcome::Replayed { .. }))
-            ));
         });
+    }
+    #[test]
+    fn a_call_is_published_only_in_its_own_slot_and_with_an_exact_text() {
+        use crate::cell_host::{CellCommit, FactKey, FactMutation, FactVersion, FactWrite};
+        use norn_ir::RuntimeValue;
+        norn_testkit::finite::check_property(
+            1_usize..=norn_ir::canonical::MAX_JSON_NESTING_DEPTH + 4,
+            |levels| {
+                let mut value = RuntimeValue::Null;
+                for _ in 1..levels {
+                    value = RuntimeValue::Array(vec![value]);
+                }
+                let mut bound = record(1, true);
+                bound.input = [("n".to_owned(), value)].into();
+                let written = norn_ir::canonical::canonical_json_exact_of(&bound.input).is_ok();
+                let published = |slot: &str| {
+                    run(true, None, &bound, &[], &allow).is_ok_and(|admitted| {
+                        let commit = CellCommit::<(), (), ()> {
+                            writes: vec![FactWrite {
+                                key: FactKey::new(super::super::ACTION_CALL_TYPE, slot),
+                                expected: FactVersion::ABSENT,
+                                mutation: FactMutation::Put {
+                                    values: bound.to_values(),
+                                },
+                            }],
+                            ..CellCommit::empty()
+                        };
+                        admitted
+                            .check_publication::<_, _, _, E>(&commit, |_| Ok(FactVersion::ABSENT))
+                            .is_ok()
+                    })
+                };
+                assert_eq!(published("t.pay/t1"), written, "{levels}");
+                assert!(!published("t.pay/t2"), "{levels}");
+            },
+        );
     }
     #[test]
     fn treasury_laws_admit_only_fresh_passing_bands_and_still_need_authorization() {

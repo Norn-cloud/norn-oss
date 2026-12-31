@@ -1,22 +1,144 @@
+use std::collections::BTreeSet;
+use std::marker::PhantomData;
+
+use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_core::{Date, Value};
 use norn_ir::v2::claims::ClaimDelta;
+use norn_ir::v2::label::LabelSet;
 use norn_ir::{ObjectTypeName, TraceContext};
 
-use super::types::ActionCallRecord;
-use super::v2_claims::claim_delta_digest;
-use super::v2_commit::replay_core::{
-    CallRequest, ClaimDeltaShape, ComputedDigest, GeneratedCall, NamedCall, ReplaySlot, StoredCall,
-    V2ReplayDecision, classify_replay_slot, decide_v2_replay,
+use super::super::types::{
+    ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord,
+    ActionDenial, ActionOutcome, ActionRefusal,
 };
-use super::v2_commit::{call_identity, trace_identity};
-use crate::cell_host::{FactKey, FactState, JsonObject};
+use super::super::v2_claims::claim_delta_digest;
+use super::super::v2_commit::replay_core::{
+    CallRequest, GeneratedCall, NamedCall, ReplaySlot, StoredCall, V2ReplayDecision,
+    classify_replay_slot, decide_v2_replay,
+};
+use super::super::v2_commit::{V2Stop, call_identity, delta_claim, trace_identity};
+use super::bind::{self, Gate};
+use super::confidential::{self, Opening, OutcomeClearance};
+use super::rules::{ActionDecl, Guard, RefusalDecl, V2Policy};
+use super::{Bound, Refused, authority, denied, stopped};
+use crate::cell_host::{
+    CellHost, CommitError, FactKey, FactMutation, FactState, FactVersion, FactWrite, JsonObject,
+};
 
-pub(super) enum Recorded {
+pub struct Attempt<'id>(PhantomData<&'id ()>);
+
+pub fn attempt<R>(body: impl for<'id> FnOnce(Attempt<'id>) -> R) -> R {
+    body(Attempt(PhantomData))
+}
+
+pub struct CallSlot {
+    action_id: String,
+    key: FactKey,
+}
+
+impl CallSlot {
+    #[must_use]
+    pub fn of(action_id: &str, idempotency_key: &str) -> Self {
+        Self {
+            action_id: action_id.to_owned(),
+            key: FactKey::new(ACTION_CALL_TYPE, format!("{action_id}/{idempotency_key}")),
+        }
+    }
+
+    #[must_use]
+    pub const fn key(&self) -> &FactKey {
+        &self.key
+    }
+
+    fn vacant<'id>(&self, _attempt: Attempt<'id>) -> VacantSlot<'id> {
+        VacantSlot {
+            slot: Self {
+                action_id: self.action_id.clone(),
+                key: self.key.clone(),
+            },
+            attempt: PhantomData,
+        }
+    }
+
+    pub fn read<'id, H: CellHost + ?Sized>(
+        &self,
+        attempt: Attempt<'id>,
+        host: &H,
+    ) -> Result<ReadSlot<'_, 'id>, V2Stop<H::Error>> {
+        let state = host.load(&self.key).map_err(V2Stop::Host)?;
+        if matches!(recorded_call(&state), Recorded::Unreadable) {
+            return Err(V2Stop::ReplayMismatch);
+        }
+        Ok(ReadSlot {
+            slot: self,
+            state,
+            attempt,
+        })
+    }
+}
+
+pub struct ReadSlot<'s, 'id> {
+    slot: &'s CallSlot,
+    state: FactState,
+    attempt: Attempt<'id>,
+}
+
+impl<'id> ReadSlot<'_, 'id> {
+    pub fn resolve<H: CellHost + ?Sized>(
+        self,
+        host: &H,
+        record: &ActionCallRecord,
+        delta: &ClaimDelta,
+    ) -> Result<VacantSlot<'id>, V2Stop<H::Error>> {
+        if !host.supports_v2_commit() {
+            return Err(V2Stop::Unwired);
+        }
+        let asked = Asked::Named {
+            record,
+            delta,
+            earlier: None,
+        };
+        match decide(&self.state, &asked) {
+            V2ReplayDecision::Fresh => Ok(self.slot.vacant(self.attempt)),
+            V2ReplayDecision::Replayed(_) => Err(V2Stop::Replayed),
+            V2ReplayDecision::ReplayMismatch => Err(V2Stop::ReplayMismatch),
+            V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),
+        }
+    }
+}
+
+pub struct VacantSlot<'id> {
+    slot: CallSlot,
+    attempt: PhantomData<&'id ()>,
+}
+
+impl VacantSlot<'_> {
+    pub(in crate::action_commit) const fn key(&self) -> &FactKey {
+        &self.slot.key
+    }
+
+    pub(in crate::action_commit) fn holds(&self, record: &ActionCallRecord) -> bool {
+        self.slot.action_id == record.action_id
+    }
+
+    pub(super) fn publish(&self, record: &ActionCallRecord) -> FactWrite {
+        FactWrite {
+            key: self.slot.key.clone(),
+            expected: FactVersion::ABSENT,
+            mutation: FactMutation::Put {
+                values: record.to_values(),
+            },
+        }
+    }
+}
+
+enum Recorded {
     Empty,
     Unreadable,
     Record(ActionCallRecord),
 }
 
-pub(super) fn recorded_call(state: &FactState) -> Recorded {
+fn recorded_call(state: &FactState) -> Recorded {
     match classify_replay_slot(state.version.0, state.exists()) {
         ReplaySlot::Empty => Recorded::Empty,
         ReplaySlot::Unreadable => Recorded::Unreadable,
@@ -28,8 +150,15 @@ pub(super) fn recorded_call(state: &FactState) -> Recorded {
     }
 }
 
+pub(super) fn holds_the_same_request(state: &FactState, call: &ActionCall<'_>) -> bool {
+    match recorded_call(state) {
+        Recorded::Record(record) => record.actor == call.actor && record.input == call.input,
+        Recorded::Empty | Recorded::Unreadable => false,
+    }
+}
+
 #[derive(Clone, Copy)]
-pub(super) enum Asked<'a> {
+enum Asked<'a> {
     Named {
         record: &'a ActionCallRecord,
         delta: &'a ClaimDelta,
@@ -45,11 +174,26 @@ pub(super) enum Asked<'a> {
     },
 }
 
-impl Asked<'_> {
+impl<'a> Asked<'a> {
     const fn input(&self) -> &JsonObject {
         match self {
             Self::Named { record, .. } => &record.input,
             Self::Generated { input, .. } => input,
+        }
+    }
+
+    fn generated(
+        call: &'a ActionCall<'_>,
+        trigger_type: &'a ObjectTypeName,
+        fixed_trigger: Option<&'a FactKey>,
+    ) -> Self {
+        Self::Generated {
+            action_id: &call.action.action_id,
+            trigger_type,
+            fixed_trigger,
+            actor: &call.actor,
+            trace: call.trace.as_ref(),
+            input: &call.input,
         }
     }
 }
@@ -59,7 +203,7 @@ fn exact_text(input: &JsonObject) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-pub(super) fn decide(state: &FactState, asked: &Asked<'_>) -> V2ReplayDecision<ActionCallRecord> {
+fn decide(state: &FactState, asked: &Asked<'_>) -> V2ReplayDecision<ActionCallRecord> {
     let recorded = recorded_call(state);
     let texts;
     let stored = match &recorded {
@@ -86,17 +230,11 @@ pub(super) fn decide(state: &FactState, asked: &Asked<'_>) -> V2ReplayDecision<A
             earlier,
         } => {
             digest = claim_delta_digest(delta).ok();
+            let (computed, delta) = delta_claim(delta, digest.as_ref());
             CallRequest::Named(NamedCall {
                 identity: call_identity(record),
-                computed: match &digest {
-                    Some(digest) => ComputedDigest::Digest(digest.as_str()),
-                    None => ComputedDigest::Unavailable,
-                },
-                delta: ClaimDeltaShape {
-                    consume: delta.consume.len(),
-                    produce: delta.produce.len(),
-                    pin: delta.pin.len(),
-                },
+                computed,
+                delta,
                 earlier: earlier.map(norn_ir::function::Digest::as_str),
             })
         }
@@ -123,24 +261,350 @@ pub(super) fn decide(state: &FactState, asked: &Asked<'_>) -> V2ReplayDecision<A
     }
 }
 
+fn found<X>(
+    state: &FactState,
+    asked: &Asked<'_>,
+    call: &ActionCall<'_>,
+) -> Result<Option<ActionCallRecord>, Refused<X>> {
+    match decide(state, asked) {
+        V2ReplayDecision::Fresh => Ok(None),
+        V2ReplayDecision::Replayed(record) => Ok(Some(record)),
+        V2ReplayDecision::ReplayMismatch => Err(ActionRefusal::IdempotencyConflict {
+            key: call.idempotency_key.clone(),
+        }),
+        V2ReplayDecision::DeltaDigestUnbound => Err(stopped(V2Stop::DeltaDigestUnbound)),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Caller<'a> {
+    pub(super) slot: &'a CallSlot,
+    pub(super) call: &'a ActionCall<'a>,
+    pub(super) authorizer: &'a dyn ActionAuthorizer,
+    pub(super) decl: &'a ActionDecl,
+    pub(super) opening: Opening<'a>,
+    pub(super) refusals: &'a [RefusalDecl],
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Request<'a> {
+    pub(super) gate: &'a Gate<'a>,
+    pub(super) trigger_row: &'a Bound,
+}
+
+impl Caller<'_> {
+    pub(super) fn authorize_request(
+        &self,
+        request: &Request<'_>,
+        record: &ActionCallRecord,
+    ) -> Result<(), String> {
+        if self.decl.decision_basis.is_some_and(|basis| {
+            !basis.is_count() && basis != norn_ir::v2::decision::DecisionBasis::RecordObservation
+        }) && !record.principal_inputs.as_ref().is_some_and(|inputs| {
+            self.authorizer
+                .verifies_mandate(&self.call.actor, &inputs.values)
+        }) {
+            return Err(String::new());
+        }
+        self.authorize(&record.object, request.gate.acted_on(request.trigger_row))
+            .map_err(|denial| match denial {
+                ActionDenial::Invisible => String::new(),
+                ActionDenial::Forbidden { reason } => reason,
+            })
+    }
+
+    fn authorize_recorded<H: CellHost + ?Sized>(
+        &self,
+        host: &H,
+        record: &ActionCallRecord,
+    ) -> Result<(), Refused<H::Error>> {
+        let state = host
+            .load(&record.object)
+            .map_err(super::super::host_failure)?;
+        self.authorize(&record.object, state.values.as_ref())
+            .map_err(|denial| match denial {
+                ActionDenial::Invisible => ActionRefusal::TargetNotFound,
+                ActionDenial::Forbidden { reason } => ActionRefusal::PermissionDenied { reason },
+            })
+    }
+
+    fn authorize(
+        &self,
+        target: &FactKey,
+        target_values: Option<&JsonObject>,
+    ) -> Result<(), ActionDenial> {
+        self.authorizer.authorize(&ActionAuthzRequest {
+            action: self.call.action,
+            scope: &self.call.scope,
+            actor: &self.call.actor,
+            input: &self.call.input,
+            target,
+            target_values,
+        })
+    }
+
+    fn project<H: CellHost + ?Sized>(
+        &self,
+        host: &H,
+        record: ActionCallRecord,
+        known_version: Option<FactVersion>,
+    ) -> Result<ActionOutcome, Refused<H::Error>> {
+        confidential::project_replay(
+            host,
+            &self.slot.key,
+            ActionOutcome::Replayed { record },
+            self.opening,
+            &confidential::outcome_marking_ids(self.decl),
+            known_version,
+            self.refusals,
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Holding<'a> {
+    pub(super) guards: &'a [Guard],
+    pub(super) inputs: &'a std::collections::BTreeMap<String, Value>,
+    pub(super) today: Date,
+    pub(super) policy: &'a V2Policy,
+    pub(super) labels: &'a LabelCatalog,
+    pub(super) clearance: &'a LabelSet,
+}
+
+pub(super) struct NamedRequest<'a> {
+    pub(super) request: Request<'a>,
+    pub(super) bound: &'a [Bound],
+    pub(super) record: &'a ActionCallRecord,
+    pub(super) delta: &'a ClaimDelta,
+    pub(super) holding: Holding<'a>,
+}
+
+enum Path<'a> {
+    Named {
+        named: NamedRequest<'a>,
+        version: FactVersion,
+    },
+    Generated {
+        gate: &'a Gate<'a>,
+        bound: Vec<Bound>,
+    },
+    NamedRace,
+    GeneratedRace,
+    RefusalRace,
+}
+
+pub(super) struct PendingRepeat<'a> {
+    record: Box<ActionCallRecord>,
+    caller: Caller<'a>,
+    path: Path<'a>,
+}
+
+impl PendingRepeat<'_> {
+    pub(super) fn release<H: CellHost + ?Sized>(
+        self,
+        host: &H,
+    ) -> Result<ActionOutcome, Refused<H::Error>> {
+        let Self {
+            record,
+            caller,
+            path,
+        } = self;
+        let known_version = match path {
+            Path::Named { named, version } => {
+                let holding = named.holding;
+                named.request.gate.admit_created(named.bound)?;
+                caller
+                    .authorize_request(&named.request, named.record)
+                    .map_err(denied)?;
+                authority::still_holds(
+                    host,
+                    (caller.decl, holding.guards),
+                    (named.bound, holding.inputs, holding.today),
+                    (holding.policy, holding.labels, holding.clearance),
+                )?;
+                Some(version)
+            }
+            Path::Generated { gate, bound } => {
+                gate.admit_created(&bound)?;
+                caller.authorize_recorded(host, &record)?;
+                None
+            }
+            Path::GeneratedRace => {
+                caller.authorize_recorded(host, &record)?;
+                None
+            }
+            Path::RefusalRace if caller.opening.asked == OutcomeClearance::Uncleared => {
+                return Ok(ActionOutcome::Replayed { record: *record });
+            }
+            Path::NamedRace | Path::RefusalRace => None,
+        };
+        caller.project(host, *record, known_version)
+    }
+}
+
+pub(super) enum Resolved<'a, 'id> {
+    Vacant(VacantSlot<'id>),
+    Repeat(PendingRepeat<'a>),
+}
+
+pub(super) fn resolve_named<'a, 'id, H: CellHost + ?Sized>(
+    attempt: Attempt<'id>,
+    host: &H,
+    caller: Caller<'a>,
+    named: NamedRequest<'a>,
+) -> Result<Resolved<'a, 'id>, Refused<H::Error>> {
+    let state = host
+        .load(&caller.slot.key)
+        .map_err(super::super::host_failure)?;
+    let earlier = bind::earlier_claims(&state, named.bound, named.delta)?;
+    let asked = Asked::Named {
+        record: named.record,
+        delta: named.delta,
+        earlier: earlier.as_ref(),
+    };
+    Ok(match found(&state, &asked, caller.call)? {
+        None => Resolved::Vacant(caller.slot.vacant(attempt)),
+        Some(record) => Resolved::Repeat(PendingRepeat {
+            record: Box::new(record),
+            caller,
+            path: Path::Named {
+                named,
+                version: state.version,
+            },
+        }),
+    })
+}
+
+pub(super) enum GeneratedSlot<'a, 'id> {
+    Vacant(VacantSlot<'id>, Vec<Option<Bound>>),
+    Repeat(PendingRepeat<'a>),
+}
+
+pub(super) fn resolve_generated<'a, 'id, H: CellHost + ?Sized>(
+    attempt: Attempt<'id>,
+    host: &H,
+    caller: Caller<'a>,
+    gate: &'a Gate<'a>,
+    (trigger_type, trigger): (&ObjectTypeName, usize),
+    slots: Vec<Option<Bound>>,
+) -> Result<GeneratedSlot<'a, 'id>, Refused<H::Error>> {
+    let state = host
+        .load(&caller.slot.key)
+        .map_err(super::super::host_failure)?;
+    let fixed_trigger = slots
+        .get(trigger)
+        .and_then(Option::as_ref)
+        .map(|row| &row.key);
+    let asked = Asked::generated(caller.call, trigger_type, fixed_trigger);
+    Ok(match found(&state, &asked, caller.call)? {
+        None => GeneratedSlot::Vacant(caller.slot.vacant(attempt), slots),
+        Some(record) => GeneratedSlot::Repeat(PendingRepeat {
+            record: Box::new(record),
+            caller,
+            path: Path::Generated {
+                gate,
+                bound: slots.into_iter().flatten().collect(),
+            },
+        }),
+    })
+}
+
+pub(super) enum Attempted<'a> {
+    Named {
+        record: &'a ActionCallRecord,
+        delta: &'a ClaimDelta,
+    },
+    Refusal {
+        record: &'a ActionCallRecord,
+        delta: &'a ClaimDelta,
+    },
+    Generated {
+        trigger_type: &'a ObjectTypeName,
+        fixed_trigger: Option<&'a FactKey>,
+        series_conflict_keys: &'a BTreeSet<FactKey>,
+    },
+}
+
+pub(super) enum LostRace<'a> {
+    Repeat(PendingRepeat<'a>),
+    Retry,
+    Refuse,
+}
+
+pub(super) fn after_refused_commit<'a, H: CellHost + ?Sized>(
+    host: &H,
+    caller: Caller<'a>,
+    attempted: &Attempted<'_>,
+    error: &CommitError<H::Error>,
+) -> Result<LostRace<'a>, Refused<H::Error>> {
+    if !matches!(
+        error,
+        CommitError::Conflict { .. } | CommitError::NotPending { .. }
+    ) {
+        return Ok(LostRace::Refuse);
+    }
+    let raced = host
+        .load(&caller.slot.key)
+        .map_err(super::super::host_failure)?;
+    let (asked, path) = match *attempted {
+        Attempted::Named { record, delta } => (
+            Asked::Named {
+                record,
+                delta,
+                earlier: None,
+            },
+            Path::NamedRace,
+        ),
+        Attempted::Refusal { record, delta } => (
+            Asked::Named {
+                record,
+                delta,
+                earlier: None,
+            },
+            Path::RefusalRace,
+        ),
+        Attempted::Generated {
+            trigger_type,
+            fixed_trigger,
+            ..
+        } => (
+            Asked::generated(caller.call, trigger_type, fixed_trigger),
+            Path::GeneratedRace,
+        ),
+    };
+    if let Some(record) = found(&raced, &asked, caller.call)? {
+        return Ok(LostRace::Repeat(PendingRepeat {
+            record: Box::new(record),
+            caller,
+            path,
+        }));
+    }
+    Ok(match (attempted, error) {
+        (
+            Attempted::Generated {
+                series_conflict_keys,
+                ..
+            },
+            CommitError::Conflict { key, .. },
+        ) if series_conflict_keys.contains(key) => LostRace::Retry,
+        _ => LostRace::Refuse,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use norn_ir::RuntimeValue;
-    use norn_ir::v2::claims::{ClaimDelta, ClaimRef};
     use norn_testkit::assert_hegel;
     use norn_testkit::hegel::{TestCase, generators as gs};
 
-    use super::{Asked, V2ReplayDecision, claim_delta_digest, decide, exact_text};
-    use crate::action_commit::recorded_call;
-    use crate::action_commit::types::{
-        ActionCallRecord, CONFIDENTIAL_REFUSED_EFFECT, ClaimBinding, trace_identity,
-    };
-    use crate::cell_host::{FactKey, FactState, FactVersion, JsonObject};
-    use crate::replay_decision::{
-        GeneratedTarget, Recorded, ReplayDecision, decide_generated_replay, decide_replay,
-    };
+    use norn_ir::ObjectTypeName;
+    use norn_ir::v2::claims::ClaimDelta;
+    use serde_json::json;
+
+    use super::{ActionCallRecord, Asked, CallSlot, V2ReplayDecision, attempt, decide, exact_text};
+    use crate::action_commit::stub::Stub;
+    use crate::action_commit::v2_commit::V2Stop;
+    use crate::cell_host::{FactState, FactVersion, JsonObject};
 
     fn pick<T: Clone + Send + Sync + std::fmt::Debug>(tc: &TestCase, choices: &[T]) -> T {
         tc.draw(gs::sampled_from(choices.to_vec()))
@@ -206,205 +670,6 @@ mod tests {
         (0..count).map(|_| (text(tc), value(tc, depth))).collect()
     }
 
-    fn delta(tc: &TestCase) -> ClaimDelta {
-        let refs = |tc: &TestCase| -> BTreeSet<ClaimRef> {
-            let count = tc.draw(gs::integers::<usize>().max_value(1));
-            (0..count)
-                .map(|_| ClaimRef {
-                    object_type: norn_ir::ObjectTypeName(pick(tc, &["t.A", "t.B"]).to_owned()),
-                    object_id: pick(tc, &["x", "y"]).to_owned(),
-                })
-                .collect()
-        };
-        ClaimDelta {
-            consume: refs(tc),
-            produce: refs(tc),
-            pin: refs(tc),
-        }
-    }
-
-    fn binding(delta: &ClaimDelta) -> ClaimBinding {
-        if *delta == ClaimDelta::default() {
-            ClaimBinding::Unclaimed
-        } else {
-            ClaimBinding::Delta(claim_delta_digest(delta).unwrap())
-        }
-    }
-
-    fn record(tc: &TestCase, delta: &ClaimDelta) -> ActionCallRecord {
-        let mut record: ActionCallRecord = serde_json::from_str(
-            r#"{"actionId":"t.pay","object":{"objectType":"t.A","key":"x"},"input":{},
-            "actor":"one","turn":"turn","transition":"pay","from":"","to":""}"#,
-        )
-        .unwrap();
-        record.input = object(tc, 2);
-        record.claim_binding = binding(delta);
-        record.attribution.effect_kind = Some("v2".to_owned());
-        change(tc, &mut record);
-        record
-    }
-
-    fn change(tc: &TestCase, record: &mut ActionCallRecord) {
-        match tc.draw(gs::integers::<u8>().max_value(16)) {
-            0 => record.action_id = "t.refund".to_owned(),
-            1 => record.object = FactKey::new("t.B", "x"),
-            2 => record.object = FactKey::new("t.A", "y"),
-            3 => record.actor = "two".to_owned(),
-            4 => record.attribution.rule_binding = Some(text(tc)),
-            5 => {
-                record.trace = Some(norn_ir::TraceContext {
-                    trace_id: serde_json::from_value(serde_json::json!(pick(
-                        tc,
-                        &[
-                            "4bf92f3577b34da6a3ce929d0e0e4736",
-                            "0af7651916cd43dd8448eb211c80319c"
-                        ]
-                    )))
-                    .unwrap(),
-                    intent_ref: tc.draw(gs::optional(gs::sampled_from(vec![
-                        "i".to_owned(),
-                        "j".to_owned(),
-                    ]))),
-                    session_digest: tc
-                        .draw(gs::booleans())
-                        .then(|| claim_delta_digest(&delta(tc)).unwrap()),
-                });
-            }
-            6 => record.input = object(tc, 2),
-            7 => record.claim_binding = binding(&delta(tc)),
-            8 => {
-                record.attribution.effect_kind = pick(
-                    tc,
-                    &[
-                        None,
-                        Some("v2".to_owned()),
-                        Some(CONFIDENTIAL_REFUSED_EFFECT.to_owned()),
-                    ],
-                );
-            }
-            9 => record.turn = "later".to_owned(),
-            10 => record.transition = "refused:t.no".to_owned(),
-            11 => record.effective_input = Some(object(tc, 1)),
-            12 => record.from = "open".to_owned(),
-            _ => {}
-        }
-    }
-
-    fn slot(tc: &TestCase, record: &ActionCallRecord) -> FactState {
-        let version = FactVersion(tc.draw(gs::integers::<u64>().max_value(2)));
-        let mut values = record.to_values();
-        match tc.draw(gs::integers::<u8>().max_value(9)) {
-            0 => {
-                return FactState {
-                    version,
-                    values: None,
-                };
-            }
-            1 => return FactState::default(),
-            2 => {
-                values.remove("object");
-            }
-            _ => {}
-        }
-        FactState {
-            version,
-            values: Some(values),
-        }
-    }
-
-    fn agrees(
-        old: &ReplayDecision<&ActionCallRecord>,
-        new: &V2ReplayDecision<ActionCallRecord>,
-    ) -> bool {
-        match (old, new) {
-            (ReplayDecision::Fresh, V2ReplayDecision::Fresh)
-            | (ReplayDecision::Conflict, V2ReplayDecision::ReplayMismatch) => true,
-            (ReplayDecision::Replay(kept), V2ReplayDecision::Replayed(found)) => *kept == found,
-            _ => false,
-        }
-    }
-
-    #[test]
-    fn the_checked_decision_answers_a_named_call_as_before() {
-        assert_hegel(4096, |tc| {
-            let current = delta(&tc);
-            let kept = record(&tc, &current);
-            let state = slot(&tc, &kept);
-            let mut asked = kept.clone();
-            asked.claim_binding = binding(&current);
-            change(&tc, &mut asked);
-            asked.claim_binding = binding(&current);
-            let earlier = tc
-                .draw(gs::booleans())
-                .then(|| claim_delta_digest(&delta(&tc)).unwrap());
-            let stored = recorded_call(&state);
-            let candidate = match &stored {
-                Recorded::Empty => Recorded::Empty,
-                Recorded::Unreadable => Recorded::Unreadable,
-                Recorded::Record(found) => {
-                    Recorded::Record((found, found.call_identity(), found.input == asked.input))
-                }
-            };
-            let old = decide_replay(
-                candidate,
-                &asked.call_identity(),
-                earlier.as_ref().map(norn_ir::function::Digest::as_str),
-            );
-            let new = decide(
-                &state,
-                &Asked::Named {
-                    record: &asked,
-                    delta: &current,
-                    earlier: earlier.as_ref(),
-                },
-            );
-            assert!(agrees(&old, &new), "{kept:?} {asked:?} {new:?}");
-        });
-    }
-
-    #[test]
-    fn the_checked_decision_answers_a_generated_call_as_before() {
-        assert_hegel(4096, |tc| {
-            let kept = record(&tc, &delta(&tc));
-            let state = slot(&tc, &kept);
-            let mut asked = kept.clone();
-            change(&tc, &mut asked);
-            let fixed = tc.draw(gs::booleans()).then(|| asked.object.clone());
-            let stored = recorded_call(&state);
-            let candidate = match &stored {
-                Recorded::Empty => Recorded::Empty,
-                Recorded::Unreadable => Recorded::Unreadable,
-                Recorded::Record(found) => {
-                    Recorded::Record((found, found.generated_call(), found.input == asked.input))
-                }
-            };
-            let old = decide_generated_replay(
-                candidate,
-                &GeneratedTarget {
-                    action: &asked.action_id,
-                    trigger_type: asked.object.object_type.as_str(),
-                    fixed_trigger: fixed
-                        .as_ref()
-                        .map(|key| (key.object_type.as_str(), key.key.as_str())),
-                    actor: &asked.actor,
-                    trace: trace_identity(asked.trace.as_ref()),
-                },
-            );
-            let new = decide(
-                &state,
-                &Asked::Generated {
-                    action_id: &asked.action_id,
-                    trigger_type: &asked.object.object_type,
-                    fixed_trigger: fixed.as_ref(),
-                    actor: &asked.actor,
-                    trace: asked.trace.as_ref(),
-                    input: &asked.input,
-                },
-            );
-            assert!(agrees(&old, &new), "{kept:?} {asked:?} {new:?}");
-        });
-    }
-
     #[test]
     fn equal_inputs_are_exactly_the_inputs_with_equal_text() {
         assert_hegel(8192, |tc| {
@@ -416,6 +681,128 @@ mod tests {
             };
             let (a, b) = (exact_text(&left).unwrap(), exact_text(&right).unwrap());
             assert_eq!(left == right, a == b, "{a} {b}");
+        });
+    }
+
+    #[test]
+    fn a_slot_without_a_readable_record_is_empty_only_before_its_first_use() {
+        assert_hegel(256, |tc| {
+            let version = tc.draw(gs::integers::<u64>().max_value(3));
+            let values = tc.draw(gs::booleans()).then(|| object(&tc, 2));
+            let unused = version == 0 && values.is_none();
+            let host = Stub {
+                v2: true,
+                marked: "",
+                recorded: Some(FactState {
+                    version: FactVersion(version),
+                    values,
+                }),
+            };
+            attempt(|attempt| {
+                let slot = CallSlot::of("t.pay", "turn");
+                match slot.read(attempt, &host) {
+                    Ok(_) => assert!(unused, "{version}"),
+                    Err(stop) => {
+                        assert!(!unused);
+                        assert_eq!(stop, V2Stop::ReplayMismatch);
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn a_repeat_reads_exactly_the_fields_its_form_names() {
+        let digest = |fill: &str| format!("sha256:{}", fill.repeat(64));
+        let trace = |id: &str, intent: &str, session: &str| json!({"traceId": id, "intentRef": intent, "sessionDigest": digest(session)});
+        let kept: JsonObject = serde_json::from_value(json!({
+            "actionId": "t.pay", "actionArtifactId": "t.pay.action", "actionVersion": "1.0.0",
+            "effectKind": "v2", "ruleBinding": "bound", "object": {"objectType": "t.P", "key": "p1"},
+            "input": {"n": 1}, "actor": "a", "turn": "t1", "transition": "pay", "from": "", "to": "",
+            "trace": trace("one", "why", "0")
+        }))
+        .unwrap();
+        let asked = ActionCallRecord::from_values(&kept).unwrap();
+        let object = |ty: &str, key: &str| json!({"objectType": ty, "key": key});
+        let pin = json!([{"entry": "limit", "settingKey": "limit", "effectiveAt": "2026-01-01",
+            "setting": object("t.Setting", "limit"), "version": 1, "digest": digest("1")}]);
+        let principal = json!({"principal": "a", "policyVersion": "1",
+            "subject": object("t.P", "p1"), "values": {"role": "clerk"}});
+        let changes = [
+            ("actionId", json!("t.other"), [false, false, false]),
+            ("actionArtifactId", json!("t.other"), [true, true, true]),
+            ("actionVersion", json!("2.0.0"), [true, true, true]),
+            ("effectKind", json!("fire_transition"), [true, false, false]),
+            ("ruleBinding", json!("other"), [false, true, true]),
+            ("object", object("t.Q", "p1"), [false, false, false]),
+            ("object", object("t.P", "p2"), [false, true, false]),
+            ("input", json!({"n": 2}), [false, false, false]),
+            ("effectiveInput", json!({"n": 2}), [true, true, true]),
+            (
+                "derivedValues",
+                json!([{"field": "n", "value": 2}]),
+                [true, true, true],
+            ),
+            (
+                "preconditionOutcomes",
+                json!([{"expression": "n", "satisfied": true}]),
+                [true, true, true],
+            ),
+            ("parameterPins", pin, [true, true, true]),
+            ("actor", json!("b"), [false, false, false]),
+            ("turn", json!("t2"), [true, true, true]),
+            ("transition", json!("other"), [true, true, true]),
+            ("from", json!("other"), [true, true, true]),
+            ("to", json!("other"), [true, true, true]),
+            ("rowOperations", json!([{"n": 1}]), [true, true, true]),
+            ("trace", trace("two", "why", "0"), [false, false, false]),
+            ("trace", trace("one", "how", "0"), [false, false, false]),
+            ("trace", trace("one", "why", "1"), [false, false, false]),
+            ("trace", json!(null), [false, false, false]),
+            ("principalInputs", principal, [true, true, true]),
+            ("claimDeltaDigest", json!(digest("0")), [false, true, true]),
+        ];
+        let schema: serde_json::Value =
+            serde_json::from_str(ActionCallRecord::schema_json()).unwrap();
+        for field in schema["properties"].as_object().unwrap().keys() {
+            assert!(changes.iter().any(|(name, ..)| name == field), "{field}");
+        }
+        let delta = ClaimDelta::default();
+        let (trigger_type, trigger) = (ObjectTypeName("t.P".to_owned()), asked.object.clone());
+        let generated = |fixed_trigger| Asked::Generated {
+            action_id: &asked.action_id,
+            trigger_type: &trigger_type,
+            fixed_trigger,
+            actor: &asked.actor,
+            trace: asked.trace.as_ref(),
+            input: &asked.input,
+        };
+        let forms = [
+            Asked::Named {
+                record: &asked,
+                delta: &delta,
+                earlier: None,
+            },
+            generated(None),
+            generated(Some(&trigger)),
+        ];
+        norn_testkit::finite::check_property(changes, |(field, value, repeats)| {
+            let mut values = kept.clone();
+            values.insert(field.to_owned(), serde_json::from_value(value).unwrap());
+            let changed = ActionCallRecord::from_values(&values).expect(field);
+            assert_ne!(changed, asked, "{field}");
+            let state = FactState {
+                version: FactVersion(1),
+                values: Some(values),
+            };
+            for (form, repeat) in forms.iter().zip(repeats) {
+                let answer = if repeat {
+                    V2ReplayDecision::Replayed(changed.clone())
+                } else {
+                    V2ReplayDecision::ReplayMismatch
+                };
+                assert!(decide(&state, form) == answer, "{field}");
+            }
         });
     }
 }

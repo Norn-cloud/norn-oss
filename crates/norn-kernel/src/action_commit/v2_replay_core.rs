@@ -389,7 +389,11 @@ verus! {
         }
     }
 
-    spec fn replay_slot_matches(version: u64, has_values: bool, slot: ReplaySlot) -> bool {
+    pub(crate) closed spec fn replay_slot_matches(
+        version: u64,
+        has_values: bool,
+        slot: ReplaySlot,
+    ) -> bool {
         (slot == ReplaySlot::Empty <==> (version == 0 && !has_values))
             && (slot == ReplaySlot::Present <==> (version != 0 && has_values))
             && (slot == ReplaySlot::Unreadable <==> (version != 0 && !has_values

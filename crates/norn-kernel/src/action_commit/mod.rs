@@ -10,8 +10,6 @@ mod receipt;
     reason = "wire codec retained for v2 ActionCallRecord"
 )]
 mod record_codec;
-#[cfg(test)]
-mod resolve;
 mod series;
 mod types;
 pub mod v2_claims;
@@ -29,11 +27,8 @@ mod v2_live;
 pub mod v2_row_laws;
 pub mod v2_witness;
 
-use crate::cell_host::{CellHost, FactState};
+use crate::cell_host::CellHost;
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
-use crate::replay_decision::{
-    Recorded, ReplayDecision, ReplaySlot, classify_replay_slot, decide_replay,
-};
 
 pub use approval::{
     Prepared, PreparedIntent, independent_accountable_people, retained_person_matches,
@@ -115,76 +110,6 @@ fn append_command_events(
 }
 
 #[cfg(test)]
-fn replay_slot_occupied(state: &FactState) -> bool {
-    !matches!(
-        classify_replay_slot(state.version.0, state.exists()),
-        ReplaySlot::Empty
-    )
-}
-
-fn recorded_call(state: &FactState) -> Recorded<ActionCallRecord> {
-    match classify_replay_slot(state.version.0, state.exists()) {
-        ReplaySlot::Empty => Recorded::Empty,
-        ReplaySlot::Unreadable => Recorded::Unreadable,
-        ReplaySlot::Present => state
-            .values
-            .as_ref()
-            .and_then(ActionCallRecord::from_values)
-            .map_or(Recorded::Unreadable, Recorded::Record),
-    }
-}
-
-fn replay<X>(
-    recorded: &FactState,
-    call: &ActionCallRecord,
-    earlier: Option<&norn_ir::function::Digest>,
-    key: &str,
-) -> Result<Option<ActionOutcome>, ActionRefusal<X>> {
-    let stored = recorded_call(recorded);
-    let candidate = match &stored {
-        Recorded::Empty => Recorded::Empty,
-        Recorded::Unreadable => Recorded::Unreadable,
-        Recorded::Record(record) => {
-            Recorded::Record((record, record.call_identity(), record.input == call.input))
-        }
-    };
-    let earlier = earlier.map(norn_ir::function::Digest::as_str);
-    match decide_replay(candidate, &call.call_identity(), earlier) {
-        ReplayDecision::Fresh => Ok(None),
-        ReplayDecision::Replay(record) => Ok(Some(ActionOutcome::Replayed {
-            record: record.clone(),
-        })),
-        ReplayDecision::Conflict => Err(ActionRefusal::IdempotencyConflict {
-            key: key.to_owned(),
-        }),
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn replay_refuses_a_deleted_call_record() {
-    use norn_testkit::hegel::{Hegel, generators as gs};
-    Hegel::new(|tc| {
-        let prior = tc.draw(gs::integers::<u64>().min_value(1));
-        let call: ActionCallRecord = serde_json::from_str(
-            r#"{"actionId":"test.close","object":{"objectType":"test.Item","key":"one"},
-            "input":{},"actor":"operator","turn":"one","transition":"close","from":"open","to":"closed"}"#,
-        )
-        .unwrap();
-        let [deleted, absent] = [prior, 0].map(|version| FactState {
-            version: crate::cell_host::FactVersion(version),
-            values: None,
-        });
-        assert!(replay_slot_occupied(&deleted));
-        assert!(!replay_slot_occupied(&absent));
-        assert!(
-            matches!(replay::<()>(&deleted, &call, None, "key"), Err(ActionRefusal::IdempotencyConflict { key }) if key == "key")
-        );
-    })
-    .run();
-}
-
-#[cfg(test)]
 mod stub {
     use crate::cell_host::{
         CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactState,
@@ -194,10 +119,12 @@ mod stub {
     pub(super) struct Stub {
         pub(super) v2: bool,
         pub(super) marked: &'static str,
+        pub(super) recorded: Option<FactState>,
     }
     pub(super) const NULL: Stub = Stub {
         v2: false,
         marked: "",
+        recorded: None,
     };
     impl CellHost for Stub {
         type Event = ();
@@ -205,7 +132,7 @@ mod stub {
         type Input = ();
         type Error = E;
         fn load(&self, _: &FactKey) -> Result<FactState, E> {
-            Ok(FactState::default())
+            Ok(self.recorded.clone().unwrap_or_default())
         }
         fn supports_v2_commit(&self) -> bool {
             self.v2

@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::posting::AccountingError;
-use norn_ir::v2::claims::BindingMode;
+use norn_ir::v2::claims::{BindingMode, ClaimDelta};
 use norn_ir::v2::closure::UnknownPolicy;
 use norn_ir::v2::label::{IfcSummary, IntegrityLevel, LabelSet};
 use norn_ir::{JsonValue, MarkingId, ObjectTypeName};
 
 use crate::cell_host::{
-    CellCommit, CellHost, CommitError, FactExpectation, FactKey, FactMutation, FactState,
-    FactWrite, JsonObject,
+    CellCommit, CellHost, CommitError, FactExpectation, FactKey, FactMutation, FactWrite,
+    JsonObject,
 };
 use crate::commit::{CanonicalKey, CommitModel};
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
@@ -24,6 +24,9 @@ use super::super::types::{
 use super::super::v2_commit::V2Admitted;
 use super::effects::Clauses;
 use super::lineage;
+use super::resolve::{
+    Attempted, Caller, LostRace, PendingRepeat, VacantSlot, after_refused_commit,
+};
 use super::rules::{ActionDecl, LinkLog, RefusalDecl, Snapshot, V2Policy, View};
 use super::sources::{self, ResultSources};
 use super::{Bound, Refused, invalid, typed, unwired};
@@ -394,8 +397,8 @@ pub(super) struct RefusalCommit<'a> {
     pub(super) bound: &'a [Bound],
     pub(super) written: &'a [&'a Bound],
     pub(super) trigger_row: &'a Bound,
-    pub(super) record_key: &'a FactKey,
-    pub(super) recorded: &'a FactState,
+    pub(super) slot: &'a VacantSlot<'a>,
+    pub(super) delta: &'a ClaimDelta,
     pub(super) record: &'a ActionCallRecord,
     pub(super) snapshot: &'a Snapshot,
     pub(super) log: &'a LinkLog,
@@ -404,14 +407,9 @@ pub(super) struct RefusalCommit<'a> {
 }
 
 pub(super) fn handle_staged_refusal<H>(
-    (host, catalog, call, authorizer): (
-        &mut H,
-        &TypeCatalog<'_>,
-        &ActionCall<'_>,
-        &dyn ActionAuthorizer,
-    ),
+    at: (&mut H, &TypeCatalog<'_>, Caller<'_>),
     ctx: &RefusalCommit<'_>,
-    admitted: (V2Admitted, Opening<'_>, &[RefusalDecl]),
+    admitted: V2Admitted,
     capture: Option<&mut Option<PreparedIntent>>,
     error: Refused<H::Error>,
 ) -> Result<Option<ActionOutcome>, Refused<H::Error>>
@@ -424,13 +422,7 @@ where
     let Some(code) = confidential_refusal_code(&error).map(str::to_owned) else {
         return Err(error);
     };
-    settle_refusal(
-        (host, catalog, call, authorizer),
-        ctx,
-        admitted,
-        capture,
-        (&code, error),
-    )
+    settle_refusal(at, ctx, admitted, capture, (&code, error))
 }
 
 fn refuses_for_good<H: CellHost + ?Sized>(host: &H, error: &CommitError<H::Error>) -> bool {
@@ -482,14 +474,9 @@ fn refuses_for_good<H: CellHost + ?Sized>(host: &H, error: &CommitError<H::Error
 }
 
 pub(super) fn handle_store_refusal<H>(
-    at: (
-        &mut H,
-        &TypeCatalog<'_>,
-        &ActionCall<'_>,
-        &dyn ActionAuthorizer,
-    ),
+    at: (&mut H, &TypeCatalog<'_>, Caller<'_>),
     ctx: &RefusalCommit<'_>,
-    admitted: (V2Admitted, Opening<'_>, &[RefusalDecl]),
+    admitted: V2Admitted,
     error: CommitError<H::Error>,
 ) -> Result<Option<ActionOutcome>, Refused<H::Error>>
 where
@@ -507,14 +494,9 @@ where
 }
 
 fn settle_refusal<H>(
-    (host, catalog, call, authorizer): (
-        &mut H,
-        &TypeCatalog<'_>,
-        &ActionCall<'_>,
-        &dyn ActionAuthorizer,
-    ),
+    (host, catalog, caller): (&mut H, &TypeCatalog<'_>, Caller<'_>),
     ctx: &RefusalCommit<'_>,
-    (pre_admitted, opening, refusals): (V2Admitted, Opening<'_>, &[RefusalDecl]),
+    pre_admitted: V2Admitted,
     capture: Option<&mut Option<PreparedIntent>>,
     (code, error): (&str, Refused<H::Error>),
 ) -> Result<Option<ActionOutcome>, Refused<H::Error>>
@@ -524,49 +506,41 @@ where
     H::Command: From<JsonObject>,
     H::Input: From<JsonObject>,
 {
-    let clearance = opening.asked;
+    let clearance = caller.opening.asked;
     if clearance == OutcomeClearance::Cleared && capture.is_some() {
         return Err(error);
     }
     let committed = commit_confidential_refusal(
-        (&mut *host, catalog, call, authorizer),
+        (&mut *host, catalog, caller),
         ctx,
         pre_admitted,
         capture,
         code,
     )?;
     match committed {
-        None => Ok(None),
-        Some(outcome) if clearance == OutcomeClearance::Uncleared => Ok(Some(outcome)),
-        Some(ActionOutcome::Committed { .. }) => {
-            opening.authorizer.tells_refused_outcome();
+        Settled::Lost(repeat) => repeat.release(&*host).map(Some),
+        Settled::Committed(outcome) if clearance == OutcomeClearance::Uncleared => {
+            Ok(Some(*outcome))
+        }
+        Settled::Committed(_) => {
+            caller.opening.authorizer.tells_refused_outcome();
             Err(error)
         }
-        Some(replayed @ ActionOutcome::Replayed { .. }) => project_replay(
-            &*host,
-            ctx.record_key,
-            replayed,
-            opening,
-            &outcome_marking_ids(ctx.decl),
-            None,
-            refusals,
-        )
-        .map(Some),
     }
 }
 
-fn commit_confidential_refusal<H>(
-    (host, catalog, call, authorizer): (
-        &mut H,
-        &TypeCatalog<'_>,
-        &ActionCall<'_>,
-        &dyn ActionAuthorizer,
-    ),
+enum Settled<'a> {
+    Committed(Box<ActionOutcome>),
+    Lost(PendingRepeat<'a>),
+}
+
+fn commit_confidential_refusal<'a, H>(
+    (host, catalog, caller): (&mut H, &TypeCatalog<'_>, Caller<'a>),
     ctx: &RefusalCommit<'_>,
     mut admitted: V2Admitted,
     capture: Option<&mut Option<PreparedIntent>>,
     refusal_code: &str,
-) -> Result<Option<ActionOutcome>, Refused<H::Error>>
+) -> Result<Settled<'a>, Refused<H::Error>>
 where
     H: CellHost + ?Sized,
     H::Event: From<FactEvent>,
@@ -586,7 +560,7 @@ where
         .map(|w| commit_model.canonical_key(&w.key))
         .collect();
     admitted.drop_written_pin_fences(commit_model, &written_canonical);
-    bind_refusal_intent::<H>(call, ctx, &commit, &admitted, capture)?;
+    bind_refusal_intent::<H>(caller.call, ctx, &commit, &admitted, capture)?;
     let (filtered_summary, targets) =
         filtered_lineage(ctx.decl, ctx.bound, ctx.summary, &written_keys);
     let proof = lineage::proof(
@@ -606,13 +580,13 @@ where
                 .iter()
                 .find(|written| commit_model.canonical_key(&written.key) == target)
                 .map_or(ctx.trigger_row.state.version, |written| written.version);
-            Ok(Some(ActionOutcome::Committed {
+            Ok(Settled::Committed(Box::new(ActionOutcome::Committed {
                 receipt,
                 record,
                 target_version,
-            }))
+            })))
         }
-        Err(error) => classify_refusal_error(host, call, authorizer, ctx, &record, error),
+        Err(error) => classify_refusal_error(host, caller, ctx, &record, error),
     }
 }
 
@@ -636,13 +610,7 @@ fn build_refusal_commit<H: CellHost + ?Sized>(
             });
         }
     }
-    fact_writes.push(FactWrite {
-        key: ctx.record_key.clone(),
-        expected: ctx.recorded.version,
-        mutation: FactMutation::Put {
-            values: record.to_values(),
-        },
-    });
+    fact_writes.push(ctx.slot.publish(record));
     let mut commit = CellCommit::empty();
     commit.writes = fact_writes;
     commit
@@ -668,7 +636,7 @@ fn bind_refusal_intent<H: CellHost + ?Sized>(
         &PreparedCommit {
             target: &ctx.trigger_row.key,
             effective_input: &call.input,
-            record: ctx.record_key,
+            record: ctx.slot.key(),
             parameter_pins: &[],
             consumes: None,
             reads: &intent_reads,
@@ -683,32 +651,20 @@ fn bind_refusal_intent<H: CellHost + ?Sized>(
     )
 }
 
-fn classify_refusal_error<H: CellHost + ?Sized>(
+fn classify_refusal_error<'a, H: CellHost + ?Sized>(
     host: &H,
-    call: &ActionCall<'_>,
-    authorizer: &dyn ActionAuthorizer,
+    caller: Caller<'a>,
     ctx: &RefusalCommit<'_>,
     record: &ActionCallRecord,
-    error: crate::cell_host::CommitError<H::Error>,
-) -> Result<Option<ActionOutcome>, Refused<H::Error>> {
-    match super::super::series::classify_v2_commit_error(
-        host,
-        call,
-        authorizer,
-        (ctx.record_key, record),
-        (
-            false,
-            &ctx.trigger_row.key.object_type,
-            Some(&ctx.trigger_row.key),
-            &BTreeSet::new(),
-        ),
-        &error,
-    )? {
-        super::super::series::V2CommitRetry::Replayed(replayed) => {
-            Ok(Some(ActionOutcome::Replayed { record: *replayed }))
-        }
-        super::super::series::V2CommitRetry::Retry => Ok(None),
-        super::super::series::V2CommitRetry::Refuse => {
+    error: CommitError<H::Error>,
+) -> Result<Settled<'a>, Refused<H::Error>> {
+    let attempted = Attempted::Refusal {
+        record,
+        delta: ctx.delta,
+    };
+    match after_refused_commit(host, caller, &attempted, &error)? {
+        LostRace::Repeat(repeat) => Ok(Settled::Lost(repeat)),
+        LostRace::Retry | LostRace::Refuse => {
             Err(ActionRefusal::Decision(DecisionRefusal::from_commit(error)))
         }
     }

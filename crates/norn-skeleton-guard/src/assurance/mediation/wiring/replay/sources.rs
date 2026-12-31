@@ -60,7 +60,7 @@ fn inputs_match(sig: &syn::Signature, parameters: &str) -> bool {
         .is_ok_and(|wanted| wanted.sig.inputs.iter().eq(sig.inputs.iter()))
 }
 
-fn method<'a>(
+pub(super) fn method<'a>(
     file: &'a File,
     owner: &str,
     trait_name: Option<&str>,
@@ -163,7 +163,7 @@ fn valid_host(file: &File) -> bool {
 }
 
 fn captured_sources(block: &Block) -> bool {
-    let [init, claims, Stmt::Expr(Expr::Call(some), None)] = block.stmts.as_slice() else {
+    let [held, init, claims, Stmt::Expr(Expr::Call(some), None)] = block.stmts.as_slice() else {
         return false;
     };
     let Some(Expr::Call(boxed)) = some.args.first() else {
@@ -173,7 +173,7 @@ fn captured_sources(block: &Block) -> bool {
         return false;
     };
     let mut exits = super::StageProbe::new();
-    exits.visit_block(block);
+    block.stmts.iter().skip(1).for_each(|s| exits.visit_stmt(s));
     let collect = "let sources = rows.values().collect::<BTreeSet<_>>().into_iter()
         .map(|(key, version)| (key.clone(), version.0)).collect();";
     let claim_collect = "let claims = delta.consume.iter()
@@ -181,13 +181,16 @@ fn captured_sources(block: &Block) -> bool {
         .collect::<Option<BTreeSet<String>>>()?;";
     let make_some = syn::parse_str::<Expr>("Some").is_ok_and(|wanted| wanted == *some.func);
     let make_box = syn::parse_str::<Expr>("Box::new").is_ok_and(|wanted| wanted == *boxed.func);
-    let source_field = only(
-        fields
-            .fields
-            .iter()
-            .filter(|f| matches!(&f.member, syn::Member::Named(n) if n == "sources")),
-    );
+    let field = |name: &str| {
+        only(
+            fields
+                .fields
+                .iter()
+                .filter(|f| matches!(&f.member, syn::Member::Named(n) if n == name)),
+        )
+    };
     exits.returns == 0
+        && same_stmt(held, "if !slot.holds(record) { return None; }")
         && same_stmt(init, collect)
         && same_stmt(claims, claim_collect)
         && some.args.len() == 1
@@ -196,7 +199,10 @@ fn captured_sources(block: &Block) -> bool {
         && make_box
         && fields.path.is_ident("Self")
         && fields.rest.is_none()
-        && source_field
+        && field("slot").is_some_and(|f| {
+            syn::parse_str::<Expr>("slot.key().key.clone()").is_ok_and(|wanted| wanted == f.expr)
+        })
+        && field("sources")
             .is_some_and(|f| matches!(&f.expr, Expr::Path(p) if p.path.is_ident("sources")))
 }
 
@@ -246,7 +252,7 @@ fn publication_check(block: &Block) -> bool {
 }
 
 fn valid_publication(file: &File) -> bool {
-    let capture = "record: &ActionCallRecord, idempotency_key: &str, delta: &ClaimDelta,
+    let capture = "record: &ActionCallRecord, slot: &VacantSlot<'_>, delta: &ClaimDelta,
         rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>, types: KeyScope<'_>";
     let check = "&self, commit: &CellCommit<E,C,T>,
         mut version: impl FnMut(&FactKey) -> Result<FactVersion, CommitError<X>>";
@@ -399,6 +405,11 @@ mod tests {
             src,
             &[
                 ("(key.clone(), version.0)", "(key.clone(), 0)"),
+                ("!slot.holds(record)", "false"),
+                (
+                    "slot: slot.key().key.clone(),",
+                    "slot: record.turn.clone(),",
+                ),
                 (
                     "            sources,\n        }))",
                     "            sources: Vec::new(),\n        }))",

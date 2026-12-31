@@ -142,16 +142,16 @@
       "inv_init": "Durable::default is initial. Two rows and four receipts are structural. A zero input marks an empty receipt.",
       "inv_step": "The Spock model checks each submit verdict on every step. Request, before and outcome are edge-local. Two owners, four keys, expected 0..4 inclusive, inputs 1 and 2, seams 0..6 inclusive give 560 actions per state.",
       "casSafe": "commit/mod.rs check_commit uses compare_version for fact reads, both fact mutations and link writes. Only equality continues. A mismatch retains the key and both versions. Host failure retains the original error. The model uses a single write. Lookup ordering, error precedence, canonical key selection and consistency of the host snapshot remain outside the theorem. The benchmark exercises a sample lookup order separately.",
-      "receiptsOnce": "action_commit/mod.rs recorded_call and replay use classify_replay_slot and decide_replay. disposition with replay_result and fresh_iff_vacant binds a matching replay to the exact record and refuses both mismatch and unreadable records. The model encodes owner as object and (expected,input) as input. Production identity comparison, decoding, and caller early return are trusted outside the disposition proof.",
+      "receiptsOnce": "action_commit/resolve.rs recorded_call and decide use classify_replay_slot and decide_v2_replay. decide_replay_spec with only_a_never_used_slot_is_fresh and a_named_call_gets_exactly_the_record_it_repeats binds a matching replay to the exact record and refuses both mismatch and unreadable records. The model encodes owner as object and (expected,input) as input. Field extraction, input text, digest computation, decoding, and what a caller does with the answer are trusted outside the proof.",
       "refusalTransparent": "Verdict and frame check compares replay, conflict, stale and five rollback seams to the complete pre-state. A rollback that writes must produce a counterexample.",
       "atomicity": "Version sum, event count, effect count and commits agree. Seam 6 persists despite lost acknowledgment. Dropping its effect must produce a counterexample. Counters, persistence, rollback and lost acknowledgments are model transitions. No storage refinement or crash durability claim."
     },
     "trust": "Verus frontend, vstd, SMT solver, Rust compilation, Spock encoding and trace replay. checked_next_version has a Verus successor contract in version_check.rs.",
     "nativeReplay": null,
     "sha256": {
-      "crates/norn-kernel/src/commit_versions.rs": "009b0cb810b956dd424678ce9514d95a85f7b30258c38e941e3cc73cef5af974",
-      "crates/norn-kernel/src/replay_decision.rs": "a7d1e99f9dd17f59612b46e5d72782dc7c189a84ff54525137147adaf8ca8b40",
-      "crates/norn-kernel/src/action_commit/mod.rs": "5eb108430a66d959c4d7fbe747d1aeaf2d3a364ac9b38ebb9d41f704ad85f020",
+      "crates/norn-kernel/src/commit_versions.rs": "d846f46de3839252daa00104f3b359a057571cab72319c4658ad9f73b6a516f9",
+      "crates/norn-kernel/src/action_commit/v2_replay_core.rs": "754c6edb3f6224d34a54100a660f459262949d0c2a3309ee37f6e62850359740",
+      "crates/norn-kernel/src/action_commit/resolve.rs": "1a3af96c2214483178562292953c5818b63795c6ba8940036b7454256f518298",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad"
     }
   },
@@ -168,7 +168,7 @@
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
       "crates/norn-kernel/src/action_commit/review.rs": "5b8da4ff56d30ae864d3c713b16d4fd3f027f53343a2891e099d4b3ae2063284",
-      "crates/norn-kernel/src/action_commit/v2_exec.rs": "05c432e84b5bd02e9263c0b87385648c4a0bf226f7c35e104ee7ff7f181aea6d",
+      "crates/norn-kernel/src/action_commit/v2_exec.rs": "e9bb893d44567599478e32d2b6aa4a89066bafba3ee08964ba1766c3775c89bd",
       "crates/norn-api/src/actions/v2/native/review.rs": "e3ee2c0fbc9d4f61a75934e627c5d22ab3f853cabcc9ee4b070201cf20828846",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "formal/spock/hosted_approval.spock": "c7d78bff0fb7ec802f5a8c760537f013da810f50bb91f3be6331bb5fe30621ab"
