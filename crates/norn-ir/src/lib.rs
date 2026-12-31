@@ -32,6 +32,7 @@ pub mod cell_id;
 pub mod data_quality;
 pub mod entitlement;
 pub mod entity_v2;
+pub mod epoch;
 pub mod exact_sum;
 pub mod fact_change;
 pub mod function;
@@ -43,6 +44,7 @@ pub mod jdm;
 pub mod labels;
 pub mod limit_profile;
 pub mod lineage;
+pub mod logical_effect;
 pub mod mapping;
 pub mod marking;
 pub mod marking_wire;
@@ -51,12 +53,14 @@ pub mod membership;
 pub mod metric;
 pub mod osi;
 pub mod pack_binding;
+pub mod page;
 #[allow(
     missing_docs,
     reason = "exact posting wire contract moved unchanged from accounting"
 )]
 pub mod posting;
 pub mod provenance;
+pub mod qualified_ref;
 pub mod quantity_ledger;
 pub mod rounding;
 pub mod rule;
@@ -122,6 +126,11 @@ pub use entity_v2::{
     interface_def_schema, object_type_def_schema, object_type_extension_schema,
     property_type_def_schema,
 };
+pub use epoch::{
+    AuditStatus, AuditUnavailableReason, EpochHeader, EpochHeaderPreimage, EpochTransitionPreimage,
+    EpochTransitionRecord, EvaluatorArtifactPin, MigrationRecord, RecordSignature,
+    SemanticChangeOp, SplitForwardingPreimage, SplitForwardingRecord,
+};
 pub use exact_sum::{Amount, ExactSum};
 pub use fact_change::{
     FACT_CHANGE_MEMBERS, FACT_CHANGE_REQUIRED_MEMBERS, FactChange, FactChangeOp, fact_change_schema,
@@ -142,13 +151,38 @@ pub use lineage::{
     DecisionRef, LineageCommit, LineageInput, LineageLink, LineageObject, LineageObservation,
     LineageTrigger, commit_stable_id, object_stable_id,
 };
+pub use logical_effect::{
+    CanonicalDefinitionPreimage, CommitEnvelopeV2, DOMAIN_COMMIT_ENVELOPE_NEXT,
+    DOMAIN_COMMIT_ENVELOPE_V2, DOMAIN_DECISION_INPUT, DOMAIN_DEFINITION_CONTENT,
+    DOMAIN_EPOCH_HEADER, DOMAIN_EPOCH_TRANSITION, DOMAIN_LOGICAL_EFFECT, DOMAIN_MIGRATION,
+    DOMAIN_RECEIPT_ENVELOPE_V2, DOMAIN_RECEIPT_V2, DOMAIN_SPLIT_FORWARD, DOMAIN_STATE_ROOT,
+    FORBIDDEN_STORAGE_KEYS, FORMAT_TAG, FORMAT_TAG_NEXT, FORMAT_TAG_V14, LogicalConsumedClaim,
+    LogicalDefinitionVersion, LogicalEffectRecord, LogicalFactMutation, LogicalFactOp,
+    LogicalLinkMutation, LogicalLinkOp, LogicalMarkingAssignment, LogicalMarkingOp,
+    LogicalOutboxIntent, LogicalQuantityDelta, LogicalReceiptRef, LogicalStateClaimEntry,
+    LogicalStateDefinition, LogicalStateError, LogicalStateFactEntry, LogicalStateLink,
+    LogicalStateMarkingEntry, LogicalStateOutbox, LogicalStateQuantityEntry, LogicalStateReceipt,
+    LogicalStateSnapshot, LogicalStateTimerEntry, LogicalTimerEffect, LogicalTimerOp,
+    NormalizedLogicalConsumedClaim, NormalizedLogicalEffectRecord, NormalizedLogicalFactMutation,
+    NormalizedLogicalLinkMutation, NormalizedLogicalMarkingAssignment,
+    NormalizedLogicalOutboxIntent, NormalizedLogicalQuantityDelta, NormalizedLogicalTimerEffect,
+    NormalizedReceiptCore, NormalizedReceiptEnvelopeV2, ReceiptEnvelopeV2,
+    canonical_commitment_hex, check_utc_timestamp,
+};
 pub use marking::{MARKING_ID_PATTERN, MarkingId, MarkingIr, MarkingSeverity, MaskPolicy};
 pub use members::{IrVersion01, WholeNumber};
 pub use membership::{MembershipKeepers, MembershipRoot};
 pub use metric::{MetricDefinition, metric_definition_schema, metric_ir_schema};
+pub use page::{
+    PageActionBinding, PageDefinitionRef, PageGroup, PageNode, PageRoot, PageSourceRef,
+    SCREEN_IR_V1_VERSION, page_root_schema,
+};
 pub use provenance::{
     FactRef, InstanceProvenance, MappingVersion, ProvenancedInstance, SourceRecordRef,
     UTC_TIMESTAMP_PATTERN, UtcTimestamp, instance_provenance_schema,
+};
+pub use qualified_ref::{
+    CellIdError, DOMAIN_QUALIFIED_FACT_REF, MAX_CELL_ID_BYTES, NormalizedFactRef, QualifiedFactRef,
 };
 pub use rounding::Rounding;
 pub use rule::{

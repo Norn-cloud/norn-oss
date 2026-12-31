@@ -1,0 +1,514 @@
+{
+  "originCell": {
+    "header": {
+      "epoch": 0,
+      "format": "norn.commit/2",
+      "cellId": "cell-alpha",
+      "prevEpochChainRoot": null,
+      "evaluatorPin": {
+        "evaluatorSha256": "2a38a70058c90bf4302d0c79816df151c5a786ec58f0644940e9df05995c2f40",
+        "abiVersion": "abi/2",
+        "codecVersion": "codec/2",
+        "tzdbVersion": "2026a",
+        "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+        "policyHash": "15d129eb4d87486b520be8d8cede4834ecb4212dd8003612f557d643e30fa876"
+      },
+      "openedAtUtc": "2026-12-29T17:59:00Z",
+      "genesisHash": "1183b616be910b06a3e8f98047dc297074cbdb8cc42a551aa8f0a1759d94b01b"
+    },
+    "commits": [
+      {
+        "envelope": {
+          "format": "norn.commit/2",
+          "cellId": "cell-alpha",
+          "epoch": 0,
+          "generation": 1,
+          "commitSeq": 1,
+          "prevCommitHash": "1183b616be910b06a3e8f98047dc297074cbdb8cc42a551aa8f0a1759d94b01b",
+          "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+          "effectDigest": "a50a633f7f22bce45f5fbb9c9690675d3ed2e33ab30220cc7c3eb1ba5985243a",
+          "stateRoot": "d92286b060e08f9c94ccd1691dd65e578788a541ac1ade8f85f2a78d23991aa8",
+          "receiptDigest": "a1d96990ace0dea39f7713911b3e7bd0202fbea05216c5909bbda66aba3ad9cc",
+          "migrationDigest": null,
+          "changeId": "chg_split_a1",
+          "intentDigest": null,
+          "authorityDigest": null,
+          "traceDigest": null,
+          "decisionInputDigest": null,
+          "recordedAtUtc": "2026-12-29T18:00:00Z"
+        },
+        "effect": {
+          "facts": [
+            {
+              "op": "create",
+              "target": {
+                "objectType": "retail.Order",
+                "key": "ord-100"
+              },
+              "property": null,
+              "value": null,
+              "values": {
+                "status": "open",
+                "total": "100",
+                "currency": "USD",
+                "expedited": false
+              },
+              "lifecycle": null,
+              "transition": null
+            }
+          ],
+          "links": [],
+          "markings": [],
+          "consumedClaims": [],
+          "quantityDeltas": [],
+          "timers": [],
+          "outboxIntents": [],
+          "definitions": [],
+          "receipts": []
+        },
+        "commitHash": "6f7ee6d6386a4f42a8ed1b500823386cc26ee91136bd0acd142d654bc2a59fc4"
+      },
+      {
+        "envelope": {
+          "format": "norn.commit/2",
+          "cellId": "cell-alpha",
+          "epoch": 0,
+          "generation": 1,
+          "commitSeq": 2,
+          "prevCommitHash": "6f7ee6d6386a4f42a8ed1b500823386cc26ee91136bd0acd142d654bc2a59fc4",
+          "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+          "effectDigest": "f0af72b23e5201332e2589052129d754e96a83e4a0b901d166cf32f6ea01213f",
+          "stateRoot": "33cebb064b2ed5b43dffa212d708b5e0ee27247c69b0557ffb47ba39373693fd",
+          "receiptDigest": "3e8d3e4415c97dc69e83e1695c8081281aa8b5904db02ef44ff8b9b12fa8422f",
+          "migrationDigest": null,
+          "changeId": "chg_split_a2",
+          "intentDigest": null,
+          "authorityDigest": null,
+          "traceDigest": null,
+          "decisionInputDigest": null,
+          "recordedAtUtc": "2026-12-29T18:05:00Z"
+        },
+        "effect": {
+          "facts": [
+            {
+              "op": "create",
+              "target": {
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "property": null,
+              "value": null,
+              "values": {
+                "status": "open",
+                "total": "200",
+                "currency": "USD",
+                "expedited": true
+              },
+              "lifecycle": null,
+              "transition": null
+            }
+          ],
+          "links": [
+            {
+              "op": "create",
+              "linkId": "placed_by",
+              "from": {
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "to": {
+                "ownerCell": "cell-crm-02",
+                "objectType": "crm.Customer",
+                "key": "cust-99"
+              }
+            }
+          ],
+          "markings": [
+            {
+              "op": "apply",
+              "target": {
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "property": "total",
+              "markingId": "finance.sensitive"
+            }
+          ],
+          "consumedClaims": [
+            {
+              "target": {
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "claimId": "claim-split-200",
+              "mode": "exclusive"
+            }
+          ],
+          "quantityDeltas": [
+            {
+              "target": {
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "poolId": "inventory.us_east",
+              "property": "reserved_units",
+              "delta": 2,
+              "unit": "each"
+            }
+          ],
+          "timers": [
+            {
+              "op": "schedule",
+              "timerId": "tmr-split-200",
+              "target": {
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "dueAtUtc": "2026-12-31T00:00:00Z",
+              "actionId": "retail.expire_order"
+            }
+          ],
+          "outboxIntents": [],
+          "definitions": [],
+          "receipts": []
+        },
+        "commitHash": "f25cc490a67de322dc81ab59bbe2f49dab37941ace3e52414abbe49b34f2b540"
+      }
+    ],
+    "receipts": [
+      {
+        "envelope": {
+          "format": "norn.commit/2",
+          "receiptId": "rcpt-ord-100",
+          "cellId": "cell-alpha",
+          "epoch": 0,
+          "generation": 1,
+          "commitSeq": 1,
+          "actionId": "retail.create_order",
+          "subject": {
+            "objectType": "retail.Order",
+            "key": "ord-100"
+          },
+          "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+          "effectDigest": "a50a633f7f22bce45f5fbb9c9690675d3ed2e33ab30220cc7c3eb1ba5985243a",
+          "changeId": "chg_split_a1",
+          "intentDigest": null,
+          "authorityDigest": null,
+          "traceDigest": null,
+          "recordedAtUtc": "2026-12-29T18:00:00Z",
+          "commitHash": "6f7ee6d6386a4f42a8ed1b500823386cc26ee91136bd0acd142d654bc2a59fc4"
+        },
+        "receiptHash": "b6b67c9083a1d77f30b77cd02964ac57d4a427453438c31d186de26a674e9d14"
+      },
+      {
+        "envelope": {
+          "format": "norn.commit/2",
+          "receiptId": "rcpt-ord-200",
+          "cellId": "cell-alpha",
+          "epoch": 0,
+          "generation": 1,
+          "commitSeq": 2,
+          "actionId": "retail.create_order",
+          "subject": {
+            "objectType": "retail.Order",
+            "key": "ord-200"
+          },
+          "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+          "effectDigest": "f0af72b23e5201332e2589052129d754e96a83e4a0b901d166cf32f6ea01213f",
+          "changeId": "chg_split_a2",
+          "intentDigest": null,
+          "authorityDigest": null,
+          "traceDigest": null,
+          "recordedAtUtc": "2026-12-29T18:05:00Z",
+          "commitHash": "f25cc490a67de322dc81ab59bbe2f49dab37941ace3e52414abbe49b34f2b540"
+        },
+        "receiptHash": "d1fb59d072f15bedca61a5a1ffbb3e3a93aa7f554b8c702e3cc50292a2bfa26b"
+      }
+    ],
+    "migrations": [],
+    "chainRoot": "f25cc490a67de322dc81ab59bbe2f49dab37941ace3e52414abbe49b34f2b540",
+    "logicalStateRoot": "33cebb064b2ed5b43dffa212d708b5e0ee27247c69b0557ffb47ba39373693fd"
+  },
+  "targetCell": {
+    "header": {
+      "epoch": 0,
+      "format": "norn.commit/2",
+      "cellId": "cell-beta",
+      "prevEpochChainRoot": null,
+      "evaluatorPin": {
+        "evaluatorSha256": "2a38a70058c90bf4302d0c79816df151c5a786ec58f0644940e9df05995c2f40",
+        "abiVersion": "abi/2",
+        "codecVersion": "codec/2",
+        "tzdbVersion": "2026a",
+        "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+        "policyHash": "15d129eb4d87486b520be8d8cede4834ecb4212dd8003612f557d643e30fa876"
+      },
+      "openedAtUtc": "2026-12-29T18:10:00Z",
+      "genesisHash": "6082759a38a3b598589fccadbd8b0db19f2f14da45c7ddebab24010da590a816"
+    },
+    "commits": [
+      {
+        "envelope": {
+          "format": "norn.commit/2",
+          "cellId": "cell-beta",
+          "epoch": 0,
+          "generation": 1,
+          "commitSeq": 1,
+          "prevCommitHash": "6082759a38a3b598589fccadbd8b0db19f2f14da45c7ddebab24010da590a816",
+          "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+          "effectDigest": "56f7931a438ad3dea2e23db7732d51f5640815286b179d78a16b0c06fe9c39b4",
+          "stateRoot": "9795068e88863228996c01a9e08bac522c3e4b9cdea3da74d9afff60b349cce1",
+          "receiptDigest": "0a30b43a3f09bfee11401fdb77cbfc2e1d191c68e3a68a19095662ff726a85a4",
+          "migrationDigest": null,
+          "changeId": "chg_split_b1_import",
+          "intentDigest": null,
+          "authorityDigest": null,
+          "traceDigest": null,
+          "decisionInputDigest": null,
+          "recordedAtUtc": "2026-12-29T18:12:00Z"
+        },
+        "effect": {
+          "facts": [
+            {
+              "op": "create",
+              "target": {
+                "ownerCell": "cell-beta",
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "property": null,
+              "value": null,
+              "values": {
+                "status": "open",
+                "total": "200",
+                "currency": "USD",
+                "expedited": true
+              },
+              "lifecycle": null,
+              "transition": null
+            }
+          ],
+          "links": [
+            {
+              "op": "create",
+              "linkId": "placed_by",
+              "from": {
+                "ownerCell": "cell-beta",
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "to": {
+                "ownerCell": "cell-crm-02",
+                "objectType": "crm.Customer",
+                "key": "cust-99"
+              }
+            }
+          ],
+          "markings": [
+            {
+              "op": "apply",
+              "target": {
+                "ownerCell": "cell-beta",
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "property": "total",
+              "markingId": "finance.sensitive"
+            }
+          ],
+          "consumedClaims": [
+            {
+              "target": {
+                "ownerCell": "cell-beta",
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "claimId": "claim-split-200",
+              "mode": "exclusive"
+            }
+          ],
+          "quantityDeltas": [
+            {
+              "target": {
+                "ownerCell": "cell-beta",
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "poolId": "inventory.us_east",
+              "property": "reserved_units",
+              "delta": 2,
+              "unit": "each"
+            }
+          ],
+          "timers": [
+            {
+              "op": "schedule",
+              "timerId": "tmr-split-200",
+              "target": {
+                "ownerCell": "cell-beta",
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "dueAtUtc": "2026-12-31T00:00:00Z",
+              "actionId": "retail.expire_order"
+            }
+          ],
+          "outboxIntents": [],
+          "definitions": [],
+          "receipts": []
+        },
+        "commitHash": "f46685790c22065f2105e98094b5158582aedf012953096815f7c7bf3f77dab9"
+      },
+      {
+        "envelope": {
+          "format": "norn.commit/2",
+          "cellId": "cell-beta",
+          "epoch": 0,
+          "generation": 1,
+          "commitSeq": 2,
+          "prevCommitHash": "f46685790c22065f2105e98094b5158582aedf012953096815f7c7bf3f77dab9",
+          "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+          "effectDigest": "73df33afa5b5942cf88f9415a715d58dd4b5431f94090b6c76b4d4d459f5c294",
+          "stateRoot": "dcf78ecc7c7cbe619997f489eea3ac4b636474d8e1225a2aa90398adace4e2e1",
+          "receiptDigest": "392ff02dbeedbdb6be36f8892846b1749c106a571e5caf01385075f27f96ae98",
+          "migrationDigest": null,
+          "changeId": "chg_split_b2_ship",
+          "intentDigest": null,
+          "authorityDigest": null,
+          "traceDigest": null,
+          "decisionInputDigest": null,
+          "recordedAtUtc": "2026-12-29T18:15:00Z"
+        },
+        "effect": {
+          "facts": [
+            {
+              "op": "set",
+              "target": {
+                "ownerCell": "cell-beta",
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "property": "status",
+              "value": "shipped",
+              "values": null,
+              "lifecycle": null,
+              "transition": null
+            }
+          ],
+          "links": [
+            {
+              "op": "create",
+              "linkId": "related_order",
+              "from": {
+                "ownerCell": "cell-beta",
+                "objectType": "retail.Order",
+                "key": "ord-200"
+              },
+              "to": {
+                "ownerCell": "cell-alpha",
+                "objectType": "retail.Order",
+                "key": "ord-100"
+              }
+            }
+          ],
+          "markings": [],
+          "consumedClaims": [],
+          "quantityDeltas": [],
+          "timers": [],
+          "outboxIntents": [],
+          "definitions": [],
+          "receipts": []
+        },
+        "commitHash": "e3c5e7b94eb1f42fd3475e1a69766dc3f689109fd40f105acc547ff4703d09ca"
+      }
+    ],
+    "receipts": [
+      {
+        "envelope": {
+          "format": "norn.commit/2",
+          "receiptId": "rcpt-ord-200-import",
+          "cellId": "cell-beta",
+          "epoch": 0,
+          "generation": 1,
+          "commitSeq": 1,
+          "actionId": "retail.import_split_order",
+          "subject": {
+            "objectType": "retail.Order",
+            "key": "ord-200"
+          },
+          "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+          "effectDigest": "56f7931a438ad3dea2e23db7732d51f5640815286b179d78a16b0c06fe9c39b4",
+          "changeId": "chg_split_b1_import",
+          "intentDigest": null,
+          "authorityDigest": null,
+          "traceDigest": null,
+          "recordedAtUtc": "2026-12-29T18:12:00Z",
+          "commitHash": "f46685790c22065f2105e98094b5158582aedf012953096815f7c7bf3f77dab9"
+        },
+        "receiptHash": "f074b492e5fb209c4db42c67f75753f4152ed3281b7388bd7262117726e8ce3e"
+      },
+      {
+        "envelope": {
+          "format": "norn.commit/2",
+          "receiptId": "rcpt-ord-200-post-split",
+          "cellId": "cell-beta",
+          "epoch": 0,
+          "generation": 1,
+          "commitSeq": 2,
+          "actionId": "retail.ship_order",
+          "subject": {
+            "objectType": "retail.Order",
+            "key": "ord-200"
+          },
+          "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+          "effectDigest": "73df33afa5b5942cf88f9415a715d58dd4b5431f94090b6c76b4d4d459f5c294",
+          "changeId": "chg_split_b2_ship",
+          "intentDigest": null,
+          "authorityDigest": null,
+          "traceDigest": null,
+          "recordedAtUtc": "2026-12-29T18:15:00Z",
+          "commitHash": "e3c5e7b94eb1f42fd3475e1a69766dc3f689109fd40f105acc547ff4703d09ca"
+        },
+        "receiptHash": "432a1945ca5e919fff77e7760bba1f0f47c836bce308aa2195c30d4c209e8b8f"
+      }
+    ],
+    "migrations": [],
+    "chainRoot": "e3c5e7b94eb1f42fd3475e1a69766dc3f689109fd40f105acc547ff4703d09ca",
+    "logicalStateRoot": "dcf78ecc7c7cbe619997f489eea3ac4b636474d8e1225a2aa90398adace4e2e1"
+  },
+  "splitForwardings": [
+    {
+      "format": "norn.commit/2",
+      "splitId": "split-ord-200-001",
+      "epoch": 0,
+      "fromCell": "cell-alpha",
+      "toCell": "cell-beta",
+      "objectType": "retail.Order",
+      "key": "ord-200",
+      "cutoverCommitSeq": 2,
+      "cutoverCommitHash": "f25cc490a67de322dc81ab59bbe2f49dab37941ace3e52414abbe49b34f2b540",
+      "preservedOriginRef": {
+        "ownerCell": "cell-alpha",
+        "objectType": "retail.Order",
+        "key": "ord-200"
+      },
+      "forwardedAtUtc": "2026-12-29T18:10:00Z",
+      "signature": {
+        "algorithm": "ed25519-test-hmac",
+        "keyId": "split-key-1",
+        "signatureHex": "784f7b4c73bf88299102528a3427b0084b4fbbdfe9ed9e21837fc7f48b4ca239"
+      }
+    }
+  ],
+  "splitDigests": [
+    "2534d80e4dec01c229ae4833fc770571a7779bcb74c6f41eee34e2abb809b1f2"
+  ],
+  "rawHistoricalReceiptsPreSplit": [
+    "{\"envelope\":{\"actionId\":\"retail.create_order\",\"authorityDigest\":null,\"cellId\":\"cell-alpha\",\"changeId\":\"chg_split_a1\",\"commitHash\":\"6f7ee6d6386a4f42a8ed1b500823386cc26ee91136bd0acd142d654bc2a59fc4\",\"commitSeq\":1,\"effectDigest\":\"a50a633f7f22bce45f5fbb9c9690675d3ed2e33ab30220cc7c3eb1ba5985243a\",\"epoch\":0,\"format\":\"norn.commit/2\",\"generation\":1,\"intentDigest\":null,\"modelHash\":\"9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18\",\"receiptId\":\"rcpt-ord-100\",\"recordedAtUtc\":\"2026-12-29T18:00:00Z\",\"subject\":{\"key\":\"ord-100\",\"objectType\":\"retail.Order\"},\"traceDigest\":null},\"receiptHash\":\"b6b67c9083a1d77f30b77cd02964ac57d4a427453438c31d186de26a674e9d14\"}",
+    "{\"envelope\":{\"actionId\":\"retail.create_order\",\"authorityDigest\":null,\"cellId\":\"cell-alpha\",\"changeId\":\"chg_split_a2\",\"commitHash\":\"f25cc490a67de322dc81ab59bbe2f49dab37941ace3e52414abbe49b34f2b540\",\"commitSeq\":2,\"effectDigest\":\"f0af72b23e5201332e2589052129d754e96a83e4a0b901d166cf32f6ea01213f\",\"epoch\":0,\"format\":\"norn.commit/2\",\"generation\":1,\"intentDigest\":null,\"modelHash\":\"9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18\",\"receiptId\":\"rcpt-ord-200\",\"recordedAtUtc\":\"2026-12-29T18:05:00Z\",\"subject\":{\"key\":\"ord-200\",\"objectType\":\"retail.Order\"},\"traceDigest\":null},\"receiptHash\":\"d1fb59d072f15bedca61a5a1ffbb3e3a93aa7f554b8c702e3cc50292a2bfa26b\"}"
+  ],
+  "rawHistoricalReceiptsPostSplit": [
+    "{\"envelope\":{\"actionId\":\"retail.create_order\",\"authorityDigest\":null,\"cellId\":\"cell-alpha\",\"changeId\":\"chg_split_a1\",\"commitHash\":\"6f7ee6d6386a4f42a8ed1b500823386cc26ee91136bd0acd142d654bc2a59fc4\",\"commitSeq\":1,\"effectDigest\":\"a50a633f7f22bce45f5fbb9c9690675d3ed2e33ab30220cc7c3eb1ba5985243a\",\"epoch\":0,\"format\":\"norn.commit/2\",\"generation\":1,\"intentDigest\":null,\"modelHash\":\"9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18\",\"receiptId\":\"rcpt-ord-100\",\"recordedAtUtc\":\"2026-12-29T18:00:00Z\",\"subject\":{\"key\":\"ord-100\",\"objectType\":\"retail.Order\"},\"traceDigest\":null},\"receiptHash\":\"b6b67c9083a1d77f30b77cd02964ac57d4a427453438c31d186de26a674e9d14\"}",
+    "{\"envelope\":{\"actionId\":\"retail.create_order\",\"authorityDigest\":null,\"cellId\":\"cell-alpha\",\"changeId\":\"chg_split_a2\",\"commitHash\":\"f25cc490a67de322dc81ab59bbe2f49dab37941ace3e52414abbe49b34f2b540\",\"commitSeq\":2,\"effectDigest\":\"f0af72b23e5201332e2589052129d754e96a83e4a0b901d166cf32f6ea01213f\",\"epoch\":0,\"format\":\"norn.commit/2\",\"generation\":1,\"intentDigest\":null,\"modelHash\":\"9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18\",\"receiptId\":\"rcpt-ord-200\",\"recordedAtUtc\":\"2026-12-29T18:05:00Z\",\"subject\":{\"key\":\"ord-200\",\"objectType\":\"retail.Order\"},\"traceDigest\":null},\"receiptHash\":\"d1fb59d072f15bedca61a5a1ffbb3e3a93aa7f554b8c702e3cc50292a2bfa26b\"}"
+  ]
+}

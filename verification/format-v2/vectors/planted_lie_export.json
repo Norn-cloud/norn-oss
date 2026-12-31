@@ -1,0 +1,201 @@
+{
+  "header": {
+    "epoch": 15,
+    "format": "norn.commit/2",
+    "cellId": "cell-audit-01",
+    "prevEpochChainRoot": null,
+    "evaluatorPin": {
+      "evaluatorSha256": "2a38a70058c90bf4302d0c79816df151c5a786ec58f0644940e9df05995c2f40",
+      "abiVersion": "abi/2",
+      "codecVersion": "codec/2",
+      "tzdbVersion": "2026a",
+      "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+      "policyHash": "15d129eb4d87486b520be8d8cede4834ecb4212dd8003612f557d643e30fa876"
+    },
+    "openedAtUtc": "2026-12-29T20:59:00Z",
+    "genesisHash": "7da9629d02b95bf0638e7790178f851ce66beb2c63295cd14088e617771dbcc5"
+  },
+  "commits": [
+    {
+      "envelope": {
+        "format": "norn.commit/2",
+        "cellId": "cell-audit-01",
+        "epoch": 15,
+        "generation": 1,
+        "commitSeq": 1,
+        "prevCommitHash": "7da9629d02b95bf0638e7790178f851ce66beb2c63295cd14088e617771dbcc5",
+        "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+        "effectDigest": "47b61f2e45cec34e39fe1cf1b9695b3970267c321954b4acbb5a19ac2e54ae2f",
+        "stateRoot": "6c0b69ec6db2f74c7025e8306eeaa92e377eec14e534d426ea024c6665dd2c7d",
+        "receiptDigest": null,
+        "migrationDigest": null,
+        "changeId": "chg_audit_1",
+        "intentDigest": null,
+        "authorityDigest": null,
+        "traceDigest": null,
+        "decisionInputDigest": "bddaf8eff65e1935dc3f968db10897a1e64d9f72cc970322ba183c402902b449",
+        "recordedAtUtc": "2026-12-29T21:00:00Z"
+      },
+      "effect": {
+        "facts": [
+          {
+            "op": "create",
+            "target": {
+              "objectType": "retail.Order",
+              "key": "ord-a1"
+            },
+            "property": null,
+            "value": null,
+            "values": {
+              "action": "retail.create_order",
+              "qty": 2,
+              "unitPrice": "50",
+              "currency": "USD",
+              "evaluatorVersion": "v15",
+              "total": "101"
+            },
+            "lifecycle": null,
+            "transition": null
+          }
+        ],
+        "links": [],
+        "markings": [],
+        "consumedClaims": [],
+        "quantityDeltas": [],
+        "timers": [],
+        "outboxIntents": [],
+        "definitions": [],
+        "receipts": []
+      },
+      "commitHash": "aea7f671889f35f98b895efbd4a874cc1e3d0040f2e00ac2fbccab3a3be9918d",
+      "decisionInput": {
+        "action": "retail.create_order",
+        "orderKey": "ord-a1",
+        "qty": 2,
+        "unitPrice": 50
+      }
+    },
+    {
+      "envelope": {
+        "format": "norn.commit/2",
+        "cellId": "cell-audit-01",
+        "epoch": 15,
+        "generation": 1,
+        "commitSeq": 2,
+        "prevCommitHash": "aea7f671889f35f98b895efbd4a874cc1e3d0040f2e00ac2fbccab3a3be9918d",
+        "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+        "effectDigest": "848c8282f4865f40a6536a7c2bb449b33a0a0df746ae6e7ac194aed14f1b3fc5",
+        "stateRoot": "e6a5789739f8cfad64e5d972796a2a8ee194fc9782f93cf65fe646da8accfe21",
+        "receiptDigest": null,
+        "migrationDigest": null,
+        "changeId": "chg_audit_2",
+        "intentDigest": null,
+        "authorityDigest": null,
+        "traceDigest": null,
+        "decisionInputDigest": "a48e89154f2287ac16e1251d5ba21ef0d147ca74aa1165b1974053c1bc480eb0",
+        "recordedAtUtc": "2026-12-29T21:01:00Z"
+      },
+      "effect": {
+        "facts": [
+          {
+            "op": "create",
+            "target": {
+              "objectType": "retail.Order",
+              "key": "ord-a2"
+            },
+            "property": null,
+            "value": null,
+            "values": {
+              "action": "retail.create_order",
+              "qty": 5,
+              "unitPrice": "500",
+              "currency": "USD",
+              "evaluatorVersion": "v15",
+              "total": "999999"
+            },
+            "lifecycle": null,
+            "transition": null
+          }
+        ],
+        "links": [],
+        "markings": [],
+        "consumedClaims": [],
+        "quantityDeltas": [],
+        "timers": [],
+        "outboxIntents": [],
+        "definitions": [],
+        "receipts": []
+      },
+      "commitHash": "e9e54d4bbaeaf18625fc6518182dc34cdf7eac45023e2e5a5cec0b473565b7d1",
+      "decisionInput": {
+        "action": "retail.create_order",
+        "orderKey": "ord-a2",
+        "qty": 5,
+        "unitPrice": 500
+      }
+    },
+    {
+      "envelope": {
+        "format": "norn.commit/2",
+        "cellId": "cell-audit-01",
+        "epoch": 15,
+        "generation": 1,
+        "commitSeq": 3,
+        "prevCommitHash": "e9e54d4bbaeaf18625fc6518182dc34cdf7eac45023e2e5a5cec0b473565b7d1",
+        "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+        "effectDigest": "c4a848a02cba0ebd0404c2c1a54a29e5077102683b3016c04f6740095bd206ee",
+        "stateRoot": "99d1e82420d65024796a970b47c036d697e55fefe2c8bfdf1c37d97b47f33079",
+        "receiptDigest": null,
+        "migrationDigest": null,
+        "changeId": "chg_audit_3",
+        "intentDigest": null,
+        "authorityDigest": null,
+        "traceDigest": null,
+        "decisionInputDigest": "d55292f7a91ee5422912f3ad4dc4dca75f9c324c38a871200359e15e331b240e",
+        "recordedAtUtc": "2026-12-29T21:02:00Z"
+      },
+      "effect": {
+        "facts": [
+          {
+            "op": "create",
+            "target": {
+              "objectType": "retail.Order",
+              "key": "ord-a3"
+            },
+            "property": null,
+            "value": null,
+            "values": {
+              "action": "retail.create_order",
+              "qty": 1,
+              "unitPrice": "100",
+              "currency": "USD",
+              "evaluatorVersion": "v15",
+              "total": "101"
+            },
+            "lifecycle": null,
+            "transition": null
+          }
+        ],
+        "links": [],
+        "markings": [],
+        "consumedClaims": [],
+        "quantityDeltas": [],
+        "timers": [],
+        "outboxIntents": [],
+        "definitions": [],
+        "receipts": []
+      },
+      "commitHash": "499e025bf8c43952dbcf44071324531eace70fd09660ed59c6aaf37c4c4e09a2",
+      "decisionInput": {
+        "action": "retail.create_order",
+        "orderKey": "ord-a3",
+        "qty": 1,
+        "unitPrice": 100
+      }
+    }
+  ],
+  "receipts": [],
+  "migrations": [],
+  "chainRoot": "499e025bf8c43952dbcf44071324531eace70fd09660ed59c6aaf37c4c4e09a2",
+  "logicalStateRoot": "99d1e82420d65024796a970b47c036d697e55fefe2c8bfdf1c37d97b47f33079"
+}

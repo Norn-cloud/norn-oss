@@ -1,0 +1,425 @@
+{
+  "epochs": [
+    {
+      "header": {
+        "epoch": 14,
+        "format": "norn.commit/1",
+        "cellId": "cell-epoch-01",
+        "prevEpochChainRoot": null,
+        "evaluatorPin": {
+          "evaluatorSha256": "255810880f432a0520cd429e6117de9c05f78a3b64c605a549fc93ba55e46cea",
+          "abiVersion": "abi/1",
+          "codecVersion": "codec/1",
+          "tzdbVersion": "2026a",
+          "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+          "policyHash": "15d129eb4d87486b520be8d8cede4834ecb4212dd8003612f557d643e30fa876"
+        },
+        "openedAtUtc": "2026-12-28T09:59:00Z",
+        "genesisHash": "e8f5fc8cd06d375d104299d949b39cb0eb010f1ef7ab01720ae7326bddaf0437"
+      },
+      "commits": [
+        {
+          "envelope": {
+            "format": "norn.commit/1",
+            "cellId": "cell-epoch-01",
+            "epoch": 14,
+            "commitSeq": 1,
+            "prevCommitHash": "e8f5fc8cd06d375d104299d949b39cb0eb010f1ef7ab01720ae7326bddaf0437",
+            "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+            "effectDigest": "f045447fbbaa942933eb1cdebd901dc0daf38c6a53ec6d6e0d712173dd531fd8",
+            "stateRoot": "38a05febdd28da86e4cd3b19dd63deb41a7df544f5e16b021f7c6abe3adfc11d",
+            "decisionInputDigest": "a4d1a69a20fc8d98e8459afdd2acf84390db79452831819fa7115351c6e87aba",
+            "recordedAtUtc": "2026-12-28T10:00:00Z"
+          },
+          "effect": {
+            "facts": [
+              {
+                "op": "create",
+                "target": {
+                  "objectType": "retail.Order",
+                  "key": "ord-legacy-1"
+                },
+                "property": null,
+                "value": null,
+                "values": {
+                  "action": "retail.create_order",
+                  "qty": 4,
+                  "unitPrice": "25",
+                  "currency": "USD",
+                  "evaluatorVersion": "v14",
+                  "total": "100"
+                },
+                "lifecycle": null,
+                "transition": null
+              }
+            ],
+            "links": [],
+            "markings": [],
+            "consumedClaims": [],
+            "quantityDeltas": [],
+            "timers": [],
+            "outboxIntents": [],
+            "definitions": [],
+            "receipts": []
+          },
+          "commitHash": "bf4ed1a5ec105d249524314d895645987a72c022eb3851ea1ed6c086a738c0d0",
+          "decisionInput": {
+            "action": "retail.create_order",
+            "orderKey": "ord-legacy-1",
+            "qty": 4,
+            "unitPrice": 25
+          }
+        }
+      ],
+      "receipts": [],
+      "migrations": [],
+      "chainRoot": "bf4ed1a5ec105d249524314d895645987a72c022eb3851ea1ed6c086a738c0d0",
+      "logicalStateRoot": "38a05febdd28da86e4cd3b19dd63deb41a7df544f5e16b021f7c6abe3adfc11d"
+    },
+    {
+      "header": {
+        "epoch": 15,
+        "format": "norn.commit/2",
+        "cellId": "cell-epoch-01",
+        "prevEpochChainRoot": "bf4ed1a5ec105d249524314d895645987a72c022eb3851ea1ed6c086a738c0d0",
+        "evaluatorPin": {
+          "evaluatorSha256": "2a38a70058c90bf4302d0c79816df151c5a786ec58f0644940e9df05995c2f40",
+          "abiVersion": "abi/2",
+          "codecVersion": "codec/2",
+          "tzdbVersion": "2026a",
+          "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+          "policyHash": "15d129eb4d87486b520be8d8cede4834ecb4212dd8003612f557d643e30fa876"
+        },
+        "openedAtUtc": "2026-12-29T00:00:00Z",
+        "genesisHash": "1ced3b2313ac592f061bb402e9a48447f5aa658b2a6e294c478679598c746968"
+      },
+      "commits": [
+        {
+          "envelope": {
+            "format": "norn.commit/2",
+            "cellId": "cell-epoch-01",
+            "epoch": 15,
+            "generation": 2,
+            "commitSeq": 2,
+            "prevCommitHash": "1ced3b2313ac592f061bb402e9a48447f5aa658b2a6e294c478679598c746968",
+            "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+            "effectDigest": "b87586fe849fbc2babde4a298ca0b4ee2cbd28bb84b42643f8eb542a47deaa24",
+            "stateRoot": "f85db2ef00f5d9c45a1f3dbc6ba3fd07c09c4bbb835ad976043111714e4cf738",
+            "receiptDigest": "8868c160a25cbee786f4d3153939a674f492c3abeac32b4a599f58c9dba3a991",
+            "migrationDigest": null,
+            "changeId": "chg_v15_002",
+            "intentDigest": "c1db9481d2765eddcb4b111743ad7757cf20ae4fe3957c9fb6bbb34fabb5764a",
+            "authorityDigest": "b8ba5480ede85430b77d4a0f929f71c130ef2f5687e8d345b967f1affe0d7d4e",
+            "traceDigest": "4632665b804d98b36069f0107e67547454657ea8f7792513b313f3e35e2e1224",
+            "decisionInputDigest": "783eae5342756a3a2b3b0394de68b27da3b1ef963b14443b88c892ae077fae53",
+            "recordedAtUtc": "2026-12-29T10:00:00Z"
+          },
+          "effect": {
+            "facts": [
+              {
+                "op": "create",
+                "target": {
+                  "objectType": "retail.Order",
+                  "key": "ord-v15-2"
+                },
+                "property": null,
+                "value": null,
+                "values": {
+                  "action": "retail.create_order",
+                  "qty": 4,
+                  "unitPrice": "25",
+                  "currency": "USD",
+                  "evaluatorVersion": "v15",
+                  "total": "101"
+                },
+                "lifecycle": null,
+                "transition": null
+              }
+            ],
+            "links": [],
+            "markings": [],
+            "consumedClaims": [],
+            "quantityDeltas": [],
+            "timers": [],
+            "outboxIntents": [],
+            "definitions": [],
+            "receipts": []
+          },
+          "commitHash": "425f6d59962431f3e9c4bbf8bca90a6e9d0957d59e8cb202688816b96aa5919d",
+          "decisionInput": {
+            "action": "retail.create_order",
+            "orderKey": "ord-v15-2",
+            "qty": 4,
+            "unitPrice": 25
+          }
+        }
+      ],
+      "receipts": [
+        {
+          "envelope": {
+            "format": "norn.commit/2",
+            "receiptId": "rcpt-v15-2",
+            "cellId": "cell-epoch-01",
+            "epoch": 15,
+            "generation": 2,
+            "commitSeq": 2,
+            "actionId": "retail.create_order",
+            "subject": {
+              "objectType": "retail.Order",
+              "key": "ord-v15-2"
+            },
+            "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+            "effectDigest": "b87586fe849fbc2babde4a298ca0b4ee2cbd28bb84b42643f8eb542a47deaa24",
+            "changeId": "chg_v15_002",
+            "intentDigest": "c1db9481d2765eddcb4b111743ad7757cf20ae4fe3957c9fb6bbb34fabb5764a",
+            "authorityDigest": "b8ba5480ede85430b77d4a0f929f71c130ef2f5687e8d345b967f1affe0d7d4e",
+            "traceDigest": "4632665b804d98b36069f0107e67547454657ea8f7792513b313f3e35e2e1224",
+            "recordedAtUtc": "2026-12-29T10:00:00Z",
+            "commitHash": "425f6d59962431f3e9c4bbf8bca90a6e9d0957d59e8cb202688816b96aa5919d"
+          },
+          "receiptHash": "75647a1440d85dde855faed4c517f2cf15854bfd210c89276312294d40d565ed"
+        }
+      ],
+      "migrations": [],
+      "chainRoot": "425f6d59962431f3e9c4bbf8bca90a6e9d0957d59e8cb202688816b96aa5919d",
+      "logicalStateRoot": "f85db2ef00f5d9c45a1f3dbc6ba3fd07c09c4bbb835ad976043111714e4cf738"
+    },
+    {
+      "header": {
+        "epoch": 16,
+        "format": "norn.commit/3-next",
+        "cellId": "cell-epoch-01",
+        "prevEpochChainRoot": "425f6d59962431f3e9c4bbf8bca90a6e9d0957d59e8cb202688816b96aa5919d",
+        "evaluatorPin": {
+          "evaluatorSha256": "ef78fcf7402090247e4554d411a0fe7a3a47db90b3d1a4420767d9299cc94f06",
+          "abiVersion": "abi/3",
+          "codecVersion": "codec/3",
+          "tzdbVersion": "2026a",
+          "modelHash": "ff958f7a695a9a4946cbc0e14c7d6d1ab7718843745af41226e69c7bb88e2426",
+          "policyHash": "15d129eb4d87486b520be8d8cede4834ecb4212dd8003612f557d643e30fa876"
+        },
+        "openedAtUtc": "2026-12-30T00:00:00Z",
+        "genesisHash": "954248252d7364e2380384edbc043963d44470688e098f7550935553f90afc2b"
+      },
+      "commits": [
+        {
+          "envelope": {
+            "format": "norn.commit/3-next",
+            "cellId": "cell-epoch-01",
+            "epoch": 16,
+            "generation": 3,
+            "commitSeq": 3,
+            "prevCommitHash": "954248252d7364e2380384edbc043963d44470688e098f7550935553f90afc2b",
+            "modelHash": "ff958f7a695a9a4946cbc0e14c7d6d1ab7718843745af41226e69c7bb88e2426",
+            "effectDigest": "b0d00cca1457eda1a9fd9cbad05eb31879f5bdcd8735aaffd9b4b59316a0e8ba",
+            "stateRoot": "75ef304a32d13e83dd277bd30b59a86234f9787098dde2d65a3ef9c3c2cf2db9",
+            "receiptDigest": "4d32357f364c7b2a2ab9daf5e65b249407e652888e55aca6620328ea46329739",
+            "migrationDigest": null,
+            "changeId": "chg_v16_003",
+            "intentDigest": "0ab166e90ada42847bf19d5f7e098efb505a5e4d26ee678041c6985096894c04",
+            "authorityDigest": "b8b801a92027480c65b26c3e884e53e2843997986d3b086d3f60a6ccb9524338",
+            "traceDigest": "124b93cd596ea4a731c38fc88dfef7f043f0682a78dab64413cf32379e6ee301",
+            "decisionInputDigest": "10463eddf2e5c1e6f09eaad6db777e73cad2a5a5244a3d9797941ff06af8155c",
+            "recordedAtUtc": "2026-12-30T10:00:00Z"
+          },
+          "effect": {
+            "facts": [
+              {
+                "op": "create",
+                "target": {
+                  "objectType": "retail.Order",
+                  "key": "ord-v16-3"
+                },
+                "property": null,
+                "value": null,
+                "values": {
+                  "action": "retail.create_order",
+                  "qty": 4,
+                  "unitPrice": "25",
+                  "currency": "USD",
+                  "evaluatorVersion": "v16",
+                  "total": "102.5"
+                },
+                "lifecycle": null,
+                "transition": null
+              }
+            ],
+            "links": [],
+            "markings": [],
+            "consumedClaims": [],
+            "quantityDeltas": [],
+            "timers": [],
+            "outboxIntents": [],
+            "definitions": [],
+            "receipts": []
+          },
+          "commitHash": "bd99f0d7c5611b0ff7c43566f2c02cca2374c146d267f1be43eeab9fded2a7c8",
+          "decisionInput": {
+            "action": "retail.create_order",
+            "orderKey": "ord-v16-3",
+            "qty": 4,
+            "unitPrice": 25
+          }
+        }
+      ],
+      "receipts": [
+        {
+          "envelope": {
+            "format": "norn.commit/3-next",
+            "receiptId": "rcpt-v16-3",
+            "cellId": "cell-epoch-01",
+            "epoch": 16,
+            "generation": 3,
+            "commitSeq": 3,
+            "actionId": "retail.create_order",
+            "subject": {
+              "objectType": "retail.Order",
+              "key": "ord-v16-3"
+            },
+            "modelHash": "ff958f7a695a9a4946cbc0e14c7d6d1ab7718843745af41226e69c7bb88e2426",
+            "effectDigest": "b0d00cca1457eda1a9fd9cbad05eb31879f5bdcd8735aaffd9b4b59316a0e8ba",
+            "changeId": "chg_v16_003",
+            "intentDigest": "0ab166e90ada42847bf19d5f7e098efb505a5e4d26ee678041c6985096894c04",
+            "authorityDigest": "b8b801a92027480c65b26c3e884e53e2843997986d3b086d3f60a6ccb9524338",
+            "traceDigest": "124b93cd596ea4a731c38fc88dfef7f043f0682a78dab64413cf32379e6ee301",
+            "recordedAtUtc": "2026-12-30T10:00:00Z",
+            "commitHash": "bd99f0d7c5611b0ff7c43566f2c02cca2374c146d267f1be43eeab9fded2a7c8"
+          },
+          "receiptHash": "31b6ea8b42adf6e0b2087cd2b6a81d034368c7c88f8dcb0f57fef63464772d87"
+        }
+      ],
+      "migrations": [],
+      "chainRoot": "bd99f0d7c5611b0ff7c43566f2c02cca2374c146d267f1be43eeab9fded2a7c8",
+      "logicalStateRoot": "75ef304a32d13e83dd277bd30b59a86234f9787098dde2d65a3ef9c3c2cf2db9"
+    }
+  ],
+  "transitions": [
+    {
+      "format": "norn.commit/2",
+      "cellId": "cell-epoch-01",
+      "fromEpoch": 14,
+      "toEpoch": 15,
+      "oldFormat": "norn.commit/1",
+      "newFormat": "norn.commit/2",
+      "oldChainRoot": "bf4ed1a5ec105d249524314d895645987a72c022eb3851ea1ed6c086a738c0d0",
+      "newEpochGenesis": "1ced3b2313ac592f061bb402e9a48447f5aa658b2a6e294c478679598c746968",
+      "logicalStateRoot": "38a05febdd28da86e4cd3b19dd63deb41a7df544f5e16b021f7c6abe3adfc11d",
+      "checkpointStateRoot": "38a05febdd28da86e4cd3b19dd63deb41a7df544f5e16b021f7c6abe3adfc11d",
+      "newEvaluatorPin": {
+        "evaluatorSha256": "2a38a70058c90bf4302d0c79816df151c5a786ec58f0644940e9df05995c2f40",
+        "abiVersion": "abi/2",
+        "codecVersion": "codec/2",
+        "tzdbVersion": "2026a",
+        "modelHash": "9343d1814dc8dffd6f34a4b17978581ea3378198b3ca8de9c4f95302c1a74c18",
+        "policyHash": "15d129eb4d87486b520be8d8cede4834ecb4212dd8003612f557d643e30fa876"
+      },
+      "transitionedAtUtc": "2026-12-29T00:00:00Z",
+      "signature": {
+        "algorithm": "ed25519-test-hmac",
+        "keyId": "epoch-key-1",
+        "signatureHex": "be5bb63ca6360f80f5ed680b135d888f6e11ff07b65460dca37bc1faccf40ae4"
+      }
+    },
+    {
+      "format": "norn.commit/3-next",
+      "cellId": "cell-epoch-01",
+      "fromEpoch": 15,
+      "toEpoch": 16,
+      "oldFormat": "norn.commit/2",
+      "newFormat": "norn.commit/3-next",
+      "oldChainRoot": "425f6d59962431f3e9c4bbf8bca90a6e9d0957d59e8cb202688816b96aa5919d",
+      "newEpochGenesis": "954248252d7364e2380384edbc043963d44470688e098f7550935553f90afc2b",
+      "logicalStateRoot": "f85db2ef00f5d9c45a1f3dbc6ba3fd07c09c4bbb835ad976043111714e4cf738",
+      "checkpointStateRoot": "f85db2ef00f5d9c45a1f3dbc6ba3fd07c09c4bbb835ad976043111714e4cf738",
+      "newEvaluatorPin": {
+        "evaluatorSha256": "ef78fcf7402090247e4554d411a0fe7a3a47db90b3d1a4420767d9299cc94f06",
+        "abiVersion": "abi/3",
+        "codecVersion": "codec/3",
+        "tzdbVersion": "2026a",
+        "modelHash": "ff958f7a695a9a4946cbc0e14c7d6d1ab7718843745af41226e69c7bb88e2426",
+        "policyHash": "15d129eb4d87486b520be8d8cede4834ecb4212dd8003612f557d643e30fa876"
+      },
+      "transitionedAtUtc": "2026-12-30T00:00:00Z",
+      "signature": {
+        "algorithm": "ed25519-test-hmac",
+        "keyId": "epoch-key-1",
+        "signatureHex": "ce1c777c4941b8bc58bc8925f065d1cafc66ccf4e19ba1fe8cc999d919e8efb6"
+      }
+    }
+  ],
+  "transitionDigests": [
+    "17f48fec7b5b10c3566d28247a13890d4d44a0c28854e7334a3f4a4d520e4acb",
+    "87af46c60b441338ed8c1b6c131e614382e7a288dea21a0aab5b350ba1c52b08"
+  ],
+  "checkpointSnapshots": {
+    "afterEpoch14": {
+      "facts": [
+        {
+          "target": {
+            "ownerCell": "cell-epoch-01",
+            "objectType": "retail.Order",
+            "key": "ord-legacy-1"
+          },
+          "values": {
+            "action": "retail.create_order",
+            "qty": 4,
+            "unitPrice": "25",
+            "currency": "USD",
+            "evaluatorVersion": "v14",
+            "total": "100"
+          }
+        }
+      ],
+      "links": [],
+      "markings": [],
+      "consumedClaims": [],
+      "quantities": [],
+      "timers": [],
+      "outboxIntents": {},
+      "definitions": {},
+      "receipts": {}
+    },
+    "afterEpoch15": {
+      "facts": [
+        {
+          "target": {
+            "ownerCell": "cell-epoch-01",
+            "objectType": "retail.Order",
+            "key": "ord-legacy-1"
+          },
+          "values": {
+            "action": "retail.create_order",
+            "qty": 4,
+            "unitPrice": "25",
+            "currency": "USD",
+            "evaluatorVersion": "v14",
+            "total": "100"
+          }
+        },
+        {
+          "target": {
+            "ownerCell": "cell-epoch-01",
+            "objectType": "retail.Order",
+            "key": "ord-v15-2"
+          },
+          "values": {
+            "action": "retail.create_order",
+            "qty": 4,
+            "unitPrice": "25",
+            "currency": "USD",
+            "evaluatorVersion": "v15",
+            "total": "101"
+          }
+        }
+      ],
+      "links": [],
+      "markings": [],
+      "consumedClaims": [],
+      "quantities": [],
+      "timers": [],
+      "outboxIntents": {},
+      "definitions": {},
+      "receipts": {}
+    }
+  }
+}

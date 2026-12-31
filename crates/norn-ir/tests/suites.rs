@@ -8,6 +8,8 @@
 
 #[path = "artifact_governance.rs"]
 mod artifact_governance;
+#[path = "format_v2_vectors.rs"]
+mod format_v2_vectors;
 #[path = "limit_profile.rs"]
 mod limit_profile;
 #[path = "membership.rs"]
