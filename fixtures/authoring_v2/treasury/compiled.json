@@ -340,17 +340,7 @@
         ],
         "result": 2
       },
-      "params": [
-        {
-          "name": "counted",
-          "ty": {
-            "hi": "1000000.00",
-            "kind": "decimal",
-            "lo": "0",
-            "scale": 2
-          }
-        }
-      ]
+      "params": []
     },
     "treasury.reconcile_count.refuse.variance_out_of_band": {
       "body": {
@@ -1140,17 +1130,7 @@
         ],
         "result": 0
       },
-      "params": [
-        {
-          "name": "counted",
-          "ty": {
-            "hi": "1000000.00",
-            "kind": "decimal",
-            "lo": "0",
-            "scale": 2
-          }
-        }
-      ]
+      "params": []
     }
   },
   "definitions": [
@@ -1516,14 +1496,7 @@
               "output": {
                 "kind": "bool"
               },
-              "params": {
-                "counted": {
-                  "hi": "1000000.00",
-                  "kind": "decimal",
-                  "lo": "0",
-                  "scale": 2
-                }
-              },
+              "params": {},
               "program": {
                 "body": {
                   "lets": [
@@ -1576,17 +1549,7 @@
                   ],
                   "result": 2
                 },
-                "params": [
-                  {
-                    "name": "counted",
-                    "ty": {
-                      "hi": "1000000.00",
-                      "kind": "decimal",
-                      "lo": "0",
-                      "scale": 2
-                    }
-                  }
-                ]
+                "params": []
               },
               "ruleId": "treasury.reconcile_count.refuse.shift_not_counting",
               "ruleVersion": "3",
@@ -1595,16 +1558,6 @@
                   "key": "triggerObject",
                   "name": "shift",
                   "objectType": "treasury.CashShift"
-                },
-                {
-                  "key": {
-                    "link": {
-                      "from": "shift",
-                      "link": "drawer"
-                    }
-                  },
-                  "name": "drawer",
-                  "objectType": "treasury.CashDrawer"
                 }
               ]
             }
@@ -2219,24 +2172,7 @@
                 ]
               },
               "ruleId": "treasury.reconcile_count.write.count.counted",
-              "ruleVersion": "3",
-              "slice": [
-                {
-                  "key": "triggerObject",
-                  "name": "shift",
-                  "objectType": "treasury.CashShift"
-                },
-                {
-                  "key": {
-                    "link": {
-                      "from": "shift",
-                      "link": "drawer"
-                    }
-                  },
-                  "name": "drawer",
-                  "objectType": "treasury.CashDrawer"
-                }
-              ]
+              "ruleVersion": "3"
             }
           },
           {
@@ -2611,14 +2547,7 @@
                   "open"
                 ]
               },
-              "params": {
-                "counted": {
-                  "hi": "1000000.00",
-                  "kind": "decimal",
-                  "lo": "0",
-                  "scale": 2
-                }
-              },
+              "params": {},
               "program": {
                 "body": {
                   "lets": [
@@ -2641,37 +2570,10 @@
                   ],
                   "result": 0
                 },
-                "params": [
-                  {
-                    "name": "counted",
-                    "ty": {
-                      "hi": "1000000.00",
-                      "kind": "decimal",
-                      "lo": "0",
-                      "scale": 2
-                    }
-                  }
-                ]
+                "params": []
               },
               "ruleId": "treasury.reconcile_count.write.shift.status",
-              "ruleVersion": "3",
-              "slice": [
-                {
-                  "key": "triggerObject",
-                  "name": "shift",
-                  "objectType": "treasury.CashShift"
-                },
-                {
-                  "key": {
-                    "link": {
-                      "from": "shift",
-                      "link": "drawer"
-                    }
-                  },
-                  "name": "drawer",
-                  "objectType": "treasury.CashDrawer"
-                }
-              ]
+              "ruleVersion": "3"
             }
           }
         ]
@@ -2902,14 +2804,7 @@
                 "params": []
               },
               "ruleId": "treasury.begin_count.write.shift.status",
-              "ruleVersion": "3",
-              "slice": [
-                {
-                  "key": "triggerObject",
-                  "name": "shift",
-                  "objectType": "treasury.CashShift"
-                }
-              ]
+              "ruleVersion": "3"
             }
           }
         ]
