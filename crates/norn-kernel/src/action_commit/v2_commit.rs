@@ -30,11 +30,11 @@ mod publication;
 pub(super) use publication::Publication;
 
 #[path = "v2_replay_core.rs"]
-mod replay_core;
+pub(super) mod replay_core;
 
 use replay_core::{
-    CallIdentity, ClaimDeltaShape, ClaimDigest, ComputedDigest, StoredCall, TraceIdentity,
-    V2ReplayDecision, claim_delta_bound, decide_v2_replay,
+    CallIdentity, CallRequest, ClaimDeltaShape, ClaimDigest, ComputedDigest, NamedCall, StoredCall,
+    TraceIdentity, V2ReplayDecision, claim_delta_bound, decide_v2_replay,
 };
 
 pub use super::v2_witness::V2Admitted;
@@ -134,7 +134,22 @@ struct Checks<'p, 'a, H: ?Sized> {
     fences: Vec<ClaimFence>,
 }
 
-fn call_identity(record: &ActionCallRecord) -> CallIdentity<'_> {
+pub(super) fn trace_identity(trace: &norn_ir::TraceContext) -> TraceIdentity<'_> {
+    let norn_ir::TraceContext {
+        trace_id,
+        intent_ref,
+        session_digest,
+    } = trace;
+    TraceIdentity {
+        trace_id: trace_id.as_str(),
+        intent_ref: intent_ref.as_deref(),
+        session_digest: session_digest
+            .as_ref()
+            .map(norn_ir::function::Digest::as_str),
+    }
+}
+
+pub(super) fn call_identity(record: &ActionCallRecord) -> CallIdentity<'_> {
     let FactKey { object_type, key } = &record.object;
     CallIdentity {
         action_id: record.action_id.as_str(),
@@ -142,20 +157,7 @@ fn call_identity(record: &ActionCallRecord) -> CallIdentity<'_> {
         object_key: key.as_str(),
         actor: record.actor.as_str(),
         rule_binding: record.attribution.rule_binding.as_deref(),
-        trace: record.trace.as_ref().map(|trace| {
-            let norn_ir::TraceContext {
-                trace_id,
-                intent_ref,
-                session_digest,
-            } = trace;
-            TraceIdentity {
-                trace_id: trace_id.as_str(),
-                intent_ref: intent_ref.as_deref(),
-                session_digest: session_digest
-                    .as_ref()
-                    .map(norn_ir::function::Digest::as_str),
-            }
-        }),
+        trace: record.trace.as_ref().map(trace_identity),
         claim_binding: match &record.claim_binding {
             ClaimBinding::Unclaimed => ClaimDigest::Unclaimed,
             ClaimBinding::Delta(digest) => ClaimDigest::Digest(digest.as_str()),
@@ -203,11 +205,18 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
                 StoredCall::Present {
                     record: recorded,
                     identity: call_identity(recorded),
+                    effect_kind: recorded.effect_kind(),
                     payloads: (&digests.0, &digests.1),
                 }
             }
         };
-        match decide_v2_replay(&call, computed, delta, stored) {
+        let request = CallRequest::Named(NamedCall {
+            identity: call,
+            computed,
+            delta,
+            earlier: None,
+        });
+        match decide_v2_replay(&request, stored) {
             V2ReplayDecision::Fresh => Ok(()),
             V2ReplayDecision::Replayed(recorded) => {
                 Err(V2Stop::Replayed(Box::new(recorded.clone())))

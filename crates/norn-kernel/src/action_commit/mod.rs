@@ -10,6 +10,8 @@ mod receipt;
     reason = "wire codec retained for v2 ActionCallRecord"
 )]
 mod record_codec;
+#[cfg(test)]
+mod resolve;
 mod series;
 mod types;
 pub mod v2_claims;

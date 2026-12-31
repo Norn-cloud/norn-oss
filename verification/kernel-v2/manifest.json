@@ -149,9 +149,9 @@
     "trust": "Verus frontend, vstd, SMT solver, Rust compilation, Spock encoding and trace replay. checked_next_version has a Verus successor contract in version_check.rs.",
     "nativeReplay": null,
     "sha256": {
-      "crates/norn-kernel/src/commit_versions.rs": "d846f46de3839252daa00104f3b359a057571cab72319c4658ad9f73b6a516f9",
+      "crates/norn-kernel/src/commit_versions.rs": "009b0cb810b956dd424678ce9514d95a85f7b30258c38e941e3cc73cef5af974",
       "crates/norn-kernel/src/replay_decision.rs": "a7d1e99f9dd17f59612b46e5d72782dc7c189a84ff54525137147adaf8ca8b40",
-      "crates/norn-kernel/src/action_commit/mod.rs": "0cb99dd35b0618b516b44ac37f902fed3c5228d2f7f3f2959cfe5ade58d28690",
+      "crates/norn-kernel/src/action_commit/mod.rs": "5eb108430a66d959c4d7fbe747d1aeaf2d3a364ac9b38ebb9d41f704ad85f020",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad"
     }
   },
