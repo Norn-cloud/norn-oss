@@ -185,7 +185,6 @@ struct State {
     early: Option<Early>,
     owes_turn: bool,
     owes_extra: bool,
-    crashed: bool,
     history: Vec<Work>,
     left: Vec<usize>,
     starved: Vec<usize>,
@@ -314,6 +313,7 @@ struct World {
     line: OnceLock<Weak<Line<Desk>>>,
     workers: Workers,
     extra_places: usize,
+    crashed: AtomicBool,
 }
 
 impl World {
@@ -484,8 +484,8 @@ impl Desk {
         if changed {
             state.starts_over();
         }
-        state.crashed = crashed;
         drop(state);
+        world.crashed.store(crashed, Ordering::Release);
         if crashed {
             resume_unwind(Box::new("crashed"));
         }
@@ -520,7 +520,7 @@ impl Kept for Desk {
 
     fn next_turn(&self) -> Option<Duration> {
         let mut state = self.world.state();
-        let crashed = std::mem::take(&mut state.crashed);
+        let crashed = self.world.crashed.swap(false, Ordering::AcqRel);
         state.expect(!(crashed && self.open), "a store stayed open after a crash");
         let next = state.plans.front().filter(|_| self.open)?.longest;
         state.wake();
@@ -846,6 +846,7 @@ async fn runs_by_the_rules(day: Day) -> Vec<String> {
             extra: Arc::new(Semaphore::new(day.extra_places)),
         },
         extra_places: day.extra_places,
+        crashed: AtomicBool::new(false),
     });
     let desk = Desk {
         world: Arc::clone(&world),

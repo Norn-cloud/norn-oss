@@ -691,8 +691,8 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
     desk.write(tc)?;
     desk.reopen()?;
     assert_eq!(desk.same_as_full_count()?, questions);
-    let changes = CHANGES.into_iter().filter(|_| !desk.accents);
-    for change in changes.collect::<Vec<_>>() {
+    let accents = desk.accents;
+    for change in CHANGES.into_iter().filter(|_| !accents) {
         desk.change_definitions(change)?;
         let _counted = desk.same_as_full_count()?;
         desk.finish_counting()?;
