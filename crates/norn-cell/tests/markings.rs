@@ -1238,3 +1238,122 @@ fn whether_a_record_is_surely_withheld_does_not_depend_on_the_records_asked_with
     let kept = ids.iter().filter(|id| !released.contains(*id));
     assert_eq!(sure, kept.chain(&beside).cloned().collect());
 }
+
+#[test]
+fn install_refuses_weakening_mask_from_null_to_redacted_and_allows_strengthening() {
+    let m = contact_model("email", &[CONTACT]);
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let mut store = open(&path, &m);
+    let make_input = |tag: &str, at: u64, mask_kind: &str| {
+        let mut arts: Vec<Json> = m
+            .definitions_snapshot()
+            .object_types
+            .iter()
+            .map(|ty| {
+                json!({
+                    "irVersion": "0.1", "artifactId": format!("{}.entity", ty.name.as_str()),
+                    "kind": "entity", "namespace": "marking", "name": ty.name.as_str(),
+                    "version": "1.0.0", "lifecycle": "active",
+                    "scope": {"orgId": "org_demo", "environmentId": "dev"},
+                    "dependencies": [], "provenance": {"source": "system", "sourcePath": "test"},
+                    "payload": {"entityVersion": "2.0", "objectType": ty}
+                })
+            })
+            .collect();
+        arts.push(json!({
+            "irVersion": "0.1", "artifactId": "core.markings.entity",
+            "kind": "entity", "namespace": "core", "name": "Markings",
+            "version": "0.1.0", "lifecycle": "active",
+            "scope": {}, "dependencies": [],
+            "provenance": {"source": "system", "sourcePath": "test"},
+            "payload": {
+                "entityVersion": "2.0",
+                "markings": [{
+                    "id": CONTACT,
+                    "label": "Contact",
+                    "severity": "moderate",
+                    "category": CONTACT,
+                    "mask": {"kind": mask_kind}
+                }]
+            }
+        }));
+        super::builders::install_input(
+            canonical_set(&json!(arts)),
+            format!("receipt-{tag}"),
+            json!({"changed": {"count": 1, "ids": [tag]}}),
+            at,
+        )
+    };
+
+    let v1 = store
+        .install_definitions(
+            m.clone(),
+            make_input("redacted", 1, "redacted"),
+            None,
+            SCOPE,
+        )
+        .expect("install v1 redacted");
+    let v2 = store
+        .install_definitions(
+            m.clone(),
+            make_input("null", 2, "null"),
+            Some(v1.version),
+            SCOPE,
+        )
+        .expect("strengthening redacted to null must succeed");
+    let weakened = store.install_definitions(
+        m.clone(),
+        make_input("weaken", 3, "redacted"),
+        Some(v2.version),
+        SCOPE,
+    );
+    assert!(
+        matches!(
+            weakened,
+            Err(CellError::DefinitionMigrationRefused(ref reason))
+                if reason.contains("weakens mask policy") && reason.contains(CONTACT)
+        ),
+        "expected mask weakening refusal, got {weakened:?}"
+    );
+    let empty_catalog_input = {
+        let arts: Vec<Json> = m
+            .definitions_snapshot()
+            .object_types
+            .iter()
+            .map(|ty| {
+                json!({
+                    "irVersion": "0.1", "artifactId": format!("{}.entity", ty.name.as_str()),
+                    "kind": "entity", "namespace": "marking", "name": ty.name.as_str(),
+                    "version": "1.0.0", "lifecycle": "active",
+                    "scope": {"orgId": "org_demo", "environmentId": "dev"},
+                    "dependencies": [], "provenance": {"source": "system", "sourcePath": "test"},
+                    "payload": {"entityVersion": "2.0", "objectType": ty}
+                })
+            })
+            .collect();
+        super::builders::install_input(
+            canonical_set(&json!(arts)),
+            "receipt-drop-catalog".to_owned(),
+            json!({"changed": {"count": 1, "ids": ["drop-catalog"]}}),
+            4,
+        )
+    };
+    let v3 = store
+        .install_definitions(m.clone(), empty_catalog_input, Some(v2.version), SCOPE)
+        .expect("removing unused catalog declaration remains allowed");
+    let readded_weaker = store.install_definitions(
+        m,
+        make_input("readd-weaker", 5, "redacted"),
+        Some(v3.version),
+        SCOPE,
+    );
+    assert!(
+        matches!(
+            readded_weaker,
+            Err(CellError::DefinitionMigrationRefused(ref reason))
+                if reason.contains("weakens mask policy") && reason.contains(CONTACT)
+        ),
+        "expected historical mask weakening refusal, got {readded_weaker:?}"
+    );
+}
