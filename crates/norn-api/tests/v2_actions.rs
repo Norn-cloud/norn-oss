@@ -1200,7 +1200,7 @@ mod confidential_outcome {
         host: &DevHost<NativeEngine>,
         action: &str,
         body: &str,
-    ) -> (Value, norn_cell_wasm::Preflight) {
+    ) -> (String, norn_cell_wasm::Preflight) {
         let actor = LocalActor::new("cashier", vec!["cashier".into()]);
         let ask = |verb: &str| {
             let path = format!("{action}/{verb}");
@@ -1208,14 +1208,25 @@ mod confidential_outcome {
             assert_eq!(status, 200, "{path}: {answer}");
             answer
         };
-        let snapshot = ask("snapshot");
-        assert_eq!(snapshot.get("unpredictable"), None, "{snapshot}");
+        let path = format!("/v2/actions/{action}/snapshot");
+        let (status, snapshot) = with_actor(Some(&actor), || {
+            norn_api::actions::v2::serve_http_json(
+                host,
+                Some(&actor.user_id),
+                &PolicyObjectAccess,
+                ("POST", &path, body),
+                10_000,
+            )
+        })
+        .unwrap();
+        assert_eq!(status, 200, "{snapshot}");
+        assert!(!snapshot.contains("unpredictable"), "{snapshot}");
         let token = serde_json::from_value(ask("capability")).unwrap();
         let mut asked: Value = serde_json::from_str(body).unwrap();
         asked["actionId"] = json!(action);
         let message = serde_json::from_value(asked).unwrap();
         let definitions = ask("definitions").to_string();
-        let preflight = norn_cell_wasm::LocalCell::load(&definitions, &snapshot.to_string())
+        let preflight = norn_cell_wasm::LocalCell::load(&definitions, &snapshot)
             .unwrap()
             .preflight(&message, Some(&token), 10_000);
         (snapshot, preflight)
