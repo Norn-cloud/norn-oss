@@ -1,10 +1,10 @@
-use norn_ir::v2::core::{Footprint, ReadPath, TrapKind, TrapSite};
+use norn_ir::v2::core::{TrapKind, TrapSite};
 
 use crate::abs::Fault;
 use crate::check::{AdmittedCore, BoundElision, BoundElisionKind};
 use crate::compiled::CompiledProgram;
 use crate::eval::{
-    ContractError, ElideMode, EvalExit, EvalReport, EvalScratch, ValidatedInputs, run,
+    ContractError, ElideMode, EvalExit, EvalReport, EvalScratch, ExecutedMask, ValidatedInputs, run,
 };
 use crate::num::{self, Arith, Num};
 use crate::tzdb::LazyDefaultTzdb;
@@ -102,30 +102,6 @@ fn full_lane_mask(count: usize) -> u64 {
     } else {
         lane_mask(count).wrapping_sub(1)
     }
-}
-
-fn mask_to_footprint(reads: u64, exists: u64, read_paths: &[ReadPath]) -> Footprint {
-    if reads == 0 && exists == 0 {
-        return Footprint::default();
-    }
-    let mut fp = Footprint::default();
-    let mut r = reads;
-    while r != 0 {
-        let bit = usize::try_from(r.trailing_zeros()).unwrap_or(usize::MAX);
-        if let Some(path) = read_paths.get(bit) {
-            fp.reads.insert(path.clone());
-        }
-        r &= r.wrapping_sub(1);
-    }
-    let mut e = exists;
-    while e != 0 {
-        let bit = usize::try_from(e.trailing_zeros()).unwrap_or(usize::MAX);
-        if let Some(path) = read_paths.get(bit) {
-            fp.exists.insert(path.clone());
-        }
-        e &= e.wrapping_sub(1);
-    }
-    fp
 }
 
 struct ColumnarState {
@@ -292,7 +268,8 @@ fn run_columnar_chunk(
                     let fuel_used = fuels.get(lane).copied().unwrap_or(0);
                     out.push(EvalReport {
                         exit,
-                        executed_reads: mask_to_footprint(r_mask, e_mask, &compiled.read_paths),
+                        executed_reads: ExecutedMask::from_words(r_mask, e_mask)
+                            .into_footprint(compiled),
                         fuel_used,
                     });
                 }

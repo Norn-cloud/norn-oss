@@ -294,75 +294,22 @@ pub(crate) struct CompiledProgram {
     pub(crate) body: CompiledBlock,
     pub(crate) tables: Vec<CompiledTable>,
     pub(crate) num_slots: usize,
-    pub(crate) has_reads: bool,
+    pub(crate) complete: Option<crate::eval::CompleteReads>,
     pub(crate) read_paths: Vec<ReadPath>,
     pub(crate) consts: Vec<Value>,
     pub(crate) record_schemas: Vec<Vec<String>>,
     pub(crate) flat_vm: Option<crate::vm::FlatProgram>,
 }
 
-fn collect_block_reads(block: &Block, out: &mut BTreeSet<ReadPath>) {
-    for binding in &block.lets {
-        match &binding.op {
-            Op::Read { path } | Op::Exists { path } => {
-                out.insert(path.clone());
-            }
-            Op::If {
-                then, otherwise, ..
-            } => {
-                collect_block_reads(then, out);
-                collect_block_reads(otherwise, out);
-            }
-            Op::Fold { step, .. } | Op::AgreeBy { step, .. } => collect_block_reads(step, out),
-            Op::Const { .. }
-            | Op::Param { .. }
-            | Op::Un { .. }
-            | Op::Bin { .. }
-            | Op::Div { .. }
-            | Op::ScaledBinary { .. }
-            | Op::StartsWith { .. }
-            | Op::Take { .. }
-            | Op::DateAddMonths { .. }
-            | Op::IntervalsOverlap { .. }
-            | Op::DaysBetween { .. }
-            | Op::SecondsBetween { .. }
-            | Op::AddDays { .. }
-            | Op::AddSeconds { .. }
-            | Op::ResolveLocalTimestamp { .. }
-            | Op::Record { .. }
-            | Op::List { .. }
-            | Op::ListConcat { .. }
-            | Op::Tokens { .. }
-            | Op::Tally { .. }
-            | Op::ListQuery { .. }
-            | Op::Field { .. }
-            | Op::Match { .. }
-            | Op::Unwrap { .. }
-            | Op::Declassify { .. }
-            | Op::Endorse { .. }
-            | Op::ReadSetting { .. } => {}
-        }
-    }
-}
-
 pub(crate) fn compile_program(
     program: &CoreProgram,
+    all: norn_ir::v2::core::Footprint,
     costs: &BTreeMap<ValueId, u64>,
     list_costs: &BTreeMap<ValueId, u64>,
     elidable: &BTreeSet<ValueId>,
 ) -> Result<CompiledProgram, CheckError> {
-    let mut read_set = BTreeSet::new();
-    collect_block_reads(&program.body, &mut read_set);
-    for table in program.tables.iter() {
-        for arm in table.arms.iter() {
-            if let Some(guard) = &arm.guard {
-                collect_block_reads(guard, &mut read_set);
-            }
-            collect_block_reads(&arm.body, &mut read_set);
-        }
-    }
-    let read_paths: Vec<ReadPath> = read_set.into_iter().collect();
-    let has_reads = !read_paths.is_empty();
+    let read_paths: Vec<_> = all.reads.union(&all.exists).cloned().collect();
+    let complete = crate::eval::CompleteReads::new(&read_paths, all);
 
     let mut compiler = Compiler {
         program,
@@ -398,7 +345,7 @@ pub(crate) fn compile_program(
         body,
         tables,
         num_slots: compiler.max_slots,
-        has_reads,
+        complete,
         read_paths: compiler.read_paths,
         consts: compiler.consts,
         record_schemas: compiler.record_schemas,
