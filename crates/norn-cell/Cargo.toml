@@ -40,7 +40,6 @@ base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 norn-checker = { path = "../norn-checker" }
 norn-ir = { path = "../norn-ir" }
 norn-builtins = { path = "../norn-builtins" }
-norn-core = { path = "../norn-core" }
 norn-kernel = { path = "../norn-kernel" }
 norn-projections = { path = "../norn-projections" }
 # The default host adapter. Bundled SQLite, no default features (no statement
@@ -61,6 +60,7 @@ js-sys = "=0.3.106"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 sha2 = "0.10.9"
+norn-core = { path = "../norn-core" }
 norn-testkit = { path = "../norn-testkit" }
 hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 # This crate's own tests use the fault-injecting engine.

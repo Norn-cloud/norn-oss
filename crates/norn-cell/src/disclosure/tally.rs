@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
-use norn_core::bucket_sums::Totals;
 use norn_ir::RuntimeObject;
 
 use super::{CallerAuthority, DisclosureError, DisclosureRole, Projection, ReadMarkings, catalog};
+use crate::bucket_sums::Totals;
 use crate::engine::SqlEngine;
 use crate::kept_tally::{Lists, TallyPlan};
 use crate::{CellError, HostStore};

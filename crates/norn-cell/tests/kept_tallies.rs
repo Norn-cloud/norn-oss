@@ -1,9 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::disclosure::{CallerAuthority, PermittedTally};
-use norn_cell::{HostStore, ObjectRecord, TallyPlan};
+use norn_cell::{HostStore, ObjectRecord, TallyPlan, Totals};
 use norn_core::Dec;
-use norn_core::bucket_sums::Totals;
 use norn_ir::{RuntimeObject, RuntimeValue};
 
 use super::kept_counts::{MEMO, Outcome, PAPER, SOURCE};

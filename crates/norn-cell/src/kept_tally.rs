@@ -1,12 +1,10 @@
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use norn_core::bucket_sums::{BucketSum, Placed, Totals, joined_buckets, new_bucket, write_record};
-use norn_core::{Dec, persisted::rescale};
 use norn_ir::{RuntimeObject, RuntimeValue};
-use serde::Serialize;
 
+use crate::bucket_sums::{BucketSum, Placed, Totals, joined_buckets, new_bucket, write_record};
 use crate::count_groups::{CountedAt, counted_after_commit, counted_now};
 use crate::engine::SqlEngine;
 use crate::error::CellError;
@@ -20,7 +18,7 @@ const BUCKETS_PER_GROUP: usize = if cfg!(test) { 6 } else { 512 };
 const BUCKETS: usize = 65_536;
 const TALLIES_PER_TYPE: usize = 16;
 const TALLIES: usize = 64;
-const NAME_BYTES: usize = 1_024;
+const BUCKET_BYTES: usize = 1_024;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TallyPlan {
@@ -30,7 +28,7 @@ pub struct TallyPlan {
     pub marked: BTreeSet<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Bucket {
     pub(crate) values: RuntimeObject,
     pub(crate) markings: BTreeMap<String, Vec<String>>,
@@ -45,8 +43,8 @@ pub(crate) struct Lists {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Buckets {
-    names: BTreeMap<String, usize>,
-    buckets: Vec<Bucket>,
+    places: HashMap<Arc<Bucket>, usize>,
+    buckets: Vec<Option<Arc<Bucket>>>,
     free: Vec<usize>,
     lists: Lists,
 }
@@ -69,8 +67,7 @@ type Moves = Vec<(Option<Seen>, Option<Seen>)>;
 
 struct Place {
     group: RecordGroup,
-    name: Option<String>,
-    bucket: Bucket,
+    bucket: Arc<Bucket>,
     amounts: BTreeMap<String, Option<i128>>,
 }
 
@@ -111,14 +108,22 @@ fn amount(value: Option<&RuntimeValue>, scale: Option<u8>) -> Result<Option<i128
     };
     match scale {
         None => value.as_i64().map(i128::from),
-        Some(scale) => value
-            .as_decimal()
-            .and_then(|value| Dec::parse(&value.to_string()))
-            .and_then(|value| rescale(value, scale))
-            .map(Dec::mantissa),
+        Some(scale) => value.as_decimal().and_then(|value| {
+            let digits = u32::from(scale).checked_sub(value.scale())?;
+            value.mantissa().checked_mul(10_i128.checked_pow(digits)?)
+        }),
     }
     .map(Some)
     .ok_or(())
+}
+
+fn text_bytes(value: &RuntimeValue) -> usize {
+    match value {
+        RuntimeValue::String(text) => text.len(),
+        RuntimeValue::Array(values) => values.iter().map(text_bytes).sum(),
+        RuntimeValue::Object(values) => values.values().map(text_bytes).sum(),
+        RuntimeValue::Null | RuntimeValue::Bool(_) | RuntimeValue::Number(_) => 0,
+    }
 }
 
 impl TallyPlan {
@@ -146,10 +151,7 @@ impl TallyPlan {
         };
         Place {
             group: seen.group.clone(),
-            name: serde_json::to_string(&bucket)
-                .ok()
-                .filter(|name| name.len() <= NAME_BYTES),
-            bucket,
+            bucket: Arc::new(bucket),
             amounts: read.unwrap_or_default(),
         }
     }
@@ -210,14 +212,14 @@ impl Lists {
 
 impl Buckets {
     fn find(&self, place: &Place) -> Option<usize> {
-        self.names.get(place.name.as_ref()?).copied()
+        self.places.get(&place.bucket).copied()
     }
 
     fn takes(&self, place: &Place, room: bool) -> bool {
-        match self.find(place) {
-            Some(at) => self.buckets.get(at) == Some(&place.bucket),
-            None => place.name.is_some() && room && self.names.len() < BUCKETS_PER_GROUP,
-        }
+        self.find(place).is_some()
+            || (room
+                && self.places.len() < BUCKETS_PER_GROUP
+                && place.bucket.values.values().map(text_bytes).sum::<usize>() <= BUCKET_BYTES)
     }
 
     fn opened(&mut self, place: &Place) -> Option<usize> {
@@ -227,11 +229,11 @@ impl Buckets {
         let at = if let Some(at) = self.free.pop() {
             at
         } else {
-            self.buckets.push(Bucket::default());
+            self.buckets.push(None);
             self.lists.opened()?
         };
-        *self.buckets.get_mut(at)? = place.bucket.clone();
-        self.names.insert(place.name.clone()?, at);
+        *self.buckets.get_mut(at)? = Some(Arc::clone(&place.bucket));
+        self.places.insert(Arc::clone(&place.bucket), at);
         Some(at)
     }
 
@@ -240,17 +242,15 @@ impl Buckets {
         if !empty(&self.lists.records) {
             return true;
         }
-        if let (true, Some(name), Some(bucket)) = (
-            self.lists.sums.values().all(empty),
-            &place.name,
-            self.buckets.get_mut(at),
-        ) {
-            self.names.remove(name);
-            *bucket = Bucket::default();
-            self.free.push(at);
-            return true;
+        match self.buckets.get_mut(at) {
+            Some(bucket) if self.lists.sums.values().all(empty) => {
+                *bucket = None;
+                self.places.remove(&place.bucket);
+                self.free.push(at);
+                true
+            }
+            Some(_) | None => false,
         }
-        false
     }
 
     fn write(&mut self, before: Option<&Place>, after: Option<&Place>) -> bool {
@@ -268,11 +268,12 @@ impl Buckets {
     }
 
     pub(crate) fn copied_to(&self, lists: &mut Lists) -> Option<Vec<&Bucket>> {
-        self.names
-            .values()
-            .map(|at| {
-                let bucket = self.buckets.get(*at)?;
-                lists.copy_from(&self.lists, *at)?;
+        self.buckets
+            .iter()
+            .enumerate()
+            .filter_map(|(at, bucket)| Some((at, bucket.as_deref()?)))
+            .map(|(at, bucket)| {
+                lists.copy_from(&self.lists, at)?;
                 (!bucket.unreadable).then_some(bucket)
             })
             .collect()
@@ -307,7 +308,7 @@ impl Kept {
     ) -> bool {
         if !self.groups.contains_key(group) {
             let empty = Buckets {
-                names: BTreeMap::new(),
+                places: HashMap::new(),
                 buckets: Vec::new(),
                 free: Vec::new(),
                 lists: Lists::new(plan),
@@ -318,7 +319,7 @@ impl Kept {
         let Some(Some(kept)) = self.groups.get_mut(group) else {
             return true;
         };
-        let others = self.size.saturating_sub(kept.names.len());
+        let others = self.size.saturating_sub(kept.places.len());
         if after.is_some_and(|place| !kept.takes(place, self.size < self.room)) {
             self.size = others;
             self.groups.insert(Arc::new(group.clone()), None);
@@ -326,8 +327,8 @@ impl Kept {
         }
         let kept = Arc::make_mut(kept);
         let written = kept.write(before, after);
-        self.size = others.saturating_add(kept.names.len());
-        if kept.names.is_empty() {
+        self.size = others.saturating_add(kept.places.len());
+        if kept.places.is_empty() {
             self.groups.remove(group);
         }
         written

@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use norn_cell::TallyPlan;
 use norn_cell::disclosure::PermittedTally;
@@ -10,8 +9,8 @@ use norn_ir::v2::view::{AggFn, ViewIrV2, ViewValue};
 use norn_olap_datafusion::v2_view::{KEPT_ROW, KeptTotal, query_kept_view};
 
 use super::{
-    Read, Reading, ViewObjectDescriptor, execute, open_columns, pages, referenced_properties,
-    scan_program, view_refusal,
+    Read, Reading, ViewObjectDescriptor, open_columns, pages, referenced_properties, scan_program,
+    view_refusal,
 };
 use crate::object_routes::{
     MAX_QUERY_SCAN, RowVisibilityCache, locked_store, not_found, reads_whole_types,
@@ -172,10 +171,7 @@ pub(super) fn read_kept<E: SqlEngine>(
         .clone()
         .with_kept_rows()
         .table(&open, &rows, &mut pages::Budget::new())?;
-    let catalog = Arc::new(norn_checker::ifc::v2::lattice::LabelCatalog::new(
-        index.markings(),
-    ));
-    let page = execute(&open, &reading.host.scope().key(), catalog, version, table)?;
+    let page = reading.snapshot(&open, version, table)?;
     let (clearance, declassify) = labels.grants();
     let answered = query_kept_view(
         (&open, &page),

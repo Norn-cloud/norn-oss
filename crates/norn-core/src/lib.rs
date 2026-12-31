@@ -2,7 +2,6 @@
 
 mod abs;
 mod batch;
-pub mod bucket_sums;
 mod check;
 mod compiled;
 mod eval;

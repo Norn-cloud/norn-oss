@@ -921,6 +921,18 @@ fn open_columns(view: &ViewIrV2, closed: &norn_olap_datafusion::v2_view::ClosedP
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 impl<E: SqlEngine> Reading<'_, E> {
+    fn snapshot(
+        &self,
+        view: &ViewIrV2,
+        version: u64,
+        table: SnapshotTable,
+    ) -> Result<ArrowSnapshotBus, Refusal> {
+        let catalog = Arc::new(norn_checker::ifc::v2::lattice::LabelCatalog::new(
+            self.definitions.2.markings(),
+        ));
+        execute(view, &self.host.scope().key(), catalog, version, table)
+    }
+
     fn refuses(&self, closed: &norn_olap_datafusion::v2_view::ClosedParts) -> bool {
         closed.rows || (self.opened && !closed.columns.is_empty())
     }

@@ -4,22 +4,19 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-const HALF: u128 = 0x8000_0000_0000_0000_0000_0000_0000_0000;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub struct Wide {
-    high: u64,
-    low: u128,
+pub(crate) struct Wide {
+    high: i128,
+    low: i128,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub struct BucketSum {
+pub(crate) struct BucketSum {
     records: u64,
     present: u64,
-    lifted: Wide,
+    sum: Wide,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,27 +29,27 @@ pub struct Totals {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub struct Placed {
-    pub bucket: usize,
-    pub value: Option<i128>,
+pub(crate) struct Placed {
+    pub(crate) bucket: usize,
+    pub(crate) value: Option<i128>,
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn listed_in<K>(records: Map<K, Placed>, buckets: Set<int>) -> Set<K> {
+    pub(crate) closed spec fn listed_in<K>(records: Map<K, Placed>, buckets: Set<int>) -> Set<K> {
         records.dom().filter(|id: K| buckets.contains(records[id].bucket as int))
     }
 
-    pub open spec fn valued_in<K>(records: Map<K, Placed>, buckets: Set<int>) -> Set<K> {
+    pub(crate) closed spec fn valued_in<K>(records: Map<K, Placed>, buckets: Set<int>) -> Set<K> {
         records.dom().filter(
             |id: K| buckets.contains(records[id].bucket as int) && records[id].value is Some)
     }
 
-    pub open spec fn value_of<K>(records: Map<K, Placed>, id: K) -> int {
+    pub(crate) closed spec fn value_of<K>(records: Map<K, Placed>, id: K) -> int {
         match records[id].value { Some(value) => value as int, None => 0int }
     }
 
-    pub open spec fn full_sum<K>(records: Map<K, Placed>, ids: Set<K>) -> int
+    pub(crate) closed spec fn full_sum<K>(records: Map<K, Placed>, ids: Set<K>) -> int
         decreases ids.len(),
     {
         if ids.len() == 0 {
@@ -63,51 +60,56 @@ verus! {
         }
     }
 
-    pub open spec fn half() -> int { 0x8000_0000_0000_0000_0000_0000_0000_0000 }
+    pub(crate) closed spec fn half() -> int { 0x8000_0000_0000_0000_0000_0000_0000_0000 }
+
+    pub(crate) closed spec fn small(total: int) -> bool {
+        let limit = 0x1_0000_0000_0000_0000 * 0x1_0000_0000_0000_0000 * 0x1_0000_0000_0000_0000;
+        -limit <= total <= limit
+    }
 
     impl Wide {
-        pub closed spec fn value(self) -> int {
+        pub(crate) closed spec fn value(self) -> int {
             self.high * 0x1_0000_0000_0000_0000 * 0x1_0000_0000_0000_0000 + self.low
         }
     }
 
     impl BucketSum {
-        pub closed spec fn counted(self) -> int { self.records as int }
-        pub closed spec fn valued(self) -> int { self.present as int }
-        pub closed spec fn total(self) -> int { self.lifted.value() - self.present * half() }
+        pub(crate) closed spec fn counted(self) -> int { self.records as int }
+        pub(crate) closed spec fn valued(self) -> int { self.present as int }
+        pub(crate) closed spec fn total(self) -> int { self.sum.value() }
     }
 
-    pub open spec fn recounted<K>(records: Map<K, Placed>, buckets: Set<int>, kept: BucketSum) -> bool {
+    pub(crate) closed spec fn recounted<K>(records: Map<K, Placed>, buckets: Set<int>, kept: BucketSum) -> bool {
         &&& kept.counted() == listed_in(records, buckets).len()
         &&& kept.valued() == valued_in(records, buckets).len()
         &&& kept.total() == full_sum(records, valued_in(records, buckets))
     }
 
-    pub open spec fn all_recounted<K>(records: Map<K, Placed>, kept: Seq<BucketSum>) -> bool {
+    pub(crate) closed spec fn all_recounted<K>(records: Map<K, Placed>, kept: Seq<BucketSum>) -> bool {
         &&& forall |id: K| #[trigger] records.contains_key(id) ==> records[id].bucket < kept.len()
         &&& forall |at: int| 0 <= at < kept.len() ==> recounted(records, set![at], #[trigger] kept[at])
     }
 
-    pub open spec fn members(at: Seq<usize>) -> Set<int>
+    pub(crate) closed spec fn members(at: Seq<usize>) -> Set<int>
         decreases at.len(),
     {
         if at.len() == 0 { Set::empty() } else { members(at.drop_last()).insert(at.last() as int) }
     }
 
-    pub open spec fn after_write<K>(records: Map<K, Placed>, id: K, next: Option<Placed>) -> Map<K, Placed> {
+    pub(crate) closed spec fn after_write<K>(records: Map<K, Placed>, id: K, next: Option<Placed>) -> Map<K, Placed> {
         match next {
             Some(placed) => records.insert(id, placed),
             None => records.remove(id),
         }
     }
 
-    pub open spec fn stored_at<K>(records: Map<K, Placed>, id: K) -> Option<Placed> {
+    pub(crate) closed spec fn stored_at<K>(records: Map<K, Placed>, id: K) -> Option<Placed> {
         if records.contains_key(id) { Some(records[id]) } else { None }
     }
 
-    pub open spec fn one(on: bool) -> int { if on { 1 } else { 0 } }
+    pub(crate) closed spec fn one(on: bool) -> int { if on { 1 } else { 0 } }
 
-    pub open spec fn amount(value: Option<i128>) -> int {
+    pub(crate) closed spec fn amount(value: Option<i128>) -> int {
         match value { Some(value) => value as int, None => 0int }
     }
 
@@ -225,7 +227,7 @@ verus! {
         two_parts_one_sum(records, valued_in(records, seen), valued_in(records, only));
     }
 
-    pub proof fn a_hidden_write_changes_no_answer<K>(
+    pub(crate) proof fn a_hidden_write_changes_no_answer<K>(
         records: Map<K, Placed>, shown: Set<int>, id: K, next: Option<Placed>, was: BucketSum, is: BucketSum,
     )
         requires
@@ -286,13 +288,15 @@ verus! {
         }
     }
 
-    proof fn none_or_one(present: u64)
-        ensures
-            present == 0 ==> present * half() == 0,
-            present == 1 ==> present * half() == half(),
+    proof fn a_sum_is_small<K>(records: Map<K, Placed>, ids: Set<K>)
+        requires ids.len() <= u64::MAX,
+        ensures small(full_sum(records, ids)),
     {
-        assert(present == 0 ==> present * half() == 0) by (nonlinear_arith);
-        assert(present == 1 ==> present * half() == half()) by (nonlinear_arith);
+        sum_stays_in_range(records, ids);
+        let count = ids.len();
+        assert(count * half() <= 0x1_0000_0000_0000_0000 * 0x8000_0000_0000_0000_0000_0000_0000_0000) by (nonlinear_arith)
+            requires count <= u64::MAX, half() == 0x8000_0000_0000_0000_0000_0000_0000_0000;
+        assert(count * (half() - 1) <= count * half()) by (nonlinear_arith);
     }
 
     proof fn a_real_store_is_covered()
@@ -301,10 +305,10 @@ verus! {
                 .insert(1, Placed { bucket: 0, value: Some(5) })
                 .insert(2, Placed { bucket: 0, value: None });
             let kept = seq![
-                BucketSum { records: 2, present: 1, lifted: Wide { high: 0, low: (half() + 5) as u128 } },
-                BucketSum { records: 0, present: 0, lifted: Wide { high: 0, low: 0 } },
+                BucketSum { records: 2, present: 1, sum: Wide { high: 0, low: 5 } },
+                BucketSum { records: 0, present: 0, sum: Wide { high: 0, low: 0 } },
             ];
-            let wrong = BucketSum { records: 2, present: 1, lifted: Wide { high: 0, low: (half() + 6) as u128 } };
+            let wrong = BucketSum { records: 2, present: 1, sum: Wide { high: 0, low: 6 } };
             &&& all_recounted(records, kept)
             &&& !all_recounted(records, kept.update(0, wrong))
             &&& !all_recounted(records, Seq::empty())
@@ -314,62 +318,61 @@ verus! {
         let first = none.insert(1, Placed { bucket: 0, value: Some(5) });
         let both = first.insert(2, Placed { bucket: 0, value: None });
         let kept = seq![
-            BucketSum { records: 2, present: 1, lifted: Wide { high: 0, low: (half() + 5) as u128 } },
-            BucketSum { records: 0, present: 0, lifted: Wide { high: 0, low: 0 } },
+            BucketSum { records: 2, present: 1, sum: Wide { high: 0, low: 5 } },
+            BucketSum { records: 0, present: 0, sum: Wide { high: 0, low: 0 } },
         ];
-        none_or_one(0);
-        none_or_one(1);
         assert forall |at: int| 0 <= at < 2 implies recounted(both, set![at], #[trigger] kept[at]) by {
             assert(listed_in(none, set![at]) =~= Set::<u64>::empty());
             assert(valued_in(none, set![at]) =~= Set::<u64>::empty());
             a_write_moves_one_record(none, 1, Some(Placed { bucket: 0, value: Some(5) }), at);
             a_write_moves_one_record(first, 2, Some(Placed { bucket: 0, value: None }), at);
         }
-        let wrong = BucketSum { records: 2, present: 1, lifted: Wide { high: 0, low: (half() + 6) as u128 } };
+        let wrong = BucketSum { records: 2, present: 1, sum: Wide { high: 0, low: 6 } };
         assert(kept.update(0, wrong)[0] == wrong);
         assert(recounted(both, set![0int], kept[0]));
         assert(!recounted(both, set![0int], wrong));
         assert(both.contains_key(1));
     }
 
-    pub open spec fn in_list(place: Option<Placed>, len: nat) -> bool {
+    pub(crate) closed spec fn in_list(place: Option<Placed>, len: nat) -> bool {
         place matches Some(place) ==> place.bucket < len
     }
 
-    pub open spec fn value_at(place: Option<Placed>, at: int) -> Option<i128> {
+    pub(crate) closed spec fn value_at(place: Option<Placed>, at: int) -> Option<i128> {
         match place { Some(place) => if place.bucket == at { place.value } else { None }, None => None }
     }
 
-    pub open spec fn is_at(place: Option<Placed>, at: int) -> bool {
+    pub(crate) closed spec fn is_at(place: Option<Placed>, at: int) -> bool {
         place matches Some(place) && place.bucket == at
     }
 
-    pub open spec fn moved(was: BucketSum, is: BucketSum, at: int, before: Option<Placed>, after: Option<Placed>) -> bool {
+    pub(crate) closed spec fn moved(was: BucketSum, is: BucketSum, at: int, before: Option<Placed>, after: Option<Placed>) -> bool {
         let (left, joined) = (value_at(before, at), value_at(after, at));
         &&& is.counted() == was.counted() - one(is_at(before, at)) + one(is_at(after, at))
         &&& is.valued() == was.valued() - one(left is Some) + one(joined is Some)
         &&& is.total() == was.total() - amount(left) + amount(joined)
     }
 
-    pub open spec fn can_leave(kept: BucketSum, value: Option<i128>) -> bool {
+    pub(crate) closed spec fn can_leave(kept: BucketSum, value: Option<i128>) -> bool {
         &&& kept.counted() >= 1
         &&& kept.valued() >= one(value is Some)
-        &&& kept.total() - amount(value) + (kept.valued() - one(value is Some)) * half() >= 0
+        &&& small(kept.total())
     }
 
-    pub open spec fn can_enter(counted: int, valued: int, total: int, value: Option<i128>) -> bool {
+    pub(crate) closed spec fn can_enter(counted: int, valued: int, total: int, value: Option<i128>) -> bool {
         &&& counted < u64::MAX
         &&& valued + one(value is Some) <= u64::MAX
-        &&& total + amount(value) <= (valued + one(value is Some)) * half()
+        &&& small(total)
     }
 
-    pub open spec fn joins(left: BucketSum, right: BucketSum) -> bool {
+    pub(crate) closed spec fn joins(left: BucketSum, right: BucketSum) -> bool {
         &&& left.counted() + right.counted() <= u64::MAX
         &&& left.valued() + right.valued() <= u64::MAX
-        &&& left.total() + right.total() <= (left.valued() + right.valued()) * half()
+        &&& small(left.total())
+        &&& small(right.total())
     }
 
-    pub open spec fn fits(kept: Seq<BucketSum>, before: Option<Placed>, after: Option<Placed>) -> bool {
+    pub(crate) closed spec fn fits(kept: Seq<BucketSum>, before: Option<Placed>, after: Option<Placed>) -> bool {
         &&& before matches Some(old) ==> old.bucket < kept.len() && can_leave(kept[old.bucket as int], old.value)
         &&& after matches Some(new) ==> new.bucket < kept.len() && ({
             let kept = kept[new.bucket as int];
@@ -397,7 +400,10 @@ verus! {
             assert(recounted(records, set![at], kept[at]));
             at_least_one(records, id, at);
             a_write_moves_one_record(records, id, None, at);
-            sum_stays_in_range(records.remove(id), valued_in(records.remove(id), set![at]));
+            sizes(records, set![at]);
+            sizes(records.remove(id), set![at]);
+            a_sum_is_small(records, valued_in(records, set![at]));
+            a_sum_is_small(records.remove(id), valued_in(records.remove(id), set![at]));
         }
         if let Some(next_place) = after {
             let at = next_place.bucket as int;
@@ -406,9 +412,8 @@ verus! {
             a_write_moves_one_record(records, id, after, at);
             sizes(next, set![at]);
             assert(next.dom().len() <= records.dom().len() + 1);
-            sum_stays_in_range(next, valued_in(next, set![at]));
-            assert(valued_in(next, set![at]).len() * (half() - 1)
-                <= valued_in(next, set![at]).len() * half()) by (nonlinear_arith);
+            sizes(records, set![at]);
+            a_sum_is_small(records, valued_in(records, set![at]));
         }
     }
 }
@@ -416,79 +421,30 @@ verus! {
 impl Wide {
     #[cfg_attr(verus_keep_ghost, verus_spec(all => ensures
         all matches Some(all) ==> all.value() == self.value() + more.value(),
-        self.value() + more.value() < 0x1_0000_0000_0000_0000 * 0x1_0000_0000_0000_0000 * 0x1_0000_0000_0000_0000
-            ==> all is Some,
+        small(self.value()) && small(more.value()) ==> all is Some,
     ))]
-    const fn plus(self, more: Self) -> Option<Self> {
-        let Some(high) = self.high.checked_add(more.high) else {
-            return None;
-        };
-        match self.low.checked_add(more.low) {
-            Some(low) => Some(Self { high, low }),
-            None => match high.checked_add(1) {
-                Some(high) => Some(Self {
-                    high,
-                    low: self.low.wrapping_add(more.low),
-                }),
-                None => None,
-            },
+    fn plus(self, more: Self) -> Option<Self> {
+        let high = self.high.checked_add(more.high)?;
+        if let Some(low) = self.low.checked_add(more.low) {
+            return Some(Self { high, low });
         }
+        let low = self.low.wrapping_add(more.low);
+        let high = if more.low < 0 { high.checked_sub(1)? } else { high.checked_add(1)? };
+        Some(Self { high, low })
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(rest => ensures
         rest matches Some(rest) ==> rest.value() == self.value() - less.value(),
-        (rest is Some) == (self.value() >= less.value()),
+        small(self.value()) && small(less.value()) ==> rest is Some,
     ))]
-    const fn minus(self, less: Self) -> Option<Self> {
-        let Some(high) = self.high.checked_sub(less.high) else {
-            return None;
-        };
-        match self.low.checked_sub(less.low) {
-            Some(low) => Some(Self { high, low }),
-            None => match high.checked_sub(1) {
-                Some(high) => Some(Self {
-                    high,
-                    low: self.low.wrapping_sub(less.low),
-                }),
-                None => None,
-            },
+    fn minus(self, less: Self) -> Option<Self> {
+        let high = self.high.checked_sub(less.high)?;
+        if let Some(low) = self.low.checked_sub(less.low) {
+            return Some(Self { high, low });
         }
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(all => ensures
-    all.value() == value + half(),
-))]
-const fn lifted_value(value: i128) -> Wide {
-    #[allow(
-        clippy::as_conversions,
-        clippy::cast_sign_loss,
-        clippy::arithmetic_side_effects,
-        reason = "both branches are in range"
-    )]
-    let low: u128 = if value >= 0 {
-        value as u128 + HALF
-    } else {
-        (value + i128::MAX + 1) as u128
-    };
-    Wide { high: 0, low }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(all => ensures
-    all.value() == count * half(),
-))]
-const fn halves(count: u64) -> Wide {
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(count * half() == (count / 2) * 0x1_0000_0000_0000_0000 * 0x1_0000_0000_0000_0000
-            + (count % 2) * 0x8000_0000_0000_0000_0000_0000_0000_0000) by (nonlinear_arith)
-            requires
-                count == 2 * (count / 2) + count % 2,
-                half() == 0x8000_0000_0000_0000_0000_0000_0000_0000;
-    }
-    Wide {
-        high: count / 2,
-        low: if count % 2 == 1 { HALF } else { 0 },
+        let low = self.low.wrapping_sub(less.low);
+        let high = if less.low < 0 { high.checked_add(1)? } else { high.checked_sub(1)? };
+        Some(Self { high, low })
     }
 }
 
@@ -497,29 +453,16 @@ impl BucketSum {
         rest matches Some(rest) ==> rest.counted() == self.counted() - 1
             && rest.valued() == self.valued() - one(value is Some)
             && rest.total() == self.total() - amount(value),
-        self.counted() >= 1 && self.valued() >= one(value is Some)
-            && self.total() - amount(value) + (self.valued() - one(value is Some)) * half() >= 0 ==> rest is Some,
+        self.counted() >= 1 && self.valued() >= one(value is Some) && small(self.total()) ==> rest is Some,
     ))]
     fn without(self, value: Option<i128>) -> Option<Self> {
         let records = self.records.checked_sub(1)?;
         let Some(value) = value else {
-            return Some(Self {
-                records,
-                present: self.present,
-                lifted: self.lifted,
-            });
+            return Some(Self { records, present: self.present, sum: self.sum });
         };
         let present = self.present.checked_sub(1)?;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(self.present * half() == (self.present - 1) * half() + half()) by (nonlinear_arith);
-        }
-        let lifted = self.lifted.minus(lifted_value(value))?;
-        Some(Self {
-            records,
-            present,
-            lifted,
-        })
+        let sum = self.sum.minus(Wide { high: 0, low: value })?;
+        Some(Self { records, present, sum })
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(all => ensures
@@ -527,33 +470,16 @@ impl BucketSum {
             && all.valued() == self.valued() + one(value is Some)
             && all.total() == self.total() + amount(value),
         self.counted() < u64::MAX && self.valued() + one(value is Some) <= u64::MAX
-            && self.total() + amount(value) <= (self.valued() + one(value is Some)) * half() ==> all is Some,
+            && small(self.total()) ==> all is Some,
     ))]
     fn with(self, value: Option<i128>) -> Option<Self> {
         let records = self.records.checked_add(1)?;
         let Some(value) = value else {
-            return Some(Self {
-                records,
-                present: self.present,
-                lifted: self.lifted,
-            });
+            return Some(Self { records, present: self.present, sum: self.sum });
         };
         let present = self.present.checked_add(1)?;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert((self.present + 1) * half() == self.present * half() + half()) by (nonlinear_arith);
-            assert((self.present + 1) * half() * 2
-                < 0x1_0000_0000_0000_0000 * 0x1_0000_0000_0000_0000 * 0x1_0000_0000_0000_0000) by (nonlinear_arith)
-                requires
-                    self.present + 1 <= u64::MAX,
-                    half() == 0x8000_0000_0000_0000_0000_0000_0000_0000;
-        }
-        let lifted = self.lifted.plus(lifted_value(value))?;
-        Some(Self {
-            records,
-            present,
-            lifted,
-        })
+        let sum = self.sum.plus(Wide { high: 0, low: value })?;
+        Some(Self { records, present, sum })
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(all => ensures
@@ -561,26 +487,13 @@ impl BucketSum {
             && all.valued() == self.valued() + more.valued()
             && all.total() == self.total() + more.total(),
         self.counted() + more.counted() <= u64::MAX && self.valued() + more.valued() <= u64::MAX
-            && self.total() + more.total() <= (self.valued() + more.valued()) * half() ==> all is Some,
+            && small(self.total()) && small(more.total()) ==> all is Some,
     ))]
     fn joined(self, more: Self) -> Option<Self> {
         let records = self.records.checked_add(more.records)?;
         let present = self.present.checked_add(more.present)?;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert((self.present + more.present) * half() == self.present * half() + more.present * half()) by (nonlinear_arith);
-            assert((self.present + more.present) * half() * 2
-                < 0x1_0000_0000_0000_0000 * 0x1_0000_0000_0000_0000 * 0x1_0000_0000_0000_0000) by (nonlinear_arith)
-                requires
-                    self.present + more.present <= u64::MAX,
-                    half() == 0x8000_0000_0000_0000_0000_0000_0000_0000;
-        }
-        let lifted = self.lifted.plus(more.lifted)?;
-        Some(Self {
-            records,
-            present,
-            lifted,
-        })
+        let sum = self.sum.plus(more.sum)?;
+        Some(Self { records, present, sum })
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(all => ensures
@@ -589,23 +502,9 @@ impl BucketSum {
         all.sum matches Some(sum) ==> sum == self.total(),
         (all.sum is Some) == (i128::MIN <= self.total() <= i128::MAX),
     ))]
-    #[must_use]
-    pub const fn totals(self) -> Totals {
-        let halves = halves(self.present);
-        let sum = match self.lifted.minus(halves) {
-            Some(Wide { high: 0, low }) if low < HALF => Some(low as i128),
-            Some(_) => None,
-            None => match halves.minus(self.lifted) {
-                Some(Wide { high: 0, low }) if low < HALF => Some(-(low as i128)),
-                Some(Wide { high: 0, low }) if low == HALF => Some(i128::MIN),
-                _ => None,
-            },
-        };
-        Totals {
-            records: self.records,
-            present: self.present,
-            sum,
-        }
+    pub(crate) const fn totals(self) -> Totals {
+        let sum = if self.sum.high == 0 { Some(self.sum.low) } else { None };
+        Totals { records: self.records, present: self.present, sum }
     }
 }
 
@@ -629,17 +528,13 @@ fn replace(kept: &mut Vec<BucketSum>, at: usize, next: BucketSum) {
     forall |records: Map<Seq<char>, Placed>| #[trigger] all_recounted(records, old(kept)@)
         ==> all_recounted(records, final(kept)@),
 ))]
-pub fn new_bucket(kept: &mut Vec<BucketSum>) -> usize {
+pub(crate) fn new_bucket(kept: &mut Vec<BucketSum>) -> usize {
     let at = kept.len();
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost first = kept@;
     }
-    kept.push(BucketSum {
-        records: 0,
-        present: 0,
-        lifted: Wide { high: 0, low: 0 },
-    });
+    kept.push(BucketSum { records: 0, present: 0, sum: Wide { high: 0, low: 0 } });
     #[cfg(verus_keep_ghost)]
     proof! {
         assert forall |records: Map<Seq<char>, Placed>| #[trigger] all_recounted(records, first)
@@ -669,11 +564,7 @@ pub fn new_bucket(kept: &mut Vec<BucketSum>) -> usize {
         && (after matches Some(new) ==> new.bucket < old(kept)@.len())
         ==> written && all_recounted(#[trigger] after_write(records, id, after), final(kept)@),
 ))]
-pub fn write_record(
-    kept: &mut Vec<BucketSum>,
-    before: Option<Placed>,
-    after: Option<Placed>,
-) -> bool {
+pub(crate) fn write_record(kept: &mut Vec<BucketSum>, before: Option<Placed>, after: Option<Placed>) -> bool {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost first = kept@;
@@ -744,13 +635,9 @@ pub fn write_record(
         && (forall |i: int| 0 <= i < at@.len() ==> at@[i] < kept@.len())
         ==> all is Some && recounted(records, members(at@), all->0),
 ))]
-pub fn joined_buckets(kept: &[BucketSum], at: &[usize]) -> Option<BucketSum> {
+pub(crate) fn joined_buckets(kept: &[BucketSum], at: &[usize]) -> Option<BucketSum> {
     let size = kept.len();
-    let mut all = BucketSum {
-        records: 0,
-        present: 0,
-        lifted: Wide { high: 0, low: 0 },
-    };
+    let mut all = BucketSum { records: 0, present: 0, sum: Wide { high: 0, low: 0 } };
     let mut next = 0_usize;
     let mut seen = 0_usize;
     #[cfg(verus_keep_ghost)]
@@ -760,7 +647,6 @@ pub fn joined_buckets(kept: &[BucketSum], at: &[usize]) -> Option<BucketSum> {
             assert(at@.take(0).len() == 0);
             assert(listed_in(records, members(at@.take(0))) =~= Set::<Seq<char>>::empty());
             assert(valued_in(records, members(at@.take(0))) =~= Set::<Seq<char>>::empty());
-            none_or_one(0);
         }
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -796,9 +682,10 @@ pub fn joined_buckets(kept: &[BucketSum], at: &[usize]) -> Option<BucketSum> {
                 assert(recounted(records, set![bucket as int], kept@[bucket as int]));
                 one_more_bucket(records, members(at@.take(seen as int)), bucket as int);
                 sizes(records, members(ahead));
-                sum_stays_in_range(records, valued_in(records, members(ahead)));
-                assert(valued_in(records, members(ahead)).len() * (half() - 1)
-                    <= valued_in(records, members(ahead)).len() * half()) by (nonlinear_arith);
+                sizes(records, set![bucket as int]);
+                sizes(records, members(at@.take(seen as int)));
+                a_sum_is_small(records, valued_in(records, set![bucket as int]));
+                a_sum_is_small(records, valued_in(records, members(at@.take(seen as int))));
             }
         }
         all = all.joined(part)?;
