@@ -17,7 +17,10 @@ fn admitted(seed: u64) -> (Gen, CoreProgram, AdmittedCore) {
         .unwrap_or_else(|err| panic!("seed {seed}: {err}\n{prog:#?}"));
     (generator, prog, core)
 }
-fn inputs(generator: &mut Gen, prog: &CoreProgram) -> (Vec<Value>, BTreeMap<ReadPath, Value>) {
+fn sample_inputs(
+    generator: &mut Gen,
+    prog: &CoreProgram,
+) -> (Vec<Value>, BTreeMap<ReadPath, Value>) {
     let params = prog
         .params
         .iter()
@@ -75,7 +78,7 @@ fn assert_sound(seed: u64) -> (BTreeSet<TrapKind>, bool) {
     let decoded: CoreProgram =
         serde_json::from_str(&serde_json::to_string(&prog).unwrap()).unwrap();
     assert_eq!(decoded, prog, "seed {seed}: JSON");
-    let (params, reads) = inputs(&mut generator, &prog);
+    let (params, reads) = sample_inputs(&mut generator, &prog);
     let inputs = ValidatedInputs::new(&core, params, reads).unwrap();
     let report = eval(&core, &inputs).unwrap();
     assert_eq!(eval(&core, &inputs).unwrap(), report, "seed {seed}: det");
@@ -104,20 +107,22 @@ fn assert_sound(seed: u64) -> (BTreeSet<TrapKind>, bool) {
         eval_bound_with_scratch(&core, &inputs, &bound_elision, &mut scratch),
         Ok(report.clone())
     );
-    let batch_rows = [
-        inputs.clone(),
-        inputs.clone(),
-        inputs.clone(),
-        inputs.clone(),
-    ];
+    let mut batch_rows = vec![inputs.clone()];
+    let mut expected = vec![report.clone()];
+    for _ in 1..4 {
+        let (params, reads) = sample_inputs(&mut generator, &prog);
+        let row = ValidatedInputs::new(&core, params, reads).unwrap();
+        expected.push(eval_reference(&core, &row, u64::MAX).unwrap());
+        batch_rows.push(row);
+    }
     assert_eq!(
         eval_batch(&core, &batch_rows).unwrap(),
-        vec![report.clone(); 4],
+        expected,
         "seed {seed}: batch parity"
     );
     assert_eq!(
         eval_batch_bound(&core, &batch_rows, &bound_elision).unwrap(),
-        vec![report.clone(); 4],
+        expected,
         "seed {seed}: batch bound parity"
     );
     let mut sites = cert.proven_elidable.clone();
@@ -180,4 +185,101 @@ fn generator_reaches_every_trap_kind_and_total_programs() {
     ]);
     assert!(expected.is_subset(&kinds), "{kinds:?}");
     assert!(totals > 100, "{totals} total programs");
+}
+
+#[test]
+fn branch_observations_follow_the_selected_source_path() {
+    use super::programs::{int, ite, row, v};
+    use norn_ir::v2::core::{Block, Let, Op};
+    use norn_ir::v2::idx::IdxVec;
+
+    let read = |id, path| Block {
+        lets: vec![Let {
+            id: v(id),
+            ty: int(-64, 64),
+            op: Op::Read { path },
+        }],
+        result: v(id),
+    };
+    let source = CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![
+                Let {
+                    id: v(7),
+                    ty: CoreType::Bool,
+                    op: Op::Exists {
+                        path: row("present"),
+                    },
+                },
+                Let {
+                    id: v(3),
+                    ty: int(-64, 64),
+                    op: ite(v(7), read(19, row("upper")), read(11, row("lower"))),
+                },
+            ],
+            result: v(3),
+        },
+    };
+    let core = admit_core(source, &env(6)).unwrap();
+    let mut batch = Vec::new();
+    let mut expected = Vec::new();
+    let mut scratch = EvalScratch::new();
+    super::check_property(0_i64..=64, |lane| {
+        let mut values = BTreeMap::from([
+            (row("upper"), Value::Int(lane)),
+            (row("lower"), Value::Int(lane.saturating_neg())),
+        ]);
+        if lane.rem_euclid(2) == 0 {
+            values.insert(row("present"), Value::Bool(false));
+        }
+        let selected = if values.contains_key(&row("present")) {
+            row("upper")
+        } else {
+            row("lower")
+        };
+        let value = values[&selected].clone();
+        let data = ValidatedInputs::new(&core, vec![], values).unwrap();
+        let mut paths = Footprint::default();
+        for limit in 0_u64..=6 {
+            if limit == 2 {
+                paths.exists.insert(row("present"));
+            }
+            if limit == 6 {
+                paths.reads.insert(selected.clone());
+            }
+            let report = eval_with_budget(&core, &data, limit).unwrap();
+            assert_eq!(report.executed_reads, paths);
+            assert_eq!(
+                report.fuel_used,
+                match limit {
+                    0 | 1 => 2,
+                    2 | 3 => 4,
+                    _ => 6,
+                }
+            );
+            assert_eq!(
+                report.exit,
+                if limit < 6 {
+                    EvalExit::OutOfFuel
+                } else {
+                    EvalExit::Value(value.clone())
+                }
+            );
+            if limit == 6 {
+                assert_eq!(
+                    eval_with_scratch(&core, &data, &mut scratch).unwrap(),
+                    report
+                );
+                expected.push(report);
+            }
+        }
+        batch.push(data);
+    });
+    assert_eq!(eval_batch(&core, &batch).unwrap(), expected);
+    assert_eq!(
+        eval_batch_bound(&core, &batch, &core.bind_proven_elision()).unwrap(),
+        expected
+    );
 }
