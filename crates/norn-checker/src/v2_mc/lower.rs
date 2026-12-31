@@ -9,7 +9,6 @@ use norn_mc::{FieldDomain, FieldValue, LifecycleModel, McProgram};
 use serde_json::Value;
 
 use super::{Act, Exact, Kind, Law, MAX_INT_VALUES, MILLIS_PER_TICK};
-use crate::core_expr::each_op;
 use crate::v2_ext::{array, at, decode};
 
 pub(super) fn kind(artifact: &str, object: &Value, payload: &Value) -> Kind {
@@ -87,7 +86,7 @@ pub(super) fn values(domain: &FieldDomain) -> Vec<FieldValue> {
 pub(super) fn program(rule: &Value, readable: &dyn Fn(&ReadPath) -> bool) -> Option<CoreProgram> {
     let mut core = decode(rule).ok()?.program;
     let mut closed = true;
-    each_op(&core, &mut |op| {
+    core.each_op(&mut |op| {
         if let Op::Param { .. } | Op::ReadSetting { .. } = op {
             closed = false;
         }

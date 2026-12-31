@@ -4,7 +4,7 @@ use norn_ir::v2::core::{CoreProgram, Op, ReadPath, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::CoreType;
 
-use super::{Bindings, Source, Writes, each_let, ty_covers};
+use super::{Bindings, Source, Writes, ty_covers};
 
 fn operands(op: &Op) -> Option<Vec<ValueId>> {
     if matches!(op, Op::Const { .. } | Op::Read { .. }) {
@@ -55,7 +55,7 @@ pub fn only_presence(
     let mut paths: BTreeMap<ValueId, &ReadPath> = BTreeMap::new();
     let mut open: BTreeSet<&ReadPath> = BTreeSet::new();
     let mut used = BTreeSet::from([law.body.result]);
-    each_let(law, &mut |binding| {
+    law.each_let(&mut |binding| {
         known &= seen.insert(binding.id);
         if let Op::Read { path } = &binding.op {
             let written = path.hops.is_empty()

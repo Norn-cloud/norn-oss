@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
 use norn_ir::ArtifactEnvelope;
+use norn_testkit::assert_hegel;
+use norn_testkit::hegel::{TestCase, generators as gs};
 use serde_json::{Value, json};
 
 use norn_checker::grades::grade_rules_with_solver;
@@ -666,4 +668,148 @@ fn a_model_over_the_alias_or_step_limit_stays_unknown() -> Test {
         );
     }
     Ok(())
+}
+
+fn instant() -> Value {
+    json!({"kind":"instant"})
+}
+
+fn kinds() -> Vec<Value> {
+    let text = json!({"kind":"text","maxBytes":8});
+    let instant = instant();
+    let above = json!({"kind":"decimal","scale":1,"lo":"2.0","hi":"7.5"});
+    vec![
+        flag(),
+        json!({"kind":"int","lo":3,"hi":5}),
+        above.clone(),
+        json!({"kind":"quantity","amount":{"scale":1,"lo":"2.0","hi":"7.5"},
+            "unit":{"system":"ucum","code":"min"}}),
+        json!({"kind":"currency"}),
+        text.clone(),
+        status(),
+        instant.clone(),
+        date(),
+        json!({"kind":"duration"}),
+        json!({"kind":"option","inner":instant}),
+        json!({"kind":"list","elem":instant,"maxLen":3}),
+        json!({"kind":"record","members":{"at":instant,"names":{
+            "kind":"list","elem":text,"maxLen":2
+        },"rate":above}}),
+        json!({"kind":"json-ext"}),
+    ]
+}
+
+fn rules_of(artifact: &mut Value) -> impl Iterator<Item = &mut Value> {
+    artifact
+        .pointer_mut("/payload/extensions/norn.v2~11.0.0/action")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+        .filter(|(part, _)| matches!(part.as_str(), "preconditions" | "writes"))
+        .filter_map(|(_, held)| held.as_array_mut())
+        .flatten()
+        .filter_map(|held| held.get_mut("rule"))
+}
+
+fn list_input(rule: &mut Value, name: &str, ty: &Value) -> Test {
+    rule.pointer_mut("/params")
+        .and_then(Value::as_object_mut)
+        .ok_or("missing params")?
+        .insert(name.to_owned(), ty.clone());
+    rule.pointer_mut("/program/params")
+        .and_then(Value::as_array_mut)
+        .ok_or("missing program params")?
+        .push(json!({"name":name,"ty":ty}));
+    Ok(())
+}
+
+fn status_of(report: &ProofReport, law: &str) -> Option<LawProofStatus> {
+    report
+        .laws
+        .get(&(ENTRY.into(), law.into()))
+        .map(|(status, _)| *status)
+}
+
+fn listed_inputs_change_nothing(tc: &TestCase) -> Test {
+    let (fault, broken, _) = tc.draw(gs::sampled_from(FAULTS.to_vec()));
+    let faults: Vec<Fault> = FAULTS
+        .iter()
+        .map(|(other, _, _)| (*other, tc.draw(gs::booleans())))
+        .filter(|(other, drawn)| *drawn || *other == fault)
+        .map(|(other, _)| other)
+        .collect();
+    let plain = model(&faults);
+    let mut listed = plain.clone();
+    let every = tc.draw(gs::booleans());
+    for rule in listed.iter_mut().flat_map(rules_of) {
+        if every || tc.draw(gs::booleans()) {
+            list_input(rule, "spare", &tc.draw(gs::sampled_from(kinds())))?;
+        }
+    }
+    let before = prove(&plain, &[], None)?;
+    let after = prove(&listed, &[], None)?;
+    assert!(before.counterexample(ENTRY, broken).is_some());
+    for law in LAWS {
+        assert_eq!(
+            after.counterexample(ENTRY, law),
+            before.counterexample(ENTRY, law),
+            "{law} {faults:?}"
+        );
+        assert_eq!(status_of(&after, law), status_of(&before, law), "{law}");
+    }
+    Ok(())
+}
+
+#[test]
+fn inputs_a_rule_lists_without_using_them_leave_the_report_as_it_is() {
+    assert_hegel(96, |tc| {
+        let outcome = listed_inputs_change_nothing(&tc);
+        assert!(outcome.is_ok(), "{outcome:?}");
+    });
+}
+
+fn the_report_with_a_time(tc: &TestCase) -> Test {
+    let (fault, law, broken) = tc.draw(gs::sampled_from(FAULTS.to_vec()));
+    let fun = tc.draw(gs::sampled_from(vec!["lt", "gt", "ne"]));
+    let used = tc.draw(gs::booleans());
+    let mut set = model(&[fault]);
+    let mut late = guard("books.late", |code| {
+        if used {
+            let at = code.input("at", &instant());
+            let until = code.input("until", &instant());
+            code.bin(fun, at, until)
+        } else {
+            code.truth(false)
+        }
+    });
+    if !used {
+        let rule = late.get_mut("rule").ok_or("missing rule")?;
+        list_input(rule, "at", &instant())?;
+        list_input(rule, "until", &instant())?;
+    }
+    set.iter_mut()
+        .find(|artifact| {
+            artifact
+                .pointer("/payload/actionId")
+                .and_then(Value::as_str)
+                == Some(broken)
+        })
+        .and_then(|action| {
+            action.pointer_mut("/payload/extensions/norn.v2~11.0.0/action/preconditions")
+        })
+        .and_then(Value::as_array_mut)
+        .ok_or("missing preconditions")?
+        .push(late);
+    let report = prove(&set, &[], None)?;
+    assert_eq!(report.counterexample(ENTRY, law).is_none(), used, "{law}");
+    assert_eq!(status_of(&report, law), Some(LawProofStatus::Unknown));
+    Ok(())
+}
+
+#[test]
+fn a_rule_keeps_its_report_when_it_uses_a_time() {
+    assert_hegel(48, |tc| {
+        let outcome = the_report_with_a_time(&tc);
+        assert!(outcome.is_ok(), "{outcome:?}");
+    });
 }

@@ -849,3 +849,114 @@ fn earlier_forms_are_told_apart(tc: &TestCase) {
 fn earlier_actions_are_named_unless_they_save_their_input_only() {
     hegel(16, |tc| earlier_forms_are_told_apart(&tc));
 }
+
+const USES: [&str; 9] = [
+    "nowhere",
+    "condition",
+    "then",
+    "otherwise",
+    "guard",
+    "arm",
+    "last arm",
+    "step",
+    "written",
+];
+
+fn using(place: &str) -> Value {
+    let none = json!({"kind": "int", "lo": 0, "hi": 0});
+    let flag = json!({"kind": "bool"});
+    let step = |id: usize, ty: &Value, op: Value| json!({"id": id, "ty": ty, "op": op});
+    let zero = |id: usize| {
+        let value = json!({"kind": "int", "value": 0});
+        step(id, &none, json!({"kind": "const", "value": value}))
+    };
+    let at = |id: usize, here: &str| {
+        if place == here {
+            step(id, &number(), json!({"kind": "param", "param": 0}))
+        } else {
+            zero(id)
+        }
+    };
+    let bin = |id: usize, ty: &Value, fun: &str, lhs: usize, rhs: usize| {
+        let op = json!({"kind": "bin", "fun": fun, "lhs": lhs, "rhs": rhs});
+        step(id, ty, op)
+    };
+    let block = |lets: Vec<Value>, result: usize| json!({"lets": lets, "result": result});
+    let choice = json!({
+        "kind": "if", "cond": 3, "then": block(vec![at(4, "then")], 4),
+        "otherwise": block(vec![at(5, "otherwise")], 5)
+    });
+    let arms = json!([
+        {
+            "pats": [{"kind": "wild"}], "body": block(vec![at(9, "arm")], 9),
+            "guard": block(vec![at(7, "guard"), bin(8, &flag, "gt", 7, 0)], 8)
+        },
+        {"pats": [{"kind": "wild"}], "body": block(vec![at(10, "last arm")], 10)}
+    ]);
+    let list = json!({"kind": "list", "elem": number(), "maxLen": 1});
+    let lets = vec![
+        zero(0),
+        read(1, &json!({"alias": "t", "property": "h"})),
+        at(2, "condition"),
+        bin(3, &flag, "gt", 1, 2),
+        step(6, &number(), choice),
+        step(
+            11,
+            &number(),
+            json!({"kind": "match", "table": 0, "scrutinees": [3]}),
+        ),
+        step(12, &list, json!({"kind": "list", "items": [1]})),
+        step(
+            16,
+            &number(),
+            json!({
+                "kind": "fold", "list": 12, "init": 0, "acc": 13, "elem": 14,
+                "step": block(vec![at(15, "step")], 15)
+            }),
+        ),
+        at(17, "written"),
+        bin(18, &number(), "max", 6, 11),
+        bin(19, &number(), "max", 16, 17),
+        bin(20, &number(), "max", 18, 19),
+    ];
+    json!({
+        "params": [{"name": "first", "ty": number()}, {"name": "second", "ty": number()}],
+        "tables": [{"hitPolicy": "first", "columns": [flag], "arms": arms}],
+        "body": block(lets, 20)
+    })
+}
+
+fn a_reviewed_input_counts_where_it_is_used(tc: &TestCase) {
+    let place = tc.draw(gs::sampled_from(USES.to_vec()));
+    let mapped = tc.draw(gs::sampled_from(vec!["first", "second"]));
+    let mut given = json!(artifacts(
+        &Rules::from([(0, Rule::Nothing)]),
+        LAWLESS,
+        &Places::new()
+    ));
+    let action = &mut given[4]["payload"]["extensions"][EXTENSION_KEY]["action"];
+    action["review"] = json!({
+        "subjectType": SLIP, "graphProperty": "a", "inputs": {(mapped): mapped}
+    });
+    let rule = &mut action["writes"][0]["rule"];
+    rule["params"] = json!({"first": number(), "second": number()});
+    rule["program"] = using(place);
+    if tc.draw(gs::booleans()) {
+        rule["slice"] = slice(&[("t", TAG)]);
+    }
+    let given: Vec<ArtifactEnvelope> = serde_json::from_value(given).expect("changed artifacts");
+    let mut flows = ValueFlows::default();
+    flows.add(&given);
+    assert!(flows.unread().is_empty(), "{place}");
+    let found = listed(&flows, &MarkedPlace::field(SLIP, "a"), &Places::new());
+    let expected: Places = (place != "nowhere" && mapped == "first")
+        .then(|| written(0))
+        .into_iter()
+        .collect();
+    assert_eq!(declared(&found.copied), expected, "{place} {mapped}");
+}
+
+#[test]
+fn a_reviewed_input_is_followed_from_every_step_that_uses_it() {
+    norn_testkit::assert_hegel(128, |tc| a_reviewed_input_counts_where_it_is_used(&tc));
+}

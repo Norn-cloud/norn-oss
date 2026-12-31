@@ -9,7 +9,6 @@ pub mod carried_markings;
 pub mod codes;
 pub mod connector_path;
 pub mod consumption;
-pub(crate) mod core_expr;
 pub mod decision;
 mod diagnostic;
 pub(crate) mod engine_release;

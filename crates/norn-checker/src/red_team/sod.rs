@@ -5,6 +5,8 @@ mod emergency_stop;
 mod prior_approval;
 mod stop_restrictiveness;
 mod term_immutability;
+#[cfg(test)]
+mod used_inputs;
 mod v2_creators;
 mod v2_guard;
 mod v2_predicates;

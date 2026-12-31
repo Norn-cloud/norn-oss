@@ -606,7 +606,7 @@ impl World {
                 ..
             } = governing;
             let mut read = LabelSet::default();
-            each_op(&law.payload.program, &mut |op| {
+            law.payload.program.each_op(&mut |op| {
                 if let Op::Read { path } | Op::Exists { path } = op
                     && !presence.contains(path)
                 {
@@ -1182,7 +1182,7 @@ impl World {
         aliases: &BTreeMap<String, String>,
     ) -> BTreeMap<ReadPath, LabelSet> {
         let mut paths = BTreeSet::new();
-        each_op(core, &mut |op| {
+        core.each_op(&mut |op| {
             if let Op::Read { path } | Op::Exists { path } = op {
                 paths.insert(path.clone());
             }
@@ -1403,8 +1403,7 @@ pub(crate) fn observation_only(action: &Value) -> bool {
         .is_none_or(|schema| schema.as_object().is_some_and(serde_json::Map::is_empty))
         && programs(action).iter().all(|program| {
             RulePayloadV3::decode(program.rule.clone()).is_ok_and(|rule| {
-                rule.program.params.is_empty()
-                    && rule.program.tables.is_empty()
+                rule.program.tables.is_empty()
                     && rule.program.body.lets.iter().all(|entry| match &entry.op {
                         Op::Read { path } => {
                             path.alias == subject
@@ -1589,10 +1588,6 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn each_op<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Op)) {
-    law_flow::each_let(core, &mut |binding| visit(&binding.op));
-}
-
 pub(crate) fn tally_operands(
     list: ValueId,
     filter: Option<&TallyFilter>,
@@ -1609,7 +1604,7 @@ pub(crate) fn tally_operands(
 
 fn declassifications(core: &CoreProgram) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    each_op(core, &mut |op| {
+    core.each_op(&mut |op| {
         if let Op::Declassify { rule, .. } = op {
             out.insert(rule.clone());
         }
