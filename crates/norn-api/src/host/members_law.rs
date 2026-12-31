@@ -134,7 +134,7 @@ fn told(
 fn the_same_answer(
     models: (Option<Value>, Option<Value>),
     (before, meanwhile): (&[Worker], &[Worker]),
-    (role, auditor): (&'static str, Auditor),
+    (role, auditor): (Option<&'static str>, Auditor),
 ) -> Outcome<()> {
     let mut changed = BTreeSet::new();
     if models.0 != models.1 && models.1.is_some() {
@@ -142,9 +142,8 @@ fn the_same_answer(
         let types = roots.filter_map(|root| root.get("objectType")?.as_str());
         changed.extend(types.map(str::to_owned));
     }
-    let once_withheld = [before, meanwhile]
-        .into_iter()
-        .flatten()
+    let mut once_withheld: BTreeSet<&str> = meanwhile
+        .iter()
         .filter(|(_of, at, worker)| worker.is_some() && auditor.hides(&format!("w{at}")))
         .map(|(of, _at, _worker)| *of)
         .collect();
@@ -154,17 +153,23 @@ fn the_same_answer(
         .map_err(|refusal| refusal.message)?
         .with_authorizer(auditor);
     save(&host, PEOPLE.into_iter().map(str::to_owned))?;
+    let saved_types: &[&'static str] = if role.is_some() {
+        &[WORKER, HELPER]
+    } else {
+        &[HELPER]
+    };
     if has_door {
-        for of in [WORKER, HELPER] {
-            change(&host, (of, WORKERS, Some([PLANNER, "active", "keeper"])))?;
+        for of in saved_types {
+            change(&host, (*of, WORKERS, Some([PLANNER, "active", "keeper"])))?;
         }
     }
-    for worker in before {
+    for worker in before.iter().filter(|(of, ..)| saved_types.contains(of)) {
         change(&host, *worker)?;
     }
     if has_door {
-        for of in [WORKER, HELPER] {
-            change(&host, (of, WORKERS, Some([PLANNER, "active", role])))?;
+        for of in saved_types {
+            let role = role.unwrap_or("keeper");
+            change(&host, (*of, WORKERS, Some([PLANNER, "active", role])))?;
         }
     }
     let candidate = model_with(models.1)?;
@@ -185,8 +190,14 @@ fn the_same_answer(
                 .iter()
                 .all(|(name, text)| record.values.get(*name) == Some(&RuntimeValue::from(*text)))
             })?;
-        if has_door && !keeper {
+        if has_door && role.is_some() && !keeper {
             changed.retain(|of| of == WORKER);
+        }
+        for of in [WORKER, HELPER] {
+            let reader = cell.owner().read();
+            if reader.any_of_type(MAIN_WORLD, of, |record| auditor.hides(&record.id))? {
+                let _new = once_withheld.insert(of);
+            }
         }
         drop(cell);
         loop {
@@ -241,7 +252,7 @@ fn members_read_ahead_give_the_answer_of_a_full_read(tc: hegel::TestCase) {
             .collect()
     };
     let (before, meanwhile) = (workers(20), workers(8));
-    let role = ROLES.get(pick(ROLES.len())).copied().unwrap_or_default();
+    let role = ROLES.get(pick(ROLES.len().saturating_add(1))).copied();
     let auditor = Auditor {
         refused: [ReadCapability::Population, ReadCapability::Values]
             .get(pick(2))
@@ -266,7 +277,7 @@ fn members_read_ahead_give_the_answer_of_a_full_read(tc: hegel::TestCase) {
             let outcome = the_same_answer(models, (&before, &meanwhile), (role, auditor));
             assert!(
                 outcome.is_ok(),
-                "{installed:?} {candidate:?} {before:?} {meanwhile:?} {role} {auditor:?} {outcome:?}"
+                "{installed:?} {candidate:?} {before:?} {meanwhile:?} {role:?} {auditor:?} {outcome:?}"
             );
         }
     }

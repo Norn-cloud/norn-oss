@@ -198,19 +198,20 @@ impl Door {
         else {
             return false;
         };
+        if self.is_let_in(cell, &caller) {
+            return true;
+        }
+        let (reader, object_type) = (cell.owner().read(), root.object_type.as_str());
+        if matches!(has_records(&reader, object_type), Ok(false)) {
+            return caller.has_any(&["owner"]);
+        }
         let judged: Vec<&str> = root.properties().map(PropertyId::as_str).collect();
-        self.is_let_in(cell, &caller)
-            || cell
-                .owner()
-                .read()
-                .any_holding(
-                    MAIN_WORLD,
-                    root.object_type.as_str(),
-                    (root.subject.as_str(), &caller.user_id),
-                    &judged,
-                    |values| root.keeps(values, &day),
-                )
-                .unwrap_or(false)
+        let own = (root.subject.as_str(), caller.user_id.as_str());
+        reader
+            .any_holding(MAIN_WORLD, object_type, own, &judged, |values| {
+                root.keeps(values, &day)
+            })
+            .unwrap_or(false)
     }
 
     pub(super) fn admit_declaration<E: SqlEngine>(
