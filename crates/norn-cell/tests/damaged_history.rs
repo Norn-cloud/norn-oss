@@ -156,10 +156,13 @@ fn damaged(engine: &NativeEngine, tc: &TestCase) -> Outcome<Damaged> {
         3 => "CASE WHEN ?2 THEN x'ff' END".to_owned(),
         _ => "CASE WHEN ?2 THEN NULL END".to_owned(),
     };
-    engine.execute(
+    let changed = engine.execute(
         &format!(r#"UPDATE OR IGNORE "{table}" SET "{column}" = {value} WHERE rowid = ?1"#),
         &[at, other],
-    )?;
+    );
+    if let Err(error) = changed {
+        assert!(error.to_string().contains("datatype mismatch"), "{error}");
+    }
     Ok(Damaged {
         table,
         column: Some(column.clone()),

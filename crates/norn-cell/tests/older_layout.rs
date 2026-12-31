@@ -28,6 +28,8 @@ DROP TABLE "_norn_version";
 CREATE TABLE "_norn_version" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, PRIMARY KEY ("world", "root_type", "id"));
 INSERT INTO "_norn_version" SELECT * FROM "kept";
 DROP TABLE "_norn_saved_row"; DROP TABLE "_norn_saved_kind"; DROP TABLE "_norn_saved_root";"#;
+const A_SAVE: &str = r#"INSERT INTO "_norn_meta" ("key", "value") VALUES ('late', '1');
+DELETE FROM "_norn_meta" WHERE "key" = 'late';"#;
 const EACH_VERSION: &str = r#"SELECT v."world", v."root_type", v."id", r."version", k."object_type"
     FROM "_norn_saved_row" AS r JOIN "_norn_version" AS v ON v."subject" = r."subject"
     JOIN "_norn_saved_kind" AS k ON k."id" = r."kind" ORDER BY r."row""#;
@@ -223,10 +225,8 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
 
     let idle = keeps_its_log(&desk.path)?;
     if full_log {
-        idle.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
-            UPDATE _norn_meta SET value = value",
-        )?;
+        idle.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0")?;
+        idle.execute_batch(A_SAVE)?;
     }
     let _known: i64 = idle.query_row("SELECT COUNT(*) FROM _norn_meta", [], |row| row.get(0))?;
     let stop = *STEPS.get(draw(tc, 0..STEPS.len())).ok_or("a step")?;
@@ -239,8 +239,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
         assert!(is_older(&desk.path, storage)?, "an open reader was ignored");
     } else if moved {
         assert!(
-            idle.execute("UPDATE _norn_meta SET value = value", [])
-                .is_err(),
+            idle.execute_batch(A_SAVE).is_err(),
             "a save went to the replaced file"
         );
     } else if stop == ConversionStep::Marked {
