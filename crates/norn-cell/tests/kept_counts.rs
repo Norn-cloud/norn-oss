@@ -4,6 +4,8 @@
     reason = "a property run reports the failing case by panicking"
 )]
 
+use crate::codec::canonical_json_and_hash;
+use crate::compression::decode_payload;
 use crate::hegel_support::{TestCase, assert_hegel, draw};
 use crate::read::{CurrentRecord, HEADER_COLUMNS, HostReader};
 use crate::record_proof::{Checked, Place, Receipted, older_hashes, older_records, take_turn};
@@ -43,8 +45,9 @@ const SOURCE: &str = "desk.Source";
 const FILED: &str = "desk.Filed";
 const TYPES: [&str; 3] = [PAPER, MEMO, SOURCE];
 const MARKS: [&str; 2] = ["desk.first", "desk.second"];
-const SCOPE: &str = "example/a";
-const READER_SCOPES: [&str; 2] = [SCOPE, "example/b"];
+const SCOPE: &str = "example/\u{e9}";
+const ALIKE_SCOPE: &str = "example/e\u{301}";
+const READER_SCOPES: [&str; 2] = [SCOPE, ALIKE_SCOPE];
 const SHOWN: [[bool; 2]; 4] = [[false, false], [true, false], [false, true], [true, true]];
 const SEEDED: usize = 300;
 const RECORDS: usize = 320;
@@ -93,7 +96,7 @@ const CHANGES: [Change; 3] = [Change::AddField, Change::MarkCode, Change::MarkIn
 
 fn record_id(record: usize, accents: bool) -> String {
     let accent = if accents && record.is_multiple_of(3) {
-        "e\u{301}"
+        "\u{e9}"
     } else {
         ""
     };
@@ -204,6 +207,7 @@ struct Desk {
     clock: u64,
     last: Option<CommitBatch>,
     accents: bool,
+    scope: &'static str,
 }
 
 impl Desk {
@@ -214,8 +218,8 @@ impl Desk {
         }
     }
 
-    fn open(path: &Path, accents: bool) -> Outcome<Self> {
-        let mut desk = Self {
+    fn unbound(path: &Path, accents: bool) -> Outcome<Self> {
+        Ok(Self {
             path: path.to_owned(),
             store: Some(HostStore::open(
                 path,
@@ -226,7 +230,12 @@ impl Desk {
             clock: 1,
             last: None,
             accents,
-        };
+            scope: SCOPE,
+        })
+    }
+
+    fn open(path: &Path, accents: bool) -> Outcome<Self> {
+        let mut desk = Self::unbound(path, accents)?;
         desk.install()?;
         let fields = ["first", "second"].map(|name| (name.to_owned(), RuntimeValue::from("x")));
         let source = put_row(SOURCE, "source".to_owned(), BTreeMap::from(fields));
@@ -260,14 +269,17 @@ impl Desk {
 
     fn record(&self, record: usize, body: &str) -> FactWriteRow {
         let key = self.id(record);
-        let fields = [("code", key.as_str()), ("body", body)];
-        let values = fields.map(|(name, value)| (name.to_owned(), RuntimeValue::from(value)));
-        put_row(Self::kind(record), key.clone(), BTreeMap::from(values))
+        let written = if self.accents { "e\u{301}" } else { "" };
+        let [code, body] = [key.as_str(), body].map(|text| format!("{text}{written}"));
+        let fields = [("code", code), ("body", body)];
+        let values =
+            fields.map(|(name, value)| (name.to_owned(), RuntimeValue::from(value.as_str())));
+        put_row(Self::kind(record), key, BTreeMap::from(values))
     }
 
     fn batch(&mut self, writes: Vec<FactWriteRow>) -> CommitBatch {
         self.clock = self.clock.saturating_add(1);
-        let mut batch = writes_batch(SCOPE, self.clock, writes);
+        let mut batch = writes_batch(self.scope, self.clock, writes);
         batch.idempotency_key = Some(format!("write-{}", self.clock));
         batch
     }
@@ -283,10 +295,11 @@ impl Desk {
             self.clock,
         );
         let candidate = model(self.edition)?;
+        let scope = self.scope;
         let store = self.store()?;
         let live = store.read().active_definitions_version()?;
         let _installed =
-            store.install_definitions(candidate, input, Some(live.unwrap_or_default()), SCOPE)?;
+            store.install_definitions(candidate, input, Some(live.unwrap_or_default()), scope)?;
         Ok(())
     }
 
@@ -306,7 +319,7 @@ impl Desk {
             let record = draw(tc, 0..RECORDS);
             let key = self.id(record);
             let live = self.store()?.read().version(MAIN_WORLD, PAPER, &key)? > 0;
-            let row = if live && key.is_ascii() && draw(tc, 0..3_u8) == 0 {
+            let row = if live && draw(tc, 0..3_u8) == 0 {
                 delete_row(Self::kind(record), key)
             } else {
                 self.record(record, &draw(tc, "[a-z]{1,4}"))
@@ -372,8 +385,10 @@ impl Desk {
     }
 
     fn damage_saved(&mut self, tc: &TestCase) -> Outcome<()> {
-        let change = match draw(tc, 0..3_u8) {
+        let change = match draw(tc, 0..5_u8) {
             0 => "DELETE FROM _norn_meta WHERE key = 'count:type:desk.Paper'",
+            2 => "UPDATE _norn_meta SET value = x'ff' WHERE key LIKE 'count:%'",
+            3 => "UPDATE _norn_meta SET value = CAST(x'ff' AS TEXT) WHERE key LIKE 'count:%'",
             1 => "UPDATE _norn_meta SET value = replace(value, '1', '2') WHERE key LIKE 'count:%'",
             _ => "DELETE FROM _norn_meta WHERE key = 'count:head'",
         };
@@ -481,12 +496,7 @@ impl Desk {
 
     fn count_some(&mut self, tc: &TestCase) -> Outcome<()> {
         for _ in 0..draw(tc, 1..4_usize) {
-            if self.accents {
-                let now = self.clock;
-                let _step = self.store()?.count_next_records(now)?;
-            } else {
-                let _step = self.drawn_turn(tc)??;
-            }
+            let _step = self.drawn_turn(tc)??;
         }
         Ok(())
     }
@@ -515,9 +525,6 @@ impl Desk {
     }
 
     fn finish_counting(&mut self) -> Outcome<()> {
-        if self.accents {
-            return self.count_all();
-        }
         let now = self.clock;
         let store = self.store()?;
         for _ in 0..STEPS_TO_FINISH {
@@ -671,7 +678,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
             1 => desk.stop_inside_a_write(tc)?,
             2 => desk.reopen()?,
             3 => desk.damage_saved(tc)?,
-            4 if !desk.accents => {
+            4 => {
                 let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
                 desk.change_definitions(*change)?;
             }
@@ -692,8 +699,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
     desk.write(tc)?;
     desk.reopen()?;
     assert_eq!(desk.same_as_full_count()?, questions);
-    let accents = desk.accents;
-    for change in CHANGES.into_iter().filter(|_| !accents) {
+    for change in CHANGES {
         desk.change_definitions(change)?;
         let _counted = desk.same_as_full_count()?;
         desk.finish_counting()?;
@@ -711,6 +717,52 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
     desk.finish_counting()?;
     assert_eq!(desk.same_as_full_count()?, questions);
     Ok(())
+}
+
+fn totals_in_scopes_written_alike(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
+    let unbound = draw(tc, 3..9_usize);
+    for round in 0..unbound.saturating_add(draw(tc, 2..5_usize)) {
+        if round <= unbound {
+            desk.scope = *[SCOPE, SCOPE, ALIKE_SCOPE]
+                .get(round)
+                .or_else(|| READER_SCOPES.get(draw(tc, 0..READER_SCOPES.len())))
+                .ok_or("scope")?;
+        }
+        if round == unbound {
+            desk.install()?;
+        }
+        let odd = usize::from(desk.scope == ALIKE_SCOPE);
+        let records = (0..draw(tc, 1..5_usize))
+            .map(|_| draw(tc, 0..20_usize).saturating_mul(2).saturating_add(odd))
+            .collect::<BTreeSet<_>>();
+        let rows = records
+            .into_iter()
+            .map(|record| desk.record(record, &draw(tc, "[a-z]{1,4}")))
+            .collect();
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+        let _counted = desk.same_as_full_count()?;
+        if round == 0 || draw(tc, 0..3_u8) != 0 {
+            desk.count_all()?;
+            let _counted = desk.same_as_full_count()?;
+        }
+        if round == 2 || draw(tc, 0..2_u8) == 0 {
+            desk.reopen()?;
+            let _counted = desk.same_as_full_count()?;
+        }
+    }
+    desk.count_all()?;
+    assert!(desk.same_as_full_count()? > 0);
+    Ok(())
+}
+
+#[test]
+fn a_kept_total_is_the_full_count_in_scopes_written_alike() {
+    assert_hegel(24, |tc| {
+        totals_in_scopes_written_alike(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 fn markings_read_together_equal_markings_read_alone(tc: &TestCase) -> Outcome<()> {
@@ -951,9 +1003,99 @@ fn reported(error: CellError) -> Outcome<usize> {
         .parse()?)
 }
 
+fn without_values(engine: &NativeEngine, key: &SqlValue) -> Outcome<(String, String)> {
+    let last = format!(
+        r#"SELECT snapshot FROM "{FACT_VALUES}" WHERE id = ?1 ORDER BY version DESC LIMIT 1"#
+    );
+    let rows = engine.query(&last, std::slice::from_ref(key))?;
+    let stored = rows.first().and_then(|row| row.first());
+    let stored = decode_payload(engine, stored.ok_or("a snapshot")?)?;
+    let mut snapshot = serde_json::from_str::<Json>(&stored)?;
+    *snapshot.get_mut("values").ok_or("values")? = Json::Null;
+    Ok(canonical_json_and_hash(&snapshot)?)
+}
+
+fn lost_rows_are_reported(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
+    let some = |most: usize| {
+        (0..draw(tc, 0..most))
+            .map(|_| draw(tc, 0..SEEDED))
+            .collect::<BTreeSet<_>>()
+    };
+    let deleted = some(20);
+    let lost = some(20);
+    let lost = lost.difference(&deleted).collect::<Vec<_>>();
+    if !deleted.is_empty() {
+        let rows = deleted
+            .iter()
+            .map(|record| delete_row(Desk::kind(*record), desk.id(*record)))
+            .collect();
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+    }
+    desk.change_definitions(Change::AddField)?;
+    let [papers, _, id] = paper_body(&desk)?;
+    let other = NativeEngine::open(&desk.path, Desk::options())?;
+    other.execute_batch("PRAGMA foreign_keys = OFF")?;
+    let as_deleted = format!(
+        r#"UPDATE "{FACT_VALUES}" SET snapshot = (
+            SELECT snapshot FROM "{FACT_VALUES}" WHERE id = ?2 ORDER BY version DESC LIMIT 1)
+        WHERE id = ?1"#
+    );
+    let rewrite = format!(r#"UPDATE "{FACT_VALUES}" SET snapshot = ?2, hash = ?3 WHERE id = ?1"#);
+    for record in &lost {
+        let key = SqlValue::from(desk.id(**record));
+        other.execute(
+            &format!("DELETE FROM {papers} WHERE {id} = ?1"),
+            std::slice::from_ref(&key),
+        )?;
+        match (draw(tc, 0..3_u8), deleted.first()) {
+            (0, Some(deleted)) => {
+                other.execute(&as_deleted, &[key, SqlValue::from(desk.id(*deleted))])?;
+            }
+            (1, _) => {
+                let (snapshot, hash) = without_values(&other, &key)?;
+                other.execute(&rewrite, &[key, snapshot.into(), hash.into()])?;
+            }
+            _ => {}
+        }
+    }
+    for record in deleted.iter().filter(|_| draw(tc, 0..2_u8) == 0) {
+        let id = desk.id(*record);
+        let older = id.replace('\u{e9}', "e\u{301}");
+        for table in [VERSIONS, FACT_VALUES] {
+            other.execute(
+                &format!(r#"UPDATE "{table}" SET id = ?2 WHERE id = ?1"#),
+                &[id.as_str().into(), older.as_str().into()],
+            )?;
+        }
+    }
+    let now = desk.clock;
+    let store = desk.store()?;
+    let mut found = 0_usize;
+    for _ in 0..TURNS_TO_FINISH {
+        match store.prove_next_records(now, &|| Duration::ZERO) {
+            Ok(Portion::Last(ProofStep::Rested)) => break,
+            Ok(_) => {}
+            Err(error) => found = found.saturating_add(reported(error)?),
+        }
+    }
+    assert!(!store.has_unproven_records());
+    assert_eq!(found, lost.len(), "{lost:?} {deleted:?}");
+    Ok(())
+}
+
+#[test]
+fn a_record_whose_row_is_lost_is_reported_and_a_deleted_one_is_not() {
+    assert_hegel(24, |tc| {
+        lost_rows_are_reported(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
 fn every_older_record_is_checked_once(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
-    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
     let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
     desk.change_definitions(*change)?;
     let few_left = draw(tc, 0..2_u8) == 0;
@@ -1244,6 +1386,70 @@ fn a_record_check_finds_every_record_a_full_query_finds() {
     });
 }
 
+const LETTERS: [(&str, bool); 6] = [
+    ("a", true),
+    ("\u{e9}", true),
+    ("e\u{301}", false),
+    ("\u{c5}", true),
+    ("\u{212b}", false),
+    ("A\u{30a}", false),
+];
+
+fn new_ids_are_kept_as_given_or_refused(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
+    let mut kept = BTreeSet::new();
+    for _ in 0..draw(tc, 1..12_usize) {
+        let letters = (0..draw(tc, 1..5_usize))
+            .map(|_| LETTERS.get(draw(tc, 0..LETTERS.len())).ok_or("a letter"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let id = letters.iter().map(|(letter, _)| *letter);
+        let id = id.collect::<Vec<_>>().join("-");
+        let accepted = letters.iter().all(|(_, accepted)| *accepted);
+        let row = if draw(tc, 0..4_u8) == 0 {
+            kept.remove(&id);
+            delete_row(PAPER, id.clone())
+        } else {
+            if accepted {
+                kept.insert(id.clone());
+            }
+            let code = RuntimeValue::from(id.as_str());
+            put_row(
+                PAPER,
+                id.clone(),
+                BTreeMap::from([("code".to_owned(), code)]),
+            )
+        };
+        let other = desk.record(draw(tc, 0..RECORDS), "beside");
+        let batch = desk.batch(vec![other, row]);
+        let store = desk.store()?;
+        let before = store.read().head_commit_seq()?;
+        match store.commit(&batch) {
+            Ok(_) => assert!(accepted, "{id:?}"),
+            Err(CellError::RecordIdForm { .. }) => {
+                assert!(!accepted, "{id:?}");
+                assert_eq!(store.read().head_commit_seq()?, before);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let rows = desk
+        .store()?
+        .read()
+        .list_after(MAIN_WORLD, PAPER, None, 1_000)?;
+    let stored = rows.into_iter().map(|row| row.id);
+    let stored = stored.filter(|id| !id.starts_with('r'));
+    assert_eq!(stored.collect::<BTreeSet<_>>(), kept);
+    Ok(())
+}
+
+#[test]
+fn a_new_record_keeps_its_id_as_given_or_is_refused() {
+    assert_hegel(24, |tc| {
+        new_ids_are_kept_as_given_or_refused(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
 struct Script {
     times: Vec<Duration>,
     read: Cell<usize>,
@@ -1392,13 +1598,14 @@ fn one_portion(
 
 fn a_portion_stops_or_moves_on(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
-    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
     desk.change_definitions(Change::AddField)?;
     let slow = *[1, 4, 16].get(draw(tc, 0..3_usize)).ok_or("slow")?;
     let few_left = slow == 16 || draw(tc, 0..2_u8) == 0;
     let renewed = renew(&mut desk, tc, few_left)?;
     let mut altered = alter(&desk, tc)?;
     altered.retain(|record| *record < SEEDED || renewed.contains(record));
+    let accents = desk.accents;
     let mut again = false;
     let mut changes = draw(tc, 0..4_usize);
     for _ in 0..TURNS_TO_FINISH {
@@ -1410,7 +1617,7 @@ fn a_portion_stops_or_moves_on(tc: &TestCase) -> Outcome<()> {
         store.read().refresh_record_proofs()?;
         let place = store.record_proofs.borrow().place();
         let place = place.unwrap_or_else(|| Place::new(PAPER.to_owned(), String::new()));
-        let names = altered.iter().map(|record| record_id(*record, false));
+        let names = altered.iter().map(|record| record_id(*record, accents));
         let names = names.collect::<BTreeSet<_>>();
         let wrong = names.iter().map(String::as_str).collect();
         if place.root == PAPER {

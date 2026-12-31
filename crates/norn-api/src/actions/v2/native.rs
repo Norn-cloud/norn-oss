@@ -108,12 +108,13 @@ fn request(action: &str, body: &str, preview: bool) -> Result<Asked, Refusal> {
         || key.len() > MAX_IDEMPOTENCY_KEY_BYTES
         || key.chars().count() > MAX_IDEMPOTENCY_KEY_CHARS
         || key.starts_with(crate::principal::TIMER_KEY_PREFIX)
+        || norn_ir::canonical::nfc(key) != *key
     {
         return Err(Refusal::new(
             StatusCode::BAD_REQUEST,
             "action.idempotency_key",
             "invalid idempotency key",
-            "supply a nonblank, bounded key outside the timer namespace",
+            "supply a nonblank, bounded key in Unicode Normalization Form C, outside the timer namespace",
         ));
     }
     Ok(msg)
