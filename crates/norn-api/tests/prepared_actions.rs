@@ -279,8 +279,10 @@ fn each_publish_during_a_save(counts: Vec<u64>) -> Result<(), Failure> {
                 assert!(!publishing.is_finished(), "published during the save");
                 Ok::<_, CellError>((saving, publishing))
             })?;
-            let used = saving.join().map_err(|_| "the save stopped")??;
-            assert_eq!(Some(used), version);
+            let Ok(used) = saving.join() else {
+                return Err("the save stopped".into());
+            };
+            assert_eq!(Some(used?), version);
             assert!(publishing.join().is_ok_and(|published| published));
             Ok(())
         })?;
