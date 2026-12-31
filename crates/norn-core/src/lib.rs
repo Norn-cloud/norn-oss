@@ -13,6 +13,7 @@ mod observation_core;
 mod ops;
 mod pat;
 pub mod persisted;
+mod predicate;
 pub mod scaled;
 pub mod scaled_alignment;
 pub mod scaled_policy;

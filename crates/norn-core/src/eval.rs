@@ -72,6 +72,12 @@ enum ReadStorage {
     Owned(Footprint),
 }
 
+impl ExecutedReads {
+    pub(crate) fn shared(paths: &Arc<Footprint>) -> Self {
+        Self(ReadStorage::Shared(Arc::clone(paths)))
+    }
+}
+
 impl std::ops::Deref for ExecutedReads {
     type Target = Footprint;
 
@@ -105,6 +111,11 @@ pub(crate) struct CompleteReads {
 }
 
 impl CompleteReads {
+    pub(crate) fn for_reads(&self, reads: u64) -> Option<Arc<Footprint>> {
+        crate::observation_core::can_share(reads, 0, &[], &[], self.reads, self.exists)
+            .then(|| Arc::clone(&self.paths))
+    }
+
     pub(crate) fn new(paths: &[ReadPath], all: Footprint) -> Option<Self> {
         if paths.is_empty() || paths.len() > 64 {
             return None;
@@ -174,7 +185,7 @@ impl ExecutedMask {
                 full.exists,
             )
         {
-            return ExecutedReads(ReadStorage::Shared(Arc::clone(&full.paths)));
+            return ExecutedReads::shared(&full.paths);
         }
         let read_paths = &compiled.read_paths;
         if self.reads_lo == 0
@@ -405,6 +416,11 @@ pub(crate) fn run(
         return Err(ContractError::ProgramMismatch);
     }
     let compiled = core.compiled();
+    if let Some(predicate) = &compiled.predicate
+        && let Some(report) = predicate.evaluate(inputs, budget)
+    {
+        return Ok(report);
+    }
     if let Some(flat) = &compiled.flat_vm {
         return crate::vm::run_flat(core, compiled, flat, inputs, elide_mode, budget, scratch);
     }

@@ -294,6 +294,7 @@ pub(crate) struct CompiledProgram {
     pub(crate) body: CompiledBlock,
     pub(crate) tables: Vec<CompiledTable>,
     pub(crate) num_slots: usize,
+    pub(crate) predicate: Option<crate::predicate::Predicate>,
     pub(crate) complete: Option<crate::eval::CompleteReads>,
     pub(crate) read_paths: Vec<ReadPath>,
     pub(crate) consts: Vec<Value>,
@@ -310,6 +311,7 @@ pub(crate) fn compile_program(
 ) -> Result<CompiledProgram, CheckError> {
     let read_paths: Vec<_> = all.reads.union(&all.exists).cloned().collect();
     let complete = crate::eval::CompleteReads::new(&read_paths, all);
+    let predicate = crate::predicate::Predicate::lower(program, &read_paths, complete.as_ref());
 
     let mut compiler = Compiler {
         program,
@@ -346,6 +348,7 @@ pub(crate) fn compile_program(
         tables,
         num_slots: compiler.max_slots,
         complete,
+        predicate,
         read_paths: compiler.read_paths,
         consts: compiler.consts,
         record_schemas: compiler.record_schemas,
