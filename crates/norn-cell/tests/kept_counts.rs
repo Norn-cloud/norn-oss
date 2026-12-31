@@ -888,8 +888,16 @@ fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcom
         desk.clock = desk.clock.saturating_add(OVER_A_DAY_MS);
     } else {
         desk.forget_saved_counts()?;
-        for object_type in TYPES {
-            assert_eq!(desk.total(object_type)?, TotalState::Counting);
+        loop {
+            for object_type in TYPES {
+                assert_eq!(desk.total(object_type)?, TotalState::Counting);
+            }
+            let now = desk.clock;
+            let step = desk.store()?.count_next_records(now)?;
+            if step != Some(ProofStep::More) {
+                assert_eq!(step, Some(ProofStep::Counted));
+                break;
+            }
         }
     }
     desk.count_all()?;

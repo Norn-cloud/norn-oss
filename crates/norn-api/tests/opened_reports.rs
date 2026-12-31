@@ -341,14 +341,18 @@ fn a_report_opens_for_those_who_may_and_tells_nobody_else_of_a_hidden_record(tc:
     assert_eq!(checked, Ok(()), "{named} {vaults:?}");
 }
 
-fn told_first_page(
+fn told_page(
     runtime: &CellRuntime<NativeEngine>,
     limit: usize,
-) -> Result<(Value, bool), Failure> {
+    after: Option<&str>,
+) -> Result<(Value, Option<String>), Failure> {
     let request = HttpRequest {
         method: "GET".to_owned(),
         path: format!("/v1/objects/{VAULT}"),
-        query: format!("orgId=org_demo&environmentId=dev&limit={limit}"),
+        query: after.map_or_else(
+            || format!("orgId=org_demo&environmentId=dev&limit={limit}"),
+            |after| format!("orgId=org_demo&environmentId=dev&limit={limit}&after={after}"),
+        ),
         ..HttpRequest::default()
     };
     let actor = LocalActor::new("operator@demo", vec!["operator".to_owned()]);
@@ -356,7 +360,8 @@ fn told_first_page(
     assert_eq!(answer.status, 200, "{}", answer.body);
     let mut page: Value = serde_json::from_str(&answer.body)?;
     let next = page.as_object_mut().and_then(|page| page.remove("next"));
-    Ok((page, next.is_some_and(|next| !next.is_null())))
+    let next = next.and_then(|next| next.as_str().map(str::to_owned));
+    Ok((page, next))
 }
 
 fn first_totals(open: usize, hidden_every: Option<usize>, limit: usize) -> Result<(), Failure> {
@@ -391,30 +396,35 @@ fn first_totals(open: usize, hidden_every: Option<usize>, limit: usize) -> Resul
     };
     let (full, plain) = (filled("full.sqlite", true)?, filled("plain.sqlite", false)?);
     let most = limit.saturating_add(1).max(256);
-    let first = told_first_page(&full, limit)?;
-    assert_eq!(first, told_first_page(&plain, limit)?);
-    let (page, more) = &first;
-    let at_least = open >= most;
+    let (page, next) = told_page(&full, limit, None)?;
+    let (same, _) = told_page(&plain, limit, None)?;
+    assert_eq!(page, same);
     assert_eq!(
         page["total"],
-        json!({"count": open.min(most), "approximate": at_least})
+        json!({"count": open.min(most), "approximate": open >= most})
     );
-    assert_eq!(
-        (page["quarantineCount"].as_u64(), *more),
-        (Some(0), open > limit)
-    );
-    let records = page["records"].as_array().ok_or("no records")?;
-    let ids = records.iter().filter_map(|record| record["id"].as_str());
-    assert_eq!(ids.collect::<Vec<_>>(), shown[..open.min(limit)]);
+    assert_eq!(page["quarantineCount"], json!(0));
+    assert_eq!(next.is_some(), open > limit);
+    let ids = |page: &Value| -> Vec<String> {
+        let records = page["records"].as_array().into_iter().flatten();
+        let ids = records.filter_map(|record| record["id"].as_str());
+        ids.map(str::to_owned).collect()
+    };
+    let mut following = shown.chunks(limit);
+    assert_eq!(ids(&page), following.next().unwrap_or_default());
+    if let Some(next) = next {
+        let (second, _) = told_page(&full, limit, Some(&next))?;
+        assert_eq!(ids(&second), following.next().unwrap_or_default());
+    }
     let counted = (0..10_000).any(|_| {
         let step = full.prove_next_records(std::time::Duration::ZERO);
         matches!(step, Ok(norn_cell::ProofStep::Counted))
     });
     assert!(counted, "the count did not finish");
-    let (mut last, more) = told_first_page(&full, limit)?;
+    let (mut last, more) = told_page(&full, limit, None)?;
     assert_eq!(last["total"], json!({"count": open, "approximate": false}));
     last["total"] = page["total"].clone();
-    assert_eq!((last, more), first);
+    assert_eq!((last, more.is_some()), (page, open > limit));
     Ok(())
 }
 

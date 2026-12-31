@@ -805,7 +805,7 @@ pub fn get_object_query<E: SqlEngine>(
         object_type,
         params,
         access,
-        MAX_QUERY_SCAN,
+        (MAX_QUERY_SCAN, FIRST_TOTAL),
     )
 }
 
@@ -816,7 +816,7 @@ pub fn get_object_query_within<E: SqlEngine>(
     object_type: &str,
     params: &ObjectQueryParams,
     access: &dyn ObjectAccess,
-    max_scan: usize,
+    (max_scan, first_total): (usize, usize),
 ) -> Result<DisclosedObjectQueryPage, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let properties = effective_properties(host, object_type)?.ok_or_else(not_found)?;
@@ -865,7 +865,7 @@ pub fn get_object_query_within<E: SqlEngine>(
     let (from, want) = match (&cursor, full) {
         (Some(cursor), false) => (Some(cursor.p.as_str()), page),
         (None, false) if pending || kept.is_some() => (None, page),
-        (None, false) if counting => (None, page.max(FIRST_TOTAL)),
+        (None, false) if counting => (None, page.max(first_total)),
         _ => (None, usize::MAX),
     };
     let bounds = (from, want, max_scan, !pending);
