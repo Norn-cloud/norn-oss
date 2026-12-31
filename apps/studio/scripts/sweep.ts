@@ -39,6 +39,7 @@ export type Result = {
   findings:ReturnType<typeof detectGeometry>
   error?:string
   samples?:Timing[]
+  moved?:string[]
   ms?:Timing
 }
 
@@ -87,18 +88,31 @@ function startMeasurement() {
     collect(tracker.takeRecords())
     tracker.disconnect()
     let cls = 0, sum = 0, start = 0, end = 0
+    const moved:string[] = []
+    const box = (r:DOMRectReadOnly) => [r.x,r.y,r.width,r.height].map(Math.round).join(",")
+    const named = (node:Node|null) => {
+      const el = node instanceof Element ? node : node?.parentElement
+      const id = el?.closest("[data-testid]")?.getAttribute("data-testid")
+      return [el?.tagName.toLowerCase(),id && "in "+id,el?.textContent?.trim().slice(0,40)].filter(Boolean).join(" ")
+    }
     for (const entry of shifts) {
-      const shift = entry as PerformanceEntry & {hadRecentInput:boolean,value:number}
+      const shift = entry as PerformanceEntry & {
+        hadRecentInput:boolean,value:number
+        sources:{node:Node|null,previousRect:DOMRectReadOnly,currentRect:DOMRectReadOnly}[]
+      }
       if (shift.startTime < begin || shift.hadRecentInput) continue
       if (entry.startTime - end >= 1000 || entry.startTime - start >= 5000) {
         start = entry.startTime
         sum = 0
       }
+      const at = Math.round(entry.startTime-begin)
+      for (const {node,previousRect,currentRect} of shift.sources)
+        moved.push([at+" ms",shift.value.toFixed(4),named(node),box(previousRect)+" to "+box(currentRect)].join(" · "))
       end = entry.startTime
       sum += shift.value
       cls = Math.max(cls,sum)
     }
-    return {content:Math.round((content || changed)-begin),stable:Math.round(changed-begin),cls}
+    return {ms:{content:Math.round((content || changed)-begin),stable:Math.round(changed-begin),cls},moved}
   }
 }
 
@@ -116,7 +130,7 @@ function report(out:string, rows:Result[],errors:string[],timings:Timings) {
     `<tr><th>${escape(name)}</th><td>${timingCells(metrics)}</td></tr>`).join("")
   const cards = rows.map(row => {
     const m = row.ms
-    const details = [row.error,...row.findings.map(f => [f.kind,f.source,f.detail].join(" · "))].filter(Boolean)
+    const details = [row.error,...row.findings.map(f => [f.kind,f.source,f.detail].join(" · ")),...(row.moved ?? []).map(line => "moved · "+line)].filter(Boolean)
     const timing = m && row.samples ? timingCells(summarize(row.samples).metrics) : "No timing"
     return `<article data-problems="${details.length}"><h2>${escape(row.key)}</h2><p>${timing}</p><details ${row.error ? "open":""}><summary>${details.length} findings</summary><pre>${escape(details.join("\n"))}</pre></details><img loading="lazy" alt="Screen capture" src="data:image/jpeg;base64,${row.screenshot}"></article>`
   })
@@ -149,7 +163,7 @@ async function capture(page:Page,target:Locator,ready:Screen["ready"],row:Result
   try {
     await target.click()
     await ready(page)
-    row.ms = await finish.evaluate(fn => fn())
+    Object.assign(row,await finish.evaluate(fn => fn()))
   } finally { await finish.dispose() }
   if (pass === 1) row.findings = await page.evaluate(detectGeometry)
 }
