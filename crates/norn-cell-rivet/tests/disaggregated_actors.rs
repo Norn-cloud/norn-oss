@@ -15,14 +15,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::Result;
 use http::{HeaderMap, StatusCode};
 use norn_api::scope::CellScope;
-use norn_cell::lake_store::manifest::{MIN_BLOCK_SIZE, SegmentKind, SnapshotPin};
+use norn_cell::lake_store::manifest::{
+    BLOCK_SIDECAR_HEADER_BYTES, BlockDigestIndex, BlockDigestSidecar, BlockDigestSource,
+    BoundScalar, ColumnBounds, ColumnRange, LAKE_MANIFEST_FORMAT_V1, LAKE_MANIFEST_FORMAT_V2,
+    LakeStoreError, MANIFEST_FILENAME, MIN_BLOCK_SIZE, SegmentDescriptor, SegmentKind,
+    SegmentLayout, SegmentManifest, SegmentProvenance, SegmentTier, SnapshotPin, sha256_hex,
+};
 use norn_cell::search::segment::SegmentBuildConfig;
 use norn_cell::search::types::{FilterPredicate, SearchDocument, SearchMode, SearchQuery};
 use norn_cell_rivet::analytics_actor::{
-    ANALYTICS_DEFAULT_CACHE_BYTES, AnalyticsActorService, PublishSegmentRequest,
+    ANALYTICS_DEFAULT_CACHE_BYTES, ANALYTICS_MAX_INLINE_PAYLOAD_BYTES, AnalyticsActorService,
+    PublishSegmentRequest, PublishStagedSegmentRequest,
 };
 use norn_cell_rivet::blob_store::{
-    BlobError, DisaggregatedBlobStore, InMemoryBlobStore, LocalFsBlobStore,
+    BlobError, BlobUpload, DisaggregatedBlobStore, InMemoryBlobStore, LocalFsBlobStore,
+    ObjectVersion, StorageScope,
 };
 use norn_cell_rivet::router::{RouteTarget, parse_route_target};
 use norn_cell_rivet::search_actor::{
@@ -539,9 +546,16 @@ async fn analytics_actor_service_verified_range_reads_and_pin_safe_gc() -> Resul
         payload: payload.clone(),
         row_count: 100,
         snapshot: make_snapshot_pin(&scope, 10),
+        layout: None,
         supersede_segment_ids: Vec::new(),
         tombstone_segment_ids: Vec::new(),
     };
+    let mut oversized = request.clone();
+    oversized.payload = vec![1_u8; ANALYTICS_MAX_INLINE_PAYLOAD_BYTES.saturating_add(1)];
+    assert!(matches!(
+        svc.publish_segment(&oversized).await,
+        Err(LakeStoreError::InvalidManifest(_))
+    ));
     let original = request.object_path.clone();
     request.object_path = "manifest.json/sub".to_owned();
     assert!(svc.publish_segment(&request).await.is_err());
@@ -560,6 +574,7 @@ async fn analytics_actor_service_verified_range_reads_and_pin_safe_gc() -> Resul
         )
         .await?;
     let gen1 = svc.publish_segment(&request).await?;
+    assert_eq!(gen1.manifest.format, LAKE_MANIFEST_FORMAT_V2);
     let first = svc.load_and_pin_manifest().await?.unwrap().0;
     let second = svc.load_and_pin_manifest().await?.unwrap().0;
     assert!(Arc::ptr_eq(&first, &second));
@@ -582,11 +597,548 @@ async fn analytics_actor_service_verified_range_reads_and_pin_safe_gc() -> Resul
     assert_eq!(svc.stats().cache.hits, 2);
 
     assert_analytics_pin_safe_gc(&svc, &store, &scope).await?;
+    assert_analytics_staged_sidecar_lifecycle(&svc, &store, &scope).await?;
+    assert_analytics_v1_manifest_upgrade(&scope).await?;
     request.segment_id = "seg-reuse".to_owned();
-    request.snapshot = make_snapshot_pin(&scope, 40);
+    request.snapshot = make_snapshot_pin(&scope, 80);
     assert!(svc.publish_segment(&request).await.is_err());
     request.object_path.make_ascii_uppercase();
     assert!(svc.publish_segment(&request).await.is_err());
+    Ok(())
+}
+
+#[derive(Debug)]
+struct ConflictOnceBlobStore {
+    inner: Arc<dyn DisaggregatedBlobStore>,
+    fail_manifest_cas: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl DisaggregatedBlobStore for ConflictOnceBlobStore {
+    fn storage_scope(&self, prefix: &str) -> Arc<StorageScope> {
+        self.inner.storage_scope(prefix)
+    }
+
+    async fn put_create(&self, key: &str, bytes: Vec<u8>) -> Result<ObjectVersion, BlobError> {
+        self.inner.put_create(key, bytes).await
+    }
+
+    async fn put_cas(
+        &self,
+        key: &str,
+        expected: Option<&ObjectVersion>,
+        bytes: Vec<u8>,
+    ) -> Result<ObjectVersion, BlobError> {
+        if key.ends_with(MANIFEST_FILENAME) && self.fail_manifest_cas.swap(false, Ordering::AcqRel)
+        {
+            return Err(BlobError::PreconditionFailed(
+                "injected CAS conflict".to_owned(),
+            ));
+        }
+        self.inner.put_cas(key, expected, bytes).await
+    }
+
+    async fn get(&self, key: &str) -> Result<(Vec<u8>, ObjectVersion), BlobError> {
+        self.inner.get(key).await
+    }
+
+    async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, BlobError> {
+        self.inner.get_range(key, start, end).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<bool, BlobError> {
+        self.inner.delete(key).await
+    }
+
+    async fn len(&self, key: &str) -> Result<u64, BlobError> {
+        self.inner.len(key).await
+    }
+
+    async fn begin_upload(&self, key: &str) -> Result<Box<dyn BlobUpload>, BlobError> {
+        self.inner.begin_upload(key).await
+    }
+}
+
+fn sample_staged_layout() -> SegmentLayout {
+    SegmentLayout {
+        object_type: "ledger.Entry".to_owned(),
+        compartment: "restricted".to_owned(),
+        tier: SegmentTier::ColdFinalized,
+        layout_version: 1,
+        sort_keys: vec!["account_id".to_owned(), "posted_at".to_owned()],
+        time_bucket: Some("2025-03".to_owned()),
+        provenance: SegmentProvenance::ObservedWithFindings { open_findings: 2 },
+        bounds: BTreeMap::from([(
+            "amount".to_owned(),
+            ColumnBounds {
+                range: Some(ColumnRange {
+                    min: BoundScalar::Decimal {
+                        unscaled: "100".to_owned(),
+                        scale: 2,
+                    },
+                    max: BoundScalar::Decimal {
+                        unscaled: "9900".to_owned(),
+                        scale: 2,
+                    },
+                }),
+                null_count: 1,
+            },
+        )]),
+    }
+}
+
+async fn assert_staged_publish_rejects_corrupt_bytes_and_whole_digest(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    scope: &CellScope,
+    staged_payload: &[u8],
+    sidecar: BlockDigestSidecar,
+) -> Result<()> {
+    let seg_key = svc.scoped_key("segments/seg-004.parquet")?;
+    let mut bad_sidecar = sidecar.clone();
+    bad_sidecar.index_sha256 = "0".repeat(64);
+    let mut staged_req = PublishStagedSegmentRequest {
+        segment_id: "seg-004".to_owned(),
+        kind: SegmentKind::Parquet,
+        object_path: "segments/seg-004.parquet".to_owned(),
+        index: BlockDigestSource::Sidecar(bad_sidecar),
+        row_count: 500,
+        snapshot: make_snapshot_pin(scope, 40),
+        layout: Some(sample_staged_layout()),
+        supersede_segment_ids: Vec::new(),
+        tombstone_segment_ids: Vec::new(),
+    };
+    assert!(matches!(
+        svc.publish_staged_segment(&staged_req).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+
+    let mut wrong_whole = sidecar.clone();
+    wrong_whole.whole_sha256 = "f".repeat(64);
+    staged_req.index = BlockDigestSource::Sidecar(wrong_whole);
+    assert!(matches!(
+        svc.publish_staged_segment(&staged_req).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+
+    staged_req.index = BlockDigestSource::Sidecar(BlockDigestSidecar {
+        total_bytes: sidecar.total_bytes.saturating_add(1),
+        ..sidecar.clone()
+    });
+    assert!(matches!(
+        svc.publish_staged_segment(&staged_req).await,
+        Err(LakeStoreError::InvalidManifest(_) | LakeStoreError::InvalidBlockIndex(_))
+    ));
+
+    let (orig_seg, seg_ver) = store.get(&seg_key).await?;
+    let mut corrupt_seg = orig_seg.clone();
+    corrupt_seg[5_000] ^= 0xFF;
+    store.put_cas(&seg_key, Some(&seg_ver), corrupt_seg).await?;
+    staged_req.index = BlockDigestSource::Sidecar(sidecar.clone());
+    assert!(matches!(
+        svc.publish_staged_segment(&staged_req).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+    let (_, corrupt_ver) = store.get(&seg_key).await?;
+    store
+        .put_cas(&seg_key, Some(&corrupt_ver), orig_seg)
+        .await?;
+
+    let sidecar_key = svc.scoped_key("segments/seg-004.blocks")?;
+    let (orig_sidecar, sidecar_ver) = store.get(&sidecar_key).await?;
+    let mut forged_block_sidecar = orig_sidecar.clone();
+    forged_block_sidecar[BLOCK_SIDECAR_HEADER_BYTES] ^= 0xFF;
+    let forged_meta = BlockDigestSidecar {
+        index_sha256: sha256_hex(&forged_block_sidecar),
+        ..sidecar.clone()
+    };
+    store
+        .put_cas(&sidecar_key, Some(&sidecar_ver), forged_block_sidecar)
+        .await?;
+    staged_req.index = BlockDigestSource::Sidecar(forged_meta);
+    assert!(matches!(
+        svc.publish_staged_segment(&staged_req).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+    let (_, forged_ver) = store.get(&sidecar_key).await?;
+    store
+        .put_cas(&sidecar_key, Some(&forged_ver), orig_sidecar)
+        .await?;
+    staged_req.index = BlockDigestSource::Sidecar(sidecar);
+
+    let both_resp = svc
+        .handle_http(
+            &http::Method::POST,
+            "/v2/analytics/segments",
+            br#"{"payload":[],"index":{}}"#,
+        )
+        .await;
+    assert_eq!(both_resp.status(), 400);
+    let neither_resp = svc
+        .handle_http(&http::Method::POST, "/v2/analytics/segments", br#"{}"#)
+        .await;
+    assert_eq!(neither_resp.status(), 400);
+
+    let wire_body = serde_json::to_vec(&staged_req)?;
+    assert!(wire_body.len() < 2_048);
+    let http_resp = svc
+        .handle_http(&http::Method::POST, "/v2/analytics/segments", &wire_body)
+        .await;
+    assert_eq!(http_resp.status(), 200);
+    let committed: norn_cell_rivet::analytics_actor::LoadedAnalyticsManifest =
+        serde_json::from_slice(http_resp.body())?;
+    assert_eq!(committed.manifest.generation, 4);
+
+    let cold_gets_before = svc.stats().remote_gets;
+    let range = svc.read_verified_range("seg-004", 3_900, 9_100).await?;
+    assert_eq!(range.data, staged_payload[3_900..9_100]);
+    assert_eq!(svc.stats().remote_gets, cold_gets_before.saturating_add(2));
+
+    let warm = svc.read_verified_range("seg-004", 3_900, 9_100).await?;
+    assert_eq!(warm.data, staged_payload[3_900..9_100]);
+    assert_eq!(svc.stats().remote_gets, cold_gets_before.saturating_add(2));
+    Ok(())
+}
+
+async fn assert_staged_pin_gc_tamper_and_cas_cleanup(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    scope: &CellScope,
+    staged_payload: &[u8],
+) -> Result<()> {
+    let (_snap, pin_gen4) = svc.load_and_pin_manifest().await?.expect("gen4");
+
+    let mut writer5 = svc
+        .begin_staged_upload(
+            "segments/seg-005.parquet",
+            "segments/seg-005.blocks",
+            MIN_BLOCK_SIZE,
+        )
+        .await?;
+    writer5.write_chunk(&staged_payload[..4_096]).await?;
+    let sidecar5 = writer5.finish().await?;
+    svc.publish_staged_segment(&PublishStagedSegmentRequest {
+        segment_id: "seg-005".to_owned(),
+        kind: SegmentKind::Parquet,
+        object_path: "segments/seg-005.parquet".to_owned(),
+        index: BlockDigestSource::Sidecar(sidecar5),
+        row_count: 10,
+        snapshot: make_snapshot_pin(scope, 50),
+        layout: None,
+        supersede_segment_ids: vec!["seg-004".to_owned()],
+        tombstone_segment_ids: Vec::new(),
+    })
+    .await?;
+
+    svc.publish_segment(&PublishSegmentRequest {
+        segment_id: "seg-006".to_owned(),
+        kind: SegmentKind::Parquet,
+        object_path: "segments/seg-006.parquet".to_owned(),
+        block_size: MIN_BLOCK_SIZE,
+        payload: vec![9_u8; usize::try_from(MIN_BLOCK_SIZE).unwrap()],
+        row_count: 1,
+        snapshot: make_snapshot_pin(scope, 60),
+        layout: None,
+        supersede_segment_ids: Vec::new(),
+        tombstone_segment_ids: Vec::new(),
+    })
+    .await?;
+
+    let seg4_key = svc.scoped_key("segments/seg-004.parquet")?;
+    let sidecar4_key = svc.scoped_key("segments/seg-004.blocks")?;
+    assert!(svc.gc().await?.deleted_segment_ids.is_empty());
+    assert!(store.get(&seg4_key).await.is_ok());
+    assert!(store.get(&sidecar4_key).await.is_ok());
+
+    drop(pin_gen4);
+    assert_eq!(svc.gc().await?.deleted_segment_ids, vec!["seg-004"]);
+    assert!(matches!(
+        store.get(&seg4_key).await,
+        Err(BlobError::NotFound(_))
+    ));
+    assert!(matches!(
+        store.get(&sidecar4_key).await,
+        Err(BlobError::NotFound(_))
+    ));
+
+    assert_corrupt_sidecar_and_data_read_refused(svc, store, staged_payload).await?;
+    assert_staged_cas_conflict_and_sidecar_failure_cleanup(svc, store, scope, staged_payload).await
+}
+
+async fn assert_corrupt_sidecar_and_data_read_refused(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    staged_payload: &[u8],
+) -> Result<()> {
+    let seg5_key = svc.scoped_key("segments/seg-005.parquet")?;
+    let seg5_sidecar_key = svc.scoped_key("segments/seg-005.blocks")?;
+
+    let (orig_sidecar, ver) = store.get(&seg5_sidecar_key).await?;
+    let mut corrupt_sidecar = orig_sidecar.clone();
+    corrupt_sidecar[0] ^= 0xFF;
+    store
+        .put_cas(&seg5_sidecar_key, Some(&ver), corrupt_sidecar)
+        .await?;
+    svc.cache().wipe();
+    assert!(matches!(
+        svc.read_verified_range("seg-005", 0, 128).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+    let (_, corrupt_ver) = store.get(&seg5_sidecar_key).await?;
+    store
+        .put_cas(&seg5_sidecar_key, Some(&corrupt_ver), orig_sidecar)
+        .await?;
+
+    let (orig_data, data_ver) = store.get(&seg5_key).await?;
+    let mut corrupt_data = orig_data.clone();
+    corrupt_data[0] ^= 0xFF;
+    store
+        .put_cas(&seg5_key, Some(&data_ver), corrupt_data)
+        .await?;
+    svc.cache().wipe();
+    assert!(matches!(
+        svc.read_verified_range("seg-005", 0, 128).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+    let (_, corrupt_data_ver) = store.get(&seg5_key).await?;
+    store
+        .put_cas(&seg5_key, Some(&corrupt_data_ver), orig_data)
+        .await?;
+    assert_eq!(
+        svc.read_verified_range("seg-005", 0, 128).await?.data,
+        staged_payload[..128]
+    );
+    Ok(())
+}
+
+async fn assert_staged_cas_conflict_and_sidecar_failure_cleanup(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    scope: &CellScope,
+    staged_payload: &[u8],
+) -> Result<()> {
+    let colliding_sidecar = svc.scoped_key("segments/seg-fail-sidecar.blocks")?;
+    store
+        .put_create(&colliding_sidecar, b"occupied".to_vec())
+        .await?;
+    let mut failing_writer = svc
+        .begin_staged_upload(
+            "segments/seg-fail-sidecar.parquet",
+            "segments/seg-fail-sidecar.blocks",
+            MIN_BLOCK_SIZE,
+        )
+        .await?;
+    failing_writer.write_chunk(&staged_payload[..4_096]).await?;
+    assert!(failing_writer.finish().await.is_err());
+    assert!(matches!(
+        store
+            .get(&svc.scoped_key("segments/seg-fail-sidecar.parquet")?)
+            .await,
+        Err(BlobError::NotFound(_))
+    ));
+    store.delete(&colliding_sidecar).await?;
+
+    let conflict_store: Arc<dyn DisaggregatedBlobStore> = Arc::new(ConflictOnceBlobStore {
+        inner: Arc::clone(store),
+        fail_manifest_cas: std::sync::atomic::AtomicBool::new(true),
+    });
+    let conflict_svc = AnalyticsActorService::new(
+        Arc::clone(&conflict_store),
+        scope.clone(),
+        ANALYTICS_DEFAULT_CACHE_BYTES,
+    )?;
+    let mut conflict_writer = conflict_svc
+        .begin_staged_upload(
+            "segments/seg-cas-conflict.parquet",
+            "segments/seg-cas-conflict.blocks",
+            MIN_BLOCK_SIZE,
+        )
+        .await?;
+    conflict_writer
+        .write_chunk(&staged_payload[..4_096])
+        .await?;
+    let conflict_sidecar = conflict_writer.finish().await?;
+    assert!(matches!(
+        conflict_svc
+            .publish_staged_segment(&PublishStagedSegmentRequest {
+                segment_id: "seg-cas-conflict".to_owned(),
+                kind: SegmentKind::Parquet,
+                object_path: "segments/seg-cas-conflict.parquet".to_owned(),
+                index: BlockDigestSource::Sidecar(conflict_sidecar),
+                row_count: 1,
+                snapshot: make_snapshot_pin(scope, 70),
+                layout: None,
+                supersede_segment_ids: Vec::new(),
+                tombstone_segment_ids: Vec::new(),
+            })
+            .await,
+        Err(LakeStoreError::ManifestConflict(_))
+    ));
+    assert!(matches!(
+        store
+            .get(&svc.scoped_key("segments/seg-cas-conflict.parquet")?)
+            .await,
+        Err(BlobError::NotFound(_))
+    ));
+    assert!(matches!(
+        store
+            .get(&svc.scoped_key("segments/seg-cas-conflict.blocks")?)
+            .await,
+        Err(BlobError::NotFound(_))
+    ));
+    assert!(
+        store
+            .get(&svc.scoped_key("segments/seg-005.parquet")?)
+            .await
+            .is_ok()
+    );
+    assert_staged_inline_publish_verification(svc, store, scope, staged_payload).await
+}
+
+async fn assert_staged_inline_publish_verification(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    scope: &CellScope,
+    staged_payload: &[u8],
+) -> Result<()> {
+    let inline_key = svc.scoped_key("segments/seg-staged-inline.parquet")?;
+    let inline_bytes = staged_payload[..8_500].to_vec();
+    store.put_create(&inline_key, inline_bytes.clone()).await?;
+    let valid_inline = BlockDigestIndex::from_bytes(&inline_bytes, MIN_BLOCK_SIZE)?;
+
+    let mut forged_block = valid_inline.clone();
+    forged_block.block_sha256s[0] = "0".repeat(64);
+    let mut inline_req = PublishStagedSegmentRequest {
+        segment_id: "seg-staged-inline".to_owned(),
+        kind: SegmentKind::Parquet,
+        object_path: "segments/seg-staged-inline.parquet".to_owned(),
+        index: BlockDigestSource::Inline(forged_block),
+        row_count: 10,
+        snapshot: make_snapshot_pin(scope, 75),
+        layout: None,
+        supersede_segment_ids: Vec::new(),
+        tombstone_segment_ids: Vec::new(),
+    };
+    assert!(matches!(
+        svc.publish_staged_segment(&inline_req).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+
+    let (orig, ver) = store.get(&inline_key).await?;
+    let mut corrupt = orig.clone();
+    corrupt[100] ^= 0xAA;
+    store.put_cas(&inline_key, Some(&ver), corrupt).await?;
+    inline_req.index = BlockDigestSource::Inline(valid_inline);
+    assert!(matches!(
+        svc.publish_staged_segment(&inline_req).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+    let (_, bad_ver) = store.get(&inline_key).await?;
+    store.put_cas(&inline_key, Some(&bad_ver), orig).await?;
+
+    let committed = svc.publish_staged_segment(&inline_req).await?;
+    assert_eq!(
+        svc.read_verified_range("seg-staged-inline", 10, 120)
+            .await?
+            .data,
+        inline_bytes[10..120]
+    );
+    assert!(committed.manifest.generation >= 7);
+    Ok(())
+}
+
+async fn assert_analytics_staged_sidecar_lifecycle(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    scope: &CellScope,
+) -> Result<()> {
+    let staged_len = usize::try_from(MIN_BLOCK_SIZE)
+        .unwrap()
+        .saturating_mul(3)
+        .saturating_add(777);
+    let staged_payload: Vec<u8> = (0..staged_len)
+        .map(|i| u8::try_from(i.checked_rem(239).unwrap_or(0)).unwrap_or(0))
+        .collect();
+    let mut writer = svc
+        .begin_staged_upload(
+            "segments/seg-004.parquet",
+            "segments/seg-004.blocks",
+            MIN_BLOCK_SIZE,
+        )
+        .await?;
+    for chunk in staged_payload.chunks(1_000) {
+        writer.write_chunk(chunk).await?;
+    }
+    let sidecar = writer.finish().await?;
+    assert_staged_publish_rejects_corrupt_bytes_and_whole_digest(
+        svc,
+        store,
+        scope,
+        &staged_payload,
+        sidecar,
+    )
+    .await?;
+    assert_staged_pin_gc_tamper_and_cas_cleanup(svc, store, scope, &staged_payload).await
+}
+
+async fn assert_analytics_v1_manifest_upgrade(scope: &CellScope) -> Result<()> {
+    let store: Arc<dyn DisaggregatedBlobStore> = Arc::new(InMemoryBlobStore::new());
+    let svc = AnalyticsActorService::new(
+        Arc::clone(&store),
+        scope.clone(),
+        ANALYTICS_DEFAULT_CACHE_BYTES,
+    )?;
+    let payload = vec![5_u8; usize::try_from(MIN_BLOCK_SIZE).unwrap()];
+    let seg_key = svc.scoped_key("segments/legacy-v1.parquet")?;
+    store.put_create(&seg_key, payload.clone()).await?;
+    let v1 = SegmentManifest {
+        format: LAKE_MANIFEST_FORMAT_V1.to_owned(),
+        generation: 1,
+        parent_manifest_sha256: None,
+        snapshot: make_snapshot_pin(scope, 1),
+        segments: vec![SegmentDescriptor {
+            segment_id: "legacy-v1".to_owned(),
+            kind: SegmentKind::Parquet,
+            object_path: "segments/legacy-v1.parquet".to_owned(),
+            index: BlockDigestSource::Inline(BlockDigestIndex::from_bytes(
+                &payload,
+                MIN_BLOCK_SIZE,
+            )?),
+            row_count: 10,
+            created_at_commit_seq: 1,
+            layout: None,
+            superseded_by: None,
+        }],
+        tombstoned_segments: Vec::new(),
+    };
+    let manifest_key = svc.scoped_key(MANIFEST_FILENAME)?;
+    store
+        .put_create(&manifest_key, v1.canonical_bytes()?)
+        .await?;
+
+    let loaded_v1 = svc.load_manifest().await?.expect("v1 loaded");
+    assert_eq!(loaded_v1.manifest.format, LAKE_MANIFEST_FORMAT_V1);
+    assert_eq!(
+        svc.read_verified_range("legacy-v1", 0, 64).await?.data,
+        payload[..64]
+    );
+
+    let upgraded = svc
+        .publish_segment(&PublishSegmentRequest {
+            segment_id: "seg-v2".to_owned(),
+            kind: SegmentKind::Parquet,
+            object_path: "segments/seg-v2.parquet".to_owned(),
+            block_size: MIN_BLOCK_SIZE,
+            payload,
+            row_count: 20,
+            snapshot: make_snapshot_pin(scope, 2),
+            layout: None,
+            supersede_segment_ids: Vec::new(),
+            tombstone_segment_ids: Vec::new(),
+        })
+        .await?;
+    assert_eq!(upgraded.manifest.format, LAKE_MANIFEST_FORMAT_V2);
+    assert_eq!(upgraded.manifest.generation, 2);
     Ok(())
 }
 
@@ -611,6 +1163,7 @@ async fn assert_analytics_pin_safe_gc(
             payload: payload2.clone(),
             row_count: 200,
             snapshot: make_snapshot_pin(scope, 20),
+            layout: None,
             supersede_segment_ids: vec!["seg-001".to_owned()],
             tombstone_segment_ids: Vec::new(),
         })
@@ -635,6 +1188,7 @@ async fn assert_analytics_pin_safe_gc(
             payload: payload2,
             row_count: 50,
             snapshot: make_snapshot_pin(scope, 30),
+            layout: None,
             supersede_segment_ids: Vec::new(),
             tombstone_segment_ids: Vec::new(),
         })
@@ -735,9 +1289,143 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
         Err(BlobError::NotFound(_))
     ));
 
+    assert_local_fs_streaming_uploads(&store, &dir).await?;
+
     drop(store);
+    std::fs::write(dir.join("lake/org/dev/.norn-upload-9999-1.tmp"), b"stale")?;
     drop(LocalFsBlobStore::open(dir.clone())?);
+    assert_no_tmp_files(&dir)?;
     let _cleanup_post = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+async fn assert_local_fs_streaming_uploads(
+    store: &LocalFsBlobStore,
+    dir: &std::path::Path,
+) -> Result<()> {
+    let mut aborted = store.begin_upload("lake/org/dev/aborted.bin").await?;
+    aborted.write_chunk(b"partial").await?;
+    aborted.abort().await?;
+    assert!(matches!(
+        store.len("lake/org/dev/aborted.bin").await,
+        Err(BlobError::NotFound(_))
+    ));
+
+    {
+        let mut dropped = store.begin_upload("lake/org/dev/dropped.bin").await?;
+        dropped.write_chunk(b"dropped").await?;
+    }
+    assert!(matches!(
+        store.len("lake/org/dev/dropped.bin").await,
+        Err(BlobError::NotFound(_))
+    ));
+
+    assert!(matches!(
+        store
+            .put_create("lake/org/dev/.norn-upload-1-1.tmp", b"bad".to_vec())
+            .await,
+        Err(BlobError::InvalidPath { .. })
+    ));
+    assert!(matches!(
+        store
+            .put_create("lake/org/dev/.norn-blob-1-1.tmp", b"bad".to_vec())
+            .await,
+        Err(BlobError::InvalidPath { .. })
+    ));
+
+    let mut race_a = store.begin_upload("lake/org/dev/race.bin").await?;
+    let mut race_b = store.begin_upload("lake/org/dev/race.bin").await?;
+    race_a.write_chunk(b"winner").await?;
+    race_b.write_chunk(b"loser").await?;
+    let (res_a, res_b) = tokio::join!(race_a.finish(), race_b.finish());
+    assert!(
+        (res_a.is_ok() && matches!(res_b, Err(BlobError::AlreadyExists(_))))
+            || (res_b.is_ok() && matches!(res_a, Err(BlobError::AlreadyExists(_))))
+    );
+    assert_no_tmp_files(dir)?;
+
+    let store_arc: Arc<dyn DisaggregatedBlobStore> = Arc::new(store.clone());
+    let stream_scope = demo_scope();
+    let stream_svc = AnalyticsActorService::new(
+        Arc::clone(&store_arc),
+        stream_scope.clone(),
+        ANALYTICS_DEFAULT_CACHE_BYTES,
+    )?;
+    let block_size = 1_048_576_u32;
+    let total_chunks = 20_usize;
+    let chunk_size = 1_048_576_usize;
+    let mut writer = stream_svc
+        .begin_staged_upload(
+            "segments/large-20m.parquet",
+            "segments/large-20m.blocks",
+            block_size,
+        )
+        .await?;
+    for chunk_idx in 0..total_chunks {
+        let fill = u8::try_from(chunk_idx.checked_rem(251).unwrap_or(0)).unwrap_or(0);
+        let chunk = vec![fill; chunk_size];
+        writer.write_chunk(&chunk).await?;
+    }
+    let sidecar = writer.finish().await?;
+    assert_eq!(sidecar.total_bytes, 20_u64.saturating_mul(1_048_576));
+    assert_eq!(sidecar.block_count, 20);
+    assert_eq!(
+        store_arc
+            .len(&stream_svc.scoped_key("segments/large-20m.parquet")?)
+            .await?,
+        20_u64.saturating_mul(1_048_576)
+    );
+    let committed = stream_svc
+        .publish_staged_segment(&PublishStagedSegmentRequest {
+            segment_id: "large-20m".to_owned(),
+            kind: SegmentKind::Parquet,
+            object_path: "segments/large-20m.parquet".to_owned(),
+            index: BlockDigestSource::Sidecar(sidecar),
+            row_count: 1_000_000,
+            snapshot: make_snapshot_pin(&stream_scope, 1),
+            layout: Some(SegmentLayout {
+                object_type: "ledger.Entry".to_owned(),
+                compartment: "public".to_owned(),
+                tier: SegmentTier::ColdFinalized,
+                layout_version: 1,
+                sort_keys: vec!["account_id".to_owned()],
+                time_bucket: Some("2025-01".to_owned()),
+                provenance: SegmentProvenance::CommandCertified {},
+                bounds: BTreeMap::new(),
+            }),
+            supersede_segment_ids: Vec::new(),
+            tombstone_segment_ids: Vec::new(),
+        })
+        .await?;
+    let manifest_bytes = committed.manifest.canonical_bytes()?;
+    assert!(manifest_bytes.len() < 1_024);
+    let read_start = 10_u64.saturating_mul(1_048_576).saturating_sub(16);
+    let read_end = 10_u64.saturating_mul(1_048_576).saturating_add(16);
+    let span = stream_svc
+        .read_verified_range("large-20m", read_start, read_end)
+        .await?;
+    assert_eq!(span.data.len(), 32);
+    assert!(span.data[..16].iter().all(|&b| b == 9));
+    assert!(span.data[16..].iter().all(|&b| b == 10));
+    assert_no_tmp_files(dir)
+}
+
+fn assert_no_tmp_files(root: &std::path::Path) -> Result<()> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                stack.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+            {
+                anyhow::bail!("unexpected leftover tmp file: {}", path.display());
+            }
+        }
+    }
     Ok(())
 }
 

@@ -5,10 +5,17 @@
     reason = "test module helpers and assertions"
 )]
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use super::{
-    BlockDigestIndex, LAKE_MANIFEST_FORMAT, LakeStoreError, MANIFEST_FILENAME, MIN_BLOCK_SIZE,
-    ReaderPinRegistry, SegmentDescriptor, SegmentKind, SegmentManifest, SnapshotPin, sha256_hex,
+    BLOCK_SIDECAR_HEADER_BYTES, BlockDigestIndex, BlockDigestSidecar, BlockDigestSource,
+    BoundScalar, ColumnBounds, ColumnRange, LAKE_MANIFEST_FORMAT, LAKE_MANIFEST_FORMAT_V1,
+    LAKE_MANIFEST_FORMAT_V2, LakeStoreError, MANIFEST_FILENAME, MIN_BLOCK_SIZE, ReaderPinRegistry,
+    SegmentDescriptor, SegmentKind, SegmentLayout, SegmentManifest, SegmentProvenance, SegmentTier,
+    SnapshotPin, StreamingBlockHasher, VerifiedBlockSidecar, sha256_hex,
 };
+use crate::hegel_support::{assert_hegel, gs};
 
 fn deterministic_bytes(len: usize, seed: u8) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);
@@ -33,6 +40,46 @@ fn sample_snapshot(commit_seq: u64) -> SnapshotPin {
     }
 }
 
+fn sample_layout() -> SegmentLayout {
+    SegmentLayout {
+        object_type: "ledger.Entry".to_owned(),
+        compartment: "public".to_owned(),
+        tier: SegmentTier::ColdFinalized,
+        layout_version: 1,
+        sort_keys: vec!["account_id".to_owned(), "posted_at".to_owned()],
+        time_bucket: Some("2025-03".to_owned()),
+        provenance: SegmentProvenance::CommandCertified {},
+        bounds: BTreeMap::from([
+            (
+                "posted_at".to_owned(),
+                ColumnBounds {
+                    range: Some(ColumnRange {
+                        min: BoundScalar::TimestampMs(1_740_787_200_000),
+                        max: BoundScalar::TimestampMs(1_743_465_599_999),
+                    }),
+                    null_count: 0,
+                },
+            ),
+            (
+                "amount".to_owned(),
+                ColumnBounds {
+                    range: Some(ColumnRange {
+                        min: BoundScalar::Decimal {
+                            unscaled: "-50000".to_owned(),
+                            scale: 2,
+                        },
+                        max: BoundScalar::Decimal {
+                            unscaled: "999999999999999999999".to_owned(),
+                            scale: 2,
+                        },
+                    }),
+                    null_count: 3,
+                },
+            ),
+        ]),
+    }
+}
+
 fn make_descriptor(
     segment_id: &str,
     kind: SegmentKind,
@@ -45,9 +92,10 @@ fn make_descriptor(
         segment_id: segment_id.to_owned(),
         kind,
         object_path: object_path.to_owned(),
-        index,
+        index: BlockDigestSource::Inline(index),
         row_count: 100,
         created_at_commit_seq: commit_seq,
+        layout: None,
         superseded_by,
     }
 }
@@ -67,6 +115,109 @@ fn make_manifest(
         segments,
         tombstoned_segments,
     }
+}
+
+fn assert_layout_and_wire_refusals(v2: &SegmentManifest, sidecar: BlockDigestSidecar) {
+    assert!(
+        serde_json::from_str::<SegmentProvenance>(
+            r#"{"kind":"command_certified","openFindings":9}"#,
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<BoundScalar>(r#"{"type":"int","value":1,"truncated":true}"#)
+            .is_err()
+    );
+
+    let mut bad_layout = v2.clone();
+    bad_layout.segments[0]
+        .layout
+        .as_mut()
+        .expect("layout")
+        .compartment = "   ".to_owned();
+    assert!(matches!(
+        bad_layout.validate(),
+        Err(LakeStoreError::InvalidManifest(_))
+    ));
+
+    let bad_bounds = [
+        ColumnBounds {
+            range: Some(ColumnRange {
+                min: BoundScalar::Decimal {
+                    unscaled: "100".to_owned(),
+                    scale: 2,
+                },
+                max: BoundScalar::Decimal {
+                    unscaled: "50".to_owned(),
+                    scale: 2,
+                },
+            }),
+            null_count: 0,
+        },
+        ColumnBounds {
+            range: Some(ColumnRange {
+                min: BoundScalar::Int(1),
+                max: BoundScalar::Uint(2),
+            }),
+            null_count: 0,
+        },
+        ColumnBounds {
+            range: Some(ColumnRange {
+                min: BoundScalar::Int(1),
+                max: BoundScalar::Int(1),
+            }),
+            null_count: 100,
+        },
+        ColumnBounds {
+            range: Some(ColumnRange {
+                min: BoundScalar::Decimal {
+                    unscaled: "+5".to_owned(),
+                    scale: 2,
+                },
+                max: BoundScalar::Decimal {
+                    unscaled: "10".to_owned(),
+                    scale: 2,
+                },
+            }),
+            null_count: 0,
+        },
+        ColumnBounds {
+            range: Some(ColumnRange {
+                min: BoundScalar::Decimal {
+                    unscaled: "100000000000000000000000000000000000000".to_owned(),
+                    scale: 2,
+                },
+                max: BoundScalar::Decimal {
+                    unscaled: "100000000000000000000000000000000000000".to_owned(),
+                    scale: 2,
+                },
+            }),
+            null_count: 0,
+        },
+    ];
+    for candidate in bad_bounds {
+        let mut invalid = v2.clone();
+        invalid.segments[0]
+            .layout
+            .as_mut()
+            .expect("layout")
+            .bounds
+            .insert("test_col".to_owned(), candidate);
+        assert!(matches!(
+            invalid.validate(),
+            Err(LakeStoreError::InvalidManifest(_))
+        ));
+    }
+
+    let mut same_sidecar_path = v2.clone();
+    same_sidecar_path.segments[0].index = BlockDigestSource::Sidecar(BlockDigestSidecar {
+        sidecar_path: "SEGMENTS/V2.PARQUET".to_owned(),
+        ..sidecar
+    });
+    assert!(matches!(
+        same_sidecar_path.validate(),
+        Err(LakeStoreError::InvalidManifest(_))
+    ));
 }
 
 #[test]
@@ -169,7 +320,7 @@ fn manifest_validation_rejects_traversal_and_filters_active_segments() {
                 "s-old",
                 SegmentKind::Parquet,
                 "segments/old.parquet",
-                idx,
+                idx.clone(),
                 1,
                 Some(2),
             ),
@@ -189,6 +340,70 @@ fn manifest_validation_rejects_traversal_and_filters_active_segments() {
         1
     );
     assert_eq!(manifest.digest_hex().expect("digest").len(), 64);
+
+    let mut v1 = make_manifest(
+        1,
+        None,
+        1,
+        vec![make_descriptor(
+            "s-v1",
+            SegmentKind::Parquet,
+            "segments/v1.parquet",
+            idx,
+            1,
+            None,
+        )],
+        Vec::new(),
+    );
+    v1.format = LAKE_MANIFEST_FORMAT_V1.to_owned();
+    v1.validate().expect("v1 inline manifest stays valid");
+    let v1_json = v1.canonical_bytes().expect("v1 canonical");
+    let parsed_v1: SegmentManifest = serde_json::from_slice(&v1_json).expect("v1 roundtrip");
+    assert_eq!(parsed_v1, v1);
+
+    let mut v1_with_layout = v1.clone();
+    v1_with_layout.segments[0].layout = Some(sample_layout());
+    assert!(matches!(
+        v1_with_layout.validate(),
+        Err(LakeStoreError::InvalidManifest(_))
+    ));
+
+    let mut hasher = StreamingBlockHasher::new(MIN_BLOCK_SIZE).expect("hasher");
+    hasher.update(&raw).expect("update");
+    let (sidecar, sidecar_bytes) = hasher
+        .finish_sidecar("segments/v2.blocks".to_owned())
+        .expect("sidecar");
+    VerifiedBlockSidecar::verify(Arc::from(sidecar_bytes), &sidecar).expect("valid sidecar");
+
+    let mut v1_with_sidecar = v1;
+    v1_with_sidecar.segments[0].index = BlockDigestSource::Sidecar(sidecar.clone());
+    assert!(matches!(
+        v1_with_sidecar.validate(),
+        Err(LakeStoreError::InvalidManifest(_))
+    ));
+
+    let v2 = SegmentManifest {
+        format: LAKE_MANIFEST_FORMAT_V2.to_owned(),
+        generation: 1,
+        parent_manifest_sha256: None,
+        snapshot: sample_snapshot(1),
+        segments: vec![SegmentDescriptor {
+            segment_id: "s-v2".to_owned(),
+            kind: SegmentKind::Parquet,
+            object_path: "segments/v2.parquet".to_owned(),
+            index: BlockDigestSource::Sidecar(sidecar.clone()),
+            row_count: 100,
+            created_at_commit_seq: 1,
+            layout: Some(sample_layout()),
+            superseded_by: None,
+        }],
+        tombstoned_segments: Vec::new(),
+    };
+    v2.validate().expect("v2 sidecar + layout manifest valid");
+    let v2_bytes = v2.canonical_bytes().expect("v2 canonical");
+    let parsed_v2: SegmentManifest = serde_json::from_slice(&v2_bytes).expect("v2 roundtrip");
+    assert_eq!(parsed_v2, v2);
+    assert_layout_and_wire_refusals(&v2, sidecar);
 }
 
 #[test]
@@ -317,4 +532,121 @@ fn block_index_refuses_every_tampered_byte_and_covers_exactly_the_requested_rang
             }
         }
     }
+}
+
+fn assert_recomputed_header_tamper_refused(valid_bytes: &[u8], sidecar: &BlockDigestSidecar) {
+    let header_offsets = [0_usize, 4, 8, 12, 16];
+    for offset in header_offsets {
+        let mut mutated = valid_bytes.to_vec();
+        mutated[offset] ^= 0x01;
+        let recomputed = BlockDigestSidecar {
+            index_sha256: sha256_hex(&mutated),
+            ..sidecar.clone()
+        };
+        assert!(
+            matches!(
+                VerifiedBlockSidecar::verify(Arc::from(mutated), &recomputed),
+                Err(LakeStoreError::InvalidBlockIndex(_))
+            ),
+            "expected header mutation at offset {offset} to fail structural validation"
+        );
+    }
+    let mut extended = valid_bytes.to_vec();
+    extended.push(0);
+    let recomputed_ext = BlockDigestSidecar {
+        index_sha256: sha256_hex(&extended),
+        ..sidecar.clone()
+    };
+    assert!(matches!(
+        VerifiedBlockSidecar::verify(Arc::from(extended), &recomputed_ext),
+        Err(LakeStoreError::InvalidBlockIndex(_))
+    ));
+    let truncated = valid_bytes[..valid_bytes.len().saturating_sub(1)].to_vec();
+    let recomputed_trunc = BlockDigestSidecar {
+        index_sha256: sha256_hex(&truncated),
+        ..sidecar.clone()
+    };
+    assert!(matches!(
+        VerifiedBlockSidecar::verify(Arc::from(truncated), &recomputed_trunc),
+        Err(LakeStoreError::InvalidBlockIndex(_))
+    ));
+}
+
+#[test]
+fn streaming_sidecar_hasher_matches_inline_oracle_and_refuses_tampering() {
+    assert_hegel(128, |tc| {
+        let block_shift = tc.draw(gs::integers::<u32>().min_value(0).max_value(2));
+        let block_size = MIN_BLOCK_SIZE << block_shift;
+        let payload_len = tc.draw(gs::integers::<usize>().min_value(0).max_value(20_000));
+        let seed = tc.draw(gs::integers::<u8>());
+        let raw = deterministic_bytes(payload_len, seed);
+        let chunk_count = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
+
+        let inline_oracle = BlockDigestIndex::from_bytes(&raw, block_size).expect("oracle");
+
+        let mut streaming_inline = StreamingBlockHasher::new(block_size).expect("hasher");
+        let mut streaming_sidecar = StreamingBlockHasher::new(block_size).expect("hasher");
+        let mut offset = 0;
+        for step in 0..chunk_count {
+            let remaining = raw.len().saturating_sub(offset);
+            let take = if step.saturating_add(1) == chunk_count {
+                remaining
+            } else {
+                tc.draw(gs::integers::<usize>().min_value(0).max_value(remaining))
+            };
+            let slice = &raw[offset..offset.saturating_add(take)];
+            streaming_inline.update(slice).expect("inline update");
+            streaming_sidecar.update(slice).expect("sidecar update");
+            offset = offset.saturating_add(take);
+        }
+        assert_eq!(offset, raw.len());
+        assert_eq!(
+            streaming_inline.finish_inline().expect("inline"),
+            inline_oracle
+        );
+
+        let (sidecar, sidecar_bytes) = streaming_sidecar
+            .finish_sidecar("segments/prop.blocks".to_owned())
+            .expect("sidecar");
+        assert_eq!(sidecar.block_size, inline_oracle.block_size);
+        assert_eq!(sidecar.total_bytes, inline_oracle.total_bytes);
+        assert_eq!(sidecar.whole_sha256, inline_oracle.whole_sha256);
+        assert_eq!(
+            sidecar.block_count,
+            u64::try_from(inline_oracle.block_sha256s.len()).expect("count")
+        );
+        assert_eq!(
+            sidecar_bytes.len(),
+            BLOCK_SIDECAR_HEADER_BYTES
+                .saturating_add(inline_oracle.block_sha256s.len().saturating_mul(32))
+        );
+        let verified = VerifiedBlockSidecar::verify(Arc::from(sidecar_bytes.as_slice()), &sidecar)
+            .expect("valid sidecar");
+
+        let block_usize = usize::try_from(block_size).expect("block usize");
+        for (idx, chunk) in raw.chunks(block_usize).enumerate() {
+            let block_idx = u64::try_from(idx).expect("block idx");
+            assert_eq!(
+                verified.block_digest_hex(block_idx).expect("hex"),
+                inline_oracle.block_sha256s[idx]
+            );
+            verified
+                .verify_block(block_idx, chunk)
+                .expect("verify block");
+        }
+
+        assert_recomputed_header_tamper_refused(&sidecar_bytes, &sidecar);
+
+        let flip_at = tc.draw(
+            gs::integers::<usize>()
+                .min_value(0)
+                .max_value(sidecar_bytes.len().saturating_sub(1)),
+        );
+        let mut tampered_sidecar = sidecar_bytes;
+        tampered_sidecar[flip_at] ^= 0x01;
+        assert!(matches!(
+            VerifiedBlockSidecar::verify(Arc::from(tampered_sidecar), &sidecar),
+            Err(LakeStoreError::DigestMismatch { .. })
+        ));
+    });
 }
