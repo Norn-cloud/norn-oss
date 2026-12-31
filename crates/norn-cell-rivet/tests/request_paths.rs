@@ -15,6 +15,12 @@ use serde_json::{Value, json};
 
 const ADMISSION: &str = "/v2/cell/admission";
 const PROJECTIONS: &str = "/v2/search/projections";
+const RETIRED: [&str; 4] = [
+    "/git/o/e/r/info/refs",
+    "/git/o/e/r/git-upload-pack",
+    "/git/o/e/r/git-receive-pack",
+    "/git/o/e/r/compact",
+];
 const SCOPE: &str = "orgId=o&environmentId=e";
 const NOT_PLAIN: &str = "the path is not in its plain form";
 const RESERVED: &str = "are reserved";
@@ -78,7 +84,7 @@ async fn a_route_is_known_by_its_plain_path_only() -> Result<()> {
     let address = start(every_service()).await?;
     tokio::task::spawn_blocking(move || -> Result<()> {
         let templates = ROUTE_TABLE.iter().map(|route| route.template);
-        for template in templates.chain([ADMISSION, PROJECTIONS]) {
+        for template in templates.chain([ADMISSION, PROJECTIONS]).chain(RETIRED) {
             let path = template.replace(['{', '}'], "");
             let (status, body) = ask(address, "GET", &format!("{path}?{SCOPE}"))?;
             if ["/healthz", "/readyz"].contains(&path.as_str()) {

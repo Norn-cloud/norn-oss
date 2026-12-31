@@ -87,6 +87,9 @@ async fn main() -> Result<()> {
     let unused_key = std::env::var_os("NORN_CHECKPOINT_KEY").map(
         |_set| "NORN_CHECKPOINT_KEY has no effect; every cell is checked in full when it opens",
     );
+    let unused_git = std::env::var_os("NORN_GIT_HOSTING_ENABLED").map(
+        |_set| "NORN_GIT_HOSTING_ENABLED has no effect; Norn no longer hosts Git repositories",
+    );
     let client = Client::new(ClientConfig::new(endpoint));
     if let Some(dir) = directory.as_ref() {
         norn_cell_rivet::access::install(resolver, client.clone(), services)?;
@@ -116,7 +119,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, ?services, live_updates, warning, unused_key, "norn-cell-rivet serving");
+    tracing::info!(listen = %listen, ?services, live_updates, warning, unused_key, unused_git, "norn-cell-rivet serving");
     let routing = axum::serve(listener, app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }

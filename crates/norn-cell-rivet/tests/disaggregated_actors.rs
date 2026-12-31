@@ -114,7 +114,12 @@ fn router_parses_specialized_actor_targets_and_rejects_traversal() {
     for path in ["/v2/search/index", "/v2/analytics/range"] {
         assert!(parse_route_target(path, "orgId=manifest.json&environmentId=prod").is_err());
     }
-    for bad_path in ["/v2/search/../escape", "/v2/analytics/../escape"] {
+    for bad_path in [
+        "/v2/search/../escape",
+        "/v2/analytics/../escape",
+        "/v2/search/%2e%2e/escape",
+        "/v2/analytics/%2E%2e/escape",
+    ] {
         assert!(
             parse_route_target(bad_path, "orgId=org_acme&environmentId=prod").is_err(),
             "expected traversal path `{bad_path}` to be rejected"

@@ -973,29 +973,6 @@ impl DisposableByteCache {
         None
     }
 
-    #[doc = "`pub fn put_verified(&self, key: &str, expected_sha256: &str, bytes: &[u8]) -> Result<(), BlobError>`\n\n# Errors\n\n`Result<(), BlobError>`"]
-    pub fn put_verified(
-        &self,
-        key: &str,
-        expected_sha256: &str,
-        bytes: &[u8],
-    ) -> Result<(), BlobError> {
-        self.put_block_verified(BlockKey::whole(key, expected_sha256), bytes)
-    }
-
-    fn put_block_verified(&self, key: BlockKey, bytes: &[u8]) -> Result<(), BlobError> {
-        if sha256_hex(bytes) != key.digest.as_ref() {
-            return Err(BlobError::Internal(format!(
-                "cache insert digest mismatch for `{}`",
-                key.object
-            )));
-        }
-        if u64::try_from(bytes.len()).is_ok_and(|size| size < self.max_bytes) {
-            self.insert(key, Arc::from(bytes));
-        }
-        Ok(())
-    }
-
     #[doc = "`pub fn put(&self, key: &str, bytes: &[u8])`"]
     pub fn put(&self, key: &str, bytes: &[u8]) {
         if u64::try_from(bytes.len()).is_ok_and(|size| size < self.max_bytes) {
@@ -1267,21 +1244,21 @@ mod cache_tests {
     fn identical_objects_are_isolated_by_tenant_repository_backend_range_and_digest() {
         let pool = Arc::new(SharedByteCache::new(4096, 2048));
         let backend = Arc::<StorageScope>::default();
-        let scoped = |org: &str, env: &str, namespace, repo: &str, store| {
+        let scoped = |org: &str, env: &str, namespace, index: &str, store| {
             pool.scoped(
                 namespace,
                 &CellScope {
                     org_id: org.into(),
                     environment_id: env.into(),
                 },
-                repo,
+                index,
                 store,
                 2048,
             )
         };
-        let a = scoped("a", "dev", "git", "one", Arc::clone(&backend));
-        let replica = scoped("a", "dev", "git", "one", Arc::clone(&backend));
-        let b = scoped("b", "dev", "git", "one", Arc::clone(&backend));
+        let a = scoped("a", "dev", "search", "one", Arc::clone(&backend));
+        let replica = scoped("a", "dev", "search", "one", Arc::clone(&backend));
+        let b = scoped("b", "dev", "search", "one", Arc::clone(&backend));
         let digest = sha256_hex(b"ok");
         let key = || BlockKey::range("same", 0, 2, &digest);
         let payload = Arc::<[u8]>::from(&b"ok"[..]);
@@ -1293,10 +1270,10 @@ mod cache_tests {
         );
         for isolated in [
             &b,
-            &scoped("a", "prod", "git", "one", Arc::clone(&backend)),
+            &scoped("a", "prod", "search", "one", Arc::clone(&backend)),
             &scoped("a", "dev", "lake", "one", Arc::clone(&backend)),
-            &scoped("a", "dev", "git", "two", backend),
-            &scoped("a", "dev", "git", "one", Arc::default()),
+            &scoped("a", "dev", "search", "two", backend),
+            &scoped("a", "dev", "search", "one", Arc::default()),
         ] {
             assert!(isolated.shared_verified(&key()).is_none());
         }
@@ -1327,12 +1304,12 @@ mod cache_tests {
     fn verification_releases_the_pool_and_rejects_only_the_corrupt_generation() {
         let pool = Arc::new(SharedByteCache::new(4096, 2048));
         let cache = pool.scoped(
-            "git",
+            "search",
             &CellScope {
                 org_id: "a".into(),
                 environment_id: "dev".into(),
             },
-            "repo",
+            "index",
             Arc::default(),
             2048,
         );
@@ -1365,12 +1342,12 @@ mod cache_tests {
         let digest = sha256_hex(&payload);
         for id in 0..10 {
             let cache = pool.scoped(
-                "git",
+                "search",
                 &CellScope {
                     org_id: id.to_string(),
                     environment_id: "dev".into(),
                 },
-                "repo",
+                "index",
                 Arc::default(),
                 QUOTA,
             );
@@ -1426,14 +1403,14 @@ mod cache_tests {
                     org_id: org.into(),
                     environment_id: "dev".into(),
                 },
-                "repo",
+                "index",
                 Arc::default(),
                 1024,
             )
         };
-        let a = scoped("a", "git");
+        let a = scoped("a", "search");
         let search = scoped("a", "search");
-        let b = scoped("b", "git");
+        let b = scoped("b", "search");
         b.put("pinned", b"b");
         for n in 0..100 {
             a.put(&format!("item-{n}"), b"");
