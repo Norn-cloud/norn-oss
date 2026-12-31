@@ -538,6 +538,9 @@ mod confidential_outcome {
 
     struct ServedCountAuthz;
     impl Authorizer for ServedCountAuthz {
+        fn judged_fields(&self, _: Option<&ActionRoot>, _: &str) -> Option<BTreeSet<String>> {
+            Some(BTreeSet::from(["balance".to_owned()]))
+        }
         fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
             Ok(())
         }
@@ -1441,6 +1444,9 @@ mod confidential_outcome {
 
     struct DisclosingCountAuthz(bool);
     impl Authorizer for DisclosingCountAuthz {
+        fn judged_fields(&self, _: Option<&ActionRoot>, _: &str) -> Option<BTreeSet<String>> {
+            Some(BTreeSet::from(["balance".to_owned()]))
+        }
         fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
             ServedCountAuthz.authorize(request)
         }
