@@ -434,7 +434,7 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS "_norn_run" ("command_id" TEXT NOT NULL, "generation" INTEGER NOT NULL, "attempt" INTEGER NOT NULL, "outcome" TEXT NOT NULL, "consumed_commit_seq" INTEGER, PRIMARY KEY ("command_id", "generation", "attempt"))"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_inbox" ("position" INTEGER NOT NULL PRIMARY KEY, "observation_id" TEXT NOT NULL, "observed" TEXT NOT NULL, "consumed_commit_seq" INTEGER)"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_inbox/id" ON "_norn_inbox" ("observation_id")"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_version" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, PRIMARY KEY ("world", "root_type", "id"))"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_version" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, "subject" INTEGER NOT NULL UNIQUE, PRIMARY KEY ("world", "root_type", "id"))"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_link_version" ("world" TEXT NOT NULL, "link_table" TEXT NOT NULL, "source" TEXT NOT NULL, "target" TEXT NOT NULL, "link" TEXT NOT NULL, "source_type" TEXT NOT NULL, "target_type" TEXT NOT NULL, "version" INTEGER NOT NULL, PRIMARY KEY ("world", "link_table", "source", "target"))"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_version/source_order" ON "_norn_link_version" ("world", "source", "link_table", "target", "link", "source_type", "target_type")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_version/target_order" ON "_norn_link_version" ("world", "target", "link_table", "source", "link", "source_type", "target_type")"#,
@@ -447,10 +447,6 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS "_norn_definition_registry" ("version" INTEGER NOT NULL PRIMARY KEY, "registry" TEXT NOT NULL)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_definition_admission_receipt" ("version" INTEGER NOT NULL PRIMARY KEY, "receipt" TEXT NOT NULL)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_definition_active" ("id" INTEGER NOT NULL PRIMARY KEY, "version" INTEGER NOT NULL)"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_fact_values" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "object_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "snapshot" TEXT NOT NULL, "hash" TEXT NOT NULL, PRIMARY KEY ("world", "root_type", "id", "version"))"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_fact_values/commit" ON "_norn_fact_values" ("world", "commit_seq", "root_type", "id", "version")"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_fact_values/key_frontier" ON "_norn_fact_values" ("world", "id", "commit_seq", "root_type", "version")"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_fact_values/root_frontier" ON "_norn_fact_values" ("world", "root_type", "commit_seq", "id", "version")"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_marking_subject" ("subject" INTEGER NOT NULL PRIMARY KEY, "world" TEXT NOT NULL, "object_type" TEXT NOT NULL, "id" TEXT NOT NULL)"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_marking_subject/identity" ON "_norn_marking_subject" ("world", "object_type", "id")"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_marking_current" ("world" TEXT NOT NULL, "object_type" TEXT NOT NULL, "subject" INTEGER NOT NULL, "property" TEXT NOT NULL, "version" INTEGER NOT NULL, "markings" TEXT NOT NULL, PRIMARY KEY ("world", "object_type", "subject", "property"))"#,
@@ -595,6 +591,7 @@ pub(crate) fn init_core_tables<E: SqlEngine>(conn: &E) -> Result<(), CellError> 
     }
     for stmt in SYSTEM_DDL
         .iter()
+        .chain(&crate::saved_versions::DDL)
         .chain(&crate::due_retry::DDL)
         .chain(&crate::timer_hold::DDL)
         .chain(&crate::function_receipt::DDL)

@@ -246,6 +246,27 @@ pub(super) fn installing_commit<E: SqlEngine>(
         .transpose()
 }
 
+pub(crate) fn definitions_in_force<E: SqlEngine>(
+    engine: &E,
+    commit_seq: i64,
+) -> Result<Vec<norn_ir::ObjectTypeDef>, CellError> {
+    let version = engine.query_optional(
+        &format!(
+            r#"SELECT "version", "commit_seq" FROM "{DEFINITION_VERSION}" WHERE "commit_seq"<=?1 ORDER BY "commit_seq" DESC LIMIT 1"#
+        ),
+        params![commit_seq],
+        |row| {
+            crate::history_selection::decode_high_water(Some(row.get(1)?), commit_seq)
+                .ok_or(CellError::OutOfRange("definitions commit_seq"))?;
+            to_u64(row.get(0)?, "definitions version")
+        },
+    )?;
+    Ok(match version {
+        Some(version) => installed_in(engine, version)?.1.model.object_types,
+        None => crate::export_journal::initial_model(engine)?.1.object_types,
+    })
+}
+
 pub(super) fn installed_in<E: SqlEngine>(
     engine: &E,
     version: u64,

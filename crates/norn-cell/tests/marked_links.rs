@@ -969,10 +969,23 @@ fn saved_in(store: &mut HostStore, world: &str, time: u64, names: &[&str]) -> Ou
     Ok(())
 }
 
+const SAME_KIND: &str = r#"INSERT OR IGNORE INTO "_norn_saved_kind"
+        ("object_type", "lineage", "model", "scope", "fields")
+    SELECT ?1, k."lineage", k."model", k."scope", k."fields" FROM "_norn_saved_row" AS r
+    JOIN "_norn_saved_kind" AS k ON k."id" = r."kind" WHERE r."commit_seq" = ?2"#;
+const AS_KIND: &str = r#"UPDATE "_norn_saved_row" SET "kind" = (
+        SELECT n."id" FROM "_norn_saved_kind" AS k JOIN "_norn_saved_kind" AS n
+            ON n."object_type" = ?1 AND n."lineage" = k."lineage" AND n."model" = k."model"
+                AND n."scope" = k."scope" AND n."fields" = k."fields"
+        WHERE k."id" = "_norn_saved_row"."kind")
+    WHERE "commit_seq" = ?2"#;
+
 fn searched(store: &HostStore) -> Outcome<FirstCommits> {
     let rows = store.conn.query(
-        r#"SELECT "object_type", MIN("commit_seq") FROM "_norn_fact_values"
-            WHERE "root_type" = ?1 GROUP BY "object_type""#,
+        r#"SELECT k."object_type", MIN(r."commit_seq") FROM "_norn_saved_row" AS r
+            JOIN "_norn_saved_kind" AS k ON k."id" = r."kind"
+            JOIN "_norn_saved_root" AS o ON o."id" = r."root"
+            WHERE o."name" = ?1 GROUP BY k."object_type""#,
         &[SqlValue::from(BOX)],
     )?;
     rows.into_iter()
@@ -1049,12 +1062,15 @@ fn looked_at_in_steps(step: usize, pause: usize) -> Outcome<usize> {
 
     let last = store.read().head_commit_seq()?;
     let last = i64::try_from(last)?;
-    for change in [
-        r#"UPDATE "_norn_fact_values" SET "object_type" = 'yard.Tin' WHERE "commit_seq" = ?1"#,
-        r#"UPDATE "_norn_export_journal" SET "hash" = 'other' WHERE "commit_seq" = ?1"#,
-    ] {
-        store.conn.execute(change, &[SqlValue::from(last)])?;
+    for change in [SAME_KIND, AS_KIND] {
+        store
+            .conn
+            .execute(change, &[SqlValue::from(TIN), SqlValue::from(last)])?;
     }
+    store.conn.execute(
+        r#"UPDATE "_norn_export_journal" SET "hash" = 'other' WHERE "commit_seq" = ?1"#,
+        &[SqlValue::from(last)],
+    )?;
     let mut goal = look(&store, None, true)?;
     while goal.is_some() {
         goal = look(&store, goal, true)?;
@@ -1107,8 +1123,8 @@ fn read_while_saving(step: usize) -> Outcome<()> {
 
     let last = i64::try_from(store.read().head_commit_seq()?)?;
     let raw = rusqlite::Connection::open(&path)?;
-    let change = r#"UPDATE "_norn_fact_values" SET "object_type" = ?1 WHERE "commit_seq" = ?2"#;
-    assert_eq!(raw.execute(change, rusqlite::params![TIN, last])?, 3);
+    raw.execute(SAME_KIND, rusqlite::params![TIN, last])?;
+    assert_eq!(raw.execute(AS_KIND, rusqlite::params![TIN, last])?, 3);
     let _unread = store.unread_definitions(&candidate)?;
     let known = remembered(&store);
     assert_eq!(known, searched(&store)?, "{step}");
@@ -1118,7 +1134,7 @@ fn read_while_saving(step: usize) -> Outcome<()> {
     saved_in(&mut store, MAIN_WORLD, 15, &[BOX, BOX])?;
     let goal = store.read_saves_ahead(&candidate, None)?;
     assert!(goal.is_some(), "{step}");
-    assert_eq!(raw.execute(change, rusqlite::params![BOX, last])?, 3);
+    assert_eq!(raw.execute(AS_KIND, rusqlite::params![BOX, last])?, 3);
     assert_eq!(store.read_saves_ahead(&candidate, goal)?, None, "{step}");
     let _unread = store.unread_definitions(&candidate)?;
     assert_eq!(remembered(&store), searched(&store)?, "{step}");

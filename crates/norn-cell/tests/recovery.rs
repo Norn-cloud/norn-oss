@@ -534,11 +534,11 @@ fn a_kept_history_is_used_when_nothing_was_saved_since(tc: TestCase) {
         format!("UPDATE _norn_ledger SET hash = 'other' WHERE seq = {last_event}"),
         format!(r#"UPDATE _norn_ledger SET event = '{{"type":"other"}}' WHERE seq = {last_event}"#),
         format!(
-            "DELETE FROM _norn_fact_values WHERE commit_seq = {at} AND id = 'E{}'",
+            "DELETE FROM _norn_saved_row WHERE commit_seq = {at} AND subject = (SELECT subject FROM _norn_version WHERE id = 'E{}')",
             at * 1_000
         ),
         format!(
-            "DELETE FROM _norn_fact_values WHERE commit_seq = {at} AND id = 'E{}'",
+            "DELETE FROM _norn_saved_row WHERE commit_seq = {at} AND subject = (SELECT subject FROM _norn_version WHERE id = 'E{}')",
             at * 1_000 + size - 1
         ),
         format!(

@@ -191,7 +191,7 @@ pub(crate) fn checked<E: SqlEngine>(
         format: CHECKPOINT_FORMAT.to_owned(),
         cell_id: crate::cell_identity::read(conn)?.map(String::from),
         store_format: STORE_FORMAT.to_owned(),
-        storage_version: crate::engine_release::STORAGE_VERSION,
+        storage_version: crate::engine_release::LAYOUT_VERSION,
         ddl_hash: model.ddl_hash().to_owned(),
         model_hash: model.model_hash().to_owned(),
         active_definitions_version,
@@ -258,7 +258,7 @@ fn resume<E: SqlEngine>(
     let current_def_ver = active_definition_version(conn)?;
     if p.format != CHECKPOINT_FORMAT
         || p.store_format != STORE_FORMAT
-        || p.storage_version != crate::engine_release::STORAGE_VERSION
+        || p.storage_version != crate::engine_release::LAYOUT_VERSION
         || p.cell_id != current_cell_id
         || p.ddl_hash != model.ddl_hash()
         || p.model_hash != model.model_hash()

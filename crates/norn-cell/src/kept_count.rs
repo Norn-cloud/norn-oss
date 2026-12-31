@@ -484,7 +484,7 @@ impl<E: SqlEngine> HostStore<E> {
         let now = CountedAt {
             commit,
             definitions: active_definition_version(&self.conn)?,
-            storage: crate::engine_release::STORAGE_VERSION,
+            storage: crate::engine_release::LAYOUT_VERSION,
         };
         let untouched = self.kept_counts.borrow().untouched(external, &rules, now);
         if !untouched {

@@ -6,12 +6,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{SqlEngine, SqlValue, params};
 use crate::error::CellError;
+use crate::store::{HostStore, has_table};
 use crate::system::META;
 
 pub const STAMP_KEY: &str = "engine";
 pub const STAMP_FORMAT: &str = ENGINE_STAMP_FORMAT;
 pub const STORAGE_VERSION: u32 = 14;
-pub const UPGRADES_FROM: u32 = 14;
+pub const LAYOUT_VERSION: u32 = 21;
+pub(crate) const OLD_HISTORY: &str = "_norn_fact_values";
 pub const JOINED_MARKINGS_VERSION: u32 = 15;
 pub const LINK_ORDER_VERSION: u32 = 16;
 pub const OPENED_REPORTS_VERSION: u32 = 17;
@@ -49,9 +51,14 @@ pub const WRITER: &str = match option_env!("NORN_RELEASE") {
     None => "dev",
 };
 pub const THIS_ENGINE: EngineVersion = EngineVersion {
+    storage: LAYOUT_VERSION,
+    reads_through: newest_version(LAYOUT_VERSION, &RECORD_VERSIONS),
+    upgrades_from: LAYOUT_VERSION,
+};
+pub const EXPORTS: EngineVersion = EngineVersion {
     storage: STORAGE_VERSION,
     reads_through: newest_version(STORAGE_VERSION, &RECORD_VERSIONS),
-    upgrades_from: UPGRADES_FROM,
+    upgrades_from: STORAGE_VERSION,
 };
 
 const _: () = assert!(
@@ -65,12 +72,15 @@ const fn newest_version(storage: u32, records: &[(u32, &str)]) -> u32 {
     let (mut newest, mut below, mut rest) = (storage, 0_u32, records);
     while let [(version, _), later @ ..] = rest {
         assert!(
-            below == 0 || *version == below.saturating_add(1),
-            "record versions must follow each other without a gap"
+            below == 0
+                || *version == below.saturating_add(1)
+                || (below.saturating_add(1) == LAYOUT_VERSION
+                    && *version == LAYOUT_VERSION.saturating_add(1)),
+            "record versions must follow each other, with a gap only at the layout version"
         );
         assert!(
-            *version != storage,
-            "a record version must differ from the storage version"
+            *version != storage && *version != LAYOUT_VERSION,
+            "a record version must differ from the storage and the layout version"
         );
         newest = crate::marking_evidence::raised_version(newest, *version);
         (below, rest) = (*version, later);
@@ -209,15 +219,17 @@ pub fn admit_export(storage: Option<u32>, engine: EngineVersion) -> Result<Admis
 }
 
 pub fn stored_version<E: SqlEngine>(engine: &E) -> Result<StoredVersion, CellError> {
-    if engine
-        .query_optional(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
-            params![META],
-            |r| r.get::<i64>(0),
-        )?
-        .is_none()
-    {
-        return Ok(StoredVersion::Fresh);
+    let without_stamp = || {
+        HostStore::<E>::engine_is_fresh(engine).map(|fresh| {
+            if fresh {
+                StoredVersion::Fresh
+            } else {
+                StoredVersion::Unstamped
+            }
+        })
+    };
+    if !has_table(engine, META)? {
+        return without_stamp();
     }
     let meta = |k: &str| {
         engine.query_optional(
@@ -233,9 +245,21 @@ pub fn stored_version<E: SqlEngine>(engine: &E) -> Result<StoredVersion, CellErr
         }
     };
     match (meta("format")?, meta(STAMP_KEY)?) {
-        (None, None) => Ok(StoredVersion::Fresh),
+        (None, None) => without_stamp(),
         (Some(_), None) => Ok(StoredVersion::Unstamped),
-        (Some(_), Some(s)) => Ok(StoredVersion::Stamped(text(s)?)),
+        (Some(_), Some(s)) => {
+            let stamp = text(s)?;
+            let converted = serde_json::from_str::<EngineStamp>(&stamp)
+                .is_ok_and(|stamp| stamp.storage >= LAYOUT_VERSION);
+            if converted && has_table(engine, OLD_HISTORY)? {
+                return Err(CellError::EngineUpgradeUnsupported {
+                    cell: STORAGE_VERSION,
+                    engine: LAYOUT_VERSION,
+                    reason: "its conversion was stopped; run the conversion again".to_owned(),
+                });
+            }
+            Ok(StoredVersion::Stamped(stamp))
+        }
         (None, Some(s)) => Err(unknown(&text(s)?)),
     }
 }
@@ -249,7 +273,7 @@ pub(crate) fn require_current<E: SqlEngine>(engine: &E) -> Result<(), CellError>
         Admission::Current => Ok(()),
         Admission::Upgrade { from } => Err(CellError::EngineUpgradeUnsupported {
             cell: from,
-            engine: STORAGE_VERSION,
+            engine: LAYOUT_VERSION,
             reason: "a copy is never migrated; open the cell first".to_owned(),
         }),
         Admission::Fresh => Err(CellError::Engine("the copy holds no cell store".to_owned())),
@@ -261,8 +285,8 @@ pub(crate) fn upgrade<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
         Admission::Fresh | Admission::Current => Ok(()),
         Admission::Upgrade { from } => Err(CellError::EngineUpgradeUnsupported {
             cell: from,
-            engine: STORAGE_VERSION,
-            reason: format!("pre-launch storage version {from} is not upgraded in place"),
+            engine: LAYOUT_VERSION,
+            reason: format!("storage version {from} is not upgraded in place"),
         }),
     }
 }
@@ -272,7 +296,7 @@ pub(crate) fn stamp_fresh<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
         &format!("INSERT OR REPLACE INTO \"{META}\" (\"key\",\"value\") VALUES (?1,?2)"),
         params![
             STAMP_KEY,
-            serde_json::to_string(&EngineStamp::of(STORAGE_VERSION))?
+            serde_json::to_string(&EngineStamp::of(LAYOUT_VERSION))?
         ],
     )
 }
@@ -280,7 +304,7 @@ pub(crate) fn stamp_fresh<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
 pub(crate) fn raise_stamp<E: SqlEngine>(engine: &E, needed: u32) -> Result<(), CellError> {
     let held = match stored_version(engine)? {
         StoredVersion::Stamped(text) => serde_json::from_str::<EngineStamp>(&text)?.storage,
-        StoredVersion::Fresh | StoredVersion::Unstamped => STORAGE_VERSION,
+        StoredVersion::Fresh | StoredVersion::Unstamped => LAYOUT_VERSION,
     };
     let storage = crate::marking_evidence::raised_version(held, needed);
     engine.execute(

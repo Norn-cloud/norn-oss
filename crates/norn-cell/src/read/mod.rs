@@ -443,7 +443,7 @@ pub(crate) fn definition_by_version(
     )
 }
 
-pub(crate) type PendingDigests = BTreeMap<(String, String, u64), String>;
+pub(crate) type PendingDigests = BTreeMap<(String, String, u64), crate::saved_versions::Pending>;
 
 #[derive(Debug)]
 pub(crate) enum ScopedCache<'a, T> {

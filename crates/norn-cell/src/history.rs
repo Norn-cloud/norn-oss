@@ -98,31 +98,45 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if self.current_snapshot_hash(world, record)? == commitment {
             return Ok(true);
         }
-        let (snapshot, receipt) =
-            match self.proven_snapshot(world, &record.object_type, &record.id, record.version) {
+        let root = self.root_type(&record.object_type)?;
+        let place = (world, root, record.id.as_str());
+        let (header, receipt) =
+            match self.receipted_header(place, &record.object_type, record.version) {
                 Ok(proven) => proven,
                 Err(CellError::HistoricalValueUnproven(_)) => return Ok(false),
                 Err(error) => return Err(error),
             };
-        if snapshot.model_hash == self.model.model_hash()
-            || snapshot.object_type != record.object_type
-            || snapshot.root_type != self.root_type(&record.object_type)?
-            || snapshot.scope != record.scope
-            || hash_json(&snapshot)? != commitment
+        if header.model_hash == self.model.model_hash()
+            || header.object_type != record.object_type
+            || header.scope != record.scope
+            || header.hash != commitment
         {
             return Ok(false);
         }
-        let Some(prior) = &snapshot.values else {
-            return Ok(false);
-        };
-        if snapshot.lineage != self.model.chain(&record.object_type)? {
+        if header.lineage != self.model.chain(&record.object_type)? {
             return Ok(false);
         }
-        let live = prior
-            .keys()
-            .filter_map(|name| record.values.get_key_value(name))
-            .collect::<BTreeMap<_, _>>();
-        if self.snapshot_hash_under(world, record, &snapshot.model_hash, live)? != commitment {
+        let Some(prior) = &header.fields else {
+            return Ok(false);
+        };
+        let snapshot = FactSnapshot {
+            world: world.to_owned(),
+            root_type: root.to_owned(),
+            object_type: header.object_type,
+            lineage: header.lineage,
+            model_hash: header.model_hash,
+            key: record.id.clone(),
+            scope: header.scope,
+            version: record.version,
+            values: Some(
+                prior
+                    .iter()
+                    .filter_map(|name| record.values.get_key_value(name))
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+            ),
+        };
+        if hash_json(&snapshot)? != commitment {
             return Ok(false);
         }
         let columns = self.model.columns(&record.object_type)?;
@@ -138,7 +152,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let mut added = BTreeMap::new();
         for source in &columns {
             let name = source.column.property.as_str();
-            if prior.contains_key(name) {
+            if prior.iter().any(|kept| kept == name) {
                 continue;
             }
             let table = &source.table.table;
@@ -338,20 +352,35 @@ impl<E: SqlEngine> HostReader<'_, E> {
         {
             return Err(unproven_snapshot());
         }
+        let receipt = self.receipt_listing(
+            commit,
+            (&snapshot.world, &snapshot.root_type, query.key),
+            (&snapshot.object_type, &snapshot.key, snapshot.version),
+            hash,
+        )?;
+        let Some(receipt) = receipt else {
+            return Ok((snapshot, None));
+        };
+        #[cfg(test)]
+        PROVEN_SNAPSHOT_COUNT.with(|c| c.set(c.get().saturating_add(1)));
+        Ok((snapshot, Some(receipt)))
+    }
+
+    fn receipt_listing(
+        &self,
+        commit: u64,
+        (world, root, asked): (&str, &str, &str),
+        (object_type, key, version): (&str, &str, u64),
+        hash: &str,
+    ) -> Result<Option<Arc<Receipt>>, CellError> {
         if let Some(pending) = self.pending_digests.and_then(|(seq, digests)| {
             (seq == commit)
-                .then(|| {
-                    digests.get(&(
-                        snapshot.root_type.clone(),
-                        query.key.to_owned(),
-                        query.version,
-                    ))
-                })
+                .then(|| digests.get(&(root.to_owned(), asked.to_owned(), version)))
                 .flatten()
-                .map(String::as_str)
+                .map(|pending| pending.hash.as_str())
         }) {
             return if pending == hash {
-                Ok((snapshot, None))
+                Ok(None)
             } else {
                 Err(unproven_snapshot())
             };
@@ -359,19 +388,58 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let receipt = self
             .verified_receipt_at(commit)?
             .ok_or_else(unproven_snapshot)?;
-        if receipt.body.world != snapshot.world
+        if receipt.body.world != world
             || !receipt.body.written.iter().any(|row| {
-                row.object_type == snapshot.object_type
-                    && row.key == snapshot.key
-                    && row.version == snapshot.version
+                row.object_type == object_type
+                    && row.key == key
+                    && row.version == version
                     && row.snapshot_sha256.as_deref() == Some(hash)
             })
         {
             return Err(unproven_snapshot());
         }
-        #[cfg(test)]
-        PROVEN_SNAPSHOT_COUNT.with(|c| c.set(c.get().saturating_add(1)));
-        Ok((snapshot, Some(receipt)))
+        Ok(Some(receipt))
+    }
+
+    fn receipted_header(
+        &self,
+        (world, root, key): (&str, &str, &str),
+        object_type: &str,
+        version: u64,
+    ) -> Result<(saved_versions::Header, Option<Arc<Receipt>>), CellError> {
+        let header = self
+            .saved_header((world, root, key), version)?
+            .filter(|header| header.lineage.iter().any(|name| name == object_type))
+            .ok_or_else(unproven_snapshot)?;
+        let receipt = self.receipt_listing(
+            to_u64(header.commit_seq, "fact commit")?,
+            (world, root, key),
+            (&header.object_type, key, version),
+            &header.hash,
+        )?;
+        Ok((header, receipt))
+    }
+
+    pub(crate) fn live_record_is_receipted(
+        &self,
+        world: &str,
+        record: &ObjectRecord,
+    ) -> Result<bool, CellError> {
+        let place = (
+            world,
+            self.root_type(&record.object_type)?,
+            record.id.as_str(),
+        );
+        let header = match self.receipted_header(place, &record.object_type, record.version) {
+            Ok((header, _)) => header,
+            Err(CellError::HistoricalValueUnproven(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let saved = header.fields.iter().flatten();
+        let live = saved
+            .filter_map(|name| record.values.get_key_value(name))
+            .collect::<BTreeMap<_, _>>();
+        Ok(self.snapshot_hash_under(world, record, &header.model_hash, live)? == header.hash)
     }
 
     pub(crate) fn ever_held_values(
@@ -380,14 +448,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
         object_type: &str,
         key: &str,
     ) -> Result<bool, CellError> {
-        let first = self.load_snapshot_row(&SnapshotQuery {
-            world,
-            root: self.root_type(object_type)?,
-            object_type,
-            key,
-            version: 1,
-        })?;
-        Ok(first.is_none_or(|(_, snapshot, _)| snapshot.values.is_some()))
+        let root = self.root_type(object_type)?;
+        let first = self.saved_header((world, root, key), 1)?;
+        Ok(first.is_none_or(|header| header.fields.is_some()))
     }
 
     pub(crate) fn was_deleted_last(
@@ -424,7 +487,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 query.key,
                 to_i64(query.version, "fact version")?
             ],
-            |row| SavedVersion::from_row(self.conn, row),
+            |row| self.saved_version(row),
         )?
         else {
             return Ok(None);
@@ -495,7 +558,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 snapshot,
                 hash,
                 ..
-            } = SavedVersion::from_row(self.conn, &SqlRow(raw))?;
+            } = self.saved_version(&SqlRow(raw))?;
             if crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage)
                 != Some(row_root.as_str())
             {
@@ -530,9 +593,15 @@ impl<E: SqlEngine> HostReader<'_, E> {
         key: &str,
         version: u64,
     ) -> Result<Receipt, CellError> {
-        self.proven_snapshot(world, object_type, key, version)?
-            .1
-            .map(|r| (*r).clone())
+        let receipt = match self.known_root_type(object_type)? {
+            Some(root) => {
+                self.receipted_header((world, root, key), object_type, version)?
+                    .1
+            }
+            None => self.proven_snapshot(world, object_type, key, version)?.1,
+        };
+        receipt
+            .map(|receipt| (*receipt).clone())
             .ok_or_else(unproven_snapshot)
     }
 
@@ -608,6 +677,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let frontier = to_i64(cutoff.frontier, "knowledge frontier")?;
         let (sql, args) = Self::fact_evidence_query(world, known_root, key, frontier);
         let rows = self.conn.query(&sql, &args)?;
+        if rows.is_empty() {
+            self.no_version_is_lost()?;
+        }
         for raw in rows {
             let r = SqlRow(raw);
             let (row_root, version, commit, bytes): (String, u64, u64, u64) = (
@@ -725,7 +797,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 snapshot,
                 hash,
                 version,
-            } = SavedVersion::from_row(self.conn, &SqlRow(raw))?;
+            } = self.saved_version(&SqlRow(raw))?;
             if known_root.is_none()
                 && !snapshot
                     .lineage

@@ -871,7 +871,7 @@ fn admit_records(records: &[ExportRecord]) -> Result<(), CellError> {
     for record in records {
         crate::engine_release::admit_export(
             record.storage_version.as_option(),
-            crate::engine_release::THIS_ENGINE,
+            crate::engine_release::EXPORTS,
         )?;
     }
     Ok(())

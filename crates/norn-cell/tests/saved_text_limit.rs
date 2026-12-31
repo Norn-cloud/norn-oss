@@ -23,7 +23,7 @@ const SAVED: [&str; 6] = [
     r#"SELECT canonical_set FROM "_norn_definition_version""#,
     r#"SELECT ddl_sql FROM "_norn_export_context""#,
     r#"SELECT record FROM "_norn_export_journal""#,
-    r#"SELECT snapshot FROM "_norn_fact_values""#,
+    r#"SELECT rest FROM "_norn_saved_row" WHERE rest IS NOT NULL"#,
     r#"SELECT event FROM "_norn_ledger""#,
     r#"SELECT receipt FROM "_norn_receipt""#,
 ];

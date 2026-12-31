@@ -1043,11 +1043,11 @@ fn marking_reads_reject_fact_identity_and_scope_mismatches() {
     for (record, fault) in [
         (
             &record_a,
-            "UPDATE _norn_fact_values SET object_type = 'marking.Other' WHERE world = ?1 AND id = ?2 AND version = 1",
+            "UPDATE _norn_saved_kind SET object_type = 'marking.Other' WHERE id IN (SELECT r.kind FROM _norn_saved_row AS r JOIN _norn_version AS v ON v.subject = r.subject WHERE v.world = ?1 AND v.id = ?2 AND r.version = 1)",
         ),
         (
             &record_b,
-            "DELETE FROM _norn_fact_values WHERE world = ?1 AND id = ?2 AND version = 1",
+            "DELETE FROM _norn_saved_row WHERE version = 1 AND subject IN (SELECT subject FROM _norn_version WHERE world = ?1 AND id = ?2)",
         ),
     ] {
         engine

@@ -42,7 +42,7 @@ pub use held_texts::HeldTexts;
 pub(crate) use install::preflight_definition_install;
 pub use install::{DefinitionSnapshot, readable_dates};
 pub use marking_changes::{DroppedMarking, MOST_LINKS_COUNTED, MarkingChanges, SavesGoal};
-pub(crate) use marking_changes::{EarlierMarkings, last_version};
+pub(crate) use marking_changes::{EarlierMarkings, definitions_in_force, last_version};
 pub(crate) use marking_changes::{
     active_model, links_marked_by_this_release, markings_to_state_again,
 };
@@ -2366,6 +2366,7 @@ impl<E: SqlEngine> HostStore<E> {
                     &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
                     &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,
                 )?;
+                writer.settle_saved_rows()?;
                 moved_counts.replace(counted.and_then(|before| {
                     let written = writer.counting_reader(commit_model);
                     self.groups_after_write(&written, before)
