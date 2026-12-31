@@ -59,7 +59,7 @@ export const hire = Norn.action(business, {
     ],
     write: { employment: {
       employer: ctx.employer, employee: ctx.employee, place: ctx.place, id: ctx.input.code, code: ctx.input.code, label: ctx.input.position, employer_code: ctx.employer.code, employee_code: ctx.employee.code,
-      place_code: ctx.place.code, reports_to: ctx.input.reports_to, starts_on: ctx.input.starts_on, ends_on: null, ended_code: "", previous_code: "", rates_until: null, rate_open: false, end_reason: "", leave_left: ctx.input.leave_days, clocked_until: ctx.input.starts_at,
+      place_code: ctx.place.code, reports_to: ctx.input.reports_to, starts_on: ctx.input.starts_on, ended_code: "", previous_code: "", rate_open: false, end_reason: "", leave_left: ctx.input.leave_days, clocked_until: ctx.input.starts_at,
     } },
   }),
 })
@@ -79,7 +79,7 @@ export const rehire = Norn.action(business, {
     ],
     write: { employment: {
       employer: ctx.employer, employee: ctx.employee, place: ctx.place, id: ctx.input.code, code: ctx.input.code, label: ctx.input.position, employer_code: ctx.employer.code, employee_code: ctx.employee.code,
-      place_code: ctx.place.code, reports_to: ctx.input.reports_to, starts_on: ctx.input.starts_on, ends_on: null, ended_code: "", previous_code: ctx.previous_post.code, rates_until: null, rate_open: false, end_reason: "", leave_left: ctx.input.leave_days, clocked_until: ctx.input.starts_at,
+      place_code: ctx.place.code, reports_to: ctx.input.reports_to, starts_on: ctx.input.starts_on, ended_code: "", previous_code: ctx.previous_post.code, rate_open: false, end_reason: "", leave_left: ctx.input.leave_days, clocked_until: ctx.input.starts_at,
     } },
   }),
 })
@@ -157,7 +157,7 @@ export const proposePay = Norn.action(business, {
     refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingValue), Norn.refuseIf(ctx.employment.ended_code !== "" || ctx.input.starts_on < ctx.employment.starts_on, NotEmployed)],
     write: { rate: {
       employment: ctx.employment, id: ctx.input.code, code: ctx.input.code, label: ctx.employment.label, employment_code: ctx.employment.code, basis: ctx.input.basis, amount: ctx.input.amount,
-      currency_code: ctx.input.currency, starts_on: ctx.input.starts_on, ends_on: null, closed_code: ctx.input.code, counted_until: null, slips: 0, paid_until: null, last_slip: "", proposed_by: ctx.actor.id, approved_by: null, status: "proposed",
+      currency_code: ctx.input.currency, starts_on: ctx.input.starts_on, closed_code: ctx.input.code, slips: 0, last_slip: "", proposed_by: ctx.actor.id, status: "proposed",
     } },
   }),
 })
@@ -248,7 +248,7 @@ export const requestLeave = Norn.action(business, {
     ],
     write: { leave: {
       employment: ctx.employment, code: ctx.input.code, kind: ctx.input.kind, employment_code: ctx.employment.code, starts_at: ctx.input.starts_at, ends_at: ctx.input.ends_at, timezone: ctx.input.timezone,
-      days: ctx.input.days, requested_by: ctx.actor.id, decided_by: null, note: ctx.input.note, closed_code: ctx.input.code, status: "requested",
+      days: ctx.input.days, requested_by: ctx.actor.id, note: ctx.input.note, closed_code: ctx.input.code, status: "requested",
     } },
   }),
 })
@@ -344,8 +344,7 @@ export const enterTime = Norn.action(business, {
       employment: { clocked_until: ctx.input.ends_at },
       entry: {
         employment: ctx.employment, code: ctx.input.code, employment_code: ctx.employment.code, work_code: ctx.input.work_code, work_day: ctx.input.work_day, starts_at: ctx.input.starts_at, ends_at: ctx.input.ends_at, timezone: ctx.input.timezone,
-        minutes: ctx.input.minutes, break_minutes: ctx.input.break_minutes, decision: "waiting", replaced_by: "", billed_code: "", entered_by: ctx.actor.id, decided_by: null,
-      },
+        minutes: ctx.input.minutes, break_minutes: ctx.input.break_minutes, decision: "waiting", replaced_by: "", billed_code: "", entered_by: ctx.actor.id },
     },
   }),
 })
@@ -433,8 +432,7 @@ export const correctTime = Norn.action(business, {
       refused: { replaced_by: ctx.input.code },
       entry: {
         employment: ctx.employment, code: ctx.input.code, employment_code: ctx.refused.employment_code, work_code: ctx.refused.work_code, work_day: ctx.refused.work_day, starts_at: ctx.input.starts_at, ends_at: ctx.input.ends_at, timezone: ctx.refused.timezone,
-        minutes: ctx.input.minutes, break_minutes: ctx.input.break_minutes, decision: "waiting", replaced_by: "", billed_code: "", entered_by: ctx.actor.id, decided_by: null,
-      },
+        minutes: ctx.input.minutes, break_minutes: ctx.input.break_minutes, decision: "waiting", replaced_by: "", billed_code: "", entered_by: ctx.actor.id },
     },
   }),
 })
@@ -540,7 +538,7 @@ export const openRun = Norn.action(business, {
     refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || ctx.input.paid_through === ctx.employer.code, MissingValue), Norn.refuseIf(ctx.period.closed || ctx.period.owner_code !== ctx.employer.code || ctx.period.starts_at > ctx.now, RunNotOpen)],
     write: { run: {
       employer: ctx.employer, period: ctx.period, code: ctx.input.code, employer_code: ctx.employer.code, period_code: ctx.period.code, kind: ctx.input.kind, place_code: ctx.input.code, slips: 0, open_slips: 0, empty_slips: 0, paid_through: ctx.input.paid_through,
-      total_gross: noPay, total_tax: noPay, total_insurance: noPay, total_other: noPay, total_employer: noPay, total_advances: noPay, total_net: noPay, currency_code: ctx.input.currency, payment_code: "", touched: false, prepared_by: ctx.actor.id, approved_by: null, status: "open",
+      total_gross: noPay, total_tax: noPay, total_insurance: noPay, total_other: noPay, total_employer: noPay, total_advances: noPay, total_net: noPay, currency_code: ctx.input.currency, payment_code: "", touched: false, prepared_by: ctx.actor.id, status: "open",
     } },
   }),
 })
@@ -746,10 +744,10 @@ export const payRun = Norn.action(business, {
       account: { quantity: E.max(ctx.account.quantity - ctx.payout.quantity, E.dec("0.000000")) },
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: ctx.input.method, occurred_at: E.orElse(ctx.input.occurred_at, ctx.now),
-        quantity: ctx.payout.quantity, unit: null, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: false, allocated: E.round(ctx.payout.quantity, 2, "half_even"), source_ref: ctx.input.source_ref,
+        quantity: ctx.payout.quantity, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: false, allocated: E.round(ctx.payout.quantity, 2, "half_even"), source_ref: ctx.input.source_ref,
         shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: "", is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
-      allocation: { kind: "payment", purpose: "wages", payment: ctx.payment, currency: ctx.payout.currency_code, code: ctx.input.code, amount: E.max(ctx.payout.quantity, E.dec("0.000001")), payment_code: ctx.input.code, run_code: ctx.run.code, slip_code: "", happened_at: E.orElse(ctx.input.occurred_at, ctx.now), released: false, recorded_by: ctx.actor.id, released_by: null, released_at: null },
+      allocation: { kind: "payment", purpose: "wages", payment: ctx.payment, currency: ctx.payout.currency_code, code: ctx.input.code, amount: E.max(ctx.payout.quantity, E.dec("0.000001")), payment_code: ctx.input.code, run_code: ctx.run.code, slip_code: "", happened_at: E.orElse(ctx.input.occurred_at, ctx.now), released: false, recorded_by: ctx.actor.id },
     },
   }),
 })
@@ -779,10 +777,10 @@ export const paySlip = Norn.action(business, {
       account: { quantity: E.max(ctx.account.quantity - ctx.payout.quantity, E.dec("0.000000")) },
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: ctx.input.method, occurred_at: E.orElse(ctx.input.occurred_at, ctx.now),
-        quantity: ctx.payout.quantity, unit: null, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: false, allocated: E.round(ctx.payout.quantity, 2, "half_even"), source_ref: ctx.input.source_ref,
+        quantity: ctx.payout.quantity, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: false, allocated: E.round(ctx.payout.quantity, 2, "half_even"), source_ref: ctx.input.source_ref,
         shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: ctx.slip.code, is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
-      allocation: { kind: "payment", purpose: "wages", payment: ctx.payment, currency: ctx.payout.currency_code, code: ctx.input.code, amount: E.max(ctx.payout.quantity, E.dec("0.000001")), payment_code: ctx.input.code, run_code: ctx.run.code, slip_code: ctx.slip.code, happened_at: E.orElse(ctx.input.occurred_at, ctx.now), released: false, recorded_by: ctx.actor.id, released_by: null, released_at: null },
+      allocation: { kind: "payment", purpose: "wages", payment: ctx.payment, currency: ctx.payout.currency_code, code: ctx.input.code, amount: E.max(ctx.payout.quantity, E.dec("0.000001")), payment_code: ctx.input.code, run_code: ctx.run.code, slip_code: ctx.slip.code, happened_at: E.orElse(ctx.input.occurred_at, ctx.now), released: false, recorded_by: ctx.actor.id },
     },
   }),
 })
@@ -813,10 +811,10 @@ export const paySlipAtTill = Norn.action(business, {
       shift: { expected: E.max(E.round(ctx.shift.expected - ctx.payout.quantity, 2, "half_even"), noPay) },
       payment: {
         provider: ctx.provider, receiver: ctx.receiver, resource: ctx.account, code: ctx.input.code, action: "transfer_ownership", incoming: false, method: "cash", occurred_at: ctx.now,
-        quantity: ctx.payout.quantity, unit: null, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: false, allocated: E.round(ctx.payout.quantity, 2, "half_even"), source_ref: ctx.input.code,
+        quantity: ctx.payout.quantity, currency: ctx.account.currency_code, currency_code: ctx.account.currency_code, is_refund: false, allocated: E.round(ctx.payout.quantity, 2, "half_even"), source_ref: ctx.input.code,
         shift_code: ctx.shift.code, confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: ctx.slip.code, is_reversal: false, reverses_code: "", reversed: false, recorded_by: ctx.actor.id,
       },
-      allocation: { kind: "payment", purpose: "wages", payment: ctx.payment, currency: ctx.payout.currency_code, code: ctx.input.code, amount: E.max(ctx.payout.quantity, E.dec("0.000001")), payment_code: ctx.input.code, run_code: ctx.run.code, slip_code: ctx.slip.code, happened_at: ctx.now, released: false, recorded_by: ctx.actor.id, released_by: null, released_at: null },
+      allocation: { kind: "payment", purpose: "wages", payment: ctx.payment, currency: ctx.payout.currency_code, code: ctx.input.code, amount: E.max(ctx.payout.quantity, E.dec("0.000001")), payment_code: ctx.input.code, run_code: ctx.run.code, slip_code: ctx.slip.code, happened_at: ctx.now, released: false, recorded_by: ctx.actor.id },
     },
   }),
 })
@@ -846,7 +844,7 @@ export const undoSlipPayment = Norn.action(business, {
       account: { quantity: E.min(ctx.account.quantity + ctx.payment.quantity, E.dec("1000000000.000000")) },
       reversal: {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.account, reverses: ctx.payment, code: ctx.input.code, action: "transfer_ownership", incoming: true, method: ctx.payment.method, occurred_at: ctx.now,
-        quantity: ctx.payment.quantity, unit: null, currency: ctx.payment.currency, currency_code: ctx.payment.currency_code, is_refund: ctx.payment.is_refund, allocated: E.dec("0.00"), source_ref: ctx.input.source_ref,
+        quantity: ctx.payment.quantity, currency: ctx.payment.currency, currency_code: ctx.payment.currency_code, is_refund: ctx.payment.is_refund, allocated: E.dec("0.00"), source_ref: ctx.input.source_ref,
         shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: "", is_reversal: true, reverses_code: ctx.payment.code, reversed: false, recorded_by: ctx.actor.id,
       },
     },
@@ -877,7 +875,7 @@ export const undoSlipPaymentAtTill = Norn.action(business, {
       shift: { expected: E.min(E.round(ctx.shift.expected + ctx.payment.quantity, 2, "half_even"), E.dec("10000000000.00")) },
       reversal: {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.account, reverses: ctx.payment, code: ctx.input.code, action: "transfer_ownership", incoming: true, method: ctx.payment.method, occurred_at: ctx.now,
-        quantity: ctx.payment.quantity, unit: null, currency: ctx.payment.currency, currency_code: ctx.payment.currency_code, is_refund: ctx.payment.is_refund, allocated: E.dec("0.00"), source_ref: ctx.input.source_ref,
+        quantity: ctx.payment.quantity, currency: ctx.payment.currency, currency_code: ctx.payment.currency_code, is_refund: ctx.payment.is_refund, allocated: E.dec("0.00"), source_ref: ctx.input.source_ref,
         shift_code: ctx.shift.code, confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: "", is_reversal: true, reverses_code: ctx.payment.code, reversed: false, recorded_by: ctx.actor.id,
       },
     },
@@ -908,7 +906,7 @@ export const undoRunPayment = Norn.action(business, {
       account: { quantity: E.min(ctx.account.quantity + ctx.payment.quantity, E.dec("1000000000.000000")) },
       reversal: {
         provider: ctx.receiver, receiver: ctx.provider, resource: ctx.account, reverses: ctx.payment, code: ctx.input.code, action: "transfer_ownership", incoming: true, method: ctx.payment.method, occurred_at: ctx.now,
-        quantity: ctx.payment.quantity, unit: null, currency: ctx.payment.currency, currency_code: ctx.payment.currency_code, is_refund: ctx.payment.is_refund, allocated: E.dec("0.00"), source_ref: ctx.input.source_ref,
+        quantity: ctx.payment.quantity, currency: ctx.payment.currency, currency_code: ctx.payment.currency_code, is_refund: ctx.payment.is_refund, allocated: E.dec("0.00"), source_ref: ctx.input.source_ref,
         shift_code: "", confirmed_by: "", account_code: ctx.account.resource_code, card_code: "", shipment_code: "", paired_code: "", closed_code: "", is_fee: false, may_be_debt: false, order_code: "", claim_code: "", is_reversal: true, reverses_code: ctx.payment.code, reversed: false, recorded_by: ctx.actor.id,
       },
     },

@@ -78,9 +78,9 @@ export const draftAgreement = Norn.action(business, {
     ],
     write: { agreement: {
       provider: ctx.provider, receiver: ctx.receiver, code: ctx.input.code, title: ctx.input.title, kind: ctx.input.kind, starts_on: ctx.input.starts_on, ends_on: ctx.input.ends_on,
-      due_at: ctx.input.due_at, quantity: E.dec("1.000000"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, payment_days: ctx.input.payment_days,
+      due_at: ctx.input.due_at, quantity: E.dec("1.000000"), currency: ctx.input.currency, currency_code: ctx.input.currency, payment_days: ctx.input.payment_days,
       credit_limit: ctx.input.credit_limit, discount_bps: ctx.input.discount_bps, commission_bps: ctx.input.commission_bps, notice_days: ctx.input.notice_days, bill_every: ctx.input.bill_every, bill_amount: ctx.input.bill_amount, first_bill_on: ctx.input.first_bill_on, next_bill_on: ctx.input.first_bill_on, bills: 0, last_bill: "", renews: "", renewal_slot: ctx.input.code,
-      requested_by: ctx.actor.id, promised_by: null, closing_reason: "", status: "requested",
+      requested_by: ctx.actor.id, closing_reason: "", status: "requested",
     } },
   }),
 })
@@ -101,9 +101,9 @@ export const renewAgreement = Norn.action(business, {
     ],
     write: { agreement: {
       provider: ctx.provider, receiver: ctx.receiver, code: ctx.input.code, title: ctx.input.title, kind: ctx.input.kind, starts_on: ctx.input.starts_on, ends_on: ctx.input.ends_on,
-      due_at: ctx.input.due_at, quantity: E.dec("1.000000"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, payment_days: ctx.input.payment_days,
+      due_at: ctx.input.due_at, quantity: E.dec("1.000000"), currency: ctx.input.currency, currency_code: ctx.input.currency, payment_days: ctx.input.payment_days,
       credit_limit: ctx.input.credit_limit, discount_bps: ctx.input.discount_bps, commission_bps: ctx.input.commission_bps, notice_days: ctx.input.notice_days, bill_every: ctx.input.bill_every, bill_amount: ctx.input.bill_amount, first_bill_on: ctx.input.first_bill_on, next_bill_on: ctx.input.first_bill_on, bills: 0, last_bill: "", renews: ctx.old.code, renewal_slot: "",
-      requested_by: ctx.actor.id, promised_by: null, closing_reason: "", status: "requested",
+      requested_by: ctx.actor.id, closing_reason: "", status: "requested",
     } },
   }),
 })
@@ -261,7 +261,7 @@ export const proposePrice = Norn.action(business, {
     write: { price: {
       item: ctx.item, id: ctx.input.code, code: ctx.input.code, label: ctx.input.label, kind: ctx.input.kind, item_code: ctx.item.code, party_code: ctx.input.party_code, place_code: ctx.input.place_code,
       from_quantity: ctx.input.from_quantity, unit: ctx.item.unit, currency: ctx.input.currency, amount: ctx.input.amount, includes_tax: ctx.input.includes_tax,
-      starts_at: ctx.input.starts_at, ends_at: ctx.input.ends_at, closed_code: ctx.input.code, proposed_by: ctx.actor.id, approved_by: null, status: "proposed",
+      starts_at: ctx.input.starts_at, ends_at: ctx.input.ends_at, closed_code: ctx.input.code, proposed_by: ctx.actor.id, status: "proposed",
     } },
   }),
 })

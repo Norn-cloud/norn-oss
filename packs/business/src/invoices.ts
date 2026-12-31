@@ -52,8 +52,7 @@ export const addTaxRate = Norn.action(business, {
     ],
     write: { tax_rate: {
       authority: ctx.authority, id: ctx.input.code, code: ctx.input.code, label: ctx.input.label, authority_code: ctx.authority.code, category: ctx.input.category,
-      rate_bps: ctx.input.rate_bps, starts_on: ctx.input.starts_on, ends_on: null,
-    } },
+      rate_bps: ctx.input.rate_bps, starts_on: ctx.input.starts_on } },
   }),
 })
 
@@ -235,7 +234,7 @@ export const draftInvoice = Norn.action(business, {
         order_code: ctx.input.order_code, corrects_code: ctx.input.corrects_code, returns_code: ctx.input.returns_code, agreement_code: "", previous_bill: "", seller_account: "", buyer_account: "", currency: ctx.input.currency, currency_code: ctx.input.currency,
         net_total: ctx.input.net_total, tax_total: ctx.input.tax_total,
         amount: E.round(ctx.input.net_total + ctx.input.tax_total, 6, "half_even"),
-        settled_amount: nothing, credited_amount: nothing, credited_tax: nothing, exchanged: nothing, cards_value: nothing, draft_code: ctx.input.draft_code, prepared_by: ctx.actor.id, issued_by: null, status: "draft",
+        settled_amount: nothing, credited_amount: nothing, credited_tax: nothing, exchanged: nothing, cards_value: nothing, draft_code: ctx.input.draft_code, prepared_by: ctx.actor.id, status: "draft",
       } },
     }
   },
@@ -392,7 +391,7 @@ export const applyPayment = Norn.action(business, {
     write: {
       payment: { allocated: ctx.payment.allocated + ctx.input.amount },
       invoice: { settled_amount: ctx.invoice.settled_amount + ctx.input.amount },
-      allocation: { kind: "payment", purpose: "settle", invoice: ctx.invoice, payment: ctx.payment, currency: ctx.invoice.currency_code, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: ctx.payment.code, run_code: "", slip_code: "", happened_at: ctx.payment.occurred_at, released: false, recorded_by: ctx.actor.id, released_by: null, released_at: null },
+      allocation: { kind: "payment", purpose: "settle", invoice: ctx.invoice, payment: ctx.payment, currency: ctx.invoice.currency_code, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: ctx.payment.code, run_code: "", slip_code: "", happened_at: ctx.payment.occurred_at, released: false, recorded_by: ctx.actor.id },
     },
   }),
 })
@@ -417,7 +416,7 @@ export const applyCredit = Norn.action(business, {
     write: {
       credit: { settled_amount: ctx.credit.settled_amount + ctx.input.amount },
       invoice: { settled_amount: ctx.invoice.settled_amount + ctx.input.amount },
-      allocation: { kind: "payment", purpose: "credit", invoice: ctx.invoice, credit: ctx.credit, currency: ctx.invoice.currency_code, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: "", run_code: "", slip_code: "", happened_at: ctx.now, released: false, recorded_by: ctx.actor.id, released_by: null, released_at: null },
+      allocation: { kind: "payment", purpose: "credit", invoice: ctx.invoice, credit: ctx.credit, currency: ctx.invoice.currency_code, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: "", run_code: "", slip_code: "", happened_at: ctx.now, released: false, recorded_by: ctx.actor.id },
     },
   }),
 })
@@ -441,7 +440,7 @@ export const applyRefund = Norn.action(business, {
     write: {
       payment: { allocated: ctx.payment.allocated + ctx.input.amount },
       refund: { allocated: ctx.refund.allocated + ctx.input.amount },
-      allocation: { kind: "refund", purpose: "refund", payment: ctx.payment, refund: ctx.refund, currency: ctx.input.currency, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: ctx.payment.code, run_code: "", slip_code: "", happened_at: E.if(ctx.refund.occurred_at > ctx.payment.occurred_at, ctx.refund.occurred_at, ctx.payment.occurred_at), released: false, recorded_by: ctx.actor.id, released_by: null, released_at: null },
+      allocation: { kind: "refund", purpose: "refund", payment: ctx.payment, refund: ctx.refund, currency: ctx.input.currency, code: ctx.input.code, amount: E.round(ctx.input.amount, 6, "half_even"), payment_code: ctx.payment.code, run_code: "", slip_code: "", happened_at: E.if(ctx.refund.occurred_at > ctx.payment.occurred_at, ctx.refund.occurred_at, ctx.payment.occurred_at), released: false, recorded_by: ctx.actor.id },
     },
   }),
 })

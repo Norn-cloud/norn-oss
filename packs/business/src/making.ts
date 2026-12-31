@@ -182,7 +182,7 @@ export const useMaterial = Norn.action(business, {
         stock: { quantity: E.max(ctx.stock.quantity - ctx.input.quantity, zero), stock_cost: E.max(ctx.stock.stock_cost - taken, zero), last_change: ctx.input.code },
         movement: {
           provider: ctx.maker, receiver: ctx.maker, resource: ctx.stock, code: ctx.input.code, action: "consume", reason: "making", incoming: false, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.quantity, unit: ctx.stock.unit,
-          currency: null, moved_cost: taken, cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: ctx.production.code, weight: ctx.input.weight, order_code: "", line_code: "", shipment_code: "", recorded_by: ctx.actor.id,
+          moved_cost: taken, cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: ctx.production.code, weight: ctx.input.weight, order_code: "", line_code: "", shipment_code: "", recorded_by: ctx.actor.id,
         },
       },
     }
@@ -215,7 +215,7 @@ export const finishProduction = Norn.action(business, {
       stock: { quantity: E.min(ctx.stock.quantity + ctx.input.made, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + ctx.production.cost_so_far, maxCost), last_change: ctx.input.code },
       movement: {
         provider: ctx.maker, receiver: ctx.maker, resource: ctx.stock, code: ctx.input.code, action: "produce", reason: "making", incoming: true, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.made, unit: ctx.stock.unit,
-        currency: null, moved_cost: ctx.production.cost_so_far, cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: ctx.production.code, weight: ctx.input.weight_out, order_code: "", line_code: "", shipment_code: "", recorded_by: ctx.actor.id,
+        moved_cost: ctx.production.cost_so_far, cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: ctx.production.code, weight: ctx.input.weight_out, order_code: "", line_code: "", shipment_code: "", recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -255,7 +255,7 @@ export const returnMaterial = Norn.action(business, {
       stock: { quantity: E.min(ctx.stock.quantity + ctx.original.quantity, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + ctx.original.moved_cost, maxCost), last_change: ctx.input.code },
       reversal: {
         provider: ctx.maker, receiver: ctx.maker, resource: ctx.stock, reverses: ctx.original, code: ctx.input.code, action: "consume", reason: "making", incoming: true, occurred_at: ctx.now, quantity: ctx.original.quantity, unit: ctx.original.unit,
-        currency: null, moved_cost: ctx.original.moved_cost, cost_currency: ctx.original.cost_currency, owner_code: ctx.original.owner_code, item_code: ctx.original.item_code, is_reversal: true, reverses_code: ctx.original.code, reversed: false, returned: zero, returned_cost: zero, production_code: ctx.production.code, weight: ctx.original.weight, order_code: "", line_code: "", shipment_code: "", recorded_by: ctx.actor.id,
+        moved_cost: ctx.original.moved_cost, cost_currency: ctx.original.cost_currency, owner_code: ctx.original.owner_code, item_code: ctx.original.item_code, is_reversal: true, reverses_code: ctx.original.code, reversed: false, returned: zero, returned_cost: zero, production_code: ctx.production.code, weight: ctx.original.weight, order_code: "", line_code: "", shipment_code: "", recorded_by: ctx.actor.id,
       },
     },
   }),
@@ -322,7 +322,7 @@ export const addWorkCost = Norn.action(business, {
     ],
     write: {
       production: { works: E.min(ctx.production.works + 1, 100000), works_open: E.min(ctx.production.works_open + 1, 100000) },
-      work: { production: ctx.production, code: ctx.input.code, production_code: ctx.production.code, amount: ctx.input.amount, cost_currency: ctx.production.cost_currency, evidence: ctx.input.evidence, happened_at: E.orElse(ctx.input.happened_at, ctx.now), recorded_by: ctx.actor.id, confirmed_by: null, status: "stated" },
+      work: { production: ctx.production, code: ctx.input.code, production_code: ctx.production.code, amount: ctx.input.amount, cost_currency: ctx.production.cost_currency, evidence: ctx.input.evidence, happened_at: E.orElse(ctx.input.happened_at, ctx.now), recorded_by: ctx.actor.id, status: "stated" },
     },
   }),
 })

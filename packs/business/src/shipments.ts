@@ -61,7 +61,7 @@ export const openShipment = Norn.action(business, {
     write: { shipment: {
       order: ctx.order, carrier: ctx.carrier, code: ctx.input.code, order_code: ctx.order.code, carrier_code: ctx.carrier.code, ship_to: ctx.input.ship_to, tracking_code: "",
       packages: ctx.input.packages, weight: ctx.input.weight, weight_unit: ctx.input.weight_unit, contents: 0, collect_amount: ctx.input.collect_amount, currency: ctx.order.currency_code, collected_by: "",
-      shipped_at: null, ended_at: null, closing_reason: "", packed_by: ctx.actor.id, status: "packing",
+      closing_reason: "", packed_by: ctx.actor.id, status: "packing",
     } },
   }),
 })

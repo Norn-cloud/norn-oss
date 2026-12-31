@@ -155,8 +155,7 @@ export const openAccount = Norn.action(business, {
       Norn.refuseIf(!ctx.owner.active, Inactive),
     ],
     write: { owner: { keeps_ledger: true }, account: {
-      owner: ctx.owner, resource_code: ctx.input.code, display_name: ctx.input.display_name, class: ctx.input.class, quantity: nil, balance: nil, unit: null,
-      currency: ctx.input.currency, currency_code: ctx.input.currency, valuation_method: null, active: true,
+      owner: ctx.owner, resource_code: ctx.input.code, display_name: ctx.input.display_name, class: ctx.input.class, quantity: nil, balance: nil, currency: ctx.input.currency, currency_code: ctx.input.currency, active: true,
     } },
   }),
 })
@@ -187,7 +186,7 @@ export const proposeRule = Norn.action(business, {
     ],
     write: { rule: {
       id: ctx.input.code, code: ctx.input.code, label: ctx.input.label, owner_code: ctx.owner.code, event: ctx.input.event, applies_to: ctx.input.applies_to,
-      active: false, closed_code: ctx.input.code, proposed_by: ctx.actor.id, approved_by: null, status: "proposed", owner: ctx.owner, debit: ctx.debit, credit: ctx.credit,
+      active: false, closed_code: ctx.input.code, proposed_by: ctx.actor.id, status: "proposed", owner: ctx.owner, debit: ctx.debit, credit: ctx.credit,
     } },
   }),
 })
@@ -232,8 +231,7 @@ export const openFirstPeriod = Norn.action(business, {
     ],
     write: { owner: { keeps_books: true }, period: {
       code: ctx.input.code, owner_code: ctx.owner.code, previous_code: "", starts_at: ctx.input.starts_at, ends_at: ctx.input.ends_at,
-      first_day: ctx.input.first_day, last_day: ctx.input.last_day, timezone: ctx.input.timezone, closed: false, next_closed: false, pay_open: 0, closed_by: null,
-      reopened_because: "", owner: ctx.owner,
+      first_day: ctx.input.first_day, last_day: ctx.input.last_day, timezone: ctx.input.timezone, closed: false, next_closed: false, pay_open: 0, reopened_because: "", owner: ctx.owner,
     } },
   }),
 })
@@ -251,8 +249,7 @@ export const openNextPeriod = Norn.action(business, {
     ],
     write: { period: {
       code: ctx.input.code, owner_code: ctx.owner.code, previous_code: ctx.previous.code, starts_at: ctx.previous.ends_at, ends_at: ctx.input.ends_at,
-      first_day: ctx.input.first_day, last_day: ctx.input.last_day, timezone: ctx.previous.timezone, closed: false, next_closed: false, pay_open: 0, closed_by: null,
-      reopened_because: "", owner: ctx.owner,
+      first_day: ctx.input.first_day, last_day: ctx.input.last_day, timezone: ctx.previous.timezone, closed: false, next_closed: false, pay_open: 0, reopened_because: "", owner: ctx.owner,
     } },
   }),
 })
@@ -410,7 +407,7 @@ export const postMovement = Norn.action(business, {
         entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code, rule_code: ctx.rule.code,
           source_kind: "movement", event_kind: ctx.rule.event, source_code: ctx.value.source_record, period_code: ctx.period.code, action: ctx.value.action, occurred_at: ctx.input.booked_at,
-          quantity: ctx.value.amount, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
+          quantity: ctx.value.amount, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
         },
       },
@@ -450,7 +447,7 @@ export const postMovementReversal = Norn.action(business, {
         entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, reverses: ctx.original, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code, rule_code: ctx.rule.code,
           source_kind: "movement", event_kind: ctx.rule.event, source_code: ctx.value.source_record, period_code: ctx.period.code, action: ctx.value.action, occurred_at: ctx.input.booked_at,
-          quantity: ctx.value.amount, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
+          quantity: ctx.value.amount, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: true, reversed: false, recorded_by: ctx.actor.id,
         },
       },
@@ -493,7 +490,7 @@ export const postInvoiceLine = Norn.action(business, {
         entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code, rule_code: ctx.rule.code,
           source_kind: "invoice_line", event_kind: ctx.rule.event, source_code: ctx.line.row_id, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
-          quantity: E.round(nil + ctx.line.amount, 6, "half_even"), unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
+          quantity: E.round(nil + ctx.line.amount, 6, "half_even"), currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
         },
       },
@@ -539,7 +536,7 @@ export const postInvoiceTax = Norn.action(business, {
         entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code, rule_code: ctx.rule.code,
           source_kind: "invoice_tax", event_kind: ctx.rule.event, source_code: ctx.tax.row_id, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
-          quantity: E.round(nil + ctx.tax.amount, 6, "half_even"), unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
+          quantity: E.round(nil + ctx.tax.amount, 6, "half_even"), currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
         },
       },
@@ -576,7 +573,7 @@ export const postPayment = Norn.action(business, {
         entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code, rule_code: ctx.rule.code,
           source_kind: "payment", event_kind: ctx.rule.event, source_code: ctx.payment.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
-          quantity: ctx.payment.quantity, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
+          quantity: ctx.payment.quantity, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
         },
       },
@@ -615,7 +612,7 @@ export const postPaymentReversal = Norn.action(business, {
         entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, reverses: ctx.original, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code, rule_code: ctx.rule.code,
           source_kind: "payment", event_kind: ctx.rule.event, source_code: ctx.payment.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
-          quantity: ctx.payment.quantity, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
+          quantity: ctx.payment.quantity, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: true, reversed: false, recorded_by: ctx.actor.id,
         },
       },
@@ -653,7 +650,7 @@ export const postAllocation = Norn.action(business, {
       entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code, rule_code: ctx.rule.code,
           source_kind: "allocation", event_kind: ctx.rule.event, source_code: ctx.allocation.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
-          quantity: ctx.allocation.amount, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
+          quantity: ctx.allocation.amount, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
         },
     },
@@ -690,7 +687,7 @@ export const postSettlement = Norn.action(business, {
       entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code, rule_code: ctx.rule.code,
           source_kind: "allocation", event_kind: ctx.rule.event, source_code: ctx.allocation.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
-          quantity: ctx.allocation.amount, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
+          quantity: ctx.allocation.amount, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
         },
     },
@@ -727,7 +724,7 @@ export const postRelease = Norn.action(business, {
       entry: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.debit, reverses: ctx.original, period: ctx.period, code: ctx.input.code, owner_code: ctx.rule.owner_code, rule_code: ctx.rule.code,
           source_kind: "release", event_kind: ctx.rule.event, source_code: ctx.allocation.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.input.booked_at,
-          quantity: ctx.allocation.amount, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
+          quantity: ctx.allocation.amount, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
           is_reversal: true, reversed: false, recorded_by: ctx.actor.id,
         },
     },
@@ -771,7 +768,7 @@ export const prepareAdjustment = Norn.action(business, {
     ],
     write: { adjustment: {
       code: ctx.input.code, owner_code: ctx.owner.code, amount: ctx.input.amount, currency_code: ctx.debit.currency_code, reason: ctx.input.reason,
-      booked_at: ctx.input.booked_at, prepared_by: ctx.actor.id, approved_by: null, status: "prepared", owner: ctx.owner, debit: ctx.debit, credit: ctx.credit, period: ctx.period,
+      booked_at: ctx.input.booked_at, prepared_by: ctx.actor.id, status: "prepared", owner: ctx.owner, debit: ctx.debit, credit: ctx.credit, period: ctx.period,
     } },
   }),
 })
@@ -803,7 +800,7 @@ export const postAdjustment = Norn.action(business, {
       entry: {
         provider: ctx.owner, receiver: ctx.owner, resource: ctx.debit, period: ctx.period, code: ctx.input.code, owner_code: ctx.adjustment.owner_code, rule_code: "",
         source_kind: "adjustment", event_kind: "adjusted", source_code: ctx.adjustment.code, period_code: ctx.period.code, action: "transfer_ownership", occurred_at: ctx.adjustment.booked_at,
-        quantity: ctx.adjustment.amount, unit: null, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
+        quantity: ctx.adjustment.amount, currency: ctx.debit.currency, valuation_currency: ctx.debit.currency_code,
         is_reversal: false, reversed: false, recorded_by: ctx.actor.id,
       },
     },

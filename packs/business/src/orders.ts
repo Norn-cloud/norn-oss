@@ -105,8 +105,8 @@ export const requestOrder = Norn.action(business, {
     ],
     write: { order: {
       provider: ctx.provider, receiver: ctx.receiver, code: ctx.input.code, kind: ctx.input.kind, due_at: ctx.input.due_at,
-      quantity: E.round(ctx.input.total, 6, "half_even"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, total: ctx.input.total, billed: E.dec("0.00"), cancelled_amount: E.dec("0.00"), open_lines: E.len(ctx.input.lines), deliveries: 0, promotion_code: "", settles_code: "", covered: E.dec("0.00"), discount_bps: 0,
-      requested_by: ctx.actor.id, promised_by: null, closing_reason: "", status: "requested",
+      quantity: E.round(ctx.input.total, 6, "half_even"), currency: ctx.input.currency, currency_code: ctx.input.currency, total: ctx.input.total, billed: E.dec("0.00"), cancelled_amount: E.dec("0.00"), open_lines: E.len(ctx.input.lines), deliveries: 0, promotion_code: "", settles_code: "", covered: E.dec("0.00"), discount_bps: 0,
+      requested_by: ctx.actor.id, closing_reason: "", status: "requested",
     } },
   }),
 })
@@ -154,7 +154,7 @@ export const deliverSale = Norn.action(business, {
         stock: { quantity: E.max(ctx.stock.quantity - ctx.input.quantity, zero), stock_cost: E.max(ctx.stock.stock_cost - taken, zero), last_change: ctx.input.code },
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, fulfils: ctx.order, code: ctx.input.code, action: "transfer_ownership", reason: "sale",
-          incoming: false, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null, moved_cost: taken,
+          incoming: false, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.quantity, unit: ctx.stock.unit, moved_cost: taken,
           cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: "", weight: zero, order_code: ctx.order.code, line_code: ctx.line.row_id, shipment_code: "", recorded_by: ctx.actor.id,
         },
       },
@@ -190,7 +190,7 @@ export const deliverHeld = Norn.action(business, {
         stock: { held: E.max(ctx.stock.held - ctx.hold.quantity, zero), quantity: E.max(ctx.stock.quantity - ctx.hold.quantity, zero), stock_cost: E.max(ctx.stock.stock_cost - taken, zero), last_change: ctx.input.code },
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, fulfils: ctx.order, code: ctx.input.code, action: "transfer_ownership", reason: "sale",
-          incoming: false, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.hold.quantity, unit: ctx.stock.unit, currency: null, moved_cost: taken,
+          incoming: false, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.hold.quantity, unit: ctx.stock.unit, moved_cost: taken,
           cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: "", weight: zero, order_code: ctx.order.code, line_code: ctx.line.row_id, shipment_code: "", recorded_by: ctx.actor.id,
         },
       },
@@ -226,7 +226,7 @@ export const receivePurchase = Norn.action(business, {
         stock: { quantity: E.min(ctx.stock.quantity + ctx.input.quantity, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + added, maxCost), last_change: ctx.input.code },
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, fulfils: ctx.order, code: ctx.input.code, action: "transfer_ownership", reason: "purchase",
-          incoming: true, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null, moved_cost: E.min(added, maxCost),
+          incoming: true, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.quantity, unit: ctx.stock.unit, moved_cost: E.min(added, maxCost),
           cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: "", weight: zero, order_code: ctx.order.code, line_code: ctx.line.row_id, shipment_code: "", recorded_by: ctx.actor.id,
         },
       },
@@ -370,7 +370,7 @@ export const receiveSale = Norn.action(business, {
         stock: { quantity: E.min(ctx.stock.quantity + ctx.input.quantity, maxQuantity), stock_cost: E.min(ctx.stock.stock_cost + arriving, maxCost), last_change: ctx.input.code },
         movement: {
           provider: ctx.provider, receiver: ctx.receiver, resource: ctx.stock, fulfils: ctx.order, code: ctx.input.code, action: "transfer_ownership", reason: "purchase",
-          incoming: true, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.quantity, unit: ctx.stock.unit, currency: null, moved_cost: E.min(arriving, maxCost),
+          incoming: true, occurred_at: E.orElse(ctx.input.happened_at, ctx.now), quantity: ctx.input.quantity, unit: ctx.stock.unit, moved_cost: E.min(arriving, maxCost),
           cost_currency: ctx.stock.cost_currency, owner_code: ctx.stock.owner.code, item_code: ctx.stock.item.code, is_reversal: false, reverses_code: "", reversed: false, returned: zero, returned_cost: zero, production_code: "", weight: zero, order_code: ctx.order.code, line_code: ctx.line.row_id, shipment_code: "", recorded_by: ctx.actor.id,
         },
       },
@@ -411,7 +411,7 @@ export const undoOrderMovement = Norn.action(business, {
         },
         reversal: {
           provider: ctx.receiver, receiver: ctx.provider, resource: ctx.stock, reverses: ctx.original, code: ctx.input.code, action: ctx.original.action, reason: ctx.original.reason, incoming: !ctx.original.incoming, occurred_at: ctx.now,
-          quantity: ctx.original.quantity, unit: ctx.original.unit, currency: null, moved_cost: ctx.original.moved_cost, cost_currency: ctx.original.cost_currency, owner_code: ctx.original.owner_code, item_code: ctx.original.item_code,
+          quantity: ctx.original.quantity, unit: ctx.original.unit, moved_cost: ctx.original.moved_cost, cost_currency: ctx.original.cost_currency, owner_code: ctx.original.owner_code, item_code: ctx.original.item_code,
           is_reversal: true, reverses_code: ctx.original.code, reversed: false, returned: zero, returned_cost: zero, production_code: "", weight: zero, order_code: "", line_code: "", shipment_code: "", recorded_by: ctx.actor.id,
         },
       },

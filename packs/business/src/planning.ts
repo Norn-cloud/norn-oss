@@ -51,8 +51,7 @@ export const openRequest = Norn.action(business, {
     write: { request: {
       party: ctx.party, code: ctx.input.code, kind: ctx.input.kind, title: ctx.input.title, details: ctx.input.details, party_code: ctx.party.code, item_code: ctx.input.item_code, quantity: ctx.input.quantity,
       needed_by: ctx.input.needed_by, expected_amount: ctx.input.expected_amount, currency_code: ctx.input.currency, chance_bps: ctx.input.chance_bps, assigned_to: ctx.input.assigned_to, phase: "open",
-      resolved_by: "", outcome: "", opened_by: ctx.actor.id, opened_at: ctx.now, closed_at: null,
-    } },
+      resolved_by: "", outcome: "", opened_by: ctx.actor.id, opened_at: ctx.now } },
   }),
 })
 export const answerRequest = Norn.action(business, {
@@ -125,7 +124,7 @@ export const planWork = Norn.action(business, {
     refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.title)) === 0 || !ctx.owner.active || ctx.input.due_on < ctx.input.starts_on, MissingValue)],
     write: { work: {
       owner: ctx.owner, code: ctx.input.code, title: ctx.input.title, parent_code: "", owner_code: ctx.owner.code, assigned_to: ctx.input.assigned_to, order_code: ctx.input.order_code,
-      starts_on: ctx.input.starts_on, due_on: ctx.input.due_on, planned_minutes: ctx.input.planned_minutes, phase: "planned", open_parts: 0, closed_at: null, outcome: "", planned_by: ctx.actor.id,
+      starts_on: ctx.input.starts_on, due_on: ctx.input.due_on, planned_minutes: ctx.input.planned_minutes, phase: "planned", open_parts: 0, outcome: "", planned_by: ctx.actor.id,
     } },
   }),
 })
@@ -145,7 +144,7 @@ export const planPart = Norn.action(business, {
       parent: { open_parts: E.min(ctx.parent.open_parts + 1, 100000) },
       work: {
         owner: ctx.owner, parent: ctx.parent, code: ctx.input.code, title: ctx.input.title, parent_code: ctx.parent.code, owner_code: ctx.owner.code, assigned_to: ctx.input.assigned_to, order_code: ctx.parent.order_code,
-        starts_on: ctx.input.starts_on, due_on: ctx.input.due_on, planned_minutes: ctx.input.planned_minutes, phase: "planned", open_parts: 0, closed_at: null, outcome: "", planned_by: ctx.actor.id,
+        starts_on: ctx.input.starts_on, due_on: ctx.input.due_on, planned_minutes: ctx.input.planned_minutes, phase: "planned", open_parts: 0, outcome: "", planned_by: ctx.actor.id,
       },
     },
   }),
@@ -259,7 +258,7 @@ export const proposeBudget = Norn.action(business, {
     refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.label)) === 0, MissingValue), Norn.refuseIf(!ctx.account.active || ctx.period.closed || ctx.account.owner.code !== ctx.period.owner_code, BudgetMismatch)],
     write: { budget: {
       account: ctx.account, period: ctx.period, id: ctx.input.code, code: ctx.input.code, label: ctx.input.label, owner_code: ctx.period.owner_code, account_code: ctx.account.resource_code, period_code: ctx.period.code,
-      kind: ctx.input.kind, amount: ctx.input.amount, currency_code: ctx.account.currency_code, replaces: ctx.input.replaces, closed_code: ctx.input.code, proposed_by: ctx.actor.id, approved_by: null, status: "proposed",
+      kind: ctx.input.kind, amount: ctx.input.amount, currency_code: ctx.account.currency_code, replaces: ctx.input.replaces, closed_code: ctx.input.code, proposed_by: ctx.actor.id, status: "proposed",
     } },
   }),
 })

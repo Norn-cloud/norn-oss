@@ -66,8 +66,8 @@ export const registerEquipment = Norn.action(business, {
     ],
     write: { equipment: {
       owner: ctx.owner, custodian: ctx.custodian, place: ctx.place, resource_code: ctx.input.code, display_name: ctx.input.display_name, serial_code: ctx.input.serial_code, serial_slot: E.if(ctx.input.serial_code === "", ctx.input.code, ""),
-      quantity: E.round(ctx.input.price, 6, "half_even"), unit: null, currency: ctx.input.currency, currency_code: ctx.input.currency, valuation_method: null, price: ctx.input.price, worn: E.dec("0.00"),
-      end_worth: ctx.input.end_worth, life_months: ctx.input.life_months, months_done: 0, last_period: "", worn_until: ctx.input.acquired_on, acquired_on: ctx.input.acquired_on, insured_until: null, meter: ctx.input.meter,
+      quantity: E.round(ctx.input.price, 6, "half_even"), currency: ctx.input.currency, currency_code: ctx.input.currency, price: ctx.input.price, worn: E.dec("0.00"),
+      end_worth: ctx.input.end_worth, life_months: ctx.input.life_months, months_done: 0, last_period: "", worn_until: ctx.input.acquired_on, acquired_on: ctx.input.acquired_on, meter: ctx.input.meter,
       meter_unit: ctx.input.meter_unit, owner_code: ctx.owner.code, registered_by: ctx.actor.id, status: "in_use",
     } },
   }),
@@ -178,8 +178,7 @@ export const planUpkeep = Norn.action(business, {
     refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0 || E.len(E.trim(ctx.input.task)) === 0, MissingValue), Norn.refuseIf(ctx.equipment.status !== "in_use", EquipmentGone)],
     write: { upkeep: {
       equipment: ctx.equipment, code: ctx.input.code, equipment_code: ctx.equipment.resource_code, task: ctx.input.task, due_on: ctx.input.due_on, due_meter: ctx.input.due_meter, phase: "planned",
-      done_at: null, done_meter: null, note: "", planned_by: ctx.actor.id, done_by: null,
-    } },
+      note: "", planned_by: ctx.actor.id } },
   }),
 })
 export const finishUpkeep = Norn.action(business, {

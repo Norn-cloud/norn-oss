@@ -199,7 +199,7 @@ export const giveConsent = Norn.action(business, {
     ],
     write: { consent: {
       party: ctx.party, code: ctx.input.code, party_code: ctx.party.code, channel: ctx.input.channel, purpose: ctx.input.purpose, evidence: ctx.input.evidence,
-      given_at: ctx.now, withdrawn_at: null, withdrawn_code: "", status: "given",
+      given_at: ctx.now, withdrawn_code: "", status: "given",
     } },
   }),
 })
