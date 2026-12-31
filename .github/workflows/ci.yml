@@ -2110,3 +2110,67 @@ jobs:
               echo "::notice title=CI duration::$((elapsed - 120))s over target. Review the slowest tasks in the job summaries."
             fi
           fi
+
+  predicate-samples:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      VERUS_USE_RUSTUP: "1"
+      CARGO_PROFILE_RELEASE_STRIP: none
+      RUSTFLAGS: -Cforce-frame-pointers=yes
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          mkdir samples
+          lscpu > samples/cpu
+          git rev-parse HEAD^ 1e6146fc5 > samples/revisions
+      - name: Install checksum-pinned Verus
+        run: |
+          set -euo pipefail
+          version=0.2026.11.22.1ce6a59
+          digest=c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db
+          asset="verus-$version-x86-linux.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/verus-lang/verus/releases/download/release/$version/$asset" \
+            -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check --status
+          mkdir -p "$RUNNER_TEMP/verus"
+          unzip -q "$RUNNER_TEMP/$asset" -d "$RUNNER_TEMP/verus"
+          rm -f -- "$RUNNER_TEMP/$asset"
+          echo "$RUNNER_TEMP/verus/verus-x86-linux" >> "$GITHUB_PATH"
+          echo "VERUS_Z3_PATH=$RUNNER_TEMP/verus/verus-x86-linux/z3" >> "$GITHUB_ENV"
+      - name: Check observation words
+        run: verus --crate-type=lib --edition=2024 --no-cheating --num-threads 1 -Zcrate-attr=verus::untrusted crates/norn-core/src/observation_core.rs
+      - name: Compare release binaries
+        if: always()
+        run: |
+          git restore --source=1e6146fc5 -- crates/norn-core/src
+          git diff --exit-code 1e6146fc5 -- crates/norn-core/src crates/norn-core/examples/core_measure.rs
+          cargo build --release --locked -p norn-core --example core_measure
+          cp target/release/examples/core_measure "$RUNNER_TEMP/unchanged"
+          git restore --source=HEAD -- crates/norn-core/src
+          cargo build --release --locked -p norn-core --example core_measure
+          sha256sum target/release/examples/core_measure "$RUNNER_TEMP/unchanged"
+          for n in {1..31}; do
+            if (( n % 2 )); then "$RUNNER_TEMP/unchanged" >> samples/paired.jsonl; fi
+            target/release/examples/core_measure >> samples/variant.jsonl
+            if (( n % 2 == 0 )); then "$RUNNER_TEMP/unchanged" >> samples/paired.jsonl; fi
+          done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: predicate-rule
+          path: samples/
+          retention-days: 7
+      - name: Exercise all source witnesses
+        if: always()
+        run: cargo test --locked -p norn-tests-core --test suites norn_core::soundness::observations::
