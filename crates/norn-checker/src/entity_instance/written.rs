@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_core::Abs;
 use norn_ir::v2::core::{CoreProgram, Literal, Op, ReadPath};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
-use norn_ir::{ISO_4217, PropertyConstraints, PropertyType, ResourceLimitProfile, RuntimeValue};
+use norn_ir::{
+    ISO_4217, InterfaceName, ObjectTypeName, PropertyConstraints, PropertyType,
+    ResourceLimitProfile, RuntimeValue,
+};
 
 use super::{EffectiveKind, EffectiveObjectType, EffectiveProperty};
 use crate::ifc::v2::admission::within;
@@ -139,8 +142,8 @@ pub fn can_refuse<'a>(
 
 impl EffectiveObjectType {
     pub fn owners(&self) -> impl Iterator<Item = &str> {
-        let types = self.lineage.iter().map(|name| name.as_str());
-        let interfaces = self.interfaces.iter().map(|name| name.as_str());
+        let types = self.lineage.iter().map(ObjectTypeName::as_str);
+        let interfaces = self.interfaces.iter().map(InterfaceName::as_str);
         std::iter::once(self.name.as_str())
             .chain(types)
             .chain(interfaces)
