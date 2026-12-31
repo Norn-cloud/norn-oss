@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::held_texts::ReadAt;
 use super::{HostStore, MAIN_WORLD};
-use crate::engine::{SqlEngine, SqlRow};
+use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::read::ObjectRecord;
 
@@ -119,11 +119,9 @@ impl<E: SqlEngine> HostStore<E> {
                 Some(_) | None => None,
             };
             let changed = if let Some(since) = since {
-                crate::saved_versions::changed_since(
-                    &self.conn,
-                    (MAIN_WORLD, root),
-                    since,
-                    held.most_changed.saturating_add(1),
+                self.conn.query(
+                    &crate::saved_versions::changed_since(held.most_changed.saturating_add(1)),
+                    params![MAIN_WORLD, root, since],
                 )?
             } else {
                 held.start_again();

@@ -4,12 +4,11 @@ use std::sync::Arc;
 
 use super::copied_values::EarlierFlows;
 use super::{DefinitionInstallRecord, HostStore, InstalledDefinitionSet};
-use crate::engine::{SqlEngine, SqlValue, params};
+use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::migration::{StorageChains, storage_chains};
 use crate::model::{MarkedObjects, Model};
 use crate::read::{HostReader, to_i64, to_u64};
-use crate::saved_versions::SavedRow;
 use crate::system::{DEFINITION_VERSION, LINK_VERSIONS, MARKING_OCCURRENCE};
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, SOURCE_COLUMN, TARGET_COLUMN, TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
@@ -23,6 +22,7 @@ const SAVED_ROWS_AT_ONCE: usize = 2_000;
 type MarkedPlaces = BTreeMap<String, Vec<(String, bool)>>;
 type MarkedTypes = BTreeMap<String, Arc<MarkedPlaces>>;
 type FirstSaved = BTreeMap<String, u64>;
+type SavedRow = (i64, String, i64);
 
 #[derive(Debug)]
 struct EarlierVersion {
@@ -364,7 +364,13 @@ fn ever_saved<E: SqlEngine>(
 ) -> Result<bool, CellError> {
     let root = crate::history_selection::storage_root(object_type, model.chain(object_type)?)
         .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
-    crate::saved_versions::any_of_type(engine, root, object_type)
+    Ok(engine
+        .query_optional(
+            &crate::saved_versions::any_of_type(),
+            params![root, object_type],
+            |row| row.get::<i64>(0),
+        )?
+        .is_some())
 }
 
 pub(super) fn holds_commit<E: SqlEngine>(
@@ -411,23 +417,36 @@ fn saved_worlds<E: SqlEngine>(
 ) -> Result<Vec<String>, CellError> {
     let root = crate::history_selection::storage_root(name, model.chain(name)?)
         .ok_or_else(|| CellError::UnknownObjectType(name.to_owned()))?;
-    crate::saved_versions::worlds(engine, root)
+    let rows = engine.query(&crate::saved_versions::worlds(), params![root])?;
+    rows.into_iter().map(|row| SqlRow(row).get(0)).collect()
 }
 
 fn saved_after<E: SqlEngine>(
     engine: &E,
-    place: (&str, &str),
-    last: &SavedRow,
+    (world, root): (&str, &str),
+    (commit_seq, id, version): &SavedRow,
     newest: u64,
     most: usize,
 ) -> Result<Vec<(String, u64, SavedRow)>, CellError> {
     let newest = to_i64(newest, "commit_seq")?;
-    crate::saved_versions::after(engine, place, last, most)?
-        .map(|saved| {
-            let (object_type, row) = saved?;
-            let commit_seq = crate::history_selection::decode_high_water(Some(row.0), newest)
+    let rows = engine.query(
+        &crate::saved_versions::after(),
+        params![
+            world,
+            root,
+            *commit_seq,
+            id,
+            *version,
+            i64::try_from(most).unwrap_or(i64::MAX)
+        ],
+    )?;
+    rows.into_iter()
+        .map(SqlRow)
+        .map(|row| {
+            let stored: i64 = row.get(1)?;
+            let commit_seq = crate::history_selection::decode_high_water(Some(stored), newest)
                 .ok_or(CellError::OutOfRange("saved commit_seq"))?;
-            Ok((object_type, commit_seq, row))
+            Ok((row.get(0)?, commit_seq, (stored, row.get(2)?, row.get(3)?)))
         })
         .collect()
 }

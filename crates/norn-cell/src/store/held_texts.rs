@@ -73,10 +73,12 @@ fn only_added<E: SqlEngine>(
     if crate::history_selection::decode_high_water(Some(since), newest).is_none() {
         return Ok(false);
     }
-    let worlds = [MAIN_WORLD, held.last_world.as_str()];
-    Ok(!crate::saved_versions::any_rewritten_since(
-        engine, worlds, root, since,
-    )?)
+    let changed = engine.query_optional(
+        &crate::saved_versions::any_rewritten_since(),
+        params![MAIN_WORLD, held.last_world.as_str(), root, since],
+        |row| row.get::<i64>(0),
+    )?;
+    Ok(changed.is_none())
 }
 
 impl<E: SqlEngine> HostStore<E> {

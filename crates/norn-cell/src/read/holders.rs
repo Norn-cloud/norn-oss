@@ -246,14 +246,16 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .map(|def| def.name.as_str())
             .filter(|name| model.is_a(name, root) && !model.is_a(name, object_type))
             .collect();
-        crate::saved_versions::lives_or_lost_a_version(
-            self.conn,
-            (
-                &quote_identifier(&model.table(object_type)?.table),
-                &quote_identifier(WORLD_COLUMN),
-            ),
-            (world, root),
-            &serde_json::to_string(&others)?,
-        )
+        Ok(self
+            .conn
+            .query_optional(
+                &crate::saved_versions::lives_or_lost_a_version(
+                    &quote_identifier(&model.table(object_type)?.table),
+                    &quote_identifier(WORLD_COLUMN),
+                ),
+                params![world, root, serde_json::to_string(&others)?],
+                |row| row.get::<i64>(0),
+            )?
+            .is_some())
     }
 }

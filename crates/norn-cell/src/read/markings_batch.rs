@@ -78,7 +78,16 @@ impl<E: SqlEngine> HostReader<'_, E> {
     ) -> Result<bool, CellError> {
         let root = self.root_type(&record.object_type)?;
         let requested = record_key(world, record)?;
-        let rows = crate::saved_versions::commitments(self.conn, root, requested)?;
+        let rows = self.conn.query(
+            &crate::saved_versions::commitments(),
+            params![
+                world,
+                root,
+                requested.object_type,
+                requested.id,
+                requested.version
+            ],
+        )?;
         let [row] = rows.as_slice() else {
             return Ok(false);
         };

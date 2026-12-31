@@ -14,10 +14,9 @@ use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params, params_ref};
 use crate::error::CellError;
 use crate::marking_evidence::{EvidenceKey, Snapshot, same_slot};
-use crate::saved_versions::MarkingState;
 use crate::system::{
-    MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT, MARKING_SUBJECT, MARKING_VERSION,
-    VERSIONS, marking_subject,
+    MARKING_ADOPTION_META, MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT, MARKING_SUBJECT,
+    MARKING_VERSION, VERSIONS, marking_subject,
 };
 
 pub(super) type EffectiveMarkings = BTreeMap<String, Vec<String>>;
@@ -273,12 +272,19 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             has_marking_slots = has_any;
         }
         let root = self.root_type(object_type)?;
-        if let Some(MarkingState {
-            object_type: stored_type,
-            commit_seq,
-            adopted_through: Some(adopted_through),
-            current_seq,
-        }) = crate::saved_versions::marking_state(self.conn, (world, root, id), v_sql)?
+        let persisted_state = self.conn.query_optional_ref(
+            &crate::saved_versions::marking_state(),
+            params_ref![world, root, id, v_sql, MARKING_ADOPTION_META],
+            |r| {
+                Ok((
+                    r.get::<String>(0)?,
+                    r.get::<i64>(1)?,
+                    r.get::<Option<String>>(2)?,
+                    r.get::<i64>(3)?,
+                ))
+            },
+        )?;
+        if let Some((stored_type, commit_seq, Some(adopted_through), current_seq)) = persisted_state
             && let Ok(adopted_through) = adopted_through.parse::<i64>()
         {
             return Ok(stored_type == object_type

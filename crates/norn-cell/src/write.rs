@@ -1500,11 +1500,26 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             version: row.version,
             values,
         };
-        let hash = crate::saved_versions::save(
+        let (encoded, hash) = canonical_json_and_hash(&snapshot)?;
+        let stored_snap = crate::compression::encode_payload_with_conn(
             self.conn,
-            self.model.pack_dictionary(),
-            self.commit_seq_sql()?,
-            &snapshot,
+            &encoded,
+            Some(self.model.pack_dictionary()),
+        )?;
+        let ver_sql = to_i64(snapshot.version, "snapshot version")?;
+        let cseq_sql = self.commit_seq_sql()?;
+        self.conn.execute_ref(
+            &crate::saved_versions::insert(),
+            params_ref![
+                snapshot.world,
+                snapshot.root_type,
+                snapshot.object_type,
+                snapshot.key,
+                ver_sql,
+                cseq_sql,
+                stored_snap,
+                hash
+            ],
         )?;
         self.pending_snapshot_digests
             .insert((root, row.key.clone(), row.version), hash.clone());
