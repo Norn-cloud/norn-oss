@@ -1291,11 +1291,11 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
 
     assert_local_fs_streaming_uploads(&store, &dir).await?;
 
-    store.put_create("pending", b"root-blob".to_vec()).await?;
+    store.put_create("search", b"root-blob".to_vec()).await?;
     drop(store);
     std::fs::write(dir.join("lake/org/dev/.norn-upload-9999-1.tmp"), b"stale")?;
     let reopened = LocalFsBlobStore::open(dir.clone())?;
-    let (preserved, _) = reopened.get("pending").await?;
+    let (preserved, _) = reopened.get("search").await?;
     assert_eq!(preserved, b"root-blob");
     drop(reopened);
     assert_no_tmp_files(&dir)?;
