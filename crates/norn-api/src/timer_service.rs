@@ -263,11 +263,6 @@ impl<E: SqlEngine> CellRuntime<E> {
         Ok(NoTimers(()))
     }
 
-    pub fn leave_timers_off(&self) -> Result<bool, Refusal> {
-        self.timers().state().off = true;
-        self.needs_timers()
-    }
-
     pub fn wake_timers(&self) {
         let idle = self.timers().state().idle;
         if idle.is_none_or(|idle| {

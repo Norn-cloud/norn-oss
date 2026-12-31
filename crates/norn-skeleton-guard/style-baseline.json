@@ -189,7 +189,6 @@
       "crates/norn-api/tests/live_updates.rs": 1,
       "crates/norn-api/tests/opened_reports.rs": 1,
       "crates/norn-api/tests/optional_links.rs": 1,
-      "crates/norn-api/tests/support/action_cell.rs": 1,
       "crates/norn-api/tests/support/query_support.rs": 1,
       "crates/norn-api/tests/v2_actions.rs": 1,
       "crates/norn-authz/src/source_acl.rs": 1,
