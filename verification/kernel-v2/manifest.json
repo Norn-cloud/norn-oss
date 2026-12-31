@@ -151,7 +151,7 @@
     "sha256": {
       "crates/norn-kernel/src/commit_versions.rs": "d846f46de3839252daa00104f3b359a057571cab72319c4658ad9f73b6a516f9",
       "crates/norn-kernel/src/action_commit/v2_replay_core.rs": "894e791b5089f8c5cce68265031f5210ef29a6dd30b1b4311807f7aeefe55609",
-      "crates/norn-kernel/src/action_commit/resolve.rs": "3f7f7c9a832412ddb29d492feedb98514f15a33976120a99b7a1b09768fc05ba",
+      "crates/norn-kernel/src/action_commit/resolve.rs": "d98fb144be87b83e4330b49f8fbcaac2692bfe9debdb867b934e4fd332bfb310",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad"
     }
   },
