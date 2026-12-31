@@ -26,6 +26,8 @@ mod ledger_export;
 mod marked_links;
 #[path = "../tests/markings.rs"]
 mod markings;
+#[path = "../tests/normalized_keys.rs"]
+mod normalized_keys;
 #[path = "../tests/quantity_refusal_boundary.rs"]
 mod quantity_refusal_boundary;
 #[path = "../tests/quantity_reservations.rs"]

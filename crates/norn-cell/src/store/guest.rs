@@ -143,6 +143,11 @@ pub struct DefinitionReview<'a> {
 
 impl<'a> DefinitionReview<'a> {
     #[must_use]
+    pub const fn snapshot(&self) -> &'a super::DefinitionSnapshot {
+        self.snapshot
+    }
+
+    #[must_use]
     pub fn with_guest(self, fence: GuestFence<'a>) -> Self {
         Self {
             snapshot: self.snapshot,

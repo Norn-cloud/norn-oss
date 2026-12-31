@@ -6,15 +6,18 @@ use norn_projections::sqlite_ddl::{
     ID_COLUMN, SCOPE_COLUMN, ValueEncoding, WORLD_COLUMN, quote_identifier,
 };
 use norn_projections::{ObjectTable, PropertyColumn, SubtypeKeyTable};
+use transparency_sha2::{Digest as _, Sha256};
 
-use crate::codec::{canonical_json, decode};
-use crate::engine::{SqlEngine, SqlRow, SqlValue, params, params_ref};
+use crate::codec::{canonical_json, decode, hash_json};
+use crate::engine::{SqlEngine, SqlValue, SqlValueRef, params, params_ref};
 use crate::read::read_projection;
 use crate::system::NORM_KEY;
 use crate::{CellError, CommitBatch, HostReader, Model};
 
-const MAX_ROWS: usize = 4096;
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_KEYS: usize = 4096;
+const PAGE_ROWS: usize = 256;
+const INDEX_ROWS: usize = 16;
+const MARK_START: usize = 16;
 const MAX_STEPS: usize = 16;
 
 pub(crate) mod subtype {
@@ -210,7 +213,7 @@ fn scan_keys<E: SqlEngine>(
     target_model: &Model,
     allow_added: bool,
 ) -> Result<(), CellError> {
-    let (mut rows, mut keys_left, mut bytes) = (MAX_ROWS, MAX_ROWS, MAX_BYTES);
+    let mut keys_left = MAX_KEYS;
     for object in target_model.identity_objects() {
         let data_table = if allow_added {
             data_model.schema().object_table(object.name.as_str())
@@ -238,7 +241,7 @@ fn scan_keys<E: SqlEngine>(
                 }
                 continue;
             }
-            check_key(engine, &source, object, key, &mut rows, &mut bytes)?;
+            check_key_and_index(engine, &source, object, key, false)?;
         }
     }
     Ok(())
@@ -263,42 +266,18 @@ fn ensure_norm_key_index<E: SqlEngine>(
 ) -> Result<(), CellError> {
     let model = reader.model();
     let owner_name = key.declared_by.as_str();
-    let key_name = key.name.as_str();
-    let has_indexed = reader
-        .conn
-        .query_optional_ref(
-            &format!("SELECT 1 FROM \"{NORM_KEY}\" WHERE \"owner\"=?1 AND \"key_name\"=?2 LIMIT 1"),
-            params_ref![owner_name, key_name],
-            |r| r.get::<i64>(0),
-        )?
-        .is_some();
-    if has_indexed {
+    let filled = reader.conn.query_optional_ref(
+        &format!("SELECT 1 FROM \"{NORM_KEY}\" WHERE \"world\"='' AND \"owner\"='' AND \"key_name\"=?1 AND \"id\"=''"),
+        params_ref![rule_mark(key)?],
+        |r| r.get::<i64>(0),
+    )?;
+    if filled.is_some() {
         return Ok(());
     }
     let table = model.table(owner_name)?;
-    let has_live = reader
-        .conn
-        .query_optional(
-            &format!("SELECT 1 FROM {} LIMIT 1", quote_identifier(&table.table)),
-            params![],
-            |r| r.get::<i64>(0),
-        )?
-        .is_some();
-    if !has_live {
-        return Ok(());
-    }
     let inherited = table.subtype_keys.iter().any(|t| t.key == key.name);
     let source = KeyRows::new(model, table, inherited)?;
-    let (mut rows_left, mut bytes_left) = (MAX_ROWS, MAX_BYTES);
-    check_key_and_index(
-        reader.conn,
-        &source,
-        owner,
-        key,
-        &mut rows_left,
-        &mut bytes_left,
-        true,
-    )
+    check_key_and_index(reader.conn, &source, owner, key, true)
 }
 
 pub(crate) fn validate<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<(), CellError> {
@@ -311,13 +290,22 @@ pub(crate) fn validate<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<(), C
 pub(crate) fn validate_commit<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     batch: &CommitBatch,
+    definitions: Option<u64>,
     enforce_collisions: bool,
 ) -> Result<(), CellError> {
     let model = reader.model();
+    if batch.writes.is_empty() && batch.facts.is_empty() {
+        return Ok(());
+    }
+    let write = |sql: &str, values: &[SqlValueRef<'_>]| reader.conn.execute_ref(sql, values);
+    if definitions.is_none() {
+        write(&forget_other_rules(model)?, &[])?;
+    }
     if !model.has_normalized_keys() {
         return Ok(());
     }
-    if batch.writes.is_empty() && batch.facts.is_empty() {
+    if !enforce_collisions {
+        write(&format!("DELETE FROM \"{NORM_KEY}\""), &[])?;
         return Ok(());
     }
     let mut touched_roots: BTreeSet<(String, String)> = BTreeSet::new();
@@ -362,8 +350,10 @@ pub(crate) fn validate_commit<E: SqlEngine>(
             for &id in &matching_ids {
                 let live = reader.object(&batch.world, owner_name, id)?;
                 let Some(record) = live else {
-                    reader.conn.execute_ref(
-                        &format!("DELETE FROM \"{NORM_KEY}\" WHERE \"world\"=?1 AND \"owner\"=?2 AND \"key_name\"=?3 AND \"id\"=?4"),
+                    write(
+                        &format!(
+                            "DELETE FROM \"{NORM_KEY}\" WHERE \"world\"=?1 AND \"owner\"=?2 AND \"key_name\"=?3 AND \"id\"=?4"
+                        ),
                         params_ref![batch.world, owner_name, key_name, id],
                     )?;
                     continue;
@@ -381,8 +371,7 @@ pub(crate) fn validate_commit<E: SqlEngine>(
                     CellError::Encoding("unsupported normalized identity value".into())
                 })?;
                 let norm_tuple = encode_norm_tuple(&tuple)?;
-                if enforce_collisions
-                    && let Some(prev) = reader.conn.query_optional_ref(
+                if let Some(prev) = reader.conn.query_optional_ref(
                         &format!("SELECT \"id\" FROM \"{NORM_KEY}\" WHERE \"world\"=?1 AND \"owner\"=?2 AND \"key_name\"=?3 AND \"scope\"=?4 AND \"norm_tuple\"=?5 AND \"id\"!=?6 LIMIT 1"),
                         params_ref![batch.world, owner_name, key_name, record.scope, norm_tuple, id],
                         |r| r.get::<String>(0),
@@ -394,9 +383,18 @@ pub(crate) fn validate_commit<E: SqlEngine>(
                         conflicts: [prev, id.to_owned()],
                     });
                 }
-                reader.conn.execute_ref(
-                    &format!("INSERT OR REPLACE INTO \"{NORM_KEY}\" (\"world\",\"owner\",\"key_name\",\"id\",\"scope\",\"norm_tuple\") VALUES (?1,?2,?3,?4,?5,?6)"),
-                    params_ref![batch.world, owner_name, key_name, id, record.scope, norm_tuple],
+                write(
+                    &format!(
+                        "INSERT OR REPLACE INTO \"{NORM_KEY}\" (\"world\",\"owner\",\"key_name\",\"id\",\"scope\",\"norm_tuple\") VALUES (?1,?2,?3,?4,?5,?6)"
+                    ),
+                    params_ref![
+                        batch.world,
+                        owner_name,
+                        key_name,
+                        id,
+                        record.scope,
+                        norm_tuple
+                    ],
                 )?;
             }
         }
@@ -413,15 +411,61 @@ pub(crate) fn preflight<E: SqlEngine>(
     scan_keys(engine, previous, candidate, true)
 }
 
-fn check_key<E: SqlEngine>(
-    engine: &E,
+pub(crate) fn forget_other_rules(model: &Model) -> Result<String, CellError> {
+    let mut marks = Vec::new();
+    for key in model.identity_objects().flat_map(keys) {
+        let start: String = rule_mark(key)?.chars().take(MARK_START).collect();
+        marks.push(format!("'{start}'"));
+    }
+    Ok(format!(
+        "DELETE FROM \"{NORM_KEY}\" WHERE \"world\"='' AND \"owner\"='' AND substr(\"key_name\",1,{MARK_START}) NOT IN ({})",
+        marks.join(",")
+    ))
+}
+
+fn rule_mark(key: &EffectiveKey) -> Result<String, CellError> {
+    hash_json(&(&key.declared_by, &key.name, &key.components, &key.normalize))
+}
+
+fn fingerprint(place: [&str; 3]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    for part in place {
+        digest.update(part.len().to_string());
+        digest.update(":");
+        digest.update(part);
+    }
+    digest.finalize().into()
+}
+
+fn keyed_row(
+    raw: &[SqlValue],
     source: &KeyRows<'_>,
-    object: &EffectiveObjectType,
-    key: &EffectiveKey,
-    rows_left: &mut usize,
-    bytes_left: &mut usize,
-) -> Result<(), CellError> {
-    check_key_and_index(engine, source, object, key, rows_left, bytes_left, false)
+    (object, key): (&EffectiveObjectType, &EffectiveKey),
+    cols: &[(&PropertyColumn, &str)],
+) -> Result<[String; 4], CellError> {
+    let [
+        SqlValue::Text(world),
+        SqlValue::Text(scope),
+        SqlValue::Text(id),
+        values @ ..,
+    ] = raw
+    else {
+        return Err(CellError::Encoding(
+            "invalid identity world, scope, or row ID".into(),
+        ));
+    };
+    let mut payload = serde_json::Map::new();
+    for ((col, _), value) in cols.iter().zip(values) {
+        payload.insert(
+            col.property.as_str().to_owned(),
+            serde_json::to_value(decode(&source.owner.table, col, value)?)?,
+        );
+    }
+    let tuple = key
+        .value(object, &payload)
+        .ok_or_else(|| CellError::Encoding("unsupported normalized identity value".into()))?;
+    let norm_tuple = encode_norm_tuple(&tuple)?;
+    Ok([world.clone(), id.clone(), scope.clone(), norm_tuple])
 }
 
 fn check_key_and_index<E: SqlEngine>(
@@ -429,8 +473,6 @@ fn check_key_and_index<E: SqlEngine>(
     source: &KeyRows<'_>,
     object: &EffectiveObjectType,
     key: &EffectiveKey,
-    rows_left: &mut usize,
-    bytes_left: &mut usize,
     populate_index: bool,
 ) -> Result<(), CellError> {
     let mut cols = Vec::new();
@@ -445,14 +487,6 @@ fn check_key_and_index<E: SqlEngine>(
         cols.push((col, phys));
     }
     let table = format!("(SELECT {} FROM {})", selected.join(", "), source.from);
-    let names: Vec<_> = [WORLD_COLUMN, SCOPE_COLUMN, ID_COLUMN]
-        .into_iter()
-        .chain(cols.iter().map(|(_, n)| *n))
-        .map(quote_identifier)
-        .collect();
-    let count = scan_count(engine, &table, &names, rows_left, bytes_left)?;
-    let count_sql =
-        i64::try_from(count).map_err(|_err| CellError::OutOfRange("identity row count"))?;
     let proj = read_projection(
         &[
             (WORLD_COLUMN, false),
@@ -466,97 +500,70 @@ fn check_key_and_index<E: SqlEngine>(
         )
         .collect::<Vec<_>>(),
     );
-    let mut seen = BTreeMap::new();
+    let order = [WORLD_COLUMN, ID_COLUMN].map(quote_identifier).join(", ");
+    let page = |after: &str| {
+        format!(
+            "SELECT {} FROM {table} {after} ORDER BY {order} LIMIT {PAGE_ROWS}",
+            proj.join(", ")
+        )
+    };
+    let (first_page, next_page) = (page(""), page(&format!("WHERE ({order}) > (?1, ?2)")));
     let owner_name = key.declared_by.as_str();
     let key_name = key.name.as_str();
-    for raw in engine.query_ref(
-        &format!("SELECT {} FROM {table} LIMIT ?1", proj.join(", ")),
-        params_ref![count_sql],
-    )? {
-        let (Some(SqlValue::Text(world)), Some(SqlValue::Text(scope)), Some(SqlValue::Text(id))) =
-            (raw.first(), raw.get(1), raw.get(2))
-        else {
-            return Err(CellError::Encoding(
-                "invalid identity world, scope, or row ID".into(),
-            ));
+    let write = |sql: &str, values: &[SqlValueRef<'_>]| engine.execute_ref(sql, values);
+    if populate_index {
+        write(
+            &format!("DELETE FROM \"{NORM_KEY}\" WHERE \"owner\"=?1 AND \"key_name\"=?2"),
+            params_ref![owner_name, key_name],
+        )?;
+    }
+    let mut seen = BTreeMap::new();
+    let mut after: Option<[String; 2]> = None;
+    loop {
+        let (asked, place) = match &after {
+            Some(place) => (
+                &next_page,
+                place.each_ref().map(|t| SqlValueRef::Text(t)).to_vec(),
+            ),
+            None => (&first_page, Vec::new()),
         };
-        let mut payload = serde_json::Map::new();
-        for (i, (col, _)) in cols.iter().enumerate() {
-            let value = raw
-                .get(
-                    i.checked_add(3)
-                        .ok_or(CellError::OutOfRange("identity columns"))?,
-                )
-                .ok_or_else(|| CellError::Encoding("missing identity column".into()))?;
-            payload.insert(
-                col.property.as_str().to_owned(),
-                serde_json::to_value(decode(&source.owner.table, col, value)?)?,
-            );
+        let rows = engine.query_ref(asked, &place)?;
+        let mut indexed = Vec::new();
+        let last_page = rows.len() < PAGE_ROWS;
+        for raw in &rows {
+            let row = keyed_row(raw, source, (object, key), &cols)?;
+            let [world, id, scope, norm_tuple] = &row;
+            if let Some(prev) = seen.insert(fingerprint([world, scope, norm_tuple]), id.clone()) {
+                return Err(CellError::IdentityCollision {
+                    owner: owner_name.to_owned(),
+                    key: key_name.to_owned(),
+                    conflicts: [prev, id.clone()],
+                });
+            }
+            after = Some([world.clone(), id.clone()]);
+            if populate_index {
+                let texts = [owner_name, key_name, world, id, scope, norm_tuple];
+                indexed.push(texts.map(ToOwned::to_owned));
+            }
         }
-        let tuple = key
-            .value(object, &payload)
-            .ok_or_else(|| CellError::Encoding("unsupported normalized identity value".into()))?;
-        for v in &tuple {
-            let sz = match v {
-                norn_checker::KeyComponent::Text(t) => t.len(),
-                norn_checker::KeyComponent::Integer(_) => std::mem::size_of::<i128>(),
-                norn_checker::KeyComponent::Boolean(_) => 1,
-            };
-            *bytes_left = bytes_left
-                .checked_sub(sz)
-                .ok_or(CellError::OutOfRange("normalized identity scan bytes"))?;
+        if last_page && populate_index {
+            indexed.push(["", &rule_mark(key)?, "", "", "", ""].map(ToOwned::to_owned));
         }
-        if populate_index {
-            let norm_tuple = encode_norm_tuple(&tuple)?;
-            engine.execute_ref(
-                &format!("INSERT OR REPLACE INTO \"{NORM_KEY}\" (\"world\",\"owner\",\"key_name\",\"id\",\"scope\",\"norm_tuple\") VALUES (?1,?2,?3,?4,?5,?6)"),
-                params_ref![world, owner_name, key_name, id, scope, norm_tuple],
+        for rows in indexed.chunks(INDEX_ROWS) {
+            let places = vec!["(?,?,?,?,?,?)"; rows.len()].join(",");
+            let mut values = Vec::new();
+            for texts in rows {
+                values.extend(texts.each_ref().map(|text| SqlValueRef::Text(text)));
+            }
+            write(
+                &format!(
+                    "INSERT OR REPLACE INTO \"{NORM_KEY}\" (\"owner\",\"key_name\",\"world\",\"id\",\"scope\",\"norm_tuple\") VALUES {places}"
+                ),
+                &values,
             )?;
         }
-        if let Some(prev) = seen.insert((world.clone(), scope.clone(), tuple), id.clone()) {
-            return Err(CellError::IdentityCollision {
-                owner: key.declared_by.as_str().to_owned(),
-                key: key.name.as_str().to_owned(),
-                conflicts: [prev, id.clone()],
-            });
+        if last_page {
+            return Ok(());
         }
     }
-    Ok(())
-}
-
-fn scan_count<E: SqlEngine>(
-    engine: &E,
-    table: &str,
-    cols: &[String],
-    rows_left: &mut usize,
-    bytes_left: &mut usize,
-) -> Result<usize, CellError> {
-    let size = cols
-        .iter()
-        .map(|n| format!("COALESCE(octet_length({n}), 0)"))
-        .collect::<Vec<_>>()
-        .join(" + ");
-    let bound = rows_left
-        .checked_add(1)
-        .ok_or(CellError::OutOfRange("identity scan limit"))?;
-    let bound_sql =
-        i64::try_from(bound).map_err(|_err| CellError::OutOfRange("identity scan limit"))?;
-    let (count, bytes) = engine
-        .query_optional_ref(
-            &format!("SELECT COUNT(*), COALESCE(SUM(n), 0) FROM (SELECT {size} AS n FROM {table} LIMIT ?1)"),
-            params_ref![bound_sql],
-            |row: &SqlRow| Ok((row.get::<i64>(0)?, row.get::<i64>(1)?)),
-        )?
-        .ok_or_else(|| CellError::Encoding("identity preflight returned no count".into()))?;
-    let count =
-        usize::try_from(count).map_err(|_neg| CellError::OutOfRange("identity row count"))?;
-    let bytes =
-        usize::try_from(bytes).map_err(|_neg| CellError::OutOfRange("identity byte count"))?;
-    *rows_left = rows_left
-        .checked_sub(count)
-        .ok_or(CellError::OutOfRange("normalized identity scan rows"))?;
-    *bytes_left = bytes_left
-        .checked_sub(bytes)
-        .ok_or(CellError::OutOfRange("normalized identity scan bytes"))?;
-    Ok(count)
 }
