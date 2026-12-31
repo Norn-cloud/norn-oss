@@ -383,6 +383,12 @@ fn execute<E: SqlEngine>(
         })
         .map_err(Refusal::host)?
         .map_err(|err| {
+            if matches!(mode, Execution::Preview)
+                && let ActionRefusal::Decision(DecisionRefusal::Host(error)) = &err
+                && error.is_storage_failure()
+            {
+                return Refusal::host(error);
+            }
             if let Some(purpose) = opens.as_ref().filter(|_purpose| told.get())
                 && let Err(unopened) = confidential::record_opening(
                     host,
@@ -398,12 +404,6 @@ fn execute<E: SqlEngine>(
                 && opens.is_none()
                 && let Some(refusal) = confidential::unconfirmed(&err)
             {
-                if matches!(mode, Execution::Preview)
-                    && let ActionRefusal::Decision(DecisionRefusal::Host(error)) = &err
-                    && error.is_storage_failure()
-                {
-                    return Refusal::host(error);
-                }
                 return refusal;
             }
             let detail = matches!(&err, ActionRefusal::SeenChanged { .. })
