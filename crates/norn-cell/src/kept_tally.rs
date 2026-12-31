@@ -400,10 +400,10 @@ impl Root {
         for kept in self.tallies.values_mut() {
             *kept = Arc::new(Kept::within(kept.room));
         }
-        self.pause = self.pause.saturating_mul(2).max(1);
         self.filled = Filled::Failed {
             again: commit.saturating_add(self.pause),
         };
+        self.pause = self.pause.saturating_mul(2).max(1);
     }
 
     fn write<E: SqlEngine>(
@@ -618,6 +618,8 @@ impl<E: SqlEngine> HostStore<E> {
             let read = reader
                 .governed_objects_after(MAIN_WORLD, &name, last.as_deref(), FILL_WINDOW)
                 .and_then(|records| {
+                    #[cfg(test)]
+                    crate::test_door::fail_the_fill()?;
                     let last = records.last().map(|record| record.id.clone());
                     let ended = records.len() < FILL_WINDOW;
                     Ok((reader.seen(records)?, last, ended))
@@ -730,23 +732,19 @@ impl<E: SqlEngine> HostStore<E> {
             *kept = kept.restarted();
             return;
         };
-        let mut moves = after.moves.into_iter().flat_map(|(name, moves)| {
-            moves
-                .into_iter()
-                .map(move |(before, now)| (name.clone(), before, now))
-        });
-        let written = moves.try_for_each(|(name, before, now)| {
-            kept.roots.get_mut(&name).map_or(Ok(()), |root| {
-                root.write(&reader, before.as_ref(), now.as_ref())
-            })
-        });
-        match written {
-            Ok(()) => kept.at = Some(after.at),
-            Err(error) => {
-                *kept = kept.restarted();
+        for (name, moves) in after.moves {
+            let Some(root) = kept.roots.get_mut(&name) else {
+                continue;
+            };
+            let written = moves
+                .iter()
+                .try_for_each(|(before, now)| root.write(&reader, before.as_ref(), now.as_ref()));
+            if let Err(error) = written {
+                root.failed(after.at.commit);
                 self.report_untallied(&error);
             }
         }
+        kept.at = Some(after.at);
     }
 
     pub(crate) fn kept_tally(&self, plan: &TallyPlan) -> Result<Option<Arc<Kept>>, CellError> {
@@ -789,11 +787,11 @@ mod tests {
         let mut kept = Kept::within(draw(tc, 1..200_usize));
         let mut stored = Vec::<Place>::new();
         for _ in 0..draw(tc, 1..12_usize) {
-            let adds = draw(tc, 0..3_u8) != 0;
+            let kind = draw(tc, 0..4_u8);
             for _ in 0..draw(tc, 1..80_usize) {
-                let before = (!adds && !stored.is_empty())
+                let before = (kind < 2 && !stored.is_empty())
                     .then(|| stored.swap_remove(draw(tc, 0..stored.len())));
-                let after = adds.then(|| {
+                let after = (kind > 0).then(|| {
                     let bytes = if draw(tc, 0..40_u8) == 0 {
                         BUCKET_BYTES
                     } else {

@@ -12,7 +12,9 @@ use crate::record_proof::{Checked, Place, Receipted, older_hashes, older_records
 use crate::system::{
     DEFINITION_ACTIVE, DEFINITION_VERSION, FACT_VALUES, MARKING_SNAPSHOT, VERSIONS,
 };
-use crate::test_door::{BatchBudgets, RECORD_READ_EVIDENCE_BYTES, with_batch_budgets_charged};
+use crate::test_door::{
+    BatchBudgets, RECORD_READ_EVIDENCE_BYTES, with_batch_budgets_charged, with_failed_fill,
+};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -461,16 +463,18 @@ impl Desk {
         self.reopen()
     }
 
-    fn damage_markings(&mut self, tc: &TestCase) -> Outcome<()> {
+    fn damage_markings(&mut self, tc: &TestCase) -> Outcome<BTreeSet<usize>> {
         let other = NativeEngine::open(&self.path, Self::options())?;
+        let mut damaged = BTreeSet::new();
         for _ in 0..draw(tc, 1..6_usize) {
             let change = DAMAGE
                 .get(draw(tc, 0..DAMAGE.len()))
                 .ok_or("marking damage")?;
-            let key = self.id(draw(tc, 0..RECORDS));
-            other.execute(change, &[SqlValue::from(key)])?;
+            let record = draw(tc, 0..RECORDS);
+            other.execute(change, &[SqlValue::from(self.id(record))])?;
+            damaged.insert(record);
         }
-        Ok(())
+        Ok(damaged)
     }
 
     fn forget_saved_counts(&self) -> Outcome<()> {
@@ -802,7 +806,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         desk.release_code(tc)?;
         assert_eq!(desk.same_as_full_count()?, questions);
     }
-    desk.damage_markings(tc)?;
+    let damaged = desk.damage_markings(tc)?;
     if draw(tc, 0..3_u8) == 0 {
         desk.clock = desk.clock.saturating_add(OVER_A_DAY_MS);
     } else {
@@ -811,6 +815,13 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
     }
     desk.finish_counting()?;
     assert_eq!(desk.same_as_full_count()?, questions);
+    for record in damaged {
+        for body in ["again", "seed"] {
+            let _refused = desk.save_record(record, body, &[]).is_err();
+            assert!(super::kept_tallies::is_filled(desk.store()?)?);
+        }
+    }
+    let _counted = desk.same_as_full_count()?;
     Ok(())
 }
 
@@ -941,6 +952,31 @@ fn a_kept_total_is_the_full_count_for_every_reader_after_every_change() {
     });
 }
 
+fn a_failed_fill_starts_from_nothing(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
+    super::kept_tallies::fill_some(desk.store()?, draw(tc, 0..4_usize))?;
+    for _ in 0..draw(tc, 1..3_usize) {
+        let store = desk.store()?;
+        assert!(with_failed_fill(|| store.fill_next_tallies())?);
+    }
+    desk.save_record(draw(tc, SEEDED..RECORDS), "seed", &[])?;
+    let _counted = desk.same_as_full_count()?;
+    super::kept_tallies::fill_some(desk.store()?, draw(tc, 0..4_usize))?;
+    desk.write(tc)?;
+    let _counted = desk.same_as_full_count()?;
+    super::kept_tallies::fill(desk.store()?)?;
+    let _counted = desk.same_as_full_count()?;
+    Ok(())
+}
+
+#[test]
+fn a_kept_sum_starts_from_nothing_after_a_failed_fill() {
+    assert_hegel(12, |tc| {
+        a_failed_fill_starts_from_nothing(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
 fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
@@ -1031,11 +1067,6 @@ fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcom
     assert_eq!(desk.total(PAPER)?, TotalState::NotKept);
     assert_eq!(desk.total(MEMO)?, TotalState::NotKept);
     assert_eq!(desk.total(SOURCE)?, source);
-    super::kept_tallies::fill(desk.store()?)?;
-    for body in ["again", "seed"] {
-        desk.save_record(unreadable, body, &[])?;
-        assert!(super::kept_tallies::is_filled(desk.store()?)?);
-    }
     Ok(())
 }
 

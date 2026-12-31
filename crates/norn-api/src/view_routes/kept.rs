@@ -140,9 +140,16 @@ pub(super) fn report_unanswered<E: SqlEngine>(
 ) -> Result<(), Refusal> {
     if refusal.status == StatusCode::INTERNAL_SERVER_ERROR.as_u16() {
         let view = &reading.view.view_id;
+        let cause = refusal
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.cause.as_ref());
         let _reported = reading.host.cell()?.owner().enforce_invariant_failed_fmt(
             "CELL-KEPT-TALLY-2",
-            format_args!("{view} was read from its records: {}", refusal.code),
+            format_args!(
+                "{view} was read from its records: {}",
+                cause.unwrap_or(&refusal.code)
+            ),
         );
     }
     Ok(())
