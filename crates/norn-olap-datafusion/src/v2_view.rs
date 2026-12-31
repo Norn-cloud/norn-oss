@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use arrow_array::{ArrayRef, BooleanArray, Decimal128Array, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
+use norn_checker::{AdmittedViewPlan, ViewPlanError, admit_view_plan};
 use norn_core::persisted::parse_instant_nanos;
 use norn_core::temporal::canonical_instant_nanos;
 use norn_core::{
@@ -253,6 +254,19 @@ impl ArrowSnapshotBus {
         declassify_rules: &BTreeMap<String, LabelSet>,
         limit: Option<u32>,
     ) -> Result<ViewRows, ViewError> {
+        let plan = cached_view_plan(view)?;
+        self.query_admitted_view_scoped(scope_key, &plan, clearance, declassify_rules, limit)
+    }
+
+    pub fn query_admitted_view_scoped(
+        &self,
+        scope_key: &str,
+        plan: &AdmittedViewPlan,
+        clearance: &LabelSet,
+        declassify_rules: &BTreeMap<String, LabelSet>,
+        limit: Option<u32>,
+    ) -> Result<ViewRows, ViewError> {
+        let view = plan.view();
         let limit = validate_limit(view, limit)?;
         let cache_digests = if self.has_cache() {
             let v_dig = hash_json(view);
@@ -264,23 +278,44 @@ impl ArrowSnapshotBus {
         } else {
             None
         };
-        let plan = Prepared::new(view)?;
-        let (version, label, kept) = plan.rows(self, scope_key, clearance, declassify_rules)?;
-        let rows = if grouped(view) {
+        let prepared = Prepared::from_plan(plan)?;
+        let (version, label, kept) = prepared.rows(self, scope_key, clearance, declassify_rules)?;
+        let rows = if plan.is_grouped() {
             let mut groups = grouped::Groups::new(view, kept.len().max(1))?;
             groups.extend(view, kept)?;
-            groups.project(&plan)?
+            groups.project(&prepared)?
         } else {
             let mut scratch = EvalScratch::new();
             kept.iter()
-                .map(|row| output(view, &plan.computed, row, None, &mut scratch))
+                .map(|row| output(view, &prepared.computed, row, None, &mut scratch))
                 .collect::<Result<_, _>>()?
         };
-        let result = finish(view, rows, limit, version, label)?;
+        let result = finish(view, plan.order_keys(), rows, limit, version, label)?;
         if let Some((d_dig, v_dig)) = cache_digests {
             self.put_cached_view(&view.from.0, clearance, d_dig, v_dig, limit, &result);
         }
         Ok(result)
+    }
+}
+
+fn view_plan_error(error: ViewPlanError) -> ViewError {
+    match error {
+        ViewPlanError::HopUnsupported(path) => ViewError::HopUnsupported(path),
+        ViewPlanError::DeclaredJoinUnsupported(hops) => ViewError::HopUnsupported(ViewPath {
+            hops,
+            property: PropertyId(String::new()),
+        }),
+        ViewPlanError::UnknownOrderColumn { column } => ViewError::Column {
+            column,
+            detail: "orderBy references an undeclared output column".to_owned(),
+        },
+        ViewPlanError::UngroupedColumn { column } => ViewError::Column {
+            column,
+            detail: "grouped view reads a property outside groupBy".to_owned(),
+        },
+        ViewPlanError::ReadsOutsideRow(detail) | ViewPlanError::CoreAdmit(detail) => {
+            ViewError::Admit(detail)
+        }
     }
 }
 
@@ -311,12 +346,13 @@ fn validate_limit(view: &ViewIrV2, limit: Option<u32>) -> Result<u32, ViewError>
 
 fn finish(
     view: &ViewIrV2,
+    order_keys: &[(usize, SortDirection)],
     mut rows: Vec<Vec<Cell>>,
     limit: u32,
     version: u64,
     label: LabelSet,
 ) -> Result<ViewRows, ViewError> {
-    retain_page(view, &mut rows, limit);
+    retain_page(order_keys, &mut rows, limit);
     Ok(ViewRows {
         version,
         batch: arrow(view, &rows)?,
@@ -331,7 +367,11 @@ struct Prepared<'a> {
     properties: BTreeSet<PropertyId>,
 }
 impl<'a> Prepared<'a> {
-    fn new(view: &'a ViewIrV2) -> Result<Self, ViewError> {
+    fn from_plan(plan: &'a AdmittedViewPlan) -> Result<Self, ViewError> {
+        Self::from_parts(plan.view(), plan.read_properties())
+    }
+
+    fn from_parts(view: &'a ViewIrV2, read_properties: &[PropertyId]) -> Result<Self, ViewError> {
         let filter = view.filter.as_ref().map(cached_program).transpose()?;
         let mut computed: BTreeMap<usize, Arc<Program>> = BTreeMap::new();
         for (index, column) in view.select.iter().enumerate() {
@@ -358,16 +398,7 @@ impl<'a> Prepared<'a> {
                 } => {}
             }
         }
-        let mut properties = BTreeSet::new();
-        for (_, path) in view.paths() {
-            if !path.hops.is_empty() {
-                return Err(ViewError::HopUnsupported(path));
-            }
-            properties.insert(path.property);
-        }
-        for prog in filter.iter().chain(computed.values()) {
-            properties.extend(prog.paths.iter().map(|path| path.property.clone()));
-        }
+        let properties: BTreeSet<PropertyId> = read_properties.iter().cloned().collect();
 
         Ok(Self {
             view,
@@ -482,6 +513,28 @@ impl<'a> Prepared<'a> {
         })
     }
 }
+pub(super) fn cached_view_plan(view: &ViewIrV2) -> Result<Arc<AdmittedViewPlan>, ViewError> {
+    static CACHE: OnceLock<Mutex<HashMap<[u8; 32], Arc<AdmittedViewPlan>>>> = OnceLock::new();
+    let Ok(key) = norn_ir::canonical::digest_of(norn_ir::canonical::HashProfile::Norn1, view)
+    else {
+        return Ok(Arc::new(admit_view_plan(view).map_err(view_plan_error)?));
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        return Ok(Arc::clone(hit));
+    }
+    let admitted = Arc::new(admit_view_plan(view).map_err(view_plan_error)?);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_PROGRAM_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&admitted));
+    }
+    Ok(admitted)
+}
+
 fn cached_program(rule: &RulePayloadV3) -> Result<Arc<Program>, ViewError> {
     static CACHE: OnceLock<Mutex<HashMap<[u8; 32], Arc<Program>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -857,18 +910,7 @@ fn rescale(mantissa: i128, from: u8, to: u8) -> Option<i128> {
     }
 }
 
-fn retain_page(view: &ViewIrV2, rows: &mut Vec<Vec<Cell>>, limit: u32) {
-    let columns: BTreeMap<&str, usize> = view
-        .select
-        .iter()
-        .enumerate()
-        .map(|(index, column)| (column.name.as_str(), index))
-        .collect();
-    let keys: Vec<(usize, SortDirection)> = view
-        .order_by
-        .iter()
-        .filter_map(|spec| Some((*columns.get(spec.column.as_str())?, spec.direction)))
-        .collect();
+fn retain_page(keys: &[(usize, SortDirection)], rows: &mut Vec<Vec<Cell>>, limit: u32) {
     rows.sort_by(|left, right| {
         keys.iter()
             .map(|(index, direction)| {
