@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_checker::v2_ext::law_flow::{Binding, Bindings, Writes, Written, only_presence};
+use norn_checker::v2_ext::law_flow::{
+    Binding, Bindings, Writes, Written, linked_reads, only_presence,
+};
 use norn_core::{CoreEnv, ErrorCode, admit_core};
 use norn_ir::v2::core::{CoreProgram, ReadPath, ReadSource};
 use norn_ir::v2::label::LabelSet;
@@ -201,5 +203,43 @@ fn presence_is_settled_only_when_every_possible_write_leaves_a_value() -> Result
     });
     norn_testkit::finite::check_oracle(domain, |(changes, place)| {
         one_field_written_twice(changes, place)
+    })
+}
+
+#[test]
+fn a_read_through_links_ends_at_the_type_its_last_link_names() -> Result<(), Failure> {
+    let target = |from: &str, link: &str| {
+        let end = match (from, link) {
+            ("sample.Item", "place") => "sample.Place",
+            ("sample.Place", "area") => "sample.Area",
+            ("sample.Area", "place") => "sample.Item",
+            _ => return None,
+        };
+        Some(end.to_owned())
+    };
+    let known = ["place", "area", "place"];
+    let ends = ["sample.Place", "sample.Area", "sample.Item"];
+    let domain = (0..=known.len()).flat_map(|hops| (0..=hops).map(move |lost| (hops, lost)));
+    norn_testkit::finite::check_oracle(domain, |(hops, lost)| {
+        let mut links: Vec<&str> = known.into_iter().take(hops).collect();
+        if let Some(link) = links.get_mut(lost) {
+            *link = "other";
+        }
+        let program: CoreProgram = serde_json::from_value(json!({"params": [], "body": {
+            "result": 0,
+            "lets": [{"id": 0, "ty": {"kind": "bool"}, "op": {
+                "kind": "exists", "path": {"alias": "self", "hops": links, "property": "count"}
+            }}]
+        }}))?;
+        let found = linked_reads(&program, "sample.Item", &target);
+        let found: Vec<_> = found
+            .into_iter()
+            .map(|(path, end)| (path.property.as_str().to_owned(), end))
+            .collect();
+        let end = ends.into_iter().take(hops).next_back();
+        let end = end.filter(|_| lost == hops).map(str::to_owned);
+        let expected = (hops > 0).then(|| ("count".to_owned(), end));
+        assert_eq!(found, Vec::from_iter(expected), "{hops} {lost}");
+        Ok::<(), Failure>(())
     })
 }

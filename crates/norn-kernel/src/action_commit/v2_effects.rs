@@ -196,6 +196,7 @@ pub(super) struct Staged {
     pub(super) effects: Vec<Effect<JsonObject, JsonObject>>,
     pub(super) function_commands: Vec<FactWrite>,
     pub(super) reads: Vec<FactExpectation>,
+    pub(super) judged: Vec<(FactExpectation, Option<BTreeSet<String>>)>,
 }
 
 impl Clauses {
@@ -395,9 +396,7 @@ impl Clauses {
             let row = binding(bound, &decl.binding)?;
             let requester = row
                 .state
-                .values
-                .as_ref()
-                .and_then(|values| values.get(&decl.requester_field))
+                .decides(&decl.requester_field)
                 .and_then(RuntimeValue::as_str);
             let reason = match requester {
                 None => format!("{} records no requester", decl.binding),
@@ -808,6 +807,11 @@ fn set_link<H: CellHost + ?Sized>(
             if !bound.iter().any(|row| row.key == key) {
                 let state = host.load(&key).map_err(super::super::host_failure)?;
                 let name = format!("{}.{}", decl.from, decl.link);
+                let judged = FactExpectation {
+                    key: key.clone(),
+                    expected: state.version,
+                };
+                staged.judged.push((judged, access.gate.reads(&key)));
                 access.gate.check(&name, &key, state.values.as_ref())?;
                 target_cleared(host, &key, &state, access.clearance)?;
                 staged.reads.push(FactExpectation {

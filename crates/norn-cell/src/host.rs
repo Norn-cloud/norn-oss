@@ -1123,6 +1123,7 @@ where
             derived,
             references,
             property_reads,
+            explained,
             write_lineage,
             action_call_markings,
             result_sources,
@@ -1172,9 +1173,7 @@ where
             batch.marking_property_reads = lineage.counter_reads().to_vec();
             batch.marking_write_reads = lineage.value_reads().to_vec();
         }
-        batch
-            .marking_value_reads
-            .retain(|r| !property_reads.iter().any(|(src, _)| src == r));
+        batch.marking_value_reads.retain(|r| !explained.contains(r));
         batch.marking_derived_properties = derived.to_vec();
         batch.marking_action_call_labels = action_call_markings;
         batch.result_sources = result_sources;

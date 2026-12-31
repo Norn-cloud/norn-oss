@@ -285,6 +285,41 @@ fn a_type_gets_every_rule_of_its_parents_and_interfaces_and_no_other() {
     hegel(300, |tc| each_type_gets_the_rules_above_it(&tc));
 }
 
+#[test]
+fn a_link_ends_where_its_nearest_statement_says() {
+    let chain = [TYPES[0], TYPES[1], TYPES[2]];
+    let ends = ["sample.First", "sample.Second", "sample.Third"];
+    norn_testkit::finite::check_property(0_usize..8, |stated| {
+        let states = |at: usize| stated & (1 << at) != 0;
+        let artifacts: Vec<_> = (0..chain.len())
+            .map(|at| {
+                let mut links = vec![json!({"id": "other", "target": TYPES[3]})];
+                if states(at) {
+                    links.push(json!({"id": "place", "target": ends[at]}));
+                }
+                let mut object = json!({"name": chain[at], "properties": [], "links": links});
+                if let Some(parent) = at.checked_sub(1) {
+                    object["extends"] = json!(chain[parent]);
+                }
+                let payload = json!({"entityVersion": "2.0", "objectType": object});
+                envelope(&format!("sample.L{at}"), "entity", &payload)
+            })
+            .collect();
+        let contracts = RuleContracts::readable(&artifacts);
+        for (of, name) in chain.into_iter().enumerate() {
+            let expected = (0..=of).rev().find(|at| states(*at)).map(|at| ends[at]);
+            let name = ObjectTypeName(name.to_owned());
+            assert_eq!(
+                contracts.link_target(&name, "place"),
+                expected,
+                "{stated} {of}"
+            );
+            assert_eq!(contracts.link_target(&name, "other"), Some(TYPES[3]));
+            assert_eq!(contracts.link_target(&name, "absent"), None);
+        }
+    });
+}
+
 fn placed(at: usize, payload: &Value, unit: Option<&str>) -> ArtifactEnvelope {
     let mut held = envelope(&format!("sample.D{at}"), "entity", payload);
     held.scope.org_id = Some("sample".to_owned());

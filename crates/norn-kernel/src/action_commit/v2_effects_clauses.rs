@@ -556,17 +556,14 @@ fn stage_timer<X>(
                     timer.id
                 )));
             }
-            let values = pending
-                .get(&row.key)
-                .or(row.state.values.as_ref())
-                .ok_or_else(|| {
-                    unwired(&format!(
-                        "timer {} binding {binding_name} has no post-state",
-                        timer.id
-                    ))
-                })?;
-            let date = values
-                .get(*property)
+            if !pending.contains_key(&row.key) && !row.state.exists() {
+                return Err(unwired(&format!(
+                    "timer {} binding {binding_name} has no post-state",
+                    timer.id
+                )));
+            }
+            let date = row
+                .settled(pending, property)
                 .and_then(RuntimeValue::as_str)
                 .ok_or_else(|| invalid(property))?;
             let due_millis =
@@ -652,13 +649,14 @@ impl Transfer {
             return Err(unbalanced());
         }
         for (row, sign) in [(from, -1_i128), (to, 1)] {
-            let read = |values: Option<&JsonObject>| {
-                values
-                    .and_then(|values| values.get(&self.property))
-                    .and_then(exact_runtime)
-            };
-            let before = read(row.state.values.as_ref()).ok_or_else(unbalanced)?;
-            let after = read(pending.get(&row.key)).ok_or_else(unbalanced)?;
+            let before = row.state.decides(&self.property);
+            let before = before.and_then(exact_runtime).ok_or_else(unbalanced)?;
+            let after = pending
+                .contains_key(&row.key)
+                .then(|| row.settled(pending, &self.property))
+                .flatten()
+                .and_then(exact_runtime)
+                .ok_or_else(unbalanced)?;
             if conserved(before, moved, after, sign) != Some(true) {
                 return Err(unbalanced());
             }

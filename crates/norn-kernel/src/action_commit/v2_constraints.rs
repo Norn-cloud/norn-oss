@@ -5,6 +5,7 @@ use norn_core::{Date, Dec, Value};
 use norn_ir::{RefusalReason, RuntimeValue};
 
 use crate::cell_host::{CellHost, FactKey, JsonObject};
+use crate::decision_commit::TypeCatalog;
 use crate::predicate_read::{MAX_PREDICATE_MEMBERS, PredicateQuery, PredicateReadExpectation};
 use crate::refusal::{Refusal, RefusalCategory};
 
@@ -23,7 +24,7 @@ impl Clauses {
     pub(in super::super) fn check_constraints<H: CellHost + ?Sized>(
         &self,
         host: &H,
-        policy: &V2Policy,
+        (catalog, policy): (&TypeCatalog<'_>, &V2Policy),
         (bound, owned): (&[Bound], &[Bound]),
         changes: Changes<'_>,
     ) -> Result<Vec<PredicateReadExpectation>, Refused<H::Error>> {
@@ -31,10 +32,14 @@ impl Clauses {
         let mut reads: Vec<PredicateReadExpectation> = Vec::new();
         for decl in &self.unique {
             let row = binding(bound, &decl.binding)?;
+            settle(row, &decl.fields);
             let values = post(row, pending);
             let Some(filter) = filter(&values, &decl.fields) else {
                 continue;
             };
+            for held in family(catalog, (bound, owned), row) {
+                settle(held, &decl.fields);
+            }
             if !others(host, row, changes, filter, &mut reads)?.is_empty() {
                 let code = decl.refusal.as_deref().unwrap_or("v2.unique");
                 return Err(conflict(code, &row.key, &values, &decl.fields));
@@ -64,9 +69,36 @@ impl Clauses {
         for checked in own.chain(declared) {
             let (row, law, refusal) = checked?;
             let code = refusal.unwrap_or("v2.no_overlap");
+            let own = filter(&post(row, pending), &law.partition_by);
+            settle(row, [&law.start, &law.end]);
+            settle(row, &law.partition_by);
+            let peers = own.is_some().then(|| family(catalog, (bound, owned), row));
+            for held in peers.into_iter().flatten() {
+                settle(held, &law.partition_by);
+                if filter(&post(held, pending), &law.partition_by) == own {
+                    settle(held, [&law.start, &law.end]);
+                }
+            }
             no_overlap(host, policy, (row, &law, code), changes, &mut reads)?;
         }
         Ok(reads)
+    }
+}
+
+fn family<'r>(
+    catalog: &TypeCatalog<'_>,
+    (bound, owned): (&'r [Bound], &'r [Bound]),
+    row: &Bound,
+) -> Vec<&'r Bound> {
+    let family = catalog.storage_family(&row.key.object_type);
+    let rows = bound.iter().chain(owned);
+    rows.filter(|held| family.contains(&held.key.object_type))
+        .collect()
+}
+
+fn settle<'f>(row: &Bound, fields: impl IntoIterator<Item = &'f String>) {
+    for field in fields {
+        row.state.settles(field);
     }
 }
 
@@ -83,7 +115,7 @@ fn filter(values: &JsonObject, fields: &[String]) -> Option<JsonObject> {
 fn post(row: &Bound, pending: &BTreeMap<FactKey, JsonObject>) -> JsonObject {
     pending
         .get(&row.key)
-        .or(row.state.values.as_ref())
+        .or_else(|| row.state.carried())
         .cloned()
         .unwrap_or_default()
 }

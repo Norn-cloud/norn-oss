@@ -10,9 +10,33 @@ use crate::read::to_i64;
 use crate::system::FACT_VALUES;
 
 #[derive(Debug, PartialEq, Eq)]
-struct ReadAt {
+pub(super) struct ReadAt {
     file: Option<u64>,
     head: Option<(u64, String)>,
+}
+
+impl ReadAt {
+    pub(super) fn now<E: SqlEngine>(engine: &E) -> Result<Self, CellError> {
+        Ok(Self {
+            file: engine.external_data_version()?,
+            head: crate::export_journal::head_hash(engine)?,
+        })
+    }
+
+    pub(super) fn commits_kept<E: SqlEngine>(
+        &self,
+        engine: &E,
+        now: &Self,
+    ) -> Result<Option<i64>, CellError> {
+        if self.file != now.file {
+            return Ok(None);
+        }
+        let (Some(known), Some((newest, _hash))) = (&self.head, &now.head) else {
+            return Ok((self.head == now.head).then_some(0));
+        };
+        let kept = self.head == now.head || holds_commit(engine, known, *newest)?;
+        kept.then(|| to_i64(known.0, "commit_seq")).transpose()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -36,23 +60,18 @@ fn only_added<E: SqlEngine>(
     held: &HeldTexts,
     now: &ReadAt,
 ) -> Result<bool, CellError> {
-    let read_at = held.read_at.as_ref();
-    let Some(before) = read_at.filter(|before| before.file == now.file) else {
+    let Some(before) = &held.read_at else {
+        return Ok(false);
+    };
+    let Some(since) = before.commits_kept(engine, now)? else {
         return Ok(false);
     };
     if before.head == now.head {
         return Ok(true);
     }
-    let (Some(known), Some((newest, _hash))) = (&before.head, &now.head) else {
-        return Ok(false);
-    };
-    let (since, newest_seq) = (
-        to_i64(known.0, "commit_seq")?,
-        to_i64(*newest, "commit_seq")?,
-    );
-    if crate::history_selection::decode_high_water(Some(since), newest_seq).is_none()
-        || !holds_commit(engine, known, *newest)?
-    {
+    let newest = now.head.as_ref().map_or(0, |(newest, _hash)| *newest);
+    let newest = to_i64(newest, "commit_seq")?;
+    if crate::history_selection::decode_high_water(Some(since), newest).is_none() {
         return Ok(false);
     }
     let changed = engine.query_optional(
@@ -84,10 +103,7 @@ impl<E: SqlEngine> HostStore<E> {
             .map(quote_identifier)
             .ok_or(CellError::OutOfRange("a lookup needs a physical column"))?;
         let table = quote_identifier(&found.table.table);
-        let now = ReadAt {
-            file: self.conn.external_data_version()?,
-            head: crate::export_journal::head_hash(&self.conn)?,
-        };
+        let now = ReadAt::now(&self.conn)?;
         if !only_added(&self.conn, root, held, &now)? {
             *held = HeldTexts::default();
         }

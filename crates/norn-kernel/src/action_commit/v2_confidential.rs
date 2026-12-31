@@ -592,9 +592,9 @@ where
     let proof = lineage::proof(
         catalog,
         &commit,
-        &ctx.snapshot.0,
-        &filtered_summary,
+        (&ctx.snapshot.0, &filtered_summary),
         &targets,
+        &lineage::Deciding::default(),
     )
     .ok_or_else(|| unwired("confidentialOutcome requires write lineage proof"))?;
     let proof = ctx.reach.attached(proof);
@@ -625,7 +625,7 @@ fn build_refusal_commit<H: CellHost + ?Sized>(
     for row in ctx.written.iter().copied() {
         if row.state.exists()
             && seen_keys.insert(row.key.clone())
-            && let Some(values) = row.state.values.as_ref()
+            && let Some(values) = row.state.carried()
         {
             fact_writes.push(FactWrite {
                 key: row.key.clone(),
