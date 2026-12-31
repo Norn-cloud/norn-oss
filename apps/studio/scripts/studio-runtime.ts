@@ -212,7 +212,6 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
           })
           return readText(response,Error("The records could not be read. Try again."))
         },target.id+"/"+target.environmentId,type,undefined,false,unreadable)
-        if (page.approximate) throw Error("The records could not be counted exactly. Try again.")
         return {rows:page.rows,unreadable}
       }
       return {blueprint,person,roles,read}
@@ -231,8 +230,9 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
             })
             if (!response.ok || !await current()) return
             const page=await response.json()
-            if (page.objectType===type && page.quarantineCount===0 && page.total?.approximate===false &&
-                Number.isSafeInteger(page.total.count) && page.total.count>=0) return page.total.count
+            if (page.objectType===type && page.quarantineCount===0 && typeof page.total?.approximate==="boolean" &&
+                Number.isSafeInteger(page.total.count) && page.total.count>=(page.total.approximate ? 1 : 0))
+              return {count:page.total.count,approximate:page.total.approximate}
           } catch { return }
         },
         capture:async request=>{

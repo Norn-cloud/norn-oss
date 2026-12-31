@@ -333,7 +333,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     catch (error) {
       if (!(error instanceof Unmovable)) throw error
       const next = JSON.parse(compiled.artifacts), names = fieldNames([project,live.blueprint],[...next,...installed])
-      const found = await storedText(fieldShapes(installed),fieldShapes(next),names,async type => { const rows = await count?.(live.blueprint,type); return rows===undefined ? undefined : rows>0 })
+      const found = await storedText(fieldShapes(installed),fieldShapes(next),names,async type => { const total = await count?.(live.blueprint,type); return total && total.count>0 })
       throw found ? new Stopped(found.text,fieldPlace(project,found.type,found.fields,names),error) : error
     }
   }
@@ -524,7 +524,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     for (const {type,name,field,removed} of labelChanges(installed,JSON.parse(compiled.artifacts))) {
       const place=(field ? "“"+field.replaceAll("_"," ")+"” on " : "")+"“"+name+"”"
       if (removed) throw Error("The information label of "+place+" is published and cannot be removed. Put it back, or discard this draft.")
-      if (await session.visibleCount?.(live.blueprint,type)!==0) throw Error("Choose who may see "+place+" before its first record is saved. "+
+      if ((await session.visibleCount?.(live.blueprint,type))?.count!==0) throw Error("Choose who may see "+place+" before its first record is saved. "+
         (field ? "Add a new optional field instead." : "Create a new object instead."))
     }
     if (live.revision) checkKept(installed,JSON.parse(compiled.artifacts))
@@ -572,9 +572,9 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const affected=domainImpact(live.blueprint,project).affected
     const records:string[]=[]
     for (const id of affected) {
-      const count=await session.visibleCount?.(live.blueprint,id)
-      records.push(id+" · "+(count===undefined ? "Record count unavailable for this account." :
-        count+" visible record"+(count===1?"":"s")+" in the current workspace."))
+      const total=await session.visibleCount?.(live.blueprint,id)
+      records.push(id+" · "+(total===undefined ? "Record count unavailable for this account." :
+        (total.approximate?"At least ":"")+total.count+" visible record"+(total.count===1?"":"s")+" in the current workspace."))
     }
     assertCurrent(editor,stamp)
     const capabilities=dutyChanges(live.blueprint,project,publishedFinance,compiled,live.pages,{before:publishedReports,after:nextReports})

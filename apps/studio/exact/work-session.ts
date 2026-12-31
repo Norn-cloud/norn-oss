@@ -304,7 +304,7 @@ async function readOnce(get: (path: string) => Promise<string>, scope: string, t
     }
     if (data.next === null) {
       if (approximate ? seen.size < count : seen.size !== count) throw Error("Incomplete record page")
-      return { rows, incomplete: incomplete || approximate, approximate }
+      return { rows, incomplete, approximate }
     }
     if (wanted !== undefined) return {rows,incomplete:true,approximate}
     after = text(data.next)
