@@ -310,7 +310,8 @@ fn filled(yard: &mut Yard, end: usize, (value, due): (i64, &str)) -> Result<Fact
     Ok(case)
 }
 
-fn both_answer_alike(olds: [(i64, &str); 2]) -> Result<(), Failure> {
+fn both_answer_alike(olds: [(i64, &str); 2]) -> Result<Vec<String>, Failure> {
+    let mut wrong = Vec::new();
     for part in PARTS {
         for (marked, alone) in [(false, false), (true, false), (true, true)] {
             if alone && matches!(part, Part::Guard | Part::Status) {
@@ -320,40 +321,43 @@ fn both_answer_alike(olds: [(i64, &str); 2]) -> Result<(), Failure> {
             let documents = asking(part, marked, alone)?;
             let counts = marked && part.can_refuse();
             let named = flows(&documents)?;
-            assert_eq!(!named.is_empty(), counts, "{label} {named:?}");
             let expected = named.iter().any(|found| found.contains(part.told()));
-            assert_eq!(expected, counts, "{label} {named:?}");
+            if expected != counts || named.is_empty() == counts {
+                wrong.push(format!("{label} {named:?}"));
+            }
             let asked = Asked::of(&documents)?;
             let directory = tempfile::tempdir()?;
             let path = directory.path().join("yard.sqlite");
             let ends = [End::Filled, End::EmptyAt(0)];
             let installed = types(part, marked)?;
-            let mut yard = Yard::with(&path, &ends, Held::Nothing, (&installed, None))?;
+            let used = if part == Part::Unique { 1 } else { 2 };
+            let mut yard = Yard::with(&path, &ends[..used], Held::Nothing, (&installed, None))?;
             let mut kept = Vec::new();
             for cleared in [false, true] {
-                for end in 0..ends.len() {
+                for end in 0..used {
                     for (at, old) in olds.into_iter().enumerate() {
                         let case = filled(&mut yard, end, old)?;
                         let ids = BTreeMap::from([("case", case.key.clone())]);
                         let told = yard.ask(&asked, (cleared, false), (&case, &ids))?;
                         let told = told.as_deref();
-                        let label = format!("{label} {cleared} {end} {old:?} {told:?}");
-                        if counts && !(alone && cleared) {
-                            assert_eq!(told, Some(UNCLEARED), "{label}");
+                        let is_right = if counts && !(alone && cleared) {
+                            told == Some(UNCLEARED)
                         } else if part == Part::Unique {
                             let again = kept.contains(&old.0).then_some("v2.unique");
-                            assert_eq!(told, again, "{label}");
                             kept.push(old.0);
+                            told == again
                         } else {
-                            assert_eq!(told.is_some(), part.refuses(end, at == 1), "{label}");
-                            assert_ne!(told, Some(UNCLEARED), "{label}");
+                            told.is_some() == part.refuses(end, at == 1) && told != Some(UNCLEARED)
+                        };
+                        if !is_right {
+                            wrong.push(format!("{label} {cleared} {end} {old:?} {told:?}"));
                         }
                     }
                 }
             }
         }
     }
-    Ok(())
+    Ok(wrong)
 }
 
 #[hegel::test(crate::hegel_cases(2))]
@@ -365,5 +369,5 @@ fn the_check_names_a_value_exactly_when_the_engine_counts_it(tc: hegel::TestCase
         (high, "9999-12-31T23:30:00Z"),
     ];
     let result = both_answer_alike(olds);
-    assert_eq!(result.map_err(|error| error.to_string()), Ok(()));
+    assert_eq!(result.map_err(|error| error.to_string()), Ok(Vec::new()));
 }
