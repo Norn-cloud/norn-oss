@@ -982,7 +982,9 @@ mod cursor_laws {
         assert_eq!(one == other, one.encode() == other.encode());
         let mut text = one.encode().into_bytes();
         let at = tc.draw(gs::integers::<usize>().max_value(text.len().saturating_sub(1)));
-        text[at] = tc.draw(gs::sampled_from(b"AZaz09-_.".to_vec()));
+        let letters = gs::vecs(gs::sampled_from(b"AZaz09-_.".to_vec())).max_size(3);
+        let end = text.len().min(at.saturating_add(tc.draw(gs::integers::<usize>().max_value(3))));
+        text.splice(at..end, tc.draw(letters));
         let changed = String::from_utf8(text).unwrap_or_default();
         if let Some(read) = Cursor::decode(&changed) {
             assert_eq!(read == one, changed == one.encode());

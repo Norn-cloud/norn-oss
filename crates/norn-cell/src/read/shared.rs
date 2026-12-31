@@ -79,8 +79,10 @@ fn label_bytes<'l>(labels: impl Iterator<Item = &'l String>) -> usize {
 }
 
 fn class_bytes(row: &ClassifiedRecord<'_>) -> usize {
+    let key = row.record.object_type.len().saturating_add(row.record.id.len());
     row.markings.iter().flatten().fold(
-        record_bytes(row.record).saturating_add(label_bytes(row.occurrence.iter())),
+        key.saturating_add(record_bytes(row.record))
+            .saturating_add(label_bytes(row.occurrence.iter())),
         |sum, (property, labels)| {
             sum.saturating_add(property.len())
                 .saturating_add(label_bytes(labels.iter()))
@@ -130,9 +132,13 @@ impl SharedReads {
     }
 
     fn keep_page(&mut self, page: Page, rows: &[ObjectRecord]) {
-        let bytes = rows.iter().fold(ENTRY_BYTES, |sum, row| {
-            sum.saturating_add(record_bytes(row))
-        });
+        let key = page.after.as_ref().map_or(0, String::len);
+        let key = key.saturating_add(page.object_type.len());
+        let bytes = rows
+            .iter()
+            .fold(key.saturating_add(ENTRY_BYTES), |sum, row| {
+                sum.saturating_add(record_bytes(row))
+            });
         if !self.pages.contains_key(&page) && self.admit(rows.len().max(1), bytes) {
             self.pages.insert(page, rows.to_vec());
         }

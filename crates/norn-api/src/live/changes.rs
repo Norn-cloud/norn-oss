@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde_json::value::RawValue;
 
 const MAX_COMPARED_ROWS: usize = 2_000;
+const MAX_DEPTH: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Document {
@@ -13,6 +14,7 @@ pub(super) enum Document {
 
 struct Scan<'a> {
     rest: &'a str,
+    depth: usize,
 }
 
 impl<'a> Scan<'a> {
@@ -78,10 +80,17 @@ impl<'a> Scan<'a> {
         Some(Document::List(items))
     }
 
+    fn deeper(&mut self, read: impl FnOnce(&mut Self) -> Option<Document>) -> Option<Document> {
+        self.depth = self.depth.checked_add(1).filter(|depth| *depth <= MAX_DEPTH)?;
+        let document = read(self)?;
+        self.depth = self.depth.saturating_sub(1);
+        Some(document)
+    }
+
     fn value(&mut self) -> Option<Document> {
         let text = match self.peek()? {
-            b'{' => return self.members(),
-            b'[' => return self.items(),
+            b'{' => return self.deeper(Self::members),
+            b'[' => return self.deeper(Self::items),
             b'"' => self.string()?,
             _ => {
                 let ends = b",]} \t\r\n";
@@ -100,7 +109,11 @@ pub(super) fn quoted(text: &str) -> String {
 impl Document {
     pub(super) fn parse(text: &str) -> Option<Self> {
         let whole: &RawValue = serde_json::from_str(text).ok()?;
-        Scan { rest: whole.get() }.value()
+        Scan {
+            rest: whole.get(),
+            depth: 0,
+        }
+        .value()
     }
 
     pub(super) fn write(&self, out: &mut String) {
@@ -402,7 +415,7 @@ mod parse_laws {
     use norn_testkit::hegel::TestCase;
     use norn_testkit::hegel::generators as gs;
 
-    use super::{Document, quoted};
+    use super::{Document, MAX_DEPTH, quoted};
 
     const SCALARS: [&str; 9] = [
         "null",
@@ -428,6 +441,20 @@ mod parse_laws {
     fn put(text: &str, compact: &mut String, spaced: &mut String) {
         compact.push_str(text);
         spaced.push_str(text);
+    }
+
+    fn spelled(tc: &TestCase, name: &str) -> String {
+        let mut text = String::from("\"");
+        for unit in name.encode_utf16() {
+            let written = char::from_u32(unit.into())
+                .filter(|letter| letter.is_alphanumeric() && tc.draw(gs::booleans()));
+            match written {
+                Some(letter) => text.push(letter),
+                None => text.extend(["\\u", &format!("{unit:04x}")]),
+            }
+        }
+        text.push('"');
+        text
     }
 
     fn grow(tc: &TestCase, depth: usize, compact: &mut String, spaced: &mut String) {
@@ -457,7 +484,8 @@ mod parse_laws {
             if kind == 2 {
                 space(tc, spaced);
                 let name = tc.draw(gs::text().max_size(4));
-                put(&quoted(&name), compact, spaced);
+                compact.push_str(&quoted(&name));
+                spaced.push_str(&spelled(tc, &name));
                 space(tc, spaced);
                 put(":", compact, spaced);
             }
@@ -479,6 +507,12 @@ mod parse_laws {
             }
             assert_eq!(written, compact);
         }
+        let deep = at_most(&tc, MAX_DEPTH.saturating_mul(2));
+        let nested = format!("{}{}", "[".repeat(deep), "]".repeat(deep));
+        assert_eq!(
+            Document::parse(&nested).is_some(),
+            (1..=MAX_DEPTH).contains(&deep)
+        );
         let cut = at_most(&tc, compact.chars().count());
         let part: String = compact.chars().take(cut).collect();
         assert_eq!(

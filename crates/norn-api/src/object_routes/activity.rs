@@ -1442,7 +1442,11 @@ pub(crate) fn activity_within<E: SqlEngine>(
     let filters = Filters::parse(params)?;
     let bound = Cursor::bound(&format!("{filters:?}"), &host.scope().key(), actor);
     let after = continued(params.cursor.as_deref(), bound)?
-        .map(|cursor| Position::parse(&cursor.position).ok_or_else(cursor_invalid))
+        .map(|cursor| {
+            Position::parse(&cursor.position)
+                .filter(|position| Some(position.cursor(bound)) == params.cursor)
+                .ok_or_else(cursor_invalid)
+        })
         .transpose()?;
     let mut reader = ChangeReader::open(host, actor, access)?;
     reader.versions = versions;

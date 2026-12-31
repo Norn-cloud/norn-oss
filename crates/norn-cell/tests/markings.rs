@@ -1242,9 +1242,10 @@ fn whether_a_record_is_surely_withheld_does_not_depend_on_the_records_asked_with
 fn seen<E: SqlEngine>(
     reader: &norn_cell::read::HostReader<'_, E>,
     after: Option<&str>,
+    limit: usize,
 ) -> Vec<String> {
     let rows = reader
-        .governed_objects_after(MAIN_WORLD, CONTACT_TYPE, after, 4)
+        .governed_objects_after(MAIN_WORLD, CONTACT_TYPE, after, limit)
         .expect("page");
     let mut asked = rows.clone();
     for row in &rows {
@@ -1306,10 +1307,9 @@ fn reads_shared_between_people_equal_reads_made_afresh_after_every_change(tc: Te
                 versions.insert(id.clone(), version);
             }
         }
-        for after in [None, Some("c2")] {
-            let afresh = seen(&store.verifier(), after);
-            assert_eq!(seen(&store.read(), after), afresh);
-            assert_eq!(seen(&store.read(), after), afresh);
+        for (after, limit) in [(None, 4), (Some("c2"), 4), (None, 2), (None, 4)] {
+            let afresh = seen(&store.verifier(), after, limit);
+            assert_eq!(seen(&store.read(), after, limit), afresh);
         }
     }
 }
