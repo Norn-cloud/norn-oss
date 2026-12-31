@@ -297,30 +297,26 @@ pub(crate) fn plan_order_keys(
         decreases order_cols.len() - index,
     ))]
     while index < order_cols.len() {
-        let (col, dir) = match (order_cols.get(index), order_dirs.get(index)) {
-            (Some(&col), Some(&dir)) => (col, dir),
-            _ => return None,
-        };
-        if let Some(pos) = find_u64(select_ids, col) {
-            out.push((pos, dir));
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let prev_out = out@.drop_last();
-                assert forall |i: int| 0 <= i < (index + 1) implies (
-                    ((#[trigger] out@[i]).0 as int) < select_ids@.len()
-                    && select_ids@[out@[i].0 as int] == order_cols@[i]
-                    && out@[i].1 == order_dirs@[i]
-                ) by {
-                    if i < index {
-                        assert(out@[i] == prev_out[i]);
-                    } else {
-                        assert(i == index);
-                        assert(out@[i] == (pos, dir));
-                    }
-                };
-            }
-        } else {
+        let (Some(&col), Some(&dir)) = (order_cols.get(index), order_dirs.get(index)) else {
             return None;
+        };
+        let pos = find_u64(select_ids, col)?;
+        out.push((pos, dir));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let prev_out = out@.drop_last();
+            assert forall |i: int| 0 <= i < (index + 1) implies (
+                ((#[trigger] out@[i]).0 as int) < select_ids@.len()
+                && select_ids@[out@[i].0 as int] == order_cols@[i]
+                && out@[i].1 == order_dirs@[i]
+            ) by {
+                if i < index {
+                    assert(out@[i] == prev_out[i]);
+                } else {
+                    assert(i == index);
+                    assert(out@[i] == (pos, dir));
+                }
+            };
         }
         index = index.saturating_add(1);
     }

@@ -871,8 +871,8 @@
       "law": "admission-soundness",
       "module": "crates/norn-checker/src/admitted_world_core.rs",
       "function": "plan_order_keys",
-      "before": "                };\n            }\n        } else {\n            return None;\n        }",
-      "after": "                };\n            }\n        } else {\n            return Some(out);\n        }"
+      "before": "let pos = find_u64(select_ids, col)?;",
+      "after": "let Some(pos) = find_u64(select_ids, col) else { return Some(out); };"
     },
     {
       "name": "allow-ungrouped-view-read",

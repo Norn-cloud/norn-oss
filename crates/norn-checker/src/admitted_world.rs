@@ -407,16 +407,16 @@ struct AdmittedWorldInner {
     ownership: OwnershipContract,
 }
 
-#[doc = r#"```compile_fail,E0451
+#[doc = r"```compile_fail,E0451
 use norn_checker::AdmittedWorld;
 fn forge() -> AdmittedWorld {
     AdmittedWorld { inner: todo!() }
 }
-```"#]
-#[doc = r#"```compile_fail,E0599
+```"]
+#[doc = r"```compile_fail,E0599
 use norn_checker::AdmittedWorld;
 let _ = AdmittedWorld::default();
-```"#]
+```"]
 #[doc = r#"```compile_fail,E0277
 use norn_checker::AdmittedWorld;
 let _: Result<AdmittedWorld, _> = serde_json::from_str("{}");
@@ -1298,16 +1298,15 @@ fn collect_action(
     })
 }
 
+struct CollectedActionsAndViews {
+    actions: Vec<AdmittedAction>,
+    views: Vec<AdmittedViewPlan>,
+    withheld_views: Vec<WithheldView>,
+}
+
 fn collect_actions_and_views(
     all: &[ArtifactEnvelope],
-) -> Result<
-    (
-        Vec<AdmittedAction>,
-        Vec<AdmittedViewPlan>,
-        Vec<WithheldView>,
-    ),
-    AdmittedWorldError,
-> {
+) -> Result<CollectedActionsAndViews, AdmittedWorldError> {
     let mut actions_map = BTreeMap::<String, AdmittedAction>::new();
     let mut views_map = BTreeMap::<String, AdmittedViewPlan>::new();
     let mut withheld_map = BTreeMap::<String, WithheldView>::new();
@@ -1367,11 +1366,11 @@ fn collect_actions_and_views(
         );
     }
 
-    Ok((
-        actions_map.into_values().collect(),
-        views_map.into_values().collect(),
-        withheld_map.into_values().collect(),
-    ))
+    Ok(CollectedActionsAndViews {
+        actions: actions_map.into_values().collect(),
+        views: views_map.into_values().collect(),
+        withheld_views: withheld_map.into_values().collect(),
+    })
 }
 
 fn build_ownership_contract(
@@ -1509,7 +1508,11 @@ fn materialize_world(
     let markings: Vec<MarkingIr> = marking_catalog_from_artifacts(&all).into_values().collect();
     let effective_type_markings = build_effective_markings(&effective_objects, &parts, &all, mode)?;
     let (capabilities, roles) = collect_capabilities_and_roles(&all)?;
-    let (actions, views, withheld_views) = collect_actions_and_views(&all)?;
+    let CollectedActionsAndViews {
+        actions,
+        views,
+        withheld_views,
+    } = collect_actions_and_views(&all)?;
     let action_index: BTreeMap<String, usize> = actions
         .iter()
         .enumerate()
