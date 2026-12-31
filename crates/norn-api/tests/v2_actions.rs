@@ -1255,9 +1255,9 @@ mod confidential_outcome {
             norn_kernel::ACTION_CALL_TYPE.to_owned(),
             format!("{action}/one"),
         );
-        let snapshot = |deleted: Option<&str>| {
+        let snapshot = |call: Option<(&str, bool)>| {
             let (mut store, _, _) = count_store(true);
-            if let Some(caller) = deleted {
+            if let Some((caller, deleted)) = call {
                 let call: norn_kernel::ActionCallRecord = serde_json::from_value(json!({
                     "actionId": action, "actor": caller, "turn": "one", "transition": action,
                     "object": {"objectType": "treasury.CashShift", "key": "shift-1"},
@@ -1273,7 +1273,8 @@ mod confidential_outcome {
                     object_type: object_type.clone(),
                     key: key.clone(),
                 };
-                for (at, row) in [(3, saved), (4, gone)] {
+                let rows = [(3, saved), (4, gone)];
+                for (at, row) in rows.into_iter().take(1 + usize::from(deleted)) {
                     store
                         .commit(&writes("org_demo/dev".into(), at, vec![row]))
                         .unwrap();
@@ -1285,8 +1286,11 @@ mod confidential_outcome {
         let absent = snapshot(None);
         assert!(absent.1.can_run, "{:?}", absent.1.refusal);
         norn_testkit::finite::check_property(["cashier", "supervisor"], |caller| {
-            assert_eq!(snapshot(Some(caller)), absent, "{caller}");
+            assert_eq!(snapshot(Some((caller, true))), absent, "{caller}");
         });
+        let kept = snapshot(Some(("cashier", false)));
+        assert_ne!(kept.0, absent.0);
+        assert!(!kept.1.can_run);
     }
 
     #[test]

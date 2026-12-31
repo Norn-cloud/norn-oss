@@ -151,6 +151,11 @@ fn guards_wasm_replay_preflight_order_and_fields() {
         1,
     );
     assert!(peek != decide && !ok_d(&parsed(&peek)));
+    let gap = "if (ctx.withheld)";
+    let late = decide
+        .replacen(load, "", 1)
+        .replacen(gap, &format!("{load}\n    {gap}"), 1);
+    assert!(late != decide && !ok_d(&parsed(&late)));
     let bad = |source: &str, old: &str, new: &str, f: fn(&syn::File) -> bool| {
         let mutated = source.replacen(old, new, 1);
         assert!(mutated != source && !f(&parsed(&mutated)), "{old}");

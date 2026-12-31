@@ -755,13 +755,10 @@ fn a_snapshot_decides_like_the_store_it_was_taken_from() -> Res {
     let ok = assert_differential(&sup, &msg("reconcile_count", "t1"))?;
     assert!(ok.preflight.can_run, "{:?}", ok.preflight.refusal);
     let preview = ok.preflight.optimistic_preview.ok_or("preview")?;
-    assert_eq!(
-        preview
-            .output
-            .get("count")
-            .and_then(|count| count.get("variance")),
-        Some(&RuntimeValue::String("-10.00".into()))
-    );
+    let count = preview.output.get("count").ok_or("count")?;
+    for (field, value) in [("variance", "-10.00"), ("band", "minor")] {
+        assert_eq!(count.get(field), Some(&RuntimeValue::String(value.into())));
+    }
     let mut spent = wasm::Snapshot::capture(&cell, sup.clone(), &ks, BTreeSet::new(), 10)?;
     treasury::saved(&mut spent, &msg("reconcile_count", "t1"))?;
     for (turn, code) in [
