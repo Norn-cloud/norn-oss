@@ -5,8 +5,16 @@
 )]
 
 use crate::hegel_support::{TestCase, assert_hegel, draw};
+use crate::read::{CurrentRecord, HEADER_COLUMNS, HostReader};
+use crate::record_proof::{Checked, Place, Receipted, older_hashes, older_records, take_turn};
+use crate::system::{
+    DEFINITION_ACTIVE, DEFINITION_VERSION, FACT_VALUES, MARKING_SNAPSHOT, VERSIONS,
+};
+use crate::test_door::{BatchBudgets, RECORD_READ_EVIDENCE_BYTES, with_batch_budgets_charged};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use norn_cell::classification::ClassificationLabel;
 use norn_cell::disclosure::{
@@ -17,11 +25,12 @@ use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
     CellError, CheckpointKey, CommitBatch, CommitOutcome, CommitPoint, FactWriteRow, HostStore,
-    MAIN_WORLD, MarkingDeclassification, Model, ProofStep, StoreOptions,
+    MAIN_WORLD, MarkingDeclassification, Model, Portion, ProofStep, StoreOptions,
 };
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{ArtifactEnvelope, InterfaceDef, MarkingIr, ObjectTypeDef, RuntimeValue};
 use norn_kernel::{FactExpectation, FactKey, FactVersion};
+use norn_projections::sqlite_ddl::{ID_COLUMN, quote_identifier};
 use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, install_input, put_row, writes_batch};
@@ -40,6 +49,30 @@ const SHOWN: [[bool; 2]; 4] = [[false, false], [true, false], [false, true], [tr
 const SEEDED: usize = 300;
 const RECORDS: usize = 320;
 const STEPS_TO_FINISH: usize = 64;
+const ADDED_FIELDS: usize = 20;
+const TURNS_TO_FINISH: usize = 2_048;
+const QUICK: Duration = Duration::from_millis(20);
+const OVER_A_DAY_MS: u64 = 86_400_001;
+const DAMAGE: [&str; 8] = [
+    "INSERT OR IGNORE INTO _norn_marking_snapshot
+            (world, object_type, id, version, is_current, nonempty_slots)
+        SELECT world, object_type, id, version + 1000, 1, nonempty_slots
+        FROM _norn_marking_snapshot WHERE is_current = 1 AND id = ?1",
+    "DELETE FROM _norn_marking_snapshot WHERE is_current = 1 AND id = ?1",
+    "UPDATE _norn_marking_snapshot SET nonempty_slots = nonempty_slots + 1
+        WHERE is_current = 1 AND id = ?1",
+    "UPDATE _norn_marking_snapshot SET version = version + 1 WHERE is_current = 1 AND id = ?1",
+    "UPDATE _norn_marking_current SET version = version + 1 WHERE subject IN
+        (SELECT subject FROM _norn_marking_subject WHERE id = ?1)",
+    "DELETE FROM _norn_marking_current WHERE subject IN
+        (SELECT subject FROM _norn_marking_subject WHERE id = ?1)",
+    "UPDATE _norn_marking_current SET property = 'unknown' WHERE property = 'code' AND subject IN
+        (SELECT subject FROM _norn_marking_subject WHERE id = ?1)",
+    "DELETE FROM _norn_marking_current WHERE property = 'code' AND subject IN
+        (SELECT subject FROM _norn_marking_subject WHERE id = ?1)",
+];
+const UNREADABLE: &str = "UPDATE _norn_marking_current SET markings = 'unreadable' WHERE subject IN
+    (SELECT subject FROM _norn_marking_subject WHERE id = ?1)";
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Edition {
@@ -55,10 +88,16 @@ enum Change {
     MarkInterface,
 }
 
-const OVER_A_DAY_MS: u64 = 86_400_001;
-const UNREADABLE: &str = "UPDATE _norn_marking_current SET markings = 'unreadable' WHERE subject IN
-    (SELECT subject FROM _norn_marking_subject WHERE id = ?1)";
 const CHANGES: [Change; 3] = [Change::AddField, Change::MarkCode, Change::MarkInterface];
+
+fn record_id(record: usize, accents: bool) -> String {
+    let accent = if accents && record.is_multiple_of(3) {
+        "e\u{301}"
+    } else {
+        ""
+    };
+    format!("r{record:04}{accent}")
+}
 
 fn marking(id: &str) -> Json {
     json!({"id": id, "label": id, "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}})
@@ -163,6 +202,7 @@ struct Desk {
     edition: Edition,
     clock: u64,
     last: Option<CommitBatch>,
+    accents: bool,
 }
 
 impl Desk {
@@ -173,7 +213,7 @@ impl Desk {
         }
     }
 
-    fn open(path: &Path) -> Outcome<Self> {
+    fn open(path: &Path, accents: bool) -> Outcome<Self> {
         let mut desk = Self {
             path: path.to_owned(),
             store: Some(HostStore::open(
@@ -184,12 +224,15 @@ impl Desk {
             edition: Edition::default(),
             clock: 1,
             last: None,
+            accents,
         };
         desk.install()?;
         let fields = ["first", "second"].map(|name| (name.to_owned(), RuntimeValue::from("x")));
         let source = put_row(SOURCE, "source".to_owned(), BTreeMap::from(fields));
-        let seeds = (0..SEEDED).map(|record| Self::record(record, "seed"));
-        for rows in [vec![source], seeds.collect()] {
+        let seeds = (0..SEEDED)
+            .map(|record| desk.record(record, "seed"))
+            .collect();
+        for rows in [vec![source], seeds] {
             let batch = desk.batch(rows);
             let _written = desk.store()?.commit(&batch)?;
         }
@@ -210,8 +253,12 @@ impl Desk {
         }
     }
 
-    fn record(record: usize, body: &str) -> FactWriteRow {
-        let key = format!("r{record:04}");
+    fn id(&self, record: usize) -> String {
+        record_id(record, self.accents)
+    }
+
+    fn record(&self, record: usize, body: &str) -> FactWriteRow {
+        let key = self.id(record);
         let fields = [("code", key.as_str()), ("body", body)];
         let values = fields.map(|(name, value)| (name.to_owned(), RuntimeValue::from(value)));
         put_row(Self::kind(record), key.clone(), BTreeMap::from(values))
@@ -256,12 +303,12 @@ impl Desk {
         let mut rows = BTreeMap::new();
         for _ in 0..draw(tc, 1..5_usize) {
             let record = draw(tc, 0..RECORDS);
-            let key = format!("r{record:04}");
+            let key = self.id(record);
             let live = self.store()?.read().version(MAIN_WORLD, PAPER, &key)? > 0;
-            let row = if live && draw(tc, 0..3_u8) == 0 {
+            let row = if live && key.is_ascii() && draw(tc, 0..3_u8) == 0 {
                 delete_row(Self::kind(record), key)
             } else {
-                Self::record(record, &draw(tc, "[a-z]{1,4}"))
+                self.record(record, &draw(tc, "[a-z]{1,4}"))
             };
             rows.insert(record, row);
         }
@@ -334,9 +381,62 @@ impl Desk {
         self.reopen()
     }
 
+    fn damage_markings(&mut self, tc: &TestCase) -> Outcome<()> {
+        let other = NativeEngine::open(&self.path, Self::options())?;
+        for _ in 0..draw(tc, 1..6_usize) {
+            let change = DAMAGE
+                .get(draw(tc, 0..DAMAGE.len()))
+                .ok_or("marking damage")?;
+            let key = self.id(draw(tc, 0..RECORDS));
+            other.execute(change, &[SqlValue::from(key)])?;
+        }
+        Ok(())
+    }
+
+    fn forget_saved_counts(&self) -> Outcome<()> {
+        NativeEngine::open(&self.path, Self::options())?
+            .execute_batch("DELETE FROM _norn_meta WHERE key = 'count:head'")?;
+        Ok(())
+    }
+
+    fn marked_records(&self, records: &BTreeSet<usize>) -> Outcome<Vec<CurrentRecord>> {
+        let other = NativeEngine::open(&self.path, Self::options())?;
+        let sql = format!(
+            r#"SELECT v.version, {} FROM "{VERSIONS}" AS v
+            LEFT JOIN "{MARKING_SNAPSHOT}" AS s ON s.world = v.world
+                AND s.object_type = ?2 AND s.id = v.id AND s.is_current = 1
+            LEFT JOIN "{FACT_VALUES}" AS fv ON fv.world = v.world
+                AND fv.root_type = v.root_type AND fv.id = v.id AND fv.version = v.version
+            WHERE v.world = ?1 AND v.root_type = ?3 AND v.id = ?4 AND v.version > 0"#,
+            HEADER_COLUMNS.join(", ")
+        );
+        let mut found = Vec::new();
+        for record in records {
+            let id = self.id(*record);
+            let object_type = Self::kind(*record).to_owned();
+            let asked = [MAIN_WORLD, &object_type, PAPER, &id].map(SqlValue::from);
+            let rows = other.query(&sql, &asked)?;
+            let [row] = rows.as_slice() else {
+                continue;
+            };
+            let Some((SqlValue::Integer(version), header)) = row.split_first() else {
+                return Err("the record version".into());
+            };
+            found.push(CurrentRecord {
+                version: *version,
+                header: header.to_vec(),
+                object_type,
+                id,
+            });
+        }
+        Ok(found)
+    }
+
     fn change_definitions(&mut self, change: Change) -> Outcome<()> {
         match change {
-            Change::AddField => self.edition.added = self.edition.added.saturating_add(1),
+            Change::AddField => {
+                self.edition.added = self.edition.added.saturating_add(ADDED_FIELDS);
+            }
             Change::MarkCode => self.edition.marks_code = true,
             Change::MarkInterface => self.edition.marks_interface = true,
         }
@@ -380,27 +480,52 @@ impl Desk {
 
     fn count_some(&mut self, tc: &TestCase) -> Outcome<()> {
         for _ in 0..draw(tc, 1..4_usize) {
-            let now = self.clock;
-            let _step = self.store()?.prove_next_records(now)?;
+            if self.accents {
+                let now = self.clock;
+                let _step = self.store()?.count_next_records(now)?;
+            } else {
+                let _step = self.drawn_turn(tc)??;
+            }
         }
         Ok(())
     }
 
+    fn drawn_turn(&mut self, tc: &TestCase) -> Outcome<Result<ProofStep, CellError>> {
+        let costs = match draw(tc, 0..3_u8) {
+            0 => [(); 4].map(|()| draw(tc, 0..2_u64)),
+            1 => [(); 4].map(|()| draw(tc, 0..8_u64)),
+            _ => [(); 4].map(|()| draw(tc, 0..60_u64)),
+        };
+        self.turn(Duration::from_millis(draw(tc, 0..400_u64)), costs)
+    }
+
+    fn turn(&mut self, waited: Duration, costs: [u64; 4]) -> Outcome<Result<ProofStep, CellError>> {
+        let now = self.clock;
+        let store = self.store()?;
+        let spent = Cell::new(Duration::ZERO);
+        let costs = std::cell::RefCell::new(costs.iter().cycle());
+        let clock = || {
+            let cost = costs.borrow_mut().next().copied().unwrap_or_default();
+            spent.replace(spent.get().saturating_add(Duration::from_millis(cost)))
+        };
+        Ok(take_turn(waited, clock, |spent| {
+            store.prove_next_records(now, spent)
+        }))
+    }
+
     fn finish_counting(&mut self) -> Outcome<()> {
+        if self.accents {
+            return self.count_all();
+        }
         let now = self.clock;
         let store = self.store()?;
         for _ in 0..STEPS_TO_FINISH {
-            if store.prove_next_records(now)? == ProofStep::Rested {
+            let done = store.prove_next_records(now, &|| Duration::ZERO)?;
+            if done == Portion::Last(ProofStep::Rested) {
                 return Ok(());
             }
         }
         Err("the count did not finish".into())
-    }
-
-    fn forget_saved_counts(&self) -> Outcome<()> {
-        NativeEngine::open(&self.path, Self::options())?
-            .execute_batch("DELETE FROM _norn_meta WHERE key = 'count:head'")?;
-        Ok(())
     }
 
     fn count_all(&mut self) -> Outcome<()> {
@@ -442,7 +567,8 @@ impl Desk {
     }
 
     fn save_record(&mut self, record: usize, body: &str, read: &[&str]) -> Outcome<()> {
-        let mut batch = self.batch(vec![Self::record(record, body)]);
+        let row = self.record(record, body);
+        let mut batch = self.batch(vec![row]);
         if !read.is_empty() {
             let source = FactExpectation {
                 key: FactKey::new(SOURCE, "source"),
@@ -534,7 +660,7 @@ impl Desk {
 
 fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
-    let mut desk = Desk::open(&folder.path().join("cell.sqlite"))?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
     if draw(tc, 0..4_u8) != 0 {
         desk.finish_counting()?;
     }
@@ -544,7 +670,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
             1 => desk.stop_inside_a_write(tc)?,
             2 => desk.reopen()?,
             3 => desk.damage_saved(tc)?,
-            4 => {
+            4 if !desk.accents => {
                 let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
                 desk.change_definitions(*change)?;
             }
@@ -565,7 +691,8 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
     desk.write(tc)?;
     desk.reopen()?;
     assert_eq!(desk.same_as_full_count()?, questions);
-    for change in CHANGES {
+    let accents = desk.accents;
+    for change in CHANGES.into_iter().filter(|_| !accents) {
         desk.change_definitions(change)?;
         let _counted = desk.same_as_full_count()?;
         desk.finish_counting()?;
@@ -573,7 +700,90 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         desk.release_code(tc)?;
         assert_eq!(desk.same_as_full_count()?, questions);
     }
+    desk.damage_markings(tc)?;
+    if draw(tc, 0..3_u8) == 0 {
+        desk.clock = desk.clock.saturating_add(OVER_A_DAY_MS);
+    } else {
+        desk.forget_saved_counts()?;
+        assert_eq!(desk.same_as_full_count()?, 0);
+    }
+    desk.finish_counting()?;
+    assert_eq!(desk.same_as_full_count()?, questions);
     Ok(())
+}
+
+fn markings_read_together_equal_markings_read_alone(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
+    for _ in 0..draw(tc, 1..8_usize) {
+        match draw(tc, 0..5_u8) {
+            0 => {
+                let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+                desk.change_definitions(*change)?;
+            }
+            1 => desk.release_code(tc)?,
+            _ => desk.write(tc)?,
+        }
+    }
+    let records = if draw(tc, 0..4_u8) == 0 {
+        (0..RECORDS).collect::<BTreeSet<_>>()
+    } else {
+        (0..draw(tc, 1..40_usize))
+            .map(|_| draw(tc, 0..RECORDS))
+            .collect()
+    };
+    let other = NativeEngine::open(&desk.path, Desk::options())?;
+    for record in &records {
+        let damage = match draw(tc, 0..16_usize) {
+            0 => Some(&UNREADABLE),
+            drawn => DAMAGE.get(drawn.saturating_sub(1)),
+        };
+        if let Some(damage) = damage {
+            other.execute(damage, &[SqlValue::from(desk.id(*record))])?;
+        }
+    }
+    let mut asked = desk.marked_records(&records)?;
+    if draw(tc, 0..2_u8) == 0 {
+        asked.reverse();
+    }
+    let budgets = [None, Some(0), Some(draw(tc, 100..12_000_usize))];
+    let reader = desk.store()?.read();
+    let mut alone = Vec::with_capacity(asked.len());
+    for record in &asked {
+        let point = reader.joined_markings(MAIN_WORLD, &record.object_type, &record.id, None);
+        let batch = reader.joined_current_markings(std::slice::from_ref(record));
+        let point = point.ok();
+        assert_eq!(batch.ok(), point.clone().map(|read| vec![read]));
+        alone.push(point);
+    }
+    let together = |asked: &[CurrentRecord], alone: &[Option<_>]| {
+        let expected = alone.iter().cloned().collect::<Option<Vec<_>>>();
+        for evidence_bytes in budgets {
+            let budget = BatchBudgets {
+                evidence_bytes,
+                ..BatchBudgets::default()
+            };
+            let (read, _, statements) =
+                with_batch_budgets_charged(budget, || reader.joined_current_markings(asked));
+            assert_eq!(read.ok(), expected, "{evidence_bytes:?}");
+            let limit = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
+            assert!(statements.max_bytes <= limit, "{statements:?} {limit}");
+        }
+    };
+    together(&asked, &alone);
+    let mut readable = alone.iter().map(Option::is_some);
+    asked.retain(|_| readable.next() == Some(true));
+    alone.retain(Option::is_some);
+    together(&asked, &alone);
+    Ok(())
+}
+
+#[test]
+fn markings_read_for_many_records_are_those_read_for_each_one() {
+    assert_hegel(24, |tc| {
+        markings_read_together_equal_markings_read_alone(&tc)
+            .unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 #[test]
@@ -585,7 +795,7 @@ fn a_kept_total_is_the_full_count_for_every_reader_after_every_change() {
 
 fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
-    let mut desk = Desk::open(&folder.path().join("cell.sqlite"))?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
     if draw(tc, 0..2_u8) == 0 {
         let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
         desk.change_definitions(*change)?;
@@ -596,7 +806,7 @@ fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcom
         desk.save_record(record, "again", &[])?;
     }
     let unreadable = draw(tc, 0..SEEDED);
-    let key = format!("r{unreadable:04}");
+    let key = desk.id(unreadable);
     let mut before = Vec::new();
     for object_type in TYPES {
         let total = desk.total(object_type)?;
@@ -673,4 +883,640 @@ fn a_type_with_an_unreadable_marking_has_no_kept_total() {
         an_unreadable_marking_ends_the_count_of_its_own_type(&tc)
             .unwrap_or_else(|error| panic!("{error}"));
     });
+}
+
+fn renew(desk: &mut Desk, tc: &TestCase, few_left: bool) -> Outcome<BTreeSet<usize>> {
+    let (from, until, every) = if few_left {
+        (draw(tc, 0..8_usize), draw(tc, 288..296_usize), 1)
+    } else {
+        (
+            draw(tc, 0..SEEDED),
+            draw(tc, 0..RECORDS),
+            draw(tc, 1..4_usize),
+        )
+    };
+    let renewed = (from.min(until)..until)
+        .step_by(every)
+        .collect::<BTreeSet<_>>();
+    if !renewed.is_empty() {
+        let rows = renewed
+            .iter()
+            .map(|record| desk.record(*record, "new"))
+            .collect();
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+    }
+    Ok(renewed)
+}
+
+fn alter(desk: &Desk, tc: &TestCase) -> Outcome<BTreeSet<usize>> {
+    let altered = (0..draw(tc, 1..40_usize))
+        .map(|_| draw(tc, 0..RECORDS))
+        .chain([SEEDED.saturating_sub(1)])
+        .collect::<BTreeSet<_>>();
+    let model = model(desk.edition)?;
+    let papers = model.schema().object_table(PAPER).ok_or("the papers")?;
+    let body = papers
+        .columns
+        .iter()
+        .find(|column| column.property.as_str() == "body")
+        .and_then(|column| column.column.as_deref())
+        .ok_or("the body")?;
+    let alter = format!(
+        "UPDATE {} SET {} = 'altered' WHERE {} = ?1",
+        quote_identifier(&papers.table),
+        quote_identifier(body),
+        quote_identifier(ID_COLUMN)
+    );
+    let other = NativeEngine::open(&desk.path, Desk::options())?;
+    for record in &altered {
+        other.execute(&alter, &[SqlValue::from(desk.id(*record))])?;
+    }
+    Ok(altered)
+}
+
+fn reported(error: CellError) -> Outcome<usize> {
+    let CellError::InvariantViolation {
+        id: "CELL-RECORD-PROOF-1",
+        detail,
+    } = error
+    else {
+        return Err(error.into());
+    };
+    Ok(detail
+        .split(' ')
+        .next()
+        .ok_or("reported records")?
+        .parse()?)
+}
+
+fn every_older_record_is_checked_once(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
+    let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+    desk.change_definitions(*change)?;
+    let few_left = draw(tc, 0..2_u8) == 0;
+    let always_slow = few_left && draw(tc, 0..2_u8) == 0;
+    let renewed = renew(&mut desk, tc, few_left)?;
+    let mut altered = alter(&desk, tc)?;
+    altered.retain(|record| *record < SEEDED || renewed.contains(record));
+    let mut waiting = altered
+        .difference(&renewed)
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let mut changes = draw(tc, 0..6_usize);
+    let mut rested = false;
+    for _ in 0..TURNS_TO_FINISH {
+        let step = if always_slow {
+            desk.turn(Duration::from_millis(400), [draw(tc, 21..60_u64); 4])?
+        } else {
+            desk.drawn_turn(tc)?
+        };
+        match step {
+            Ok(ProofStep::Rested) => {
+                rested = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                for _ in 0..reported(error)? {
+                    assert!(waiting.pop_first().is_some(), "a record reported twice");
+                }
+            }
+        }
+        if changes == 0 || draw(tc, 0..4_u8) > 0 {
+            continue;
+        }
+        changes = changes.saturating_sub(1);
+        if always_slow || draw(tc, 0..4_u8) > 0 {
+            let next = waiting.first().copied().unwrap_or_default();
+            let record = next.saturating_add(draw(tc, 0..20_usize)).min(RECORDS);
+            desk.save_record(record, "later", &[])?;
+            altered.remove(&record);
+            waiting.remove(&record);
+        } else {
+            desk.change_definitions(Change::AddField)?;
+            waiting.clone_from(&altered);
+        }
+    }
+    assert!(rested, "the check did not finish");
+    assert!(waiting.is_empty(), "not reported: {waiting:?}");
+    Ok(())
+}
+
+#[test]
+fn every_record_from_before_an_install_is_checked_against_its_receipt() {
+    assert_hegel(24, |tc| {
+        every_older_record_is_checked_once(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
+fn every_older_record(other: &NativeEngine, root: &str) -> Outcome<Vec<Vec<SqlValue>>> {
+    let sql = format!(
+        r#"SELECT v.id, fv.hash, fv.commit_seq FROM "{VERSIONS}" AS v
+        JOIN "{FACT_VALUES}" AS fv ON fv.world = v.world AND fv.root_type = v.root_type
+            AND fv.id = v.id AND fv.version = v.version
+        WHERE v.world = ?1 AND v.root_type = ?2 AND fv.commit_seq < (
+            SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
+            JOIN "{DEFINITION_VERSION}" AS d ON d.version = a.version WHERE a.id = 1)
+        ORDER BY v.id"#
+    );
+    Ok(other.query(&sql, &[MAIN_WORLD, root].map(SqlValue::from))?)
+}
+
+fn every_record(other: &NativeEngine, root: &str) -> Outcome<Vec<String>> {
+    let sql =
+        format!(r#"SELECT id FROM "{VERSIONS}" WHERE world = ?1 AND root_type = ?2 ORDER BY id"#);
+    Ok(other
+        .query(&sql, &[MAIN_WORLD, root].map(SqlValue::from))?
+        .into_iter()
+        .filter_map(|mut row| match row.pop() {
+            Some(SqlValue::Text(id)) => Some(id),
+            _ => None,
+        })
+        .collect())
+}
+
+fn searched_until(
+    records: &[String],
+    older: &BTreeSet<&str>,
+    after: &str,
+    script: &Script,
+) -> Option<String> {
+    let mut left = records.iter().filter(|id| id.as_str() > after);
+    let mut found = 0_usize;
+    for search in 0..4 {
+        let mut last = None;
+        for _ in 0..64 {
+            let id = left.next()?;
+            found = found.saturating_add(usize::from(older.contains(id.as_str())));
+            last = Some(id.clone());
+            if found == 16 {
+                return last;
+            }
+        }
+        if search == 3 || script.at(search) > QUICK {
+            return last;
+        }
+    }
+    None
+}
+
+fn plan(other: &NativeEngine, sql: &str, asked: &[SqlValue]) -> Outcome<Vec<String>> {
+    Ok(other
+        .query(&format!("EXPLAIN QUERY PLAN {sql}"), asked)?
+        .into_iter()
+        .filter_map(|mut row| match row.pop() {
+            Some(SqlValue::Text(step)) => Some(step),
+            _ => None,
+        })
+        .filter(|step| step.contains("TEMP") || step.split(' ').nth(1) == Some("f"))
+        .collect())
+}
+
+fn each_fact_is_found_by_its_own_key(other: &NativeEngine, root: &str) -> Outcome<()> {
+    let [world, root, start] = [MAIN_WORLD, root, ""].map(SqlValue::from);
+    let search = [world.clone(), root.clone(), start, SqlValue::Integer(64)];
+    let index = format!("COVERING INDEX {FACT_VALUES}/key_frontier (world=? AND id=?)");
+    assert_eq!(
+        plan(other, &older_records(), &search)?,
+        [format!("SEARCH f USING {index}")]
+    );
+    let index = format!(
+        "INDEX sqlite_autoindex_{FACT_VALUES}_1 (world=? AND root_type=? AND id=? AND version=?)"
+    );
+    let asked = SqlValue::from(r#"[["r0001",1,1],["r0002",1,1]]"#);
+    assert_eq!(
+        plan(other, &older_hashes(), &[world, root, asked])?,
+        [format!("SEARCH f USING {index}")]
+    );
+    Ok(())
+}
+
+fn a_record_without_a_hash_stays_in_the_answer(
+    other: &NativeEngine,
+    reader: &HostReader<'_>,
+    root: &str,
+    start: &str,
+) -> Outcome<()> {
+    let sql = format!(
+        r#"SELECT id, hash, version, commit_seq FROM "{FACT_VALUES}"
+        WHERE world = ?1 AND root_type = ?2 ORDER BY id < ?3, id, version LIMIT 1"#
+    );
+    let rows = other.query(&sql, &[MAIN_WORLD, root, start].map(SqlValue::from))?;
+    let Some(
+        [
+            SqlValue::Text(id),
+            SqlValue::Text(hash),
+            SqlValue::Integer(version),
+            SqlValue::Integer(commit),
+        ],
+    ) = rows.first().map(Vec::as_slice)
+    else {
+        return Err("no stored fact".into());
+    };
+    let missing = if id == "r0000" { "r0001" } else { "r0000" };
+    let asked = vec![
+        (missing.to_owned(), 1_000, 7),
+        (id.clone(), *version, *commit),
+    ];
+    let expected = [
+        Receipted {
+            id: missing.to_owned(),
+            stored: None,
+            commit: 7,
+        },
+        Receipted {
+            id: id.clone(),
+            stored: Some(hash.clone()),
+            commit: *commit,
+        },
+    ];
+    assert_eq!(reader.with_hashes(root, asked)?, expected);
+    Ok(())
+}
+
+fn older_records_are_those_of_a_full_query(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
+    for _ in 0..draw(tc, 1..6_usize) {
+        let records = (draw(tc, 0..RECORDS)..RECORDS).step_by(draw(tc, 1..5_usize));
+        let rows = match draw(tc, 0..4_u8) {
+            0 => {
+                let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+                desk.change_definitions(*change)?;
+                continue;
+            }
+            1 => records
+                .map(|record| {
+                    let fields = ["first", "second"]
+                        .map(|name| (name.to_owned(), RuntimeValue::from("again")));
+                    put_row(SOURCE, desk.id(record), BTreeMap::from(fields))
+                })
+                .collect(),
+            _ => records.map(|record| desk.record(record, "again")).collect(),
+        };
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+    }
+    if draw(tc, 0..2_u8) == 0 {
+        let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
+        desk.change_definitions(*change)?;
+        if draw(tc, 0..3_u8) > 0 {
+            let _renewed = renew(&mut desk, tc, true)?;
+        }
+    }
+    let other = NativeEngine::open(&desk.path, Desk::options())?;
+    let remove = format!(
+        r#"DELETE FROM "{FACT_VALUES}" WHERE id = ?1 AND version = (
+            SELECT MAX(version) FROM "{VERSIONS}" WHERE id = ?1)"#
+    );
+    let shift = format!(
+        r#"UPDATE "{FACT_VALUES}" SET commit_seq = ?3 + (
+            SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
+            JOIN "{DEFINITION_VERSION}" AS d ON d.version = a.version WHERE a.id = 1)
+        WHERE id = ?1 AND version = ?2"#
+    );
+    for _ in 0..draw(tc, 0..40_usize) {
+        let key = SqlValue::from(desk.id(draw(tc, 0..RECORDS)));
+        if draw(tc, 0..4_u8) == 0 {
+            other.execute(&remove, &[key])?;
+        } else {
+            let version = SqlValue::Integer(draw(tc, 1..4_i64));
+            let distance = SqlValue::Integer(draw(tc, -1..2_i64));
+            other.execute(&shift, &[key, version, distance])?;
+        }
+    }
+    let accents = desk.accents;
+    let reader = desk.store()?.read();
+    for root in [PAPER, SOURCE] {
+        each_fact_is_found_by_its_own_key(&other, root)?;
+        let start = record_id(draw(tc, 0..RECORDS), accents);
+        a_record_without_a_hash_stays_in_the_answer(&other, &reader, root, &start)?;
+        let expected = every_older_record(&other, root)?;
+        let records = every_record(&other, root)?;
+        let older = expected.iter().filter_map(|row| match row.first() {
+            Some(SqlValue::Text(id)) => Some(id.as_str()),
+            _ => None,
+        });
+        let older = older.collect::<BTreeSet<_>>();
+        let slow = *[0, 4, 16].get(draw(tc, 0..3_usize)).ok_or("slow")?;
+        let mut found = Vec::new();
+        let mut after = Some(String::new());
+        for _ in 0..STEPS_TO_FINISH {
+            let Some(from) = after.take() else {
+                break;
+            };
+            let script = Script::drawn(tc, slow);
+            let (rows, next) = reader.records_before_release(root, &from, &|| script.next())?;
+            assert_eq!(next, searched_until(&records, &older, &from, &script));
+            found.extend(rows.into_iter().map(|row| {
+                vec![
+                    SqlValue::Text(row.id),
+                    SqlValue::from(row.stored),
+                    SqlValue::Integer(row.commit),
+                ]
+            }));
+            after = next;
+        }
+        assert_eq!(after, None, "the search did not finish");
+        assert_eq!(found, expected);
+        let commit = draw(tc, 1..1_000_i64);
+        let without_hash = Receipted {
+            id: record_id(draw(tc, 0..RECORDS), accents),
+            stored: None,
+            commit,
+        };
+        assert_eq!(
+            reader.prove_afresh(root, &[without_hash], true, &|| QUICK)?,
+            Checked::All(vec![commit])
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_record_check_finds_every_record_a_full_query_finds() {
+    assert_hegel(24, |tc| {
+        older_records_are_those_of_a_full_query(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
+struct Script {
+    times: Vec<Duration>,
+    read: Cell<usize>,
+}
+
+impl Script {
+    fn drawn(tc: &TestCase, slow: u8) -> Self {
+        let mut at = draw(tc, 0..15_u64);
+        let times = (0..24)
+            .map(|_| {
+                if draw(tc, 0..16_u8) < slow {
+                    at = at.saturating_add(draw(tc, 1..60_u64));
+                }
+                Duration::from_millis(at)
+            })
+            .collect();
+        Self {
+            times,
+            read: Cell::new(0),
+        }
+    }
+
+    fn at(&self, reading: usize) -> Duration {
+        self.times.get(reading).copied().unwrap_or_default()
+    }
+
+    fn next(&self) -> Duration {
+        let reading = self.read.get();
+        self.read.set(reading.saturating_add(1));
+        self.at(reading)
+    }
+
+    fn expected(
+        &self,
+        rows: &[Receipted],
+        wrong: &BTreeSet<&str>,
+        may_stop: bool,
+        mut readings: usize,
+    ) -> Checked {
+        if may_stop && !rows.is_empty() {
+            for _ in 0..2 {
+                if self.at(readings) > QUICK {
+                    return Checked::Stopped;
+                }
+                readings = readings.saturating_add(1);
+            }
+        }
+        let unproven = |rows: &[Receipted]| {
+            rows.iter()
+                .filter(|row| row.stored.is_none() || wrong.contains(row.id.as_str()))
+                .map(|row| row.commit)
+                .collect()
+        };
+        for compared in 1..rows.len() {
+            let (done, _) = rows.split_at(compared);
+            if self.at(readings) > QUICK
+                && let Some(last) = done.last()
+            {
+                return Checked::Until {
+                    last: last.id.clone(),
+                    unproven: unproven(done),
+                };
+            }
+            readings = readings.saturating_add(1);
+        }
+        Checked::All(unproven(rows))
+    }
+}
+
+fn checks_a_part_of_the_rows(
+    tc: &TestCase,
+    store: &HostStore,
+    rows: &[Receipted],
+    wrong: &BTreeSet<&str>,
+) -> Outcome<()> {
+    let rows = rows.iter().map(|row| Receipted {
+        id: row.id.clone(),
+        stored: row.stored.clone().filter(|_| draw(tc, 0..4_u8) > 0),
+        commit: row.commit,
+    });
+    let rows = rows.collect::<Vec<_>>();
+    let may_stop = draw(tc, 0..2_u8) == 0;
+    let script = Script::drawn(tc, 4);
+    let given = store
+        .read()
+        .prove_afresh(PAPER, &rows, may_stop, &|| script.next())?;
+    assert_eq!(given, script.expected(&rows, wrong, may_stop, 0));
+    Ok(())
+}
+
+fn one_portion(
+    store: &HostStore,
+    script: &Script,
+    (now, again): (u64, bool),
+    (place, wrong): (&Place, &BTreeSet<&str>),
+) -> Outcome<bool> {
+    let (rows, next) = store
+        .read()
+        .records_before_release(&place.root, &place.after, &|| script.next())?;
+    let searched = script.read.replace(0);
+    let given = store.prove_next_records(now, &|| script.next());
+    let after = store.record_proofs.borrow().place();
+    let at = |after: String, stopped| {
+        Some(Place {
+            root: place.root.clone(),
+            after,
+            stopped,
+        })
+    };
+    let more = if again {
+        ProofStep::Paced
+    } else {
+        ProofStep::More
+    };
+    let mut step = Portion::Last(more);
+    let unproven = match script.expected(&rows, wrong, place.stopped < 2, searched) {
+        Checked::Stopped => {
+            let stopped = place.stopped.saturating_add(1);
+            assert_eq!(after, at(place.after.clone(), stopped));
+            Vec::new()
+        }
+        Checked::Until { last, unproven } => {
+            assert_eq!(after, at(last, 0));
+            unproven
+        }
+        Checked::All(unproven) => {
+            if let Some(next) = next {
+                assert_eq!(after, at(next, 0));
+            } else if let Some(after) = &after {
+                assert!(after.root > place.root);
+                assert_eq!((after.after.as_str(), after.stopped), ("", 0));
+            }
+            if after.is_none() {
+                step = Portion::Last(ProofStep::Rested);
+            } else if !again {
+                step = Portion::Checking;
+            }
+            unproven
+        }
+    };
+    match given {
+        Ok(given) => assert_eq!((given, unproven.len()), (step, 0)),
+        Err(error) => assert_eq!(reported(error)?, unproven.len()),
+    }
+    Ok(after.is_none())
+}
+
+fn a_portion_stops_or_moves_on(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
+    desk.change_definitions(Change::AddField)?;
+    let slow = *[1, 4, 16].get(draw(tc, 0..3_usize)).ok_or("slow")?;
+    let few_left = slow == 16 || draw(tc, 0..2_u8) == 0;
+    let renewed = renew(&mut desk, tc, few_left)?;
+    let mut altered = alter(&desk, tc)?;
+    altered.retain(|record| *record < SEEDED || renewed.contains(record));
+    let mut again = false;
+    let mut changes = draw(tc, 0..4_usize);
+    for _ in 0..TURNS_TO_FINISH {
+        let now = desk.clock;
+        let store = desk.store()?;
+        if store.count_next_records(now)?.is_some() {
+            continue;
+        }
+        store.read().refresh_record_proofs()?;
+        let place = store.record_proofs.borrow().place();
+        let place = place.unwrap_or_else(|| Place {
+            root: PAPER.to_owned(),
+            after: String::new(),
+            stopped: 0,
+        });
+        let names = altered.iter().map(|record| record_id(*record, false));
+        let names = names.collect::<BTreeSet<_>>();
+        let wrong = names.iter().map(String::as_str).collect();
+        if place.root == PAPER {
+            let (rows, _) = store
+                .read()
+                .records_before_release(PAPER, &place.after, &|| Duration::ZERO)?;
+            checks_a_part_of_the_rows(tc, store, &rows, &wrong)?;
+        }
+        let script = Script::drawn(tc, slow);
+        if one_portion(store, &script, (now, again), (&place, &wrong))? {
+            if again {
+                return Ok(());
+            }
+            again = true;
+            desk.clock = desk.clock.saturating_add(OVER_A_DAY_MS);
+        } else if !again && changes > 0 && draw(tc, 0..6_u8) == 0 {
+            changes = changes.saturating_sub(1);
+            if slow < 16 && draw(tc, 0..2_u8) == 0 {
+                desk.change_definitions(Change::AddField)?;
+            } else {
+                let record = draw(tc, 0..RECORDS);
+                desk.save_record(record, "later", &[])?;
+                altered.remove(&record);
+            }
+        }
+    }
+    Err("the check did not finish".into())
+}
+
+#[test]
+fn a_portion_stops_after_slow_reads_and_moves_on_exactly_as_far_as_it_checked() {
+    assert_hegel(24, |tc| {
+        a_portion_stops_or_moves_on(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
+fn a_turn_keeps_to_its_time(tc: &TestCase) {
+    const ANSWERS: [Result<ProofStep, &str>; 5] = [
+        Ok(ProofStep::More),
+        Ok(ProofStep::Counted),
+        Ok(ProofStep::Paced),
+        Ok(ProofStep::Rested),
+        Err("does not match"),
+    ];
+    let waited = Duration::from_millis(draw(tc, 0..400_u64));
+    let start = Duration::from_millis(draw(tc, 0..1_000_u64));
+    let (portion, longest_turn) = if draw(tc, 0..2_u8) == 0 {
+        (Portion::Counting, Duration::from_millis(50))
+    } else {
+        (Portion::Checking, Duration::from_millis(15))
+    };
+    let last = if draw(tc, 0..2_u8) == 0 {
+        draw(tc, 0..9_usize)
+    } else {
+        draw(tc, 0..60_usize)
+    };
+    let answer = ANSWERS
+        .get(draw(tc, 0..ANSWERS.len()))
+        .copied()
+        .unwrap_or(Ok(ProofStep::Rested));
+    let costs = (0..=last)
+        .map(|_| Duration::from_millis(draw(tc, 0..12_u64)))
+        .collect::<Vec<_>>();
+    let now = Cell::new(start);
+    let mut made = 0_usize;
+    let given = take_turn(
+        waited,
+        || now.get(),
+        |spent| {
+            assert!(made <= last, "a portion after the last answer");
+            assert_eq!(spent(), now.get().saturating_sub(start));
+            let cost = costs.get(made).copied().unwrap_or_default();
+            now.set(now.get().saturating_add(cost));
+            assert_eq!(spent(), now.get().saturating_sub(start));
+            made = made.saturating_add(1);
+            if made > last {
+                answer.map(Portion::Last)
+            } else {
+                Ok(portion)
+            }
+        },
+    );
+    let ended = made > last;
+    assert_eq!(given, if ended { answer } else { Ok(ProofStep::More) });
+    let fifth = Duration::from_micros(200)
+        .saturating_mul(u32::try_from(waited.as_millis()).unwrap_or(u32::MAX));
+    let short = waited <= Duration::from_millis(50);
+    let fits = |portions: usize| {
+        let done = costs.iter().take(portions);
+        let longest = done.clone().max().copied().unwrap_or_default();
+        let spent = done.sum::<Duration>();
+        let until = match portion {
+            Portion::Counting => spent.saturating_add(longest),
+            Portion::Checking | Portion::Last(_) => spent,
+        };
+        !short && until < fifth.min(longest_turn)
+    };
+    assert!(made > 0);
+    assert!((1..made).all(fits));
+    assert!(ended || !fits(made));
+}
+
+#[test]
+fn a_turn_does_more_portions_only_after_a_long_wait() {
+    assert_hegel(200, |tc| a_turn_keeps_to_its_time(&tc));
 }

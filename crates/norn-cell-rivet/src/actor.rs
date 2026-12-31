@@ -137,6 +137,7 @@ impl Actor for CellActor {
     }
 
     async fn on_sleep(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
+        let _closing = self.cell.announce();
         let handed = self.alarm.before_sleep(&ctx).await;
         self.cell.evict_and_shrink(&handed).await;
         handed.told()
@@ -244,7 +245,7 @@ impl CellActor {
         let live = self.live.clone();
         let failed = self.failed_wakes.load(Ordering::Acquire);
         self.cell
-            .call(move |slot| -> Result<Option<u64>, String> {
+            .call_announced(move |slot| -> Result<Option<u64>, String> {
                 let runtime = runtime_on_slot(slot, scope, now).map_err(|refusal| refusal.code)?;
                 runtime.timers().resume(failed);
                 let turn = waking(live.as_deref(), runtime, None, |runtime| {
@@ -262,7 +263,7 @@ impl CellActor {
         let now = now_ms();
         let next = self
             .cell
-            .call(move |slot| {
+            .call_announced(move |slot| {
                 next_known(slot.runtime.as_ref(), now, |runtime| {
                     let _advanced = runtime.advance_clock_to(now);
                     next_timer_on(runtime, now)
@@ -357,7 +358,9 @@ impl CellActor {
                 == Some(norn_api::route_table::RouteEffect::Commits);
         let live = self.live.clone().filter(|_| may_commit);
         let failed_wakes = self.failed_wakes.load(Ordering::Acquire);
-        let save = self.cell.call(move |slot| {
+        let announced = norn_api::route_table::installing(&http_req.method, &http_req.path)
+            .map(|_installs| self.cell.announce());
+        let save = self.cell.call_as(announced, move |slot| {
             dispatch_on_slot(
                 slot,
                 (scope, failed_wakes),

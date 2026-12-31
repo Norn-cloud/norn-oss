@@ -27,6 +27,7 @@ use crate::{
     policy::{PolicyObjectAccess, with_actor},
     provision::tenant_artifacts,
     refusal::Refusal,
+    route_table::Installing,
     scope::ScopeQuery,
 };
 
@@ -464,6 +465,7 @@ pub(super) fn review<E: SqlEngine>(
     (status = 503, description = "Another change of definitions is still being checked (`defs.busy`, retryable)", body = Refusal)))]
 pub(super) fn publish<E: SqlEngine>(
     request: &Request<'_, E>,
+    by: &Installing,
     body: &str,
 ) -> Result<DefinitionsApplied, Refusal> {
     let GuestPublish {
@@ -486,6 +488,7 @@ pub(super) fn publish<E: SqlEngine>(
         event: serde_json::to_value(event).map_err(Refusal::host)?,
     };
     request.runtime.apply_in_turn(
+        by,
         &change.turn,
         &request.query,
         Some(&change.actor),
