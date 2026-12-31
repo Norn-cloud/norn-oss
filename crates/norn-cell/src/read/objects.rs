@@ -14,9 +14,10 @@ use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params, params_ref};
 use crate::error::CellError;
 use crate::marking_evidence::{EvidenceKey, Snapshot, same_slot};
+use crate::saved_versions::MarkingState;
 use crate::system::{
-    FACT_VALUES, MARKING_ADOPTION_META, MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT,
-    MARKING_SUBJECT, MARKING_VERSION, META, VERSIONS, marking_subject,
+    MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT, MARKING_SUBJECT, MARKING_VERSION,
+    VERSIONS, marking_subject,
 };
 
 pub(super) type EffectiveMarkings = BTreeMap<String, Vec<String>>;
@@ -272,23 +273,12 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             has_marking_slots = has_any;
         }
         let root = self.root_type(object_type)?;
-        let persisted_state = self
-            .conn
-            .query_optional_ref(
-                &format!(
-                    "SELECT fv.\"object_type\", fv.\"commit_seq\", (SELECT \"value\" FROM \"{META}\" WHERE \"key\"=?5), COALESCE((SELECT \"commit_seq\" FROM \"_norn_clock\" WHERE \"id\"=1),0) FROM \"{FACT_VALUES}\" AS fv WHERE fv.\"world\"=?1 AND fv.\"root_type\"=?2 AND fv.\"id\"=?3 AND fv.\"version\"=?4"
-                ),
-                params_ref![world, root, id, v_sql, MARKING_ADOPTION_META],
-                |r| {
-                    Ok((
-                        r.get::<String>(0)?,
-                        r.get::<i64>(1)?,
-                        r.get::<Option<String>>(2)?,
-                        r.get::<i64>(3)?,
-                    ))
-                },
-            )?;
-        if let Some((stored_type, commit_seq, Some(adopted_through), current_seq)) = persisted_state
+        if let Some(MarkingState {
+            object_type: stored_type,
+            commit_seq,
+            adopted_through: Some(adopted_through),
+            current_seq,
+        }) = crate::saved_versions::marking_state(self.conn, (world, root, id), v_sql)?
             && let Ok(adopted_through) = adopted_through.parse::<i64>()
         {
             return Ok(stored_type == object_type
@@ -332,11 +322,12 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             let headers = self.conn.query_ref(
                 &format!(
                     r#"SELECT {} FROM "{MARKING_SNAPSHOT}" AS s
-                       LEFT JOIN "{FACT_VALUES}" AS fv ON fv.world = s.world AND fv.root_type = ?6
-                            AND fv.id = s.id AND fv.version = ?4
+                       {}
                        WHERE s.world = ?1 AND s.object_type = ?2 AND s.id = ?3
                             AND s.is_current = ?5 AND (?5 = 1 OR s.version = ?4)
-                       LIMIT 2"#, HEADER_COLUMNS.join(", ")
+                       LIMIT 2"#,
+                    HEADER_COLUMNS.join(", "),
+                    crate::saved_versions::joined(["s.world", "?6", "s.id", "?4"])
                 ),
                 params_ref![world, object_type, id, v_sql, i64::from(current), root],
             )?;

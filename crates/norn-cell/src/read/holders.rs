@@ -9,7 +9,6 @@ use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::model::ColumnRef;
 use crate::store::{CommitBatch, FactWriteRow, MAIN_WORLD};
-use crate::system::{FACT_VALUES, VERSIONS};
 use crate::write::Writer;
 
 const PAGE: usize = 256;
@@ -247,17 +246,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .map(|def| def.name.as_str())
             .filter(|name| model.is_a(name, root) && !model.is_a(name, object_type))
             .collect();
-        Ok(self
-            .conn
-            .query_optional(
-                &format!(
-                    "SELECT 1 WHERE EXISTS (SELECT 1 FROM {} WHERE {}=?1) OR EXISTS (SELECT 1 FROM \"{VERSIONS}\" AS held WHERE held.\"world\"=?1 AND held.\"root_type\"=?2 AND (SELECT count(*) FROM \"{FACT_VALUES}\" AS kept WHERE kept.\"world\"=held.\"world\" AND kept.\"root_type\"=held.\"root_type\" AND kept.\"id\"=held.\"id\" AND kept.\"version\">=1 AND kept.\"version\"<=held.\"version\" AND kept.\"object_type\" IN (SELECT value FROM json_each(?3))) < held.\"version\")",
-                    quote_identifier(&model.table(object_type)?.table),
-                    quote_identifier(WORLD_COLUMN),
-                ),
-                params![world, root, serde_json::to_string(&others)?],
-                |row| row.get::<i64>(0),
-            )?
-            .is_some())
+        crate::saved_versions::lives_or_lost_a_version(
+            self.conn,
+            (
+                &quote_identifier(&model.table(object_type)?.table),
+                &quote_identifier(WORLD_COLUMN),
+            ),
+            (world, root),
+            &serde_json::to_string(&others)?,
+        )
     }
 }

@@ -7,7 +7,6 @@ use super::{HostStore, MAIN_WORLD};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::read::to_i64;
-use crate::system::FACT_VALUES;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct ReadAt {
@@ -74,14 +73,10 @@ fn only_added<E: SqlEngine>(
     if crate::history_selection::decode_high_water(Some(since), newest).is_none() {
         return Ok(false);
     }
-    let changed = engine.query_optional(
-        &format!(
-            r#"SELECT 1 FROM "{FACT_VALUES}" WHERE "world" IN (?1,?2) AND "root_type"=?3 AND "commit_seq">?4 AND "version">1 LIMIT 1"#
-        ),
-        params![MAIN_WORLD, held.last_world.as_str(), root, since],
-        |row| row.get::<i64>(0),
-    )?;
-    Ok(changed.is_none())
+    let worlds = [MAIN_WORLD, held.last_world.as_str()];
+    Ok(!crate::saved_versions::any_rewritten_since(
+        engine, worlds, root, since,
+    )?)
 }
 
 impl<E: SqlEngine> HostStore<E> {
