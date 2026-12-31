@@ -269,19 +269,19 @@ fn contains_u64(ids: &[u64], target: u64) -> bool {
     found == seq_contains_pair(pairs@, a, b),
 ))]
 fn contains_pair(pairs: &[(u64, u64)], a: u64, b: u64) -> bool {
-    let mut i: usize = 0;
+    let mut idx: usize = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            0 <= i <= pairs.len(),
-            forall|j: int| 0 <= j < i ==> !(pairs@[j].0 == a && pairs@[j].1 == b),
-        decreases pairs.len() - i,
+            0 <= idx <= pairs.len(),
+            forall|j: int| 0 <= j < idx ==> !(pairs@[j].0 == a && pairs@[j].1 == b),
+        decreases pairs.len() - idx,
     ))]
-    while i < pairs.len() {
-        match pairs.get(i) {
-            Some(&(x, y)) if x == a && y == b => return true,
+    while idx < pairs.len() {
+        match pairs.get(idx) {
+            Some(&(first, second)) if first == a && second == b => return true,
             Some(_) | None => {}
         }
-        i = i.saturating_add(1);
+        idx = idx.saturating_add(1);
     }
     false
 }
@@ -305,9 +305,9 @@ fn is_protected_fact(write: &FactWriteRecord, catalog: &OwnershipCatalog<'_>) ->
     {
         return false;
     }
-    let touches_meta = (write.declared_type == catalog.owned_meta_type
-        && catalog.owned_meta_type != 0_u64)
-        || (write.live_type == catalog.owned_meta_type && catalog.owned_meta_type != 0_u64);
+    let touches_meta = catalog.owned_meta_type != 0_u64
+        && (write.declared_type == catalog.owned_meta_type
+            || write.live_type == catalog.owned_meta_type);
     let touches_child = (write.declared_type != 0_u64
         && contains_u64(catalog.owned_child_types, write.declared_type))
         || (write.live_type != 0_u64 && contains_u64(catalog.owned_child_types, write.live_type));
