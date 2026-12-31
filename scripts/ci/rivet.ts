@@ -15,7 +15,7 @@ import {
   writeStderr,
   writeStdout,
 } from "./lib/runtime.ts"
-import { defaultCargoTargetDir, ensureTool, runGate, withNativeCache } from "./task-env.ts"
+import { defaultCargoTargetDir, ensureTool, runGate, stripCacheCredentials, withNativeCache } from "./task-env.ts"
 
 export function runRivetChecks(): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
@@ -69,11 +69,18 @@ export function runRivetChecks(): Effect.Effect<number, AppError> {
               for (const extra of featureSets) {
                 let code: number
                 if (action === "test") {
-                  code = yield* withNativeCache(
+                  const buildCode = yield* withNativeCache(
                     "rivet",
-                    ["cargo", "test", "--locked", ...extra],
+                    ["cargo", "test", "--no-run", "--locked", ...extra],
                     { cwd: rivetCwd, env: rivetEnv },
                   )
+                  code =
+                    buildCode !== 0
+                      ? buildCode
+                      : yield* runInherit(["cargo", "test", "--locked", ...extra], {
+                          cwd: rivetCwd,
+                          env: stripCacheCredentials(rivetEnv),
+                        })
                 } else if (action === "clippy") {
                   code = yield* withNativeCache(
                     "rivet",

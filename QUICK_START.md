@@ -62,12 +62,10 @@ and run its `codegen` command.
 
 ## From a release (`cli-<sha>`)
 
-Every `main` push publishes the Linux x86-64 native CLI and registry archives,
-with `SHA256SUMS`, on GitHub ([release workflow](.github/workflows/release.yml)).
-Verify the checksum before extracting the CLI:
+Scheduled, tagged, and manual [release workflow](.github/workflows/release.yml) runs publish the Linux x86-64 native CLI and registry archives, with `SHA256SUMS`, on GitHub. Pick the latest published `cli-*` tag and verify the checksum before extracting the CLI:
 
 ```sh
-TAG="cli-$(git rev-parse HEAD)"
+TAG="$(gh release list -R Norn-cloud/norn-oss --limit 20 --json tagName,isDraft --jq '[.[] | select(.isDraft == false and (.tagName | startswith("cli-")))][0].tagName')"
 curl -fsSLO "https://github.com/Norn-cloud/norn-oss/releases/download/$TAG/SHA256SUMS"
 curl -fsSLO "https://github.com/Norn-cloud/norn-oss/releases/download/$TAG/norn-linux-x86_64.tar.gz"
 grep "  norn-linux-x86_64[.]tar[.]gz$" SHA256SUMS | sha256sum -c -
