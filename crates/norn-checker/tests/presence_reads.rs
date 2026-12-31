@@ -236,7 +236,7 @@ fn a_read_through_links_ends_at_the_type_its_last_link_names() -> Result<(), Fai
             .into_iter()
             .map(|(path, end)| (path.property.as_str().to_owned(), end))
             .collect();
-        let end = ends.into_iter().take(hops).last();
+        let end = ends.into_iter().take(hops).next_back();
         let end = end.filter(|_| lost == hops).map(str::to_owned);
         let expected = (hops > 0).then(|| ("count".to_owned(), end));
         assert_eq!(found, Vec::from_iter(expected), "{hops} {lost}");
