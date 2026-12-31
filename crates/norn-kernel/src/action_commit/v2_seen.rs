@@ -49,17 +49,23 @@ impl Counted {
             .map_or_default(|counted| counted.intersection(changed).cloned().collect())
     }
 
+    fn decide(&self, row: &Bound) {
+        for property in self.0.get(&row.name).into_iter().flatten() {
+            row.state.decides(property);
+        }
+    }
+
     pub(super) fn values(&self, bound: &[Bound]) -> BTreeMap<String, JsonObject> {
         bound
             .iter()
             .map(|row| {
                 let values = self.0.get(&row.name).map_or_default(|counted| {
-                    row.state
-                        .values
+                    counted
                         .iter()
-                        .flatten()
-                        .filter(|(property, _)| counted.contains(*property))
-                        .map(|(property, value)| (property.clone(), value.clone()))
+                        .filter_map(|property| {
+                            let value = row.state.decides(property)?;
+                            Some((property.clone(), value.clone()))
+                        })
                         .collect()
                 });
                 (row.name.clone(), values)
@@ -96,6 +102,7 @@ pub(super) fn unchanged<X>(
     for row in named {
         match records.get(&row.name) {
             Some(SeenRecord::Compared(fields)) => {
+                counted.decide(row);
                 let fields = counted.of(&row.name, fields);
                 if !fields.is_empty() {
                     changed.insert(row.name.clone(), fields);

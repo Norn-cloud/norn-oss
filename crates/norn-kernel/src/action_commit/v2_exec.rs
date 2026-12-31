@@ -9,7 +9,7 @@ use norn_ir::v2::label::LabelSet;
 use norn_ir::{JsonValue, MarkingIr, PropertyId, RefusalReason, RuntimeValue};
 
 use crate::cell_host::{
-    CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactState, FactWrite, JsonObject,
+    CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactWrite, JsonObject,
 };
 use crate::commit::{CanonicalKey, CommitModel, KeyScope};
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
@@ -55,6 +55,9 @@ mod sources;
 
 #[path = "v2_owned_rows.rs"]
 mod owned;
+
+#[path = "v2_stored.rs"]
+mod stored;
 
 #[path = "v2_transitions.rs"]
 mod transitions;
@@ -113,7 +116,21 @@ struct Bound {
     name: String,
     mode: BindingMode,
     key: FactKey,
-    state: FactState,
+    state: stored::Stored,
+}
+
+impl Bound {
+    fn settled<'a>(
+        &'a self,
+        pending: &'a BTreeMap<FactKey, JsonObject>,
+        property: &str,
+    ) -> Option<&'a RuntimeValue> {
+        self.state.settles(property);
+        pending
+            .get(&self.key)
+            .or_else(|| self.state.carried())?
+            .get(property)
+    }
 }
 
 type Refused<X> = ActionRefusal<X>;
@@ -579,7 +596,7 @@ where
                 actor: &call.actor,
                 input: &call.input,
                 target: &record.object,
-                target_values: trigger_row.state.values.as_ref(),
+                target_values: gate.acted_on(trigger_row),
             })
             .map_err(|denial| match denial {
                 ActionDenial::Invisible => String::new(),
@@ -716,7 +733,7 @@ where
         .iter()
         .filter(|row| writes_fact(row) || BTreeSet::contains(&link_sources, row.name.as_str()))
         .collect();
-    let (governing, framed) = produced.governing_paths(&governed, flow)?;
+    let (governing, framed, compared) = produced.governing_paths(&governed, flow)?;
     let mut snapshot = Snapshot::default();
     let rules = writes
         .iter()
@@ -737,7 +754,8 @@ where
         catalog,
         governing
             .iter()
-            .filter(|p| p.hops.is_empty() || link_sources.is_empty()),
+            .filter(|p| p.hops.is_empty() || link_sources.is_empty())
+            .chain(&compared),
         &mut snapshot,
     )?;
     for row in bound.iter().filter(|row| row.state.exists()) {
@@ -785,7 +803,7 @@ where
         &view,
         writes,
         guards,
-        (&governing, &snapshot, &delta, &bound),
+        (&governing, &compared, &snapshot, &delta, &bound),
     )?;
     let mut sinks: BTreeMap<_, _> = decl
         .writes
@@ -952,7 +970,7 @@ where
             }
             let after = pending
                 .entry(row.key.clone())
-                .or_insert_with(|| row.state.values.clone().unwrap_or_default());
+                .or_insert_with(|| row.state.carried().cloned().unwrap_or_default());
             after.extend(delta_props);
             if let Some(rows) = group_index
                 .get(&row.key)
@@ -972,10 +990,11 @@ where
             let Some(after) = pending.get_mut(&key) else {
                 continue;
             };
-            let changes = (&*after, written_props.get(&key));
-            review::check_correction(catalog, &policy.evidence_fields, first, changes)?;
-            let moved = transitions(policy, call, first, after)?;
+            let written = written_props.get(&key);
+            review::check_correction(catalog, &policy.evidence_fields, first, (&*after, written))?;
+            let moved = transitions(policy, call, first, (&mut *after, written))?;
             for row in rows {
+                gate.judged(row);
                 gate.check(&row.name, &row.key, Some(&authorized(row, after, &moved)))?;
             }
             events.extend(moved);
@@ -1019,12 +1038,8 @@ where
                     .get(key)
                     .is_some_and(|props| !props.contains(id));
             let stored = || {
-                bound
-                    .iter()
-                    .find(|row| row.key == *key)?
-                    .state
-                    .values
-                    .as_ref()
+                let row = bound.iter().find(|row| row.key == *key)?;
+                row.state.carried()
             };
             unwritten && stored().is_some_and(|stored| stored.get(id) == value)
         })?;
@@ -1035,7 +1050,7 @@ where
             .collect();
         let predicate_reads = clauses.check_constraints(
             &*host,
-            policy,
+            (catalog, policy),
             (&bound, &owned.rows),
             (&pending, &deleted),
         )?;
@@ -1195,7 +1210,27 @@ where
     let proof = if commit.consumes.is_some() {
         None
     } else {
-        lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets)
+        let stated = decl.writes.iter().zip(writes).map(|(write, rule)| {
+            let field = (write.binding.as_str(), write.property.as_str());
+            (field.0, field.1, rule)
+        });
+        let open = lineage::open_forms((catalog, policy), &snapshot.0, &named, stated);
+        for row in &written {
+            let fields = summaries.main.writes.iter().zip(&targets);
+            let fields = fields
+                .filter(|(_, target)| **target == row.key)
+                .map(|(write, _)| write.property.as_str())
+                .collect();
+            lineage::note_computed(catalog, policy, row, &fields);
+        }
+        let decided = lineage::Deciding {
+            bound: &bound,
+            owned: owned.others(),
+            judged: &staged.judged,
+            open,
+        };
+        let labels = (&snapshot.0, &summaries.main);
+        lineage::proof(catalog, &commit, labels, &targets, &decided)
     };
     let missing = outcome_label.is_none()
         && !lineage::beyond_empty(&snapshot.2, &summaries.main, proof.is_none()).is_empty();
@@ -1449,7 +1484,7 @@ pub(super) fn observed_laws(
             key: FactKey::new("treasury.CashCount", i.to_string()),
             name: "count".into(),
             mode: BindingMode::Pin,
-            state: FactState::default(),
+            state: crate::cell_host::FactState::default().into(),
         })
         .collect();
     let pending = rows

@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use norn_cell::{HostStore, ObjectRecord, engine::SqlEngine};
@@ -907,6 +907,22 @@ impl Authorizer for PolicyEngine {
     fn read_is_row_independent(&self, object_type: &str) -> bool {
         let snapshot = self.snapshot();
         !snapshot.fail_closed && snapshot.declared_reads.is_row_independent(object_type)
+    }
+
+    fn judged_fields(
+        &self,
+        action: Option<&norn_ir::ActionRoot>,
+        object_type: &str,
+    ) -> Option<BTreeSet<String>> {
+        let snapshot = self.snapshot();
+        if snapshot.fail_closed {
+            return None;
+        }
+        let mut named = snapshot.declared_reads.named_fields(object_type)?;
+        if let Some(action) = action {
+            named.extend(snapshot.declared_actions.named_fields(action)?);
+        }
+        Some(named)
     }
 
     fn reveal(&self, actor_id: &str, marking_id: &str) -> bool {

@@ -357,6 +357,17 @@ impl RuleContracts {
     }
 
     #[must_use]
+    pub fn link_target(&self, name: &ObjectTypeName, link: &str) -> Option<&str> {
+        for owner in [name].into_iter().chain(self.ancestors(name)) {
+            let links = self.links.get(owner)?.as_ref()?;
+            if let Some((_, target)) = links.iter().find(|(held, _)| held.as_str() == link) {
+                return Some(target.as_str());
+            }
+        }
+        None
+    }
+
+    #[must_use]
     pub fn links_in_lineage(&self, name: &ObjectTypeName) -> Option<Vec<(&str, &str)>> {
         let mut found = Vec::new();
         for owner in self.ancestors(name).into_iter().chain([name]) {
