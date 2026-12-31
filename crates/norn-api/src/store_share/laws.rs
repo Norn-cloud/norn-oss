@@ -10,9 +10,11 @@ use std::time::Duration;
 use hegel::TestCase;
 use norn_cell::ProofStep;
 use tokio::sync::{Notify, Semaphore};
-use tokio::task::{Id, try_id};
 
-use super::{CellGone, Clock, Early, Kept, Line, Share, Turn, Workers, lock_and_check, nanos};
+use super::{
+    Announced, CellGone, Clock, Early, FULL_WAIT, Kept, Line, Share, Turn, Workers, lock_and_check,
+    nanos,
+};
 use crate::ints;
 
 const PLACES: usize = 64;
@@ -178,7 +180,6 @@ struct State {
     asked_at: u64,
     waited: u64,
     woken: bool,
-    running: Option<Id>,
     credit: i64,
     last: Option<ProofStep>,
     early: Option<Early>,
@@ -465,7 +466,6 @@ impl Desk {
         }
         let changed = before != self.opened();
         let mut state = world.state();
-        state.running = try_id();
         state.history.push(Work::Asked { took: ask.took });
         state.save(micros(ask.took).checked_div(10).unwrap_or(0));
         if changed {
@@ -518,7 +518,7 @@ impl Kept for Desk {
 
     fn turn(&self, waited: Duration) -> Option<ProofStep> {
         let world = &self.world;
-        let extra = try_id().is_some_and(|task| world.state().running == Some(task));
+        let extra = world.workers.extra.available_permits() < world.extra_places;
         world.one_worker(extra);
         if extra {
             world.settle("an answer waited for an extra turn", |state, line| {
@@ -617,7 +617,8 @@ async fn client(world: Arc<World>, ask: Ask, joined: Option<mpsc::Sender<()>>) {
             desk.serve(&ask, &leaving)
         };
         let then = move |_: &Desk, _: bool| outside.arrive(ask.after);
-        line.call(announced, run, then).await
+        line.call(Announced::until_served(announced, run), then)
+            .await
     };
     let mut call = Box::pin(call);
     let mut first = poll_fn(|context| Poll::Ready(call.as_mut().poll(context))).await;
@@ -931,15 +932,7 @@ impl Gauge {
 struct Busy {
     all: Arc<Gauge>,
     extra: Arc<Gauge>,
-    running: Mutex<Option<Id>>,
     left: AtomicUsize,
-}
-
-impl Busy {
-    fn serve(&self) {
-        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = try_id();
-        self.all.during();
-    }
 }
 
 impl Kept for Busy {
@@ -951,11 +944,10 @@ impl Kept for Busy {
         (self.left.load(Ordering::Acquire) > 0).then_some(Duration::from_millis(15))
     }
 
-    fn turn(&self, _waited: Duration) -> Option<ProofStep> {
+    fn turn(&self, waited: Duration) -> Option<ProofStep> {
         let left = self.left.load(Ordering::Acquire);
         self.left.store(left.saturating_sub(1), Ordering::Release);
-        let running = *self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        if running == try_id() {
+        if waited == FULL_WAIT {
             self.extra.now.fetch_add(1, Ordering::AcqRel);
             let now = self.extra.now.load(Ordering::Acquire);
             self.extra.most.fetch_max(now, Ordering::AcqRel);
@@ -998,7 +990,6 @@ fn stores_share_a_fixed_number_of_workers(tc: TestCase) {
             let busy = Busy {
                 all: Arc::clone(&all),
                 extra: Arc::clone(&extra),
-                running: Mutex::default(),
                 left: AtomicUsize::new(20),
             };
             Arc::new(Line::new(busy, PLACES, shared.clone(), Arc::clone(&clock)))
@@ -1007,7 +998,7 @@ fn stores_share_a_fixed_number_of_workers(tc: TestCase) {
         for (leaves, line) in leaves.iter().copied().zip(lines.iter().cycle()) {
             let line = Arc::clone(line);
             calls.spawn(async move {
-                let call = line.call(None, |busy: &mut Busy| busy.serve(), |_, _| {});
+                let call = line.call(|busy: &mut Busy| busy.all.during(), |_, _| {});
                 let patience = Duration::from_millis(if leaves { 2 } else { 60_000 });
                 tokio::time::timeout(patience, call).await.is_ok() || leaves
             });

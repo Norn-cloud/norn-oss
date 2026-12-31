@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use norn_api::CellRuntime;
 use norn_api::http_server::PrincipalResolver;
+#[doc = "`pub use norn_api::store_share::CellGone`"]
 pub use norn_api::store_share::CellGone;
 use norn_api::store_share::{Announced, Held, Kept, Line, Workers, lock_and_check};
 use norn_cell::ProofStep;
@@ -179,22 +180,6 @@ impl CellThread {
         &self,
         f: impl FnOnce(&mut Slot) -> T + Send + 'static,
     ) -> Result<T, CellGone> {
-        self.call_as(None, f).await
-    }
-
-    #[doc = "`pub async fn call_announced<T: Send + 'static>(&self, f: impl FnOnce(&mut Slot) -> T + Send + 'static) -> Result<T, CellGone>`\n\n# Errors\n\n`Result<T, CellGone>`"]
-    pub async fn call_announced<T: Send + 'static>(
-        &self,
-        f: impl FnOnce(&mut Slot) -> T + Send + 'static,
-    ) -> Result<T, CellGone> {
-        self.call_as(Some(self.announce()), f).await
-    }
-
-    pub(crate) async fn call_as<T: Send + 'static>(
-        &self,
-        announced: Option<Announced>,
-        f: impl FnOnce(&mut Slot) -> T + Send + 'static,
-    ) -> Result<T, CellGone> {
         let owner = self.line.owner();
         let resolver = Arc::clone(&self.resolver);
         let then = move |slot: &Slot, opening: bool| {
@@ -221,7 +206,23 @@ impl CellThread {
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(runtime.scope().key(), owner);
         };
-        self.line.call(announced, f, then).await
+        self.line.call(f, then).await
+    }
+
+    #[doc = "`pub async fn call_announced<T: Send + 'static>(&self, f: impl FnOnce(&mut Slot) -> T + Send + 'static) -> Result<T, CellGone>`\n\n# Errors\n\n`Result<T, CellGone>`"]
+    pub async fn call_announced<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Slot) -> T + Send + 'static,
+    ) -> Result<T, CellGone> {
+        self.call_as(Some(self.announce()), f).await
+    }
+
+    pub(crate) async fn call_as<T: Send + 'static>(
+        &self,
+        announced: Option<Announced>,
+        f: impl FnOnce(&mut Slot) -> T + Send + 'static,
+    ) -> Result<T, CellGone> {
+        self.call(Announced::until_served(announced, f)).await
     }
 
     #[doc = "`pub async fn evict_and_shrink(&self, _handed: &HandedOver)`"]

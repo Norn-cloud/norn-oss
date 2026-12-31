@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use norn_cell::ProofStep;
-use tokio::sync::{Mutex, Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{Mutex, Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
 const SHARE: i64 = 10;
 const MOST_SAVED: Duration = Duration::from_millis(250);
@@ -151,6 +151,18 @@ pub struct Workers {
 #[derive(Debug)]
 pub struct Announced(Arc<AtomicUsize>);
 
+impl Announced {
+    pub fn until_served<S, T>(
+        announced: Option<Self>,
+        run: impl FnOnce(&mut S) -> T + Send + 'static,
+    ) -> impl FnOnce(&mut S) -> T + Send + 'static {
+        move |kept| {
+            drop(announced);
+            run(kept)
+        }
+    }
+}
+
 impl Drop for Announced {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
@@ -285,7 +297,6 @@ impl<S: Kept> Line<S> {
 
     pub async fn call<T: Send + 'static>(
         &self,
-        announced: Option<Announced>,
         run: impl FnOnce(&mut S) -> T + Send + 'static,
         then: impl FnOnce(&S, bool) + Send + 'static,
     ) -> Result<T, CellGone> {
@@ -294,7 +305,6 @@ impl<S: Kept> Line<S> {
             .await
             .map_err(|_closed| CellGone::Stopped)?;
         let mut held = Arc::clone(&self.store).lock_owned().await;
-        drop(announced);
         let worker = Arc::clone(&self.workers.all)
             .acquire_owned()
             .await
@@ -302,9 +312,7 @@ impl<S: Kept> Line<S> {
         let background = self.background();
         let extra_place = self.extra_place();
         let clock = Arc::clone(&self.clock);
-        let (answer, answered) = oneshot::channel();
-        let _work = tokio::task::spawn_blocking(move || {
-            let _worker = worker;
+        let work = tokio::task::spawn_blocking(move || {
             held.share.let_in();
             let before = held.kept.opened();
             let begun = clock();
@@ -325,16 +333,18 @@ impl<S: Kept> Line<S> {
             }
             let covered = next.is_some_and(|longest| held.share.covers(longest));
             let due = covered.then(extra_place).flatten();
-            if let Some(_extra) = due {
-                drop(answer.send((result, place)));
-                let ended = held.work(FULL_WAIT, Turn::Extra, &clock);
-                held.share.early = Some(Early { ended });
+            if let Some(extra) = due {
+                drop(tokio::task::spawn_blocking(move || {
+                    let _places = (extra, worker);
+                    let ended = held.work(FULL_WAIT, Turn::Extra, &clock);
+                    held.share.early = Some(Early { ended });
+                }));
             } else {
-                drop(held);
-                drop(answer.send((result, place)));
+                drop((held, worker));
             }
+            (result, place)
         });
-        let (result, _place) = answered.await.map_err(|_stopped| CellGone::Stopped)?;
+        let (result, _place) = work.await.map_err(|_stopped| CellGone::Stopped)?;
         result
     }
 }
