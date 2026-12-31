@@ -85,9 +85,8 @@ async fn main() -> Result<()> {
         .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
     let resolver = Arc::new(principal_resolver);
     install_resolver(Arc::clone(&resolver));
-    let unused_key = std::env::var_os("NORN_CHECKPOINT_KEY").map(
-        |_set| "NORN_CHECKPOINT_KEY has no effect; every cell is checked in full when it opens",
-    );
+    let unused_key = std::env::var_os("NORN_CHECKPOINT_KEY")
+        .map(|_set| "NORN_CHECKPOINT_KEY has no effect on hosted cells");
     let client = Client::new(ClientConfig::new(endpoint));
     if let Some(dir) = directory.as_ref() {
         norn_cell_rivet::access::install(resolver, client.clone(), services)?;

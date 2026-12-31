@@ -133,6 +133,7 @@ pub(crate) struct Faults {
     commit: Left,
     change: Left,
     record: Rc<Cell<Record>>,
+    busy: Rc<Cell<bool>>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +165,11 @@ pub(crate) struct Faulty {
 impl Faulty {
     fn step(&self) -> Result<(), CellError> {
         if due(&self.faults.call) {
-            Err(fault())
+            Err(if self.faults.busy.get() {
+                CellError::StorageBusy
+            } else {
+                fault()
+            })
         } else {
             Ok(())
         }
@@ -257,6 +262,50 @@ fn at_every_call(amount: i64) -> Result<Answers, Failure> {
         answers.add(step, told)?;
     }
     Err(format!("{amount}: more than {STEPS} calls").into())
+}
+
+fn a_busy_call_is_answered_with_another_try((person, start): (&str, u32)) -> Result<(), Failure> {
+    let amount = 1;
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("vault.sqlite");
+    vault(&stored)?;
+    let (runtime, faults) = faulty(&stored)?;
+    faults.busy.set(true);
+    let held = || match balance(&stored)? {
+        RuntimeValue::Number(number) => Ok::<_, Failure>(number.to_i64()),
+        other => Err(format!("{other:?}").into()),
+    };
+    let mut busy = 0_usize;
+    for step in (start..STEPS).step_by(3) {
+        let key = format!("busy-{step}");
+        let left = held()?.and_then(|held| held.checked_sub(amount));
+        faults.call.set(Some(step));
+        let told = dispatched(&runtime, person, &key, amount);
+        let reached = faults.call.take().is_none();
+        if told.0 != 200 {
+            assert_eq!(told.0, 503, "{person} {step}: {told:?}");
+            let body: Value = serde_json::from_str(&told.2)?;
+            assert_eq!(body.pointer("/refusal/retryable"), Some(&json!(true)));
+            busy = busy.saturating_add(usize::from(code(&told)? == "cell.busy"));
+        }
+        let told = dispatched(&runtime, person, &key, amount);
+        assert_eq!(told.0, 200, "{person} {step}: {told:?}");
+        assert_eq!(held()?, left, "{person} {step}");
+        if !reached {
+            assert!(busy > 0, "{person}: nothing was busy");
+            return Ok(());
+        }
+    }
+    Err(format!("{person}: more than {STEPS} calls").into())
+}
+
+#[test]
+fn a_busy_storage_asks_for_the_same_request_again() -> Result<(), Failure> {
+    let cases = ["auditor", "operator"].map(|person| [0, 1, 2].map(|start| (person, start)));
+    norn_testkit::finite::check_oracle(
+        cases.into_iter().flatten(),
+        a_busy_call_is_answered_with_another_try,
+    )
 }
 
 fn balance(stored: &Path) -> Result<RuntimeValue, Failure> {

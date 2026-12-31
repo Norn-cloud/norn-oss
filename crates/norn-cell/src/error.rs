@@ -41,7 +41,8 @@ define_cell_error! {
     #[error("historical value proof refused: {0}")] HistoricalValueUnproven(String),
     #[error("quantity: {0}")] Quantity(#[from] norn_kernel::quantity::QuantityError),
     #[error("query dependency capture exceeds 4096 entries or 256 KiB")] DependencyBudgetExceeded,
-    #[error("sqlite: {0}")] Sqlite(#[from] SqliteError),
+    #[error("sqlite: {0}")] Sqlite(#[source] SqliteError),
+    #[error("cell.busy: another connection holds the storage; retry")] StorageBusy,
     #[error("sql engine: {0}")] Engine(String),
     #[error("ddl projection: {0}")] Projection(#[from] SqliteDdlError),
     #[error("{0}")] EffectiveViewRefused(#[from] norn_checker::EffectiveViewRefused),
@@ -107,6 +108,20 @@ pub struct DefinitionLawFinding {
     pub law: Option<String>,
     pub message: String,
     pub unchecked: bool,
+}
+
+impl From<SqliteError> for CellError {
+    #[cfg(feature = "native")]
+    fn from(error: SqliteError) -> Self {
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy) => Self::StorageBusy,
+            _ => Self::Sqlite(error),
+        }
+    }
+    #[cfg(not(feature = "native"))]
+    fn from(error: SqliteError) -> Self {
+        match error {}
+    }
 }
 
 impl CellError {
