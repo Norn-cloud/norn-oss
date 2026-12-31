@@ -19,6 +19,31 @@ import {
 
 let reportCounter = 0
 
+export const CACHE_CREDENTIAL_KEYS = [
+  "AWS_ACCESS_KEY_ID",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "NORN_MBX_BUCKET",
+  "NORN_MBX_ENDPOINT",
+  "NORN_MBX_MODE",
+  "MBX_REMOTE_URL",
+  "MBX_REMOTE_MODE",
+  "MBX_REMOTE_S3_ENDPOINT",
+  "MBX_REMOTE_TRUST_WRITES",
+  "NORN_SCCACHE_BUCKET",
+  "NORN_SCCACHE_ENDPOINT",
+  "NORN_SCCACHE_KEY_ID",
+  "NORN_SCCACHE_SECRET",
+] as const
+
+export function stripCacheCredentials(env: EnvMap): EnvMap {
+  const cleaned: EnvMap = { ...env }
+  for (const key of CACHE_CREDENTIAL_KEYS) {
+    delete cleaned[key]
+  }
+  return cleaned
+}
+
 export function compilerReportEnv(lane: string, env: EnvMap = currentEnv()): EnvMap {
   const dir = env.NORN_CI_MBX_REPORTS
   if (dir && !env.MBX_STATS_REPORT) {

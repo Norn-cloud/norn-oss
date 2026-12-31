@@ -153,6 +153,22 @@ class CargoTestCommandTests(unittest.TestCase):
             ["cargo", "test", "--no-run", "--locked", "-p", "norn-cli", "--bin", "norn", "--target-dir", "/tmp/t"],
         )
 
+    def test_clean_cargo_env_removes_cache_credentials_and_evolution_suites_share_package_set(self):
+        cleaned = controls._clean_cargo_env({
+            "PATH": "/usr/bin",
+            "AWS_ACCESS_KEY_ID": "k",
+            "AWS_SECRET_ACCESS_KEY": "s",
+            "NORN_MBX_BUCKET": "b",
+            "MBX_REMOTE_URL": "s3://b",
+        })
+        self.assertEqual(cleaned["PATH"], "/usr/bin")
+        for key in controls.CACHE_CREDENTIAL_ENV_KEYS:
+            self.assertNotIn(key, cleaned)
+        self.assertEqual(
+            controls.EVOLUTION_ENGINE_SUITES["cell_engine_release"][0],
+            controls.EVOLUTION_ENGINE_SUITES["evolution_bounds"][0],
+        )
+
 
 class FormalManifestTests(unittest.TestCase):
     def test_manifest_counts_and_every_control_and_bridge_mutates(self):

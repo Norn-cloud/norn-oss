@@ -18,7 +18,7 @@ import {
   writeLine,
 } from "./lib/runtime.ts"
 import { type CargoFeatureResolver, cargoArgs, shardPackages, workspacePackages } from "./affected.ts"
-import { compilerReportEnv, defaultCargoTargetDir, ensureNextest, prepareInterop } from "./task-env.ts"
+import { compilerReportEnv, defaultCargoTargetDir, ensureNextest, prepareInterop, stripCacheCredentials } from "./task-env.ts"
 import { recordPath, shardExpectedPath, shardRecordPath } from "./test-report.ts"
 import { buildRustNextestFilter, resolveEffectiveTestTier, scanWorkspaceTests } from "./test-tiers.ts"
 
@@ -175,6 +175,30 @@ export function buildNextestListArgs(
   ]
 }
 
+export function buildNextestBuildArgs(
+  shard: "all" | "shard-1" | "shard-2",
+  plan: NextestPlan,
+  tierFilter: string | null,
+): readonly [string, ...string[]] {
+  const nextestProfile = shard === "shard-2" ? "ci" : "ci-rest-1"
+  const effectiveFilter = combineNextestFilters(plan.packageFilter, tierFilter)
+  const buildArgs = ["--no-run", "--no-tests=fail"]
+  if (effectiveFilter !== null) {
+    buildArgs.push("-E", effectiveFilter)
+  }
+  return [
+    "cargo",
+    "nextest",
+    "--profile",
+    nextestProfile,
+    "run",
+    ...buildArgs,
+    ...plan.scope,
+    "--locked",
+    "--ignore-default-filter",
+  ]
+}
+
 export function buildNextestRunArgs(
   shard: "all" | "shard-1" | "shard-2",
   plan: NextestPlan,
@@ -271,9 +295,14 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
             expectedFile,
             JSON.stringify({ shard: partition.index, total: partition.total, tests: expectedIds }),
           )
+        } else {
+          const buildCode = yield* runInherit(buildNextestBuildArgs(shard, plan, tierFilter), { cwd, env })
+          if (buildCode !== 0) {
+            return buildCode
+          }
         }
         const cmd = buildNextestRunArgs(shard, plan, tierFilter, partition)
-        const code = yield* runInherit(cmd, { cwd, env })
+        const code = yield* runInherit(cmd, { cwd, env: stripCacheCredentials(env) })
         if (partition !== null) {
           const outPath = yield* shardRecordPath(cwd, "rust:tests-2", partition.index, partition.total)
           if (isRegularFile(junit)) {

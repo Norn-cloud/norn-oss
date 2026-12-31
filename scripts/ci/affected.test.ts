@@ -64,7 +64,7 @@ import {
 } from "./moon-crates.ts"
 import { mbxNamespaceForGroup, stripMbxIncompatibleRustflags } from "./moon-group.ts"
 import { assignStudioShards, parseShardSpec, selectStudioShard } from "./studio-shards.ts"
-import { checksCacheEnv, matchesWithNativeCache, nativeCacheEnv } from "./task-env.ts"
+import { CACHE_CREDENTIAL_KEYS, checksCacheEnv, matchesWithNativeCache, nativeCacheEnv, stripCacheCredentials } from "./task-env.ts"
 import {
   type AppError,
   Result,
@@ -2795,4 +2795,15 @@ describe("GraphDrift", () => {
         })
       }),
     ))
+
+  test("stripCacheCredentials removes all remote cache credential keys while preserving other env vars", () => {
+    const dirty: Record<string, string> = { PATH: "/usr/bin", CARGO_TARGET_DIR: "/tmp/t" }
+    for (const key of CACHE_CREDENTIAL_KEYS) dirty[key] = "secret"
+    const cleaned = stripCacheCredentials(dirty)
+    assert.equal(cleaned.PATH, "/usr/bin")
+    assert.equal(cleaned.CARGO_TARGET_DIR, "/tmp/t")
+    for (const key of CACHE_CREDENTIAL_KEYS) {
+      assert.equal(key in cleaned, false)
+    }
+  })
 })

@@ -228,8 +228,8 @@ SUITES = {
     "search": (("-p", "norn-cell", "--lib"), "search::tests::", "crates/norn-cell/src/search/tests.rs"),
 }
 EVOLUTION_ENGINE_SUITES = {
-    "cell_engine_release": (("-p", "norn-cell", "--lib"), "engine_release::tests::", "crates/norn-cell/src/engine_release.rs"),
-    "evolution_bounds": (("-p", "norn-kernel", "--lib"), "limits::tests::", "crates/norn-kernel/src/limits.rs"),
+    "cell_engine_release": (("-p", "norn-cell", "-p", "norn-kernel", "--lib"), "engine_release::tests::", "crates/norn-cell/src/engine_release.rs"),
+    "evolution_bounds": (("-p", "norn-cell", "-p", "norn-kernel", "--lib"), "limits::tests::", "crates/norn-kernel/src/limits.rs"),
 }
 EVOLUTION_CLI_SUITES = {
     "pack_lock": (("-p", "norn-pack-lock", "--lib"), "tests::", "crates/norn-pack-lock/src/tests.rs"),
@@ -477,6 +477,33 @@ def _cargo_test_command(cargo_args, target_dir, *, profile=None, tests=None, no_
     return cmd
 
 
+CACHE_CREDENTIAL_ENV_KEYS = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "NORN_MBX_BUCKET",
+    "NORN_MBX_ENDPOINT",
+    "NORN_MBX_MODE",
+    "MBX_REMOTE_URL",
+    "MBX_REMOTE_MODE",
+    "MBX_REMOTE_S3_ENDPOINT",
+    "MBX_REMOTE_TRUST_WRITES",
+    "NORN_SCCACHE_BUCKET",
+    "NORN_SCCACHE_ENDPOINT",
+    "NORN_SCCACHE_KEY_ID",
+    "NORN_SCCACHE_SECRET",
+)
+
+
+def _clean_cargo_env(base=None, *, include_test_debug=True):
+    env = {k: v for k, v in (os.environ if base is None else base).items() if k not in CACHE_CREDENTIAL_ENV_KEYS}
+    env["CARGO_INCREMENTAL"] = "1"
+    env["CARGO_PROFILE_DEV_DEBUG"] = "0"
+    if include_test_debug:
+        env["CARGO_PROFILE_TEST_DEBUG"] = "0"
+    return env
+
+
 def check_runtime(work):
     material, mutants = runtime_material()
     work.mkdir(parents=True)
@@ -484,12 +511,7 @@ def check_runtime(work):
     for path, digest in material["inputs_sha256"].items():
         if sha((work / path).read_bytes()) != digest:
             raise ValueError(f"changed runtime input {path}")
-    env = {
-        **os.environ,
-        "CARGO_INCREMENTAL": "1",
-        "CARGO_PROFILE_DEV_DEBUG": "0",
-        "CARGO_PROFILE_TEST_DEBUG": "0",
-    }
+    env = _clean_cargo_env()
 
     def cargo(suite, tests=None, *, no_run=False):
         return subprocess.run(
@@ -541,12 +563,7 @@ def _prepare_evolution_worktree(work, material):
     for path, digest in material["inputs_sha256"].items():
         if sha((work / path).read_bytes()) != digest:
             raise ValueError(f"changed evolution runtime input {path}")
-    return {
-        **os.environ,
-        "CARGO_INCREMENTAL": "1",
-        "CARGO_PROFILE_DEV_DEBUG": "0",
-        "CARGO_PROFILE_TEST_DEBUG": "0",
-    }
+    return _clean_cargo_env()
 
 
 def _run_evolution_clean_and_mutants(
@@ -604,14 +621,15 @@ def check_evolution_engine_runtime(work):
 
     def run_kernel_compile_fail():
         doc = subprocess.run(
-            ["cargo", "test", "--profile", EVOLUTION_ENGINE_PROFILE, "--locked", "-p", "norn-kernel",
+            ["cargo", "test", "--profile", EVOLUTION_ENGINE_PROFILE, "--locked", "-p", "norn-cell", "-p", "norn-kernel",
              "--doc", "limits::", "--target-dir", str(work / "target")],
             cwd=work, env=env, text=True, capture_output=True, timeout=1800,
         )
         if doc.returncode or f"test result: ok. {len(compile_fail_examples)} passed; 0 failed;" not in doc.stdout:
             raise ValueError(f"evolution limits compile-fail doctests failed\n{doc.stdout}{doc.stderr}")
         kernel_build = subprocess.run(
-            ["cargo", "build", "--lib", "--locked", "-p", "norn-kernel", "--target-dir", str(work / "target"),
+            ["cargo", "test", "--profile", EVOLUTION_ENGINE_PROFILE, "--no-run", "--lib", "--locked",
+             "-p", "norn-cell", "-p", "norn-kernel", "--target-dir", str(work / "target"),
              "--message-format=json-render-diagnostics"],
             cwd=work, env=env, check=True, text=True, stdout=subprocess.PIPE, timeout=1800,
         )
@@ -768,11 +786,7 @@ def check_batch_runtime(work):
         if sha((work / path).read_bytes()) != digest:
             raise ValueError(f"batch input drift: {path}")
     target = work / "target"
-    env = {
-        **os.environ,
-        "CARGO_INCREMENTAL": "1",
-        "CARGO_PROFILE_DEV_DEBUG": "0",
-    }
+    env = _clean_cargo_env(include_test_debug=False)
     command = [
         "cargo", "test", "--profile", "dev", "--locked", "-p", "norn-cell",
         "--target-dir", str(target),
