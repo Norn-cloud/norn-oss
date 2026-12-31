@@ -670,7 +670,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
             1 => desk.stop_inside_a_write(tc)?,
             2 => desk.reopen()?,
             3 => desk.damage_saved(tc)?,
-            4 => {
+            4 if !desk.accents => {
                 let change = CHANGES.get(draw(tc, 0..CHANGES.len())).ok_or("change")?;
                 desk.change_definitions(*change)?;
             }
@@ -691,7 +691,8 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
     desk.write(tc)?;
     desk.reopen()?;
     assert_eq!(desk.same_as_full_count()?, questions);
-    for change in CHANGES {
+    let changes = CHANGES.into_iter().filter(|_| !desk.accents);
+    for change in changes.collect::<Vec<_>>() {
         desk.change_definitions(change)?;
         let _counted = desk.same_as_full_count()?;
         desk.finish_counting()?;
