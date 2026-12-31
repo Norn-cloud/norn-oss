@@ -603,7 +603,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         with_actor(actor, || get_defs(&self.host, query, actor_id))
     }
 
-    pub fn definition_turn(&self) -> Result<Turn<'_>, Refusal> {
+    pub(crate) fn definition_turn(&self) -> Result<Turn<'_>, Refusal> {
         self.changes.at_once().ok_or_else(busy)
     }
 

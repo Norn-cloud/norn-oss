@@ -256,7 +256,7 @@ fn validate_endpoint_url(raw: &str, label: &str, forbid_query: bool) -> Result<u
     }
 }
 
-pub(crate) fn parse_oidc_discovery(expected_issuer: &str, body: &str) -> Result<String, String> {
+fn parse_oidc_discovery(expected_issuer: &str, body: &str) -> Result<String, String> {
     let doc: OidcDiscoveryDocument = serde_json::from_str(body)
         .map_err(|err| format!("invalid OIDC discovery document: {err}"))?;
     if doc.issuer != expected_issuer {

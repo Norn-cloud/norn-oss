@@ -130,6 +130,28 @@ mod tests {
             refused,
             Err(CellError::ComputeRefused("guest.reserved"))
         ));
+        let kind = draw(&tc, "change|evidence|proposed|published");
+        let named =
+            serde_json::json!({"guestPublication": {"scope": SCOPE, "data": {"kind": kind}}});
+        for (diff, taken) in [(named, false), (serde_json::json!({}), true)] {
+            let installed = Model::from_definitions(&[], &[]).and_then(|model| {
+                let mut store = HostStore::provision_definitions(
+                    NativeEngine::open_in_memory()?,
+                    model.clone(),
+                    &definitions(1, serde_json::json!({})),
+                    SCOPE,
+                )?;
+                store.install_definitions(model, definitions(2, diff), None, SCOPE)
+            });
+            if taken {
+                assert!(installed.is_ok());
+            } else {
+                assert!(matches!(
+                    installed,
+                    Err(CellError::ComputeRefused("guest.reserved"))
+                ));
+            }
+        }
     }
 
     #[derive(serde::Deserialize)]
