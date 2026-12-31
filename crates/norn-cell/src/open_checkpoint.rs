@@ -142,7 +142,7 @@ impl CheckedHistories {
         let _older = self.take(&store);
         self.kept.push_back((store, history));
         while self.kept.len() > self.most {
-            self.kept.pop_front();
+            self.kept.pop_back();
         }
     }
 
