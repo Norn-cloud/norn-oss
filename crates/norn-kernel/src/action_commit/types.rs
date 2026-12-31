@@ -167,6 +167,14 @@ pub trait ActionAuthorizer {
         false
     }
 
+    fn judged_fields(
+        &self,
+        _action: Option<&ActionRoot>,
+        _object_type: &ObjectTypeName,
+    ) -> Option<BTreeSet<String>> {
+        None
+    }
+
     fn can_inspect_naming_series(&self, _request: &NamingSeriesInspectionRequest<'_>) -> bool {
         false
     }

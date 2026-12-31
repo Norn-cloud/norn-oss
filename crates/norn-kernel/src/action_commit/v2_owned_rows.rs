@@ -307,18 +307,13 @@ impl Owned {
             } else {
                 deferred.get_or_insert_with(|| detached(&child.key, decl));
             }
-            let at = child
-                .state
-                .values
-                .as_ref()
-                .and_then(|values| values.get(order.as_str()))
-                .and_then(|value| {
-                    if let RuntimeValue::Number(at) = value {
-                        Some(*at)
-                    } else {
-                        None
-                    }
-                });
+            let at = child.state.decides(order.as_str()).and_then(|value| {
+                if let RuntimeValue::Number(at) = value {
+                    Some(*at)
+                } else {
+                    None
+                }
+            });
             live.push((at, child, target));
         }
         live.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.key.cmp(&b.1.key)));
@@ -373,6 +368,14 @@ impl Owned {
                 property: PropertyId(lifecycle.property.clone()),
             }));
         }
+        for row in self.rows.iter().filter(|row| row.state.exists()) {
+            let compared = child.linked_fields(&row.key.object_type)?.into_keys();
+            paths.extend(compared.map(|property| ReadPath {
+                alias: row.name.clone(),
+                hops: Vec::new(),
+                property: PropertyId(property),
+            }));
+        }
         paths.extend(self.ordered.iter().map(|(alias, property)| ReadPath {
             alias: alias.clone(),
             hops: Vec::new(),
@@ -414,7 +417,7 @@ impl Owned {
         let removed = self
             .removed
             .iter()
-            .map(|(row, ..)| (row, row.state.values.as_ref()));
+            .map(|(row, ..)| (row, row.state.carried()));
         let guard = ValueId::from_raw(0);
         for (row, values) in written.chain(removed) {
             let object_type = &row.key.object_type;
@@ -474,8 +477,9 @@ impl Owned {
         let (mut staged, mut linked) = (Vec::new(), std::mem::take(&mut self.backlinks));
         for (row, (after, link)) in self.rows.iter().zip(&self.posts) {
             let mut after = after.clone();
-            let moved = transitions(policy, call, row, &mut after)?;
+            let moved = transitions(policy, call, row, (&mut after, None))?;
             super::review::check_correction(catalog, &policy.evidence_fields, row, (&after, None))?;
+            gate.judged(row);
             gate.check(&row.name, &row.key, Some(&authorized(row, &after, &moved)))?;
             events.extend(moved);
             staged.push(FactWrite {
@@ -503,6 +507,11 @@ impl Owned {
         links.extend(linked.iter().cloned());
         self.staged = (staged, linked);
         Ok(())
+    }
+
+    pub(super) fn others(&self) -> Vec<&Bound> {
+        let removed = self.removed.iter().map(|(row, ..)| row);
+        self.rows.iter().chain(removed).collect()
     }
 
     pub(super) fn commit<H: CellHost + ?Sized>(
@@ -672,7 +681,7 @@ fn post(
 ) -> Option<JsonObject> {
     let lifecycles = policy.lifecycles.get(&child.key.object_type);
     for lifecycle in lifecycles.into_iter().flatten() {
-        let before = child.state.values.as_ref();
+        let before = child.state.carried();
         if let Some(state) = before.and_then(|before| before.get(&lifecycle.property))
             && !values.contains_key(&lifecycle.property)
         {
@@ -703,10 +712,10 @@ fn load<H: CellHost + ?Sized>(
             BindingMode::Produce
         },
         key,
-        state,
+        state: state.into(),
     };
     if child.state.exists() {
-        if let Err(refusal) = gate.check(&child.name, &child.key, child.state.values.as_ref()) {
+        if let Err(refusal) = gate.check(&child.name, &child.key, gate.judged(&child)) {
             deferred.get_or_insert(refusal);
         }
         snapshot.0.insert(

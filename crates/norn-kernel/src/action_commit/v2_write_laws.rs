@@ -2,7 +2,7 @@ use super::super::super::v2_commit::{LawObservation, WriteLaw};
 use super::super::super::v2_lcwa::{SliceClosure, evaluate_slice_closure};
 use super::{
     BTreeMap, BTreeSet, Bound, CellHost, Framed, ObjectTypeName, ReadPath, Refused, Rule,
-    SliceCoverage, TypeCatalog, Value, View, footprint, rule_refusal, unwired,
+    SliceCoverage, TypeCatalog, Value, View, law_flow, rule_refusal, unwired,
 };
 
 fn is_framed(framed: &Framed, row: &Bound, rule: &Rule) -> bool {
@@ -69,28 +69,14 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             let Some(after) = self.pending.get(&row.key) else {
                 continue;
             };
-            let before = row.state.values.clone().unwrap_or_default();
-            for (owner, payloads) in &self.policy.laws {
-                for payload in payloads {
-                    let program = &payload.program;
-                    let (mut paths, mut ignored) = (BTreeMap::new(), BTreeSet::new());
-                    footprint(&program.body, program, &mut paths, &mut ignored);
-                    let mut reached = false;
-                    for path in paths.keys().filter(|path| !path.hops.is_empty()) {
-                        let ty = self.hop_type(owner, path).ok_or_else(|| {
-                            unwired(&format!("law {} reads an undeclared link", payload.rule_id))
-                        })?;
-                        reached |= *ty == row.key.object_type
-                            && after.get(path.property.as_str())
-                                != before.get(path.property.as_str());
-                    }
-                    if reached {
-                        return Err(unwired(&format!(
-                            "law {} reads a changed {} property through a link",
-                            payload.rule_id,
-                            row.key.object_type.as_str()
-                        )));
-                    }
+            let before = row.state.carried();
+            for (property, law) in self.linked_fields(&row.key.object_type)? {
+                let before = before.and_then(|values| values.get(&property));
+                if after.get(&property) != before {
+                    return Err(unwired(&format!(
+                        "law {law} reads a changed {} property through a link",
+                        row.key.object_type.as_str()
+                    )));
                 }
             }
         }
@@ -159,15 +145,30 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         coverage
     }
 
-    fn hop_type<'p>(
-        &'p self,
-        owner: &'p ObjectTypeName,
-        path: &ReadPath,
-    ) -> Option<&'p ObjectTypeName> {
-        let mut at = owner;
-        for hop in &path.hops {
-            at = self.policy.links.get(&(at.clone(), hop.0.clone()))?;
+    pub(in crate::action_commit::v2_exec) fn linked_fields(
+        &self,
+        reached: &ObjectTypeName,
+    ) -> Result<BTreeMap<String, String>, Refused<H::Error>> {
+        let target = |from: &str, link: &str| {
+            let named = (ObjectTypeName(from.to_owned()), link.to_owned());
+            let target = self.policy.links.get(&named)?;
+            Some(target.as_str().to_owned())
+        };
+        let mut found = BTreeMap::new();
+        for (owner, payloads) in &self.policy.laws {
+            for law in payloads {
+                for (path, end) in law_flow::linked_reads(&law.program, owner.as_str(), &target) {
+                    let end = end.ok_or_else(|| {
+                        unwired(&format!("law {} reads an undeclared link", law.rule_id))
+                    })?;
+                    if end == reached.as_str() {
+                        found
+                            .entry(path.property.as_str().to_owned())
+                            .or_insert_with(|| law.rule_id.clone());
+                    }
+                }
+            }
         }
-        Some(at)
+        Ok(found)
     }
 }
