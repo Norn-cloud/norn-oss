@@ -1239,7 +1239,7 @@ mod confidential_outcome {
         let begin = "treasury.begin_count";
         let saves = [
             (begin, "treasury.shift_not_open"),
-            ("treasury.reconcile_count", "claims.already_consumed"),
+            ("treasury.reconcile_count", "ifc.uncleared"),
         ];
         norn_testkit::finite::check_property(saves, |(action, next)| {
             let asked = count_message(action, "one");
