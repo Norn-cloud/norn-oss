@@ -244,6 +244,9 @@ pub trait SqlEngine {
     fn checkpoint_key(&self) -> Option<crate::open_checkpoint::CheckpointKey> {
         None
     }
+    fn take_checked_history(&self) -> Option<crate::CheckedHistory> {
+        None
+    }
     fn payload_limit(&self) -> crate::PayloadLimit {
         crate::PayloadLimit::default()
     }
