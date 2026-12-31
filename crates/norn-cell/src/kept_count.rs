@@ -13,7 +13,9 @@ use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::marking_evidence::{EvidenceKey, Snapshot};
 use crate::open_checkpoint::{CheckpointKey, decode_hex_bytes};
-use crate::read::{HEADER_COLUMNS, HostReader, active_definition_version, marking_header};
+use crate::read::{
+    CurrentRecord, HEADER_COLUMNS, HostReader, active_definition_version, marking_header,
+};
 use crate::store::{CommitBatch, FactWriteRow};
 use crate::system::{FACT_VALUES, MARKING_SNAPSHOT, META, VERSIONS};
 use crate::write::Writer;
@@ -23,11 +25,12 @@ use norn_projections::sqlite_ddl::{
 };
 
 const COUNT_WINDOW: usize = 256;
+const COUNT_SLOTS: usize = COUNT_WINDOW.saturating_mul(16);
 const GROUPS_PER_TYPE: usize = 1_024;
 const SAVED_GROUPS: usize = 64;
 const SAVED_PER_COMMIT: usize = 32;
 const COUNT_AGAIN_MS: u64 = 86_400_000;
-const FORMAT: &str = "norn.kept.counts/2";
+const FORMAT: &str = "norn.kept.counts/3";
 const HEAD: &str = "count:head";
 const TYPE_PREFIX: &str = "count:type:";
 const EMPTY: &str = "count:empty";
@@ -50,6 +53,19 @@ type SavedRoot = (String, Option<u64>, Vec<(RecordGroup, u64)>);
 struct GroupedType {
     identity: BTreeSet<String>,
     declares_markings: bool,
+}
+
+struct Marked {
+    position: usize,
+    object_type: String,
+    scope: String,
+    version: i64,
+    header: Vec<SqlValue>,
+}
+
+enum Placed {
+    Known(Option<RecordGroup>),
+    Marked(Marked),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -113,7 +129,7 @@ pub(crate) enum KeptGroups {
 }
 
 enum Which<'a> {
-    After(&'a str),
+    After(&'a str, usize),
     These(&'a BTreeSet<String>),
 }
 
@@ -253,6 +269,26 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .collect()
     }
 
+    fn count_window(&self, root: &str) -> usize {
+        let model = self.model;
+        let widest = model
+            .object_types()
+            .map(|object| object.name.as_str())
+            .filter(|name| {
+                model.chain(name).is_ok_and(|chain| {
+                    crate::history_selection::storage_root(name, chain) == Some(root)
+                })
+            })
+            .filter_map(|name| model.query_contract(name).ok())
+            .map(|contract| contract.properties.len())
+            .max()
+            .unwrap_or_default();
+        COUNT_SLOTS
+            .checked_div(widest.saturating_add(1))
+            .unwrap_or(COUNT_WINDOW)
+            .clamp(1, COUNT_WINDOW)
+    }
+
     fn record_groups(&self, root: &str, which: &Which<'_>) -> Result<RecordGroups, CellError> {
         if crate::history_selection::storage_root(root, self.model.chain(root)?) != Some(root) {
             return Err(CellError::UnknownObjectType(root.to_owned()));
@@ -267,10 +303,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
         ]
         .map(|column| format!("o.{}", quote_identifier(column)));
         let (picked, chosen, limit) = match which {
-            Which::After(after) => (format!("{id} > ?3"), (*after).to_owned(), COUNT_WINDOW),
+            Which::After(after, window) => (format!("{id} > ?3"), (*after).to_owned(), *window),
             Which::These(ids) => (
                 format!("{id} IN (SELECT value FROM json_each(?3))"),
-                canonical_json(ids)?,
+                crate::read::batch_binding(ids)?,
                 ids.len(),
             ),
         };
@@ -294,31 +330,91 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )?;
         let mut types = GroupedTypes::new();
         let mut found = RecordGroups::with_capacity(rows.len());
+        let mut marked: Vec<Marked> = Vec::new();
         for row in rows.into_iter().map(SqlRow) {
             let id: String = row.get(0)?;
+            let position = found.len();
             if let Some((last, group)) = found.last_mut()
                 && *last == id
             {
                 *group = None;
+                let _repeated = marked.pop_if(|entry| entry.position.saturating_add(1) == position);
                 continue;
             }
-            let group = self.record_group(&id, &row, &mut types)?;
+            let group = match self.placed_record(&id, &row, position, &mut types)? {
+                Placed::Known(group) => group,
+                Placed::Marked(entry) => {
+                    marked.push(entry);
+                    None
+                }
+            };
             found.push((id, group));
         }
+        self.group_marked(marked, &types, &mut found)?;
         Ok(found)
     }
 
-    fn record_group(
+    fn group_marked(
+        &self,
+        marked: Vec<Marked>,
+        types: &GroupedTypes,
+        found: &mut [(String, Option<RecordGroup>)],
+    ) -> Result<(), CellError> {
+        let mut asked = Vec::with_capacity(marked.len());
+        let mut places = Vec::with_capacity(marked.len());
+        for entry in marked {
+            let (id, _) = found
+                .get(entry.position)
+                .ok_or(CellError::OutOfRange("marked record"))?;
+            asked.push(CurrentRecord {
+                object_type: entry.object_type.clone(),
+                id: id.clone(),
+                version: entry.version,
+                header: entry.header,
+            });
+            places.push((entry.position, entry.object_type, entry.scope));
+        }
+        let read = self.joined_current_markings(&asked)?;
+        for ((position, object_type, scope), markings) in places.into_iter().zip(read) {
+            let Some((stored, mut occurrence)) = markings else {
+                continue;
+            };
+            let Some(Some(known)) = types.get(&object_type) else {
+                continue;
+            };
+            let labels = known
+                .identity
+                .iter()
+                .map(|property| stored.of(property))
+                .collect::<Option<Vec<_>>>();
+            let Some(labels) = labels else {
+                continue;
+            };
+            occurrence.extend(labels.into_iter().flatten().cloned());
+            let (_, group) = found
+                .get_mut(position)
+                .ok_or(CellError::OutOfRange("marked record"))?;
+            *group = Some(RecordGroup {
+                object_type,
+                scope,
+                markings: occurrence,
+            });
+        }
+        Ok(())
+    }
+
+    fn placed_record(
         &self,
         id: &str,
         row: &SqlRow,
+        position: usize,
         types: &mut GroupedTypes,
-    ) -> Result<Option<RecordGroup>, CellError> {
+    ) -> Result<Placed, CellError> {
         let object_type: String = row.get(1)?;
         let scope: String = row.get(2)?;
         let version: i64 = row.get(3)?;
         if version <= 0 || row.get::<Option<i64>>(4)? != Some(version) {
-            return Ok(None);
+            return Ok(Placed::Known(None));
         }
         let known = match types.entry(object_type.clone()) {
             Entry::Occupied(known) => known.into_mut(),
@@ -335,7 +431,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             }
         };
         let Some(known) = known else {
-            return Ok(None);
+            return Ok(Placed::Known(None));
         };
         let requested = EvidenceKey {
             world: MAIN_WORLD,
@@ -343,35 +439,28 @@ impl<E: SqlEngine> HostReader<'_, E> {
             id,
             version,
         };
-        let unmarked = row
-            .0
-            .get(5..)
+        let header = row.0.get(5..);
+        let unmarked = header
             .filter(|_| !known.declares_markings)
             .and_then(marking_header)
             .filter(|(_, _, slots)| *slots == 0)
             .is_some_and(|(fact, marked, slots)| {
                 Snapshot::bind_snapshot(requested, fact, marked, slots).is_some()
             });
-        let markings = if unmarked {
-            BTreeSet::new()
-        } else {
-            let Some((stored, mut occurrence)) =
-                self.joined_markings(MAIN_WORLD, &object_type, id, None)?
-            else {
-                return Ok(None);
-            };
-            for property in &known.identity {
-                let Some(labels) = stored.of(property) else {
-                    return Ok(None);
-                };
-                occurrence.extend(labels.iter().cloned());
-            }
-            occurrence
-        };
-        Ok(Some(RecordGroup {
+        if unmarked {
+            return Ok(Placed::Known(Some(RecordGroup {
+                object_type,
+                scope,
+                markings: BTreeSet::new(),
+            })));
+        }
+        let header = header.unwrap_or_default().to_vec();
+        Ok(Placed::Marked(Marked {
+            position,
             object_type,
             scope,
-            markings,
+            version,
+            header,
         }))
     }
 }
@@ -758,7 +847,8 @@ impl<E: SqlEngine> HostStore<E> {
                 .remove(&name)
                 .unwrap_or_default();
             let mut walk = state.walk.take().unwrap_or_default();
-            let found = match reader.record_groups(&name, &Which::After(&walk.after)) {
+            let window = reader.count_window(&name);
+            let found = match reader.record_groups(&name, &Which::After(&walk.after, window)) {
                 Ok(found) => found,
                 Err(error) => {
                     self.report_ungrouped(&error);
@@ -770,7 +860,7 @@ impl<E: SqlEngine> HostStore<E> {
                     return Ok(Some(ProofStep::More));
                 }
             };
-            let ended = found.len() < COUNT_WINDOW;
+            let ended = found.len() < window;
             for (id, group) in found {
                 if !moved(&mut walk.groups, None, group.as_ref()) {
                     return Err(CellError::OutOfRange("record count"));

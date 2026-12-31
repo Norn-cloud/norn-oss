@@ -457,6 +457,12 @@ unit = "crates/norn-cell/src/history_selection.rs"
 law = "retention"
 guard = "crate::history_selection::storage_root"
 
+[mediation."crates/norn-cell/src/record_proof.rs::HostReader::with_hashes -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
 [mediation."crates/norn-cell/src/link_lineage.rs::HostReader::stores_link_markings -> query_optional"]
 layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
@@ -540,6 +546,12 @@ layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "classification-version"
 guard = "crate::marking_evidence::same_slot"
+
+[mediation."crates/norn-cell/src/read/late_markings.rs::HostReader::current_slots -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "classification-version"
+guard = "crate::marking_evidence::same_fact"
 
 [mediation."crates/norn-cell/src/read/holders.rs::HostReader::any_holding -> query"]
 layer = "durable"

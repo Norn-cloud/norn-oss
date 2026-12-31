@@ -1,12 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::batch::{RECORD_READ_BATCH, batch_binding};
-use super::objects::EffectiveMarkings;
+use super::batch::{
+    EVIDENCE_ROW_BYTES, RECORD_READ_BATCH, answered_prefix, bounded_binding,
+    evidence_budget_binding,
+};
+use super::objects::{EffectiveMarkings, SLOT_COLUMNS, marking_header};
 use super::saved_input::StoredMarkings;
 use super::{ClassifiedRecord, HostReader, to_u64};
-use crate::engine::{SqlEngine, SqlRow, params};
+use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
-use crate::marking_evidence::EvidenceKey;
+use crate::marking_evidence::{EvidenceKey, Snapshot};
 use crate::system::{
     MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT, MARKING_SUBJECT, MARKING_VERSION,
 };
@@ -20,6 +23,24 @@ pub(crate) struct SlotMarkings(EffectiveMarkings);
 impl SlotMarkings {
     pub(super) const fn new(markings: EffectiveMarkings) -> Self {
         Self(markings)
+    }
+}
+
+pub(crate) struct CurrentRecord {
+    pub(crate) object_type: String,
+    pub(crate) id: String,
+    pub(crate) version: i64,
+    pub(crate) header: Vec<SqlValue>,
+}
+
+impl CurrentRecord {
+    fn requested(&self) -> EvidenceKey<'_> {
+        EvidenceKey {
+            world: crate::MAIN_WORLD,
+            object_type: &self.object_type,
+            id: &self.id,
+            version: self.version,
+        }
     }
 }
 
@@ -61,6 +82,32 @@ fn hold(slots: &mut EffectiveMarkings, property: String, labels: Labels) {
     }
 }
 
+fn current_slots_sql() -> String {
+    let columns = SLOT_COLUMNS.into_iter().chain(["q.key"]);
+    let mut named = Vec::new();
+    let mut names = Vec::new();
+    let mut charge = vec![EVIDENCE_ROW_BYTES.to_string()];
+    for (index, column) in columns.enumerate() {
+        named.push(format!("{column} AS c{index}"));
+        names.push(format!("c{index}"));
+        charge.push(format!("COALESCE(octet_length({column}), 0)"));
+    }
+    format!(
+        r#"SELECT {} FROM (
+            SELECT {}, q.key AS position, SUM({}) OVER (ORDER BY q.key) AS used
+            FROM json_each(?2) AS q
+            LEFT JOIN "{MARKING_SUBJECT}" AS ms ON ms.world = ?1
+                AND ms.object_type = json_extract(q.value, '$[0]')
+                AND ms.id = json_extract(q.value, '$[1]')
+            LEFT JOIN "{MARKING_CURRENT}" AS m ON m.world = ?1
+                AND m.object_type = json_extract(q.value, '$[0]') AND m.subject = ms.subject
+        ) WHERE used <= ?3 ORDER BY position, c0"#,
+        names.join(", "),
+        named.join(", "),
+        charge.join(" + ")
+    )
+}
+
 impl<E: SqlEngine> HostReader<'_, E> {
     pub(crate) fn joined_markings(
         &self,
@@ -85,6 +132,145 @@ impl<E: SqlEngine> HostReader<'_, E> {
             self.join_declared(world, std::slice::from_mut(&mut row))?;
             Ok(Some((StoredMarkings::new(row.slots), row.whole)))
         })
+    }
+
+    pub(crate) fn joined_current_markings(
+        &self,
+        records: &[CurrentRecord],
+    ) -> Result<Vec<Option<(StoredMarkings, Labels)>>, CellError> {
+        self.conn.read_snapshot(|| {
+            self.check_live()?;
+            let mut read = Vec::with_capacity(records.len());
+            for chunk in records.chunks(RECORD_READ_BATCH) {
+                self.join_current_chunk(chunk, &mut read)?;
+            }
+            Ok(read)
+        })
+    }
+
+    fn join_current_chunk(
+        &self,
+        records: &[CurrentRecord],
+        read: &mut Vec<Option<(StoredMarkings, Labels)>>,
+    ) -> Result<(), CellError> {
+        let stored = self.current_slots(records)?;
+        let mut rows = Vec::with_capacity(records.len());
+        let mut answered = Vec::with_capacity(records.len());
+        for (record, markings) in records.iter().zip(stored) {
+            answered.push(markings.is_some());
+            if let Some((slots, whole)) = markings {
+                rows.push(Row {
+                    object_type: &record.object_type,
+                    id: &record.id,
+                    current: true,
+                    slots: slots.0,
+                    whole,
+                });
+            }
+        }
+        self.join_declared(crate::MAIN_WORLD, &mut rows)?;
+        let mut joined = rows.into_iter();
+        for answered in answered {
+            read.push(if answered {
+                let row = joined.next();
+                let row = row.ok_or(CellError::OutOfRange("joined marking rows"))?;
+                Some((StoredMarkings::new(row.slots), row.whole))
+            } else {
+                None
+            });
+        }
+        Ok(())
+    }
+
+    fn current_slots(
+        &self,
+        records: &[CurrentRecord],
+    ) -> Result<Vec<Option<(SlotMarkings, Labels)>>, CellError> {
+        let mut asked = Vec::with_capacity(records.len());
+        for (position, record) in records.iter().enumerate() {
+            if marking_header(&record.header).is_some_and(|(fact, _, _)| {
+                crate::marking_evidence::same_fact(record.requested(), fact)
+            }) {
+                asked.push((position, record));
+            }
+        }
+        let mut decoded = BTreeMap::new();
+        let mut rest = asked.as_slice();
+        while let Some((_, after)) = rest.split_first() {
+            let keys: Vec<_> = rest
+                .iter()
+                .map(|(_, record)| (&record.object_type, &record.id))
+                .collect();
+            let Some(binding) = bounded_binding(&keys)? else {
+                break;
+            };
+            let rows = self.conn.query(
+                &current_slots_sql(),
+                params![crate::MAIN_WORLD, binding, evidence_budget_binding()],
+            )?;
+            #[cfg(test)]
+            crate::test_door::note_statement(&rows);
+            let mut grouped = BTreeMap::<_, Vec<_>>::new();
+            for row in rows.into_iter().map(SqlRow) {
+                let position = to_u64(row.get(SLOT_COLUMNS.len())?, "current marking position")?;
+                let slots = grouped.entry(position).or_default();
+                if row.0.first() != Some(&SqlValue::Null) {
+                    slots.push(row);
+                }
+            }
+            let answered = answered_prefix(grouped, rest.len())?;
+            let unanswered = rest.get(answered.len()..).unwrap_or_default();
+            rest = if answered.is_empty() {
+                #[cfg(test)]
+                crate::test_door::note_budget_point_read();
+                after
+            } else {
+                for ((position, record), rows) in rest.iter().zip(answered) {
+                    decoded.insert(*position, self.decode_current_slots(record, rows)?);
+                }
+                unanswered
+            };
+        }
+        records
+            .iter()
+            .enumerate()
+            .map(|(position, record)| match decoded.remove(&position) {
+                Some(read) => Ok(read),
+                None => self.current_slots_alone(record),
+            })
+            .collect()
+    }
+
+    fn decode_current_slots(
+        &self,
+        record: &CurrentRecord,
+        rows: Vec<SqlRow>,
+    ) -> Result<Option<(SlotMarkings, Labels)>, CellError> {
+        let requested = record.requested();
+        let Some(snapshot) = marking_header(&record.header).and_then(|(fact, marked, slots)| {
+            Snapshot::bind_snapshot(requested, fact, marked, slots)
+        }) else {
+            return Ok(None);
+        };
+        self.decode_marking_slots_with_occurrence(requested, snapshot, rows.into_iter())
+    }
+
+    fn current_slots_alone(
+        &self,
+        record: &CurrentRecord,
+    ) -> Result<Option<(SlotMarkings, Labels)>, CellError> {
+        let requested = record.requested();
+        if marking_header(&record.header).is_some_and(|(fact, marked, slots)| {
+            Snapshot::bind_snapshot(requested, fact, marked, slots).is_none()
+        }) {
+            return Ok(None);
+        }
+        self.effective_and_occurrence_markings(
+            crate::MAIN_WORLD,
+            &record.object_type,
+            &record.id,
+            None,
+        )
     }
 
     pub(super) fn joined_records<'r>(
@@ -155,7 +341,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if withheld.is_empty() || !self.model.joins_markings() {
             return Ok(sure);
         }
-        let Some(withheld) = batch_binding(&withheld)? else {
+        let Some(withheld) = bounded_binding(&withheld)? else {
             return Ok(sure);
         };
         let ids: Vec<&str> = ids.iter().copied().collect();
@@ -176,7 +362,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         withheld: &str,
         released: &mut BTreeSet<String>,
     ) -> Result<(), CellError> {
-        let Some(binding) = batch_binding(&ids)? else {
+        let Some(binding) = bounded_binding(&ids)? else {
             if let [id] = ids {
                 released.insert((*id).to_owned());
                 return Ok(());
@@ -346,7 +532,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if asked.is_empty() {
             return Ok(());
         }
-        let Some(binding) = batch_binding(&asked)? else {
+        let Some(binding) = bounded_binding(&asked)? else {
             if rows.len() < 2 {
                 return Err(CellError::OutOfRange("released marking read"));
             }
