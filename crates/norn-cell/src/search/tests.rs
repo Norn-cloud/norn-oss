@@ -406,7 +406,7 @@ fn an_index_under_older_word_rules_answers_only_after_compaction() {
             let snapshot = SearchSnapshot::open(&store, manifest).await.unwrap();
             let visible = bind_segment_docs(0, &snapshot.live_documents(&store).await.unwrap());
             let found = store.query_hybrid(manifest, &visible, &query).await;
-            assert!(!found.unwrap().hits.is_empty());
+            assert_ne!(found.unwrap().hits, []);
         });
     });
 }
