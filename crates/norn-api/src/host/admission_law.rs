@@ -16,6 +16,7 @@ use crate::clock::ManualClock;
 use crate::policy::{LocalActor, with_actor};
 use crate::refusal::{Refusal, codes};
 use crate::scope::demo_scope;
+use crate::signed_in::SignedIn;
 
 const WORKER: &str = "yard.Worker";
 const NOW_MS: u64 = 1_781_568_000_000;
@@ -215,4 +216,81 @@ fn a_read_beside_a_save_lets_in_exactly_whom_the_save_side_lets_in(tc: hegel::Te
         .map_err(Into::into)
         .and_then(|folder| answers_during_a_save(folder.path(), &steps));
     assert!(told.is_ok(), "{told:?}");
+}
+
+fn signed_in(answer: Result<(), Refusal>) -> Outcome<bool> {
+    match answer {
+        Ok(()) => Ok(true),
+        Err(refusal) if refusal.code == codes::UNAUTHENTICATED => Ok(false),
+        Err(refusal) => Err(format!("{refusal:?}").into()),
+    }
+}
+
+fn answers_after_an_end(folder: &Path, steps: &[(u8, usize, u64)]) -> Outcome<()> {
+    let store = HostStore::open(&folder.join("cell.db"), model()?, StoreOptions::default())?;
+    let host = DevHost::from_store(store, demo_scope(), |command| command.payload.clone())
+        .map_err(|refusal| refusal.message)?;
+    let asks = |reads: &super::Reads<'_, NativeEngine>, who: usize, issued: u64| {
+        let person = PEOPLE.get(who).ok_or("nobody")?;
+        let sign_in = SignedIn::new(Some(LocalActor::new(*person, Vec::new())), issued);
+        signed_in(sign_in.ask(|_actor| reads.with_store(|_store| Ok(()))))
+    };
+    let mut epochs = [0_u64; 2];
+    let mut open = None;
+    for (kind, who, at) in steps.iter().copied().chain([(3, 0, 0), (3, 1, 0)]) {
+        let now = *epochs.get(who).ok_or("nobody")?;
+        match kind {
+            0 => {
+                let reads = host.reads();
+                reads
+                    .to_admit(|_store| Ok(()))
+                    .map_err(|refusal| refusal.message)?;
+                open = Some((reads, epochs));
+            }
+            1 => {
+                let person = PEOPLE.get(who).ok_or("nobody")?;
+                let ended = host
+                    .end_sign_ins((person, "operator", "left"), at)
+                    .map_err(|refusal| refusal.message)?;
+                *epochs.get_mut(who).ok_or("nobody")? = ended.revocation_epoch;
+            }
+            2 => {
+                let Some((reads, began)) = &open else {
+                    continue;
+                };
+                let before = *began.get(who).ok_or("nobody")?;
+                for issued in [before, now, now.saturating_add(1)] {
+                    let told = asks(reads, who, issued)?;
+                    if (issued <= before && told) || (issued > now && !told) {
+                        return Err(format!("an open read: {issued}, {before} to {now}").into());
+                    }
+                }
+            }
+            _ => {
+                for issued in [now, now.saturating_add(1)] {
+                    if asks(&host.reads(), who, issued)? != (issued > now) {
+                        return Err(format!("a new read: {issued}, ended through {now}").into());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(64))]
+fn an_open_read_never_brings_an_ended_sign_in_back(tc: hegel::TestCase) {
+    let steps = tc.draw(
+        hegel::generators::vecs(norn_testkit::hegel::tuples!(
+            crate::ints::<u8>(0, 3),
+            crate::ints::<usize>(0, 1),
+            crate::ints::<u64>(1, 200)
+        ))
+        .min_size(3)
+        .max_size(16),
+    );
+    let told = tempfile::tempdir()
+        .map_err(Into::into)
+        .and_then(|folder| answers_after_an_end(folder.path(), &steps));
+    assert!(told.is_ok(), "{steps:?}: {told:?}");
 }

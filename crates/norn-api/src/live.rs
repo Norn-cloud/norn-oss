@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use norn_cell::engine::SqlEngine;
@@ -14,11 +14,41 @@ use crate::route_table::{self, RouteEffect};
 use crate::runtime::{CellRuntime, HttpRequest, HttpResponse};
 use crate::uploads::sha256_hex;
 
+mod budget;
+mod budget_core;
 mod changes;
 mod doorway;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod frames_core;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod inbox;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod outbox;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod pack;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod room;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod sign_in;
+mod text;
 
-use changes::{Document, between, quoted};
+pub use budget::{HeldBudget, HeldUse};
+use budget::{Pinned, Shelf, hit};
+use budget_core::Ticket;
+use changes::{Document, quoted};
 pub use doorway::{Doorway, MAX_UNSIGNED};
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub use inbox::{Inbox, MAX_WAITING_MESSAGES};
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub use outbox::{Next, OUTBOX_BYTES, Outbox, Outlet};
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub use pack::Frame;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub use room::{LiveRoom, Moment, Opened, Pause, Renewal, Seats, Slice};
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub use sign_in::{Asserted, SignIn};
+use text::{Memory, Shared};
+pub use text::{Purpose, Text};
 
 pub const SUBSCRIBE_PATH: &str = "/v1/subscribe";
 pub const CHANGES_PROTOCOL: &str = "norn.live.v2";
@@ -30,21 +60,17 @@ pub const PULSE_MS: u64 = 10_000;
 pub const QUIET_MS: u64 = 15;
 pub const TOO_SLOW_MS: u64 = 60_000;
 pub const TOO_SLOW: (u16, &str) = (4408, "reader too slow");
+pub const SIGNED_OUT: (u16, &str) = (4401, "token expired");
 
-const COMPRESS_FROM: usize = 256;
 const MAX_PATH: usize = 512;
 const MAX_FIELDS: usize = 128;
 const SHARED_FOR_MS: u64 = 250;
 const MOVED_RETRIES: usize = 8;
 const MAX_SKIPPED_COMMITS: u64 = 8;
 const TELL_BEHIND_AFTER_MS: u64 = 1_000;
-const MAX_LINES: usize = 1_024;
 const MAX_HELD_ANSWERS: usize = 64;
 const MAX_LINE_BYTES: usize = 512 * 1_024;
-const MAX_HELD_BYTES: usize = 16 * 1_024 * 1_024;
-const HELD_STEP: usize = 2 * 1_024 * 1_024;
 const SHARED_OVERHEAD: usize = 2 * size_of::<usize>();
-const MAX_CACHED_CHANGES: usize = 4;
 const MAX_RECENT: usize = 512;
 const RECEIPTS_TOGETHER: u64 = 64;
 const MAX_WRITERS: usize = 4_096;
@@ -57,8 +83,44 @@ pub struct Question {
     pub pathname: String,
     pub query: String,
     pub fields: Option<BTreeSet<String>>,
-    pub actor: Option<LocalActor>,
-    pub scope: Arc<str>,
+    pub access: Arc<Access>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Access {
+    actor: Option<LocalActor>,
+    rules: Option<Rules>,
+    revocation_epoch: u64,
+    scope: String,
+}
+
+impl Access {
+    fn unchecked(actor: Option<LocalActor>) -> Arc<Self> {
+        Arc::new(Self {
+            actor,
+            rules: None,
+            revocation_epoch: 0,
+            scope: String::new(),
+        })
+    }
+
+    fn checked(actor: Option<LocalActor>, rules: Rules, revocation_epoch: u64) -> Arc<Self> {
+        let scope = short_digest(&format!("{actor:?}\n{rules:?}\n{revocation_epoch}"));
+        Arc::new(Self {
+            actor,
+            rules: Some(rules),
+            revocation_epoch,
+            scope,
+        })
+    }
+
+    fn is_under(&self, rules: &Rules) -> bool {
+        self.rules.as_ref() == Some(rules)
+    }
+
+    fn scope(&self) -> &str {
+        &self.scope
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,58 +173,14 @@ pub trait LiveCell {
 
     fn admits(&self, actor: Option<&LocalActor>) -> Result<(), Refusal>;
 
+    fn revocation_epoch(&self, person: &str) -> Option<u64>;
+    fn newest_end_of_sign_ins(&self) -> Option<u64>;
+
     fn position(&self) -> Position {
         Position {
             head: self.head(),
             rules: self.rules(),
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Text {
-    text: String,
-    unmarked: bool,
-}
-
-impl Text {
-    #[must_use]
-    pub const fn is_unmarked(&self) -> bool {
-        self.unmarked
-    }
-
-    #[must_use]
-    pub const fn may_be_compressed(&self) -> bool {
-        self.unmarked && self.text.len() >= COMPRESS_FROM
-    }
-}
-
-impl std::ops::Deref for Text {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.text
-    }
-}
-
-impl std::fmt::Display for Text {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.text)
-    }
-}
-
-impl From<String> for Text {
-    fn from(text: String) -> Self {
-        Self {
-            text,
-            unmarked: false,
-        }
-    }
-}
-
-impl From<Text> for String {
-    fn from(message: Text) -> Self {
-        message.text
     }
 }
 
@@ -174,8 +192,8 @@ pub enum Outgoing {
 }
 
 const EXPIRED: Outgoing = Outgoing::Close {
-    code: 4401,
-    reason: "token expired",
+    code: SIGNED_OUT.0,
+    reason: SIGNED_OUT.1,
 };
 
 const ACCESS_ENDED: (u16, &str) = (4401, "access ended");
@@ -208,12 +226,14 @@ fn closes(out: &[Outgoing]) -> bool {
 struct Answer {
     status: u16,
     ended: bool,
-    marked: bool,
     digest: String,
     keep: &'static str,
     at: u64,
-    body: Option<String>,
+    readable: bool,
+    tail: Arc<Shared>,
 }
+
+const BODY_KEY: &str = r#""body":"#;
 
 fn short_digest(text: &str) -> String {
     let full = sha256_hex(text.as_bytes());
@@ -221,7 +241,7 @@ fn short_digest(text: &str) -> String {
 }
 
 impl Answer {
-    fn new(reply: Reply, question: &Question, at: u64) -> Self {
+    fn new(reply: Reply, question: &Question, (at, memory): (u64, &Memory)) -> Self {
         let ended = reply.refuses(403, codes::NO_ACTIVE_ACCESS);
         let Reply {
             status,
@@ -236,7 +256,6 @@ impl Answer {
             body.clear();
             document.write(&mut body);
         }
-        body.shrink_to_fit();
         let readable = document.is_some() || serde_json::from_str::<&RawValue>(&body).is_ok();
         let records = question.pathname.starts_with("/v1/objects/");
         let restricted = document.is_none_or(|document| document.holds_restricted_values());
@@ -246,55 +265,71 @@ impl Answer {
             200 => "memory",
             _ => "none",
         };
-        let scope = &question.scope;
+        let scope = question.access.scope();
+        let digest = short_digest(&format!("{scope}\n{status}\n{body}"));
+        let shown = if readable { body.as_str() } else { "null" };
+        let tail = memory.share(format!("{BODY_KEY}{shown}}}"), marked);
         Self {
             status,
             ended,
-            marked,
-            digest: short_digest(&format!("{scope}\n{status}\n{body}")),
+            digest,
             keep,
             at,
-            body: readable.then_some(body),
+            readable,
+            tail,
         }
     }
 
     fn size(&self) -> usize {
-        self.body
-            .as_ref()
-            .map_or(0, String::capacity)
+        self.tail
+            .size()
             .saturating_add(self.digest.capacity())
             .saturating_add(size_of::<Self>())
             .saturating_add(SHARED_OVERHEAD)
     }
 
-    fn snapshot(&self, id: &str, changes: bool) -> String {
+    fn body(&self) -> Option<&str> {
+        let text = self.tail.text().strip_prefix(BODY_KEY)?;
+        text.strip_suffix('}').filter(|_| self.readable)
+    }
+
+    fn snapshot(&self, id: &str, changes: bool) -> Text {
         let Self {
             status,
             digest,
             keep,
             at,
-            body,
             ..
         } = self;
         let id = quoted(id);
-        let body = body.as_deref().unwrap_or("null");
         let version = if changes {
             format!(r#""at":{at},"keep":"{keep}","#)
         } else {
             String::new()
         };
-        format!(
-            r#"{{"type":"snapshot","id":{id},"status":{status},"digest":"{digest}",{version}"body":{body}}}"#
-        )
+        let head = format!(
+            r#"{{"type":"snapshot","id":{id},"status":{status},"digest":"{digest}",{version}"#
+        );
+        Text::data(head, Some(Arc::clone(&self.tail)))
     }
 
-    fn change(&self, id: &str, from: &str, ops: &str) -> String {
+    fn unchanged(&self, id: &str) -> Text {
+        let mut text = self.change_head(id, &self.digest);
+        text.push_str(r#""ops":[]}"#);
+        Text::data(text, None)
+    }
+
+    fn change(&self, id: &str, from: &str, ops: Arc<Shared>) -> Text {
+        Text::data(self.change_head(id, from), Some(ops))
+    }
+
+    fn change_head(&self, id: &str, from: &str) -> String {
         let Self {
             digest, keep, at, ..
         } = self;
         let id = quoted(id);
         format!(
-            r#"{{"type":"change","id":{id},"from":"{from}","digest":"{digest}","at":{at},"keep":"{keep}","ops":{ops}}}"#
+            r#"{{"type":"change","id":{id},"from":"{from}","digest":"{digest}","at":{at},"keep":"{keep}","#
         )
     }
 }
@@ -304,22 +339,6 @@ struct Read {
     epoch: u64,
     seq: u64,
     at: u64,
-}
-
-struct Difference {
-    from: String,
-    to: String,
-    ops: Option<Arc<str>>,
-}
-
-impl Difference {
-    fn size(&self) -> usize {
-        self.ops
-            .as_ref()
-            .map_or(0, |ops| ops.len().saturating_add(SHARED_OVERHEAD))
-            .saturating_add(self.from.capacity())
-            .saturating_add(self.to.capacity())
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -334,38 +353,44 @@ enum Ask {
     WhenDue,
 }
 
-#[derive(Default)]
 struct Held {
+    asked: usize,
     read: Option<Read>,
     missed: Option<Missed>,
     answers: VecDeque<Arc<Answer>>,
-    differences: VecDeque<Difference>,
 }
 
 impl Held {
+    fn of(question: &Question) -> Self {
+        let fields = question.fields.iter().flatten().map(String::capacity);
+        let asked = question
+            .pathname
+            .capacity()
+            .saturating_add(question.query.capacity());
+        Self {
+            asked: fields.fold(asked, usize::saturating_add),
+            read: None,
+            missed: None,
+            answers: VecDeque::new(),
+        }
+    }
+
     fn size(&self) -> usize {
         let answers: usize = self.answers.iter().map(|answer| answer.size()).sum();
-        let differences: usize = self.differences.iter().map(Difference::size).sum();
         let places = self
             .answers
             .capacity()
-            .saturating_mul(size_of::<Arc<Answer>>())
-            .saturating_add(
-                self.differences
-                    .capacity()
-                    .saturating_mul(size_of::<Difference>()),
-            );
+            .saturating_mul(size_of::<Arc<Answer>>());
         size_of::<Line>()
+            .saturating_add(self.asked)
             .saturating_add(SHARED_OVERHEAD)
             .saturating_add(answers)
-            .saturating_add(differences)
             .saturating_add(places)
     }
 
     fn keep_latest(&mut self) {
         let latest = self.answers.pop_back();
         self.answers = latest.into_iter().collect();
-        self.differences = VecDeque::new();
     }
 
     fn keep(&mut self, answer: &Arc<Answer>) {
@@ -380,12 +405,23 @@ impl Held {
 
 struct Line {
     question: Question,
+    ticket: Option<Ticket>,
     used: AtomicU64,
-    bytes: AtomicUsize,
+    hits: AtomicU8,
     held: Mutex<Held>,
 }
 
 impl Line {
+    const fn new(question: Question, held: Held, ticket: Option<Ticket>, now: u64) -> Self {
+        Self {
+            question,
+            ticket,
+            used: AtomicU64::new(now),
+            hits: AtomicU8::new(0),
+            held: Mutex::new(held),
+        }
+    }
+
     fn held(&self) -> MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -395,94 +431,18 @@ impl Line {
             .answers
             .iter()
             .filter(|answer| answer.digest == digest)
-            .max_by_key(|answer| answer.marked)
+            .max_by_key(|answer| answer.tail.is_marked())
             .map(Arc::clone)
     }
 }
 
 impl LiveReads {
-    fn difference(&self, line: &Line, from: &Answer, to: &Answer) -> Option<Arc<str>> {
+    fn difference(&self, from: &Answer, to: &Answer) -> Option<Arc<Shared>> {
         if from.status != 200 || to.status != 200 {
             return None;
         }
-        let mut held = line.held();
-        if let Some(known) = held
-            .differences
-            .iter()
-            .find(|known| known.from == from.digest && known.to == to.digest)
-        {
-            return known.ops.as_ref().map(Arc::clone);
-        }
-        let ops = from
-            .body
-            .as_deref()
-            .zip(to.body.as_deref())
-            .and_then(|(before, after)| between(before, after))
-            .map(Arc::from);
-        if held.differences.len() >= MAX_CACHED_CHANGES {
-            held.differences.pop_front();
-        }
-        held.differences.push_back(Difference {
-            from: from.digest.clone(),
-            to: to.digest.clone(),
-            ops: ops.as_ref().map(Arc::clone),
-        });
-        self.weigh(line, &held);
-        ops
-    }
-
-    fn weigh(&self, line: &Line, held: &Held) {
-        let now = held.size();
-        self.bytes.fetch_add(now, Ordering::AcqRel);
-        let before = line.bytes.swap(now, Ordering::AcqRel);
-        self.bytes.fetch_sub(before, Ordering::AcqRel);
-    }
-
-    fn over_limit(&self) -> bool {
-        self.bytes.load(Ordering::Acquire) > MAX_HELD_BYTES
-    }
-
-    fn drop_unused(&self, lines: &mut Vec<Arc<Line>>) -> bool {
-        let oldest = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| Arc::strong_count(line) == 1)
-            .min_by_key(|(_, line)| line.used.load(Ordering::Acquire))
-            .map(|(index, _)| index);
-        let Some(oldest) = oldest else {
-            return false;
-        };
-        let dropped = lines.swap_remove(oldest);
-        self.bytes
-            .fetch_sub(dropped.bytes.load(Ordering::Acquire), Ordering::AcqRel);
-        true
-    }
-
-    fn stay_within_limit(&self) {
-        let trimmed = self.trimmed.load(Ordering::Acquire);
-        if !self.over_limit()
-            || self.bytes.load(Ordering::Acquire) <= trimmed.saturating_add(HELD_STEP)
-        {
-            return;
-        }
-        let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
-        while self.over_limit() && self.drop_unused(&mut lines) {}
-        let mut oldest_first = lines.iter().collect::<Vec<_>>();
-        oldest_first.sort_by_cached_key(|line| line.used.load(Ordering::Acquire));
-        for line in oldest_first {
-            if !self.over_limit() {
-                break;
-            }
-            if let Ok(mut held) = line.held.try_lock() {
-                held.keep_latest();
-                self.weigh(line, &held);
-            }
-        }
-        let left = self.bytes.load(Ordering::Acquire);
-        self.trimmed.store(
-            if left > MAX_HELD_BYTES { left } else { 0 },
-            Ordering::Release,
-        );
+        let (before, after) = from.body().zip(to.body())?;
+        self.shelf.change((&from.tail, before), (&to.tail, after))
     }
 }
 
@@ -524,18 +484,37 @@ impl Writers {
     }
 }
 
-#[derive(Default)]
 pub struct LiveReads {
     epoch: AtomicU64,
-    lines: Mutex<Vec<Arc<Line>>>,
-    bytes: AtomicUsize,
-    trimmed: AtomicUsize,
+    shelf: Arc<Shelf>,
     recent: Mutex<Recent>,
     turn: Mutex<()>,
     writers: Mutex<Writers>,
 }
 
+impl Default for LiveReads {
+    fn default() -> Self {
+        Self::within(HeldBudget::of_process())
+    }
+}
+
 impl LiveReads {
+    #[must_use]
+    pub fn within(budget: Arc<HeldBudget>) -> Self {
+        Self {
+            epoch: AtomicU64::default(),
+            shelf: Shelf::new(budget),
+            recent: Mutex::default(),
+            turn: Mutex::default(),
+            writers: Mutex::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn held_bytes(&self) -> usize {
+        self.shelf.held_bytes()
+    }
+
     pub fn committed_since(
         &self,
         before: &Position,
@@ -551,12 +530,17 @@ impl LiveReads {
     }
 
     pub fn committed(&self, cell: &dyn LiveCell, writer: Option<&str>) {
+        self.committed_together(cell, &[(writer, cell.head())]);
+    }
+
+    pub fn committed_together(&self, cell: &dyn LiveCell, writes: &[(Option<&str>, u64)]) {
         let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         let head = cell.head();
-        self.writers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .wrote(writer, if head == 0 { UNREAD } else { head });
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        for (writer, seq) in writes {
+            writers.wrote(*writer, if *seq == 0 { UNREAD } else { *seq });
+        }
+        drop(writers);
         if recent.to == 0 {
             recent.from = head.saturating_sub(1);
             recent.to = recent.from;
@@ -619,30 +603,17 @@ impl LiveReads {
         self.epoch.load(Ordering::Acquire)
     }
 
-    fn line(&self, question: Question, now: u64) -> Arc<Line> {
-        let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(known) = lines.iter().find(|line| line.question == question) {
-            known.used.store(now, Ordering::Release);
-            return Arc::clone(known);
-        }
-        while lines.len() >= MAX_LINES && self.drop_unused(&mut lines) {}
-        let line = Arc::new(Line {
-            question,
-            used: AtomicU64::new(now),
-            bytes: AtomicUsize::new(0),
-            held: Mutex::default(),
-        });
-        lines.push(Arc::clone(&line));
-        line
+    fn line(&self, question: Question, now: u64) -> Pinned {
+        self.shelf.line(question, now)
     }
 
-    fn answer(&self, line: &Line, cell: &dyn LiveCell, ask: Ask) -> Option<(Arc<Answer>, u64)> {
+    fn answer(&self, line: &Line, cell: &dyn LiveCell, ask: Ask) -> Option<(Arc<Answer>, Read)> {
         let answer = self.read(line, cell, ask);
-        self.stay_within_limit();
+        self.shelf.budget().stay_within();
         answer
     }
 
-    fn read(&self, line: &Line, cell: &dyn LiveCell, ask: Ask) -> Option<(Arc<Answer>, u64)> {
+    fn read(&self, line: &Line, cell: &dyn LiveCell, ask: Ask) -> Option<(Arc<Answer>, Read)> {
         let mut held = line.held();
         let now = cell.now_ms();
         if let Some(read) = held.read
@@ -651,7 +622,8 @@ impl LiveReads {
             && now.saturating_sub(read.at) < SHARED_FOR_MS
             && let Some(latest) = held.answers.back()
         {
-            return Some((Arc::clone(latest), read.seq));
+            hit(&line.hits);
+            return Some((Arc::clone(latest), read));
         }
         if ask == Ask::WhenDue && held.missed.is_some_and(|missed| self.epoch() < missed.next) {
             return None;
@@ -676,23 +648,28 @@ impl LiveReads {
                 });
                 return None;
             }
-            let answer = Arc::new(Answer::new(reply, &line.question, now));
+            let answer = Arc::new(Answer::new(
+                reply,
+                &line.question,
+                (now, self.shelf.memory()),
+            ));
             held.missed = None;
-            held.read = Some(Read {
+            let read = Read {
                 epoch,
                 seq,
                 at: now,
-            });
+            };
+            held.read = Some(read);
             line.used.store(now, Ordering::Release);
             if let Some(latest) = held.answers.back()
                 && latest.digest == answer.digest
-                && latest.marked == answer.marked
+                && latest.tail.is_marked() == answer.tail.is_marked()
             {
-                return Some((Arc::clone(latest), seq));
+                return Some((Arc::clone(latest), read));
             }
             held.keep(&answer);
-            self.weigh(line, &held);
-            return Some((answer, seq));
+            self.shelf.weigh(line, &held);
+            return Some((answer, read));
         }
     }
 }
@@ -700,6 +677,14 @@ impl LiveReads {
 impl<E: SqlEngine> LiveCell for CellRuntime<E> {
     fn admits(&self, actor: Option<&LocalActor>) -> Result<(), Refusal> {
         with_actor(actor, || self.host().admit_request())
+    }
+
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.host().revocation_epoch(person).ok()
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.host().newest_end_of_sign_ins().ok()
     }
 
     fn now_ms(&self) -> u64 {
@@ -769,7 +754,7 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
             body: String::new(),
         };
         let (HttpResponse { status, body, .. }, marked) =
-            noting_marked_records(|| self.dispatch(&request, question.actor.as_ref()));
+            noting_marked_records(|| self.dispatch(&request, question.actor()));
         Reply {
             status,
             body,
@@ -785,26 +770,32 @@ struct Behind {
 }
 
 struct Subscription {
-    line: Arc<Line>,
     sent: Option<Arc<Answer>>,
     seen: u64,
     covers: Option<u64>,
+    read_at: u64,
     behind: Option<Behind>,
+    line: Pinned,
 }
 
 pub struct LiveSession {
     changes: bool,
-    actor: Option<LocalActor>,
-    rules: Option<Rules>,
-    scope: Arc<str>,
+    access: Arc<Access>,
     glanced: Glance,
     unconfirmed: usize,
     asked: bool,
     due: VecDeque<String>,
+    pulsing: Option<u64>,
+    authority: u64,
     subscriptions: BTreeMap<String, Subscription>,
 }
 
 impl Question {
+    #[must_use]
+    pub fn actor(&self) -> Option<&LocalActor> {
+        self.access.actor.as_ref()
+    }
+
     fn reads_records(&self) -> bool {
         self.pathname
             .strip_prefix("/v1/objects/")
@@ -838,11 +829,8 @@ struct Subscribe {
 }
 
 fn refused(id: Option<&str>, code: &str, message: &str) -> Vec<Outgoing> {
-    vec![Outgoing::Message(
-        json!({ "type": "refused", "id": id, "code": code, "message": message })
-            .to_string()
-            .into(),
-    )]
+    let refused = json!({ "type": "refused", "id": id, "code": code, "message": message });
+    vec![Outgoing::Message(Text::notice(refused.to_string()))]
 }
 
 fn valid_id(id: &str) -> bool {
@@ -877,22 +865,40 @@ impl LiveSession {
         cell: &dyn LiveCell,
     ) -> Result<Self, Refusal> {
         cell.admits(actor.as_ref())?;
-        Ok(Self {
+        Ok(Self::opening(protocol, actor))
+    }
+
+    #[must_use]
+    pub fn opening(protocol: Option<&str>, actor: Option<LocalActor>) -> Self {
+        Self {
             changes: protocol == Some(CHANGES_PROTOCOL),
-            actor,
-            rules: None,
-            scope: Arc::from(""),
+            access: Access::unchecked(actor),
             glanced: Glance::default(),
             unconfirmed: 0,
             asked: false,
             due: VecDeque::new(),
+            pulsing: None,
+            authority: 0,
             subscriptions: BTreeMap::new(),
-        })
+        }
+    }
+
+    #[must_use]
+    pub const fn authority(&self) -> u64 {
+        self.authority
+    }
+
+    #[must_use]
+    pub const fn speaks_changes(&self) -> bool {
+        self.changes
     }
 
     #[must_use]
     pub fn person(&self) -> Option<&str> {
-        self.actor.as_ref().map(|actor| actor.user_id.as_str())
+        self.access
+            .actor
+            .as_ref()
+            .map(|actor| actor.user_id.as_str())
     }
 
     #[must_use]
@@ -928,8 +934,8 @@ impl LiveSession {
                 reason: "not JSON",
             }];
         };
-        let mut out = if self.rules.as_ref() == Some(&cell.rules()) {
-            turned_away(cell, self.actor.as_ref()).unwrap_or_default()
+        let mut out = if self.access.is_under(&cell.rules()) {
+            turned_away(cell, self.access.actor.as_ref()).unwrap_or_default()
         } else {
             self.refresh(reads, cell)
         };
@@ -948,25 +954,31 @@ impl LiveSession {
         rules: Rules,
     ) -> Vec<Outgoing> {
         if let Some(closing) = turned_away(cell, actor.as_ref()) {
-            self.actor = actor;
-            self.rules = None;
+            self.access = Access::unchecked(actor);
             return closing;
         }
-        self.scope = Arc::from(short_digest(&format!("{actor:?}\n{rules:?}")));
-        self.actor = actor;
+        let ended = actor
+            .as_ref()
+            .map_or(Some(0), |actor| cell.revocation_epoch(&actor.user_id));
+        let Some(ended) = ended else {
+            self.access = Access::unchecked(actor);
+            let (code, reason) = ACCESS_UNKNOWN;
+            return vec![Outgoing::Close { code, reason }];
+        };
+        self.authority = self.authority.saturating_add(1);
+        let model = rules.model;
+        self.access = Access::checked(actor, rules, ended);
         for subscription in self.subscriptions.values_mut() {
             let question = Question {
-                actor: self.actor.clone(),
-                scope: Arc::clone(&self.scope),
+                access: Arc::clone(&self.access),
                 ..subscription.line.question.clone()
             };
             subscription.line = reads.line(question, cell.now_ms());
             subscription.sent = None;
         }
-        let access = json!({ "type": "access", "scope": &*self.scope, "model": rules.model });
-        self.rules = Some(rules);
+        let access = json!({ "type": "access", "scope": self.access.scope(), "model": model });
         if self.changes {
-            vec![Outgoing::Message(access.to_string().into())]
+            vec![Outgoing::Message(Text::data(access.to_string(), None))]
         } else {
             Vec::new()
         }
@@ -981,7 +993,7 @@ impl LiveSession {
         let kind = message.get("type").and_then(Value::as_str);
         if self.changes && kind == Some("confirmed") {
             self.asked = false;
-            let ask = self.sent(0).map(|ask| Text::from(ask.to_owned()));
+            let ask = self.sent(0).map(|ask| Text::notice(ask.to_owned()));
             return ask.map(Outgoing::Message).into_iter().collect();
         }
         let Some(id) = message
@@ -1030,16 +1042,13 @@ impl LiveSession {
     }
 
     fn catch_up(&mut self, reads: &LiveReads, cell: &dyn LiveCell, id: &str) -> Vec<Outgoing> {
-        let own = reads.last_write_of(self.actor.as_ref(), cell);
-        let mut out = self.refresh_where(reads, cell, |held| held.covers < Some(own));
+        let own = reads.last_write_of(self.access.actor.as_ref(), cell);
+        let unseen = |held: &Subscription| held.covers < Some(own) || held.sent.is_none();
+        let mut out = self.refresh_where(reads, cell, unseen);
         if closes(&out) {
             return out;
         }
-        if self
-            .subscriptions
-            .values()
-            .any(|held| held.covers < Some(own))
-        {
+        if self.subscriptions.values().any(unseen) {
             out.extend(refused(
                 Some(id),
                 "live.still_moving",
@@ -1047,10 +1056,7 @@ impl LiveSession {
             ));
             return out;
         }
-        let id = quoted(id);
-        out.push(Outgoing::Message(
-            format!(r#"{{"type":"caughtUp","id":{id}}}"#).into(),
-        ));
+        out.push(Outgoing::Message(Text::caught_up(id)));
         out
     }
 
@@ -1090,8 +1096,7 @@ impl LiveSession {
             pathname,
             query,
             fields: request.fields.filter(|_| self.changes),
-            actor: self.actor.clone(),
-            scope: Arc::clone(&self.scope),
+            access: Arc::clone(&self.access),
         };
         let seen = reads.epoch();
         let line = reads.line(question, cell.now_ms());
@@ -1106,6 +1111,7 @@ impl LiveSession {
             sent,
             seen,
             covers: None,
+            read_at: 0,
             behind: None,
         };
         let resumed = subscription.sent.is_some();
@@ -1115,9 +1121,7 @@ impl LiveSession {
             && out.is_empty()
             && let Some(held) = &subscription.sent
         {
-            out.push(Outgoing::Message(
-                held.change(&id, &held.digest, "[]").into(),
-            ));
+            out.push(Outgoing::Message(held.unchanged(&id)));
         }
         self.subscriptions.insert(id, subscription);
         out
@@ -1130,14 +1134,15 @@ impl LiveSession {
         subscription: &mut Subscription,
         ask: Ask,
     ) -> Vec<Outgoing> {
-        let Some((answer, covers)) = reads.answer(&subscription.line, cell, ask) else {
+        let Some((answer, read)) = reads.answer(&subscription.line, cell, ask) else {
             subscription.behind.get_or_insert_with(|| Behind {
                 since: cell.now_ms(),
                 told: false,
             });
             return Vec::new();
         };
-        subscription.covers = Some(covers);
+        subscription.covers = Some(read.seq);
+        subscription.read_at = read.at;
         let told = subscription.behind.take().is_some_and(|behind| behind.told);
         if answer.status == 401 {
             return vec![EXPIRED];
@@ -1151,18 +1156,16 @@ impl LiveSession {
                 if !told && (!self.changes || held.keep == answer.keep) {
                     return Vec::new();
                 }
-                Some(answer.change(id, &held.digest, "[]"))
+                Some(answer.unchanged(id))
             }
             Some(held) if self.changes => reads
-                .difference(&subscription.line, held, &answer)
-                .map(|ops| answer.change(id, &held.digest, &ops)),
+                .difference(held, &answer)
+                .map(|ops| answer.change(id, &held.digest, ops)),
             Some(_) | None => None,
         };
-        let marked = answer.marked || (ops.is_some() && sent.is_some_and(|held| held.marked));
-        vec![Outgoing::Message(Text {
-            text: ops.unwrap_or_else(|| answer.snapshot(id, self.changes)),
-            unmarked: !marked,
-        })]
+        vec![Outgoing::Message(
+            ops.unwrap_or_else(|| answer.snapshot(id, self.changes)),
+        )]
     }
 
     pub fn begin_likely(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
@@ -1187,36 +1190,76 @@ impl LiveSession {
             .chain(others)
             .map(|(id, _)| id.clone())
             .collect();
+        self.pulsing = None;
         let mut out = rebound.unwrap_or_default();
-        if closes(&out) {
-            self.due.clear();
-        } else if self.due.is_empty() {
-            self.tell_behind(cell, false, &mut out);
-        }
+        self.finish_round(cell, &mut out);
         out
     }
 
-    pub fn next_likely(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Option<Vec<Outgoing>> {
-        let (id, mut subscription) = loop {
-            let id = self.due.pop_front()?;
-            if let Some(found) = self.subscriptions.remove_entry(&id) {
-                break found;
-            }
+    pub fn begin_pulse(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
+        self.pulsing = Some(cell.now_ms());
+        (self.glanced, _) = reads.written_after(self.glanced);
+        let mut out = self.follow_rules(reads, cell).unwrap_or_default();
+        let waiting = std::mem::take(&mut self.due);
+        let held = |id: &String| self.subscriptions.contains_key(id);
+        let waiting = waiting.into_iter().filter(held).collect::<VecDeque<_>>();
+        let others = self.subscriptions.keys();
+        let others = others.filter(|id| !waiting.contains(id)).cloned();
+        let others = others.collect::<Vec<_>>();
+        self.due = waiting.into_iter().chain(others).collect();
+        self.finish_round(cell, &mut out);
+        out
+    }
+
+    fn finish_round(&mut self, cell: &dyn LiveCell, out: &mut Vec<Outgoing>) {
+        if closes(out) {
+            self.due.clear();
+        }
+        if !self.due.is_empty() {
+            return;
+        }
+        let pulsing = self.pulsing.take();
+        self.tell_behind(cell, pulsing.is_some(), out);
+        if let Some(at) = pulsing
+            && self.changes
+            && !self.behind()
+            && !closes(out)
+        {
+            let read_at = self.subscriptions.values().map(|held| held.read_at);
+            let at = read_at.fold(at, u64::min);
+            let current = format!(r#"{{"type":"current","at":{at}}}"#);
+            out.push(Outgoing::Message(Text::data(current, None)));
+        }
+    }
+
+    pub fn next_due(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Option<Vec<Outgoing>> {
+        let mut found = None;
+        while found.is_none()
+            && let Some(id) = self.due.pop_front()
+        {
+            found = self.subscriptions.remove_entry(&id);
+        }
+        let Some((id, mut subscription)) = found else {
+            self.pulsing?;
+            let mut out = Vec::new();
+            self.finish_round(cell, &mut out);
+            return Some(out);
         };
         subscription.seen = reads.epoch();
-        let mut out = self.update((reads, cell), &id, &mut subscription, Ask::WhenDue);
+        let ask = if self.pulsing.is_some() {
+            Ask::Now
+        } else {
+            Ask::WhenDue
+        };
+        let mut out = self.update((reads, cell), &id, &mut subscription, ask);
         self.subscriptions.insert(id, subscription);
-        if closes(&out) {
-            self.due.clear();
-        } else if self.due.is_empty() {
-            self.tell_behind(cell, false, &mut out);
-        }
+        self.finish_round(cell, &mut out);
         Some(out)
     }
 
     pub fn refresh_likely(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
         let mut out = self.begin_likely(reads, cell);
-        while let Some(next) = self.next_likely(reads, cell) {
+        while let Some(next) = self.next_due(reads, cell) {
             out.extend(next);
         }
         out
@@ -1224,10 +1267,10 @@ impl LiveSession {
 
     fn follow_rules(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Option<Vec<Outgoing>> {
         let rules = cell.rules();
-        if self.rules.as_ref() == Some(&rules) {
-            return turned_away(cell, self.actor.as_ref());
+        if self.access.is_under(&rules) {
+            return turned_away(cell, self.access.actor.as_ref());
         }
-        let actor = self.actor.clone();
+        let actor = self.access.actor.clone();
         Some(self.rebind(reads, cell, actor, rules))
     }
 
@@ -1259,9 +1302,8 @@ impl LiveSession {
             if again || (long && !behind.told) {
                 behind.told = true;
                 let (id, since) = (quoted(id), behind.since);
-                out.push(Outgoing::Message(
-                    format!(r#"{{"type":"behind","id":{id},"since":{since}}}"#).into(),
-                ));
+                let behind = format!(r#"{{"type":"behind","id":{id},"since":{since}}}"#);
+                out.push(Outgoing::Message(Text::data(behind, None)));
             }
         }
     }
@@ -1312,7 +1354,7 @@ impl LiveSession {
     }
 
     pub fn refresh_oldest(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
-        if self.rules.as_ref() != Some(&cell.rules()) {
+        if !self.access.is_under(&cell.rules()) {
             return self.refresh(reads, cell);
         }
         let turn = match reads.turn.try_lock() {
@@ -1341,15 +1383,23 @@ impl LiveSession {
     }
 
     pub fn pulse(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
-        let at = cell.now_ms();
-        let mut out = self.update_where((reads, cell), Ask::Now, |_| true);
-        self.tell_behind(cell, true, &mut out);
-        if self.changes && !self.behind() && !closes(&out) {
-            out.push(Outgoing::Message(
-                format!(r#"{{"type":"current","at":{at}}}"#).into(),
-            ));
+        let mut out = self.begin_pulse(reads, cell);
+        while let Some(next) = self.next_due(reads, cell) {
+            out.extend(next);
         }
         out
+    }
+
+    pub fn become_actor(
+        &mut self,
+        reads: &LiveReads,
+        cell: &dyn LiveCell,
+        actor: Option<LocalActor>,
+    ) -> Vec<Outgoing> {
+        if self.access.actor == actor && self.access.rules.is_some() {
+            return Vec::new();
+        }
+        self.rebind(reads, cell, actor, cell.rules())
     }
 
     pub fn renew(
@@ -1369,14 +1419,11 @@ impl LiveSession {
         cell: &dyn LiveCell,
         actor: Option<LocalActor>,
     ) -> Vec<Outgoing> {
-        if self.actor == actor && self.rules.is_some() {
-            return Vec::new();
+        let before = self.authority;
+        let mut out = self.become_actor(reads, cell, actor);
+        if self.authority != before {
+            out.extend(self.refresh(reads, cell));
         }
-        let mut out = self.rebind(reads, cell, actor, cell.rules());
-        if closes(&out) {
-            return out;
-        }
-        out.extend(self.refresh(reads, cell));
         out
     }
 }

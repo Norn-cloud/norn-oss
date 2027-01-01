@@ -19,33 +19,51 @@ use norn_api::live::{
 use norn_api::refusal::{Refusal, codes};
 use serde_json::{Value, json};
 
-const PEOPLE: [&str; 3] = ["ana", "ben", "cara"];
+pub(crate) const PEOPLE: [&str; 3] = ["ana", "ben", "cara"];
 
 #[derive(Clone)]
-struct Row {
-    id: u8,
-    edits: u64,
-    readers: BTreeSet<usize>,
+pub(crate) struct Row {
+    pub(crate) id: u8,
+    pub(crate) edits: u64,
+    pub(crate) readers: BTreeSet<usize>,
 }
 
 #[derive(Clone, Default)]
-struct World {
-    seq: u64,
-    rows: Vec<Row>,
-    barred: BTreeSet<usize>,
-    named: bool,
-    marked: bool,
-    model: u64,
+pub(crate) struct World {
+    pub(crate) seq: u64,
+    pub(crate) rows: Vec<Row>,
+    pub(crate) barred: BTreeSet<usize>,
+    pub(crate) named: bool,
+    pub(crate) marked: bool,
+    pub(crate) model: u64,
+    pub(crate) epochs: BTreeMap<String, u64>,
+    pub(crate) ends: u64,
 }
 
-struct Cell(RefCell<World>, RefCell<u64>);
+pub(crate) struct Cell(pub(crate) RefCell<World>, pub(crate) RefCell<u64>);
 
 fn token(row: &Row) -> String {
     format!("held-{}-{}-", row.id, row.edits)
 }
 
+pub(crate) fn one_of(pick: usize) -> usize {
+    pick % PEOPLE.len()
+}
+
+pub(crate) fn name_of(who: usize) -> &'static str {
+    PEOPLE[who]
+}
+
 impl World {
-    fn body(&self, person: usize) -> (u16, Value) {
+    pub(crate) fn edit(&mut self, place: usize) {
+        self.rows[place].edits += 1;
+    }
+
+    pub(crate) fn saved(&mut self) {
+        self.seq += 1;
+    }
+
+    pub(crate) fn body(&self, person: usize) -> (u16, Value) {
         if self.barred.contains(&person) {
             return (403, json!({ "code": "authz.denied" }));
         }
@@ -70,7 +88,7 @@ impl World {
         (200, json!({ "total": rows.len(), "records": rows }))
     }
 
-    fn hidden_tokens(&self, person: usize) -> Vec<String> {
+    pub(crate) fn hidden_tokens(&self, person: usize) -> Vec<String> {
         self.rows
             .iter()
             .filter(|row| self.barred.contains(&person) || !row.readers.contains(&person))
@@ -79,8 +97,8 @@ impl World {
     }
 }
 
-fn person(question: &Question) -> usize {
-    let actor = question.actor.as_ref().unwrap();
+pub(crate) fn person(question: &Question) -> usize {
+    let actor = question.actor().unwrap();
     PEOPLE
         .iter()
         .position(|name| *name == actor.user_id)
@@ -88,6 +106,14 @@ fn person(question: &Question) -> usize {
 }
 
 impl LiveCell for Cell {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        Some(self.0.borrow().epochs.get(person).copied().unwrap_or(0))
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        Some(self.0.borrow().ends)
+    }
+
     fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
         Ok(())
     }
@@ -134,14 +160,19 @@ impl LiveCell for Cell {
     }
 }
 
-struct Screen {
+pub(crate) fn says(sent: Option<&Outgoing>, kind: &str) -> bool {
+    matches!(sent, Some(Outgoing::Message(text)) if text.to_string().contains(&format!(r#""type":"{kind}""#)))
+}
+
+pub(crate) struct Screen {
     person: usize,
-    session: LiveSession,
-    held: Option<(String, u16, Value)>,
+    pub(crate) session: LiveSession,
+    pub(crate) held: Option<(String, u16, Value)>,
     scope: Option<String>,
     at: u64,
     covers: u64,
     behind: Option<u64>,
+    pub(crate) caught_up: Vec<String>,
 }
 
 fn place(items: &[Value], step: &Value) -> usize {
@@ -208,7 +239,7 @@ fn apply(document: &mut Value, op: &Value) {
 }
 
 impl Screen {
-    fn open(person: usize, cell: &dyn LiveCell) -> Self {
+    pub(crate) fn open(person: usize, cell: &dyn LiveCell) -> Self {
         let actor = LocalActor::new(PEOPLE[person], vec![]);
         Self {
             person,
@@ -218,6 +249,7 @@ impl Screen {
             at: 0,
             covers: 0,
             behind: None,
+            caught_up: Vec::new(),
         }
     }
 
@@ -231,7 +263,7 @@ impl Screen {
         self.settle(cell, out);
     }
 
-    fn settle(&mut self, cell: &Cell, out: Vec<Outgoing>) {
+    pub(crate) fn settle(&mut self, cell: &Cell, out: Vec<Outgoing>) {
         self.take(cell, out);
         let world = cell.0.borrow();
         let (_, status, document) = self.held.as_ref().unwrap();
@@ -244,52 +276,59 @@ impl Screen {
             let Outgoing::Message(text) = outgoing else {
                 panic!("unexpected {outgoing:?}")
             };
+            let text = text.to_string();
             for hidden in cell.0.borrow().hidden_tokens(self.person) {
                 assert!(!text.contains(&hidden), "{text} shows {hidden}");
             }
-            let message: Value = serde_json::from_str(&text).unwrap();
-            if message["type"] == "access" {
-                let scope = message["scope"].as_str().unwrap().to_owned();
-                if self
-                    .scope
-                    .replace(scope.clone())
-                    .is_some_and(|held| held != scope)
-                {
-                    self.held = None;
+            self.hear(&text);
+        }
+    }
+
+    pub(crate) fn hear(&mut self, text: &str) {
+        let message: Value = serde_json::from_str(text).unwrap();
+        if message["type"] == "access" {
+            let scope = message["scope"].as_str().unwrap().to_owned();
+            if self
+                .scope
+                .replace(scope.clone())
+                .is_some_and(|held| held != scope)
+            {
+                self.held = None;
+            }
+            return;
+        }
+        if message["type"] == "caughtUp" {
+            let shown = self.held.as_ref().map(|(_, _, shown)| shown.to_string());
+            self.caught_up.push(shown.unwrap_or_default());
+            return;
+        }
+        if message["type"] == "behind" {
+            let since = message["since"].as_u64().unwrap();
+            assert_eq!(*self.behind.get_or_insert(since), since);
+            return;
+        }
+        if message["type"] == "current" {
+            assert_eq!(self.behind, None, "a waiting page was called current");
+        } else {
+            self.behind = None;
+        }
+        self.at = message["at"].as_u64().unwrap();
+        let digest = || message["digest"].as_str().unwrap().to_owned();
+        match message["type"].as_str().unwrap() {
+            "snapshot" => {
+                let status = u16::try_from(message["status"].as_u64().unwrap()).unwrap();
+                self.held = Some((digest(), status, message["body"].clone()));
+            }
+            "change" => {
+                let (held, _, document) = self.held.as_mut().unwrap();
+                assert_eq!(message["from"], json!(held));
+                for op in message["ops"].as_array().unwrap() {
+                    apply(document, op);
                 }
-                continue;
+                *held = digest();
             }
-            if message["type"] == "caughtUp" {
-                continue;
-            }
-            if message["type"] == "behind" {
-                let since = message["since"].as_u64().unwrap();
-                assert_eq!(*self.behind.get_or_insert(since), since);
-                continue;
-            }
-            if message["type"] == "current" {
-                assert_eq!(self.behind, None, "a waiting page was called current");
-            } else {
-                self.behind = None;
-            }
-            self.at = message["at"].as_u64().unwrap();
-            let digest = || message["digest"].as_str().unwrap().to_owned();
-            match message["type"].as_str().unwrap() {
-                "snapshot" => {
-                    let status = u16::try_from(message["status"].as_u64().unwrap()).unwrap();
-                    self.held = Some((digest(), status, message["body"].clone()));
-                }
-                "change" => {
-                    let (held, _, document) = self.held.as_mut().unwrap();
-                    assert_eq!(message["from"], json!(held));
-                    for op in message["ops"].as_array().unwrap() {
-                        apply(document, op);
-                    }
-                    *held = digest();
-                }
-                "current" => {}
-                other => panic!("unknown message {other}"),
-            }
+            "current" => {}
+            other => panic!("unknown message {other}"),
         }
     }
 }
@@ -404,10 +443,7 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
                     if same_rules && own <= screen.covers {
                         assert_eq!(*cell.1.borrow(), before, "a hidden commit was read");
                     }
-                    let Some(Outgoing::Message(last)) = out.last() else {
-                        panic!("no answer to {ask}")
-                    };
-                    assert!(last.contains(r#""type":"caughtUp","id":"mine""#), "{last}");
+                    assert!(says(out.last(), r#"caughtUp","id":"mine"#), "{out:?}");
                     screen.take(&cell, out);
                     let (_, status, document) = screen.held.as_ref().unwrap();
                     let held = (*status, document.clone());
@@ -484,6 +520,14 @@ struct Busy {
 }
 
 impl LiveCell for Busy {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.cell.revocation_epoch(person)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.cell.newest_end_of_sign_ins()
+    }
+
     fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
         Ok(())
     }
@@ -526,9 +570,8 @@ impl Busy {
                 screen.held = Some((digest, status, document.clone()));
                 document
             });
-            let current = matches!(&outgoing, Outgoing::Message(text) if text.contains(r#""type":"current""#));
-            let aside = matches!(&outgoing, Outgoing::Message(text)
-                if text.contains(r#""type":"access""#) || text.contains(r#""type":"behind""#));
+            let current = says(Some(&outgoing), "current");
+            let aside = says(Some(&outgoing), "access") || says(Some(&outgoing), "behind");
             let waited = screen.behind.is_some();
             screen.take(&self.cell, vec![outgoing]);
             if aside {
@@ -586,10 +629,7 @@ fn a_read_that_keeps_moving_sends_nothing_and_loses_no_change(tc: hegel::TestCas
     }
     *busy.moves.borrow_mut() = 0;
     let out = screen.session.pulse(&reads, &busy);
-    assert!(
-        matches!(out.last(), Some(Outgoing::Message(text)) if text.contains(r#""type":"current""#)),
-        "{out:?}"
-    );
+    assert!(says(out.last(), "current"), "{out:?}");
     busy.show(&mut screen, out);
 }
 
@@ -637,17 +677,14 @@ fn a_writer_is_caught_up_only_with_every_own_change_shown(tc: hegel::TestCase) {
             let mut out = screen.session.receive(&reads, &busy, ask);
             let last = out.pop();
             assert!(
-                matches!(&last, Some(Outgoing::Message(text)) if text.contains("live.still_moving")),
+                matches!(&last, Some(Outgoing::Message(text)) if text.to_string().contains("live.still_moving")),
                 "{last:?}"
             );
             screen.settle(&busy.cell, out);
         }
         *busy.late.borrow_mut() = None;
         let out = screen.session.receive(&reads, &busy, ask);
-        assert!(
-            matches!(out.last(), Some(Outgoing::Message(text)) if text.contains(r#""type":"caughtUp""#)),
-            "{out:?}"
-        );
+        assert!(says(out.last(), "caughtUp"), "{out:?}");
         screen.settle(&busy.cell, out);
         busy.cell.0.borrow_mut().rows[0].edits += 1;
         busy.cell.0.borrow_mut().seq += 1;
@@ -656,6 +693,126 @@ fn a_writer_is_caught_up_only_with_every_own_change_shown(tc: hegel::TestCase) {
         let out = screen.session.receive(&reads, &busy, ask);
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!(*busy.cell.1.borrow(), asked, "a hidden commit was read");
+    }
+}
+
+#[hegel::test(crate::hegel_cases(200))]
+fn every_writer_of_one_commit_is_caught_up_only_with_their_own_changes(tc: hegel::TestCase) {
+    let cell = Cell(RefCell::default(), RefCell::default());
+    for id in 0..3 {
+        cell.0.borrow_mut().rows.push(Row {
+            id,
+            edits: 1,
+            readers: [0, 1, 2].into(),
+        });
+    }
+    let reads = LiveReads::default();
+    let mut screens = [0, 1, 2].map(|who| Screen::open(who, &cell));
+    for screen in &mut screens {
+        screen.subscribe(&cell, &reads, false);
+    }
+    for _ in 0..tc.draw(crate::ints(1_usize, 6)) {
+        let mut writes = Vec::new();
+        for _ in 0..tc.draw(crate::ints(1_u8, 5)) {
+            let who = tc.draw(crate::ints(0_usize, 2));
+            let mut world = cell.0.borrow_mut();
+            world.rows[who].edits += 1;
+            world.seq += 1;
+            writes.push((Some(PEOPLE[who]), world.seq));
+        }
+        if tc.draw(gs::booleans()) {
+            writes.reverse();
+        }
+        reads.committed_together(&cell, &writes);
+        for (who, screen) in screens.iter_mut().enumerate() {
+            if tc.draw(gs::booleans()) {
+                continue;
+            }
+            let ask = r#"{"type":"catchUp","id":"mine"}"#;
+            let out = screen.session.receive(&reads, &cell, ask);
+            assert!(says(out.last(), "caughtUp"), "{out:?}");
+            screen.take(&cell, out);
+            let shown = screen.held.as_ref().unwrap().2.to_string();
+            assert!(shown.contains(&token(&cell.0.borrow().rows[who])));
+        }
+    }
+}
+
+#[hegel::test(crate::hegel_cases(200))]
+fn a_pulse_ends_whoever_leaves_during_it(tc: hegel::TestCase) {
+    let cell = Cell(RefCell::default(), RefCell::default());
+    let reads = LiveReads::default();
+    let mut session = Screen::open(0, &cell).session;
+    for id in 0..tc.draw(crate::ints(1_u8, 5)) {
+        let path = format!("/v1/objects/demo.Row?limit={}", id + 1);
+        let ask = json!({ "type": "subscribe", "id": id.to_string(), "path": path });
+        session.receive(&reads, &cell, &ask.to_string());
+    }
+    let mut out = session.begin_pulse(&reads, &cell);
+    while !says(out.last(), "current") {
+        for _ in 0..tc.draw(crate::ints(0_u8, 3)) {
+            let leaves = tc.draw(crate::ints(0_u8, 4));
+            let leave = json!({ "type": "unsubscribe", "id": leaves.to_string() });
+            session.receive(&reads, &cell, &leave.to_string());
+        }
+        out = session.next_due(&reads, &cell).unwrap();
+    }
+}
+
+#[hegel::test(crate::hegel_cases(100))]
+fn pulses_that_start_over_still_read_every_page(tc: hegel::TestCase) {
+    let cell = Cell(RefCell::default(), RefCell::default());
+    cell.0.borrow_mut().rows.push(Row {
+        id: 0,
+        edits: 1,
+        readers: [0].into(),
+    });
+    let reads = LiveReads::default();
+    let mut session = Screen::open(0, &cell).session;
+    let pages = tc.draw(crate::ints(1_u8, 6));
+    for id in 0..pages {
+        let path = format!("/v1/objects/demo.Row?limit={}", id + 1);
+        let ask = json!({ "type": "subscribe", "id": id.to_string(), "path": path });
+        session.receive(&reads, &cell, &ask.to_string());
+    }
+    for _ in 0..tc.draw(crate::ints(1_usize, 4)) {
+        let mut world = cell.0.borrow_mut();
+        world.rows[0].edits += 1;
+        world.seq += 1;
+        drop(world);
+        reads.committed(&cell, Some(PEOPLE[1]));
+        for _ in 0..pages {
+            session.begin_pulse(&reads, &cell);
+            let out = session.next_due(&reads, &cell).unwrap();
+            assert!(says(out.first(), "change") || says(out.first(), "snapshot"));
+        }
+    }
+}
+
+#[hegel::test(crate::hegel_cases(200))]
+fn a_page_is_called_current_as_of_its_read(tc: hegel::TestCase) {
+    let busy = Busy {
+        cell: Cell(RefCell::default(), RefCell::default()),
+        moves: RefCell::new(0),
+        late: RefCell::default(),
+        waited: RefCell::default(),
+    };
+    let reads = LiveReads::default();
+    let mut screens = [0, 0].map(|who| Screen::open(who, &busy));
+    for screen in &mut screens {
+        screen.subscribe(&busy.cell, &reads, false);
+    }
+    let mut read_at = busy.now_ms();
+    for _ in 0..tc.draw(crate::ints(1_usize, 12)) {
+        *busy.waited.borrow_mut() += tc.draw(crate::ints(0_u64, 400));
+        let asked = *busy.cell.1.borrow();
+        let screen = &mut screens[tc.draw(crate::ints(0_usize, 1))];
+        let out = screen.session.pulse(&reads, &busy);
+        screen.take(&busy.cell, out);
+        if *busy.cell.1.borrow() != asked {
+            read_at = busy.now_ms();
+        }
+        assert_eq!(screen.at, read_at);
     }
 }
 
@@ -798,6 +955,14 @@ struct Refuses {
 }
 
 impl LiveCell for Refuses {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.cell.revocation_epoch(person)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.cell.newest_end_of_sign_ins()
+    }
+
     fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
         Ok(())
     }
@@ -859,6 +1024,14 @@ struct Door {
 }
 
 impl LiveCell for Door {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.cell.revocation_epoch(person)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.cell.newest_end_of_sign_ins()
+    }
+
     fn now_ms(&self) -> u64 {
         self.cell.now_ms()
     }
@@ -961,7 +1134,9 @@ fn a_screen_hears_at_once_when_its_answer_may_no_longer_stay(tc: hegel::TestCase
     let told = |out: Vec<Outgoing>| -> Vec<Value> {
         out.into_iter()
             .map(|sent| match sent {
-                Outgoing::Message(text) => serde_json::from_str::<Value>(&text).unwrap(),
+                Outgoing::Message(text) => {
+                    serde_json::from_str::<Value>(&text.to_string()).unwrap()
+                }
                 other => panic!("unexpected {other:?}"),
             })
             .filter(|message| message["digest"].is_string())
@@ -1027,7 +1202,9 @@ fn a_read_that_asks_for_marks_is_not_followed(tc: hegel::TestCase) {
         let codes: Vec<Value> = out
             .into_iter()
             .map(|sent| match sent {
-                Outgoing::Message(text) => serde_json::from_str::<Value>(&text).unwrap(),
+                Outgoing::Message(text) => {
+                    serde_json::from_str::<Value>(&text.to_string()).unwrap()
+                }
                 other => panic!("unexpected {other:?}"),
             })
             .filter(|message| message["type"] == "refused")
@@ -1058,6 +1235,14 @@ impl Saves {
 }
 
 impl LiveCell for Saves {
+    fn revocation_epoch(&self, _: &str) -> Option<u64> {
+        Some(0)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        Some(0)
+    }
+
     fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
         Ok(())
     }
@@ -1133,7 +1318,7 @@ fn follow_saves(steps: &[Step]) {
             let Outgoing::Message(text) = sent else {
                 panic!("unexpected {sent:?}")
             };
-            let message: Value = serde_json::from_str(&text).unwrap();
+            let message: Value = serde_json::from_str(&text.to_string()).unwrap();
             if let Some(count) = message["body"]["count"].as_u64() {
                 let kind: usize = message["id"].as_str().unwrap().parse().unwrap();
                 shown[kind] = count;

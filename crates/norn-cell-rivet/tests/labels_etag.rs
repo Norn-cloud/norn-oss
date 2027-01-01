@@ -13,6 +13,7 @@ use axum::extract::Request;
 use axum::response::{IntoResponse as _, Response};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use norn_api::HttpRequest;
+use norn_api::auth_lease::LeaseEnd;
 use norn_api::http_server::PrincipalResolver;
 use norn_api::label_routes::{
     LABELS_PATH, NornLabelReview, NornLabelsCatalog, NornResolvedLabel, labels_etag,
@@ -202,7 +203,7 @@ fn check_actor_auth(
         org_id: "org_a".to_owned(),
         environment_id: "dev".to_owned(),
     };
-    match resolver.resolve(&http_req, &scope, 0) {
+    match resolver.lease(&http_req, &scope, (0, LeaseEnd::WithLeeway)) {
         Ok(_) => None,
         Err(refusal) => {
             let resp = norn_api::HttpResponse::refusal(&refusal);

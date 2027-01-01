@@ -11,6 +11,7 @@ pub(crate) use door::{Admission, Members, SavedCallers, Standing};
 mod install_backfill;
 mod pack_seal;
 mod reads;
+mod sign_ins;
 mod taken;
 use crate::{
     authz::{Authorizer, DenyAll, ReadRequest, bind_result_authz, read_denied},
@@ -369,6 +370,7 @@ impl<E: SqlEngine> DevHost<E> {
     }
     pub(crate) fn cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
         let cell = self.locked_cell()?;
+        self.door.sign_ins.ready(&cell)?;
         self.door.admit(cell.owner())?;
         Ok(cell)
     }
@@ -594,6 +596,7 @@ impl<E: SqlEngine> DevHost<E> {
         };
         let held = self.cell.lock().map_err(Refusal::host)?;
         let mut cell = CellGuard::taken(held, &self.door)?;
+        self.door.sign_ins.ready(&cell)?;
         self.door.admit(cell.owner())?;
         Ok(step(&mut cell))
     }
@@ -836,6 +839,28 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<norn_cell::EmergencyAccess, Refusal> {
         let mut cell = self.cell()?;
         self.door.open_for(&mut cell, entry)
+    }
+
+    pub(crate) fn end_sign_ins(
+        &self,
+        entry: (&str, &str, &str),
+        at_secs: u64,
+    ) -> Result<norn_cell::SignInsEnded, Refusal> {
+        let mut cell = self.cell()?;
+        self.door.sign_ins.end(&mut cell, entry, at_secs)
+    }
+
+    pub(crate) fn revocation_epoch(&self, person: &str) -> Result<u64, Refusal> {
+        if let Some(epoch) = self.door.sign_ins.kept_epoch(person) {
+            return Ok(epoch);
+        }
+        self.door
+            .sign_ins
+            .revocation_epoch(&*self.locked_cell()?, person)
+    }
+
+    pub(crate) fn newest_end_of_sign_ins(&self) -> Result<u64, Refusal> {
+        self.door.sign_ins.newest_end(&*self.locked_cell()?)
     }
 
     pub(crate) fn admit_declaration(

@@ -6,10 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{HostReader, next, receipt_by_key, to_i64, to_u64};
 use crate::commit_log::{COMMITS_AHEAD, Entry};
-use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, params};
+use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, params, params_ref};
 use crate::error::CellError;
-use crate::store::Receipt;
+use crate::store::{MAIN_WORLD, Receipt, SignInsEnded};
 use crate::system::{GENESIS_HASH, LEDGER};
+
+const ENDED_SIGN_INS: &str =
+    r#"SELECT "seq" FROM "_norn_ledger" WHERE "event_kind" = 5 AND "seq" > ?1 ORDER BY "seq""#;
 
 macro_rules! ledger_dto {
     ($( $(#[derive($($d:path),+)])? pub struct $n:ident { $( $(#[$fm:meta])* pub $f:ident : $t:ty ),* $(,)? } )*) => {$(
@@ -127,6 +130,34 @@ impl<E: SqlEngine> HostReader<'_, E> {
             return Ok(Vec::new());
         }
         self.ledger_range_with(after.saturating_add(1), Some(limit))
+    }
+
+    pub fn sign_ins_ended_after(&self, after: u64) -> Result<Vec<(u64, SignInsEnded)>, CellError> {
+        self.check_live()?;
+        crate::commit_log::stored_rows(
+            self.conn,
+            ENDED_SIGN_INS,
+            params_ref![to_i64(after, "seq")?],
+        )?
+        .into_iter()
+        .map(|(seq, _row)| {
+            let found = self.ledger_page(seq.saturating_sub(1), 1)?;
+            let ended = found
+                .first()
+                .filter(|entry| entry.seq == seq && entry.world == MAIN_WORLD)
+                .and_then(|entry| SignInsEnded::from_ledger_event(&entry.event));
+            let ended = ended.ok_or_else(|| CellError::LedgerCorrupt {
+                seq,
+                reason: "not a record of ended sign-ins".to_owned(),
+            })?;
+            Ok((seq, ended))
+        })
+        .collect()
+    }
+
+    pub fn ledger_head(&self) -> Result<u64, CellError> {
+        self.check_live()?;
+        self.ledger_tail().map(|(seq, _hash)| seq)
     }
 
     fn collect_written_markings(

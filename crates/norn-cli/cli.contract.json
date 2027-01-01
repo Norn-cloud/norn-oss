@@ -2590,6 +2590,17 @@
           "default": [],
           "values": []
         },
+        "live_cache_mib": {
+          "long": "live-cache-mib",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
         "oidc_issuer": {
           "long": "oidc-issuer",
           "short": null,

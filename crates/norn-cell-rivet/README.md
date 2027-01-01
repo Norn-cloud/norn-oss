@@ -110,6 +110,11 @@ with code 1008. An open connection keeps its cell awake. Every 20 seconds the
 router checks both sides and closes the connection when the browser or the
 cell has been silent for 90 seconds.
 
+Answers that several connections share are kept in memory, at most 256 MiB for
+the whole runner. `NORN_LIVE_CACHE_MIB` sets another limit, from 1 to 65536.
+When the limit is reached, the answers used least are dropped and read again
+when needed.
+
 See the [actor](src/actor.rs), [transaction adapter](src/engine.rs) and
 [durable alarm](src/alarm.rs) for writer serialization and wake recovery.
 

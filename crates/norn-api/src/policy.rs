@@ -869,6 +869,7 @@ impl Authorizer for PolicyEngine {
                 | Operation::ManageStorage
                 | Operation::CallAction(_)
                 | Operation::WriteDefinitions
+                | Operation::EndSignIns
                 | Operation::StartRun(_)
                 | Operation::ProvisionCell
                 | Operation::SyncSource(_)
@@ -891,6 +892,7 @@ impl Authorizer for PolicyEngine {
                 actor.has_any(&["viewer", "member", "admin", "owner"])
             }
             Operation::WriteDefinitions
+            | Operation::EndSignIns
             | Operation::ManageStorage
             | Operation::ProvisionCell
             | Operation::SyncSource(_)

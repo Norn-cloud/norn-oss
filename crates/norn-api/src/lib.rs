@@ -1,5 +1,8 @@
 mod access_schema;
 pub mod actions;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub mod auth_lease;
+mod auth_lease_core;
 pub mod authz;
 pub mod cell_definitions;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
@@ -14,6 +17,8 @@ pub mod goal_routes;
 pub mod host;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 pub mod http_server;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub mod http_wire;
 pub mod intelligence_routes;
 pub mod kernel_set;
 pub mod label_routes;
@@ -43,11 +48,26 @@ pub mod science_routes;
 pub mod scope;
 #[cfg(not(target_arch = "wasm32"))]
 mod seen;
+pub mod signed_in;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub mod socket_host;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod socket_io;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 pub mod store_share;
 pub mod timer_service;
 pub mod uploads;
 pub mod view_routes;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod wire;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod wire_order_core;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub mod ws_frame;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod ws_frame_core;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub mod ws_relay;
 
 pub use clock::{Clock, ManualClock};
 pub use policy::{LEGACY_STATIC_KEY_AUTH_METHOD, LocalActor, PolicyEngine, PolicyObjectAccess};
