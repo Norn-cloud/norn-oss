@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_authoring::{EnvelopeOptions, v2};
 use norn_cell::{Model, StoreOptions};
 use norn_checker::law_honesty::LawProofStatus;
 use norn_checker::obligations::prove::prove_artifact_set;
@@ -14,7 +15,7 @@ use norn_kernel::{
 use norn_testkit::finite::check_property;
 use serde_json::{Value, from_value, json};
 
-use super::review_journey::{Cell, ResultOf, call, documents, installable};
+use super::review_journey::{Cell, ResultOf, call, installable};
 
 struct OpenPolicy {
     policy: V2Policy,
@@ -55,7 +56,19 @@ fn compile_and_check(
     Vec<ArtifactEnvelope>,
     Vec<norn_checker::Diagnostic>,
 )> {
-    let docs = documents(source)?;
+    let v2::Outcome::Ok(output) =
+        v2::compile_source("/fixture.ts", source, &v2::Options::default())
+            .map_err(|e| format!("{e:?}"))?
+    else {
+        return Err("fixture rejected".into());
+    };
+    let docs = v2::envelopes(
+        &output,
+        &EnvelopeOptions {
+            source_path: "fixture.ts".to_owned(),
+            ..EnvelopeOptions::default()
+        },
+    )?;
     let (_, artifacts, _) = installable(docs.clone())?;
     let registry = BTreeSet::new();
     let context = EntityArtifactSetContext {
