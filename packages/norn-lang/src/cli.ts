@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 import { closeSync, constants, fstatSync, openSync, readSync, writeFileSync } from "node:fs"
+import { createDefaultConvertHub } from "./convert.ts"
 import { formatNorn } from "./fmt.ts"
-import { semanticSetHash } from "./hash.ts"
+import { extractEnvelopeScope, semanticSetHashFromJson } from "./hash.ts"
 import { printIrToNorn } from "./print_ir.ts"
 import { checkNorn, compileNorn, compileTsFile, testNorn } from "./runner.ts"
 import { MAX_SOURCE_BYTES, NornLangError } from "./span.ts"
@@ -41,40 +42,16 @@ function readBoundedTextFile(path: string, maxBytes: number): string {
   }
 }
 
-function extractEnvelopeScope(
-  envelopes: readonly Record<string, unknown>[],
-): { readonly org?: string; readonly env?: string } {
-  let org: string | undefined
-  let env: string | undefined
-  for (const item of envelopes) {
-    const scope = item["scope"]
-    if (scope === null || typeof scope !== "object" || Array.isArray(scope)) {
-      continue
-    }
-    const rec = scope as Record<string, unknown>
-    const orgId = typeof rec["orgId"] === "string" ? rec["orgId"] : undefined
-    const envId = typeof rec["environmentId"] === "string" ? rec["environmentId"] : undefined
-    if (orgId !== undefined) {
-      if (org !== undefined && org !== orgId) {
-        throw new Error(`mixed scope.orgId values in artifact set: '${org}' vs '${orgId}'`)
-      }
-      org = orgId
-    }
-    if (envId !== undefined) {
-      if (env !== undefined && env !== envId) {
-        throw new Error(`mixed scope.environmentId values in artifact set: '${env}' vs '${envId}'`)
-      }
-      env = envId
-    }
-  }
-  return { ...(org !== undefined ? { org } : {}), ...(env !== undefined ? { env } : {}) }
+function readFlagValue(args: readonly string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag)
+  return idx >= 0 ? args[idx + 1] : undefined
 }
 
 async function main(argv: readonly string[]): Promise<number> {
   const [cmd, target, ...rest] = argv
   if (cmd === undefined || target === undefined || cmd === "--help" || cmd === "-h") {
     process.stderr.write(
-      "usage: norn-lang <fmt|hash|compile|check|test|print> <file> [--check] [--write] [--no-verify] [--out FILE] [--client-out FILE]\n",
+      "usage: norn-lang <fmt|hash|compile|check|test|print|convert> <file> [--from DSL] [--to DSL] [--org ORG] [--env ENV] [--check] [--write] [--no-verify] [--out FILE] [--client-out FILE]\n",
     )
     return cmd === "--help" || cmd === "-h" ? 0 : 2
   }
@@ -99,10 +76,11 @@ async function main(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "print") {
-      const raw = JSON.parse(readBoundedTextFile(target, MAX_IR_JSON_BYTES)) as Record<string, unknown>[]
+      const rawText = readBoundedTextFile(target, MAX_IR_JSON_BYTES)
+      const raw = JSON.parse(rawText) as Record<string, unknown>[]
       const printed = formatNorn(printIrToNorn(raw), `${target}.norn`)
       if (!rest.includes("--no-verify")) {
-        const expectedHash = semanticSetHash(raw)
+        const expectedHash = semanticSetHashFromJson(rawText)
         const scope = extractEnvelopeScope(raw)
         const recompiled = await compileNorn(printed, { file: `${target}.norn`, ...scope })
         if (recompiled.semanticHash !== expectedHash) {
@@ -111,6 +89,37 @@ async function main(argv: readonly string[]): Promise<number> {
         }
       }
       process.stdout.write(printed)
+      return 0
+    }
+
+    if (cmd === "convert") {
+      const hub = createDefaultConvertHub()
+      const fromDsl = readFlagValue(rest, "--from") ?? hub.inferFromExtension(target)
+      const toDsl = readFlagValue(rest, "--to")
+      if (fromDsl === undefined || toDsl === undefined) {
+        process.stderr.write("usage: norn-lang convert <file> [--from norn|ts|ir] --to <norn|ts|ir> [--out FILE] [--org ORG] [--env ENV]\n")
+        return 2
+      }
+      const limit = fromDsl.toLowerCase() === "ir" ? MAX_IR_JSON_BYTES : MAX_SOURCE_BYTES
+      const source = readBoundedTextFile(target, limit)
+      const org = readFlagValue(rest, "--org")
+      const env = readFlagValue(rest, "--env")
+      const outFile = readFlagValue(rest, "--out")
+      const converted = await hub.convert({
+        from: fromDsl,
+        to: toDsl,
+        source,
+        options: {
+          file: target,
+          ...(org !== undefined ? { org } : {}),
+          ...(env !== undefined ? { env } : {}),
+        },
+      })
+      if (outFile !== undefined) {
+        writeFileSync(outFile, converted.output, "utf8")
+      } else {
+        process.stdout.write(converted.output)
+      }
       return 0
     }
 

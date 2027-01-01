@@ -8,6 +8,231 @@ export type JsonValue =
   | readonly JsonValue[]
   | { readonly [key: string]: JsonValue }
 
+type LosslessJson =
+  | { readonly kind: "null" }
+  | { readonly kind: "bool"; readonly value: boolean }
+  | { readonly kind: "number"; readonly raw: string }
+  | { readonly kind: "string"; readonly value: string }
+  | { readonly kind: "array"; readonly items: readonly LosslessJson[] }
+  | { readonly kind: "object"; readonly entries: readonly (readonly [string, LosslessJson])[] }
+
+const MAX_JSON_DEPTH = 256
+
+function normalizeJsonNumberLexeme(raw: string): string {
+  if (/^-0(?:\.0+)?(?:[eE][+-]?\d+)?$/.test(raw)) {
+    return "0"
+  }
+  return raw
+}
+
+function parseLosslessJson(text: string): LosslessJson {
+  let i = 0
+  const len = text.length
+
+  const skipWs = (): void => {
+    while (i < len) {
+      const c = text.charCodeAt(i)
+      if (c === 32 || c === 9 || c === 10 || c === 13) {
+        i += 1
+      } else {
+        break
+      }
+    }
+  }
+
+  const parseString = (): string => {
+    const start = i
+    if (text[i] !== '"') {
+      throw new Error(`invalid JSON string at offset ${i}`)
+    }
+    i += 1
+    while (i < len) {
+      const c = text[i]!
+      if (c === '"') {
+        i += 1
+        return JSON.parse(text.slice(start, i)) as string
+      }
+      if (c === "\\") {
+        i += 2
+        continue
+      }
+      if (text.charCodeAt(i) < 0x20) {
+        throw new Error(`unescaped control character in JSON string at offset ${i}`)
+      }
+      i += 1
+    }
+    throw new Error("unterminated JSON string")
+  }
+
+  const parseNumber = (): string => {
+    const start = i
+    if (text[i] === "-") i += 1
+    if (i >= len) throw new Error(`invalid JSON number at offset ${start}`)
+    if (text[i] === "0") {
+      i += 1
+    } else if (text[i]! >= "1" && text[i]! <= "9") {
+      while (i < len && text[i]! >= "0" && text[i]! <= "9") i += 1
+    } else {
+      throw new Error(`invalid JSON number at offset ${start}`)
+    }
+    if (i < len && text[i] === ".") {
+      i += 1
+      const fracStart = i
+      while (i < len && text[i]! >= "0" && text[i]! <= "9") i += 1
+      if (i === fracStart) throw new Error(`invalid JSON fraction at offset ${start}`)
+    }
+    if (i < len && (text[i] === "e" || text[i] === "E")) {
+      i += 1
+      if (i < len && (text[i] === "+" || text[i] === "-")) i += 1
+      const expStart = i
+      while (i < len && text[i]! >= "0" && text[i]! <= "9") i += 1
+      if (i === expStart) throw new Error(`invalid JSON exponent at offset ${start}`)
+    }
+    return normalizeJsonNumberLexeme(text.slice(start, i))
+  }
+
+  const parseValue = (depth: number): LosslessJson => {
+    if (depth > MAX_JSON_DEPTH) {
+      throw new Error(`JSON nesting depth exceeds ${MAX_JSON_DEPTH}`)
+    }
+    skipWs()
+    if (i >= len) throw new Error("unexpected end of JSON input")
+    const ch = text[i]!
+    if (ch === '"') return { kind: "string", value: parseString() }
+    if (ch === "{") {
+      i += 1
+      skipWs()
+      const map = new Map<string, LosslessJson>()
+      if (text[i] === "}") {
+        i += 1
+        return { kind: "object", entries: [] }
+      }
+      while (true) {
+        skipWs()
+        const key = parseString()
+        skipWs()
+        if (text[i] !== ":") throw new Error(`expected ':' after JSON key at offset ${i}`)
+        i += 1
+        const val = parseValue(depth + 1)
+        map.set(key, val)
+        skipWs()
+        if (text[i] === ",") {
+          i += 1
+          continue
+        }
+        if (text[i] === "}") {
+          i += 1
+          break
+        }
+        throw new Error(`expected ',' or '}' in JSON object at offset ${i}`)
+      }
+      return { kind: "object", entries: [...map.entries()] }
+    }
+    if (ch === "[") {
+      i += 1
+      skipWs()
+      const items: LosslessJson[] = []
+      if (text[i] === "]") {
+        i += 1
+        return { kind: "array", items }
+      }
+      while (true) {
+        items.push(parseValue(depth + 1))
+        skipWs()
+        if (text[i] === ",") {
+          i += 1
+          continue
+        }
+        if (text[i] === "]") {
+          i += 1
+          break
+        }
+        throw new Error(`expected ',' or ']' in JSON array at offset ${i}`)
+      }
+      return { kind: "array", items }
+    }
+    if (text.startsWith("true", i)) {
+      i += 4
+      return { kind: "bool", value: true }
+    }
+    if (text.startsWith("false", i)) {
+      i += 5
+      return { kind: "bool", value: false }
+    }
+    if (text.startsWith("null", i)) {
+      i += 4
+      return { kind: "null" }
+    }
+    if (ch === "-" || (ch >= "0" && ch <= "9")) {
+      return { kind: "number", raw: parseNumber() }
+    }
+    throw new Error(`unexpected JSON token '${ch}' at offset ${i}`)
+  }
+
+  const value = parseValue(0)
+  skipWs()
+  if (i !== len) {
+    throw new Error(`trailing JSON content at offset ${i}`)
+  }
+  return value
+}
+
+function canonicalizeLossless(node: LosslessJson): string {
+  switch (node.kind) {
+    case "null":
+      return "null"
+    case "bool":
+      return node.value ? "true" : "false"
+    case "number":
+      return node.raw
+    case "string":
+      return JSON.stringify(node.value)
+    case "array":
+      return `[${node.items.map(canonicalizeLossless).join(",")}]`
+    case "object": {
+      const sorted = [...node.entries].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      return `{${sorted.map(([k, v]) => `${JSON.stringify(k)}:${canonicalizeLossless(v)}`).join(",")}}`
+    }
+  }
+}
+
+function stripLosslessSourcePath(node: LosslessJson): LosslessJson {
+  if (node.kind !== "object") {
+    throw new Error("artifact envelope must be a JSON object")
+  }
+  const entries = node.entries.map(([k, v]): readonly [string, LosslessJson] => {
+    if (k === "provenance" && v.kind === "object") {
+      return [k, { kind: "object", entries: v.entries.filter(([pk]) => pk !== "sourcePath") }]
+    }
+    return [k, v]
+  })
+  return { kind: "object", entries }
+}
+
+function validateAndSortLosslessEnvelopes(root: LosslessJson): readonly (readonly [string, LosslessJson])[] {
+  if (root.kind !== "array") {
+    throw new Error("artifact set JSON must be an array")
+  }
+  const seen = new Set<string>()
+  const pairs: (readonly [string, LosslessJson])[] = []
+  for (const item of root.items) {
+    if (item.kind !== "object") {
+      throw new Error("artifact envelope must be a JSON object")
+    }
+    const idEntry = item.entries.find(([k]) => k === "artifactId")
+    const id = idEntry !== undefined && idEntry[1].kind === "string" ? idEntry[1].value : ""
+    if (id.length === 0) {
+      throw new Error("artifact envelope missing string artifactId")
+    }
+    if (seen.has(id)) {
+      throw new Error(`duplicate artifactId in artifact set: '${id}'`)
+    }
+    seen.add(id)
+    pairs.push([id, item])
+  }
+  return pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+}
+
 export function canonicalJson(value: unknown): string {
   if (value === null || typeof value === "boolean" || typeof value === "string") {
     return JSON.stringify(value)
@@ -18,6 +243,9 @@ export function canonicalJson(value: unknown): string {
     }
     return Object.is(value, -0) ? "0" : JSON.stringify(value)
   }
+  if (typeof value === "bigint") {
+    return value.toString(10)
+  }
   if (Array.isArray(value)) {
     return `[${value.map((item) => canonicalJson(item)).join(",")}]`
   }
@@ -27,6 +255,10 @@ export function canonicalJson(value: unknown): string {
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`).join(",")}}`
   }
   throw new Error(`unsupported canonical JSON value type: ${typeof value}`)
+}
+
+export function canonicalJsonText(rawJson: string): string {
+  return canonicalizeLossless(parseLosslessJson(rawJson))
 }
 
 export function sha256Hex(text: string): string {
@@ -93,4 +325,47 @@ export function definitionHashes(envelopes: readonly Record<string, unknown>[]):
 export function semanticSetHash(envelopes: readonly Record<string, unknown>[]): string {
   const stripped = validateAndSortEnvelopes(envelopes).map(([, env]) => stripSourcePath(env))
   return sha256Hex(canonicalJson(stripped))
+}
+
+export function definitionHashesFromJson(rawJson: string): ReadonlyMap<string, string> {
+  const pairs = validateAndSortLosslessEnvelopes(parseLosslessJson(rawJson))
+  return new Map(pairs.map(([id, env]) => [id, sha256Hex(canonicalizeLossless(stripLosslessSourcePath(env)))]))
+}
+
+export function semanticSetHashFromJson(rawJson: string): string {
+  const pairs = validateAndSortLosslessEnvelopes(parseLosslessJson(rawJson))
+  const stripped: LosslessJson = {
+    kind: "array",
+    items: pairs.map(([, env]) => stripLosslessSourcePath(env)),
+  }
+  return sha256Hex(canonicalizeLossless(stripped))
+}
+
+export function extractEnvelopeScope(
+  envelopes: readonly Record<string, unknown>[],
+): { readonly org?: string; readonly env?: string } {
+  let org: string | undefined
+  let env: string | undefined
+  for (const item of envelopes) {
+    const scope = item["scope"]
+    if (scope === null || typeof scope !== "object" || Array.isArray(scope)) {
+      continue
+    }
+    const rec = scope as Record<string, unknown>
+    const orgId = typeof rec["orgId"] === "string" ? rec["orgId"] : undefined
+    const envId = typeof rec["environmentId"] === "string" ? rec["environmentId"] : undefined
+    if (orgId !== undefined) {
+      if (org !== undefined && org !== orgId) {
+        throw new Error(`mixed scope.orgId values in artifact set: '${org}' vs '${orgId}'`)
+      }
+      org = orgId
+    }
+    if (envId !== undefined) {
+      if (env !== undefined && env !== envId) {
+        throw new Error(`mixed scope.environmentId values in artifact set: '${env}' vs '${envId}'`)
+      }
+      env = envId
+    }
+  }
+  return { ...(org !== undefined ? { org } : {}), ...(env !== undefined ? { env } : {}) }
 }

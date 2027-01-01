@@ -606,7 +606,7 @@ function scanConfinedTsTokens(src: string): { readonly ok: true; readonly tokens
   return { ok: true, tokens }
 }
 
-function validateConfinedTsSource(source: string): string | null {
+export function validateConfinedTsSource(source: string): string | null {
   if (Buffer.byteLength(source, "utf8") > MAX_CONFINED_TS_BYTES) {
     return `TypeScript source exceeds ${MAX_CONFINED_TS_BYTES} bytes`
   }
