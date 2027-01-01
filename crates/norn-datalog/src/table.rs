@@ -328,26 +328,6 @@ impl ColumnIndex {
         out
     }
 
-    fn compact(&mut self, rows: &PackedRows) -> usize {
-        if self.runs.len() <= 1 {
-            return 0;
-        }
-        let mut moved = 0_usize;
-        let mut merged = Vec::new();
-        for run in self.runs.drain(..).rev() {
-            if merged.is_empty() {
-                merged = run;
-            } else {
-                moved = moved.saturating_add(merged.len()).saturating_add(run.len());
-                merged = merge_sorted_runs(rows, &self.columns, &merged, &run);
-            }
-        }
-        if !merged.is_empty() {
-            self.runs.push(merged);
-        }
-        moved
-    }
-
     pub(crate) fn sorted_ids(&self, rows: &PackedRows) -> Vec<u32> {
         let mut merged: Vec<u32> = Vec::new();
         for run in self.runs.iter().rev() {
@@ -390,20 +370,10 @@ impl PackedTable {
     }
 
     pub(crate) fn index_cost(&self, new_rows: usize) -> Option<usize> {
-        let primary_cost = new_rows.checked_mul(self.rows.arity.saturating_add(1))?;
-        let secondary = self.indexes.iter().try_fold(0_usize, |total, index| {
+        self.indexes.iter().try_fold(0_usize, |total, index| {
             let cost = new_rows.checked_mul(index.columns.len().saturating_add(self.rows.arity))?;
             total.checked_add(cost)
-        })?;
-        primary_cost.checked_add(secondary)
-    }
-
-    pub(crate) fn compact(&mut self) -> usize {
-        let mut moved = self.primary.compact(&self.rows);
-        for index in &mut self.indexes {
-            moved = moved.saturating_add(index.compact(&self.rows));
-        }
-        moved
+        })
     }
 
     pub(crate) fn index_from(&mut self, start: usize) -> Result<(), Diagnostic> {
