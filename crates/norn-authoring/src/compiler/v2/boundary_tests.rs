@@ -1543,7 +1543,7 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [sync] } })"#;
                     _ => None,
                 })
                 .collect();
-            assert!(!opt_reads.is_empty());
+            assert!(opt_reads.first().is_some());
             assert!(
                 opt_reads
                     .iter()
@@ -1940,8 +1940,8 @@ export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
             let docs = envelopes(&out, &EnvelopeOptions::default()).unwrap();
             let node = find_artifact(&docs, "snap.Node.entity");
             assert_eq!(
-                node["payload"]["extensions"]["norn.v2~11.0.0"]["object"]["through"]["grand_code"]
-                    ["path"]["hops"],
+                node["payload"]["extensions"][super::envelope::EXTENSION_KEY]["object"]["through"]
+                    ["grand_code"]["path"]["hops"],
                 json!(["parent", "parent"])
             );
         }

@@ -690,13 +690,12 @@ fn linked_fixed_currency_and_path_equality_cover_currency_source() {
         };
         let labels = Labels::new(&view, &laws);
         match case {
-            0 => assert!(!labels.covers_currency(Some("total"), &inv_path)),
+            0 | 3 => assert!(!labels.covers_currency(Some("total"), &inv_path)),
             1 => assert!(labels.covers_currency(Some("total"), &inv_path)),
             2 => {
                 assert!(labels.covers_currency(Some("total"), &inv_path));
                 assert!(labels.covers_currency(Some("total"), &own_path));
             }
-            3 => assert!(!labels.covers_currency(Some("total"), &inv_path)),
             _ => assert!(!labels.covers_currency(Some("total"), &two_hop_path)),
         }
     });

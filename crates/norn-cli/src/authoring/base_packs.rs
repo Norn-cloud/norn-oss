@@ -1206,7 +1206,11 @@ mod tests {
                 "T.currency()",
                 r#"T.named("iso4217.currency_code", T.currency())"#,
             );
-            for text in [source, &narrow, &named] {
+            let narrower_scale = source.replace(
+                "scale: 6,\n  lo: \"0.000001\",\n  hi: \"10000.000000\",",
+                "scale: 2,\n  lo: \"0.01\",\n  hi: \"10000.00\",",
+            );
+            for text in [source, &narrow, &named, &narrower_scale] {
                 let report = strict_source(&scratch, text)?;
                 assert_eq!(report["admitted"], true, "{report}");
             }
@@ -1247,7 +1251,7 @@ const commitmentQty"#,
                 (
                     source.replace(
                         "scale: 6,\n  lo: \"0.000001\",\n  hi: \"10000.000000\",",
-                        "scale: 2,\n  lo: \"0.01\",\n  hi: \"10000.00\",",
+                        "scale: 7,\n  lo: \"0.0000001\",\n  hi: \"10000.0000000\",",
                     ),
                     mismatch,
                 ),
