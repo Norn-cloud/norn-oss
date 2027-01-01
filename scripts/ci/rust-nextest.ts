@@ -18,7 +18,7 @@ import {
   writeLine,
 } from "./lib/runtime.ts"
 import { type CargoFeatureResolver, cargoArgs, shardPackages, workspacePackages } from "./affected.ts"
-import { compilerReportEnv, defaultCargoTargetDir, ensureNextest, prepareInterop, stripCacheCredentials } from "./task-env.ts"
+import { compilerReportEnv, defaultCargoTargetDir, ensureNextest, nextestBuildOnly, prepareInterop, testRunEnv } from "./task-env.ts"
 import { recordPath, shardExpectedPath, shardRecordPath } from "./test-report.ts"
 import { buildRustNextestFilter, resolveEffectiveTestTier, scanWorkspaceTests } from "./test-tiers.ts"
 
@@ -178,25 +178,8 @@ export function buildNextestListArgs(
 export function buildNextestBuildArgs(
   shard: "all" | "shard-1" | "shard-2",
   plan: NextestPlan,
-  tierFilter: string | null,
 ): readonly [string, ...string[]] {
-  const nextestProfile = shard === "shard-2" ? "ci" : "ci-rest-1"
-  const effectiveFilter = combineNextestFilters(plan.packageFilter, tierFilter)
-  const buildArgs = ["--no-run", "--no-tests=fail"]
-  if (effectiveFilter !== null) {
-    buildArgs.push("-E", effectiveFilter)
-  }
-  return [
-    "cargo",
-    "nextest",
-    "--profile",
-    nextestProfile,
-    "run",
-    ...buildArgs,
-    ...plan.scope,
-    "--locked",
-    "--ignore-default-filter",
-  ]
+  return nextestBuildOnly(shard === "shard-2" ? "ci" : "ci-rest-1", plan.scope)
 }
 
 export function buildNextestRunArgs(
@@ -280,11 +263,11 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
         const partition = shard === "shard-2" ? yield* parseNextestShard(baseEnv.NORN_NEXTEST_SHARD) : null
         const junit = join(targetDir, "nextest", nextestProfile, "junit.xml")
         yield* removePath(junit)
-        const buildCode = yield* runInherit(buildNextestBuildArgs(shard, plan, tierFilter), { cwd, env })
+        const buildCode = yield* runInherit(buildNextestBuildArgs(shard, plan), { cwd, env })
         if (buildCode !== 0) {
           return buildCode
         }
-        const runEnv = stripCacheCredentials(env)
+        const runEnv = testRunEnv(env)
         if (partition !== null) {
           const listRes = yield* runCapture(buildNextestListArgs(shard, plan, tierFilter), { cwd, env: runEnv })
           if (listRes.exitCode !== 0) {

@@ -315,12 +315,12 @@ fn projected_scan(file: &syn::File) -> bool {
                     rows,
                     row_keys,
                     exhausted: false,
-                    version: start.map_or(0, |(version, _)| version),
+                    version: start.map_or(0, |version| version.commit),
                     revision: revision.flatten(),
                 });
             }
         }
-        if lookup.is_none() && reduce(&rows, examined, start.map_or(0, |(version, _)| version))? {
+        if lookup.is_none() && reduce(&rows, examined, start.map_or(0, |version| version.commit))? {
             rows.clear();
             row_keys.clear();
         }
