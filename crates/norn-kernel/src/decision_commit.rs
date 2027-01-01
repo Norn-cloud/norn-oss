@@ -943,26 +943,17 @@ fn normalized_value(
     let value = property_codec::decode(kind, &encoded)
         .map_err(|error| property_codec_error(name, error))?;
     let value = property.canonical_runtime_value(&value);
-    if let Err(violation) = property.check_value_bounds(&value, limits) {
-        let error = EffectiveValuesError::ValueBound {
-            property: name.to_owned(),
-            reason: violation.to_string(),
-        };
-        if property.check_general_bounds(&value, limits).is_err() {
-            return Err(error);
-        }
-        return Ok((value, Some(error)));
+    let Err(violation) = property.check_value_bounds(&value, limits) else {
+        return Ok((value, None));
+    };
+    let error = EffectiveValuesError::ValueBound {
+        property: name.to_owned(),
+        reason: violation.to_string(),
+    };
+    if property.check_general_bounds(&value, limits).is_err() {
+        return Err(error);
     }
-    if let Err(reason) = property.check_text_patterns(&value) {
-        return Ok((
-            value,
-            Some(EffectiveValuesError::ValueBound {
-                property: name.to_owned(),
-                reason,
-            }),
-        ));
-    }
-    Ok((value, None))
+    Ok((value, Some(error)))
 }
 
 fn property_codec_error(property: &str, error: PropertyCodecError) -> EffectiveValuesError {

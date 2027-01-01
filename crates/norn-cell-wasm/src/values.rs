@@ -23,9 +23,9 @@ pub(crate) fn to_core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
             RuntimeValue::String(text),
         ) => Some(Value::Text(text.clone())),
         (CoreType::Date, RuntimeValue::String(text)) => Date::parse(text).map(Value::Date),
-        (CoreType::Instant, RuntimeValue::String(text)) => {
-            parse_instant_nanos(text).map(Value::Instant)
-        }
+        (CoreType::Instant, RuntimeValue::String(text)) => parse_instant_nanos(text)
+            .filter(|nanos| format_instant_nanos(*nanos).is_some())
+            .map(Value::Instant),
         (
             CoreType::Bool
             | CoreType::Int(_)

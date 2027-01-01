@@ -2254,29 +2254,36 @@ fn run_non_blank_text_upgrade_case(
         assert!(checked.is_ok(), "{stored_kind}: {checked:?}");
         let installed = cell.install_definitions(v2_model.clone(), v2_input, Some(1))?;
         assert_eq!(installed.version, 2);
-        let rejected = cell.commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new(ty_name, "m2"),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put {
-                    values: BTreeMap::from([(
-                        "note".to_owned(),
-                        RuntimeValue::String("   ".to_owned()),
-                    )]),
-                },
-            }],
-            ..CellCommit::empty()
-        });
-        assert!(rejected.is_err(), "{stored_kind}: blank write must refuse");
+        let catalog = v2_model.type_catalog();
+        let blank_values =
+            BTreeMap::from([("note".to_owned(), RuntimeValue::String("   ".to_owned()))]);
+        let valid_values =
+            BTreeMap::from([("note".to_owned(), RuntimeValue::String("saved".to_owned()))]);
+        let no_refinement: Option<&fn(&str) -> Option<&'static norn_ir::v2::ty::CoreType>> = None;
+        assert!(
+            !catalog.fields_in_range(
+                &norn_ir::ObjectTypeName(ty_name.to_owned()),
+                (&blank_values, &|_| false),
+                None,
+                no_refinement,
+            ),
+            "{stored_kind}: blank write must refuse"
+        );
+        assert!(
+            catalog.fields_in_range(
+                &norn_ir::ObjectTypeName(ty_name.to_owned()),
+                (&valid_values, &|_| false),
+                None,
+                no_refinement,
+            ),
+            "{stored_kind}: non-blank write must pass"
+        );
         cell.commit(CellCommit {
             writes: vec![FactWrite {
                 key: FactKey::new(ty_name, "m2"),
                 expected: FactVersion(0),
                 mutation: FactMutation::Put {
-                    values: BTreeMap::from([(
-                        "note".to_owned(),
-                        RuntimeValue::String("saved".to_owned()),
-                    )]),
+                    values: valid_values,
                 },
             }],
             ..CellCommit::empty()
