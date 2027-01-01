@@ -592,6 +592,10 @@ fn a_damaged_file_is_replaced_once_a_reader_finds_it() -> Result<()> {
         let (store, cell) = (Arc::new(Dying::default()), filled(10..16));
         follow(&store, &cell, usize::MAX).await?;
         let service = service(&store)?;
+        let ask = |followed: Option<Followed>| {
+            std::future::ready(Ok::<_, SearchError>(cell.changes(followed.as_ref())))
+        };
+        service.follow(ask).await?;
         let loaded = service.load_manifest().await?.context("no manifest")?;
         for entry in &loaded.manifest.segments {
             let (mut bytes, version) = store.store.get(&entry.object_path).await?;
@@ -606,9 +610,6 @@ fn a_damaged_file_is_replaced_once_a_reader_finds_it() -> Result<()> {
         }
         let read = service.collect_live_documents(&loaded.manifest).await;
         ensure!(read.is_err(), "a damaged file was read");
-        let ask = |followed: Option<Followed>| {
-            std::future::ready(Ok::<_, SearchError>(cell.changes(followed.as_ref())))
-        };
         service.follow(ask).await?;
         holds_exactly(&store, &cell).await
     })
