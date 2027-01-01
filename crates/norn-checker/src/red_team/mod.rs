@@ -305,7 +305,7 @@ pub(crate) fn extract_set<'a>(
                     .and_then(norn_ir::JsonValue::as_str)
                     == Some(ENTITY_IR_V2_VERSION) =>
             {
-                match entity.to_json_value().decode::<EntityRoot>() {
+                match crate::ir_json::decode_entity_root_ir(&entity.0) {
                     Ok(EntityRoot::V2(root)) => {
                         let ty = root.object_type;
                         let name = ty.name.as_str().to_owned();
@@ -329,13 +329,13 @@ pub(crate) fn extract_set<'a>(
                 }
             }
             ArtifactPayload::Action(action) => {
-                match action.to_json_value().decode::<ActionRoot>() {
+                match crate::ir_json::decode_action_root_ir(&action.0) {
                     Ok(root) => actions.push(root),
                     Err(err) => decode_errors.push(format!("{}: {err}", artifact.artifact_id)),
                 }
             }
-            ArtifactPayload::Policy(policy) => {
-                match policy.to_json_value().decode::<PolicyRoot>() {
+            ArtifactPayload::Policy(_) => {
+                match crate::ir_json::decode_policy_root_ir(artifact.payload.as_object_map()) {
                     Ok(PolicyRoot::Access(access)) => {
                         policies.push(access);
                     }
@@ -397,6 +397,9 @@ pub(crate) fn json_usize(value: &norn_ir::JsonValue) -> Option<usize> {
     let norn_ir::JsonValue::Number(num) = value else {
         return None;
     };
+    if let Some(int) = crate::ir_json::exact_f64_i64(*num) {
+        return usize::try_from(int).ok();
+    }
     let text = num.to_string();
     text.strip_suffix(".0")
         .unwrap_or(&text)

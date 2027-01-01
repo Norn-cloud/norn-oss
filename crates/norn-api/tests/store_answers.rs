@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::carried_markings::{Failure, VAULT, filled, kept, opened};
 use crate::cell_fixture::{demo_scope, put_row, writes};
+use crate::outcome_choice::without_outcome;
 use crate::query_support::governed::commit_owned;
 
 const KEY: &str = "once";
@@ -306,6 +307,105 @@ fn a_busy_storage_asks_for_the_same_request_again() -> Result<(), Failure> {
         cases.into_iter().flatten(),
         a_busy_call_is_answered_with_another_try,
     )
+}
+
+pub(crate) fn a_failed_call_is_never_told_as_an_answer(
+    stored: &Path,
+    actor: &LocalActor,
+    request: &HttpRequest,
+    (kinds, cold): (&[bool], bool),
+    kept: impl Fn(Value) -> Value,
+) -> Result<(), Failure> {
+    let ask = |runtime: &CellRuntime<Faulty>| -> Result<(u16, Value), Failure> {
+        let answer = runtime.dispatch(request, Some(actor));
+        let body = serde_json::from_str(&answer.body)?;
+        Ok((answer.status, body))
+    };
+    let shown = |runtime: &_| ask(runtime).map(|(status, body)| (status, kept(body)));
+    for busy in kinds {
+        let (mut runtime, mut faults) = faulty(stored)?;
+        let quiet = shown(&runtime)?;
+        assert_eq!(quiet.0, 200, "{request:?}: {quiet:?}");
+        let (status, code) = if *busy {
+            (503, "cell.busy")
+        } else {
+            (500, "host.error")
+        };
+        let mut step = 0;
+        loop {
+            if cold {
+                (runtime, faults) = faulty(stored)?;
+            }
+            faults.busy.set(*busy);
+            faults.call.set(Some(step));
+            let (found, body) = ask(&runtime)?;
+            if faults.call.take().is_some() {
+                assert_eq!((found, kept(body)), quiet, "{request:?} {step}");
+                assert!(step > 0, "{request:?}: nothing was read");
+                break;
+            }
+            let told = (found, body.get("code"), body.get("retryable"));
+            let wanted = (status, Some(&json!(code)), Some(&json!(*busy)));
+            assert_eq!(told, wanted, "{request:?} {step}: {body}");
+            assert_eq!(shown(&runtime)?, quiet, "{request:?} {step}");
+            assert!(step < STEPS, "{request:?}: more than {STEPS} calls");
+            step = step.saturating_add(1);
+        }
+    }
+    Ok(())
+}
+
+fn previewed([snapshot, closed, scoped, used, cold]: [bool; 5]) -> Result<(), Failure> {
+    let role = if used { "operator" } else { "auditor" };
+    let verb = if snapshot { "snapshot" } else { "capability" };
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("vault.sqlite");
+    vault(&stored)?;
+    let mut documents: Vec<Value> = if closed {
+        serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))?
+    } else {
+        without_outcome()?
+    };
+    if scoped {
+        let conditions = documents
+            .iter_mut()
+            .filter_map(|document| document.pointer_mut("/payload/rules")?.as_array_mut())
+            .flatten()
+            .find(|rule| rule.get("ruleId") == Some(&json!("disburse_vault")))
+            .and_then(|rule| rule.pointer_mut("/allOf")?.as_array_mut())
+            .ok_or("no rule")?;
+        conditions.push(json!({"resource": {"name": "label", "op": "eq", "value": "v1"}}));
+    }
+    if scoped || !closed {
+        drop(opened(&stored, &documents)?);
+    }
+    if used {
+        let saved = dispatched(&opened(&stored, &[])?, role, "later", 1);
+        assert_eq!(saved.0, 200, "{saved:?}");
+    }
+    let body = json!({
+        "ids": {"ledger": "l1", "vault": "v1"}, "input": {"amount": 1}, "idempotencyKey": "later"
+    });
+    let request = HttpRequest {
+        method: "POST".to_owned(),
+        path: format!("/v2/actions/treasury.disburse/{verb}"),
+        query: "orgId=org_demo&environmentId=dev".to_owned(),
+        headers: BTreeMap::new(),
+        body: body.to_string(),
+    };
+    let actor = LocalActor::new(format!("{role}@demo"), vec![role.to_owned()]);
+    let kinds: &[bool] = if cold { &[true] } else { &[true, false] };
+    a_failed_call_is_never_told_as_an_answer(&stored, &actor, &request, (kinds, cold), |told| {
+        let decision = told.pointer("/claims/decision").cloned();
+        assert!(snapshot || decision == Some(json!("allow")), "{told}");
+        decision.unwrap_or(told)
+    })
+}
+
+#[test]
+fn a_failed_call_never_changes_what_an_action_preview_says() -> Result<(), Failure> {
+    let cases = (0..32_u8).map(|case| [1, 2, 4, 8, 16].map(|bit| case & bit != 0));
+    norn_testkit::finite::check_oracle(cases, previewed)
 }
 
 fn balance(stored: &Path) -> Result<RuntimeValue, Failure> {

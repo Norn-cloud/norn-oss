@@ -1,6 +1,33 @@
+mod action_report;
+pub use action_report::{ACTION_REPORT_FORMAT, MAX_DEFINITION_REQUEST_BYTES, action_report};
 mod action_timers;
 mod authority;
 mod confidential_outcome;
+
+pub(crate) const ACTION_KEYS: [&str; 22] = [
+    "acceptReceipt",
+    "access",
+    "authority",
+    "commands",
+    "confidentialOutcome",
+    "contract",
+    "countBinding",
+    "decisionBasis",
+    "distinctFrom",
+    "inputSchema",
+    "linkWrites",
+    "ownedRows",
+    "preconditions",
+    "refusals",
+    "review",
+    "scope",
+    "slice",
+    "systemParams",
+    "timers",
+    "timezone",
+    "transfers",
+    "writes",
+];
 mod connector_binding;
 pub(crate) mod count;
 pub use count::validate_count_contract;
@@ -210,15 +237,7 @@ pub(crate) fn check_scoped(
         .iter()
         .any(|(artifact, payload)| is_v2_candidate(artifact, payload));
     if !has_v2 && !has_connector {
-        let states = |(_, payload): &(_, Value)| {
-            let mut above = ["/objectType/extends", "/objectType/implements"].into_iter();
-            above.any(|part| payload.pointer(part).is_some())
-        };
-        if !candidate_payloads.iter().any(states) {
-            return Vec::new();
-        }
-        let rules = RuleContracts::readable(base.iter().chain(artifacts));
-        return unread_rules(&rules, &candidate_payloads, base);
+        return check_non_v2_candidates(&candidate_payloads, artifacts, base);
     }
     let mut declared: Vec<(&ArtifactEnvelope, Value)> =
         Vec::with_capacity(base.len().saturating_add(candidate_payloads.len()));
@@ -227,8 +246,70 @@ pub(crate) fn check_scoped(
     }
     let candidate_start = declared.len();
     declared.extend(candidate_payloads);
+    check_scoped_declared(base, &declared, candidate_start, has_connector, views)
+}
 
-    let world = World::from_declared(&declared);
+pub(crate) fn check_all_scoped(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+    views: &ScopedViews<'_>,
+) -> Vec<Diagnostic> {
+    let has_connector = artifacts
+        .iter()
+        .any(|a| a.kind() == norn_ir::ArtifactKind::Connector);
+    let candidate_payloads: Vec<(&ArtifactEnvelope, Value)> = artifacts
+        .iter()
+        .map(|artifact| (artifact, payload_json(artifact)))
+        .collect();
+    let has_v2 = candidate_payloads
+        .iter()
+        .any(|(artifact, payload)| is_v2_candidate(artifact, payload));
+    if !has_v2 && !has_connector {
+        let mut out = check_non_v2_candidates(&candidate_payloads, artifacts, base);
+        out.extend(interfaces::check_with_candidates(&candidate_payloads, base));
+        out.extend(link_fields::check_with_candidates(
+            &candidate_payloads,
+            base,
+        ));
+        return out;
+    }
+    let mut declared: Vec<(&ArtifactEnvelope, Value)> =
+        Vec::with_capacity(base.len().saturating_add(candidate_payloads.len()));
+    for artifact in base {
+        declared.push((artifact, payload_json(artifact)));
+    }
+    let candidate_start = declared.len();
+    declared.extend(candidate_payloads);
+    let mut out = check_scoped_declared(base, &declared, candidate_start, has_connector, views);
+    out.extend(interfaces::check_declared(&declared, candidate_start));
+    out.extend(link_fields::check_declared(&declared, candidate_start));
+    out
+}
+
+fn check_non_v2_candidates(
+    candidate_payloads: &[(&ArtifactEnvelope, Value)],
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Vec<Diagnostic> {
+    let states = |(_, payload): &(&ArtifactEnvelope, Value)| {
+        let mut above = ["/objectType/extends", "/objectType/implements"].into_iter();
+        above.any(|part| payload.pointer(part).is_some())
+    };
+    if !candidate_payloads.iter().any(states) {
+        return Vec::new();
+    }
+    let rules = RuleContracts::readable(base.iter().chain(artifacts));
+    unread_rules(&rules, candidate_payloads, base)
+}
+
+fn check_scoped_declared(
+    base: &[ArtifactEnvelope],
+    declared: &[(&ArtifactEnvelope, Value)],
+    candidate_start: usize,
+    has_connector: bool,
+    views: &ScopedViews<'_>,
+) -> Vec<Diagnostic> {
+    let world = World::from_declared(declared);
     let submitted = declared.get(candidate_start..).unwrap_or(&[]);
     let mut out = unread_rules(&world.rules, submitted, base);
     let mut named: BTreeSet<&str> = BTreeSet::new();
@@ -286,9 +367,9 @@ pub(crate) fn check_scoped(
             }
         }
     }
-    prose::check(&declared, candidate_start, &world, &mut out);
-    coverage::check(&declared, &world, &mut out);
-    goal::check(&declared, &world, views, &mut out);
+    prose::check(declared, candidate_start, &world, &mut out);
+    coverage::check(declared, &world, &mut out);
+    goal::check(declared, &world, views, &mut out);
     if has_connector {
         let pool: Vec<&ArtifactEnvelope> = declared.iter().map(|(a, _)| *a).collect();
         let candidates: Vec<(&ArtifactEnvelope, Value)> = submitted
@@ -298,7 +379,7 @@ pub(crate) fn check_scoped(
             .collect();
         out.extend(connector_binding::check(&candidates, &pool));
     }
-    out.extend(crate::v2_mc::check(&declared, &named));
+    out.extend(crate::v2_mc::check(declared, &named));
     out
 }
 
@@ -399,6 +480,7 @@ struct World {
     undeclared: BTreeMap<String, Vec<(String, MarkingId)>>,
     actions: BTreeMap<String, Value>,
     governed: BTreeMap<String, Vec<GovernedLaw>>,
+    linked_reads: Vec<(String, String, Option<String>)>,
     added: BTreeMap<String, AddedRules>,
     rules: RuleContracts,
     judged: JudgedFields,
@@ -500,6 +582,70 @@ fn forms_of(object: &Value) -> impl Iterator<Item = (String, CoreType)> {
     })
 }
 
+fn linked_reads_of(
+    governed: &BTreeMap<String, Vec<GovernedLaw>>,
+    rules: &RuleContracts,
+) -> Vec<(String, String, Option<String>)> {
+    let target = |from: &str, link: &str| {
+        let from = ObjectTypeName(from.to_owned());
+        rules.link_target(&from, link).map(str::to_owned)
+    };
+    let mut linked_reads = Vec::new();
+    for (owner, laws) in governed {
+        for law in laws.iter().filter_map(|law| law.decoded.as_ref()) {
+            for (path, end) in law_flow::linked_reads(&law.payload.program, owner, &target) {
+                linked_reads.push((
+                    law.payload.rule_id.clone(),
+                    path.property.as_str().to_owned(),
+                    end,
+                ));
+            }
+        }
+    }
+    linked_reads
+}
+
+struct DeclaredMarkings {
+    entities: Vec<EntityMarkings>,
+    unread: BTreeMap<String, Vec<norn_ir::marking_wire::Unreadable>>,
+    undeclared: BTreeMap<String, Vec<(String, MarkingId)>>,
+}
+
+fn declared_markings_of(
+    declared: &[(&ArtifactEnvelope, Value)],
+    markings: &BTreeMap<MarkingId, norn_ir::MarkingIr>,
+) -> DeclaredMarkings {
+    let mut entities = Vec::new();
+    let mut unread = BTreeMap::new();
+    let mut undeclared = BTreeMap::new();
+    for (artifact, payload) in declared {
+        if artifact.kind() == norn_ir::ArtifactKind::Entity
+            && let Ok(entity) = serde_json::from_value::<EntityMarkings>(payload.clone())
+        {
+            if let Some(form) = entity.object_form() {
+                let named: Vec<(String, MarkingId)> = form
+                    .stated_markings()
+                    .into_iter()
+                    .filter(|(_, marking)| !markings.contains_key(*marking))
+                    .map(|(place, marking)| (place, marking.clone()))
+                    .collect();
+                if !named.is_empty() {
+                    undeclared.insert(artifact.artifact_id.clone(), named);
+                }
+                if !form.unreadable.is_empty() {
+                    unread.insert(artifact.artifact_id.clone(), form.unreadable);
+                }
+            }
+            entities.push(entity);
+        }
+    }
+    DeclaredMarkings {
+        entities,
+        unread,
+        undeclared,
+    }
+}
+
 impl World {
     fn new(pool: &[&ArtifactEnvelope]) -> Self {
         let declared: Vec<_> = pool.iter().map(|a| (*a, payload_json(a))).collect();
@@ -557,32 +703,14 @@ impl World {
         let rules = RuleContracts::readable(declared.iter().map(|(artifact, _)| *artifact));
         let judged = JudgedFields::of_artifacts(declared.iter().map(|(artifact, _)| *artifact));
         let added = add_inherited(&rules, objects.keys(), &mut governed);
+        let linked_reads = linked_reads_of(&governed, &rules);
         let catalog = LabelCatalog::new(markings.values());
         let every = catalog.label(markings.keys()).unwrap_or_default();
-        let mut entities = Vec::new();
-        let mut unread = BTreeMap::new();
-        let mut undeclared = BTreeMap::new();
-        for (artifact, payload) in declared {
-            if artifact.kind() == norn_ir::ArtifactKind::Entity
-                && let Ok(entity) = serde_json::from_value::<EntityMarkings>(payload.clone())
-            {
-                if let Some(form) = entity.object_form() {
-                    let named: Vec<(String, MarkingId)> = form
-                        .stated_markings()
-                        .into_iter()
-                        .filter(|(_, marking)| !markings.contains_key(*marking))
-                        .map(|(place, marking)| (place, marking.clone()))
-                        .collect();
-                    if !named.is_empty() {
-                        undeclared.insert(artifact.artifact_id.clone(), named);
-                    }
-                    if !form.unreadable.is_empty() {
-                        unread.insert(artifact.artifact_id.clone(), form.unreadable);
-                    }
-                }
-                entities.push(entity);
-            }
-        }
+        let DeclaredMarkings {
+            entities,
+            unread,
+            undeclared,
+        } = declared_markings_of(declared, &markings);
         let contracts = MarkingContracts::of_payloads(entities);
         let carried = objects
             .keys()
@@ -599,6 +727,7 @@ impl World {
             undeclared,
             actions,
             governed,
+            linked_reads,
             added,
             rules,
             judged,
@@ -675,6 +804,9 @@ impl World {
         action: &Value,
         writes: &law_flow::Writes,
     ) -> Vec<(String, LabelSet)> {
+        if self.linked_reads.is_empty() || writes.is_empty() {
+            return Vec::new();
+        }
         let bindings = array(at(action, "/contract/bindings"));
         let existing: BTreeMap<&str, &str> = bindings
             .iter()
@@ -684,10 +816,6 @@ impl World {
                 Some((name, at(binding, "/objectType").as_str()?))
             })
             .collect();
-        let target = |from: &str, link: &str| {
-            let from = ObjectTypeName(from.to_owned());
-            self.rules.link_target(&from, link).map(str::to_owned)
-        };
         let changed: Vec<(&str, &str)> = writes
             .keys()
             .filter_map(|(binding, property)| {
@@ -698,21 +826,15 @@ impl World {
         if changed.is_empty() {
             return found;
         }
-        for (owner, laws) in &self.governed {
-            for law in laws.iter().filter_map(|law| law.decoded.as_ref()) {
-                let reads = law_flow::linked_reads(&law.payload.program, owner, &target);
-                for (path, end) in reads {
-                    let property = path.property.as_str();
-                    for (object_type, _) in changed.iter().filter(|(object_type, name)| {
-                        *name == property && end.as_ref().is_none_or(|end| end == object_type)
-                    }) {
-                        let label = end
-                            .as_ref()
-                            .and_then(|_| self.sink(object_type, property).ok())
-                            .unwrap_or_else(|| self.every.clone());
-                        found.push((law.payload.rule_id.clone(), label));
-                    }
-                }
+        for (rule_id, property, end) in &self.linked_reads {
+            for (object_type, _) in changed.iter().filter(|(object_type, name)| {
+                *name == property.as_str() && end.as_ref().is_none_or(|end| end == object_type)
+            }) {
+                let label = end
+                    .as_ref()
+                    .and_then(|_| self.sink(object_type, property).ok())
+                    .unwrap_or_else(|| self.every.clone());
+                found.push((rule_id.clone(), label));
             }
         }
         found
@@ -1620,7 +1742,7 @@ pub(crate) fn extensions(artifacts: &[ArtifactEnvelope]) -> Vec<(&ArtifactEnvelo
 }
 
 pub(crate) fn payload_json(artifact: &ArtifactEnvelope) -> Value {
-    serde_json::to_value(artifact.payload.to_json_value()).map_or(Value::Null, exact)
+    crate::ir_json::object_to_serde_exact(artifact.payload.as_object_map())
 }
 
 pub(crate) fn exact(value: Value) -> Value {
@@ -1628,6 +1750,17 @@ pub(crate) fn exact(value: Value) -> Value {
         Value::Number(number) => {
             if number.is_i64() || number.is_u64() {
                 return Value::Number(number);
+            }
+            if let Some(float) = number.as_f64() {
+                if let Some(int) = crate::ir_json::exact_f64_i64(float) {
+                    return Value::from(int);
+                }
+                if float.to_bits() == (-0.0_f64).to_bits() {
+                    return Value::from(0_i64);
+                }
+                if float.trunc().to_bits() != float.to_bits() {
+                    return Value::Number(number);
+                }
             }
             number
                 .to_string()
