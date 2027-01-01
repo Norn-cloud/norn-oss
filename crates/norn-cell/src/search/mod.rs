@@ -1,3 +1,4 @@
+mod dictionary;
 pub mod manifest;
 mod postings;
 mod revision_core;
