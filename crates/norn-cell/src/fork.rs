@@ -325,9 +325,11 @@ impl<E: SqlEngine> HostStore<E> {
             crate::open_checkpoint::check_fence(&self.conn)?;
             let catalog = self.conn.query(&format!("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE 1{filter} ORDER BY type,name"), &globs)?;
             let mut tables = BTreeMap::from([("sqlite_master".to_owned(), catalog)]);
-            for name in self.conn.query(&format!("SELECT name FROM sqlite_master WHERE type='table'{filter} ORDER BY name"), &globs)? {
-                let name: String = SqlRow(name).get(0)?;
-                let rows = self.conn.query(&format!("SELECT rowid,* FROM {} ORDER BY rowid", norn_projections::sqlite_ddl::quote_identifier(&name)), &[])?;
+            for table in self.conn.query(&format!("SELECT name, CASE WHEN sql LIKE '%) WITHOUT ROWID' THEN (SELECT group_concat(cid+1) FROM pragma_table_info(sqlite_master.name)) END FROM sqlite_master WHERE type='table'{filter} ORDER BY name"), &globs)? {
+                let table = SqlRow(table);
+                let (name, columns): (String, Option<String>) = (table.get(0)?, table.get(1)?);
+                let (read, order) = columns.as_deref().map_or(("rowid,*", "rowid"), |columns| ("*", columns));
+                let rows = self.conn.query(&format!("SELECT {read} FROM {} ORDER BY {order}", norn_projections::sqlite_ddl::quote_identifier(&name)), &[])?;
                 tables.insert(name, rows);
             }
             Ok(StoreImage { tables })
@@ -359,13 +361,13 @@ pub fn adopt_fork<E: SqlEngine>(engine: &E, pin: &ForkPin) -> Result<(), CellErr
         }
     }
     let copied = copied_head(engine, &crate::Model::from_definitions(&[], &[])?)?;
-    if copied != (pin.base.commits, pin.base.hash.clone()) {
+    if copied != pin.base {
         return Err(CellError::ForkStaleBase {
             expected: pin.base.commits,
-            head: copied.0,
+            head: copied.commits,
         });
     }
-    let main_horizon = source.map_or(copied.0, |s| s.main_horizon);
+    let main_horizon = source.map_or(copied.commits, |s| s.main_horizon);
     if pin.main_horizon != main_horizon {
         return Err(CellError::ForkStaleBase {
             expected: pin.main_horizon,
@@ -376,20 +378,20 @@ pub fn adopt_fork<E: SqlEngine>(engine: &E, pin: &ForkPin) -> Result<(), CellErr
 }
 
 pub fn adopt_hosted_fork<E: SqlEngine>(engine: &E, world: &str) -> Result<ForkPin, CellError> {
+    crate::engine_release::require_current(engine)?;
     let model = crate::Model::from_definitions(&[], &[])?;
-    let (commits, hash) = copied_head(engine, &model)?;
-    let (seq, tail) = crate::HostReader::new(engine, &model).ledger_tail()?;
-    if tail != hash {
+    let base = copied_head(engine, &model)?;
+    if !crate::HostReader::new(engine, &model).ledger_ends_at(&base)? {
         return Err(CellError::LedgerCorrupt {
-            seq,
+            seq: base.seq,
             reason: "the fork copy's ledger does not end at its newest receipt".to_owned(),
         });
     }
     let pin = ForkPin {
         world: world.to_owned(),
         parent: MAIN_WORLD.to_owned(),
-        base: LedgerHead { seq, hash, commits },
-        main_horizon: commits,
+        main_horizon: base.commits,
+        base,
     };
     adopt_fork(engine, &pin)?;
     Ok(pin)
@@ -398,20 +400,28 @@ pub fn adopt_hosted_fork<E: SqlEngine>(engine: &E, world: &str) -> Result<ForkPi
 pub(crate) fn copied_head<E: SqlEngine>(
     engine: &E,
     model: &crate::Model,
-) -> Result<(u64, String), CellError> {
+) -> Result<LedgerHead, CellError> {
     let reader = crate::HostReader::new(engine, model);
     let commits = reader.next_commit_seq()?.saturating_sub(1);
     if commits == 0 {
-        return Ok((0, crate::system::GENESIS_HASH.to_owned()));
+        return Ok(LedgerHead::genesis());
     }
-    let hash = reader
+    reader
         .receipts_after(commits.saturating_sub(1), 1)?
         .first()
         .filter(|r| r.body.commit_seq == commits)
-        .map(|r| r.body.ledger_head.clone())
+        .and_then(|r| {
+            Some(LedgerHead {
+                seq: crate::history_selection::receipt_last_sequence(
+                    r.body.first_event_seq,
+                    r.body.event_count,
+                )?,
+                hash: r.body.ledger_head.clone(),
+                commits,
+            })
+        })
         .ok_or_else(|| CellError::LedgerCorrupt {
             seq: commits,
             reason: "the fork copy has no newest receipt".to_owned(),
-        })?;
-    Ok((commits, hash))
+        })
 }

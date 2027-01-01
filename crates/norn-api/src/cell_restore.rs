@@ -296,6 +296,15 @@ pub fn restore_cell(
     }))
 }
 
+pub fn convert_cell(file: &Path) -> Result<Value, String> {
+    let done = norn_cell::convert_store(file).map_err(|error| error.to_string())?;
+    Ok(json!({
+        "format": "norn.cell.convert/1",
+        "versions": done.versions,
+        "backup": done.backup,
+    }))
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum ExportSights<'a> {
     Unstated,

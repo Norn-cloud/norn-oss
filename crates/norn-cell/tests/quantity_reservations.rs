@@ -78,6 +78,9 @@ fn a_kept_history_checks_the_quantities_of_the_last_save(tc: TestCase) {
         let edits = [
             format!("DELETE FROM _norn_quantity_posting WHERE commit_seq = {last}"),
             "UPDATE _norn_quantity_ledger SET version = version + 1".to_owned(),
+            format!(
+                "UPDATE _norn_receipt_quantity SET first_event_seq = first_event_seq + 1 WHERE commit_seq = {last}"
+            ),
         ];
         for (at, edit) in edits.iter().enumerate() {
             let edited = dir.path().join(format!("edited-{at}.sqlite"));
@@ -439,7 +442,7 @@ const PROJECTION_DAMAGE: &[(&str, &str)] = &[
     ("reversal wrong link", r#"UPDATE "_norn_quantity_posting" SET reverses='b' WHERE id='u'"#),
 ];
 
-const SNAP_TABLES: &str = "meta|clock|quantity_ledger|quantity_balance|quantity_history|quantity_reservation|quantity_posting|ledger|receipt|export_journal";
+const SNAP_TABLES: &str = "meta|clock|quantity_ledger|quantity_balance|quantity_history|quantity_reservation|quantity_posting|ledger|commit_log|receipt_key|receipt_quantity";
 
 #[hegel::test(cases(3))]
 fn projection_damage_refuses_without_repairing_the_file(tc: TestCase) {

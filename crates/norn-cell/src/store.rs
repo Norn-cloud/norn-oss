@@ -42,7 +42,7 @@ pub use held_texts::HeldTexts;
 pub(crate) use install::preflight_definition_install;
 pub use install::{DefinitionSnapshot, readable_dates};
 pub use marking_changes::{DroppedMarking, MOST_LINKS_COUNTED, MarkingChanges, SavesGoal};
-pub(crate) use marking_changes::{EarlierMarkings, last_version};
+pub(crate) use marking_changes::{EarlierMarkings, definitions_in_force, last_version};
 pub(crate) use marking_changes::{
     active_model, links_marked_by_this_release, markings_to_state_again,
 };
@@ -888,6 +888,8 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) export_notify: Arc<Notify>,
     #[cfg(feature = "native")]
     pub(crate) replayed: Option<crate::added_fields::ReplayedDefaults>,
+    #[cfg(feature = "native")]
+    pub(crate) restored_sights: BTreeMap<u64, (String, String)>,
     verified: RefCell<LedgerHead>,
     tail: RefCell<Option<LedgerHead>>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
@@ -1288,6 +1290,8 @@ impl<E: SqlEngine> HostStore<E> {
             export_notify: Arc::new(Notify::new()),
             #[cfg(feature = "native")]
             replayed: None,
+            #[cfg(feature = "native")]
+            restored_sights: BTreeMap::new(),
             verified: RefCell::new(LedgerHead::genesis()),
             tail: RefCell::new(Some(LedgerHead::genesis())),
             verified_receipts: RefCell::default(),
@@ -2383,7 +2387,7 @@ impl<E: SqlEngine> HostStore<E> {
                 let next_ledger_seq =
                     crate::history_selection::receipt_last_sequence(first_event_seq, event_count)
                         .ok_or(CellError::OutOfRange("ledger head sequence"))?;
-                let receipt = writer.write_receipt(ReceiptBody {
+                let (receipt, charge) = writer.write_receipt(ReceiptBody {
                     commit_seq,
                     definitions_version: version,
                     world: effective_batch.world.clone(),
@@ -2444,11 +2448,12 @@ impl<E: SqlEngine> HostStore<E> {
                     params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash],
                 )?;
                 crate::transparency::persist_leaf_nodes(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
-                self.record_sight(effective_batch, commit_seq)?;
-                let export_head_hash = export_journal::record(
+                let sight = self.record_sight(effective_batch, commit_seq)?;
+                let (export_head_hash, entry) = export_journal::record(
                     &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
-                    &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,
+                    (&receipt, charge), consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries, &sight,
                 )?;
+                writer.check_versions(&entry)?;
                 moved_counts.replace(counted.and_then(|before| {
                     let written = writer.counting_reader(commit_model);
                     self.groups_after_write(&written, before)

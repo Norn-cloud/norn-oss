@@ -156,15 +156,15 @@ fn a_range_of_receipts_is_whole_or_refused() {
             store.commit(&batch(None, vec![])).expect("save");
         }
         let gone = number(0, saves);
+        let kept = store.read().receipts().expect("receipts");
         rusqlite::Connection::open(&path)
             .expect("raw")
             .execute(
-                "DELETE FROM \"_norn_receipt\" WHERE \"commit_seq\" = ?1",
+                "DELETE FROM \"_norn_commit_log\" WHERE \"commit_seq\" = ?1",
                 [i64::try_from(gone).expect("number")],
             )
             .expect("remove");
         let reader = store.read();
-        let kept = reader.receipts().expect("receipts");
         let past = saves.saturating_add(2);
         for _ in 0..40 {
             let (after, through) = (number(0, past), number(0, past));
@@ -175,8 +175,17 @@ fn a_range_of_receipts_is_whole_or_refused() {
                 .cloned()
                 .collect();
             let whole = through.checked_sub(after) == u64::try_from(held.len()).ok();
-            let found = reader.receipts_between(after, through).expect("range");
-            assert_eq!(found, whole.then_some(held), "{after} {through} {gone}");
+            let broken = gone != 0 && (after..=through).contains(&gone);
+            match reader.receipts_between(after, through) {
+                Ok(found) if broken => {
+                    let before = whole && !inside(gone);
+                    assert_eq!(found, before.then_some(held), "{after} {through} {gone}");
+                }
+                Ok(found) => {
+                    assert_eq!(found, whole.then_some(held), "{after} {through} {gone}");
+                }
+                Err(error) => assert!(broken, "{after} {through} {gone}: {error}"),
+            }
         }
     });
 }
