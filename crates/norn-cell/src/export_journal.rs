@@ -236,8 +236,11 @@ fn batch_of(kept: CompactBatch, receipt: &Receipt, entries: &[LedgerEntry]) -> C
 pub(crate) fn saved_as_written(
     engine: &impl SqlEngine,
     entry: &Entry,
-    written: &ExportRecordRef<'_>,
+    (written, hash): (&ExportRecordRef<'_>, &str),
 ) -> Result<(), CellError> {
+    if entry.head.export != hash {
+        return Err(unverified(entry.commit_seq));
+    }
     let env: NormalizedEnvelope = serde_json::from_str(entry.journal())?;
     if written.definition_install.is_some() || !written.initial_model.is_none() {
         return record_of_entry(engine, entry, &mut Contexts::new()).map(|_record| ());
@@ -544,7 +547,7 @@ pub(crate) fn record<E: SqlEngine>(
     keep(engine, dictionary, &export, (&export_hash, charge, sight))?;
     let entry =
         crate::commit_log::entry_at(engine, commit_seq)?.ok_or_else(|| unverified(commit_seq))?;
-    saved_as_written(engine, &entry, &export)?;
+    saved_as_written(engine, &entry, (&export, &export_hash))?;
     Ok((export_hash, entry))
 }
 

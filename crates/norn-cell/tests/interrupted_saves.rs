@@ -250,8 +250,14 @@ fn saved_whole(folder: &Path, saves: Vec<Save>) -> Outcome<Whole> {
 
 fn goes_on(whole: &Whole, path: &Path, mode: JournalMode, kept: usize) -> Outcome<()> {
     let (before, _) = whole.saves.split_at(kept);
-    let mut store = opened(path, mode, before)?;
-    assert_eq!(Some(&state(&store)?), whole.states.get(kept), "{kept}");
+    let found = opened(path, mode, before).and_then(|store| Ok((state(&store)?, store)));
+    let (found, mut store) =
+        found.map_err(|error| format!("not exactly {kept} whole saves: {error}"))?;
+    assert_eq!(
+        Some(&found),
+        whole.states.get(kept),
+        "not exactly {kept} whole saves"
+    );
     for held in [kept, whole.saves.len()] {
         for (place, next) in whole.saves.iter().enumerate() {
             let saved = place < held;
@@ -353,7 +359,11 @@ fn a_save_stopped_at_any_row_leaves_nothing(tc: &TestCase) -> Outcome<()> {
     let rows = stopped_at_row(&at("counted.sqlite"), &unused, job, u64::MAX)?;
     assert!(rows > 0 && !unused.exists());
     let image = at("stopped.sqlite");
-    let again = stopped_at_row(&at("again.sqlite"), &image, job, draw(tc, 0..rows))?;
+    let stop = match draw(tc, 0..2_u8) {
+        0 => draw(tc, 0..rows),
+        _ => rows.saturating_sub(draw(tc, 1..=rows.min(4))),
+    };
+    let again = stopped_at_row(&at("again.sqlite"), &image, job, stop)?;
     assert_eq!(again, rows);
     goes_on(&whole, &image, mode, whole.saves.len().saturating_sub(1))
 }

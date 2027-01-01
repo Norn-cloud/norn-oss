@@ -822,9 +822,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let (sql, args) = Self::fact_evidence_query(world, known_root, key, frontier);
         let rows = self.conn.query(&sql, &args)?;
         if known_root.is_none() {
-            self.no_root_is_lost()?;
-        } else if rows.is_empty() {
-            self.no_version_is_lost()?;
+            saved_versions::no_name_is_lost(self.conn, world, key)?;
         }
         let mut later =
             crate::reactive::DecodeBudget::new(&crate::reactive::ReactiveLimits::from_profile(
@@ -911,6 +909,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }
         if lowest.values().any(|version| *version != 1) {
             return Err(unproven_snapshot());
+        }
+        if known_root.is_some() {
+            saved_versions::no_name_is_lost(self.conn, world, key)?;
         }
         Ok(HistoricalEvidence::Missing)
     }

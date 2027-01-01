@@ -30,7 +30,7 @@ const OLDER_VERSIONS: &str = r#"CREATE TEMP TABLE "kept" AS SELECT "world", "roo
 DROP TABLE "_norn_version";
 CREATE TABLE "_norn_version" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, PRIMARY KEY ("world", "root_type", "id"));
 INSERT INTO "_norn_version" SELECT * FROM "kept";
-DROP TABLE "_norn_saved_row"; DROP TABLE "_norn_saved_kind"; DROP TABLE "_norn_saved_root";"#;
+DROP TABLE "_norn_saved_row"; DROP TABLE "_norn_saved_kind"; DROP TABLE "_norn_saved_root"; DROP TABLE "_norn_saved_name";"#;
 const OLDER_COMMITS: &str = r#"CREATE TEMP TABLE "events" AS SELECT * FROM "_norn_ledger" ORDER BY "seq";
 DROP TABLE "_norn_ledger";
 CREATE TABLE "_norn_ledger" ("seq" INTEGER NOT NULL PRIMARY KEY, "commit_seq" INTEGER NOT NULL, "world" TEXT NOT NULL, "event" TEXT NOT NULL, "prev_hash" TEXT NOT NULL, "hash" TEXT NOT NULL, "event_kind" INTEGER, "qty_ledger" TEXT, "qty_original_id" TEXT, "fact_type" TEXT, "fact_key" TEXT);
@@ -442,16 +442,20 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     Ok(())
 }
 
-fn another_text(engine: &NativeEngine, row: &[SqlValue]) -> Outcome<(SqlValue, String)> {
+fn another_text(
+    engine: &NativeEngine,
+    row: &[SqlValue],
+    (field, other): (&str, Json),
+) -> Outcome<[SqlValue; 2]> {
     let read = r#"SELECT "snapshot" FROM "_norn_fact_values" WHERE "id" = ?1 AND "version" = ?2"#;
     let saved = engine.query(read, row)?;
     let saved = saved.first().and_then(|row| row.first()).ok_or("a text")?;
     let mut snapshot: Json = serde_json::from_str(&decode_payload(engine, saved)?)?;
-    snapshot["scope"] = json!("another scope");
+    snapshot[field] = other;
     let snapshot: crate::history::FactSnapshot = serde_json::from_value(snapshot)?;
     let (text, hash) = canonical_json_and_hash(&snapshot)?;
     let text = encode_payload(&text, None, engine.payload_limit())?;
-    Ok((text, hash))
+    Ok([text, hash.into()])
 }
 
 fn a_damaged_older_store_is_refused(tc: &TestCase) -> Outcome<()> {
@@ -465,7 +469,7 @@ fn a_damaged_older_store_is_refused(tc: &TestCase) -> Outcome<()> {
     }
     let _charges = as_before(&mut desk, STORAGE_VERSION, draw(tc, 1..4_u64))?;
     let place = r#"WHERE "id" = ?1 AND "version" = ?2"#;
-    let all = "AND ?2 IS NOT NULL AND ?3 IS NOT NULL AND ?4 IS NOT NULL";
+    let all = "AND ?2 IS NOT NULL AND ?3 IS NOT NULL AND ?4 IS NOT NULL AND ?5 IS NOT NULL AND ?6 IS NOT NULL";
     let damages = [
         None,
         Some(format!(r#"DELETE FROM "_norn_fact_values" {place}"#)),
@@ -493,6 +497,9 @@ fn a_damaged_older_store_is_refused(tc: &TestCase) -> Outcome<()> {
             r#"DELETE FROM "_norn_version" WHERE "id" = ?1; DELETE FROM "_norn_fact_values" {place}"#
         )),
         Some(format!(
+            r#"UPDATE "_norn_version" SET "version" = "version" + 1 WHERE "id" = ?1; INSERT INTO "_norn_fact_values" ("world", "root_type", "object_type", "id", "version", "commit_seq", "snapshot", "hash") SELECT "world", "root_type", "object_type", "id", "version" + 1, "commit_seq", ?5, ?6 FROM "_norn_fact_values" {place}"#
+        )),
+        Some(format!(
             r#"UPDATE "_norn_version" SET "version" = "version" - 1 WHERE "id" = ?1; DELETE FROM "_norn_fact_values" {place}"#
         )),
     ];
@@ -507,8 +514,10 @@ fn a_damaged_older_store_is_refused(tc: &TestCase) -> Outcome<()> {
             )?;
             let row = found.first().ok_or("a version")?;
             if let Some(damage) = damage {
-                let (text, hash) = another_text(&engine, row)?;
-                let given = [row.as_slice(), &[text, hash.into()]].concat();
+                let changed = another_text(&engine, row, ("scope", json!("another scope")))?;
+                let later =
+                    another_text(&engine, row, ("version", json!(version.saturating_add(1))))?;
+                let given = [row.as_slice(), &changed, &later].concat();
                 for step in damage.split(';') {
                     engine.execute(&format!("{step} {all}"), &given)?;
                     assert_eq!(engine.conn.changes(), 1, "{step}");
@@ -516,11 +525,11 @@ fn a_damaged_older_store_is_refused(tc: &TestCase) -> Outcome<()> {
             }
             drop(engine);
             let told = convert_store(&copy);
-            assert_eq!(
-                told.is_err(),
-                damage.is_some(),
-                "{damage:?} {version}: {told:?}"
-            );
+            let done = damage.as_deref().unwrap_or("nothing");
+            match (&told, damage) {
+                (Ok(_), None) | (Err(CellError::HistoricalValueUnproven(_)), Some(_)) => {}
+                _ => panic!("after {done} {version}: {told:?}"),
+            }
             assert_eq!(is_older(&copy, STORAGE_VERSION)?, damage.is_some());
         }
     }

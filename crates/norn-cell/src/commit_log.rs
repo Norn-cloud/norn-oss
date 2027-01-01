@@ -333,7 +333,8 @@ fn held_hashes(
         params_ref![asked],
     )?
     .into_iter()
-    .map(|(row, values)| Ok((to_i64(row, "saved row")?, values.get(1)?)))
+    .filter_map(|(row, values)| Some((row, values.get(1).ok()?)))
+    .map(|(row, hash)| Ok((to_i64(row, "saved row")?, hash)))
     .collect()
 }
 

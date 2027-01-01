@@ -199,6 +199,7 @@ fn check_history_edits(first: u64, second: u64, forged: u32, event: u64, saved: 
         "INSERT INTO _norn_receipt_quantity (commit_seq,first_event_seq) VALUES (1,1)".to_owned(),
         format!("UPDATE _norn_commit_log SET commit_seq = {forged} WHERE commit_seq = 2"),
         "INSERT INTO _norn_ledger (seq,commit_seq,world) VALUES (0,1,'main')".to_owned(),
+        "UPDATE _norn_saved_row SET hash = x'ff' WHERE row = 1".to_owned(),
     ] {
         let _told = tamper(&sql);
     }
@@ -998,11 +999,16 @@ fn an_entry_is_compared_with_everything_written(tc: TestCase) {
     let entry = crate::commit_log::entry_at(&engine, commit)
         .expect("entry")
         .expect("kept");
-    let compared = |record: &crate::export::ExportRecord| {
+    let hash = record.hash().expect("hash");
+    let compared = |record: &crate::export::ExportRecord, hash: &str| {
         let written = crate::export_journal::written(record);
-        crate::export_journal::saved_as_written(&engine, &entry, &written)
+        crate::export_journal::saved_as_written(&engine, &entry, (&written, hash))
     };
-    assert!(compared(&record).is_ok());
+    assert!(compared(&record, &hash).is_ok());
+    assert!(
+        compared(&record, &record.receipt.hash).is_err(),
+        "another export hash was accepted"
+    );
     let changes: [fn(&mut crate::export::ExportRecord); 10] = [
         |record| record.store_format.push('x'),
         |record| record.ddl_hash.push('x'),
@@ -1018,7 +1024,7 @@ fn an_entry_is_compared_with_everything_written(tc: TestCase) {
     for (kind, change) in changes.into_iter().enumerate() {
         let mut other = record.clone();
         change(&mut other);
-        assert!(compared(&other).is_err(), "{commit} {kind}");
+        assert!(compared(&other, &hash).is_err(), "{commit} {kind}");
     }
     assert!(read(commits + 1).expect("record").is_none());
     engine

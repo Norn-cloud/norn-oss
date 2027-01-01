@@ -1548,6 +1548,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 new.rest
             ],
         )?;
+        crate::saved_versions::keep_name(self.conn, (self.world, &root, &row.key), version)?;
         self.pending_snapshot_digests.insert(
             (root, row.key.clone(), row.version),
             crate::saved_versions::Pending {

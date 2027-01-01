@@ -15,7 +15,6 @@ const TABLES: [&str; 6] = [
     "_norn_commit_log",
     "_norn_export_context",
 ];
-const KEY: [&str; 4] = ["world", "root_type", "id", "version"];
 
 struct Asked {
     world: String,
@@ -186,14 +185,6 @@ fn damaged(engine: &NativeEngine, tc: &TestCase) -> Outcome<Damaged> {
     })
 }
 
-fn finds_the_newest_version(damaged: &Damaged) -> bool {
-    damaged.table != VERSIONS
-        || damaged
-            .column
-            .as_deref()
-            .is_none_or(|column| !KEY.contains(&column))
-}
-
 fn a_damaged_row_never_changes_an_answer(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
@@ -239,12 +230,11 @@ fn a_damaged_row_never_changes_an_answer(tc: &TestCase) -> Outcome<()> {
             .conn
             .execute_batch("PRAGMA foreign_keys = OFF; BEGIN")?;
         let damaged = damaged(&engine, tc)?;
-        let newest = finds_the_newest_version(&damaged);
         for (asked, before) in versions.iter().zip(&before) {
             let now = told(&engine, &models, asked);
-            for (at, (now, before)) in now.iter().zip(before).enumerate() {
+            for (now, before) in now.iter().zip(before) {
                 assert!(
-                    now.is_err() || now == before || (at >= 6 && !newest),
+                    now.is_err() || now == before,
                     "{} {:?}: {now:?} instead of {before:?}",
                     damaged.table,
                     damaged.column
@@ -288,6 +278,14 @@ fn a_moved_or_missing_version_is_refused(tc: &TestCase) -> Outcome<()> {
             format!(r#"UPDATE "_norn_saved_row" SET "commit_seq" = "commit_seq" + {by} {row}"#),
             format!(r#"DELETE FROM "_norn_saved_row" {row}"#),
             r#"UPDATE "_norn_saved_root" SET "name" = "name" || ?1 || ?2"#.to_owned(),
+            r#"UPDATE "_norn_version" SET "world" = "world" || ?1 WHERE "id" = ?2"#.to_owned(),
+            r#"UPDATE "_norn_version" SET "root_type" = "root_type" || ?1 WHERE "id" = ?2"#
+                .to_owned(),
+            r#"UPDATE "_norn_version" SET "id" = "id" || ?1 WHERE "id" = ?2"#.to_owned(),
+            format!(
+                r#"UPDATE "_norn_version" SET "subject" = "subject" + ?1 + {by} WHERE "id" = ?2"#
+            ),
+            r#"DELETE FROM "_norn_version" WHERE ?1 AND "id" = ?2"#.to_owned(),
         ] {
             engine.conn.execute_batch("BEGIN")?;
             engine.execute(&damage, &place)?;

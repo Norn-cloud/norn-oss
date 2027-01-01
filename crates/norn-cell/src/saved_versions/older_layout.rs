@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use rusqlite::{Connection, OpenFlags, Rows, Statement};
 
-use super::{Rest, Row, TABLE};
+use super::{NAME, Rest, Row, TABLE};
 use crate::action_sight::Sight;
 use crate::codec::{canonical_json, hash_json};
 use crate::commit_log::stored_rows;
@@ -117,6 +117,10 @@ fn failed(error: &std::io::Error) -> CellError {
 
 fn stopped(reason: &str) -> CellError {
     CellError::Engine(format!("the store was not converted: {reason}"))
+}
+
+fn damaged(reason: &str) -> CellError {
+    CellError::HistoricalValueUnproven(format!("the store was not converted: {reason}"))
 }
 
 fn backwards() -> CellError {
@@ -357,7 +361,7 @@ impl Moving {
         for table in [OLD_RECEIPT, OLD_JOURNAL] {
             let held: i64 = self.one(&from.conn, &format!(r#"SELECT COUNT(*) FROM "{table}""#))?;
             if held > clock {
-                return Err(stopped(&format!("{table} has rows after the last commit")));
+                return Err(damaged(&format!("{table} has rows after the last commit")));
             }
         }
         to_u64(clock, "clock commit")
@@ -375,6 +379,15 @@ impl Moving {
     }
 
     fn move_commits(&self, from: &NativeEngine, to: &NativeEngine) -> Result<u64, CellError> {
+        let nameless: i64 = self.one(
+            &from.conn,
+            &format!(
+                r#"SELECT COUNT(*) FROM "{OLD_HISTORY}" AS h WHERE NOT EXISTS (SELECT 1 FROM "{VERSIONS}" AS v WHERE v."world" = h."world" AND v."root_type" = h."root_type" AND v."id" = h."id")"#
+            ),
+        )?;
+        if nameless != 0 {
+            return Err(damaged("a version has no record"));
+        }
         let mut places = self.older_places(from)?.into_iter().peekable();
         let (mut contexts, mut dictionary, mut moved) = (Contexts::new(), None, 0_u64);
         for commit_seq in 1..=self.commits(from)? {
@@ -392,7 +405,7 @@ impl Moving {
             moved = moved.saturating_add(u64::try_from(versions.len()).unwrap_or(u64::MAX));
         }
         if places.next().is_some() {
-            return Err(stopped("a version has no commit"));
+            return Err(damaged("a version has no commit"));
         }
         let gaps: i64 = self.one(
             &to.conn,
@@ -401,7 +414,7 @@ impl Moving {
             ),
         )?;
         if gaps != 0 {
-            return Err(stopped("a record does not have all its versions"));
+            return Err(damaged("a record does not have all its versions"));
         }
         Ok(moved)
     }
@@ -430,7 +443,10 @@ impl Moving {
             sights = sights.saturating_add(usize::from(old.sight.into_texts()?.is_some()));
         }
         let places = self.older_places(from)?;
+        let records: i64 =
+            self.one(&from.conn, &format!(r#"SELECT COUNT(*) FROM "{VERSIONS}""#))?;
         for (engine, table, expected) in [
+            (&to, NAME, usize::try_from(records).unwrap_or(0)),
             (&to, TABLE, places.len()),
             (&to, LEDGER, events),
             (from, LEDGER, events),
@@ -447,7 +463,7 @@ impl Moving {
             let held: i64 =
                 self.one(&engine.conn, &format!(r#"SELECT COUNT(*) FROM "{table}""#))?;
             if usize::try_from(held).ok() != Some(expected) {
-                return Err(stopped(&format!("{table} has another number of rows")));
+                return Err(damaged(&format!("{table} has another number of rows")));
             }
         }
         for (_, place) in places {
@@ -589,7 +605,7 @@ fn older(engine: &NativeEngine, place: i64) -> Result<Older, CellError> {
 }
 
 fn lost(commit_seq: u64, what: &str) -> CellError {
-    stopped(&format!("commit {commit_seq} {what}"))
+    damaged(&format!("commit {commit_seq} {what}"))
 }
 
 fn of_commit(
@@ -805,6 +821,7 @@ fn insert(
     let root =
         crate::history_selection::storage_root(&old.snapshot.object_type, &old.snapshot.lineage)
             .ok_or_else(unproven_snapshot)?;
+    let version = to_i64(old.snapshot.version, "fact version")?;
     let place = place
         .map(i64::try_from)
         .transpose()
@@ -819,7 +836,7 @@ fn insert(
             old.world,
             root,
             old.snapshot.key,
-            to_i64(old.snapshot.version, "fact version")?,
+            version,
             super::kind_id(to, &old.snapshot)?,
             super::root_id(to, &old.snapshot)?,
             old.commit_seq,
@@ -828,7 +845,8 @@ fn insert(
             old.hash,
             rest
         ],
-    )
+    )?;
+    super::keep_name(to, (&old.world, root, &old.snapshot.key), version)
 }
 
 fn reads_back(to: &NativeEngine, old: &Older) -> Result<bool, CellError> {

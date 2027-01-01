@@ -411,13 +411,13 @@ unit = "crates/norn-cell/src/history_selection.rs"
 law = "retention"
 guard = "crate::history_selection::storage_root"
 
-[mediation."crates/norn-cell/src/saved_versions.rs::HostReader::no_version_is_lost -> query_optional_ref"]
+[mediation."crates/norn-cell/src/saved_versions.rs::no_name_is_lost -> query_optional_ref"]
 layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
 law = "retention"
 guard = "crate::history_selection::decode_high_water"
 
-[mediation."crates/norn-cell/src/saved_versions.rs::HostReader::no_root_is_lost -> query_optional_ref"]
+[mediation."crates/norn-cell/src/saved_versions.rs::keep_name -> execute_ref"]
 layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
 law = "retention"

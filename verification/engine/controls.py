@@ -258,6 +258,8 @@ EVOLUTION_CLI_SUITES = {
 SCORING = "crates/norn-cell/src/search/scoring.rs"
 SEGMENTS = "crates/norn-cell/src/search/store.rs"
 COMMIT_LOG = "crates/norn-cell/src/commit_log.rs"
+CELL_ENGINE = "crates/norn-cell/src/engine.rs"
+EXPORT_JOURNAL = "crates/norn-cell/src/export_journal.rs"
 CONVERSION = "crates/norn-cell/src/saved_versions/older_layout.rs"
 VERSION_HISTORY = "crates/norn-cell/src/history.rs"
 LEDGER = "crates/norn-cell/src/read/ledger.rs"
@@ -487,20 +489,30 @@ ENGINE_RUNTIME = {
         ((SEGMENTS, "        if actual != expected_sha256 {\n            if let Err(_err)",
           "        if actual != expected_sha256 && bytes.is_empty() {\n            if let Err(_err)"),)),
     "convert-a-store-with-a-lost-version": (
-        "conversion", "a_store_with_a_damaged_older_history_is_not_converted", "  left: false\n right: true",
+        "conversion", "a_store_with_a_damaged_older_history_is_not_converted",
+        'after DELETE FROM "_norn_version" WHERE "id" = ?1; DELETE FROM "_norn_fact_values" ',
         ((CONVERSION, "    if listed.is_empty() {\n", "    if listed.is_empty() || !listed.is_empty() {\n"),)),
     "convert-a-version-with-another-hash": (
-        "conversion", "a_store_with_a_damaged_older_history_is_not_converted", "  left: false\n right: true",
+        "conversion", "a_store_with_a_damaged_older_history_is_not_converted",
+        'after UPDATE "_norn_fact_values" SET "snapshot" = ?3 WHERE ',
         ((CONVERSION, " || hash_json(&snapshot)? != hash\n", "\n"),)),
     "share-the-copies-of-a-conversion": (
         "conversion", "a_store_moved_to_the_new_layout_answers_as_before_wherever_the_move_stopped", "644 instead of 600",
-        ((CONVERSION, "&mut options, 0o600", "&mut options, 0o644"),)),
+        ((CONVERSION, "        .map(|_file| ())\n",
+          "        .and_then(|file| file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644)))\n"),)),
     "answer-from-a-changed-version": (
         "damaged_history", "a_changed_saved_text_gives_an_error", "a changed text gave another answer",
         ((VERSION_HISTORY, "            || snapshot.hash() != hash\n", ""),)),
     "answer-without-a-lost-newer-version": (
         "damaged_history", "a_moved_or_missing_version_gives_an_error", '"_norn_saved_row"',
         ((VERSION_HISTORY, "            match none_between {", "            match none_between.map(|_| true) {"),)),
+    "call-a-renamed-record-missing": (
+        "damaged_history", "a_moved_or_missing_version_gives_an_error", 'UPDATE "_norn_version" SET "',
+        ((VERSION_HISTORY, "        if known_root.is_some() {\n            saved_versions::no_name",
+          "        if known_root.is_some() && false {\n            saved_versions::no_name"),)),
+    "keep-another-export-hash": (
+        "recovery", "an_entry_is_compared_with_everything_written", "another export hash was accepted",
+        ((EXPORT_JOURNAL, "if entry.head.export != hash {", "if entry.head.export != hash && false {"),)),
     "read-a-commit-under-another-number": (
         "recovery", "a_commits_row_holds_only_for_its_own_number_and_sight", " reads as ",
         ((COMMIT_LOG, "digest.update(commit_seq.to_le_bytes());", "digest.update((commit_seq & 0).to_le_bytes());"),)),
@@ -513,10 +525,11 @@ ENGINE_RUNTIME = {
         ((LEDGER, 'if row.seq != next(before.seq, "seq")? {', 'if row.seq != next(before.seq, "seq")? && false {'),)),
     "save-one-commit-in-two-transactions": (
         "interrupted_saves", "a_save_stopped_at_any_row_leaves_nothing_and_can_be_repeated",
-        "assertion `left == right` failed",
+        "not exactly ",
         ((COMMIT_LOG, "    let stored = encode_entry(engine, &kept, dictionary)?;\n",
           "    let stored = encode_entry(engine, &kept, dictionary)?;\n"
-          "    engine.execute_batch(\"COMMIT; BEGIN IMMEDIATE\")?;\n"),)),
+          "    engine.execute_batch(\"COMMIT; BEGIN IMMEDIATE\")?;\n"),
+         (CELL_ENGINE, "if refused || txn {", "if refused || (txn && false) {"))),
     "repeat-answers-with-the-new-record": _repeat_mutant(
         "price Same",
         (RESOLVE, "V2ReplayDecision::Replayed(record) => V2ReplayDecision::Replayed(record.clone()),",

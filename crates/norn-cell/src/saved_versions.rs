@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
+use transparency_sha2::{Digest as _, Sha256};
 
 use crate::codec::{canonical_json, canonical_json_and_hash, hash_json};
 use crate::commit_log::Entry;
@@ -27,8 +28,11 @@ const TABLE: &str = "_norn_saved_row";
 pub(crate) const TABLE: &str = "_norn_saved_row";
 const KIND: &str = "_norn_saved_kind";
 const ROOT: &str = "_norn_saved_root";
+const NAME: &str = "_norn_saved_name";
+const NAME_BYTES: usize = 16;
 
-pub(crate) const DDL: [&str; 6] = [
+pub(crate) const DDL: [&str; 7] = [
+    r#"CREATE TABLE IF NOT EXISTS "_norn_saved_name" ("name" BLOB NOT NULL, "subject" INTEGER NOT NULL, PRIMARY KEY ("name", "subject")) WITHOUT ROWID"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_saved_root" ("id" INTEGER NOT NULL PRIMARY KEY, "name" TEXT NOT NULL UNIQUE)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_saved_kind" ("id" INTEGER NOT NULL PRIMARY KEY, "object_type" TEXT NOT NULL, "lineage" TEXT NOT NULL, "model" TEXT NOT NULL, "scope" TEXT NOT NULL, "fields" TEXT NOT NULL, UNIQUE ("object_type", "lineage", "model", "scope", "fields"))"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_saved_row" ("row" INTEGER NOT NULL PRIMARY KEY, "subject" INTEGER NOT NULL, "version" INTEGER NOT NULL, "kind" INTEGER NOT NULL, "root" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "place" INTEGER, "charge" INTEGER NOT NULL, "hash" TEXT NOT NULL, "rest" TEXT)"#,
@@ -394,41 +398,46 @@ impl<E: SqlEngine> HostReader<'_, E> {
             fields: kind.fields,
         }))
     }
+}
 
-    pub(crate) fn no_root_is_lost(&self) -> Result<(), CellError> {
-        let lost =
-            self.conn
-                .query_optional_ref(&roots_without_versions(), params_ref![], |row| {
-                    row.get::<i64>(0)
-                })?;
-        if crate::history_selection::decode_high_water(lost, 0) != Some(0) {
-            return Err(unproven_snapshot());
-        }
-        self.no_version_is_lost()
-    }
+fn name_of(world: &str, key: &str) -> Result<Vec<u8>, CellError> {
+    let digest = Sha256::digest(canonical_json(&(world, key))?);
+    Ok(digest.iter().copied().take(NAME_BYTES).collect())
+}
 
-    pub(crate) fn no_version_is_lost(&self) -> Result<(), CellError> {
-        let whole = self
-            .conn
-            .query_optional_ref(
-                &format!(
-                    r#"SELECT COALESCE((SELECT MAX("subject") FROM "{VERSIONS}"),0), COALESCE((SELECT MAX("subject") FROM "{TABLE}"),0), (SELECT COUNT("subject") FROM "{VERSIONS}"), COALESCE((SELECT MAX("root") FROM "{TABLE}"),0), (SELECT COUNT(*) FROM "{ROOT}")"#
-                ),
-                params_ref![],
-                |row| {
-                    let kept: i64 = row.get(2)?;
-                    Ok(crate::history_selection::decode_high_water(Some(row.get(0)?), kept).is_some()
-                        && crate::history_selection::decode_high_water(Some(row.get(1)?), kept).is_some()
-                        && crate::history_selection::decode_high_water(Some(row.get(3)?), row.get(4)?).is_some())
-                },
-            )?
-            .unwrap_or(false);
-        if whole {
-            Ok(())
-        } else {
-            Err(unproven_snapshot())
-        }
+pub(crate) fn no_name_is_lost(
+    engine: &impl SqlEngine,
+    world: &str,
+    key: &str,
+) -> Result<(), CellError> {
+    let lost = engine.query_optional_ref(
+        &format!(
+            r#"SELECT COUNT(*) FROM "{NAME}" AS n LEFT JOIN "{VERSIONS}" AS v ON v."subject"=n."subject" WHERE n."name"=?1 AND (v."world" IS NOT ?2 OR v."id" IS NOT ?3 OR v."root_type" IS NOT (SELECT o."name" FROM "{TABLE}" AS r JOIN "{ROOT}" AS o ON o."id"=r."root" WHERE r."subject"=n."subject" AND r."version"=1))"#
+        ),
+        params_ref![name_of(world, key)?, world, key],
+        |row| row.get::<i64>(0),
+    )?;
+    if crate::history_selection::decode_high_water(lost, 0) == Some(0) {
+        Ok(())
+    } else {
+        Err(unproven_snapshot())
     }
+}
+
+pub(crate) fn keep_name(
+    engine: &impl SqlEngine,
+    (world, root, key): (&str, &str, &str),
+    version: i64,
+) -> Result<(), CellError> {
+    if crate::history_selection::decode_high_water(Some(version), 1) != Some(1) {
+        return Ok(());
+    }
+    engine.execute_ref(
+        &format!(
+            r#"INSERT INTO "{NAME}" ("name","subject") SELECT ?1,"subject" FROM "{VERSIONS}" WHERE "world"=?2 AND "root_type"=?3 AND "id"=?4"#
+        ),
+        params_ref![name_of(world, key)?, world, root, key],
+    )
 }
 
 fn root_id(engine: &impl SqlEngine, snapshot: &FactSnapshot) -> Result<i64, CellError> {
@@ -704,15 +713,6 @@ fn held_worlds() -> String {
             SELECT MIN(world) FROM "{VERSIONS}"
             UNION ALL SELECT (SELECT MIN(world) FROM "{VERSIONS}" WHERE world > held.world)
             FROM held WHERE held.world IS NOT NULL)"#
-    )
-}
-
-fn roots_without_versions() -> String {
-    let held = held_worlds();
-    format!(
-        r#"{held}
-        SELECT COUNT(*) FROM "{ROOT}" AS o WHERE NOT EXISTS (SELECT 1 FROM held
-            JOIN "{VERSIONS}" AS v ON v.world = held.world AND v.root_type = o."name")"#
     )
 }
 
