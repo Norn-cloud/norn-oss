@@ -2329,14 +2329,15 @@ mod confidential_outcome {
         };
         let page = one("auditor", None).unwrap();
         let (listed, cursor) = (&page["entries"][0]["change"]["commit"], &page["nextCursor"]);
-        let (header, position) = cursor.as_str().unwrap().split_once('.').unwrap();
-        let position = String::from_utf8(URL_SAFE_NO_PAD.decode(position).unwrap()).unwrap();
-        assert_eq!(position, format!("2/{listed}/0/treasury.Vault/till"));
+        let bytes = URL_SAFE_NO_PAD.decode(cursor.as_str().unwrap()).unwrap();
+        let place = format!("2/{listed}/0/treasury.Vault/till");
+        let header = bytes.strip_suffix(place.as_bytes()).unwrap();
         assert!(one("auditor", cursor.as_str().map(str::to_owned)).is_ok());
         let commit = listed.as_u64().unwrap();
         for other in [commit - 1, commit + 1] {
-            let moved = URL_SAFE_NO_PAD.encode(format!("2/{other}/0/treasury.Vault/till"));
-            let refused = one("auditor", Some(format!("{header}.{moved}"))).unwrap_err();
+            let place = format!("2/{other}/0/treasury.Vault/till");
+            let moved = URL_SAFE_NO_PAD.encode([header, place.as_bytes()].concat());
+            let refused = one("auditor", Some(moved)).unwrap_err();
             assert_eq!(refused.status, 400);
         }
     }

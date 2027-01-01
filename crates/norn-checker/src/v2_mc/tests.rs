@@ -61,6 +61,7 @@ fn action(field: &str, update: McProgram) -> Act {
             writes: vec![(path(field), update)],
             ..Exact::default()
         }),
+        skip: None,
     }
 }
 
@@ -89,6 +90,7 @@ fn domain(fields: &[&str], acts: Vec<Act>) -> Domain {
         kinds: BTreeMap::from([(name(), kind)]),
         acts,
         laws: vec![flag_law("safe")],
+        skipped_laws: Vec::new(),
     }
 }
 
@@ -565,4 +567,155 @@ fn dependent_writes_exhaust_the_state_budget() {
         && b.maximum == Some(CONFIG.max_states)
         && b.states_explored == CONFIG.max_states
         && b.edges_explored > 0));
+}
+
+#[test]
+fn skipped_actions_and_laws_report_explicit_bounded_incomplete_reasons() {
+    use super::{SkipReason, SkippedLaw};
+
+    let reasons = [
+        SkipReason::Input,
+        SkipReason::Setting,
+        SkipReason::LinkedRead,
+        SkipReason::UnsupportedField,
+        SkipReason::UnsupportedRuleShape,
+    ];
+    norn_testkit::finite::check_property([false, true], |governed| {
+        for skip in reasons {
+            let mut skipped_act = action("bump", program("safe", Some(true)));
+            skipped_act.exact = None;
+            skipped_act.skip = Some(skip);
+            let mut model = domain(&["safe"], vec![skipped_act]);
+            if governed {
+                model.skipped_laws.push(SkippedLaw {
+                    artifact: "candidate".into(),
+                    pointer: "/laws/0".into(),
+                    id: "linked_law".into(),
+                    object_type: Some(name()),
+                    reason: SkipReason::LinkedRead,
+                });
+            } else {
+                model.laws.clear();
+            }
+            let mut findings = Vec::new();
+            model.report_skips(&BTreeSet::from(["candidate"]), &mut findings);
+            if !governed {
+                assert!(findings.is_empty(), "{findings:?}");
+                continue;
+            }
+            let reported: Vec<(&str, Option<&str>)> = findings
+                .iter()
+                .filter_map(|d| {
+                    let b = d.witness.as_ref()?.bounded.as_ref()?;
+                    Some((b.reason, b.law_id.as_deref()))
+                })
+                .collect();
+            assert!(reported.contains(&(skip.as_str(), None)), "{reported:?}");
+            assert!(
+                reported.contains(&("linked_read", Some("linked_law"))),
+                "{reported:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn lowering_classifies_input_setting_and_linked_read_skips() {
+    use super::SkipReason;
+    use norn_ir::v2::closure::LawPolicy;
+    use norn_ir::v2::core::{Block, Let, Param, RulePayloadV3, RuleVersionV3};
+    use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
+
+    let wrap = |core: CoreProgram, params: BTreeMap<String, CoreType>| {
+        serde_json::to_value(RulePayloadV3 {
+            rule_id: "test.rule".into(),
+            rule_version: RuleVersionV3::V3,
+            params,
+            output: CoreType::Bool,
+            slice: Vec::new(),
+            program: core,
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        })
+        .expect("rule json")
+    };
+    norn_testkit::finite::check_property(
+        [
+            SkipReason::Input,
+            SkipReason::Setting,
+            SkipReason::LinkedRead,
+        ],
+        |expected| {
+            let rule = match expected {
+                SkipReason::Input => {
+                    let mut input_params = IdxVec::new();
+                    input_params
+                        .push(Param {
+                            name: "amount".into(),
+                            ty: CoreType::Bool,
+                        })
+                        .expect("param");
+                    wrap(
+                        CoreProgram {
+                            params: input_params,
+                            tables: IdxVec::new(),
+                            body: Block {
+                                lets: vec![Let {
+                                    id: ValueId::from_raw(0),
+                                    ty: CoreType::Bool,
+                                    op: Op::Param {
+                                        param: ParamId::from_raw(0),
+                                    },
+                                }],
+                                result: ValueId::from_raw(0),
+                            },
+                        },
+                        BTreeMap::from([("amount".into(), CoreType::Bool)]),
+                    )
+                }
+                SkipReason::Setting => wrap(
+                    CoreProgram {
+                        params: IdxVec::new(),
+                        tables: IdxVec::new(),
+                        body: Block {
+                            lets: vec![Let {
+                                id: ValueId::from_raw(0),
+                                ty: CoreType::Bool,
+                                op: Op::ReadSetting {
+                                    key: "org.flag".into(),
+                                    as_of: None,
+                                },
+                            }],
+                            result: ValueId::from_raw(0),
+                        },
+                    },
+                    BTreeMap::new(),
+                ),
+                SkipReason::LinkedRead
+                | SkipReason::UnsupportedField
+                | SkipReason::UnsupportedRuleShape => wrap(
+                    CoreProgram {
+                        params: IdxVec::new(),
+                        tables: IdxVec::new(),
+                        body: Block {
+                            lets: vec![Let {
+                                id: ValueId::from_raw(0),
+                                ty: CoreType::Bool,
+                                op: Op::Read {
+                                    path: ReadPath {
+                                        alias: "row".into(),
+                                        hops: vec![norn_ir::LinkId("parent".into())],
+                                        property: PropertyId("safe".into()),
+                                    },
+                                },
+                            }],
+                            result: ValueId::from_raw(0),
+                        },
+                    },
+                    BTreeMap::new(),
+                ),
+            };
+            assert_eq!(super::lower::program(&rule, &|_| Ok(())), Err(expected));
+        },
+    );
 }

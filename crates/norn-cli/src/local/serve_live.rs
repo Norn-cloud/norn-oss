@@ -13,7 +13,7 @@ use flate2::{Compress, Compression, FlushCompress, Status};
 pub(super) use norn_api::live::SUBSCRIBE_PATH;
 use norn_api::live::{
     CHANGES_PROTOCOL, LiveReads, LiveSession, MAX_MESSAGE, MAX_PERSON_CONNECTIONS, Outgoing,
-    PULSE_MS, QUIET_MS, SNAPSHOTS_PROTOCOL, TOO_SLOW, TOO_SLOW_MS,
+    PULSE_MS, QUIET_MS, SNAPSHOTS_PROTOCOL, TOO_SLOW, TOO_SLOW_MS, Text,
 };
 use norn_api::local_cell::{LocalActor, LocalCell};
 use serde::Deserialize;
@@ -22,7 +22,6 @@ use super::dev_server::wall_clock_ms;
 use super::http_wire::{HttpRequest, HttpResponse, parse_query, single_header, synthetic_refusal};
 use super::serve::contained;
 
-const COMPRESS_FROM: usize = 512;
 const MAX_LIVE_SOCKETS: usize = 64;
 const STOP_CHECK: Duration = Duration::from_millis(100);
 const SETTLE: Duration = Duration::from_millis(50);
@@ -449,8 +448,8 @@ impl Socket<'_> {
         Some(self.session.renew(reads, runtime.cell, actor))
     }
 
-    fn write_text(&mut self, stream: &mut TcpStream, text: &str) -> std::io::Result<()> {
-        let packed = (self.changes && text.len() >= COMPRESS_FROM)
+    fn write_text(&mut self, stream: &mut TcpStream, text: &Text) -> std::io::Result<()> {
+        let packed = (self.changes && text.may_be_compressed())
             .then(|| deflated(text.as_bytes()))
             .flatten();
         let (opcode, payload) = packed
@@ -465,7 +464,7 @@ impl Socket<'_> {
 
 pub(super) trait Connection {
     fn signed_in(&self) -> bool;
-    fn write(&mut self, text: &str) -> bool;
+    fn write(&mut self, text: &Text) -> bool;
     fn close(&mut self, code: u16, reason: &str);
     fn renew(&mut self, token: &str) -> Option<Vec<Outgoing>>;
 }
@@ -480,7 +479,7 @@ impl Connection for Open<'_, '_> {
         !caller_expired(&self.socket.caller)
     }
 
-    fn write(&mut self, text: &str) -> bool {
+    fn write(&mut self, text: &Text) -> bool {
         self.socket.write_text(self.stream, text).is_ok()
     }
 
@@ -714,7 +713,7 @@ pub(super) fn send_live_messages(connection: &mut impl Connection, out: Vec<Outg
 
 fn deflated(text: &[u8]) -> Option<Vec<u8>> {
     let mut packed = Vec::with_capacity(text.len());
-    let status = Compress::new(Compression::fast(), false)
+    let status = Compress::new(Compression::default(), false)
         .compress_vec(text, &mut packed, FlushCompress::Finish)
         .ok()?;
     (status == Status::StreamEnd).then_some(packed)

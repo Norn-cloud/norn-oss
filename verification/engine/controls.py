@@ -444,12 +444,11 @@ ENGINE_RUNTIME = {
           "for (word_idx, &word) in hi.iter().enumerate().skip(1) {"),)),
     "write-fields-in-sequence": (
         "packed", "packed_swap_reads_the_old_state", "a write read an earlier write of the same step",
-        (("crates/norn-mc/src/state.rs", "values.push(compute(action.action, write, &next)?);",
-          "let value = compute(action.action, write, &next)?;\n"
-          "        if let Some(instance) = next.instance_mut(write.object) {\n"
-          "            instance.fields.insert(write.property.clone(), value.clone());\n"
+        (("crates/norn-mc/src/packed.rs", "        write_codes.push(computed);",
+          "        if let (Some(field_span), Some(val)) = (write.field_span, computed) {\n"
+          "            write_bits_in_place(next, field_span, val);\n"
           "        }\n"
-          "        values.push(value);"),)),
+          "        write_codes.push(computed);"),)),
     "unencodable-successor": (
         "packed", "packed_swap_reads_the_old_state", 'Invalid("one is outside its state layout")',
         (("crates/norn-mc/src/state.rs", "Some(instance) if write.domain.admits(&value) => {",
