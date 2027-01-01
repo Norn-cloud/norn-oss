@@ -114,7 +114,7 @@ impl LiveCell for Fragile {
     }
 }
 
-struct Door {
+pub(crate) struct Door {
     resolver: Arc<PrincipalResolver>,
     file: tempfile::TempDir,
     version: u32,
@@ -136,7 +136,7 @@ fn save(directory: &Path, version: u32) {
 }
 
 impl Door {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let file = tempfile::tempdir().unwrap();
         save(file.path(), 0);
         let token = StaticToken::load(&file.path().join("token")).unwrap();
@@ -155,7 +155,7 @@ impl Door {
         token.reload().unwrap();
     }
 
-    fn lease(&self, sign_in: &SignIn, secs: u64) -> Option<AuthLease> {
+    pub(crate) fn lease(&self, sign_in: &SignIn, secs: u64) -> Option<AuthLease> {
         let scope = CellScope {
             org_id: "org".to_owned(),
             environment_id: "env".to_owned(),
@@ -165,7 +165,7 @@ impl Door {
             .ok()
     }
 
-    fn sign_in(&self, who: usize) -> SignIn {
+    pub(crate) fn sign_in(&self, who: usize) -> SignIn {
         let header = |name: &str, value: String| (name.to_owned(), vec![value]);
         SignIn::new(
             [

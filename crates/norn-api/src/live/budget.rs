@@ -201,8 +201,8 @@ impl HeldBudget {
 
     pub(super) fn stay_within(&self) {
         let mut queues = self.queues();
-        let over = queues.ledger.used().saturating_sub(self.limit);
-        let grown = queues.ledger.used().saturating_sub(queues.trimmed);
+        let over = Ledger::used(&queues.ledger).saturating_sub(self.limit);
+        let grown = Ledger::used(&queues.ledger).saturating_sub(queues.trimmed);
         if over == 0 || (grown <= TRIM_STEP.min(self.limit) && queues.let_go < TRIM_STEP.min(over))
         {
             return;
@@ -213,7 +213,11 @@ impl HeldBudget {
         let rounds = usize::from(MOST_HITS).saturating_add(2);
         let within = self.walk(entries.saturating_mul(rounds), false) || self.walk(entries, true);
         let mut queues = self.queues();
-        queues.trimmed = if within { 0 } else { queues.ledger.used() };
+        queues.trimmed = if within {
+            0
+        } else {
+            Ledger::used(&queues.ledger)
+        };
     }
 
     fn walk(&self, visits: usize, shortens: bool) -> bool {
@@ -231,7 +235,7 @@ impl HeldBudget {
                 Fate::Waits(Queue::Small) => queues.small.push_back(entry),
                 Fate::Waits(Queue::Main) => queues.main.push_back(entry),
                 Fate::Gone(line) => {
-                    let _bytes = queues.ledger.forget(entry.ticket);
+                    let _bytes = Ledger::forget(&mut queues.ledger, entry.ticket);
                     if queue == Queue::Small {
                         queues.remembered.push_back((shelf.id, entry.hash));
                         if queues.remembered.len() > MAX_REMEMBERED {
@@ -248,7 +252,7 @@ impl HeldBudget {
 
     fn next(&self) -> Option<(Entry, Queue)> {
         let mut queues = self.queues();
-        if queues.ledger.used() <= self.limit {
+        if Ledger::used(&queues.ledger) <= self.limit {
             return None;
         }
         let small = queues.small.len().saturating_mul(SMALL_SHARE) >= queues.main.len();
@@ -428,7 +432,7 @@ impl Drop for Shelf {
         let lines = self.lines.get_mut().unwrap_or_else(PoisonError::into_inner);
         let mut queues = self.budget.queues();
         for ticket in lines.values().flatten().filter_map(|line| line.ticket) {
-            let _bytes = queues.ledger.forget(ticket);
+            let _bytes = Ledger::forget(&mut queues.ledger, ticket);
         }
         queues.small.retain(|entry| entry.shelf.strong_count() > 0);
         queues.main.retain(|entry| entry.shelf.strong_count() > 0);

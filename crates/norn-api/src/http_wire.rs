@@ -55,7 +55,6 @@ pub struct Arrived {
 #[derive(Debug)]
 pub enum Progress {
     More,
-    Body(usize),
     Done(Arrived),
 }
 
@@ -108,7 +107,7 @@ impl RequestReader {
                 let length = self.body_length()?;
                 let body = Vec::with_capacity(length.min(BODY_CHUNK));
                 self.body = Some((length, body));
-                return Ok(Progress::Body(length));
+                return self.read_body(input);
             }
         }
         Ok(Progress::More)
@@ -117,6 +116,12 @@ impl RequestReader {
     #[must_use]
     pub const fn asks_head(&self) -> bool {
         self.asks_head
+    }
+
+    #[must_use]
+    pub fn held_bytes(&self) -> usize {
+        let body = self.body.as_ref().map_or(0, |(_, body)| body.len());
+        self.total.saturating_add(body)
     }
 
     #[must_use]
@@ -397,10 +402,21 @@ pub fn synthetic_refusal(
         "category": category,
         "message": message,
         "explanation": explanation,
-        "retryable": status >= 500,
+        "retryable": status == 503,
     })
     .to_string();
     HttpResponse::json(status, body)
+}
+
+#[must_use]
+pub fn unfinished_response() -> HttpResponse {
+    synthetic_refusal(
+        500,
+        "host.unfinished",
+        "internal",
+        "the server stopped while it was answering",
+        "the request may have been carried out; check its result before sending it again",
+    )
 }
 
 #[must_use]

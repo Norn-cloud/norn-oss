@@ -9,6 +9,8 @@ use crate::socket_io::write_all;
 use crate::wire_order_core::{Act, Phase, between_frames, opened, upgraded};
 use crate::ws_frame::whole_frame;
 
+const TURN_AWAY_WITHIN: Duration = Duration::from_millis(50);
+
 pub(crate) struct Wire {
     stream: TcpStream,
     order: Option<Phase>,
@@ -84,7 +86,7 @@ impl Pen<'_> {
             .ok_or_else(out_of_turn)?;
         let (head, body) = response_head(response, (false, false));
         let mut parts = [IoSlice::new(head.as_bytes()), IoSlice::new(body.as_bytes())];
-        write_all(self.stream, &mut parts, Duration::ZERO).await?;
+        write_all(self.stream, &mut parts, TURN_AWAY_WITHIN).await?;
         *self.order = Some(next);
         Ok(())
     }

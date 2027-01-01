@@ -24,9 +24,6 @@ impl Streak {
 }
 
 fn time_to_write(length: usize, pause: Duration) -> Duration {
-    if pause.is_zero() {
-        return pause;
-    }
     let slowest = u64::try_from(length.div_ceil(SLOWEST_BYTES_PER_MS)).unwrap_or(u64::MAX);
     pause.saturating_add(Duration::from_millis(slowest))
 }

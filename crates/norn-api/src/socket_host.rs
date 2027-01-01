@@ -12,7 +12,7 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 use crate::auth_lease::AuthLease;
 use crate::http_wire::{
     Arrived, Progress, RequestReader, is_websocket_upgrade, request_timeout_response,
-    synthetic_refusal,
+    synthetic_refusal, unfinished_response,
 };
 use crate::live::{Frame, Inbox, MAX_MESSAGE, Next, Outbox, SUBSCRIBE_PATH};
 use crate::runtime::{HttpRequest, HttpResponse};
@@ -29,8 +29,8 @@ const FRAME_WITHIN: Duration = Duration::from_secs(5);
 const WRITE_WITHIN: Duration = Duration::from_secs(30);
 const STOP_WITHIN: Duration = Duration::from_secs(60);
 const ACCEPT_AGAIN: Duration = Duration::from_millis(50);
-const SMALL_BODY: usize = 64 * 1_024;
-const LARGE_BODIES_KIB: usize = 64 * 1_024;
+const FREE_KIB: u32 = 2;
+const ARRIVING_KIB: usize = 64 * 1_024;
 const LONGEST_REASON: usize = 123;
 
 pub trait Floor: Send + Sync + 'static {
@@ -88,7 +88,7 @@ pub struct Host<F> {
     jobs: SyncSender<Job>,
     connections: Arc<Semaphore>,
     requests: Arc<Semaphore>,
-    bodies: Arc<Semaphore>,
+    arriving: Arc<Semaphore>,
     sockets: Arc<Semaphore>,
     most: u32,
     stopping: AtomicBool,
@@ -96,7 +96,7 @@ pub struct Host<F> {
 
 struct Turn {
     _request: OwnedSemaphorePermit,
-    _body: Option<OwnedSemaphorePermit>,
+    _room: Option<OwnedSemaphorePermit>,
 }
 
 struct Leaving<'a>(&'a Inbox);
@@ -117,6 +117,10 @@ fn busy() -> HttpResponse {
     )
 }
 
+fn count(permits: usize) -> u32 {
+    u32::try_from(permits).unwrap_or(u32::MAX)
+}
+
 fn asks_live(request: &HttpRequest) -> bool {
     request.method == "GET"
         && request.path == SUBSCRIBE_PATH
@@ -126,7 +130,6 @@ fn asks_live(request: &HttpRequest) -> bool {
 enum Heard {
     Nothing,
     Left,
-    Body(usize),
     Request(Arrived),
 }
 
@@ -145,7 +148,6 @@ fn hear(
     early.extend_from_slice(rest);
     Ok(match progress {
         Progress::More => Heard::Nothing,
-        Progress::Body(length) => Heard::Body(length),
         Progress::Done(arrived) => Heard::Request(arrived),
     })
 }
@@ -161,28 +163,33 @@ impl<F: Floor> Host<F> {
             jobs,
             connections: Arc::new(Semaphore::new(all)),
             requests: Arc::new(Semaphore::new(MOST_REQUESTS)),
-            bodies: Arc::new(Semaphore::new(LARGE_BODIES_KIB)),
+            arriving: Arc::new(Semaphore::new(ARRIVING_KIB)),
             sockets: Arc::new(Semaphore::new(all)),
             most,
             stopping: AtomicBool::new(false),
         }
     }
 
-    async fn turn(&self, length: usize, expires: Instant) -> Result<Turn, HttpResponse> {
-        let request = Arc::clone(&self.requests).try_acquire_owned();
-        let request = request.map_err(|_full| busy())?;
-        let body = if length > SMALL_BODY {
-            let size = u32::try_from(length.div_ceil(1_024)).unwrap_or(u32::MAX);
-            let room = Arc::clone(&self.bodies).acquire_many_owned(size);
-            let held = timeout_at(expires, room).await;
-            Some(held.map_err(|_late| busy())?.map_err(|_closed| busy())?)
-        } else {
-            None
-        };
-        Ok(Turn {
-            _request: request,
-            _body: body,
-        })
+    async fn make_room(
+        &self,
+        room: &mut Option<OwnedSemaphorePermit>,
+        bytes: usize,
+        expires: Instant,
+    ) -> Result<(), HttpResponse> {
+        let wanted = u32::try_from(bytes.div_ceil(1_024)).unwrap_or(u32::MAX);
+        let held = room.as_ref().map_or(0, |room| count(room.num_permits()));
+        let more = wanted.saturating_sub(FREE_KIB).saturating_sub(held);
+        if more == 0 {
+            return Ok(());
+        }
+        let new = Arc::clone(&self.arriving).acquire_many_owned(more);
+        let new = timeout_at(expires, new).await;
+        let new = new.map_err(|_late| busy())?.map_err(|_closed| busy())?;
+        match room {
+            Some(room) => room.merge(new),
+            None => *room = Some(new),
+        }
+        Ok(())
     }
 
     async fn next_request(
@@ -192,7 +199,7 @@ impl<F: Floor> Host<F> {
         patience: Duration,
     ) -> Result<Option<(Arrived, Turn, Instant)>, HttpResponse> {
         let mut streak = Streak::default();
-        let mut turn = None;
+        let mut room = None;
         let now = Instant::now();
         let mut expires = now.checked_add(patience).unwrap_or(now);
         loop {
@@ -225,24 +232,21 @@ impl<F: Floor> Host<F> {
             } else if now >= expires {
                 return Err(request_timeout_response());
             }
-            let heard = if let Heard::Body(length) = heard {
-                turn = Some(self.turn(length, expires).await?);
-                let held = std::mem::take(early);
-                let mut rest = held.as_slice();
-                let progress = reader.get_or_insert_default().read(&mut rest)?;
-                early.extend_from_slice(rest);
-                match progress {
-                    Progress::Done(arrived) => Heard::Request(arrived),
-                    Progress::More | Progress::Body(_) => Heard::Nothing,
-                }
-            } else {
-                heard
-            };
             match heard {
                 Heard::Left => return Ok(None),
-                Heard::Nothing | Heard::Body(_) => {}
+                Heard::Nothing => {
+                    let held = reader.as_ref().map_or(0, |reader| reader.held_bytes());
+                    self.make_room(&mut room, held, expires).await?;
+                }
                 Heard::Request(arrived) => {
-                    return Ok(turn.map(|turn| (arrived, turn, expires)));
+                    let held = arrived.request.body.len();
+                    self.make_room(&mut room, held, expires).await?;
+                    let request = Arc::clone(&self.requests).try_acquire_owned();
+                    let turn = Turn {
+                        _request: request.map_err(|_full| busy())?,
+                        _room: room,
+                    };
+                    return Ok(Some((arrived, turn, expires)));
                 }
             }
         }
@@ -286,11 +290,19 @@ impl<F: Floor> Host<F> {
             };
             let reply = match self.jobs.try_send(job) {
                 Ok(()) => replied.await.ok(),
-                Err(TrySendError::Full(_)) => Some(Reply::Answer(busy())),
-                Err(TrySendError::Disconnected(_)) => None,
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                    Some(Reply::Answer(busy()))
+                }
             };
             match reply {
-                None => return,
+                None => {
+                    let refusal = unfinished_response();
+                    let _told = wire
+                        .pen()
+                        .answer(&refusal, (false, asks_head), WRITE_WITHIN)
+                        .await;
+                    return;
+                }
                 Some(Reply::Answer(response)) => {
                     let keeps_open = arrived.keeps_open
                         && !self.stopping.load(Ordering::Acquire)
