@@ -561,7 +561,14 @@ impl HostStore<NativeEngine> {
         if manifest.ddl_hash != model.ddl_hash() {
             return Err(RestoreError::ModelMismatch);
         }
-        let model = &model.clone().recorded_as(&manifest.model_hash)?;
+        let adopted = if manifest.model_hash != model.model_hash()
+            && latest_model(records)?.interfaces().eq(model.interfaces())
+        {
+            Some(model.clone().recorded_as(&manifest.model_hash)?)
+        } else {
+            None
+        };
+        let model = adopted.as_ref().unwrap_or(model);
         if manifest.model_hash != model.model_hash() {
             return Err(RestoreError::ModelDefinitionsMismatch);
         }

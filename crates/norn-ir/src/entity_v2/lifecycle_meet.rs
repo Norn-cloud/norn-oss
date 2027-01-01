@@ -113,14 +113,13 @@ fn compute_interface_enum_states<'a>(
             };
             for (prop, parent_vals) in parent_props {
                 match (props.get_mut(prop), parent_vals) {
-                    (None, vals) => {
+                    (None | Some(None), vals) => {
                         props.insert(prop.clone(), vals.clone());
                     }
-                    (Some(slot), None) => *slot = None,
+                    (Some(Some(_)), None) => {}
                     (Some(Some(existing)), Some(incoming)) => {
                         existing.retain(|state| incoming.contains(state));
                     }
-                    (Some(None), Some(_)) => {}
                 }
             }
         }
@@ -130,7 +129,6 @@ fn compute_interface_enum_states<'a>(
                 (_, None) => {
                     props.insert(member.id.clone(), None);
                 }
-                (Some(None), Some(_)) => {}
                 (Some(Some(parent_vals)), Some(own)) => {
                     let narrowed: Vec<String> = own
                         .into_iter()
@@ -138,7 +136,7 @@ fn compute_interface_enum_states<'a>(
                         .collect();
                     props.insert(member.id.clone(), Some(narrowed));
                 }
-                (None, Some(own)) => {
+                (None | Some(None), Some(own)) => {
                     props.insert(member.id.clone(), Some(own));
                 }
             }

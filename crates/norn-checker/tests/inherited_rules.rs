@@ -559,7 +559,7 @@ fn each_type_has_the_lifecycles_above_it(tc: &TestCase) {
 
 #[test]
 fn a_lifecycle_needs_states_wherever_it_is_stated() {
-    let places = ["own", "interface", "both"];
+    let places = ["own", "interface", "both", "narrowed", "joined"];
     let domain = places
         .into_iter()
         .flat_map(|place| ["enum", "text", "unlisted"].map(|phase| (place, phase)))
@@ -586,11 +586,23 @@ fn a_lifecycle_needs_states_wherever_it_is_stated() {
                 "text" => json!([text]),
                 _ => json!([]),
             };
+            let mut staged = json!({"name": "sample.Staged", "properties": listed,
+                "lifecycles": lifecycles});
+            let parents: &[(&str, &Value)] = match place {
+                "narrowed" => &[("sample.Written", &text)],
+                "joined" => &[("sample.Written", &text), ("sample.Placed", &states)],
+                _ => &[],
+            };
+            for (name, property) in parents {
+                let parent = json!({"name": name, "properties": [property]});
+                let payload = json!({"entityVersion": "2.0", "interface": parent});
+                set.push(envelope(name, "entity", &payload));
+            }
+            staged["extends"] = json!(parents.iter().map(|(name, _)| name).collect::<Vec<_>>());
             set.push(envelope(
                 "sample.Staged",
                 "entity",
-                &json!({"entityVersion": "2.0", "interface": {"name": "sample.Staged",
-                    "properties": listed, "lifecycles": lifecycles}}),
+                &json!({"entityVersion": "2.0", "interface": staged}),
             ));
         }
         set.push(envelope(
@@ -600,6 +612,7 @@ fn a_lifecycle_needs_states_wherever_it_is_stated() {
         ));
         let refused =
             set_codes(&set, &[]).contains(norn_checker::lifecycles::codes::PROPERTY_NOT_ENUM);
-        assert_eq!(refused, phase != "enum", "{place} {phase}");
+        let stated = phase == "enum" || place == "joined" && phase == "unlisted";
+        assert_eq!(refused, !stated, "{place} {phase}");
     });
 }
