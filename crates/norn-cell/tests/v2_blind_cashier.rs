@@ -2056,7 +2056,7 @@ fn run_invoice_amount_currency_upgrade_case(
         "name": ty_name,
         "properties": [
             {"id": "currency", "type": {"kind": "enum", "values": [{"value": "EGP"}, {"value": "USD"}, {"value": "EUR"}]}, "constraints": {"nullable": false}},
-            {"id": "amount", "type": {"kind": "decimal", "scale": 6, "currencySource": {"kind": "local", "property": "currency"}}, "constraints": {"nullable": false}}
+            {"id": "amount", "type": {"kind": "decimal", "scale": 6, "currencySource": {"links": [], "property": "currency"}}, "constraints": {"nullable": false}}
         ]
     });
     let (v1_model, v1_input) = entity_bundle(&[v1_def], "invoice-v1", 1)?;
