@@ -2412,7 +2412,7 @@
     },
     {
       "name": "seat-quarantined-store",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/seat_core.rs",
       "function": "seat",
       "before": "if facts.quarantined {",
@@ -2420,7 +2420,7 @@
     },
     {
       "name": "act-on-foreign-certificate",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/seat_core.rs",
       "function": "seat",
       "before": "Paper::Own(Kind::Main), Pin::Absent",
@@ -2428,7 +2428,7 @@
     },
     {
       "name": "act-with-fork-pin",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/seat_core.rs",
       "function": "seat",
       "before": "Paper::Own(Kind::Main), Pin::Absent",
@@ -2436,7 +2436,7 @@
     },
     {
       "name": "act-with-copied-lineage",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/seat_core.rs",
       "function": "seat",
       "before": "Pin::Absent, Lineage::Origin) => Seat::Main",
@@ -2444,7 +2444,7 @@
     },
     {
       "name": "act-without-certificate-when-enforced",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/seat_core.rs",
       "function": "seat",
       "before": "if facts.enforced {",
@@ -2452,7 +2452,7 @@
     },
     {
       "name": "open-fork-under-another-pin",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/seat_core.rs",
       "function": "seat",
       "before": "Pin::Named, Lineage::Source",
@@ -2460,7 +2460,7 @@
     },
     {
       "name": "open-fork-of-another-source",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/seat_core.rs",
       "function": "seat",
       "before": "Pin::Named, Lineage::Source",
@@ -2468,7 +2468,7 @@
     },
     {
       "name": "revive-discarded-fork",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/fork_core.rs",
       "function": "advance",
       "before": "(None | Some(Stage::Requested), Step::Request)",
@@ -2476,7 +2476,7 @@
     },
     {
       "name": "ready-without-request",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/fork_core.rs",
       "function": "advance",
       "before": "(Some(Stage::Requested | Stage::Ready), Step::Ready)",
@@ -2484,7 +2484,7 @@
     },
     {
       "name": "keep-late-copy",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/fork_core.rs",
       "function": "tidy",
       "before": "(Stage::Discarded, true, _) => Tidy::Destroy",
@@ -2492,7 +2492,7 @@
     },
     {
       "name": "destroy-kept-fork",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/fork_core.rs",
       "function": "tidy",
       "before": "(Stage::Ready, true, false) | (Stage::Discarded, false, _) => Tidy::Keep",
@@ -2500,7 +2500,7 @@
     },
     {
       "name": "abandon-requested-fork",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/fork_core.rs",
       "function": "tidy",
       "before": "(Stage::Requested, _, false) => Tidy::Resume",
@@ -2508,7 +2508,7 @@
     },
     {
       "name": "never-ask-again",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/fork_core.rs",
       "function": "may_rest",
       "before": "age < asked.every",
@@ -2516,7 +2516,7 @@
     },
     {
       "name": "rest-after-change",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/fork_core.rs",
       "function": "may_rest",
       "before": "same && unexpired",
@@ -2524,7 +2524,7 @@
     },
     {
       "name": "rest-past-keeping-time",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/fork_core.rs",
       "function": "may_rest",
       "before": "same && unexpired",
@@ -2532,7 +2532,7 @@
     },
     {
       "name": "home-destroyed",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/fork_core.rs",
       "function": "may_touch",
       "before": "Touch::Destroy => copied",
@@ -2540,7 +2540,7 @@
     },
     {
       "name": "fork-copied-again",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/fork_core.rs",
       "function": "may_touch",
       "before": "Touch::Copy => !copied",
@@ -2548,7 +2548,7 @@
     },
     {
       "name": "discarded-stage-reads-ready",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/fork_core.rs",
       "function": "stage_of",
       "before": "4 => Some(Stage::Discarded)",
@@ -2556,7 +2556,7 @@
     },
     {
       "name": "host-read-limit-ignored",
-      "law": "fork-isolation",
+      "law": "execution-refinement",
       "module": "crates/norn-cell-rivet/src/seat_core.rs",
       "function": "fits",
       "before": "count <= most",

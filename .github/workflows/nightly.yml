@@ -1000,6 +1000,12 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           cargo build --locked --bins
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
       - name: Run forks against a real engine
         run: |
           set -euo pipefail
@@ -1007,7 +1013,7 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/engine.tgz" https://registry.npmjs.org/@rivetkit/engine-cli-linux-x64-musl/-/engine-cli-linux-x64-musl-3.1.6.tgz
           echo "0f5cc6a966b5d84ca3db712f15ce4a6469e10b21af19fea9465721a433bff04d  $RUNNER_TEMP/engine.tgz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP/engine"
-          node scripts/ci/hosted-forks.mjs "$RUNNER_TEMP/engine/package/rivet-engine" crates/norn-cell-rivet/target/debug
+          bun scripts/ci/hosted-forks.ts "$RUNNER_TEMP/engine/package/rivet-engine" crates/norn-cell-rivet/target/debug
 
   nightly:
     name: nightly
