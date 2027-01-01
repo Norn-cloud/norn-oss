@@ -1,6 +1,7 @@
 use super::{
     DevHost, HostReader, MAIN_WORLD, ObjectAccess, ObjectRecord, ReadCapability, Refusal,
     RowVisibilityCache, ScopeQuery, SqlEngine, collection, locked, not_found, permitted,
+    unless_failed, unread,
 };
 use crate::privacy::MarkingCatalog;
 use norn_ir::RuntimeValue;
@@ -127,7 +128,7 @@ fn recorded_calls<E: SqlEngine>(
         }
         let (call, proof) = reader
             .object_and_receipt_at_version(MAIN_WORLD, ty, &write.key, write.version)
-            .map_err(|_error| not_found())?;
+            .map_err(unread)?;
         let Some(call) = call else {
             continue;
         };
@@ -225,7 +226,7 @@ fn reported_source<E: SqlEngine>(
     let fields = source.fields.keys().map(String::as_str);
     let found = reader
         .reported_markings(MAIN_WORLD, call, row, fields)
-        .map_err(|_error| not_found())?;
+        .map_err(unread)?;
     let readable: BTreeSet<String> = found
         .listed
         .into_iter()
@@ -291,7 +292,7 @@ pub(super) fn withheld_fields<E: SqlEngine>(
     let (ty, id) = (&row.object_type, &row.id);
     let Some((fields, occurrence)) = reader
         .field_and_occurrence_markings(MAIN_WORLD, ty, id, version)
-        .map_err(|_error| not_found())?
+        .map_err(unread)?
     else {
         return Ok(None);
     };
@@ -306,15 +307,13 @@ pub(super) fn withheld_fields<E: SqlEngine>(
             .filter(|field| !fields.contains_key(*field))
             .cloned(),
     );
-    let identity = reader
-        .identity_properties(ty)
-        .map_err(|_error| not_found())?;
+    let identity = reader.identity_properties(ty).map_err(unread)?;
     let hidden = !occurrence.is_subset(revealed)
         || !withheld.is_disjoint(&identity)
         || (ty == norn_kernel::ACTION_CALL_TYPE && !withheld.is_empty())
         || reader
             .observation_is_quarantined(MAIN_WORLD, row)
-            .map_err(|_error| not_found())?;
+            .map_err(unread)?;
     Ok((!hidden).then_some(withheld))
 }
 
@@ -349,19 +348,28 @@ impl ClosedOutcomes {
         let policy = if let Some(policy) = known {
             policy
         } else {
-            let policy = reader
-                .saved_input_policy(version)
-                .map_err(|_error| not_found())?;
+            let policy = reader.saved_input_policy(version).map_err(unread)?;
             self.0.borrow_mut().insert(version, policy.clone());
             policy
         };
-        Ok(calls.iter().any(|call| match &policy {
-            Some(policy) => call
-                .key
-                .split_once('/')
-                .is_none_or(|(action, _key)| policy.closes_outcome(action)),
-            None => crate::actions::confidential::keeps_markings(reader, &call.key, call.version),
-        }))
+        for call in calls {
+            let closed = match &policy {
+                Some(policy) => call
+                    .key
+                    .split_once('/')
+                    .is_none_or(|(action, _key)| policy.closes_outcome(action)),
+                None => unless_failed(crate::actions::confidential::keeps_markings(
+                    reader,
+                    &call.key,
+                    call.version,
+                ))?
+                .unwrap_or(true),
+            };
+            if closed {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -580,7 +588,7 @@ impl<E: SqlEngine> History<'_, '_, E> {
         let seen = locked(self.host, self.access, start, |reader| {
             let (row, receipt) = reader
                 .object_and_receipt_at_version(MAIN_WORLD, object_type, id, version)
-                .map_err(|_error| not_found())?;
+                .map_err(unread)?;
             if version == current.version && row.as_ref() != Some(current) {
                 return Err(not_found());
             }
@@ -711,13 +719,13 @@ pub fn get_object_lineage<E: SqlEngine>(
         }
         let row = reader
             .object(MAIN_WORLD, object_type, id)
-            .map_err(|_error| not_found())?
+            .map_err(unread)?
             .ok_or_else(not_found)?;
         if row.version == 0
             || row.object_type != object_type
             || !reader
                 .run_question_source_types(MAIN_WORLD, object_type, id)
-                .map_err(|_error| not_found())?
+                .map_err(unread)?
                 .is_empty()
         {
             return Err(not_found());

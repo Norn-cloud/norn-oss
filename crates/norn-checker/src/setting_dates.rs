@@ -20,7 +20,7 @@ fn setting(artifact: &ArtifactEnvelope) -> Option<SettingRoot> {
     let ArtifactPayload::Setting(payload) = &artifact.payload else {
         return None;
     };
-    payload.to_json_value().decode().ok()
+    crate::ir_json::decode_setting_root_ir(&payload.0).ok()
 }
 
 struct Unreadable<'a> {

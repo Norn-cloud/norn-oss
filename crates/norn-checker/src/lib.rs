@@ -33,6 +33,7 @@ pub(crate) mod incremental;
 mod inheritance;
 pub mod inherited_rules;
 pub mod interfaces;
+pub(crate) mod ir_json;
 pub mod jdm_profile;
 pub mod join_graph;
 pub mod judged_fields;

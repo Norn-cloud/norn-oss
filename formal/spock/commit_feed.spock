@@ -1,0 +1,287 @@
+const CAP: Int;
+const MOST: Int;
+const MAX_SAVES: Int;
+const MAX_NOTICES: Int;
+const JUMP_TO_HEAD: Bool;
+const GAP_AS_EMPTY: Bool;
+const KEEP_FROM: Bool;
+const GAP_NOT_COUNTED: Bool;
+const READ_ALL: Bool;
+const TRUST_NO_HEAD: Bool;
+const HEAD_FAILS: Bool;
+
+type Key = 0..2;
+type Outcome = | Ready | Saved | Sampled | Published | Looked | Read
+
+struct Row { at: Int, key: Key }
+
+struct State {
+    journal: Seq<Set<Key>>,
+    sampled: Option<Int>,
+    saved: Int,
+    notified: Int,
+    epoch: Int,
+    gaps: Int,
+    from: Int,
+    to: Int,
+    rows: Seq<Row>,
+    glance: Int,
+    glance_gaps: Int,
+    looked: Int,
+    lost: Bool,
+    due: Bool,
+    behind: Bool,
+    shown: Int,
+    seen: Int,
+    outcome: Outcome,
+}
+
+fn larger(a: Int, b: Int) -> Int { if a > b { a } else { b } }
+
+fn with_save(rows: Seq<Row>, at: Int, keys: Set<Key>) -> Seq<Row> {
+    let first = if 0 in keys { rows.push(Row { at: at, key: 0 }) } else { rows };
+    if 1 in keys { first.push(Row { at: at, key: 1 }) } else { first }
+}
+
+fn rows_of(journal: Seq<Set<Key>>, rows: Seq<Row>, after: Int, through: Int) -> Seq<Row> {
+    if through <= after { rows } else {
+        with_save(rows_of(journal, rows, after, through - 1), through, journal[through - 1])
+    }
+}
+
+fn last_touch(journal: Seq<Set<Key>>, n: Int) -> Int {
+    if n <= 0 { 0 } else if 0 in journal[n - 1] { n } else { last_touch(journal, n - 1) }
+}
+
+fn dropped(rows: Seq<Row>, from: Int) -> Int {
+    if rows.len() > CAP { dropped(rows.tail(), rows[0].at) } else { from }
+}
+
+fn trimmed(rows: Seq<Row>) -> Seq<Row> {
+    if rows.len() > CAP { trimmed(rows.tail()) } else { rows }
+}
+
+fn above(rows: Seq<Row>, from: Int) -> Seq<Row> {
+    if rows.len() == 0 { rows } else if rows[0].at <= from { above(rows.tail(), from) } else { rows }
+}
+
+fn listed(rows: Seq<Row>, after: Int) -> Bool {
+    if rows.len() == 0 { false }
+    else if rows[0].at > after && rows[0].key == 0 { true }
+    else { listed(rows.tail(), after) }
+}
+
+impl State {
+    action init() -> State {
+        State {
+            journal: [], sampled: None, saved: 0, notified: 0, epoch: 0,
+            gaps: 0, from: 0, to: 0, rows: [],
+            glance: 0, glance_gaps: 0, looked: 0, lost: false,
+            due: false, behind: false, shown: 0, seen: 0, outcome: Ready,
+        }
+    }
+
+    action save(self, keys: Set<Key>) -> State {
+        require self.journal.len() < MAX_SAVES;
+        Self { ..self, journal: self.journal.push(keys), outcome: Saved }
+    }
+
+    action sample(self, readable: Bool) -> State {
+        require self.sampled == None && self.epoch < MAX_NOTICES && (readable || HEAD_FAILS);
+        let n = self.journal.len();
+        Self { ..self, sampled: Some(if readable { n } else { 0 }), saved: n, outcome: Sampled }
+    }
+
+    action publish(self, readable: Bool) -> State {
+        require let Some(head) = self.sampled;
+        let first = self.to == 0;
+        let from = if first { larger(head - 1, 0) } else { self.from };
+        let to = if first { from } else { self.to };
+        let end = larger(to, head);
+        let near = head - to <= MOST;
+        let through = if near { head } else { to + MOST };
+        let fits = head < to || rows_of(self.journal, [], to, through).len() <= CAP;
+        let whole = readable && (head > 0 || TRUST_NO_HEAD) && head >= to
+            && (near && fits || JUMP_TO_HEAD);
+        let read = if whole { rows_of(self.journal, self.rows, to, through) } else { self.rows };
+        let keeps = whole || GAP_AS_EMPTY;
+        let many = rows_of(self.journal, [], self.looked, self.saved).len() > CAP;
+        Self {
+            ..self,
+            sampled: None,
+            notified: self.saved,
+            epoch: self.epoch + 1,
+            gaps: if keeps || GAP_NOT_COUNTED && !first { self.gaps } else { self.gaps + 1 },
+            from: if keeps { if KEEP_FROM { from } else { dropped(read, from) } }
+                else { end },
+            to: end,
+            rows: if keeps { trimmed(read) } else { [] },
+            lost: self.lost || first || !readable || head < self.saved || !near || many,
+            outcome: Published,
+        }
+    }
+
+    action look(self) -> State {
+        require !self.due;
+        let whole = self.glance_gaps == self.gaps && self.glance >= self.from;
+        Self {
+            ..self,
+            glance: self.to,
+            glance_gaps: self.gaps,
+            looked: self.notified,
+            lost: self.lost && self.to < self.notified,
+            due: READ_ALL && self.glance > 0 || self.behind || !whole || listed(self.rows, self.glance),
+            outcome: Looked,
+        }
+    }
+
+    fn answered(self, readable: Bool) -> State {
+        Self {
+            ..self,
+            due: false,
+            behind: !readable,
+            shown: if readable { self.journal.len() } else { self.shown },
+            seen: self.epoch,
+            outcome: Read,
+        }
+    }
+
+    action read(self, readable: Bool) -> State {
+        require self.due;
+        self.answered(readable)
+    }
+
+    action retry(self, readable: Bool) -> State {
+        require self.behind;
+        self.answered(readable)
+    }
+
+    action oldest(self, readable: Bool) -> State {
+        require self.seen < self.epoch;
+        self.answered(readable)
+    }
+
+    action next(self) -> State {
+        any {
+            any keys in {{}, {0}, {1}, {0, 1}} { self.save(keys) },
+            any readable: Bool {
+                any {
+                    self.sample(readable), self.publish(readable),
+                    self.read(readable), self.retry(readable), self.oldest(readable),
+                }
+            },
+            self.look(),
+        }
+    }
+
+    fn waits(self, through: Int) -> Bool { last_touch(self.journal, through) > self.shown }
+
+    fn no_skipped_save(self) -> Bool { self.waits(self.looked) ==> self.due || self.behind }
+
+    fn not_forgotten(self) -> Bool {
+        self.waits(self.notified) ==> self.due || self.behind || self.seen < self.epoch
+    }
+
+    fn list_is_whole(self) -> Bool {
+        above(self.rows, self.from) == rows_of(self.journal, [], self.from, self.to)
+    }
+
+    fn reads_only_what_changed(self, n: State) -> Bool {
+        n.outcome == Looked && n.due && !self.behind ==>
+            self.lost || last_touch(self.journal, self.notified) > self.looked
+    }
+
+    fn caught_up() -> Temporal {
+        leads_to(fn(s: State) { s.waits(s.notified) }, fn(s: State) { !s.waits(s.notified) })
+    }
+
+    fn skips_a_page() -> Temporal {
+        possibly(fn(s: State) { s.outcome == Looked && !s.due && s.looked > s.shown && s.gaps == 0 })
+    }
+
+    fn recovers_from_a_gap() -> Temporal {
+        possibly(fn(s: State) { s.outcome == Looked && !s.due && s.gaps > 0 && s.looked > s.shown })
+    }
+}
+
+model commit_feed {
+    const CAP = 2;
+    const MOST = 2;
+    const MAX_SAVES = 4;
+    const MAX_NOTICES = 2;
+    const JUMP_TO_HEAD = false;
+    const GAP_AS_EMPTY = false;
+    const KEEP_FROM = false;
+    const GAP_NOT_COUNTED = false;
+    const READ_ALL = false;
+    const TRUST_NO_HEAD = false;
+    const HEAD_FAILS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_skipped_save, State::not_forgotten, State::list_is_whole];
+    step_properties = [State::reads_only_what_changed];
+    deadlock = false;
+}
+
+model more_notices {
+    ..commit_feed;
+    const MAX_SAVES = 3;
+    const MAX_NOTICES = 3;
+}
+
+model feed_paths {
+    ..commit_feed;
+    const MAX_SAVES = 3;
+    properties = [State::skips_a_page, State::recovers_from_a_gap];
+}
+
+model fair_feed {
+    ..commit_feed;
+    const MAX_SAVES = 3;
+    fairness = [
+        weakly_fair(fn(s: State) { s.read(true) }),
+        weakly_fair(fn(s: State) { s.retry(true) }),
+        weakly_fair(fn(s: State) { s.oldest(true) }),
+    ];
+    properties = [State::caught_up];
+}
+
+model unfair_feed { ..commit_feed; const MAX_SAVES = 3; properties = [State::caught_up]; expect = property(State::caught_up); }
+model late_page {
+    ..fair_feed;
+    const MAX_SAVES = 4;
+    const JUMP_TO_HEAD = true;
+    invariants = [State::not_forgotten];
+}
+model jump_to_head {
+    ..commit_feed;
+    const JUMP_TO_HEAD = true;
+    invariants = [State::no_skipped_save];
+    expect = invariant(State::no_skipped_save);
+}
+model gap_as_empty {
+    ..commit_feed;
+    const GAP_AS_EMPTY = true;
+    const HEAD_FAILS = false;
+    invariants = [State::no_skipped_save];
+    expect = invariant(State::no_skipped_save);
+}
+model keep_from {
+    ..commit_feed;
+    const KEEP_FROM = true;
+    invariants = [State::no_skipped_save];
+    expect = invariant(State::no_skipped_save);
+}
+model gap_not_counted {
+    ..commit_feed;
+    const GAP_NOT_COUNTED = true;
+    invariants = [State::no_skipped_save];
+    expect = invariant(State::no_skipped_save);
+}
+model trust_no_head {
+    ..commit_feed;
+    const TRUST_NO_HEAD = true;
+    invariants = [State::no_skipped_save];
+    expect = invariant(State::no_skipped_save);
+}
+model read_all { ..commit_feed; const READ_ALL = true; expect = step_property(State::reads_only_what_changed); }
