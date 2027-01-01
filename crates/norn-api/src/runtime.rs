@@ -759,6 +759,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let actor = actor
             .filter(|a| a.verified && a.is_valid())
             .ok_or_else(read_denied)?;
+        let _one_time = self.clock.hold();
         let scope = self.scope();
         if request.query
             != format!(
@@ -1061,6 +1062,9 @@ impl<E: SqlEngine> CellRuntime<E> {
                 HttpResponse::method_not_allowed("GET")
             };
         }
+        let reads = crate::route_table::effect(method, path)
+            == Some(crate::route_table::RouteEffect::Reads);
+        let _one_time = reads.then(|| self.clock.hold());
         let _admitted = match admitted_request(actor, || self.host.admit_request()) {
             Ok(admitted) => admitted,
             Err(refusal) => return HttpResponse::refusal(&refusal),

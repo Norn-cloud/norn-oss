@@ -5,10 +5,10 @@
     reason = "a complete check over synthetic definitions"
 )]
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -20,10 +20,12 @@ use norn_api::object_query::ObjectQueryParams;
 use norn_api::object_routes::{ObjectAccess, get_object_query, get_queried_object};
 use norn_api::policy::{LocalActor, PolicyObjectAccess, with_actor};
 use norn_api::refusal::Refusal;
-use norn_api::route_table::{ROUTE_TABLE, is_public_health};
+use norn_api::route_table::{ROUTE_TABLE, RouteEffect, effect, is_public_health};
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
 use norn_api::scope::CellScope;
-use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
+use norn_cell::engine::{
+    CallbackEngine, CallbackStorageEmulator, NativeEngine, ReadIsolation, SqlEngine, SqlValue,
+};
 use norn_cell::engine_release::{EngineStamp, MEMBERSHIP_VERSION, StoredVersion, stored_version};
 use norn_cell::{
     CellError, CommitBatch, EmergencyAccess, FactWriteRow, ObjectRecord, StoreOptions, day_in,
@@ -2309,4 +2311,164 @@ fn access_follows_the_records_while_people_are_connected(tc: hegel::TestCase) {
         Ok(()),
         "{helpers:?} {steps:?}"
     );
+}
+
+#[derive(Default)]
+struct NextDay {
+    asked: Cell<u64>,
+    comes_at: Cell<Option<u64>>,
+    runtime: OnceCell<Weak<CellRuntime<Passing>>>,
+}
+
+struct Passing {
+    engine: CallbackEngine,
+    next_day: Rc<NextDay>,
+}
+
+impl Passing {
+    fn asked(&self) {
+        let day = &self.next_day;
+        let asked = day.asked.get();
+        day.asked.set(asked.saturating_add(1));
+        if day.comes_at.get() == Some(asked)
+            && let Some(runtime) = day.runtime.get().and_then(Weak::upgrade)
+        {
+            day.comes_at.set(None);
+            let _now = runtime.advance_clock(DAY_MS);
+        }
+    }
+}
+
+impl SqlEngine for Passing {
+    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
+        self.asked();
+        self.engine.execute(sql, params)
+    }
+    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
+        self.asked();
+        self.engine.query(sql, params)
+    }
+    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
+        self.engine.execute_batch(sql)
+    }
+    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
+        self.engine.transaction(f)
+    }
+    fn platform_table_globs(&self) -> &'static [&'static str] {
+        self.engine.platform_table_globs()
+    }
+    fn read_isolation(&self) -> ReadIsolation {
+        self.engine.read_isolation()
+    }
+    fn definition_writes<T>(
+        &self,
+        f: impl FnOnce() -> Result<T, CellError>,
+    ) -> Result<T, CellError> {
+        self.engine.definition_writes(f)
+    }
+    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
+        self.engine.read_cache_revision()
+    }
+}
+
+fn whole_answer(
+    runtime: &CellRuntime<Passing>,
+    actor: &LocalActor,
+    route: Option<&(&str, String)>,
+) -> (u16, String) {
+    let request = |method: &str, path: &str, body: &str| HttpRequest {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        query: "orgId=org_demo&environmentId=dev".to_owned(),
+        headers: BTreeMap::new(),
+        body: body.to_owned(),
+    };
+    let answer = match route {
+        Some((method, path)) => {
+            let body = if *method == "GET" { "" } else { "{}" };
+            runtime.dispatch(&request(method, path, body), Some(actor))
+        }
+        None => match runtime.project_batch(
+            &request("POST", "", r#"[["sample.Card","c1"],["sample.Card","c1"]]"#),
+            Some(actor),
+        ) {
+            Ok(answer) => answer,
+            Err(refusal) => return (refusal.status, refusal.code),
+        },
+    };
+    (answer.status, answer.body)
+}
+
+fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("sample.sqlite");
+    let days = [0_u64, 1, 2, 3, 4, 5];
+    let now = DEFAULT_LOCAL_CLOCK_MS;
+    let mut rows = vec![card(), keeper("kept")];
+    for day in days {
+        let last = day_in(now.saturating_add(day.saturating_mul(DAY_MS)), ZONE)?;
+        rows.push(put_row(
+            MEMBER,
+            &format!("m{day}"),
+            [
+                ("person", format!("user:m{day}").as_str().into()),
+                ("role", "clerk".into()),
+                ("status", "active".into()),
+                ("ends", last.as_str().into()),
+            ],
+        ));
+    }
+    filled(
+        &stored,
+        &documents()?,
+        &writes(demo_scope().key(), now.saturating_add(10), rows),
+    )?;
+    let native = NativeEngine::open_unsynced(&stored, StoreOptions::default())?;
+    let next_day = Rc::new(NextDay::default());
+    let engine = Passing {
+        engine: CallbackEngine::new(CallbackStorageEmulator::new(native)),
+        next_day: Rc::clone(&next_day),
+    };
+    let packs = LocalCellPacks::default();
+    let runtime = CellRuntime::open_engine(engine, demo_scope(), now, &packs, None)
+        .map_err(|refusal| refusal.explanation)?;
+    let runtime = Rc::new(runtime);
+    assert!(next_day.runtime.set(Rc::downgrade(&runtime)).is_ok());
+    let mut routes = routes().into_iter().map(Some).collect::<Vec<_>>();
+    routes.push(None);
+    for day in days {
+        let actor = person(&format!("m{day}")).attested();
+        let at = tc.draw(crate::ints(0, routes.len().saturating_sub(1)));
+        let route = routes[at].as_ref();
+        let reads =
+            route.is_none_or(|(method, path)| effect(method, path) == Some(RouteEffect::Reads));
+        next_day.asked.set(0);
+        let before = whole_answer(&runtime, &actor, route);
+        let statements = next_day.asked.replace(0);
+        let comes_at = if reads {
+            tc.draw(crate::ints(0, statements.saturating_sub(1)))
+        } else {
+            0
+        };
+        next_day.comes_at.set(Some(comes_at));
+        let during = whole_answer(&runtime, &actor, route);
+        if next_day.comes_at.take().is_some() {
+            let _now = runtime.advance_clock(DAY_MS);
+        }
+        let after = whole_answer(&runtime, &actor, route);
+        if route.is_some() {
+            assert_eq!(after.0, 403, "{route:?} {after:?}");
+            assert!(after.1.contains("authz.no_active_access"), "{after:?}");
+        }
+        assert_ne!(before, after, "{route:?}");
+        let wanted = if reads { &before } else { &after };
+        assert_eq!(&during, wanted, "{route:?} {comes_at} of {statements}");
+    }
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(60))]
+fn a_read_is_answered_for_the_time_it_began_and_a_change_for_the_present(tc: hegel::TestCase) {
+    let told = a_day_passes_during_requests(&tc);
+    assert_eq!(told.map_err(|error| error.to_string()), Ok(()));
 }
