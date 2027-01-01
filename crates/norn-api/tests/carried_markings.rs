@@ -660,9 +660,17 @@ pub(crate) fn received(heard: Vec<Outgoing>) -> Value {
 
 const RECORD: &str = r#""version":"#;
 const CHANGE: &str = r#""ops":[{"#;
+const SNAPSHOT: &str = r#""type":"snapshot""#;
+const ON_THE_DEVICE: &str = r#""keep":"device""#;
 
 fn unmarked(heard: &[Outgoing]) -> Value {
     let unmarked = |sent: &&Outgoing| matches!(sent, Outgoing::Message(text) if text.is_unmarked());
+    for sent in heard.iter().filter(|sent| !unmarked(sent)) {
+        if let Outgoing::Message(text) = sent {
+            let stays = text.contains(SNAPSHOT) && text.contains(ON_THE_DEVICE);
+            assert!(!stays, "{text}");
+        }
+    }
     received(heard.iter().filter(unmarked).cloned().collect())
 }
 

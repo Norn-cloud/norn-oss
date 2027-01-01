@@ -445,6 +445,21 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
+    pub fn receipts_between(
+        &self,
+        after: u64,
+        through: u64,
+    ) -> Result<Option<Vec<Receipt>>, CellError> {
+        let Some(span) = through.checked_sub(after) else {
+            return Ok(None);
+        };
+        let receipts = self.receipts_after(after, usize::try_from(span).unwrap_or(usize::MAX))?;
+        let found = receipts.iter().map(|receipt| receipt.body.commit_seq);
+        Ok(found
+            .eq(after.saturating_add(1)..=through)
+            .then_some(receipts))
+    }
+
     fn receipts_together(&self, after: &mut u64) -> Result<Vec<Receipt>, CellError> {
         self.check_live()?;
         let last = crate::export_journal::last_read_together(

@@ -14,7 +14,7 @@ use http::StatusCode;
 use norn_api::LocalActor;
 use norn_api::live::{
     CHANGES_PROTOCOL, Doorway, LiveCell, LiveReads, LiveSession, MAX_UNSIGNED, Outgoing, Question,
-    Reply, Rules, Written, closing,
+    Reply, Rules, SNAPSHOTS_PROTOCOL, Written, closing,
 };
 use norn_api::refusal::{Refusal, codes};
 use serde_json::{Value, json};
@@ -34,6 +34,7 @@ struct World {
     rows: Vec<Row>,
     barred: BTreeSet<usize>,
     named: bool,
+    marked: bool,
     model: u64,
 }
 
@@ -107,29 +108,28 @@ impl LiveCell for Cell {
         }
     }
 
-    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
-        let world = self.0.borrow();
+    fn written_between(&self, after: u64, through: u64) -> Option<Vec<(u64, Written)>> {
         let row = |kind: &str| Written {
             kinds: [kind.to_owned()].into(),
             key: "r0".to_owned(),
         };
-        (seq..world.seq)
-            .map(|at| {
-                (
-                    at + 1,
-                    row(["demo.Row", "demo.Other"][usize::from(at % 3 == 0)]),
-                )
-            })
-            .collect()
+        let written = (after..through).map(|at| {
+            (
+                at + 1,
+                row(["demo.Row", "demo.Other"][usize::from(at % 3 == 0)]),
+            )
+        });
+        Some(written.collect())
     }
 
     fn ask(&self, question: &Question) -> Reply {
         *self.1.borrow_mut() += 1;
-        let (status, body) = self.0.borrow().body(person(question));
+        let world = self.0.borrow();
+        let (status, body) = world.body(person(question));
         Reply {
             status,
             body: body.to_string(),
-            marked: false,
+            marked: world.marked,
         }
     }
 }
@@ -500,8 +500,8 @@ impl LiveCell for Busy {
         self.cell.rules()
     }
 
-    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
-        self.cell.written_after(seq)
+    fn written_between(&self, after: u64, through: u64) -> Option<Vec<(u64, Written)>> {
+        self.cell.written_between(after, through)
     }
 
     fn ask(&self, question: &Question) -> Reply {
@@ -620,6 +620,10 @@ fn a_writer_is_caught_up_only_with_every_own_change_shown(tc: hegel::TestCase) {
         for _ in 0..tc.draw(crate::ints(0_usize, 3)) {
             told.push(tc.draw(crate::ints(before, busy.cell.head())));
         }
+        let unread = tc.draw(gs::booleans());
+        if unread {
+            told[0] = 0;
+        }
         if tc.draw(gs::booleans()) {
             told.reverse();
         }
@@ -627,14 +631,31 @@ fn a_writer_is_caught_up_only_with_every_own_change_shown(tc: hegel::TestCase) {
             *busy.late.borrow_mut() = Some(head);
             reads.committed(&busy, Some(PEOPLE[0]));
         }
-        *busy.late.borrow_mut() = None;
         let ask = r#"{"type":"catchUp","id":"mine"}"#;
+        if unread {
+            *busy.late.borrow_mut() = Some(0);
+            let mut out = screen.session.receive(&reads, &busy, ask);
+            let last = out.pop();
+            assert!(
+                matches!(&last, Some(Outgoing::Message(text)) if text.contains("live.still_moving")),
+                "{last:?}"
+            );
+            screen.settle(&busy.cell, out);
+        }
+        *busy.late.borrow_mut() = None;
         let out = screen.session.receive(&reads, &busy, ask);
         assert!(
             matches!(out.last(), Some(Outgoing::Message(text)) if text.contains(r#""type":"caughtUp""#)),
             "{out:?}"
         );
         screen.settle(&busy.cell, out);
+        busy.cell.0.borrow_mut().rows[0].edits += 1;
+        busy.cell.0.borrow_mut().seq += 1;
+        reads.committed(&busy, Some(PEOPLE[1]));
+        let asked = *busy.cell.1.borrow();
+        let out = screen.session.receive(&reads, &busy, ask);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(*busy.cell.1.borrow(), asked, "a hidden commit was read");
     }
 }
 
@@ -793,8 +814,8 @@ impl LiveCell for Refuses {
         self.cell.rules()
     }
 
-    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
-        self.cell.written_after(seq)
+    fn written_between(&self, after: u64, through: u64) -> Option<Vec<(u64, Written)>> {
+        self.cell.written_between(after, through)
     }
 
     fn ask(&self, _: &Question) -> Reply {
@@ -850,8 +871,8 @@ impl LiveCell for Door {
         self.cell.rules()
     }
 
-    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
-        self.cell.written_after(seq)
+    fn written_between(&self, after: u64, through: u64) -> Option<Vec<(u64, Written)>> {
+        self.cell.written_between(after, through)
     }
 
     fn ask(&self, question: &Question) -> Reply {
@@ -923,6 +944,55 @@ fn a_page_stays_open_only_while_its_reader_is_admitted(tc: hegel::TestCase) {
     }
 }
 
+#[hegel::test(crate::hegel_cases(100))]
+fn a_screen_hears_at_once_when_its_answer_may_no_longer_stay(tc: hegel::TestCase) {
+    let cell = Cell(RefCell::default(), RefCell::default());
+    cell.0.borrow_mut().named = true;
+    cell.0.borrow_mut().rows.extend((0..16).map(|id| Row {
+        id,
+        edits: 1,
+        readers: [0].into(),
+    }));
+    let reads = LiveReads::default();
+    let [mut changes, mut snapshots] = [CHANGES_PROTOCOL, SNAPSHOTS_PROTOCOL].map(|protocol| {
+        let actor = LocalActor::new(PEOPLE[0], vec![]);
+        LiveSession::admitted(Some(protocol), Some(actor), &cell).unwrap()
+    });
+    let told = |out: Vec<Outgoing>| -> Vec<Value> {
+        out.into_iter()
+            .map(|sent| match sent {
+                Outgoing::Message(text) => serde_json::from_str::<Value>(&text).unwrap(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .filter(|message| message["digest"].is_string())
+            .collect()
+    };
+    let ask = r#"{"type":"subscribe","id":"s","path":"/v1/objects/demo.Row?limit=50"}"#;
+    let first = told(changes.receive(&reads, &cell, ask));
+    assert_eq!(first[0]["keep"], "device");
+    assert_eq!(told(snapshots.receive(&reads, &cell, ask)).len(), 1);
+    for _ in 0..tc.draw(crate::ints(1_usize, 8)) {
+        let (edited, marked) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+        let mut world = cell.0.borrow_mut();
+        let moved = world.marked != marked;
+        world.marked = marked;
+        world.rows[0].edits += u64::from(edited);
+        world.seq += 1;
+        drop(world);
+        reads.committed(&cell, None);
+        let heard = told(changes.refresh(&reads, &cell));
+        assert_eq!(heard.len(), usize::from(edited || moved), "{heard:?}");
+        for message in &heard {
+            assert_eq!(message["keep"], ["device", "memory"][usize::from(marked)]);
+            assert_eq!(message["type"], "change");
+            assert_eq!(message["ops"] == json!([]), !edited, "{message}");
+            assert_eq!(message["from"] == message["digest"], !edited, "{message}");
+        }
+        let heard = told(snapshots.refresh(&reads, &cell));
+        assert_eq!(heard.len(), usize::from(edited), "{heard:?}");
+    }
+}
+
 #[hegel::test(crate::hegel_cases(200))]
 fn a_read_that_asks_for_marks_is_not_followed(tc: hegel::TestCase) {
     let written = |name: &str| -> String {
@@ -968,6 +1038,176 @@ fn a_read_that_asks_for_marks_is_not_followed(tc: hegel::TestCase) {
     });
     let refused = vec![json!("live.not_subscribable")];
     assert_eq!(kinds, [refused.clone(), refused.clone(), refused, vec![]]);
+}
+
+const FOLLOWED: [&str; 2] = ["demo.Row", "demo.Other"];
+
+#[derive(Default)]
+struct Saves {
+    kinds: RefCell<Vec<usize>>,
+    asked: RefCell<[u32; 2]>,
+    head_fails: RefCell<bool>,
+    read_fails: RefCell<bool>,
+}
+
+impl Saves {
+    fn of(&self, kind: usize, from: usize, to: usize) -> usize {
+        let kinds = self.kinds.borrow();
+        kinds[from..to].iter().filter(|held| **held == kind).count()
+    }
+}
+
+impl LiveCell for Saves {
+    fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    fn now_ms(&self) -> u64 {
+        0
+    }
+
+    fn head(&self) -> u64 {
+        if *self.head_fails.borrow() {
+            0
+        } else {
+            u64::try_from(self.kinds.borrow().len()).unwrap()
+        }
+    }
+
+    fn rules(&self) -> Rules {
+        Rules {
+            cell: "demo".to_owned(),
+            policy: None,
+            model: Some(1),
+        }
+    }
+
+    fn written_between(&self, after: u64, through: u64) -> Option<Vec<(u64, Written)>> {
+        let span = through.checked_sub(after)?;
+        (span <= 512 && !*self.read_fails.borrow()).then(|| {
+            let kinds = self.kinds.borrow();
+            (after + 1..=through)
+                .map(|at| {
+                    let kind = kinds[usize::try_from(at - 1).unwrap()];
+                    let name = FOLLOWED.get(kind).unwrap_or(&"demo.Unseen");
+                    let written = Written {
+                        kinds: [(*name).to_owned()].into(),
+                        key: "r0".to_owned(),
+                    };
+                    (at, written)
+                })
+                .collect()
+        })
+    }
+
+    fn ask(&self, question: &Question) -> Reply {
+        let kind = usize::from(question.pathname.ends_with(FOLLOWED[1]));
+        self.asked.borrow_mut()[kind] += 1;
+        let count = self.of(kind, 0, self.kinds.borrow().len());
+        Reply {
+            status: 200,
+            body: json!({ "count": count }).to_string(),
+            marked: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Save(usize, usize),
+    Notify,
+    NotifyWithoutHead,
+    NotifyWithoutReceipts,
+    Look,
+}
+
+fn follow_saves(steps: &[Step]) {
+    let cell = Saves::default();
+    cell.kinds.borrow_mut().push(2);
+    let reads = LiveReads::default();
+    let actor = LocalActor::new(PEOPLE[0], vec![]);
+    let mut session = LiveSession::admitted(Some(SNAPSHOTS_PROTOCOL), Some(actor), &cell).unwrap();
+    let mut shown = [0_u64; 2];
+    let mut show = |out: Vec<Outgoing>| {
+        for sent in out {
+            let Outgoing::Message(text) = sent else {
+                panic!("unexpected {sent:?}")
+            };
+            let message: Value = serde_json::from_str(&text).unwrap();
+            if let Some(count) = message["body"]["count"].as_u64() {
+                let kind: usize = message["id"].as_str().unwrap().parse().unwrap();
+                shown[kind] = count;
+            }
+        }
+        shown.map(|count| usize::try_from(count).unwrap())
+    };
+    for (id, kind) in FOLLOWED.iter().enumerate() {
+        let path = format!("/v1/objects/{kind}");
+        let ask = json!({ "type": "subscribe", "id": id.to_string(), "path": path });
+        show(session.receive(&reads, &cell, &ask.to_string()));
+    }
+    let (mut told, mut looked) = (1, 1);
+    let (mut lost, mut failed) = (true, true);
+    for step in steps {
+        match *step {
+            Step::Save(kind, times) => {
+                let more = std::iter::repeat_n(kind, times);
+                cell.kinds.borrow_mut().extend(more);
+            }
+            Step::Notify | Step::NotifyWithoutHead | Step::NotifyWithoutReceipts => {
+                *cell.head_fails.borrow_mut() = matches!(step, Step::NotifyWithoutHead);
+                *cell.read_fails.borrow_mut() = matches!(step, Step::NotifyWithoutReceipts);
+                failed = !matches!(step, Step::Notify);
+                lost |= failed;
+                reads.committed(&cell, None);
+                *cell.head_fails.borrow_mut() = false;
+                *cell.read_fails.borrow_mut() = false;
+                told = cell.kinds.borrow().len();
+            }
+            Step::Look => {
+                let before = *cell.asked.borrow();
+                let shown = show(session.refresh_likely(&reads, &cell));
+                let after = *cell.asked.borrow();
+                let precise = !lost && told - looked <= 512;
+                for kind in 0..FOLLOWED.len() {
+                    assert!(shown[kind] >= cell.of(kind, 0, told), "{steps:?}");
+                    if precise && cell.of(kind, looked, told) == 0 {
+                        assert_eq!(after[kind], before[kind], "{steps:?}");
+                    }
+                }
+                (lost, looked) = (failed, told);
+            }
+        }
+    }
+    reads.committed(&cell, None);
+    while session.overdue(&reads) {
+        show(session.refresh_oldest(&reads, &cell));
+    }
+    let all = cell.kinds.borrow().len();
+    assert_eq!(show(vec![]), [0, 1].map(|kind| cell.of(kind, 0, all)));
+}
+
+#[hegel::test(crate::hegel_cases(200))]
+fn a_look_shows_every_save_of_a_batch_and_reads_no_other_page(tc: hegel::TestCase) {
+    use Step::{Look, Notify, NotifyWithoutHead, NotifyWithoutReceipts, Save};
+    let one = Save(0, 1);
+    follow_saves(&[Look, one, Notify, Look]);
+    follow_saves(&[Notify, Look, Save(1, 127), one, Notify, Look]);
+    follow_saves(&[Notify, Look, one, Notify, Save(1, 512), Notify, Look]);
+    let steps: Vec<Step> = (0..tc.draw(crate::ints(1_usize, 16)))
+        .map(|_| match tc.draw(crate::ints(0_u8, 9)) {
+            0..=3 => {
+                let sizes = vec![1, 1, 1, 2, 63, 64, 65, 128, 511, 512, 513];
+                let kind = tc.draw(crate::ints(0_usize, 2));
+                Save(kind, tc.draw(gs::sampled_from(sizes)))
+            }
+            4 | 5 => Notify,
+            6 => NotifyWithoutHead,
+            7 => NotifyWithoutReceipts,
+            _ => Look,
+        })
+        .collect();
+    follow_saves(&steps);
 }
 
 #[hegel::test(crate::hegel_cases(200))]
