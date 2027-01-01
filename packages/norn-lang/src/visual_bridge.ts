@@ -593,6 +593,10 @@ function scanConfinedTsTokens(src: string): { readonly ok: true; readonly tokens
     if (ch === "\\") {
       return { ok: false, error: "backslash escapes outside string literals are not permitted in confined TypeScript source" }
     }
+    const code = ch.charCodeAt(0)
+    if (code < 0x20 || code >= 0x7f) {
+      return { ok: false, error: "non-ASCII or control characters outside strings and comments are not permitted in confined TypeScript source" }
+    }
     if (/[A-Za-z_$]/.test(ch)) {
       let end = i + 1
       while (end < src.length && /[A-Za-z0-9_$]/.test(src[end]!)) end += 1

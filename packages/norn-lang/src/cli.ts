@@ -2,7 +2,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync, writeFileSync } from "node:fs"
 import { createDefaultConvertHub } from "./convert.ts"
 import { formatNorn } from "./fmt.ts"
-import { extractEnvelopeScope, semanticSetHashFromJson } from "./hash.ts"
+import { extractEnvelopeScope, hasLossyJsonNumber, semanticSetHashFromJson } from "./hash.ts"
 import { printIrToNorn } from "./print_ir.ts"
 import { checkNorn, compileNorn, compileTsFile, testNorn } from "./runner.ts"
 import { MAX_SOURCE_BYTES, NornLangError } from "./span.ts"
@@ -130,6 +130,10 @@ async function main(argv: readonly string[]): Promise<number> {
         return 2
       }
       const rawText = readBoundedTextFile(target, MAX_IR_JSON_BYTES)
+      if (hasLossyJsonNumber(rawText)) {
+        process.stderr.write(`${target}: IR JSON contains a numeric literal that loses precision under JavaScript Number parsing\n`)
+        return 1
+      }
       const raw = JSON.parse(rawText) as Record<string, unknown>[]
       const printed = formatNorn(printIrToNorn(raw), `${target}.norn`)
       if (!flagRes.parsed.bools.has("--no-verify")) {

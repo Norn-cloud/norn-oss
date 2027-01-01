@@ -6,9 +6,11 @@ import { Effect, checkContract, checkOracle, checkProperty } from "../../../tool
 import { convertSource, createDefaultConvertHub, type DslAdapter } from "../src/convert.ts"
 import { emitTs } from "../src/emit_ts.ts"
 import {
+  SEMANTIC_HASH_PROFILE,
   canonicalJson,
   canonicalJsonText,
   definitionHashesFromJson,
+  hasLossyJsonNumber,
   semanticSetHash,
   semanticSetHashFromJson,
 } from "../src/hash.ts"
@@ -123,6 +125,11 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
               boundaryOverflowPosRejected,
               boundaryOverflowNegRejected,
               boundaryIdempotent,
+              lossyNumberDetected: hasLossyJsonNumber(a) && !hasLossyJsonNumber(b),
+              profileDistinct:
+                SEMANTIC_HASH_PROFILE.distinctFromNorn1ReceiptHash === true &&
+                SEMANTIC_HASH_PROFILE.keySortOrder === "utf16-code-unit" &&
+                SEMANTIC_HASH_PROFILE.unicodeNormalization === "none",
               dupRejected,
               dupKeysRejected,
               dupUnicodeKeysRejected,
@@ -146,6 +153,8 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
             expect(out.boundaryOverflowPosRejected).toBe(true)
             expect(out.boundaryOverflowNegRejected).toBe(true)
             expect(out.boundaryIdempotent).toBe(true)
+            expect(out.lossyNumberDetected).toBe(true)
+            expect(out.profileDistinct).toBe(true)
             expect(out.dupRejected).toBe(true)
             expect(out.dupKeysRejected).toBe(true)
             expect(out.dupUnicodeKeysRejected).toBe(true)
@@ -549,6 +558,52 @@ permissions desk
                 if (err instanceof NornLangError) unknownCode = err.diagnostics[0]?.code ?? ""
               }
               expect(unknownCode).toBe("NORN-LANG-CONVERT-ADAPTER")
+
+              let overrideBuiltinCode = ""
+              try {
+                hub.register({
+                  id: "norn",
+                  extensions: [".fake"],
+                  toIr: (src, opts) => baseNorn.toIr(src, opts),
+                  fromIr: (artifacts, rawJson, opts) => baseNorn.fromIr(artifacts, rawJson, opts),
+                })
+              } catch (err) {
+                if (err instanceof NornLangError) overrideBuiltinCode = err.diagnostics[0]?.code ?? ""
+              }
+              expect(overrideBuiltinCode).toBe("NORN-LANG-CONVERT-ADAPTER")
+
+              let hijackExtCode = ""
+              try {
+                hub.register({
+                  id: "ext_hijack",
+                  extensions: [".norn"],
+                  toIr: (src, opts) => baseNorn.toIr(src, opts),
+                  fromIr: (artifacts, rawJson, opts) => baseNorn.fromIr(artifacts, rawJson, opts),
+                })
+              } catch (err) {
+                if (err instanceof NornLangError) hijackExtCode = err.diagnostics[0]?.code ?? ""
+              }
+              expect(hijackExtCode).toBe("NORN-LANG-CONVERT-ADAPTER")
+
+              const lossyIr = `[{"artifactId":"x","irVersion":"2","kind":"entity","namespace":"d","version":"1.0.0","payload":{"hi":9007199254740993},"scope":{}}]`
+              const losslessIrToIr = await convertSource({ from: "ir", to: "ir", source: lossyIr })
+              expect(losslessIrToIr.output.includes("9007199254740993")).toBe(true)
+
+              let precisionLossNornCode = ""
+              try {
+                await convertSource({ from: "ir", to: "norn", source: lossyIr })
+              } catch (err) {
+                if (err instanceof NornLangError) precisionLossNornCode = err.diagnostics[0]?.code ?? ""
+              }
+              expect(precisionLossNornCode).toBe("NORN-LANG-CONVERT-PRECISION-LOSS")
+
+              let precisionLossTsCode = ""
+              try {
+                await convertSource({ from: "ir", to: "ts", source: lossyIr })
+              } catch (err) {
+                if (err instanceof NornLangError) precisionLossTsCode = err.diagnostics[0]?.code ?? ""
+              }
+              expect(precisionLossTsCode).toBe("NORN-LANG-CONVERT-PRECISION-LOSS")
               return
             }
 
@@ -558,12 +613,23 @@ permissions desk
                 from: "ts",
                 to: "norn",
                 source: `import x from "../secret"\nexport const a = x`,
-                options: { confineImports: true },
               })
             } catch (err) {
               if (err instanceof NornLangError) importCode = err.diagnostics[0]?.code ?? ""
             }
             expect(importCode).toBe("NORN-LANG-CONVERT-TS-IMPORT")
+
+            let nbspImportCode = ""
+            try {
+              await convertSource({
+                from: "ts",
+                to: "norn",
+                source: `import type { A } from\u00A0"../secret"\nexport const a = 1`,
+              })
+            } catch (err) {
+              if (err instanceof NornLangError) nbspImportCode = err.diagnostics[0]?.code ?? ""
+            }
+            expect(nbspImportCode).toBe("NORN-LANG-CONVERT-TS-IMPORT")
           }),
       ),
     ))
@@ -585,6 +651,8 @@ permissions desk
               swallowedShortFlag: 2,
               unknownFlag: 2,
               unknownFmtFlag: 2,
+              cliConfinedTsReject: 1,
+              cliLossyPrintReject: 1,
             })),
           subject: () =>
             Effect.tryPromise(async () => {
@@ -609,6 +677,18 @@ permissions desk
                 const badUnknown = runCli(["convert", nornIn, "--to", "ts", "--ogr", "acme"])
                 const badFmtFlag = runCli(["fmt", nornIn, "--chek"])
 
+                const badTsIn = join(dir, "bad.ts")
+                writeFileSync(badTsIn, `import x from "../secret"\nexport const a = x\n`, "utf8")
+                const badCliConfined = runCli(["convert", badTsIn, "--to", "norn"])
+
+                const lossyIrIn = join(dir, "lossy.json")
+                writeFileSync(
+                  lossyIrIn,
+                  `[{"artifactId":"x","irVersion":"2","kind":"entity","namespace":"d","version":"1.0.0","payload":{"hi":9007199254740993},"scope":{}}]\n`,
+                  "utf8",
+                )
+                const badLossyPrint = runCli(["print", lossyIrIn, "--no-verify"])
+
                 const expected = await compileNorn(TILL_NORN, { file: "till.norn", org: "acme", env: "prod" })
                 const actual = await compileNorn(readFileSync(nornOut, "utf8"), { file: "till.out.norn", org: "acme", env: "prod" })
 
@@ -622,6 +702,8 @@ permissions desk
                   swallowedShortFlag: badShortSwallow.exitCode,
                   unknownFlag: badUnknown.exitCode,
                   unknownFmtFlag: badFmtFlag.exitCode,
+                  cliConfinedTsReject: badCliConfined.exitCode,
+                  cliLossyPrintReject: badLossyPrint.exitCode,
                 }
               } finally {
                 rmSync(dir, { recursive: true, force: true })

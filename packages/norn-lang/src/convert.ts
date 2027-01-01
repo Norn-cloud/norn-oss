@@ -6,6 +6,7 @@ import { formatNorn } from "./fmt.ts"
 import {
   definitionHashesFromJson,
   extractEnvelopeScope,
+  hasLossyJsonNumber,
   semanticSetHashFromJson,
 } from "./hash.ts"
 import { parseNorn } from "./parser.ts"
@@ -126,6 +127,19 @@ function validateEnvelopeArray(rawJson: string): readonly Record<string, unknown
   return parsed as Record<string, unknown>[]
 }
 
+function assertLosslessForJsPrinting(rawJson: string, targetDsl: string): void {
+  if (hasLossyJsonNumber(rawJson)) {
+    throw new NornLangError([
+      {
+        code: "NORN-LANG-CONVERT-PRECISION-LOSS",
+        severity: "error",
+        message: `cannot convert IR to '${targetDsl}': JSON contains a numeric literal that loses precision under JavaScript Number parsing`,
+        span: ZERO_SPAN,
+      },
+    ])
+  }
+}
+
 export const nornAdapter: DslAdapter = {
   id: "norn",
   extensions: [".norn"],
@@ -137,7 +151,8 @@ export const nornAdapter: DslAdapter = {
       rawJson: compiled.rawArtifactsJson,
     }
   },
-  async fromIr(artifacts, _rawJson, options) {
+  async fromIr(artifacts, rawJson, options) {
+    assertLosslessForJsPrinting(rawJson, "norn")
     const file = options.file ?? "<convert>.norn"
     return formatNorn(printIrToNorn(artifacts), file)
   },
@@ -147,7 +162,7 @@ export const tsAdapter: DslAdapter = {
   id: "ts",
   extensions: [".ts"],
   async toIr(source, options) {
-    if (options.confineImports === true) {
+    if (options.confineImports !== false) {
       const err = validateConfinedTsSource(source)
       if (err !== null) {
         throw new NornLangError([
@@ -173,7 +188,8 @@ export const tsAdapter: DslAdapter = {
       rmSync(dir, { recursive: true, force: true })
     }
   },
-  async fromIr(artifacts, _rawJson, options) {
+  async fromIr(artifacts, rawJson, options) {
+    assertLosslessForJsPrinting(rawJson, "ts")
     const file = options.file ?? "<convert>.norn"
     const norn = formatNorn(printIrToNorn(artifacts), file)
     const ast = parseNorn(norn, file)
@@ -213,13 +229,62 @@ function readUniformScope(
   }
 }
 
+const BUILTIN_ADAPTERS: ReadonlyMap<string, DslAdapter> = new Map([
+  ["norn", nornAdapter],
+  ["ts", tsAdapter],
+  ["ir", irAdapter],
+])
+
 export class ConvertHub {
   private readonly adapters = new Map<string, DslAdapter>()
 
   register(adapter: DslAdapter): void {
     const id = adapter.id.trim().toLowerCase()
     if (id.length === 0) {
-      throw new Error("adapter id must be a non-empty string")
+      throw new NornLangError([
+        {
+          code: "NORN-LANG-CONVERT-ADAPTER",
+          severity: "error",
+          message: "adapter id must be a non-empty string",
+          span: ZERO_SPAN,
+        },
+      ])
+    }
+    const builtin = BUILTIN_ADAPTERS.get(id)
+    if (builtin !== undefined && adapter !== builtin) {
+      throw new NornLangError([
+        {
+          code: "NORN-LANG-CONVERT-ADAPTER",
+          severity: "error",
+          message: `cannot override built-in DSL adapter '${id}'`,
+          span: ZERO_SPAN,
+        },
+      ])
+    }
+    if (this.adapters.has(id)) {
+      throw new NornLangError([
+        {
+          code: "NORN-LANG-CONVERT-ADAPTER",
+          severity: "error",
+          message: `DSL adapter '${id}' is already registered`,
+          span: ZERO_SPAN,
+        },
+      ])
+    }
+    for (const ext of adapter.extensions) {
+      const lowerExt = ext.toLowerCase()
+      for (const [existingId, existing] of this.adapters) {
+        if (existing.extensions.some((e) => e.toLowerCase() === lowerExt)) {
+          throw new NornLangError([
+            {
+              code: "NORN-LANG-CONVERT-ADAPTER",
+              severity: "error",
+              message: `extension '${ext}' is already claimed by DSL adapter '${existingId}'`,
+              span: ZERO_SPAN,
+            },
+          ])
+        }
+      }
     }
     this.adapters.set(id, adapter)
   }

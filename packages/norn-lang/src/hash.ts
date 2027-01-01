@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto"
 
+export const SEMANTIC_HASH_PROFILE = {
+  id: "norn-lang-semantic-v1",
+  advisoryOnly: true,
+  distinctFromNorn1ReceiptHash: true,
+  keySortOrder: "utf16-code-unit",
+  unicodeNormalization: "none",
+  stripsProvenanceSourcePath: true,
+} as const
+
 export type JsonValue =
   | null
   | boolean
@@ -308,6 +317,26 @@ export function canonicalJson(value: unknown): string {
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`).join(",")}}`
   }
   throw new Error(`unsupported canonical JSON value type: ${typeof value}`)
+}
+
+function losslessContainsLossyNumber(node: LosslessJson): boolean {
+  if (node.kind === "number") {
+    const num = Number(node.raw)
+    if (!Number.isFinite(num)) return true
+    const jsLexeme = Object.is(num, -0) ? "0" : JSON.stringify(num)
+    return normalizeJsonNumberLexeme(jsLexeme) !== normalizeJsonNumberLexeme(node.raw)
+  }
+  if (node.kind === "array") {
+    return node.items.some((item) => losslessContainsLossyNumber(item))
+  }
+  if (node.kind === "object") {
+    return node.entries.some(([, val]) => losslessContainsLossyNumber(val))
+  }
+  return false
+}
+
+export function hasLossyJsonNumber(rawJson: string): boolean {
+  return losslessContainsLossyNumber(parseLosslessJson(rawJson))
 }
 
 export function canonicalJsonText(rawJson: string): string {
