@@ -578,22 +578,8 @@ fn starts(plain: Plan) -> Vec<Plan> {
     plans
 }
 
-fn plans() -> Vec<Plan> {
-    let plain = Plan {
-        earlier: None,
-        failing_turns: 0,
-        begins: SECOND,
-        requests: [None; 2],
-        asleep_after: None,
-        pause: 0,
-        again: None,
-        late: 0,
-        outage: None,
-        refusals: true,
-        retried: false,
-        restarts: false,
-    };
-    let mut plans: Vec<Plan> = (20..=110)
+fn long_runs(plain: Plan) -> Vec<Plan> {
+    (20..=110)
         .flat_map(|at| {
             [
                 (at, false, SECOND),
@@ -612,7 +598,25 @@ fn plans() -> Vec<Plan> {
             refusals: false,
             ..plain
         })
-        .collect();
+        .collect()
+}
+
+fn plans() -> Vec<Plan> {
+    let plain = Plan {
+        earlier: None,
+        failing_turns: 0,
+        begins: SECOND,
+        requests: [None; 2],
+        asleep_after: None,
+        pause: 0,
+        again: None,
+        late: 0,
+        outage: None,
+        refusals: true,
+        retried: false,
+        restarts: false,
+    };
+    let mut plans = long_runs(plain);
     plans.extend(starts(plain));
     for late in [0, 100] {
         for due_in in [0, 3 * SECOND, 10 * MINUTE] {
