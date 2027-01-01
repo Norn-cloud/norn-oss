@@ -553,6 +553,7 @@ fn the_snapshots_shrink_only_with_a_record() -> Result<(), String> {
         crate::ci::size_budget::MANIFEST,
         crate::norn_style::BASELINE,
         crate::baseline_shrink::NON_CODE_LITERALS,
+        crate::proofs::FORMAL_CONTROLS,
     ] {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")

@@ -14,6 +14,7 @@ import {
   isExecutableFile,
   readFileText,
   readdirSync,
+  rmSync,
   runCapture,
   runChecked,
   runInherit,
@@ -54,6 +55,20 @@ function verusFixture(raw: unknown) {
     return `${literal(path)}) printf '%s\\n' ${literal(result)} ;;`
   })
   return ['for unit in "$@"; do :; done', 'case "$unit" in', ...cases, "*) exit 3 ;;", "esac"].join("\n")
+}
+
+type Fault = { target?: string; before: string; after: string }
+type Bridge = {
+  path: string
+  link: string
+  failure_kind?: string
+  queries: Record<string, { mode: string; faults?: Record<string, Fault> }>
+}
+type Control = { name: string; law: string; module: string; function: string; before: string; after: string }
+type FormalControls = {
+  controls: Control[]
+  bridges: Record<string, Bridge>
+  local_compositions: Record<string, Bridge>
 }
 
 export function replayGateFailures(binary: string, replayRoot: string): Effect.Effect<void, AppError> {
@@ -297,6 +312,7 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       "crates/norn-skeleton-guard/src/ci/size_budget/budgets.rs",
       "crates/norn-skeleton-guard/style-baseline.json",
       "crates/norn-checker/tests/non_code_literals.baseline.json",
+      "verification/engine/formal-controls.json",
     ]
     yield* Effect.sync(() => {
       for (const path of comparedFiles) cpSync(join(cwd, path), join(replayRoot, path))
@@ -391,6 +407,91 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       yield* writeSnapshot({ mode: { ...arg, ...change } })
       yield* checkRule("baseline-shrink-only", "cli-contract", expected)
     }
+    const controlsPath = "verification/engine/formal-controls.json"
+    const controlsText = yield* readFileText(join(cwd, controlsPath))
+    const formal = yield* Effect.try({
+      try: () => JSON.parse(controlsText) as FormalControls,
+      catch: error => new ScriptError({ message: String(error), exitCode: 1 }),
+    })
+    const control = formal.controls[0]
+    const [bridge, spec] = Object.entries(formal.bridges)[0] ?? []
+    const [query, fault, edit] = Object.entries(spec?.queries ?? {})
+      .flatMap(([name, entry]) => Object.entries(entry.faults ?? {}).map(([key, value]) => [name, key, value] as const))[0] ?? []
+    if (!control || !bridge || !spec || !query || !fault || !edit) {
+      return yield* Effect.fail(new ScriptError({ message: `${controlsPath}: incomplete fixture`, exitCode: 1 }))
+    }
+    const moduleControls = formal.controls.filter(entry => entry.module === control.module).map(entry => entry.name)
+    const source = yield* readFileText(join(cwd, control.module))
+    for (const path of [control.module, spec.path]) {
+      yield* ensureDir(join(replayRoot, path, ".."))
+      yield* Effect.sync(() => cpSync(join(cwd, path), join(replayRoot, path)))
+    }
+    const checkControls = (label: string, text: string, expected: readonly string[]) =>
+      Effect.gen(function* () {
+        yield* writeFileText(join(replayRoot, controlsPath), text)
+        const res = yield* runCapture([binary, "check", "--root", replayRoot, "--base", "HEAD", "--no-cargo", "--json", "--only", "baseline-shrink-only"])
+        const report = res.exitCode > 1 ? undefined : yield* parseReport(res.stdout)
+        const violations = (report?.guards?.checks ?? report?.checks ?? []).flatMap(check => check.violations)
+        const found = violations.map(entry => (entry.rule === "proof-control-regression" ? entry.message.split(" ")[1] : entry.rule))
+        if (res.exitCode !== (expected.length > 0 ? 1 : 0) || JSON.stringify(found.toSorted()) !== JSON.stringify(expected.toSorted())) {
+          return yield* Effect.fail(new ScriptError({ message: `${label}: ${res.stdout}${res.stderr}`, exitCode: 1 }))
+        }
+      })
+    const changed = (edit: (manifest: FormalControls) => void) => {
+      const manifest: FormalControls = JSON.parse(controlsText)
+      edit(manifest)
+      return JSON.stringify(manifest)
+    }
+    const first = (manifest: FormalControls, edit: Partial<Control>) => Object.assign(manifest.controls[0] ?? {}, edit)
+    const queried = (manifest: FormalControls) => manifest.bridges[bridge]?.queries[query]
+    const faulted = (manifest: FormalControls, edit: Partial<Fault>) => Object.assign(queried(manifest)?.faults?.[fault] ?? {}, edit)
+    const weaker = changed(manifest => { first(manifest, { after: `${control.after} && true` }) })
+    const withoutModule = changed(manifest => { manifest.controls = manifest.controls.filter(entry => entry.module !== control.module) })
+    const added = { ...control, name: "added-control" }
+    const cases: readonly (readonly [string, string, readonly string[]])[] = [
+      ["unchanged", controlsText, []],
+      ["added control", changed(manifest => { manifest.controls.push(added) }), []],
+      ["removed control", changed(manifest => { manifest.controls.shift() }), [control.name]],
+      ["swapped control", changed(manifest => { manifest.controls[0] = added }), [control.name]],
+      ["removed module", withoutModule, moduleControls],
+      ["changed law", changed(manifest => { first(manifest, { law: "another" }) }), [control.name]],
+      ["changed module", changed(manifest => { first(manifest, { module: spec.path }) }), [control.name]],
+      ["changed function", changed(manifest => { first(manifest, { function: "another" }) }), [control.name]],
+      ["weaker edit", weaker, [control.name]],
+      ["removed bridge", changed(manifest => { delete manifest.bridges[bridge] }), [bridge]],
+      ["changed failure", changed(manifest => { Object.assign(manifest.bridges[bridge] ?? {}, { failure_kind: "assertion-or-postcondition" }) }), [bridge]],
+      ["removed query", changed(manifest => { delete manifest.bridges[bridge]?.queries[query] }), [`${bridge}/${query}`]],
+      ["changed mode", changed(manifest => { Object.assign(queried(manifest) ?? {}, { mode: "another" }) }), [`${bridge}/${query}`]],
+      ["removed fault", changed(manifest => { delete queried(manifest)?.faults?.[fault] }), [`${bridge}/${query}/${fault}`]],
+      ["changed target", changed(manifest => { faulted(manifest, { target: "another" }) }), [`${bridge}/${query}/${fault}`]],
+      ["weaker fault", changed(manifest => { faulted(manifest, { after: `${edit.after} ` }) }), [`${bridge}/${query}/${fault}`]],
+    ]
+    for (const [label, text, expected] of cases) yield* checkControls(label, text, expected)
+
+    yield* writeFileText(join(replayRoot, control.module), source.replaceAll(control.before, "another_expression()"))
+    yield* checkControls("edit for changed source", changed(manifest => { first(manifest, { before: "another_expression()" }) }), [])
+    yield* checkControls("edit that does not apply", weaker, [control.name])
+    yield* writeFileText(join(replayRoot, control.module), source)
+
+    const engineContracts = join(replayRoot, "verification/engine/contracts.toml")
+    const retirement = ["", "[retired.probe]", 'approval = "#1"', 'reason = "Not used"', `paths = ["${control.module}"]`, `units = ["${control.module}"]`, ""]
+    yield* writeFileText(engineContracts, (yield* readFileText(join(cwd, "verification/engine/contracts.toml"))) + retirement.join("\n"))
+    yield* checkControls("retired module", withoutModule, [])
+    yield* Effect.sync(() => rmSync(engineContracts))
+
+    for (const [text, problem] of [
+      [changed(manifest => { manifest.controls.push(control) }), `duplicate control ${control.name}`],
+      [controlsText.replace('"bridges": {', `"bridges": {${JSON.stringify(bridge)}: ${JSON.stringify(spec)},`), "duplicate"],
+      [changed(manifest => { manifest.controls = [] }), "empty control list"],
+    ] as const) {
+      yield* writeFileText(join(replayRoot, controlsPath), text)
+      const res = yield* runCapture([binary, "check", "--root", replayRoot, "--base", "HEAD", "--no-cargo", "--only", "baseline-shrink-only"])
+      if (res.exitCode !== 2 || !res.stderr.includes(problem)) {
+        return yield* Effect.fail(new ScriptError({ message: `${problem} was accepted (rc=${res.exitCode}): ${res.stdout}${res.stderr}`, exitCode: 1 }))
+      }
+    }
+    yield* writeFileText(join(replayRoot, controlsPath), controlsText)
+
     for (const path of ["crates/norn-cli/cli.contract.json", ...comparedFiles]) {
       yield* commitBase("rm", "-q", "--cached", path)
       const res = yield* runCapture([binary, "check", "--root", replayRoot, "--base", "HEAD", "--no-cargo", "--only", "baseline-shrink-only"])

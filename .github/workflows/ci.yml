@@ -987,12 +987,11 @@ jobs:
               "$MATCH_RUNTIME_CONTROLS_SHA" "$BATCH_RUNTIME_CONTROLS_SHA" \
               "$EVOLUTION_ENGINE_RUNTIME_CONTROLS_SHA" "$EVOLUTION_CLI_RUNTIME_CONTROLS_SHA" \
               "$CONTROLS_REPORT_SHA" "$LEAN_OUTCOME" "$RUNTIME_OUTCOMES" > "$RUNNER_TEMP/assessment.json"
-          jq -e '(.local_compositions.noninterference.queries | length) == 7 and
-                 (.local_compositions.noninterference.rejected_mutants | length) == 2 and
-                 (.partial_handoff_checks.evolution_source.queries | length) == 10 and
-                 (.partial_handoff_checks.evolution_source.rejected_mutants | length) == 9 and
-                 (.partial_handoff_checks.evolution_execution.queries | length) == 9 and
-                 (.partial_handoff_checks.evolution_execution.rejected_mutants | length) == 14 and
+          jq -e --slurpfile written verification/engine/formal-controls.json '
+                 def written: map_values({queries: (.queries | keys), faults: [.queries[].faults // {} | keys[]] | sort});
+                 def reported: map_values({queries: (.queries | keys), faults: (.rejected_mutants | keys)});
+                 (.partial_handoff_checks | reported) == ($written[0].bridges | written) and
+                 (.local_compositions | reported) == ($written[0].local_compositions | written) and
                  (.runtime_mutations.rejected_mutants | length) == 89 and
                  (.match_runtime.rejected_mutants | length) == 6 and
                  (.batch_runtime.rejected_mutants | length) == 11 and
@@ -1315,14 +1314,14 @@ jobs:
           if [ "$CONTROLS_HIT" != "true" ]; then
             norn-gate prove --controls --json --controls-out "$RUNNER_TEMP/controls.json" > "$RUNNER_TEMP/controls-report.json"
           fi
-          jq -e '(.local_compositions.noninterference.queries | length) == 7 and
-                 (.local_compositions.noninterference.rejected_mutants | length) == 2 and
-                 (.handoffs.evolution_source.queries | length) == 10 and
-                 (.handoffs.evolution_source.rejected_mutants | length) == 9 and
-                 (.handoffs.evolution_execution.queries | length) == 9 and
-                 (.handoffs.evolution_execution.rejected_mutants | length) == 14 and
-                 (.controls | length) == 402 and
-                 (.modules | length) == 37' "$RUNNER_TEMP/controls.json"
+          jq -e --slurpfile written verification/engine/formal-controls.json '
+                 def written: map_values({queries: (.queries | keys), faults: [.queries[].faults // {} | keys[]] | sort});
+                 def reported: map_values({queries: (.queries | keys), faults: (.rejected_mutants | keys)});
+                 (.handoffs | reported) == ($written[0].bridges | written) and
+                 (.local_compositions | reported) == ($written[0].local_compositions | written) and
+                 ($written[0].controls | length) > 0 and
+                 (.controls | keys) == ($written[0].controls | map(.name) | sort) and
+                 (.modules | keys) == ($written[0].controls | map(.module) | unique)' "$RUNNER_TEMP/controls.json"
       - name: Record the Verus reports
         id: verus-digests
         if: ${{ !cancelled() && steps.verus.outcome != 'failure' && steps.formal-controls.outcome == 'success' }}

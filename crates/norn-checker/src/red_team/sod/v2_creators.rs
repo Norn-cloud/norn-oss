@@ -514,7 +514,7 @@ pub(super) fn host_actor_system_param_type(v2_action: &JsonValue) -> Option<Core
 }
 
 pub(super) fn decode_v3_rule(rule_json: &JsonValue) -> Option<RulePayloadV3> {
-    let raw = serde_json::to_value(rule_json).ok()?;
+    let raw = crate::ir_json::value_to_serde(rule_json);
     RulePayloadV3::decode(raw).ok()
 }
 
