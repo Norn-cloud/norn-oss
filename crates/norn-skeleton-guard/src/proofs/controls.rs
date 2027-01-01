@@ -1159,11 +1159,11 @@ mod tests {
         let root = repo_root();
         let enrolled = super::super::units::verus_modules(&root).unwrap();
         let loaded = load_manifest(&root, &enrolled).unwrap();
-        assert_eq!(loaded.modules.len(), 29);
+        assert_eq!(loaded.modules.len(), 31);
         assert_eq!(loaded.bridges.len(), 6);
         assert_eq!(loaded.local_compositions.len(), 5);
         let total_controls: usize = loaded.modules.values().map(Vec::len).sum();
-        assert_eq!(total_controls, 292);
+        assert_eq!(total_controls, 320);
 
         let payloads: Vec<CachedPayload> = build_all_payloads(&root, &loaded)
             .into_iter()
@@ -1171,8 +1171,8 @@ mod tests {
             .collect();
         let report = assemble_report(loaded.policy_sha256, &payloads).unwrap();
         assert_eq!(report.scope, REPORT_SCOPE);
-        assert_eq!(report.modules.len(), 29);
-        assert_eq!(report.controls.len(), 292);
+        assert_eq!(report.modules.len(), 31);
+        assert_eq!(report.controls.len(), 320);
         assert_eq!(report.handoffs.len(), 6);
         assert_eq!(report.local_compositions.len(), 5);
         assert_eq!(
@@ -1469,8 +1469,8 @@ mod tests {
         assert_eq!(warm.count(Outcome::Missing), 0);
         let controls = warm.controls.expect("cached controls report");
         assert_eq!(controls.policy_sha256, loaded.policy_sha256);
-        assert_eq!(controls.modules.len(), 29);
-        assert_eq!(controls.controls.len(), 292);
+        assert_eq!(controls.modules.len(), 31);
+        assert_eq!(controls.controls.len(), 320);
         assert_eq!(controls.handoffs.len(), 6);
         assert_eq!(controls.local_compositions.len(), 5);
     }

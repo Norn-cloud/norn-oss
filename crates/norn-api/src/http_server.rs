@@ -48,6 +48,13 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     bool::from(left.ct_eq(right))
 }
 
+#[must_use]
+pub fn random_frame_key() -> Option<[u8; 4]> {
+    let mut key = [0; 4];
+    getrandom::fill(&mut key).ok()?;
+    Some(key)
+}
+
 pub fn generate_random_hex_token() -> Result<String, String> {
     let mut bytes = Zeroizing::new([0_u8; 32]);
     getrandom::fill(&mut *bytes).map_err(|err| format!("randomness unavailable: {err}"))?;

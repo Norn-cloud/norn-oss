@@ -8,6 +8,15 @@
     "stands": "r => ensures\n    r == (signed.window_spec().admits(now) && key_current(signed.pinned(), current)),",
     "window": "r => ensures\n    r is None <==> exp - iat > 300,\n    r matches Some(window) ==> forall|now: u64| #[trigger] window.admits(now) == usable(exp, iat, nbf, end, now),"
   },
+  "crates/norn-api/src/live/budget_core.rs": {
+    "@specification": "09aebf153e107c36fa7626e6969f4c636554ee37949f49ecdbf5a0a7b40684ae",
+    "Ledger::admit": "r => requires\n        old(self).adds_up(),\n    ensures\n        final(self).adds_up(),\n        forall|gone: Ticket| #[trigger] old(self).spent(gone) ==> final(self).spent(gone),\n        match r {\n            Some(ticket) => old(self).weighs(ticket) is None\n                && !old(self).spent(ticket)\n                && final(self).weighs(ticket) == Some(bytes)\n                && final(self).said() == old(self).said() + bytes\n                && forall|other: Ticket| other != ticket\n                    ==> #[trigger] final(self).weighs(other) == old(self).weighs(other),\n            None => old(self).said() + bytes > usize::MAX && *final(self) == *old(self),\n        },",
+    "Ledger::forget": "r => requires\n        old(self).adds_up(),\n    ensures\n        final(self).adds_up(),\n        forall|gone: Ticket| #[trigger] old(self).spent(gone) ==> final(self).spent(gone),\n        r == old(self).weighs(ticket),\n        r is Some ==> final(self).spent(ticket),\n        final(self).weighs(ticket) is None,\n        final(self).said() == old(self).said() - match r { Some(before) => before as int, None => 0 },\n        forall|other: Ticket| other != ticket\n            ==> #[trigger] final(self).weighs(other) == old(self).weighs(other),",
+    "Ledger::new": "r => ensures\n        r.adds_up(),\n        r.said() == 0,\n        forall|ticket: Ticket| #[trigger] r.weighs(ticket) is None,",
+    "Ledger::reweigh": "r => requires\n        old(self).adds_up(),\n    ensures\n        final(self).adds_up(),\n        forall|gone: Ticket| #[trigger] old(self).spent(gone) ==> final(self).spent(gone),\n        match r {\n            Some(before) => old(self).weighs(ticket) == Some(before)\n                && final(self).weighs(ticket) == Some(bytes)\n                && final(self).said() == old(self).said() - before + bytes\n                && forall|other: Ticket| other != ticket\n                    ==> #[trigger] final(self).weighs(other) == old(self).weighs(other),\n            None => *final(self) == *old(self)\n                && (old(self).weighs(ticket) matches Some(before)\n                    ==> old(self).said() - before + bytes > usize::MAX),\n        },",
+    "Ledger::used": "r => ensures\n        r == self.said(),\n        self.adds_up() ==> r == self.sum(),",
+    "proof:a_spent_ticket_weighs_nothing": "proof fn a_spent_ticket_weighs_nothing(ledger: Ledger, ticket: Ticket)\n        requires ledger.adds_up(), ledger.spent(ticket),\n        ensures ledger.weighs(ticket) is None,"
+  },
   "crates/norn-api/src/live/frames_core.rs": {
     "@specification": "6290476b3ca7642c038dcd56f7fd6d00b9d88b0ab4e7db4f52936cd213a5ce8b",
     "packing": "r => ensures\n    marked ==> r is Plain,\n    r is Plain ==> marked || head + tail < 256,\n    r is Whole ==> tail < 1_024 || head > 65_535,\n    r is Split ==> head <= 65_535,",
@@ -61,6 +70,16 @@
     "proof:lost_or_stale_evidence_hides_counts_and_values": "proof fn lost_or_stale_evidence_hides_counts_and_values(\n        grant: Grant, held: bool, outcome: Presentation,\n    )\n        requires permits(grant, false, held, outcome),\n        ensures outcome == Presentation::Omit,",
     "proof:public_rows_are_exactly_the_permitted_history": "proof fn public_rows_are_exactly_the_permitted_history<I, V, M>(\n        left: Seq<Candidate<I, V, M>>, right: Seq<Candidate<I, V, M>>,\n    )\n        ensures (public_rows(left) == public_rows(right)) <==> same_public_history(left, right),\n        decreases left.len() + right.len(),",
     "proof:revocation_removes_projection": "proof fn revocation_removes_projection(\n        occurrence: bool, held: bool, evidence: bool, outcome: Presentation,\n    )\n        requires permits(authority(occurrence, false), evidence, held, outcome),\n        ensures outcome != Presentation::Project, outcome != Presentation::CountQuarantine,"
+  },
+  "crates/norn-api/src/ws_frame_core.rs": {
+    "@specification": "2340956b842570404d2461a1733c155709dbe1470b4179c2c4b0742cbfd3bccc",
+    "Written::bytes": "r => ensures r@ == self.text()",
+    "gathered": "r => ensures\n    r is None <==> held + more > limit,\n    r matches Some(total) ==> total == held + more,",
+    "last_digit": "r => ensures\n    r.0 == value / 256,\n    r.1 == value % 256,",
+    "number": "r => requires\n    from + digits <= bytes.len(),\n    digits <= 8,\nensures\n    r == big_endian(bytes@.subrange(from as int, from + digits)),",
+    "proof:a_refusal_stands_whatever_follows": "proof fn a_refusal_stands_whatever_follows(bytes: Seq<u8>, more: Seq<u8>, masked: bool)\n        requires refused(bytes, masked),\n        ensures refused(bytes + more, masked),",
+    "read_head": "r => ensures\n    r is Refused <==> refused(bytes@, masked),\n    r matches HeadRead::Need(size) ==> bytes.len() < size <= 14,\n    r matches HeadRead::Head(head) ==> states(bytes@, head),",
+    "write_head": "r => ensures\n    r is Some <==> sendable(fin, opcode, length),\n    r matches Some(written) ==> !refused(written.text(), false)\n        && states(written.text(), Head {\n            fin, opcode, key: None, length, size: written.text().len() as usize,\n        }),"
   },
   "crates/norn-authz/src/scope_core.rs": {
     "@specification": "f73977ae129320d25330ad15e663b406895920c5af636a7e308088b162c358ae",

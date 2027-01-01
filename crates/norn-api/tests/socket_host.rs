@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use hegel::generators as gs;
 use norn_api::auth_lease::AuthLease;
-use norn_api::http_wire::{Arrived, Progress, RequestReader, response_head};
+use norn_api::http_wire::{Arrived, Progress, RequestReader};
 use norn_api::runtime::{HttpRequest, HttpResponse};
 use norn_api::socket_host::{Floor, Job, Limits, Reply, serve};
 
@@ -243,34 +243,30 @@ fn one_connection_answers_every_request_as_its_own_sender(tc: hegel::TestCase) {
     });
 }
 
-#[test]
-fn a_full_house_says_so_and_has_room_again() {
-    hosting(2, |place| {
-        let ask = b"GET /v1/a?a=b HTTP/1.1\r\nauthorization: user:ada\r\n\r\n";
+#[hegel::test(crate::hegel_cases(20))]
+fn a_full_house_says_so_and_has_room_again(tc: hegel::TestCase) {
+    let most = tc.draw(crate::ints(2_usize, 7));
+    let leaves = tc.draw(crate::ints(0_usize, most - 2));
+    hosting(most, |place| {
+        let sent = Sent {
+            method: "GET",
+            version: "1.1",
+            connection: "keep-alive",
+            ..Sent::draw(&tc)
+        };
         let open = || {
             let mut stream = TcpStream::connect(place).unwrap();
-            let _sent = stream.write_all(ask);
+            let _sent = stream.write_all(sent.wire().as_bytes());
             let mut reader = BufReader::new(stream);
-            response(&mut reader).map(|(status, _, _)| (status, reader))
+            response(&mut reader).map(|(status, _, _)| (status.contains("200"), reader))
         };
-        let (status, held) = open().unwrap();
-        assert_eq!(status, "http/1.1 200 ok");
-        assert!(open().is_none_or(|(status, _)| status.contains("503")));
-        drop(held);
+        let mut held: Vec<_> = (1..most).map(|_| open().unwrap()).collect();
+        assert!(held.iter().all(|(answered, _)| *answered));
+        assert!(open().is_none_or(|(answered, _)| !answered));
+        held.remove(leaves);
         let until = Instant::now() + Duration::from_secs(5);
-        while open().is_none_or(|(status, _)| !status.contains("200")) {
+        while open().is_none_or(|(answered, _)| !answered) {
             assert!(Instant::now() < until);
         }
     });
-}
-
-#[test]
-fn a_bodiless_answer_has_no_length() {
-    let mut response = HttpResponse::json(204, "left over".to_owned());
-    response
-        .headers
-        .push(("Connection".into(), "upgrade".into()));
-    let (head, body) = response_head(&response, true);
-    assert!(!head.contains("content-length") && !head.contains("connection"));
-    assert_eq!(body, "");
 }

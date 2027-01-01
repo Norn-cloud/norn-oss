@@ -1,7 +1,8 @@
 use std::collections::{HashMap, VecDeque};
-use std::hash::{BuildHasher as _, RandomState};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+
+use sha2::{Digest as _, Sha256};
 
 use super::budget_core::{Ledger, Ticket};
 use super::{Held, Line, Question};
@@ -36,7 +37,6 @@ pub struct HeldBudget {
 
 pub(super) struct Shelf {
     id: u64,
-    hasher: RandomState,
     lines: Mutex<Lines>,
     budget: Arc<HeldBudget>,
 }
@@ -187,7 +187,6 @@ impl Shelf {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Arc::new(Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
-            hasher: RandomState::new(),
             lines: Mutex::default(),
             budget,
         })
@@ -208,7 +207,7 @@ impl Shelf {
             access,
             ..
         } = &question;
-        let hash = self.hasher.hash_one((pathname, query, access.scope()));
+        let hash = place([pathname, query, access.scope()]);
         let mut lines = self.lines();
         let bucket = lines.get(&hash);
         let known = bucket.and_then(|bucket| bucket.iter().find(|line| line.question == question));
@@ -280,6 +279,15 @@ impl Shelf {
         let all = lines.values().flatten();
         all.map(|line| line.held().size()).sum()
     }
+}
+
+fn place(parts: [&str; 3]) -> u64 {
+    let digest = parts.into_iter().fold(Sha256::new(), |digest, part| {
+        let length = u64::try_from(part.len()).unwrap_or(u64::MAX);
+        digest.chain_update(length.to_le_bytes()).chain_update(part)
+    });
+    let digest: [u8; 32] = digest.finalize().into();
+    digest.first_chunk().copied().map_or(0, u64::from_le_bytes)
 }
 
 fn take(lines: &mut Lines, hash: u64, ticket: Option<Ticket>) -> Option<Arc<Line>> {

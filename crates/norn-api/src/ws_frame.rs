@@ -106,8 +106,7 @@ pub fn whole_frame(opcode: u8, payload: &[u8], masks: bool) -> Option<Vec<u8>> {
     let mut frame = Vec::with_capacity(LONGEST_HEAD.saturating_add(payload.len()));
     frame.extend_from_slice(head.bytes());
     if masks {
-        let mut key = [0; 4];
-        getrandom::fill(&mut key).ok()?;
+        let key = crate::http_server::random_frame_key()?;
         *frame.get_mut(1)? |= MASKED;
         frame.extend_from_slice(&key);
         let from = frame.len();
