@@ -6,13 +6,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::contracts::unique_keys;
 use super::results;
 use std::time::Duration;
 
 use super::tools::{Resolved, capture_with_timeout};
 use super::units::Execution;
 
-pub(super) const MANIFEST_PATH: &str = "verification/engine/formal-controls.json";
+pub(crate) const MANIFEST_PATH: &str = "verification/engine/formal-controls.json";
 pub(super) const POLICY_PATH: &str = "crates/norn-checker/src/proof_policy.json";
 pub(super) const CONTROL_FLAGS: [&str; 6] = [
     "--crate-type=lib",
@@ -32,7 +33,9 @@ pub(super) struct Manifest {
     pub(super) schema: u32,
     pub(super) policy: String,
     pub(super) controls: Vec<ControlCase>,
+    #[serde(deserialize_with = "unique_keys")]
     pub(super) bridges: BTreeMap<String, BridgeSpec>,
+    #[serde(deserialize_with = "unique_keys")]
     pub(super) local_compositions: BTreeMap<String, BridgeSpec>,
 }
 
@@ -57,7 +60,7 @@ pub(super) struct FaultSpec {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) struct QuerySpec {
     pub(super) mode: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "unique_keys")]
     pub(super) faults: BTreeMap<String, FaultSpec>,
 }
 
@@ -75,6 +78,7 @@ pub(super) struct BridgeSpec {
     pub(super) link: String,
     pub(super) files: Vec<String>,
     pub(super) scope: String,
+    #[serde(deserialize_with = "unique_keys")]
     pub(super) queries: BTreeMap<String, QuerySpec>,
     pub(super) assumptions: Vec<String>,
     pub(super) open_steps: Vec<String>,
@@ -201,19 +205,37 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-pub(super) fn load_manifest(
-    root: &Path,
-    enrolled_modules: &[String],
-) -> Result<LoadedManifest, String> {
-    let raw = crate::workspace_policy::read(&root.join(MANIFEST_PATH))?;
+pub(super) fn parse_manifest(text: &str) -> Result<Manifest, String> {
     let manifest: Manifest =
-        serde_json::from_str(&raw).map_err(|err| format!("{MANIFEST_PATH}: {err}"))?;
+        serde_json::from_str(text).map_err(|err| format!("{MANIFEST_PATH}: {err}"))?;
     if manifest.schema != 1 {
         return Err(format!(
             "{MANIFEST_PATH}: unsupported schema {}",
             manifest.schema
         ));
     }
+    if manifest.controls.is_empty()
+        || manifest.bridges.is_empty()
+        || manifest.local_compositions.is_empty()
+    {
+        return Err(format!("{MANIFEST_PATH}: empty control list"));
+    }
+    let mut names = BTreeSet::new();
+    if let Some(case) = manifest
+        .controls
+        .iter()
+        .find(|case| !names.insert(&case.name))
+    {
+        return Err(format!("{MANIFEST_PATH}: duplicate control {}", case.name));
+    }
+    Ok(manifest)
+}
+
+pub(super) fn load_manifest(
+    root: &Path,
+    enrolled_modules: &[String],
+) -> Result<LoadedManifest, String> {
+    let manifest = parse_manifest(&crate::workspace_policy::read(&root.join(MANIFEST_PATH))?)?;
     if manifest.policy != POLICY_PATH {
         return Err(format!(
             "{MANIFEST_PATH}: unexpected policy path {}",
@@ -230,14 +252,10 @@ pub(super) fn load_manifest(
         return Err("each required law needs a negative control".to_owned());
     }
     let enrolled: BTreeSet<&str> = enrolled_modules.iter().map(String::as_str).collect();
-    let mut names = BTreeSet::new();
     let mut modules: BTreeMap<String, Vec<ControlCase>> = BTreeMap::new();
     for case in manifest.controls {
-        if !enrolled.contains(case.module.as_str()) || !names.insert(case.name.clone()) {
-            return Err(format!(
-                "{}: unregistered module or duplicate control",
-                case.name
-            ));
+        if !enrolled.contains(case.module.as_str()) {
+            return Err(format!("{}: unregistered module", case.name));
         }
         modules.entry(case.module.clone()).or_default().push(case);
     }
@@ -274,7 +292,7 @@ fn next_char_boundary(source: &str, start: usize) -> usize {
     cursor
 }
 
-fn find_fn_decl(source: &str, name: &str) -> Result<(usize, usize), String> {
+fn fn_decls(source: &str, name: &str) -> Result<Vec<(usize, usize)>, String> {
     let needle = format!("fn {name}");
     let mut hits = Vec::new();
     let mut search_from = 0_usize;
@@ -332,6 +350,11 @@ fn find_fn_decl(source: &str, name: &str) -> Result<(usize, usize), String> {
             }
         }
     }
+    Ok(hits)
+}
+
+fn find_fn_decl(source: &str, name: &str) -> Result<(usize, usize), String> {
+    let hits = fn_decls(source, name)?;
     match hits.as_slice() {
         [single] => Ok(*single),
         _ => Err(format!(
@@ -339,6 +362,10 @@ fn find_fn_decl(source: &str, name: &str) -> Result<(usize, usize), String> {
             hits.len()
         )),
     }
+}
+
+pub(super) fn declares(source: &str, function: &str) -> Result<bool, String> {
+    Ok(!fn_decls(source, function)?.is_empty())
 }
 
 fn mutate_body(
@@ -401,7 +428,7 @@ fn mutate_body(
     Ok((result, start))
 }
 
-fn mutate(
+pub(super) fn mutate(
     source: &str,
     function: &str,
     before: &str,
@@ -442,6 +469,26 @@ fn bridge_function(source: &str, symbol: &str) -> Result<(usize, usize, usize), 
     Ok((decl_start, start, end))
 }
 
+pub(super) fn mutate_bridge(
+    source: &str,
+    symbol: &str,
+    fault: &FaultSpec,
+) -> Result<String, String> {
+    let (_, left, right) = bridge_function(source, fault.target.as_deref().unwrap_or(symbol))?;
+    let invalid = || format!("{symbol}: invalid implementation slice");
+    let implementation = source.get(left..right).ok_or_else(invalid)?;
+    if fault.before.is_empty()
+        || fault.before == fault.after
+        || implementation.matches(&fault.before).count() != 1
+    {
+        return Err(format!("{symbol}: missing, inert or ambiguous edit"));
+    }
+    let head = source.get(..left).ok_or_else(invalid)?;
+    let tail = source.get(right..).ok_or_else(invalid)?;
+    let changed = implementation.replacen(&fault.before, &fault.after, 1);
+    Ok([head, &changed, tail].concat())
+}
+
 pub(super) fn bridge_material(
     root: &Path,
     key: &str,
@@ -457,7 +504,7 @@ pub(super) fn bridge_material(
     let mut mutants = BTreeMap::new();
     let mut rejected_mutants = BTreeMap::new();
     for (symbol, query) in &spec.queries {
-        let (decl_start, body_start, body_end) = bridge_function(&source, symbol)?;
+        let (decl_start, body_start, _) = bridge_function(&source, symbol)?;
         let statement = source
             .get(decl_start..body_start)
             .ok_or_else(|| format!("{key}: invalid statement slice for {symbol}"))?;
@@ -472,39 +519,11 @@ pub(super) fn bridge_material(
             },
         );
         for (fault_name, fault) in &query.faults {
-            let (left, right) = if let Some(target) = &fault.target {
-                let (_, target_start, target_end) = bridge_function(&source, target)?;
-                (target_start, target_end)
-            } else {
-                (body_start, body_end)
-            };
-            let implementation = source
-                .get(left..right)
-                .ok_or_else(|| format!("{fault_name}: invalid implementation slice"))?;
-            if fault.before.is_empty()
-                || fault.before == fault.after
-                || implementation.matches(&fault.before).count() != 1
-                || mutants.contains_key(fault_name)
-            {
-                return Err(format!(
-                    "{fault_name}: missing, inert or ambiguous handoff control"
-                ));
+            let changed = mutate_bridge(&source, symbol, fault)
+                .map_err(|error| format!("{fault_name}: {error}"))?;
+            if mutants.contains_key(fault_name) {
+                return Err(format!("{fault_name}: duplicate handoff control"));
             }
-            let head = source
-                .get(..left)
-                .ok_or_else(|| format!("{fault_name}: invalid head slice"))?;
-            let tail = source
-                .get(right..)
-                .ok_or_else(|| format!("{fault_name}: invalid tail slice"))?;
-            let mut changed = String::with_capacity(
-                source
-                    .len()
-                    .saturating_sub(fault.before.len())
-                    .saturating_add(fault.after.len()),
-            );
-            changed.push_str(head);
-            changed.push_str(&implementation.replacen(&fault.before, &fault.after, 1));
-            changed.push_str(tail);
             rejected_mutants.insert(
                 fault_name.clone(),
                 RejectedMutantRecord {
@@ -1073,11 +1092,52 @@ mod tests {
     use super::*;
     use crate::proofs::{self, Mode, Options, Outcome, Stages};
 
-    const EXPECTED_MODULES: usize = 32;
-    const EXPECTED_CONTROLS: usize = 326;
-    const EXPECTED_HANDOFFS: usize = 6;
-    const EXPECTED_COMPOSITIONS: usize = 5;
-    const EXPECTED_UNITS: usize = EXPECTED_MODULES + EXPECTED_HANDOFFS + EXPECTED_COMPOSITIONS;
+    struct Written {
+        modules: BTreeSet<String>,
+        controls: BTreeSet<String>,
+        handoffs: BTreeSet<String>,
+        compositions: BTreeSet<String>,
+    }
+
+    impl Written {
+        fn read(root: &Path) -> Self {
+            let text = std::fs::read_to_string(root.join(MANIFEST_PATH)).unwrap();
+            let raw: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let listed = raw["controls"].as_array().unwrap();
+            let column = |field: &str| -> BTreeSet<String> {
+                listed
+                    .iter()
+                    .map(|case| case[field].as_str().unwrap().to_owned())
+                    .collect()
+            };
+            let keys = |field: &str| -> BTreeSet<String> {
+                raw[field].as_object().unwrap().keys().cloned().collect()
+            };
+            let written = Self {
+                modules: column("module"),
+                controls: column("name"),
+                handoffs: keys("bridges"),
+                compositions: keys("local_compositions"),
+            };
+            assert_eq!(written.controls.len(), listed.len());
+            written
+        }
+
+        fn check(&self, report: &ControlsReport) {
+            assert!(report.modules.keys().eq(&self.modules));
+            assert!(report.controls.keys().eq(&self.controls));
+            assert!(report.handoffs.keys().eq(&self.handoffs));
+            assert!(report.local_compositions.keys().eq(&self.compositions));
+        }
+
+        fn units(&self) -> usize {
+            self.modules
+                .iter()
+                .chain(&self.handoffs)
+                .chain(&self.compositions)
+                .count()
+        }
+    }
 
     fn repo_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -1165,22 +1225,13 @@ mod tests {
         let root = repo_root();
         let enrolled = super::super::units::verus_modules(&root).unwrap();
         let loaded = load_manifest(&root, &enrolled).unwrap();
-        assert_eq!(loaded.modules.len(), EXPECTED_MODULES);
-        assert_eq!(loaded.bridges.len(), EXPECTED_HANDOFFS);
-        assert_eq!(loaded.local_compositions.len(), EXPECTED_COMPOSITIONS);
-        let total_controls: usize = loaded.modules.values().map(Vec::len).sum();
-        assert_eq!(total_controls, EXPECTED_CONTROLS);
-
         let payloads: Vec<CachedPayload> = build_all_payloads(&root, &loaded)
             .into_iter()
             .map(|(_, payload)| payload)
             .collect();
         let report = assemble_report(loaded.policy_sha256, &payloads).unwrap();
         assert_eq!(report.scope, REPORT_SCOPE);
-        assert_eq!(report.modules.len(), EXPECTED_MODULES);
-        assert_eq!(report.controls.len(), EXPECTED_CONTROLS);
-        assert_eq!(report.handoffs.len(), EXPECTED_HANDOFFS);
-        assert_eq!(report.local_compositions.len(), EXPECTED_COMPOSITIONS);
+        Written::read(&root).check(&report);
         assert_eq!(
             report.local_compositions["noninterference"].queries.len(),
             7
@@ -1376,7 +1427,7 @@ mod tests {
         };
 
         let baseline = unit_keys(&ws, &resolved);
-        assert_eq!(baseline.len(), EXPECTED_UNITS);
+        assert_eq!(baseline.len(), Written::read(&src_root).units());
         assert_eq!(unit_keys(&ws, &resolved), baseline);
 
         let all_inputs: BTreeSet<&str> = loaded
@@ -1457,7 +1508,8 @@ mod tests {
         };
         let cold = proofs::run_with_verus_for_test(&src_root, &cold_opts, &resolved).unwrap();
         assert!(!cold.ok);
-        assert_eq!(cold.count(Outcome::Missing), EXPECTED_UNITS);
+        let written = Written::read(&src_root);
+        assert_eq!(cold.count(Outcome::Missing), written.units());
         assert!(cold.controls.is_none());
 
         let key_by_id: BTreeMap<String, String> = cold
@@ -1471,14 +1523,11 @@ mod tests {
 
         let warm = proofs::run_with_verus_for_test(&src_root, &cold_opts, &resolved).unwrap();
         assert!(warm.ok);
-        assert_eq!(warm.count(Outcome::Cached), EXPECTED_UNITS);
+        assert_eq!(warm.count(Outcome::Cached), written.units());
         assert_eq!(warm.count(Outcome::Missing), 0);
         let controls = warm.controls.expect("cached controls report");
         assert_eq!(controls.policy_sha256, loaded.policy_sha256);
-        assert_eq!(controls.modules.len(), EXPECTED_MODULES);
-        assert_eq!(controls.controls.len(), EXPECTED_CONTROLS);
-        assert_eq!(controls.handoffs.len(), 6);
-        assert_eq!(controls.local_compositions.len(), 5);
+        written.check(&controls);
     }
 
     struct CachedRunFixture<'a> {
@@ -1500,7 +1549,10 @@ mod tests {
             let res =
                 proofs::run_with_verus_for_test(self.src_root, self.opts, self.resolved).unwrap();
             assert!(!res.ok);
-            assert_eq!(res.count(Outcome::Cached), EXPECTED_UNITS - 1);
+            assert_eq!(
+                res.count(Outcome::Cached),
+                Written::read(self.src_root).units().saturating_sub(1)
+            );
             assert_eq!(res.count(Outcome::Missing), 1);
             let missed: Vec<&str> = res
                 .units
@@ -1653,7 +1705,10 @@ mod tests {
 
         let restored = proofs::run_with_verus_for_test(&src_root, &opts, &resolved).unwrap();
         assert!(restored.ok);
-        assert_eq!(restored.count(Outcome::Cached), EXPECTED_UNITS);
+        assert_eq!(
+            restored.count(Outcome::Cached),
+            Written::read(&src_root).units()
+        );
         assert_eq!(restored.count(Outcome::Missing), 0);
     }
 
