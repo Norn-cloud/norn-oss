@@ -78,7 +78,7 @@ pub(crate) fn permitted_tally<E: SqlEngine>(
     host: &DevHost<E>,
     store: &HostStore<E>,
     actor: &str,
-    (catalog, ceiling): (&MarkingCatalog, Option<&BTreeSet<String>>),
+    (catalog, granted): (&MarkingCatalog, Option<&BTreeSet<String>>),
     plan: &norn_cell::TallyPlan,
     reads: impl FnMut(&str, &str) -> (bool, bool),
 ) -> Result<Option<norn_cell::disclosure::PermittedTally>, Refusal> {
@@ -86,7 +86,7 @@ pub(crate) fn permitted_tally<E: SqlEngine>(
     if actor.trim().is_empty() || scope_key.trim().is_empty() {
         return Err(crate::authz::read_denied());
     }
-    let (clearance, reveals) = actor_clearance(host, actor, catalog, ceiling);
+    let (clearance, reveals) = actor_clearance(host, actor, catalog, granted);
     let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
     store
         .permitted_tally(&authority, &reveals, plan, reads)
