@@ -264,7 +264,7 @@ impl CellActor {
         let next = self
             .cell
             .call_announced(move |slot| {
-                next_known(slot.runtime.as_ref(), now, |runtime| {
+                next_known(slot.runtime.as_deref(), now, |runtime| {
                     let _advanced = runtime.advance_clock_to(now);
                     next_timer_on(runtime, now)
                 })
@@ -424,13 +424,13 @@ pub(crate) fn runtime_on_slot(
             base_artifacts,
             ..LocalCellPacks::default()
         };
-        slot.runtime = Some(CellRuntime::open_engine(
+        slot.runtime = Some(Box::new(CellRuntime::open_engine(
             slot.open_engine(),
             scope,
             now,
             &packs,
             None,
-        )?);
+        )?));
     }
     let runtime = slot
         .runtime

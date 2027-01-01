@@ -28,12 +28,14 @@ const MAX_KEPT_HISTORIES: usize = 4_096;
 
 #[doc = "`pub struct Slot`"]
 pub struct Slot {
-    #[doc = "`pub runtime: Option<CellRuntime<RivetEngine>>`"]
-    pub runtime: Option<CellRuntime<RivetEngine>>,
+    #[doc = "`pub runtime: Option<Box<CellRuntime<RivetEngine>>>`"]
+    pub runtime: Option<Box<CellRuntime<RivetEngine>>>,
     db: SqliteDb,
     handle: Handle,
     live: Weak<Live>,
 }
+
+const _: () = assert!(std::mem::size_of::<Slot>() < 4096);
 
 impl Slot {
     pub(crate) fn tell_when_counted(&mut self, live: &Arc<Live>) {
@@ -128,7 +130,7 @@ fn workers() -> Workers {
 
 impl Kept for Slot {
     fn opened(&self) -> Option<u64> {
-        self.runtime.as_ref().map(CellRuntime::installs)
+        self.runtime.as_deref().map(CellRuntime::installs)
     }
 
     fn next_turn(&self) -> Option<Duration> {
