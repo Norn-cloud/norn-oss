@@ -99,6 +99,13 @@ fn list<'v>(value: &'v mut Value, path: &[&str]) -> Result<&'v mut Vec<Value>, F
     found.ok_or_else(|| format!("no list {}", path.join(" ")).into())
 }
 
+fn find<'v>(documents: &'v mut [Value], id: &str) -> Result<&'v mut Value, Failure> {
+    let found = documents
+        .iter_mut()
+        .find(|one| one.get("artifactId") == Some(&json!(id)));
+    found.ok_or_else(|| format!("no {id}").into())
+}
+
 fn column(name: &str, ty: &Value, fun: Option<&str>, property: Option<&str>) -> Value {
     let kind = fun.map_or("field", |_| "aggregate");
     let fields = [
@@ -120,12 +127,7 @@ fn with_tools(documents: &mut Vec<Value>, tools: Tools) -> Result<(), Failure> {
     let named = |id: &str| json!(format!("shelf.{id}"));
     let object = ["payload", "extensions", EXTENSION, "object"];
     let access = ["extensions", EXTENSION, "access"];
-    let find = |id: &str| move |one: &&mut Value| one.get("artifactId") == Some(&json!(id));
-    let mut tool = documents
-        .iter_mut()
-        .find(find("shelf.Item.entity"))
-        .ok_or("no item")?
-        .clone();
+    let mut tool = find(documents, "shelf.Item.entity")?.clone();
     put(&mut tool, &["artifactId"], named("Tool.entity"))?;
     put(&mut tool, &["name"], json!("Tool"))?;
     let declared = json!({"name": TOOL, "extends": ITEM, "properties": []});
@@ -139,10 +141,7 @@ fn with_tools(documents: &mut Vec<Value>, tools: Tools) -> Result<(), Failure> {
         put(&mut tool, &["payload", "objectType", "markings"], marks)?;
     }
     documents.push(tool);
-    let desk = documents
-        .iter_mut()
-        .find(find("shelf.desk.policy"))
-        .ok_or("no policy")?;
+    let desk = find(documents, "shelf.desk.policy")?;
     let mut audit = desk.clone();
     let everyone = json!({"role": {"anyOf": ROLES}});
     let policy = at(desk, &["payload"])?;
@@ -190,10 +189,7 @@ fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
     let mut documents: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/opened_reports.json"))?;
     with_tools(&mut documents, tools)?;
-    let item = documents
-        .iter_mut()
-        .find(|document| document.get("artifactId") == Some(&json!("shelf.Item.entity")))
-        .ok_or("no item")?;
+    let item = find(&mut documents, "shelf.Item.entity")?;
     list(item, &["payload", "objectType", "properties"])?.extend([
         json!({"id": "weight", "type": {"kind": "decimal", "scale": 2},
             "constraints": {"min": "0.00", "max": "1000.00"}}),
@@ -394,7 +390,9 @@ fn check(items: &[Item], tools: Tools, trouble: Trouble) -> Result<(), Failure> 
                 let (status, mut answer) = told(&runtime, role, REVEAL, Some(&asked));
                 let views = answer.get_mut("views").and_then(Value::as_array_mut);
                 for view in views.into_iter().flatten() {
-                    view.get_mut("snapshotVersion").map(Value::take);
+                    if let Some(version) = view.get_mut("snapshotVersion") {
+                        *version = Value::Null;
+                    }
                 }
                 (
                     role,
