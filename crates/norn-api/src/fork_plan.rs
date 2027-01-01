@@ -434,7 +434,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         answer: ForkAnswer,
     ) -> Result<HttpResponse, Refusal> {
         let person = actor
-            .filter(|actor| actor.verified && actor.is_valid())
+            .filter(|actor| actor.is_valid())
             .ok_or_else(not_permitted)?;
         let plan = self.fork_plan(request, &question.nonce)?;
         if plan.question != *question {

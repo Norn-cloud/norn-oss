@@ -27,9 +27,20 @@ pub const NOT_INDEPENDENT: &str = "defs.approver_not_independent";
 const RULE: &str = "definitions:one_person_is_enough";
 const CHANGE: &str = "definitions:change:";
 const OPEN_FOR: &str = "definitions:open_for:";
+const UNPROVEN: &str = "unproven:";
 const DEFINERS: &str = "definitions:definers";
 const INSTALLED: &str = "definitions:installed_here";
 const REVIEWED: &[u8] = b"norn.definitions.reviewed/1";
+
+#[must_use]
+#[doc = "`pub fn unproven(name: &str) -> String`"]
+pub fn unproven(name: &str) -> String {
+    format!("{UNPROVEN}{name}")
+}
+
+fn is_or_may_be(author: &str, person: &str) -> bool {
+    author == person || author.starts_with(UNPROVEN)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[doc = "`pub struct Installer`"]
@@ -223,8 +234,11 @@ impl Change {
     fn approver(&self, person: &str, has_access: bool, terms: &Terms) -> Option<Approver> {
         let review = self.review.as_ref()?;
         Some(Approver {
-            proposed: self.proposer == person,
-            installed_here: review.installers.contains(person),
+            proposed: is_or_may_be(&self.proposer, person),
+            installed_here: review
+                .installers
+                .iter()
+                .any(|installer| is_or_may_be(installer, person)),
             held_before: self.holders.contains(person),
             current: has_access,
             same_change: review.terms() == *terms,

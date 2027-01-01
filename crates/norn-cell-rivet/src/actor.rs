@@ -7,6 +7,7 @@ use anyhow::Result;
 use norn_api::definition_changes::FrozenFork;
 use norn_api::http_server::PrincipalResolver;
 use norn_api::live::LiveCell as _;
+use norn_api::pseudonym_secret::PseudonymSecret;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::timer_service::{ASK_AGAIN_MS, CLOCK_JUMP_MS};
@@ -16,11 +17,13 @@ use rivetkit::action::Raw;
 use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, WebSocket};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::runtime::Handle;
 
 use crate::alarm::{
-    Alarm, Arming, WAKE_ACTION, forget_copied_alarm, next_known, wait_for_certificate,
+    Alarm, Arming, Covered, WAKE_ACTION, forget_copied_alarm, next_known, wait_for_certificate,
 };
 use crate::config::parse_scope_pair;
+use crate::cover::{Ready, ready};
 use crate::fork_entry::{FORK_ACCESS, ForkEntry, Received, receive};
 use crate::fork_promotion::{DECISION_PATH, SETTLE_PATH, decides};
 use crate::fork_registry::{FORKS_PATH, ForkRegistry};
@@ -37,6 +40,7 @@ const TURNS_PER_WAKE: usize = 64;
 
 static RESOLVER: OnceLock<Arc<PrincipalResolver>> = OnceLock::new();
 static LIVE_UPDATES: OnceLock<bool> = OnceLock::new();
+static PSEUDONYMS: OnceLock<PseudonymSecret> = OnceLock::new();
 
 #[doc = "`pub fn install_resolver(resolver: Arc<PrincipalResolver>)`"]
 pub fn install_resolver(resolver: Arc<PrincipalResolver>) {
@@ -46,6 +50,11 @@ pub fn install_resolver(resolver: Arc<PrincipalResolver>) {
 #[doc = "`pub fn install_live_updates(enabled: bool)`"]
 pub fn install_live_updates(enabled: bool) {
     let _installed = LIVE_UPDATES.set(enabled);
+}
+
+#[doc = "`pub fn install_pseudonym_secret(secret: PseudonymSecret)`"]
+pub fn install_pseudonym_secret(secret: PseudonymSecret) {
+    let _installed = PSEUDONYMS.set(secret);
 }
 
 pub(crate) fn live_updates() -> bool {
@@ -116,11 +125,7 @@ impl Actor for CellActor {
 
     async fn create(ctx: &Ctx<Self>) -> Result<Self> {
         let resolver = resolver();
-        let cell = CellThread::spawn(
-            ctx.sql().clone(),
-            tokio::runtime::Handle::current(),
-            Arc::clone(&resolver),
-        )?;
+        let cell = CellThread::spawn(ctx.sql().clone(), Handle::current(), Arc::clone(&resolver))?;
         Ok(Self {
             cell,
             alarm: Arc::default(),
@@ -217,7 +222,10 @@ impl Handler<WakeNow> for CellActor {
             Standing::Preview | Standing::Refused => return Ok(()),
         };
         let wake = self.alarm.enter();
-        let now = self.wake_time(&ctx).await?;
+        let now = self
+            .alarm
+            .or_call_back(&ctx, main, self.wake_time(&ctx))
+            .await?;
         let this = Arc::clone(&self);
         let wake_ctx = ctx.clone();
         let fired = self
@@ -378,8 +386,7 @@ impl CellActor {
         scope: &CellScope,
         next_at: u64,
     ) -> bool {
-        let scope_json = json!([scope.org_id, scope.environment_id]).to_string();
-        let kept = self.alarm.keep_scope(ctx, &scope_json).await;
+        let kept = self.alarm.keep_scope(ctx, main, &stored_scope(scope)).await;
         if let Err(err) = &kept {
             tracing::warn!(error = %err, "failed persisting alarm scope");
         }
@@ -398,6 +405,16 @@ impl CellActor {
             })
             .await;
         worked
+    }
+
+    fn guard(
+        &self,
+        ctx: &Ctx<Self>,
+        main: &MainExecution,
+        scope: &CellScope,
+    ) -> impl FnOnce(&Handle) -> Result<Covered> + Send + 'static {
+        let guarded = self.alarm.guard(ctx, main, stored_scope(scope));
+        move |handle| handle.block_on(guarded)
     }
 
     async fn serve(self: &Arc<Self>, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
@@ -466,9 +483,9 @@ impl CellActor {
             Ok(received) => received,
             Err(refused) => return (*refused).into(),
         };
-        let is_mutating = !["GET", "HEAD"].contains(&http_req.method.as_str())
-            && !(http_req.method == "POST"
-                && [crate::access::PROJECTIONS, FORK_ACCESS].contains(&http_req.path.as_str()));
+        let asks = http_req.method == "POST"
+            && [crate::access::PROJECTIONS, FORK_ACCESS].contains(&http_req.path.as_str());
+        let is_mutating = !asks && !["GET", "HEAD"].contains(&http_req.method.as_str());
         let now = now_ms();
         let now_secs = Duration::from_millis(now).as_secs();
         let actor = if norn_api::route_table::is_public_health(&http_req.method, &http_req.path) {
@@ -505,8 +522,10 @@ impl CellActor {
                 == Some(norn_api::route_table::RouteEffect::Commits);
         let live = self.live.clone().filter(|_| may_commit);
         let failed_wakes = self.failed_wakes.load(Ordering::Acquire);
-        let announced = norn_api::route_table::installing(&http_req.method, &http_req.path)
-            .map(|_installs| self.cell.announce());
+        let installing =
+            norn_api::route_table::installing(&http_req.method, &http_req.path).is_some();
+        let announced = installing.then(|| self.cell.announce());
+        let guard = self.guard(ctx, main, &scope);
         let save = self.cell.call_as(
             announced,
             place.until_served(move |slot: &mut crate::thread::Slot| {
@@ -517,7 +536,7 @@ impl CellActor {
                     actor.as_ref(),
                     now,
                     is_mutating,
-                    live.as_deref(),
+                    (live.as_deref(), guard),
                 )
             }),
         );
@@ -571,13 +590,11 @@ pub(crate) fn runtime_on_slot(
             base_artifacts,
             ..LocalCellPacks::default()
         };
-        slot.runtime = Some(CellRuntime::open_engine(
-            slot.open_engine(),
-            scope,
-            now,
-            &packs,
-            None,
-        )?);
+        slot.runtime = Some(
+            CellRuntime::open_engine(slot.open_engine(), scope, now, &packs, None)?
+                .with_pseudonym_secret(PSEUDONYMS.get()),
+        );
+        slot.unasked = true;
     }
     let runtime = slot
         .runtime
@@ -612,6 +629,30 @@ fn next_timer_on(runtime: &CellRuntime<crate::engine::RivetEngine>, now: u64) ->
     next
 }
 
+fn answer(
+    runtime: &CellRuntime<crate::engine::RivetEngine>,
+    ready: &Ready<'_>,
+    actor: Option<&norn_api::LocalActor>,
+    frozen: Option<&(String, FrozenFork)>,
+) -> HttpResponse {
+    let http_req = ready.request();
+    if http_req.method == "POST" && http_req.path == crate::access::PROJECTIONS {
+        runtime
+            .project_batch(http_req, actor)
+            .unwrap_or_else(|error| HttpResponse::refusal(&error))
+    } else if http_req.method == "GET" && http_req.path == crate::access::ADMISSION {
+        runtime
+            .admission(actor)
+            .unwrap_or_else(|error| HttpResponse::refusal(&error))
+    } else if http_req.method == "POST" && http_req.path == FORK_ACCESS {
+        runtime.answer_fork_request(http_req, actor)
+    } else if let Some((operation, frozen)) = frozen {
+        runtime.review_fork(http_req, actor, operation, frozen)
+    } else {
+        runtime.dispatch(http_req, actor)
+    }
+}
+
 fn dispatch_on_slot(
     slot: &mut crate::thread::Slot,
     (scope, failed_wakes): (CellScope, u32),
@@ -619,37 +660,40 @@ fn dispatch_on_slot(
     actor: Option<&norn_api::LocalActor>,
     now: u64,
     is_mutating: bool,
-    live: Option<&Live>,
+    (live, guard): (Option<&Live>, impl FnOnce(&Handle) -> Result<Covered>),
 ) -> (HttpResponse, Option<u64>) {
-    let opening = slot.runtime.is_none();
-    let runtime = match runtime_on_slot(slot, scope, now) {
-        Ok(runtime) => runtime,
-        Err(refusal) => return (HttpResponse::refusal(&refusal), None),
+    let handle = slot.handle.clone();
+    if let Err(refusal) = runtime_on_slot(slot, scope, now) {
+        return (HttpResponse::refusal(&refusal), None);
+    }
+    let opening = std::mem::take(&mut slot.unasked);
+    let Some(runtime) = slot.runtime.as_ref() else {
+        return (unavailable_response("cell unavailable"), None);
     };
     if opening {
         runtime.timers().resume(failed_wakes);
         let _looked = runtime.next_timer_wake();
     }
+    let ready = ready(http_req, || runtime.needs_timers().ok(), || guard(&handle));
+    let was_refusing = std::mem::replace(&mut slot.refusing, ready.is_err());
+    let ready = match ready {
+        Ok(ready) => ready,
+        Err(error) => {
+            let reason = format!(
+                "did not start a request: the wake that covers its timers isn't stored: {error:#}"
+            );
+            if let Some(reason) = crate::ignored_rule::at_open(!was_refusing, &reason) {
+                tracing::warn!("{reason}");
+            }
+            return (unarmed_response(), None);
+        }
+    };
     if let Err(refusal) = runtime.note_definer(actor) {
         return (HttpResponse::refusal(&refusal), None);
     }
     let writer = actor.map(|actor| actor.user_id.as_str());
     let resp = waking(live, runtime, writer, |runtime| {
-        if http_req.method == "POST" && http_req.path == crate::access::PROJECTIONS {
-            runtime
-                .project_batch(http_req, actor)
-                .unwrap_or_else(|error| HttpResponse::refusal(&error))
-        } else if http_req.method == "GET" && http_req.path == crate::access::ADMISSION {
-            runtime
-                .admission(actor)
-                .unwrap_or_else(|error| HttpResponse::refusal(&error))
-        } else if http_req.method == "POST" && http_req.path == FORK_ACCESS {
-            runtime.answer_fork_request(http_req, actor)
-        } else if let Some((operation, frozen)) = frozen {
-            runtime.review_fork(http_req, actor, operation, frozen)
-        } else {
-            runtime.dispatch(http_req, actor)
-        }
+        answer(runtime, &ready, actor, frozen)
     });
     let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
         next_timer_on(runtime, now)
@@ -699,6 +743,24 @@ pub(crate) fn overloaded_response(message: &str) -> Response {
         })
         .to_string(),
     ))
+}
+
+fn unarmed_response() -> HttpResponse {
+    HttpResponse::json(
+        503,
+        json!({
+            "format": "norn/refusal@2",
+            "code": "host.unavailable",
+            "message": "the wake for this cell's timers could not be stored",
+            "explanation": "this request was not started; send it again",
+            "retryable": true,
+        })
+        .to_string(),
+    )
+}
+
+fn stored_scope(scope: &CellScope) -> String {
+    json!([scope.org_id, scope.environment_id]).to_string()
 }
 
 pub(crate) fn unavailable_response(message: &str) -> HttpResponse {

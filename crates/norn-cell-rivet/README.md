@@ -123,6 +123,13 @@ tar -xzf norn-cell-rivet-linux-x86_64.tar.gz norn-cell-rivet
 The same archive holds `norn-homes`, the operator program for certificates and
 forks. Extract it on the operator machine only.
 
+The runner ships without function names. To see them in crash reports and
+profiles, download `norn-cell-rivet.symbols.gz` from the same release, check it
+with `sha256sum --check norn-cell-rivet.symbols.gz.sha256`, unpack it next to the
+binary as `norn-cell-rivet.symbols` and then start the runner. A crash report
+printed without the file can't be completed later, but a debugger can still use
+the file with a core dump from the same build.
+
 For a source build, run `cargo build --locked --release --bins`
 inside `crates/norn-cell-rivet`. That workspace selects Rivet's SQLite library
 and loads the VFS flags from its own `.cargo/config.toml`.
@@ -141,6 +148,17 @@ claims for the explicit `orgId` and `environmentId` query parameters.
 `NORN_TENANT_ENVIRONMENTS` optionally restricts the runner to a comma-separated
 list of exact environment IDs before actor lookup. `NORN_ALLOWED_ORIGINS`
 lists the browser origins allowed by CORS.
+
+`NORN_PSEUDONYM_SECRET_FILE` names a file with one line of 32 to 4096 printable
+ASCII characters without spaces. With it, fields masked with a pseudonym show a
+stable code; without it they stay hidden. Each organization and environment
+gets its own codes. The file must be a regular file that only its owner can
+access (such as mode 0600), owned by the user that runs the process, or the
+runner doesn't start. A path that is itself a symbolic link is refused, and so
+are mounted secrets that appear as links or belong to another user: copy such a
+secret to a file of the runner's own user first. A different secret gives
+different codes, so keep a copy. `norn serve --pseudonym-secret-file` takes the
+same file.
 
 New cells load the CLI foundation. Existing cells reopen their installed
 definitions. Read the catalog at `GET /v1/definitions`. Plan tenant artifacts

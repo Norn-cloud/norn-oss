@@ -1128,13 +1128,13 @@ fn interrupted_claim_history() -> [CellOp; 12] {
         CellOp::Perform,
         CellOp::Inject { id: 2, payload: 43 },
         CellOp::Perform,
-        interrupted_perform(FaultKind::Crash, 0, 14, Some(enqueue(1, 0, 16))),
+        interrupted_perform(FaultKind::Crash, 0, 16, Some(enqueue(1, 0, 16))),
         CellOp::Commit(CellCommit {
             writes: vec![put(1, 0, 129), put(2, 0, 129)],
             links: vec![owner(1, 2)],
             ..CellCommit::empty()
         }),
-        interrupted_perform(FaultKind::IoError, 0, 15, None),
+        interrupted_perform(FaultKind::IoError, 0, 17, None),
     ]
 }
 
@@ -1166,8 +1166,8 @@ fn failed_claims_are_distinct_from_claims_with_a_lost_result() {
     };
     let mut trace = vec![
         CellOp::Commit(enqueue(1, 0, 16)),
-        attempt(FaultKind::Crash, 0, 14),
-        attempt(FaultKind::IoError, 0, 15),
+        attempt(FaultKind::Crash, 0, 16),
+        attempt(FaultKind::IoError, 0, 17),
         attempt(FaultKind::Crash, 1, u8::MAX),
         CellOp::Perform,
     ];

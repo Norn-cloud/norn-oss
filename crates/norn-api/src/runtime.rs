@@ -518,6 +518,18 @@ impl<E: SqlEngine> CellRuntime<E> {
         self
     }
 
+    #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn with_pseudonym_secret(
+        mut self,
+        secret: Option<&crate::pseudonym_secret::PseudonymSecret>,
+    ) -> Self {
+        if let Some(secret) = secret {
+            self.host.use_pseudonym_secret(secret);
+        }
+        self
+    }
+
     #[must_use]
     pub const fn scope(&self) -> &CellScope {
         self.host.scope()
@@ -860,7 +872,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         actor: Option<&LocalActor>,
     ) -> Result<crate::fork_access::ForkAnswer, Refusal> {
         let actor = actor
-            .filter(|actor| actor.verified && actor.is_valid())
+            .filter(|actor| actor.is_valid())
             .ok_or_else(crate::authz::read_denied)?;
         let _one_time = self.clock.hold();
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;

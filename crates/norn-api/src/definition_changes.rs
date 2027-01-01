@@ -273,7 +273,7 @@ pub(crate) fn told(error: &CellError) -> Refusal {
         NOT_INDEPENDENT => conflict(
             NOT_INDEPENDENT,
             "this person may not approve this change",
-            "the approver is another person than the proposer and everyone who changed the definitions in the fork, and was known to this cell as someone who may change definitions before the change was proposed",
+            "the approver is another person than the proposer and everyone who changed the definitions in the fork, and was known to this cell as someone who may change definitions before the change was proposed; a change made with a shared token has no known author, so nobody can approve it",
         ),
         CHANGE_CLOSED => conflict(
             CHANGE_CLOSED,
@@ -301,6 +301,9 @@ pub(crate) fn operation_named(body: &str) -> Option<String> {
 }
 
 pub(crate) fn person(actor: &LocalActor) -> String {
+    if !actor.verified || actor.is_legacy_static_key() {
+        return norn_cell::promotion::unproven(&actor.user_id);
+    }
     actor
         .responsible
         .clone()

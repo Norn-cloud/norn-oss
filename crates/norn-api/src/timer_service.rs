@@ -279,7 +279,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
     }
 
-    fn needs_timers(&self) -> Result<bool, Refusal> {
+    pub fn needs_timers(&self) -> Result<bool, Refusal> {
         if self.timer_definitions()?.1 {
             return Ok(true);
         }

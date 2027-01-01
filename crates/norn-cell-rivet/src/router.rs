@@ -248,16 +248,17 @@ impl Router {
         {
             return json_refusal(StatusCode::FORBIDDEN, "scope.denied", "access denied");
         }
-        let Ok(world) = world_asked_for(request.headers()) else {
-            return json_refusal(
-                StatusCode::BAD_REQUEST,
-                "request.invalid",
-                "the fork's name is not valid",
-            );
+        let world = match world_asked_for(request.headers()) {
+            Ok(world) if world.is_none() || actor_name == CELL_ACTOR => world,
+            Ok(_elsewhere) => return no_fork_here(),
+            Err(_invalid) => {
+                return json_refusal(
+                    StatusCode::BAD_REQUEST,
+                    "request.invalid",
+                    "the fork's name is not valid",
+                );
+            }
         };
-        if world.is_some() && actor_name != CELL_ACTOR {
-            return json_refusal(StatusCode::FORBIDDEN, "fork.not_permitted", "access denied");
-        }
         if actor_name != CELL_ACTOR
             && crate::access::authorize(&target, request.method(), request.uri(), request.headers())
                 .await
@@ -282,13 +283,7 @@ impl Router {
                         "open the WebSocket with the norn.live.v2 protocol",
                     );
                 }
-                Asked::Live(_) if world.is_some() => {
-                    return json_refusal(
-                        StatusCode::FORBIDDEN,
-                        "fork.not_permitted",
-                        "access denied",
-                    );
-                }
+                Asked::Live(_) if world.is_some() => return no_fork_here(),
                 Asked::Live(opening) => {
                     let actor = (actor_name, actor_key);
                     return self.open_live(request, opening, actor, &scope).await;
@@ -586,6 +581,10 @@ pub(crate) fn scope_part(part: &str, max_len: usize) -> bool {
 
 fn actor_unavailable(message: &str) -> Response {
     json_refusal(StatusCode::SERVICE_UNAVAILABLE, "host.unavailable", message)
+}
+
+fn no_fork_here() -> Response {
+    json_refusal(StatusCode::FORBIDDEN, "fork.not_permitted", "access denied")
 }
 
 fn json_refusal(status: StatusCode, code: &str, message: &str) -> Response {

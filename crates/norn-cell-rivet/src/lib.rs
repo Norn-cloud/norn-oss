@@ -15,6 +15,7 @@ pub mod blob_store;
 mod blob_upload_core;
 #[doc = "`pub mod config`"]
 pub mod config;
+mod cover;
 #[doc = "`pub mod engine`"]
 pub mod engine;
 #[doc = "`pub mod fork_core`"]
@@ -72,4 +73,14 @@ pub fn registry_with_storage(services: StorageServices) -> rivetkit::Registry {
         };
     }
     registry
+}
+
+#[cfg(test)]
+fn check_oracle<T, E>(
+    domain: impl IntoIterator<Item = T>,
+    law: impl FnMut(T) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty oracle domain");
+    cases.try_for_each(law)
 }

@@ -2593,6 +2593,17 @@
           "default": [],
           "values": []
         },
+        "pseudonym_secret_file": {
+          "long": "pseudonym-secret-file",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
         "source": {
           "long": "source",
           "short": null,
