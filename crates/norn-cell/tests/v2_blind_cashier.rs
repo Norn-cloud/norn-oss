@@ -2052,3 +2052,94 @@ fn same_nullability_enum_narrowing_scans_stored_rows_on_upgrade() {
         );
     });
 }
+
+fn run_invoice_amount_currency_upgrade_case(
+    valid_currency: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("cell.sqlite");
+    let ty_name = "accounting.Invoice";
+    let v1_def = json!({
+        "name": ty_name,
+        "properties": [
+            {
+                "id": "currency",
+                "type": {"kind": "text"},
+                "constraints": {"nullable": false, "maxLength": 16}
+            },
+            {
+                "id": "amount",
+                "type": {"kind": "decimal", "scale": 6},
+                "constraints": {"nullable": false}
+            }
+        ]
+    });
+    let v2_def = json!({
+        "name": ty_name,
+        "properties": [
+            {
+                "id": "currency",
+                "type": {
+                    "kind": "enum",
+                    "values": [{"value": "EGP"}, {"value": "USD"}, {"value": "EUR"}]
+                },
+                "constraints": {"nullable": false}
+            },
+            {
+                "id": "amount",
+                "type": {
+                    "kind": "decimal",
+                    "scale": 6,
+                    "currencySource": {"kind": "local", "property": "currency"}
+                },
+                "constraints": {"nullable": false}
+            }
+        ]
+    });
+    let (v1_model, v1_input) = entity_bundle(&[v1_def], "invoice-v1", 1)?;
+    let (v2_model, v2_input) = entity_bundle(&[v2_def], "invoice-v2", 2)?;
+    let store = HostStore::open(&path, v1_model.clone(), StoreOptions::default())?;
+    let mut cell = Cell::new(store, SCOPE, |_| ())?;
+    cell.install_definitions(v1_model, v1_input, Some(0))?;
+    let currency = if valid_currency { "USD" } else { "ZZZ" };
+    cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new(ty_name, "inv-1"),
+            expected: FactVersion(0),
+            mutation: FactMutation::Put {
+                values: BTreeMap::from([
+                    (
+                        "currency".to_owned(),
+                        RuntimeValue::String(currency.to_owned()),
+                    ),
+                    (
+                        "amount".to_owned(),
+                        RuntimeValue::String("125.500000".to_owned()),
+                    ),
+                ]),
+            },
+        }],
+        ..CellCommit::empty()
+    })?;
+    let checked = cell.check_definitions(&v2_model, &v2_input, Some(1));
+    assert_eq!(checked.is_ok(), valid_currency, "{checked:?}");
+    if valid_currency {
+        let installed = cell.install_definitions(v2_model.clone(), v2_input, Some(1))?;
+        assert_eq!(installed.version, 2);
+        drop(cell);
+        let mut reopened = Cell::open(&path, v2_model, StoreOptions::default(), SCOPE, |_| ())?;
+        reopened.with_definitions_version(2, |_| ())?;
+    } else {
+        let err = checked.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(err.contains("cannot narrow property"), "{err}");
+    }
+    Ok(())
+}
+
+#[test]
+fn invoice_amount_plain_to_currency_bound_decimal_upgrade() {
+    norn_testkit::finite::check_property([true, false], |valid_currency| {
+        let res = run_invoice_amount_currency_upgrade_case(valid_currency);
+        assert!(res.is_ok(), "valid={valid_currency}: {res:?}");
+    });
+}
