@@ -1177,21 +1177,26 @@ fn revocation_on_warm_cache_drops_doc_and_recomputes_corpus_scores() {
     });
 }
 
-#[test]
-fn compaction_keeps_tombstones_and_cas_conflict_fails_closed() {
+#[hegel::test(cases(24))]
+fn compaction_keeps_tombstones_and_cas_conflict_fails_closed(tc: TestCase) {
     run_async(async {
         let mem = Arc::new(InMemory::new());
         let store = new_store(&mem, "compact-test", None);
         let (gen1, visibility) = publish_two_segment_fixture(&store).await;
 
         let query = SearchQuery {
-            mode: SearchMode::HybridRrf,
+            mode: [
+                SearchMode::HybridRrf,
+                SearchMode::Bm25Wand,
+                SearchMode::Vector,
+                SearchMode::Trigram,
+            ][draw(&tc, 0..4_usize)],
             text: Some("nebula pulsar".to_owned()),
             vector: Some(vec![0.0, 1.0, 0.0, 0.0]),
             substring: Some("nebula".to_owned()),
             filters: vec![],
-            top_k: 5,
-            include_snippets: true,
+            top_k: draw(&tc, 1..6_u32),
+            include_snippets: draw(&tc, 0..2_u8) == 0,
         };
         let pre = store
             .query_hybrid(gen1.manifest(), &visibility, &query)
