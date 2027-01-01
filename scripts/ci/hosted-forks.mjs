@@ -158,11 +158,10 @@ const scenario = async () => {
   ok("the sweep certifies the cell", told("sweep").includes("certified: org_demo"))
   ok("a second sweep finds nothing to do", told("sweep") === "")
 
-  const base = (await main("/v1/cell:provision", { baseSha256: "0".repeat(64), artifacts: [] })).body
-  const baseSha256 = /sha256 ([0-9a-f]{64})/.exec(base.explanation)?.[1]
   const artifacts = JSON.parse(readFileSync(new URL("../../crates/norn-cell-rivet/tests/fixtures/hosted_fork.json", import.meta.url)))
-  const provisioned = await main("/v1/cell:provision", { baseSha256, artifacts })
-  ok("the cell is provisioned", provisioned.status === 200, provisioned)
+  const plan = await main("/v1/cell/definitions:plan", { artifacts })
+  const applied = await main("/v1/cell/definitions:apply", { artifacts, expectedVersion: plan.body.baseVersion })
+  ok("the definitions are installed", applied.status === 200, { plan, applied })
   for (const order of ["o1", "o2"]) {
     const opened = await act("open", order, { note: order })
     ok(`order ${order} is saved`, opened.status === 200, opened)
