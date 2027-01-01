@@ -96,6 +96,39 @@ fn require(all: &[&str], present: impl Iterator<Item = impl AsRef<str>>) -> Resu
     Ok(())
 }
 
+pub(super) fn layout(text: &str) -> Result<Vec<Violation>, String> {
+    #[derive(Deserialize)]
+    struct Layers {
+        layers: BTreeMap<String, Arrays>,
+    }
+    #[derive(Deserialize)]
+    struct Arrays {
+        sources: toml::Spanned<Names>,
+        units: toml::Spanned<Names>,
+    }
+    let parsed: Layers = toml::from_str(text).map_err(|e| bad(&e.to_string()))?;
+    let mut findings = Vec::new();
+    for (id, arrays) in &parsed.layers {
+        for (field, names) in [("sources", &arrays.sources), ("units", &arrays.units)] {
+            let written = text.get(names.span()).unwrap_or_default();
+            let rows: Vec<_> = names
+                .get_ref()
+                .iter()
+                .map(|name| format!("    {name:?},\n"))
+                .collect();
+            if written.replace("\r\n", "\n") != format!("[\n{}]", rows.concat()) {
+                findings.push(violation(
+                    "assurance-layout",
+                    bad(&format!(
+                        "write {field} of layers.{id} as one sorted, unique entry per line"
+                    )),
+                ));
+            }
+        }
+    }
+    Ok(findings)
+}
+
 pub(super) fn lost_mediations(
     old: &Contracts,
     current: &Contracts,
@@ -166,30 +199,6 @@ impl Contracts {
         }
         result.retired.validate().map_err(|e| bad(&e))?;
         Ok(result)
-    }
-
-    pub(super) fn layout(&self, text: &str, findings: &mut Vec<Violation>) {
-        for (id, layer) in &self.layers {
-            let table = text
-                .split_once(&format!("\n[layers.{id}]"))
-                .map_or_default(|(_, rest)| {
-                    rest.split_once("\n[").map_or(rest, |(table, _)| table)
-                });
-            for (field, names) in [("sources", &layer.sources), ("units", &layer.units)] {
-                let rows: Vec<_> = names
-                    .iter()
-                    .map(|name| format!("    {name:?},\n"))
-                    .collect();
-                if !table.contains(&format!("\n{field} = [\n{}]", rows.concat())) {
-                    findings.push(violation(
-                        "assurance-layout",
-                        bad(&format!(
-                            "write {field} of layers.{id} as one sorted, unique entry per line"
-                        )),
-                    ));
-                }
-            }
-        }
     }
 
     pub(super) fn surface(&self) -> Surface {

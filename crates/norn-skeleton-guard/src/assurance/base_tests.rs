@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::contracts::Contracts;
+use super::contracts::{Contracts, layout};
 use super::surfaces::{self, Inventory};
 use super::tests::SPEC;
 use super::{CONTRACTS, callers, policy};
@@ -123,32 +123,37 @@ fn an_absent_base_file_differs_from_a_failed_read() -> Result<(), String> {
 
 #[test]
 fn sources_and_units_keep_one_sorted_entry_per_line() -> Result<(), String> {
-    let found = |text: &str| -> Result<usize, String> {
-        let mut out = Vec::new();
-        Contracts::parse(text)?.layout(text, &mut out);
-        assert!(out.iter().all(|finding| finding.rule == "assurance-layout"));
-        Ok(out.len())
-    };
-    assert_eq!(found(SPEC)?, 0);
-    let (head, rest) = SPEC.split_once("\nsources = [\n").ok_or("sources")?;
-    let (rows, tail) = rest.split_once("\n]").ok_or("rows")?;
-    let lines: Vec<&str> = rows.lines().collect();
-    let first = lines.first().ok_or("first")?;
-    let mut reversed = lines.clone();
-    reversed.reverse();
-    for changed in [
-        format!("{head}\nsources = [{}]{tail}", lines.concat()),
-        format!("{head}\nsources = [\n{}\n]{tail}", reversed.join("\n")),
-        format!("{head}\nsources = [\n{first}\n{rows}\n]{tail}"),
-        format!("{head}\nsources = [\n{}\n]{tail}", rows.replace("    ", "")),
-        format!("{head}\n\"sources\" = [\n{rows}\n]{tail}"),
+    assert_eq!(layout(SPEC)?, Vec::<crate::Violation>::new());
+    let table = |sources: &str, units: &str| {
         format!(
-            "{head}\nsources = [\n{}\n]{tail}",
-            rows.trim_end_matches(',')
-        ),
+            "[layers.a]\nsources = {sources}\nunits = {units}\ngap = \"\"\"\nunits = [\n]\n\"\"\"\n"
+        )
+    };
+    let good = "[\n    \"a\",\n    \"b\",\n]";
+    for accepted in [
+        table(good, "[\n]"),
+        table(good, "[\n]").replace('\n', "\r\n"),
     ] {
-        assert_eq!(found(&changed)?, 1, "{changed}");
+        assert_eq!(layout(&accepted)?, Vec::<crate::Violation>::new());
     }
-    assert_eq!(found(&SPEC.replace("units = [\n]", "units = []"))?, 1);
+    for refused in [
+        "[]",
+        "[\"a\", \"b\"]",
+        "[\n    \"b\",\n    \"a\",\n]",
+        "[\n    \"a\",\n    \"a\",\n]",
+        "[\n    \"a\", \"b\",\n]",
+        "[\n\"a\",\n\"b\",\n]",
+        "[\n    \"a\",\n    \"b\"\n]",
+    ] {
+        for text in [table(refused, good), table(good, refused)] {
+            let found = layout(&text)?;
+            assert_eq!(found.len(), 1, "{text}");
+            assert!(
+                found
+                    .iter()
+                    .all(|finding| finding.rule == "assurance-layout")
+            );
+        }
+    }
     Ok(())
 }

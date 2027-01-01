@@ -77,8 +77,7 @@ fn review(root: &Path, graph: &ModuleGraph<'_>, base: Option<&str>) -> Result<Re
     let contracts = Contracts::parse(&text)?;
     let units = proofs::scopes(root)?;
     contracts.validate(root, &units)?;
-    let mut findings = Vec::new();
-    contracts.layout(&text, &mut findings);
+    let mut findings = contracts::layout(&text)?;
     mediation::check(root, graph, &contracts, &mut findings)?;
     let surfaces = Inventory::scan(root, graph, &mut findings)?;
     surfaces.reconcile(&contracts, &mut findings);
