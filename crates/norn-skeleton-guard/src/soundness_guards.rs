@@ -337,7 +337,7 @@ fn contains_tokens(source: &str, pattern: &str) -> bool {
 }
 
 fn admission_attached(source: &str, post: &str, symbol: &str, spec: &str) -> bool {
-    let imp = format!("#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures {post}, ))] {symbol}");
+    let imp = format!("#[cfg_attr(verus_keep_ghost, verus_spec({post}, ))] {symbol}");
     contains_tokens(source, &imp)
         && syn::parse_file(source).is_ok_and(|file| {
             file.items.iter().any(|item| {
@@ -424,7 +424,7 @@ fn check_admission_and_anchors(
     out: &mut Vec<Violation>,
 ) -> Result<(), String> {
     const CAS: &str = "crates/norn-kernel/src/commit_versions.rs";
-    const REPLAY: &str = "crates/norn-kernel/src/replay_decision.rs";
+    const REPLAY: &str = "crates/norn-kernel/src/action_commit/v2_replay_core.rs";
     let pins = manifest
         .get("commitAdmissionCorrespondence")
         .and_then(|c| c.get("sha256"))
@@ -432,7 +432,7 @@ fn check_admission_and_anchors(
     let files = [
         CAS,
         REPLAY,
-        "crates/norn-kernel/src/action_commit/mod.rs",
+        "crates/norn-kernel/src/action_commit/resolve.rs",
         "verification/kernel-v2/models/commit-admission.spock",
     ];
     for path in files {
@@ -441,16 +441,16 @@ fn check_admission_and_anchors(
         let attached = if path == CAS {
             admission_attached(
                 &source,
-                "observation(key, expected, observed, r)",
+                "r => ensures observation(key, expected, observed, r)",
                 "pub(crate) fn compare_version",
                 "spec fn observation<K, E>(key: K, expected: u64, observed: Result<u64, E>, result: Result<Option<(K, u64, u64)>, E>,) -> bool { match observed { Err(error) => result == Err(error), Ok(current) => if current == expected { result == Ok(None) } else { result == Ok(Some((key, expected, current))) }, } }",
             )
         } else if path == REPLAY {
             admission_attached(
                 &source,
-                "replay_result(recorded, same, r)",
-                "fn disposition",
-                "spec fn replay_result<R>(slot: Recorded<R>, same: bool, result: ReplayDecision<R>) -> bool { match slot { Recorded::Empty => result == ReplayDecision::Fresh, Recorded::Unreadable => result == ReplayDecision::Conflict, Recorded::Record(record) => if same { result == ReplayDecision::Replay(record) } else { result == ReplayDecision::Conflict }, } }",
+                "result => ensures result == decide_replay_spec(*request, stored)",
+                "pub(crate) fn decide_v2_replay",
+                "spec fn decide_replay_spec<'a, 'b, R>( request: CallRequest<'a>, stored: StoredCall<'b, R>, ) -> V2ReplayDecision<R> { if !request_bound(request) { V2ReplayDecision::DeltaDigestUnbound } else { match stored { StoredCall::Empty => V2ReplayDecision::Fresh, StoredCall::Unreadable => V2ReplayDecision::ReplayMismatch, StoredCall::Present { record, identity, effect_kind, payloads } => if same_request_spec(identity, effect_kind, request, payloads) { V2ReplayDecision::Replayed(record) } else { V2ReplayDecision::ReplayMismatch }, } } }",
             )
         } else {
             true

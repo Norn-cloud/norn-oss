@@ -634,7 +634,7 @@ impl<E: SqlEngine> DevHost<E> {
         while self.waiting.load(std::sync::atomic::Ordering::Acquire) > 0
             && started.elapsed() < YIELD_BOUND
         {
-            std::thread::yield_now();
+            std::thread::sleep(YIELD_PAUSE);
         }
     }
 
@@ -922,6 +922,7 @@ impl<E: SqlEngine> DevHost<E> {
 pub const PAGE_ROWS: usize = 100;
 
 const YIELD_BOUND: std::time::Duration = std::time::Duration::from_millis(250);
+const YIELD_PAUSE: std::time::Duration = std::time::Duration::from_micros(200);
 pub(crate) const CALLS_A_TURN: u32 = 2_500;
 const MEMBERS_A_TURN: usize = 250;
 const MOST_MEMBER_TURNS: usize = 1_000;

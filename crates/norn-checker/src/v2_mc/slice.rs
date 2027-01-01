@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::{ObjectTypeName, PropertyId};
 
-use super::{Act, Domain, Law, covers, read_fields};
+use super::{Act, Domain, Law, SkipReason, covers, read_fields};
 
 pub(super) struct Slice {
     pub(super) actions: BTreeSet<usize>,
@@ -133,6 +133,9 @@ impl Domain {
                 actions.insert(index);
             } else {
                 act.exact = None;
+                if act.skip.is_none() {
+                    act.skip = Some(SkipReason::UnsupportedRuleShape);
+                }
             }
         }
         Slice { actions, law: None }

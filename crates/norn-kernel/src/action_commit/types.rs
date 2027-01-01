@@ -294,25 +294,6 @@ impl ClaimBinding {
     }
 }
 
-pub(super) fn trace_identity(
-    trace: Option<&TraceContext>,
-) -> Option<crate::replay_decision::TraceIdentity<'_>> {
-    trace.map(|trace| {
-        let TraceContext {
-            trace_id,
-            intent_ref,
-            session_digest,
-        } = trace;
-        crate::replay_decision::TraceIdentity {
-            trace_id: trace_id.as_str(),
-            intent_ref: intent_ref.as_deref(),
-            session_digest: session_digest
-                .as_ref()
-                .map(norn_ir::function::Digest::as_str),
-        }
-    })
-}
-
 impl ActionCallRecord {
     #[must_use]
     pub const fn schema_json() -> &'static str {
@@ -343,32 +324,6 @@ impl ActionCallRecord {
     #[must_use]
     pub fn rule_binding(&self) -> Option<&str> {
         self.attribution.rule_binding.as_deref()
-    }
-
-    pub(super) fn call_identity(&self) -> crate::replay_decision::CallIdentity<'_> {
-        crate::replay_decision::CallIdentity {
-            action: self.action_id.as_str(),
-            object_type: self.object.object_type.as_str(),
-            object_key: self.object.key.as_str(),
-            actor: self.actor.as_str(),
-            rule_binding: self.attribution.rule_binding.as_deref(),
-            trace: trace_identity(self.trace.as_ref()),
-            claim_binding: self
-                .claim_binding
-                .digest()
-                .map(norn_ir::function::Digest::as_str),
-        }
-    }
-
-    pub(super) fn generated_call(&self) -> crate::replay_decision::GeneratedCall<'_> {
-        crate::replay_decision::GeneratedCall {
-            effect_kind: self.effect_kind(),
-            action: self.action_id.as_str(),
-            object_type: self.object.object_type.as_str(),
-            object_key: self.object.key.as_str(),
-            actor: self.actor.as_str(),
-            trace: trace_identity(self.trace.as_ref()),
-        }
     }
 }
 

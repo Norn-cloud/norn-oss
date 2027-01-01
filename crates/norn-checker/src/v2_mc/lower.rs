@@ -8,7 +8,7 @@ use norn_ir::{Lifecycle, ObjectTypeName, PropertyId, TransitionId};
 use norn_mc::{FieldDomain, FieldValue, LifecycleModel, McProgram};
 use serde_json::Value;
 
-use super::{Act, Exact, Kind, Law, MAX_INT_VALUES, MILLIS_PER_TICK};
+use super::{Act, Exact, Kind, Law, MAX_INT_VALUES, MILLIS_PER_TICK, SkipReason, SkippedLaw};
 use crate::v2_ext::{array, at, decode};
 
 pub(super) fn kind(artifact: &str, object: &Value, payload: &Value) -> Kind {
@@ -83,21 +83,35 @@ pub(super) fn values(domain: &FieldDomain) -> Vec<FieldValue> {
     }
 }
 
-pub(super) fn program(rule: &Value, readable: &dyn Fn(&ReadPath) -> bool) -> Option<CoreProgram> {
-    let mut core = decode(rule).ok()?.program;
-    let mut closed = true;
+pub(super) fn program(
+    rule: &Value,
+    classify_read: &dyn Fn(&ReadPath) -> Result<(), SkipReason>,
+) -> Result<CoreProgram, SkipReason> {
+    let mut core = decode(rule)
+        .map_err(|_err| SkipReason::UnsupportedRuleShape)?
+        .program;
+    let mut skip = None;
     core.each_op(&mut |op| {
-        if let Op::Param { .. } | Op::ReadSetting { .. } = op {
-            closed = false;
+        if skip.is_some() {
+            return;
         }
-        if let Op::Read { path } | Op::Exists { path } = op {
-            closed &= path.hops.is_empty() && readable(path);
+        if matches!(op, Op::Param { .. }) {
+            skip = Some(SkipReason::Input);
+        } else if matches!(op, Op::ReadSetting { .. }) {
+            skip = Some(SkipReason::Setting);
+        } else if let Op::Read { path } | Op::Exists { path } = op {
+            if !path.hops.is_empty() {
+                skip = Some(SkipReason::LinkedRead);
+            } else if let Err(reason) = classify_read(path) {
+                skip = Some(reason);
+            }
         }
     });
-    closed.then(|| {
-        core.params = IdxVec::default();
-        core
-    })
+    if let Some(reason) = skip {
+        return Err(reason);
+    }
+    core.params = IdxVec::default();
+    Ok(core)
 }
 
 pub(super) fn constant(rule: &Value) -> Option<String> {
@@ -114,9 +128,12 @@ pub(super) fn constant(rule: &Value) -> Option<String> {
     None
 }
 
-pub(super) fn keep(exact: &mut Option<Exact>, part: Option<()>) {
-    if part.is_none() {
+fn keep(exact: &mut Option<Exact>, skip: &mut Option<SkipReason>, part: Result<(), SkipReason>) {
+    if let Err(reason) = part {
         *exact = None;
+        if skip.is_none() {
+            *skip = Some(reason);
+        }
     }
 }
 
@@ -125,26 +142,105 @@ pub(super) fn law(
     artifact: &str,
     pointer: &str,
     rule: &Value,
-) -> Option<Law> {
-    let payload = decode(rule).ok()?;
-    let [entry] = payload.slice.as_slice() else {
-        return None;
+) -> Result<Law, SkippedLaw> {
+    let rule_id = at(rule, "/ruleId").as_str().unwrap_or(artifact).to_owned();
+    let skipped = |object_type: Option<ObjectTypeName>, reason: SkipReason| SkippedLaw {
+        artifact: artifact.to_owned(),
+        pointer: pointer.to_owned(),
+        id: rule_id.clone(),
+        object_type,
+        reason,
     };
+    let payload = decode(rule).map_err(|_err| skipped(None, SkipReason::UnsupportedRuleShape))?;
+    let [entry] = payload.slice.as_slice() else {
+        return Err(skipped(None, SkipReason::UnsupportedRuleShape));
+    };
+    let object_type = Some(entry.object_type.clone());
     if at(rule, "/slice/0/key").as_str() != Some("triggerObject") {
-        return None;
+        return Err(skipped(object_type, SkipReason::UnsupportedRuleShape));
     }
-    let kind = kinds.get(&entry.object_type)?;
+    let Some(kind) = kinds.get(&entry.object_type) else {
+        return Err(skipped(object_type, SkipReason::UnsupportedField));
+    };
     let core = program(rule, &|path| {
-        path.alias == entry.name && kind.fields.contains_key(&path.property)
-    })?;
-    Some(Law {
+        if path.alias != entry.name {
+            Err(SkipReason::LinkedRead)
+        } else if !kind.fields.contains_key(&path.property) {
+            Err(SkipReason::UnsupportedField)
+        } else {
+            Ok(())
+        }
+    })
+    .map_err(|reason| skipped(object_type.clone(), reason))?;
+    let admitted = McProgram::admit(core, &[entry.name.as_str()])
+        .map_err(|_err| skipped(object_type, SkipReason::UnsupportedRuleShape))?;
+    Ok(Law {
         artifact: artifact.to_owned(),
         pointer: pointer.to_owned(),
         id: payload.rule_id.clone(),
         object_type: entry.object_type.clone(),
         alias: entry.name.clone(),
-        program: McProgram::admit(core, &[entry.name.as_str()]).ok()?,
+        program: admitted,
     })
+}
+
+fn lower_write(
+    write: &Value,
+    bindings: &[ResourceBinding],
+    kinds: &BTreeMap<ObjectTypeName, Kind>,
+    admit: &dyn Fn(&Value) -> Result<McProgram, SkipReason>,
+    moves: &mut BTreeMap<String, Option<String>>,
+    exact: &mut Option<Exact>,
+) -> Result<(), SkipReason> {
+    let name = at(write, "/binding").as_str().unwrap_or_default();
+    let property = PropertyId(
+        at(write, "/property")
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    );
+    let rule = at(write, "/rule");
+    let slot = bindings.iter().find(|binding| binding.name == name);
+    let kind = slot.and_then(|binding| kinds.get(&binding.object_type));
+    let lifecycle = kind
+        .and_then(|kind| kind.lifecycle.as_ref())
+        .filter(|lifecycle| lifecycle.property == property);
+    if let Some(lifecycle) = lifecycle {
+        let target = constant(rule);
+        moves.insert(name.to_owned(), target.clone());
+        let ids: Vec<TransitionId> = lifecycle
+            .transitions
+            .iter()
+            .filter(|transition| {
+                target.as_ref() == Some(&transition.to) && transition.timer_ticks.is_none()
+            })
+            .map(|transition| transition.id.clone())
+            .collect();
+        let fresh = slot.is_none_or(|binding| binding.mode == BindingMode::Produce);
+        if ids.is_empty() || fresh {
+            return Err(SkipReason::UnsupportedRuleShape);
+        }
+        if let Some(exact) = exact.as_mut() {
+            if exact.transition.is_some() {
+                return Err(SkipReason::UnsupportedRuleShape);
+            }
+            exact.transition = Some((name.to_owned(), ids));
+        }
+        return Ok(());
+    }
+    let target = ReadPath {
+        alias: name.to_owned(),
+        hops: Vec::new(),
+        property,
+    };
+    if kind.is_none_or(|kind| !kind.fields.contains_key(&target.property)) {
+        return Err(SkipReason::UnsupportedField);
+    }
+    let program = admit(rule)?;
+    if let Some(exact) = exact.as_mut() {
+        exact.writes.push((target, program));
+    }
+    Ok(())
 }
 
 pub(super) fn act(
@@ -161,77 +257,53 @@ pub(super) fn act(
         .filter_map(|entry| at(entry, "/name").as_str())
         .collect();
     let slot = |name: &str| bindings.iter().find(|binding| binding.name == name);
-    let kind_of = |name: &str| slot(name).and_then(|binding| kinds.get(&binding.object_type));
-    let readable = |path: &ReadPath| {
-        !linked.contains(path.alias.as_str())
-            && slot(&path.alias).is_some_and(|binding| binding.mode != BindingMode::Produce)
-            && kind_of(&path.alias).is_some_and(|kind| kind.fields.contains_key(&path.property))
+    let classify_read = |path: &ReadPath| {
+        if linked.contains(path.alias.as_str()) {
+            return Err(SkipReason::LinkedRead);
+        }
+        let Some(binding) = slot(&path.alias) else {
+            return Err(SkipReason::UnsupportedRuleShape);
+        };
+        if binding.mode == BindingMode::Produce {
+            return Err(SkipReason::UnsupportedRuleShape);
+        }
+        let Some(kind) = kinds.get(&binding.object_type) else {
+            return Err(SkipReason::UnsupportedField);
+        };
+        if !kind.fields.contains_key(&path.property) {
+            return Err(SkipReason::UnsupportedField);
+        }
+        Ok(())
     };
     let names: Vec<&str> = bindings
         .iter()
         .map(|binding| binding.name.as_str())
         .collect();
     let admit = |rule: &Value| {
-        program(rule, &readable).and_then(|core| McProgram::admit(core, &names).ok())
+        program(rule, &classify_read).and_then(|core| {
+            McProgram::admit(core, &names).map_err(|_err| SkipReason::UnsupportedRuleShape)
+        })
     };
     let mut moves = BTreeMap::new();
     let mut exact = Some(Exact::default());
+    let mut skip = None;
     for precondition in array(at(action, "/preconditions")) {
-        let refusal = admit(at(precondition, "/rule"));
-        let part =
-            refusal.and_then(|refusal| exact.as_mut().map(|exact| exact.refusals.push(refusal)));
-        keep(&mut exact, part);
+        let part = admit(at(precondition, "/rule")).map(|refusal| {
+            if let Some(exact) = exact.as_mut() {
+                exact.refusals.push(refusal);
+            }
+        });
+        keep(&mut exact, &mut skip, part);
     }
     for write in array(at(action, "/writes")) {
-        let name = at(write, "/binding").as_str().unwrap_or_default();
-        let property = PropertyId(
-            at(write, "/property")
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-        );
-        let rule = at(write, "/rule");
-        let kind = kind_of(name);
-        let lifecycle = kind
-            .and_then(|kind| kind.lifecycle.as_ref())
-            .filter(|lifecycle| lifecycle.property == property);
-        let part = if let Some(lifecycle) = lifecycle {
-            let target = constant(rule);
-            moves.insert(name.to_owned(), target.clone());
-            let ids: Vec<TransitionId> = lifecycle
-                .transitions
-                .iter()
-                .filter(|transition| {
-                    target.as_ref() == Some(&transition.to) && transition.timer_ticks.is_none()
-                })
-                .map(|transition| transition.id.clone())
-                .collect();
-            let fresh = slot(name).is_none_or(|binding| binding.mode == BindingMode::Produce);
-            exact
-                .as_mut()
-                .filter(|exact| !ids.is_empty() && !fresh && exact.transition.is_none())
-                .map(|exact| exact.transition = Some((name.to_owned(), ids)))
-        } else {
-            let target = ReadPath {
-                alias: name.to_owned(),
-                hops: Vec::new(),
-                property,
-            };
-            kind.filter(|kind| kind.fields.contains_key(&target.property))
-                .and_then(|_| admit(rule))
-                .and_then(|program| {
-                    exact
-                        .as_mut()
-                        .map(|exact| exact.writes.push((target, program)))
-                })
-        };
-        keep(&mut exact, part);
+        let part = lower_write(write, &bindings, kinds, &admit, &mut moves, &mut exact);
+        keep(&mut exact, &mut skip, part);
     }
     if bindings
         .iter()
         .any(|binding| !kinds.contains_key(&binding.object_type))
     {
-        exact = None;
+        keep(&mut exact, &mut skip, Err(SkipReason::UnsupportedField));
     }
     Act {
         artifact: artifact.to_owned(),
@@ -239,6 +311,7 @@ pub(super) fn act(
         bindings,
         moves,
         exact,
+        skip,
     }
 }
 

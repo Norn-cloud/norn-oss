@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fmt;
 
-use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 const MAX_COMPARED_ROWS: usize = 2_000;
+const MAX_DEPTH: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Document {
@@ -13,29 +12,96 @@ pub(super) enum Document {
     Scalar(String),
 }
 
-struct Members<'a>(Vec<(String, &'a RawValue)>);
+struct Scan<'a> {
+    rest: &'a str,
+    depth: usize,
+}
 
-impl<'de: 'a, 'a> Deserialize<'de> for Members<'a> {
-    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        struct InOrder;
+impl<'a> Scan<'a> {
+    fn take(&mut self, length: usize) -> Option<&'a str> {
+        let (taken, rest) = self.rest.split_at_checked(length)?;
+        self.rest = rest;
+        Some(taken)
+    }
 
-        impl<'de> Visitor<'de> for InOrder {
-            type Value = Vec<(String, &'de RawValue)>;
+    fn peek(&mut self) -> Option<u8> {
+        self.rest = self.rest.trim_ascii_start();
+        self.rest.as_bytes().first().copied()
+    }
 
-            fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-                out.write_str("a JSON object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut members = Vec::new();
-                while let Some(member) = map.next_entry()? {
-                    members.push(member);
-                }
-                Ok(members)
-            }
+    fn eat(&mut self, wanted: u8) -> Option<bool> {
+        let found = self.peek()? == wanted;
+        if found {
+            self.take(1)?;
         }
+        Some(found)
+    }
 
-        input.deserialize_map(InOrder).map(Self)
+    fn string(&mut self) -> Option<&'a str> {
+        let mut escaped = false;
+        let end = self.rest.bytes().skip(1).position(|byte| {
+            let ends = byte == b'"' && !escaped;
+            escaped = byte == b'\\' && !escaped;
+            ends
+        })?;
+        self.take(end.checked_add(2)?)
+    }
+
+    fn name(&mut self) -> Option<String> {
+        self.peek()?;
+        let text = self.string()?;
+        let plain = text.get(1..text.len().checked_sub(1)?)?;
+        if plain.contains('\\') {
+            serde_json::from_str(text).ok()
+        } else {
+            Some(plain.to_owned())
+        }
+    }
+
+    fn members(&mut self) -> Option<Document> {
+        let mut members = Vec::new();
+        self.take(1)?;
+        while !self.eat(b'}')? {
+            self.eat(b',')?;
+            let name = self.name()?;
+            self.eat(b':')?;
+            members.push((name, self.value()?));
+        }
+        Some(Document::Object(members))
+    }
+
+    fn items(&mut self) -> Option<Document> {
+        let mut items = Vec::new();
+        self.take(1)?;
+        while !self.eat(b']')? {
+            self.eat(b',')?;
+            items.push(self.value()?);
+        }
+        Some(Document::List(items))
+    }
+
+    fn deeper(&mut self, read: impl FnOnce(&mut Self) -> Option<Document>) -> Option<Document> {
+        self.depth = self
+            .depth
+            .checked_add(1)
+            .filter(|depth| *depth <= MAX_DEPTH)?;
+        let document = read(self)?;
+        self.depth = self.depth.saturating_sub(1);
+        Some(document)
+    }
+
+    fn value(&mut self) -> Option<Document> {
+        let text = match self.peek()? {
+            b'{' => return self.deeper(Self::members),
+            b'[' => return self.deeper(Self::items),
+            b'"' => self.string()?,
+            _ => {
+                let ends = b",]} \t\r\n";
+                let end = self.rest.bytes().position(|byte| ends.contains(&byte));
+                self.take(end.unwrap_or(self.rest.len()))?
+            }
+        };
+        Some(Document::Scalar(text.to_owned()))
     }
 }
 
@@ -45,25 +111,12 @@ pub(super) fn quoted(text: &str) -> String {
 
 impl Document {
     pub(super) fn parse(text: &str) -> Option<Self> {
-        let text = text.trim();
-        if text.starts_with('{') {
-            let Members(members) = serde_json::from_str(text).ok()?;
-            return members
-                .into_iter()
-                .map(|(name, value)| Some((name, Self::parse(value.get())?)))
-                .collect::<Option<_>>()
-                .map(Self::Object);
+        let whole: &RawValue = serde_json::from_str(text).ok()?;
+        Scan {
+            rest: whole.get(),
+            depth: 0,
         }
-        if text.starts_with('[') {
-            let items: Vec<&RawValue> = serde_json::from_str(text).ok()?;
-            return items
-                .into_iter()
-                .map(|item| Self::parse(item.get()))
-                .collect::<Option<_>>()
-                .map(Self::List);
-        }
-        let scalar: &RawValue = serde_json::from_str(text).ok()?;
-        Some(Self::Scalar(scalar.get().to_owned()))
+        .value()
     }
 
     pub(super) fn write(&self, out: &mut String) {
@@ -358,4 +411,116 @@ pub(super) fn between(before: &str, after: &str) -> Option<String> {
     changes.compare(&before, &latest);
     let text = format!("[{}]", changes.out.join(","));
     (text.len() < after.len()).then_some(text)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod parse_laws {
+    use norn_testkit::hegel::TestCase;
+    use norn_testkit::hegel::generators as gs;
+
+    use super::{Document, MAX_DEPTH, quoted};
+
+    const SCALARS: [&str; 9] = [
+        "null",
+        "true",
+        "-0",
+        "1.50",
+        "12e-3",
+        "123456789012345678901234567890",
+        r#""""#,
+        r#""\\\"\u00e9,]}""#,
+        r#""\\""#,
+    ];
+    const SPACES: [&str; 4] = ["", " ", "\n\t", "\r\n  "];
+
+    fn at_most(tc: &TestCase, most: usize) -> usize {
+        tc.draw(gs::integers::<usize>().max_value(most))
+    }
+
+    fn space(tc: &TestCase, spaced: &mut String) {
+        spaced.push_str(SPACES.get(at_most(tc, 3)).copied().unwrap_or_default());
+    }
+
+    fn put(text: &str, compact: &mut String, spaced: &mut String) {
+        compact.push_str(text);
+        spaced.push_str(text);
+    }
+
+    fn spelled(tc: &TestCase, name: &str) -> String {
+        let mut text = String::from("\"");
+        for unit in name.encode_utf16() {
+            let written = char::from_u32(unit.into())
+                .filter(|letter| letter.is_alphanumeric() && tc.draw(gs::booleans()));
+            match written {
+                Some(letter) => text.push(letter),
+                None => text.extend(["\\u", &format!("{unit:04x}")]),
+            }
+        }
+        text.push('"');
+        text
+    }
+
+    fn grow(tc: &TestCase, depth: usize, compact: &mut String, spaced: &mut String) {
+        space(tc, spaced);
+        let kind = if depth == 0 { 0 } else { at_most(tc, 3) };
+        let (open, close) = match kind {
+            2 => ("{", "}"),
+            3 => ("[", "]"),
+            1 => {
+                let text = tc.draw(gs::text().max_size(6));
+                put(&quoted(&text), compact, spaced);
+                space(tc, spaced);
+                return;
+            }
+            _ => {
+                let scalar = SCALARS.get(at_most(tc, 8)).copied().unwrap_or("null");
+                put(scalar, compact, spaced);
+                space(tc, spaced);
+                return;
+            }
+        };
+        put(open, compact, spaced);
+        for index in 0..at_most(tc, 3) {
+            if index > 0 {
+                put(",", compact, spaced);
+            }
+            if kind == 2 {
+                space(tc, spaced);
+                let name = tc.draw(gs::text().max_size(4));
+                compact.push_str(&quoted(&name));
+                spaced.push_str(&spelled(tc, &name));
+                space(tc, spaced);
+                put(":", compact, spaced);
+            }
+            grow(tc, depth.saturating_sub(1), compact, spaced);
+        }
+        space(tc, spaced);
+        put(close, compact, spaced);
+        space(tc, spaced);
+    }
+
+    #[hegel::test(crate::hegel_cases(300))]
+    fn a_document_keeps_every_member_and_every_scalar_as_it_was_written(tc: TestCase) {
+        let (mut compact, mut spaced) = (String::new(), String::new());
+        grow(&tc, 3, &mut compact, &mut spaced);
+        for text in [&compact, &spaced] {
+            let mut written = String::new();
+            if let Some(document) = Document::parse(text) {
+                document.write(&mut written);
+            }
+            assert_eq!(written, compact);
+        }
+        let deep = at_most(&tc, MAX_DEPTH.saturating_mul(2));
+        let nested = format!("{}{}", "[".repeat(deep), "]".repeat(deep));
+        assert_eq!(
+            Document::parse(&nested).is_some(),
+            (1..=MAX_DEPTH).contains(&deep)
+        );
+        let cut = at_most(&tc, compact.chars().count());
+        let part: String = compact.chars().take(cut).collect();
+        assert_eq!(
+            Document::parse(&part).is_some(),
+            serde_json::from_str::<&serde_json::value::RawValue>(&part).is_ok()
+        );
+    }
 }
