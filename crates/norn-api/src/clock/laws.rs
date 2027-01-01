@@ -62,8 +62,10 @@ fn a_held_time_stays_for_its_own_thread_and_clock_until_it_is_let_go(tc: TestCas
                 kept.pop();
             }
             Step::NotBefore => {
-                let free = present[which].max(time);
-                let wanted = here.map_or(free, |here| here.at);
+                let wanted = here.map_or(present[which], |here| here.at).max(time);
+                if let Some(last) = kept.last_mut().filter(|kept| kept.clock == which) {
+                    last.at = wanted;
+                }
                 let told = clock.not_before(LogicalTime::from_millis(time));
                 assert_eq!(told.as_millis(), wanted, "{step:?} {which} {time}");
             }

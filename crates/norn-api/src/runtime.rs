@@ -1,6 +1,8 @@
 mod activity;
 #[cfg(all(test, feature = "native"))]
 mod changes;
+#[cfg(all(test, feature = "native"))]
+mod one_time;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
 #[cfg(all(test, feature = "native"))]

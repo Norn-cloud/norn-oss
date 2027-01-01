@@ -59,8 +59,12 @@ impl ManualClock {
     }
 
     pub(crate) fn not_before(&self, own: LogicalTime) -> LogicalTime {
-        self.held()
-            .map_or_else(|| self.present().max(own), |held| held.at)
+        let Some(held) = self.held() else {
+            return self.present().max(own);
+        };
+        let at = held.at.max(own);
+        HELD.set(Some(Held { at, ..held }));
+        at
     }
 
     pub(crate) fn present(&self) -> LogicalTime {
