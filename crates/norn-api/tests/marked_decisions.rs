@@ -4,9 +4,9 @@ use norn_cell::MAIN_WORLD;
 use norn_ir::RuntimeValue;
 use serde_json::{Value, json};
 
-use crate::carried_markings::{Failure, VAULT, kept};
+use crate::carried_markings::{Failure, VAULT, held_markings, kept};
 use crate::cell_fixture::put_row;
-use crate::opened_reports::{held_markings, marked_columns, opened_columns, told};
+use crate::opened_reports::{marked_columns, opened_columns, told};
 
 const START: i64 = 100;
 const FORM: &str = "/payload/extensions/norn.v2~11.0.0";
