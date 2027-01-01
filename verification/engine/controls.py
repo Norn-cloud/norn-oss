@@ -629,6 +629,8 @@ def _prepare_cargo_envs(base=None, *, include_test_debug=True, enable_mbx=False)
                 mutant_env["MBX_SHARED_INCREMENTAL"] = "true"
                 return build_env, run_env, mutant_env
     clean_env = _clean_cargo_env(source, include_test_debug=include_test_debug)
+    if enable_mbx:
+        clean_env["CARGO_PROFILE_TEST_LTO"] = "off"
     return clean_env, clean_env, clean_env
 
 

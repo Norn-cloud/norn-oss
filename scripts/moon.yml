@@ -12,7 +12,10 @@ tasks:
       cache: false
       runFromWorkspaceRoot: true
   targets:
-    command: "bun scripts/ci/targets-check.ts check"
+    script: |
+      set -euo pipefail
+      bun scripts/ci/targets-check.ts check
+      bun scripts/ci/targets-check.ts compare benchmarks/performance/targets-baseline.json benchmarks/performance/targets-baseline.json
     deps:
       - "authoring:install"
     inputs: []

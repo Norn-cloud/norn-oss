@@ -41,7 +41,7 @@ This checks the binding to source, the required evidence and its interpretation.
 
 ## Reusing runtime control reports
 
-Each runtime control suite plants faults in the engine and requires a named test to reject every one. `scripts/ci/runtime-controls.ts keys` lists every file a suite can read and its digest. `controls.py` builds in a tree that holds only those files, so an unlisted input fails the suite. A pull request reuses a report only from a passing push to `main` that is an ancestor of its base and whose key matches. A changed input, a push to `main` and a manual run execute the suite in full. The assessment counts reused rejections as cached.
+Each runtime control suite plants faults in the engine and requires a named test to reject every one. `scripts/ci/runtime-controls.ts keys` lists every file a suite can read and its digest. `controls.py` builds in a tree that holds only those files, so a suite that needs an unlisted file fails. A pull request reuses a report only from a passing push to `main` that is an ancestor of its base and whose key matches. A changed input, a push to `main` and a manual run execute the suite in full. The assessment counts reused rejections as cached.
 
 To run one suite, write its inputs and pass them.
 

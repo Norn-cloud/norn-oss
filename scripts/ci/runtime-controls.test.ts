@@ -65,6 +65,10 @@ const FILES: Readonly<Record<string, string>> = {
   [CONTROLS_WORKFLOW]: WORKFLOW,
   [POLICY]: "{}\n",
   "scripts/ci/install-mbx.ts": "export {}\n",
+  "scripts/ci/main-artifacts.ts": "export {}\n",
+  "scripts/ci/moon-crates.ts": "export {}\n",
+  "scripts/ci/runtime-controls.ts": "export {}\n",
+  "verification/engine/report.py": "pass\n",
   "verification/engine/controls.py": "pass\n",
   "verification/engine/formal-controls.json": "{}\n",
   "crates/norn-api/tests/fixtures/v2_confidential_treasury.json": "{}\n",
@@ -94,7 +98,8 @@ const CLOSURES: Readonly<Record<ControlSuite, readonly string[]>> = {
 }
 const SHARED = new Set([
   ".cargo/config.toml", "Cargo.lock", "Cargo.toml", CONTROLS_WORKFLOW, POLICY, "scripts/ci/install-mbx.ts",
-  "verification/engine/controls.py", "verification/engine/formal-controls.json",
+  "scripts/ci/main-artifacts.ts", "scripts/ci/moon-crates.ts", "scripts/ci/runtime-controls.ts",
+  "verification/engine/controls.py", "verification/engine/formal-controls.json", "verification/engine/report.py",
 ])
 
 function affects(path: string, suite: ControlSuite): boolean {

@@ -1757,7 +1757,6 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: tests-*
-          merge-multiple: true
           path: ${{ runner.temp }}/tests
       - name: List the tests that ran and the tests left out
         if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}

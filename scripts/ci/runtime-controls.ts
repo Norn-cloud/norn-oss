@@ -30,8 +30,12 @@ const SHARED_INPUTS: readonly string[] = [
   "Cargo.toml",
   POLICY,
   "scripts/ci/install-mbx.ts",
+  "scripts/ci/main-artifacts.ts",
+  "scripts/ci/moon-crates.ts",
+  "scripts/ci/runtime-controls.ts",
   "verification/engine/controls.py",
   "verification/engine/formal-controls.json",
+  "verification/engine/report.py",
 ]
 const CELL_FIXTURES: readonly string[] = [
   "crates/norn-api/tests/fixtures/v2_confidential_treasury.json",

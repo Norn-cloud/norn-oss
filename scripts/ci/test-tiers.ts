@@ -1151,6 +1151,15 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     if (!finalJob.includes("    needs: [plan, names, core, test, studio, proofs, runtime_controls, assurance]\n")) {
       errors.push("ci.yml ci job must wait for every required job")
     }
+    for (const jobId of ["plan", "names", "core", "test", "studio", "proofs", "runtime_controls", "assurance"]) {
+      const name = jobId.toUpperCase()
+      if (
+        !finalJob.includes(`          ${name}: \${{ needs.${jobId}.result }}\n`) ||
+        !finalJob.includes(`\n          [ "$${name}" = success ] || `)
+      ) {
+        errors.push(`ci.yml ci job must require ${jobId} to pass`)
+      }
+    }
     if (!finalJob.includes('        run: bun scripts/ci/test-report.ts "$RUNNER_TEMP/tests"\n')) {
       errors.push("ci.yml ci job must require the list of tests that ran and tests left out")
     }
