@@ -2147,6 +2147,62 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
         }
         Ok(Some(out))
     }}",
+            "impl<'a> SearchSnapshot<'a> {
+    async fn respond<H: SegmentHost>(
+        &self,
+        host: &H,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+        mut found: Found,
+    ) -> Result<(SearchResponse, u64), SearchError> {
+        if query.include_snippets {
+            self.attach_snippets(host, visibility, query, &mut found)
+                .await?;
+        }
+        let response = SearchResponse {
+            hits: found.hits,
+            total_hits: found.total,
+        };
+        Ok((response, found.skipped))
+    }}",
+            "impl<'a> SearchSnapshot<'a> {
+    async fn attach_snippets<H: SegmentHost>(
+        &self,
+        host: &H,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+        found: &mut Found,
+    ) -> Result<(), SearchError> {
+        let places: BTreeSet<Place> = found
+            .hits
+            .iter()
+            .filter_map(|hit| found.places.get(&key_of(hit)).copied())
+            .collect();
+        let stored = self.stored_fields(host, places).await?;
+        let words: Vec<String> = query.text.as_deref().map_or_default(|text| {
+            canonical_query_terms(text)
+                .into_iter()
+                .map(|(word, _)| word)
+                .collect()
+        });
+        for hit in &mut found.hits {
+            let fields = found
+                .places
+                .get(&key_of(hit))
+                .and_then(|place| stored.get(place));
+            hit.snippet = fields.and_then(|fields| {
+                extract_snippet(
+                    fields,
+                    &hit.object_type,
+                    &hit.object_id,
+                    visibility,
+                    &words,
+                    query.substring.as_deref(),
+                )
+            });
+        }
+        Ok(())
+    }}",
         ]
         .into_iter()
         .all(|wanted| same_method(file, wanted))
@@ -2570,6 +2626,14 @@ mod tests {
                     "self.keep_matching(host, &everything, &query.filters)",
                 ),
                 ("bits.keep(&matching);", "*bits = matching;"),
+                (
+                    "self.attach_snippets(host, visibility, query, &mut found)",
+                    "self.attach_snippets(host, &everyone, query, &mut found)",
+                ),
+                (
+                    "&hit.object_id,\n                    visibility,",
+                    "&hit.object_id,\n                    &everyone,",
+                ),
                 ("RankTerm, rank};", "RankTerm, guess as rank};"),
                 (
                     "CorpusStats, DocBits};",
