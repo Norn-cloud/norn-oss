@@ -777,9 +777,10 @@ impl<O: Outlet + 'static> LiveRoom<O> {
 }
 
 fn standing(cell: &dyn LiveCell, lease: &AuthLease) -> Result<(), (u16, &'static str)> {
-    for person in lease.answers_for() {
+    let who = lease.who();
+    for person in who.answers_for() {
         let epoch = cell.revocation_epoch(person).ok_or(ACCESS_UNKNOWN)?;
-        if !lease.outlives(epoch) {
+        if !who.outlives(epoch) {
             return Err(SIGNED_OUT);
         }
     }

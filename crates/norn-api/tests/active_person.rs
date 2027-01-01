@@ -23,6 +23,7 @@ use norn_api::refusal::Refusal;
 use norn_api::route_table::{ROUTE_TABLE, RouteEffect, effect, is_public_health};
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
 use norn_api::scope::CellScope;
+use norn_api::signed_in::SignedIn;
 use norn_cell::engine::{
     CallbackEngine, CallbackStorageEmulator, NativeEngine, SqlEngine, SqlValue,
 };
@@ -1649,6 +1650,105 @@ fn ended_sign_ins_stay_ended_after_a_restart(tc: hegel::TestCase) {
     let shown = format!("{steps:?}");
     let checked = check_ends(steps).map_err(|error| error.to_string());
     assert_eq!(checked, Ok(()), "{shown}");
+}
+
+#[derive(Debug)]
+struct Ending {
+    wait_secs: u64,
+    operator: usize,
+    person: usize,
+    while_asking: bool,
+}
+
+const ASKERS: [&str; 3] = ["user:kept", "user:twice", "service:led"];
+
+fn asking(who: usize, issued: u64) -> SignedIn {
+    let actor = match who {
+        0 => person("kept"),
+        1 => person("twice"),
+        _ => key("led", Some("twice")),
+    };
+    SignedIn::new(Some(actor), issued)
+}
+
+fn holds(epochs: &[u64; 3], who: usize, issued: u64) -> bool {
+    issued > epochs[who] && (who < 2 || issued > epochs[1])
+}
+
+fn check_requests_after_an_end(steps: &[Ending]) -> Result<(), Failure> {
+    const END: &str = "/v1/cell/sign-ins:end";
+    let signed_out = (401, json!("auth.unauthenticated"));
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("sample.sqlite");
+    let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+    let rows = vec![card(), keeper("kept"), keeper("twice")];
+    filled(
+        &stored,
+        &documents()?,
+        &writes(demo_scope().key(), time, rows),
+    )?;
+    let runtime = opened(&stored, &[])?;
+    let mut epochs = [0_u64; 3];
+    for step in steps {
+        let waited = step.wait_secs.saturating_mul(1_000);
+        let now = runtime.advance_clock_to(runtime.clock_ms().saturating_add(waited)) / 1_000;
+        let body = json!({"person": ASKERS[step.person], "reason": "left"});
+        let clerk = LocalActor::new("user:kept", vec!["clerk".to_owned()]);
+        let before = runtime.head_commit_seq();
+        assert_eq!(posted(&runtime, &clerk, END, &body)?.0, 403);
+        assert_eq!(runtime.head_commit_seq(), before);
+        let (status, told) = asking(step.operator, now).ask(|actor| {
+            let actor = actor.ok_or("no operator")?;
+            posted(&runtime, actor, END, &body)
+        })?;
+        if holds(&epochs, step.operator, now) {
+            epochs[step.person] = epochs[step.person].max(now.saturating_add(30));
+            assert_eq!(status, 200, "{told}");
+            assert_eq!(told["issuedThrough"], json!(epochs[step.person]));
+        } else {
+            assert_eq!((status, told["code"].clone()), signed_out);
+            assert_eq!(runtime.head_commit_seq(), before);
+        }
+        if step.while_asking {
+            let issued = epochs[step.person].max(epochs[1]).saturating_add(1);
+            let read = asking(step.person, issued).ask(|actor| {
+                let read = || runtime.get_object(&demo_query(), actor, "sample.Card", "c1");
+                assert!(read().is_ok());
+                let by = ("operator", "left");
+                let _ended = runtime.end_sign_ins(ASKERS[step.person], by, issued)?;
+                Ok::<_, Refusal>(read().err().map(|refusal| refusal.status))
+            });
+            epochs[step.person] = issued.saturating_add(30);
+            assert_eq!(read.map_err(|refusal| refusal.code)?, Some(401));
+        }
+        for who in 0..ASKERS.len() {
+            for issued in epochs.into_iter().flat_map(|at| [at, at.saturating_add(1)]) {
+                let cards = ("GET", "/v1/objects/sample.Card");
+                let told = asking(who, issued).ask(|actor| asked(&runtime, actor, cards));
+                let wanted = if holds(&epochs, who, issued) {
+                    (200, Value::Null)
+                } else {
+                    signed_out.clone()
+                };
+                assert_eq!(told, wanted, "{} signed in at {issued}", ASKERS[who]);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(40))]
+fn an_ended_sign_in_gets_no_answer_and_saves_nothing(tc: hegel::TestCase) {
+    let steps = (0..tc.draw(crate::ints(1_usize, 6)))
+        .map(|_| Ending {
+            wait_secs: tc.draw(crate::ints(0_u64, 90)),
+            operator: tc.draw(crate::ints(0_usize, 2)),
+            person: tc.draw(crate::ints(0_usize, 2)),
+            while_asking: tc.draw(gs::booleans()),
+        })
+        .collect::<Vec<_>>();
+    let checked = check_requests_after_an_end(&steps).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{steps:?}");
 }
 
 #[hegel::test(crate::hegel_cases(24))]

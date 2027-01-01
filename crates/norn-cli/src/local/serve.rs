@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
+use norn_api::auth_lease::LeaseEnd;
 use norn_api::live::HeldBudget;
 use norn_api::local_cell::LocalCell;
 use norn_api::runtime::{HttpRequest, HttpResponse};
@@ -427,8 +428,9 @@ pub(super) fn dispatch_serve_outcome(
         }
         return RoutedResponse::plain(cell.dispatch(req, None));
     }
-    match state.resolver.resolve(req, cell.scope(), wall_clock_secs()) {
-        Ok(actor) => route_request_outcome(cell, req, actor.as_ref()),
+    let at = (wall_clock_secs(), LeaseEnd::WithLeeway);
+    match state.resolver.lease(req, cell.scope(), at) {
+        Ok(lease) => route_request_outcome(cell, req, lease.who()),
         Err(refusal) => RoutedResponse::plain(HttpResponse::refusal(&refusal)),
     }
 }

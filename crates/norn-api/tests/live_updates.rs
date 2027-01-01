@@ -156,6 +156,7 @@ pub(crate) struct Screen {
     at: u64,
     covers: u64,
     behind: Option<u64>,
+    pub(crate) caught_up: usize,
 }
 
 fn place(items: &[Value], step: &Value) -> usize {
@@ -232,6 +233,7 @@ impl Screen {
             at: 0,
             covers: 0,
             behind: None,
+            caught_up: 0,
         }
     }
 
@@ -280,6 +282,7 @@ impl Screen {
             return;
         }
         if message["type"] == "caughtUp" {
+            self.caught_up += 1;
             return;
         }
         if message["type"] == "behind" {

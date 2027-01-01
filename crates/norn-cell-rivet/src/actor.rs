@@ -4,12 +4,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Result;
+use norn_api::auth_lease::LeaseEnd;
 use norn_api::http_server::PrincipalResolver;
 use norn_api::live::LiveCell as _;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
+use norn_api::signed_in::SignedIn;
 use norn_api::timer_service::{ASK_AGAIN_MS, CLOCK_JUMP_MS};
-use norn_api::{CellRuntime, HttpRequest, HttpResponse, LocalCellPacks};
+use norn_api::{CellRuntime, HttpRequest, HttpResponse, LocalActor, LocalCellPacks};
 use norn_kernel::timer_schedule::{agreed_time, jumped_ahead};
 use rivetkit::action::Raw;
 use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, WebSocket};
@@ -340,19 +342,21 @@ impl CellActor {
         };
         let now = now_ms();
         let now_secs = Duration::from_millis(now).as_secs();
-        let actor = if norn_api::route_table::is_public_health(&http_req.method, &http_req.path) {
+        let asked_by = if norn_api::route_table::is_public_health(&http_req.method, &http_req.path)
+        {
             None
         } else {
             match self
                 .resolver
-                .resolve_async(&http_req, &scope, now_secs)
+                .lease_async(&http_req, &scope, (now_secs, LeaseEnd::WithLeeway))
                 .await
             {
-                Ok(actor) => actor,
+                Ok(lease) => Some(lease.who().clone()),
                 Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
             }
         };
-        let Some(place) = self.cell.enter(actor.as_ref()) else {
+        let actor = asked_by.as_ref().and_then(SignedIn::actor);
+        let Some(place) = self.cell.enter(actor.map(Arc::as_ref)) else {
             return overloaded_response("too many requests are waiting").into();
         };
         let scope_for_alarm = scope.clone();
@@ -370,7 +374,7 @@ impl CellActor {
                     slot,
                     (scope, failed_wakes),
                     &http_req,
-                    actor.as_ref(),
+                    asked_by.as_ref(),
                     now,
                     is_mutating,
                     live.as_deref(),
@@ -469,7 +473,7 @@ fn dispatch_on_slot(
     slot: &mut crate::thread::Slot,
     (scope, failed_wakes): (CellScope, u32),
     http_req: &HttpRequest,
-    actor: Option<&norn_api::LocalActor>,
+    asked_by: Option<&SignedIn>,
     now: u64,
     is_mutating: bool,
     live: Option<&Live>,
@@ -483,8 +487,9 @@ fn dispatch_on_slot(
         runtime.timers().resume(failed_wakes);
         let _looked = runtime.next_timer_wake();
     }
-    let writer = actor.map(|actor| actor.user_id.as_str());
-    let resp = waking(live, runtime, writer, |runtime| {
+    let writer = asked_by.and_then(SignedIn::actor);
+    let writer = writer.map(|actor| actor.user_id.as_str());
+    let answer = |runtime: &CellRuntime<crate::engine::RivetEngine>, actor: Option<&LocalActor>| {
         if http_req.method == "POST" && http_req.path == crate::access::PROJECTIONS {
             runtime
                 .project_batch(http_req, actor)
@@ -496,6 +501,10 @@ fn dispatch_on_slot(
         } else {
             runtime.dispatch(http_req, actor)
         }
+    };
+    let resp = waking(live, runtime, writer, |runtime| match asked_by {
+        Some(who) => who.ask(|actor| answer(runtime, actor)),
+        None => answer(runtime, None),
     });
     let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
         next_timer_on(runtime, now)

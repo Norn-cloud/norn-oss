@@ -6,10 +6,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use clap::Args;
+use norn_api::auth_lease::LeaseEnd;
 use norn_api::http_server::PrincipalResolver;
-use norn_api::local_cell::{LocalActor, LocalCell, ProofStep};
+use norn_api::local_cell::{LocalCell, ProofStep};
 use norn_api::route_table::RouteEffect;
 use norn_api::runtime::{HttpRequest, HttpResponse};
+use norn_api::signed_in::SignedIn;
 use norn_api::socket_host::{self, Job, Limits, MOST_REQUESTS, Reply};
 use norn_api::timer_service::TimerHooks;
 
@@ -415,7 +417,7 @@ fn route_may_commit(req: &HttpRequest) -> bool {
 pub(super) fn route_request_outcome(
     cell: &LocalCell,
     req: &HttpRequest,
-    actor: Option<&LocalActor>,
+    who: &SignedIn,
 ) -> RoutedResponse {
     if req.path == SUBSCRIBE_PATH {
         if req.method != "GET" {
@@ -424,8 +426,8 @@ pub(super) fn route_request_outcome(
         return RoutedResponse::plain(upgrade_required_response());
     }
     RoutedResponse {
-        writer: actor.map(|actor| actor.user_id.clone()),
-        ..observe_dispatch(cell, req, || cell.dispatch(req, actor))
+        writer: who.actor().map(|actor| actor.user_id.clone()),
+        ..observe_dispatch(cell, req, || who.ask(|actor| cell.dispatch(req, actor)))
     }
 }
 
@@ -534,8 +536,8 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
             return RoutedResponse::plain(cell.dispatch(req, None));
         }
         let now_secs = Duration::from_millis(cell.clock_ms()).as_secs();
-        match resolver.resolve(req, cell.scope(), now_secs) {
-            Ok(actor) => route_request_outcome(&cell, req, actor.as_ref()),
+        match resolver.lease(req, cell.scope(), (now_secs, LeaseEnd::WithLeeway)) {
+            Ok(lease) => route_request_outcome(&cell, req, lease.who()),
             Err(refusal) => RoutedResponse::plain(HttpResponse::refusal(&refusal)),
         }
     };
@@ -561,8 +563,8 @@ pub(super) fn dispatch_http_request(
     }
     let resolver = auth.to_resolver();
     let now_secs = Duration::from_millis(cell.clock_ms()).as_secs();
-    match resolver.resolve(req, cell.scope(), now_secs) {
-        Ok(actor) => route_request_outcome(cell, req, actor.as_ref()).response,
+    match resolver.lease(req, cell.scope(), (now_secs, LeaseEnd::WithLeeway)) {
+        Ok(lease) => route_request_outcome(cell, req, lease.who()).response,
         Err(refusal) => HttpResponse::refusal(&refusal),
     }
 }

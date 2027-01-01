@@ -45,7 +45,6 @@ pub struct DevHost<E: SqlEngine> {
     view_results: Mutex<CachedViewResults>,
     compiled_pack: RwLock<Option<Arc<crate::pack_registry::CompiledPack>>>,
     door: door::Door,
-    sign_ins: sign_ins::SignIns,
     pub(crate) timers: crate::timer_service::TimerPolicy,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
@@ -214,7 +213,6 @@ impl<E: SqlEngine> DevHost<E> {
             view_results: Mutex::new(CachedViewResults::default()),
             compiled_pack: RwLock::new(None),
             door: door::Door::new(Arc::default()),
-            sign_ins: sign_ins::SignIns::default(),
             timers: crate::timer_service::TimerPolicy::default(),
             #[cfg(not(target_arch = "wasm32"))]
             hosted_v2: std::sync::Mutex::default(),
@@ -856,19 +854,20 @@ impl<E: SqlEngine> DevHost<E> {
         at_secs: u64,
     ) -> Result<norn_cell::SignInsEnded, Refusal> {
         let mut cell = self.cell()?;
-        self.sign_ins.end(&mut cell, entry, at_secs)
+        self.door.sign_ins.end(&mut cell, entry, at_secs)
     }
 
     pub(crate) fn revocation_epoch(&self, person: &str) -> Result<u64, Refusal> {
-        if let Some(epoch) = self.sign_ins.kept_epoch(person) {
+        if let Some(epoch) = self.door.sign_ins.kept_epoch(person) {
             return Ok(epoch);
         }
-        self.sign_ins
+        self.door
+            .sign_ins
             .revocation_epoch(&*self.locked_cell()?, person)
     }
 
     pub(crate) fn newest_end_of_sign_ins(&self) -> Result<u64, Refusal> {
-        self.sign_ins.newest_end(&*self.locked_cell()?)
+        self.door.sign_ins.newest_end(&*self.locked_cell()?)
     }
 
     pub(crate) fn admit_declaration(

@@ -8,6 +8,7 @@ pub(crate) mod scenario;
 #[cfg(all(test, feature = "native"))]
 mod set_limit;
 mod shown;
+mod sign_ins;
 mod startup;
 pub mod timers;
 
@@ -1238,6 +1239,9 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         if path == crate::object_routes::activity::ACTIVITY_PATH {
             return self.dispatch_activity(req, scope, params, actor);
+        }
+        if path == sign_ins::END_SIGN_INS_PATH {
+            return self.dispatch_end_sign_ins(req, scope, params, actor);
         }
         if path == timers::TIMERS_PATH {
             return self.dispatch_timers(req, scope, params, actor);

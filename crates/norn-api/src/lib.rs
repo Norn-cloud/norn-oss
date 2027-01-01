@@ -46,6 +46,7 @@ pub mod science_routes;
 pub mod scope;
 #[cfg(not(target_arch = "wasm32"))]
 mod seen;
+pub mod signed_in;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 pub mod socket_host;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]

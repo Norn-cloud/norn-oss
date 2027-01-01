@@ -11,6 +11,7 @@ pub enum Operation {
     ManageStorage,
     CallAction(String),
     WriteDefinitions,
+    EndSignIns,
     StartRun(String),
     ProvisionCell,
     SyncSource(String),

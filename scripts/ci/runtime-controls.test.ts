@@ -77,6 +77,8 @@ const FILES: Readonly<Record<string, string>> = {
   "tools/norn-ts/generated/diagnostics.json": "{}\n",
   "verification/kernel-v2/drivers/a.json": "{}\n",
   "docs/unrelated.md": "text\n",
+  "fixtures/demo/a.json": "{}\n",
+  "verification/assurance/treasury-release.json": "{}\n",
   ...Object.fromEntries(
     Object.entries(MANIFESTS).flatMap(([name, dependencies]) => [
       [`crates/${name}/Cargo.toml`, `[package]\nname = "${name}"\n${dependencies}`],
@@ -87,17 +89,19 @@ const FILES: Readonly<Record<string, string>> = {
 
 const CELL = ["norn-cell", "norn-ir", "norn-kernel", "norn-testkit"]
 const CLOSURES: Readonly<Record<ControlSuite, readonly string[]>> = {
-  "engine-runtime": [...CELL, "norn-tests-core"],
+  "engine-runtime": [...CELL, "norn-api", "norn-tests-core"],
   "match-runtime": ["norn-ir", "norn-match"],
   "batch-runtime": CELL,
   "evolution-engine-runtime": CELL,
   "evolution-cli-runtime": ["norn-pack-lock"],
 }
+const API_ONLY = new Set(["fixtures/demo/a.json", "verification/assurance/treasury-release.json"])
 const SHARED = new Set([".cargo/config.toml", CONTROLS_WORKFLOW, ...SHARED_INPUTS])
 
 function affects(path: string, suite: ControlSuite): boolean {
   if (path === "docs/unrelated.md") return false
   if (SHARED.has(path) || path.endsWith("/Cargo.toml")) return true
+  if (API_ONLY.has(path)) return suite === "engine-runtime"
   const crate = /^crates\/([\w-]+)\/src\//.exec(path)?.[1]
   return crate === undefined ? suite !== "match-runtime" && suite !== "evolution-cli-runtime" : CLOSURES[suite].includes(crate)
 }

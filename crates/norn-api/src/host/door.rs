@@ -10,6 +10,7 @@ use norn_ir::{MembershipRoot, PropertyId, RuntimeObject, RuntimeValue};
 use norn_kernel::LogicalTime;
 use norn_kernel::authz::ActorKind;
 
+use super::sign_ins::SignIns;
 use super::{ActionCell, DevHost};
 use crate::clock::ManualClock;
 use crate::object_routes::{RowVisibilityCache, StoreState};
@@ -118,6 +119,7 @@ pub(super) struct Door {
     clock: Arc<ManualClock>,
     saved: Mutex<Option<(StoreState, LogicalTime)>>,
     emergency: OnceLock<EmergencyAccess>,
+    pub(super) sign_ins: SignIns,
 }
 
 impl Door {
@@ -127,6 +129,7 @@ impl Door {
             clock,
             saved: Mutex::new(None),
             emergency: OnceLock::new(),
+            sign_ins: SignIns::default(),
         }
     }
 
@@ -139,6 +142,7 @@ impl Door {
         cell: &ActionCell<E>,
         state: impl FnOnce() -> Result<StoreState, Refusal>,
     ) -> Result<(), Refusal> {
+        self.sign_ins.admit(cell)?;
         let Some(root) = cell.owner().model().membership() else {
             return Ok(());
         };

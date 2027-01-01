@@ -12,7 +12,7 @@ use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
 use crate::auth_lease::{AuthLease, Authority, Evidence, LeaseEnd};
 use crate::policy::{LEGACY_STATIC_KEY_AUTH_METHOD, LocalActor};
 use crate::principal::{STUDIO_ROLES, SignedPrincipal, TokenVerifier};
-use crate::refusal::Refusal;
+use crate::refusal::{Refusal, codes};
 use crate::route_table;
 use crate::runtime::HttpRequest;
 use crate::scope::CellScope;
@@ -610,22 +610,6 @@ impl PrincipalResolver {
                 .is_some_and(|token| token.admits(scope))
     }
 
-    pub async fn resolve_async(
-        &self,
-        req: &HttpRequest,
-        scope: &CellScope,
-        now_secs: u64,
-    ) -> Result<Option<LocalActor>, Refusal> {
-        match self.presented(req, scope)? {
-            Presented::Dev(actor) | Presented::Shared(actor, _) => Ok(actor),
-            Presented::Signed(jwks, token) => {
-                let at = (now_secs, LeaseEnd::WithLeeway);
-                let caller = jwks.verify_async(token, scope, at).await?;
-                Ok(Some(LocalActor::from_principal(&caller.principal)))
-            }
-        }
-    }
-
     pub async fn lease_async(
         &self,
         req: &HttpRequest,
@@ -684,22 +668,6 @@ impl PrincipalResolver {
             && jwks.cached_fresh().is_none()
         {
             jwks.renew_ahead();
-        }
-    }
-
-    pub fn resolve(
-        &self,
-        req: &HttpRequest,
-        scope: &CellScope,
-        now_secs: u64,
-    ) -> Result<Option<LocalActor>, Refusal> {
-        match self.presented(req, scope)? {
-            Presented::Dev(actor) | Presented::Shared(actor, _) => Ok(actor),
-            Presented::Signed(jwks, token) => {
-                let at = (now_secs, LeaseEnd::WithLeeway);
-                let caller = jwks.verify(token, scope, at)?;
-                Ok(Some(LocalActor::from_principal(&caller.principal)))
-            }
         }
     }
 
@@ -769,7 +737,7 @@ enum Presented<'a> {
 fn unauthenticated() -> Refusal {
     Refusal::new(
         StatusCode::UNAUTHORIZED,
-        "auth.unauthenticated",
+        codes::UNAUTHENTICATED,
         "authentication required",
         "supply a valid host bearer token or dev session token",
     )
@@ -878,6 +846,15 @@ mod tests {
     use crate::authz::{AccessRequest, Authorizer as _, Operation};
     use crate::policy::{PolicyEngine, with_actor};
 
+    fn asked_by(
+        resolver: &PrincipalResolver,
+        request: &HttpRequest,
+        scope: &CellScope,
+    ) -> Result<Option<LocalActor>, Refusal> {
+        let lease = resolver.lease(request, scope, (0, LeaseEnd::WithLeeway))?;
+        Ok(lease.actor().map(|actor| (**actor).clone()))
+    }
+
     #[test]
     fn reveal_never_drops_duplicate_or_non_ascii_version_headers()
     -> Result<(), http::header::InvalidHeaderValue> {
@@ -947,7 +924,7 @@ mod tests {
         };
         let resolver = PrincipalResolver::serve(Some(token), None)?;
         assert!(matches!(
-            resolver.resolve(&request, &scope, 0),
+            asked_by(&resolver, &request, &scope),
             Ok(Some(actor)) if !actor.verified
         ));
         Ok(())
@@ -998,8 +975,7 @@ mod tests {
                 body: String::new(),
             };
             let resolved = |resolver: &PrincipalResolver| {
-                resolver
-                    .resolve(&request, &scope, 0)
+                asked_by(resolver, &request, &scope)
                     .ok()
                     .flatten()
                     .map(|actor| (actor.user_id, actor.actor_kind))
@@ -1029,7 +1005,7 @@ mod tests {
                 named.map(|kind| (trimmed.to_owned(), kind))
             );
             if trimmed == "service:bot" {
-                assert!(matches!(alone.resolve(&request, &scope, 0), Ok(Some(actor))
+                assert!(matches!(asked_by(&alone, &request, &scope), Ok(Some(actor))
                     if actor.actor_kind == ActorKind::Service && actor.is_legacy_static_key() && !actor.verified));
             }
         }
@@ -1053,7 +1029,7 @@ mod tests {
             headers,
             body: String::new(),
         };
-        assert!(matches!(resolver.resolve(&ok_req, &scope, 0), Ok(None)));
+        assert!(matches!(asked_by(&resolver, &ok_req, &scope), Ok(None)));
         let mut asserted = ok_req;
         for (name, value) in [("x-norn-actor", "c1"), ("x-norn-roles", "cashier")] {
             asserted
@@ -1061,7 +1037,7 @@ mod tests {
                 .insert(name.to_owned(), vec![value.to_owned()]);
         }
         assert!(matches!(
-            resolver.resolve(&asserted, &scope, 0),
+            asked_by(&resolver, &asserted, &scope),
             Ok(Some(actor)) if !actor.verified
         ));
 
@@ -1077,7 +1053,7 @@ mod tests {
             headers: bad_headers,
             body: String::new(),
         };
-        assert!(resolver.resolve(&bad_req, &scope, 0).is_err());
+        assert!(asked_by(&resolver, &bad_req, &scope).is_err());
     }
 
     #[test]

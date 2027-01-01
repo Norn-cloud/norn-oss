@@ -526,3 +526,48 @@ impl Drop for Shelf {
         queues.main.retain(|entry| entry.shelf.strong_count() > 0);
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod laws {
+    use std::sync::Arc;
+
+    use super::{HeldBudget, Question, Shelf};
+    use crate::live::Access;
+    use crate::policy::LocalActor;
+
+    fn asked(pick: usize) -> Question {
+        let role = |name: &str| vec![name.to_owned()];
+        let actor = match pick % 4 {
+            0 => None,
+            1 => Some(LocalActor::new("user:ana", role("viewer"))),
+            2 => Some(LocalActor::new("user:ana", role("member"))),
+            _ => Some(LocalActor::new("user:ben", role("viewer"))),
+        };
+        Question {
+            pathname: "/v1/objects/demo.Row".to_owned(),
+            query: String::new(),
+            fields: (pick > 3).then(|| ["held".to_owned()].into()),
+            access: Access::unchecked(actor),
+        }
+    }
+
+    #[hegel::test(crate::hegel_cases(200))]
+    fn questions_in_one_place_keep_their_own_answers(tc: hegel::TestCase) {
+        let shelf = Shelf::new(Arc::new(HeldBudget::new(1 << 20)));
+        let mut pages = Vec::new();
+        for _ in 0..tc.draw(crate::ints(2_usize, 12)) {
+            let pick = tc.draw(crate::ints(0_usize, 7));
+            let page = shelf.line(asked(pick), 0);
+            assert!(
+                page.question == asked(pick),
+                "one person was given another question's page"
+            );
+            for (other, earlier) in &pages {
+                let earlier: &super::Pinned = earlier;
+                assert_eq!(Arc::ptr_eq(&page.line, &earlier.line), *other == pick);
+            }
+            pages.push((pick, page));
+        }
+        assert_eq!(shelf.lines().len(), 1);
+    }
+}

@@ -192,7 +192,9 @@ sources = [
     "crates/norn-api/src/privacy/disclosure.rs",
     "crates/norn-api/src/refusal_disclosure.rs",
     "crates/norn-api/src/runtime.rs",
+    "crates/norn-api/src/runtime/sign_ins.rs",
     "crates/norn-api/src/scope.rs",
+    "crates/norn-api/src/signed_in.rs",
     "crates/norn-api/src/view_routes.rs",
     "crates/norn-api/src/view_routes/pages.rs",
     "crates/norn-authz/src/by_resource.rs",
@@ -226,8 +228,8 @@ gap = "Credential and policy translation, release authorization and two-run cove
 [layers.authority.callers]
 "crates/norn-api/src/auth_lease_core.rs#ended_by" = ["crates/norn-api/src/host/sign_ins.rs::SignIns::end"]
 "crates/norn-api/src/auth_lease_core.rs#ends_at" = ["crates/norn-api/src/auth_lease.rs::AuthLease::ends_at_secs"]
-"crates/norn-api/src/auth_lease_core.rs#issued_at" = ["crates/norn-api/src/auth_lease.rs::AuthLease::issued"]
-"crates/norn-api/src/auth_lease_core.rs#outlives" = ["crates/norn-api/src/auth_lease.rs::AuthLease::outlives"]
+"crates/norn-api/src/auth_lease_core.rs#issued_at" = ["crates/norn-api/src/auth_lease.rs::AuthLease::signed"]
+"crates/norn-api/src/auth_lease_core.rs#outlives" = ["crates/norn-api/src/signed_in.rs::SignedIn::outlives"]
 "crates/norn-api/src/auth_lease_core.rs#sign" = ["crates/norn-api/src/principal.rs::TokenVerifier::verify"]
 "crates/norn-api/src/auth_lease_core.rs#stands" = ["crates/norn-api/src/auth_lease.rs::Evidence::stands", "crates/norn-api/src/live/room.rs::LiveRoom::deliver"]
 "crates/norn-api/src/auth_lease_core.rs#window" = ["crates/norn-api/src/principal.rs::TokenVerifier::verify"]
@@ -1222,6 +1224,15 @@ forbid = "Cross-tenant visibility or a partially installed revision"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "durable"]
 entries = ["POST /v1/cell:provision CellAuthz Commits", "POST /v1/cell/definitions:plan CellAuthz Reads", "POST /v1/cell/definitions:apply CellAuthz Commits"]
+
+[features.ended-sign-ins]
+role = "Tenant administrator or owner"
+when = "The body names one person and a reason, and the caller's own sign-in still counts"
+success = "Record who ended that person's sign-ins, when and why, close their live connections, and refuse every later request and save under a sign-in issued by then"
+forbid = "Ending the sign-ins of someone who was not named, shortening an earlier end, or reporting success before the end is recorded"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable"]
+entries = ["POST /v1/cell/sign-ins:end CellAuthz Commits"]
 
 [features.definition-catalog]
 role = "Authorized tenant administrator or definition consumer"

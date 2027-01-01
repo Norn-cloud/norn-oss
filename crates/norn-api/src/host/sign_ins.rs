@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use http::StatusCode;
 use norn_cell::SignInsEnded;
 use norn_cell::engine::SqlEngine;
 
 use super::ActionCell;
 use super::door::stated;
 use crate::auth_lease_core::ended_by;
-use crate::refusal::Refusal;
+use crate::refusal::{Refusal, codes};
+use crate::signed_in::asking;
 
 #[derive(Default)]
 struct Known {
@@ -23,6 +25,15 @@ impl Known {
     fn epoch_of(&self, person: &str) -> u64 {
         self.epochs.get(person).copied().unwrap_or_default()
     }
+}
+
+fn sign_in_ended() -> Refusal {
+    Refusal::new(
+        StatusCode::UNAUTHORIZED,
+        codes::UNAUTHENTICATED,
+        "this sign-in has ended",
+        "sign in again to continue",
+    )
 }
 
 impl SignIns {
@@ -66,6 +77,22 @@ impl SignIns {
         person: &str,
     ) -> Result<u64, Refusal> {
         self.known(cell, |known| known.epoch_of(person))
+    }
+
+    pub(super) fn admit<E: SqlEngine>(&self, cell: &ActionCell<E>) -> Result<(), Refusal> {
+        asking(|who| {
+            for person in who.answers_for() {
+                let epoch = match self.kept_epoch(person) {
+                    Some(epoch) => epoch,
+                    None => self.revocation_epoch(cell, person)?,
+                };
+                if !who.outlives(epoch) {
+                    return Err(sign_in_ended());
+                }
+            }
+            Ok(())
+        })
+        .unwrap_or(Ok(()))
     }
 
     pub(super) fn newest_end<E: SqlEngine>(&self, cell: &ActionCell<E>) -> Result<u64, Refusal> {

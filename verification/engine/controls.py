@@ -242,6 +242,8 @@ SUITES = {
     "packed": (("-p", "norn-tests-core", "--test", "suites"), "norn_mc::", "crates/norn-mc/tests/suites.rs"),
     "search": (("-p", "norn-cell", "--lib"), "search::tests::", "crates/norn-cell/src/search/tests.rs"),
     "repeats": (("-p", "norn-kernel", "--test", "suites"), "repeat_answers::", "crates/norn-kernel/tests/repeat_answers.rs"),
+    "sign_ins": (("-p", "norn-api", "--features", "native", "--test", "suites"), "", "crates/norn-api/tests/suites.rs"),
+    "live_pages": (("-p", "norn-api", "--features", "native", "--lib"), "live::budget::laws::", "crates/norn-api/src/live/budget.rs"),
     "call_plan": (("-p", "norn-kernel", "--lib"), "action_commit::v2_commit::tests::", "crates/norn-kernel/src/action_commit/v2_commit.rs"),
 }
 EVOLUTION_ENGINE_SUITES = {
@@ -273,6 +275,24 @@ EMPTY = ".unwrap_or(FactState { version: FactVersion::ABSENT, values: None });\n
 PACK_LOCK_STORE = "crates/norn-pack-lock/src/store.rs"
 PACK_LOCK_MOD = "crates/norn-pack-lock/src/lib.rs"
 ENGINE_RUNTIME = {
+    "answer-an-ended-sign-in": (
+        "sign_ins", "active_person::an_ended_sign_in_gets_no_answer_and_saves_nothing", "assertion `left == right` failed",
+        (("crates/norn-api/src/host/door.rs", "self.sign_ins.admit(cell)?;",
+          "let _told = self.sign_ins.admit(cell);"),)),
+    "keep-an-ended-connection": (
+        "sign_ins", "live_room::a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out",
+        "after its sign-in ended",
+        (("crates/norn-api/src/live/room.rs", "if !who.outlives(epoch) {",
+          "if !who.outlives(epoch) && who.outlives(epoch) {"),)),
+    "compress-a-marked-answer": (
+        "sign_ins", "live_room::a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out",
+        "a marked answer was compressed",
+        (("crates/norn-api/src/live/pack.rs", "packing(!self.is_unmarked(), self.head.len(), tail)",
+          "packing(!self.is_unmarked() && self.is_unmarked(), self.head.len(), tail)"),)),
+    "share-a-page-between-questions": (
+        "live_pages", "questions_in_one_place_keep_their_own_answers", "one person was given another question's page",
+        (("crates/norn-api/src/live/budget.rs", "line.question == question)",
+          "line.question == question || line.question != question)"),)),
     "loop-confuse-left-binding": (
         "direct", "direct_predicates_keep_unused_input_observations", "assertion `left == right` failed",
         (("crates/norn-core/src/predicate_core.rs", "binding.name == lhs",

@@ -8,7 +8,7 @@ use norn_api::auth_lease::LeaseEnd;
 use norn_api::authz::{AccessRequest, Authorizer, Operation};
 use norn_api::http_server::PrincipalResolver;
 use norn_api::objects::NornQueriedRecord;
-use norn_api::refusal::codes::NO_ACTIVE_ACCESS;
+use norn_api::refusal::codes::{NO_ACTIVE_ACCESS, UNAUTHENTICATED};
 use norn_api::route_table::{AuthzPolicy, lookup};
 use norn_api::runtime::{MAX_PROJECTION_KEYS, ProjectionRevision, valid_projection_key};
 use norn_api::scope::CellScope;
@@ -119,7 +119,7 @@ pub async fn authorize(
     if !lease.is_signed() {
         return None;
     }
-    let actor = lease.into_actor().map(Arc::unwrap_or_clone)?;
+    let actor = lease.actor().map(|actor| (**actor).clone())?;
     if !actor.is_valid() {
         return None;
     }
@@ -159,6 +159,13 @@ pub(crate) async fn admit(
             )));
         }
         Admission::Denied => return Err(deny()),
+        Admission::SignedOut => {
+            return Err(Box::new(json_refusal_rivet_response(
+                401,
+                UNAUTHENTICATED,
+                "this sign-in has ended",
+            )));
+        }
         Admission::Unanswered => {
             return Err(Box::new(json_refusal_rivet_response(
                 503,
@@ -218,6 +225,7 @@ enum Admission {
     Open,
     Ended(String),
     Denied,
+    SignedOut,
     Unanswered,
 }
 
@@ -290,6 +298,9 @@ async fn admission(scope: &CellScope, headers: &HeaderMap) -> Admission {
 fn admission_of(status: StatusCode, body: &[u8]) -> Admission {
     if status == StatusCode::OK {
         return Admission::Open;
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        return Admission::SignedOut;
     }
     if status != StatusCode::FORBIDDEN {
         return Admission::Unanswered;

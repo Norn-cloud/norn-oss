@@ -189,6 +189,7 @@ struct Reader {
     stalled: bool,
     was_slow: bool,
     left: bool,
+    rounds: usize,
     closed: Option<u16>,
 }
 
@@ -280,6 +281,7 @@ impl Hall {
             stalled: false,
             was_slow: false,
             left: false,
+            rounds: 0,
             closed: None,
         });
     }
@@ -318,7 +320,7 @@ impl Hall {
             }
             let Some(Next::Close(code, _)) = reader.outbox.next(|lease| resolver.stands(lease, 0))
             else {
-                panic!("a connection outlives the end of its sign-in");
+                panic!("still open after its sign-in ended");
             };
             assert!(code == SIGNED_OUT || reader.left || reader.was_slow);
             reader.closed = Some(code);
@@ -349,8 +351,14 @@ impl Hall {
                         for row in &world.rows {
                             let held = format!("held-{}-", row.id);
                             let latest = format!("{held}{}-", row.edits);
-                            assert!(!ended || !text.contains(&latest), "sent after the end");
-                            assert!(!packed || !is_marked(row) || !text.contains(&held));
+                            assert!(
+                                !ended || !text.contains(&latest),
+                                "told more after its sign-in ended"
+                            );
+                            assert!(
+                                !packed || !is_marked(row) || !text.contains(&held),
+                                "a marked answer was compressed"
+                            );
                         }
                         if everything {
                             for hidden in world.hidden_tokens(reader.who) {
@@ -675,6 +683,69 @@ fn a_writer_who_never_stops_saving_holds_nobody_back(tc: hegel::TestCase) {
         for reader in hall.readers.iter().filter(|reader| reader.who < 2) {
             let shown = &reader.screen.held.as_ref().unwrap().2;
             assert!(shown["records"][0]["version"].as_u64() > Some(before));
+        }
+    }
+}
+
+#[hegel::test(crate::hegel_cases(150))]
+fn everyone_whose_save_landed_in_a_group_is_answered_first(tc: hegel::TestCase) {
+    let mut world = rows(3);
+    for row in &mut world.rows {
+        row.readers = (0..PEOPLE.len()).collect();
+    }
+    let mut hall = Hall::new(world);
+    for seat in 0..tc.draw(crate::ints(1_usize, SEATS.all)) {
+        hall.sit(seat % PEOPLE.len());
+    }
+    hall.settle();
+    let one = Slice { seats: 1, ms: 2 };
+    for round in 1..=tc.draw(crate::ints(1_usize, 5)) {
+        let (mut writes, mut writers) = (Vec::new(), BTreeSet::new());
+        for _ in 0..tc.draw(crate::ints(1_usize, 4)) {
+            let who = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
+            let mut world = hall.fragile.cell.0.borrow_mut();
+            world.rows[who].edits += 1;
+            world.seq += 1;
+            writes.push((Some(PEOPLE[who]), world.seq));
+            writers.insert(who);
+        }
+        if tc.draw(gs::booleans()) {
+            writes.reverse();
+        }
+        hall.room.committed_together(&hall.fragile, &writes);
+        let wrote = |reader: &&Reader| writers.contains(&reader.who);
+        for reader in hall.readers.iter().filter(wrote) {
+            let ask = json!({ "type": "catchUp", "id": "mine" }).to_string();
+            reader.inbox.push(ask).unwrap();
+        }
+        let waits = 2 * hall.readers.iter().filter(wrote).count();
+        for _ in 0..waits {
+            hall.room.turn(&hall.fragile, &|| hall.moment(), one);
+            hall.hear(true);
+            for reader in hall.readers.iter().filter(wrote) {
+                if reader.screen.caught_up < reader.rounds + 1 {
+                    continue;
+                }
+                let edits = hall.fragile.cell.0.borrow().rows[reader.who].edits;
+                let shown = reader.screen.held.as_ref().unwrap().2.to_string();
+                assert!(
+                    shown.contains(&format!("held-{}-{edits}-", reader.who)),
+                    "called up to date without its own save in round {round}"
+                );
+            }
+        }
+        for reader in &mut hall.readers {
+            reader.rounds += usize::from(writers.contains(&reader.who));
+            assert_eq!(
+                reader.screen.caught_up, reader.rounds,
+                "a writer waits behind people who saved nothing"
+            );
+        }
+        hall.settle();
+        let world = hall.fragile.cell.0.borrow();
+        for reader in &hall.readers {
+            let held = reader.screen.held.as_ref().unwrap();
+            assert_eq!((held.1, held.2.clone()), world.body(reader.who));
         }
     }
 }
