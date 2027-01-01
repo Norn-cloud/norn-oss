@@ -830,20 +830,26 @@ fn a_required_value_behind_a_link_that_can_be_missing_is_named() {
 #[test]
 fn a_stored_list_is_sure_to_fit_a_field_with_the_same_limits() {
     let whole = json!({"kind": "json-ext"});
-    let list = json!({"kind": "list", "maxLen": 4, "elem": {"kind": "bool"}});
+    let list = |kind: &str| json!({"kind": "list", "maxLen": 4, "elem": {"kind": kind}});
     let kinds = [
-        (json!({"kind": "json-ext"}), whole),
-        (json!({"kind": "json-ext"}), list),
-        (json!({"kind": "duration"}), json!({"kind": "duration"})),
+        (json!({"kind": "json-ext"}), whole, true),
+        (json!({"kind": "json-ext"}), list("bool"), true),
+        (json!({"kind": "json-ext"}), list("instant"), false),
+        (json!({"kind": "json-ext"}), list("duration"), false),
+        (
+            json!({"kind": "duration"}),
+            json!({"kind": "duration"}),
+            false,
+        ),
     ];
     check_property([false, true], |marked| {
-        for (kind, ty) in &kinds {
+        for (kind, ty, is_sure) in &kinds {
             for [from, to] in [[false, false], [true, true], [false, true], [true, false]] {
                 let source = object(SOURCE, "from", kind, &json!({"nullable": from}), marked);
                 let target = object(TARGET, "held", kind, &json!({"nullable": to}), true);
                 let read = if from { optional(ty) } else { ty.clone() };
                 let found = told(&[source, target], &writes(&read));
-                let named = marked && from && !to;
+                let named = marked && (!is_sure || (from && !to));
                 let given = format!("{marked} {kind} {ty} {from} {to} {found:?}");
                 assert_eq!(found.len(), usize::from(named), "{given}");
             }
@@ -940,7 +946,7 @@ fn a_value_without_a_checked_shape_is_not_sure_to_be_readable() {
 }
 
 #[test]
-fn a_stored_text_is_sure_to_fit_a_field_with_the_same_limits() {
+fn a_stored_text_is_sure_to_fit_a_field_that_states_only_the_same_length() {
     let text = json!({"kind": "text"});
     let limits = [
         json!({"maxLength": 2}),
@@ -953,10 +959,27 @@ fn a_stored_text_is_sure_to_fit_a_field_with_the_same_limits() {
                 let source = object(SOURCE, "from", &text, from, marked);
                 let target = object(TARGET, "held", &text, to, true);
                 let found = findings(&[source, target], &writes(&text_of(8)), &[]);
-                let named = marked && at != other;
+                let is_sure = at == 0 && other == 0;
+                let named = marked && !is_sure;
                 let given = format!("{marked} {from} {to} {found:?}");
                 assert_eq!(found.len(), usize::from(named), "{given}");
             }
+        }
+    });
+}
+
+#[test]
+fn a_copied_record_is_judged_by_each_of_its_members() {
+    let kind = json!({"kind": "record", "members": [{"id": "part", "type": {"kind": "text"}}]});
+    let record = |part: &Value| json!({"kind": "record", "members": {"part": part}});
+    let forms = [(text_of(8), false), (optional(&text_of(8)), true)];
+    check_property(forms, |(part, refuses)| {
+        for marked in [false, true] {
+            let source = object(SOURCE, "from", &kind, &json!({}), marked);
+            let target = object(TARGET, "held", &kind, &json!({}), true);
+            let found = told(&[source, target], &writes(&record(&part)));
+            let named = marked && refuses;
+            assert_eq!(found.len(), usize::from(named), "{marked} {part} {found:?}");
         }
     });
 }
