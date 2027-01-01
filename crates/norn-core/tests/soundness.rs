@@ -17,7 +17,10 @@ fn admitted(seed: u64) -> (Gen, CoreProgram, AdmittedCore) {
         .unwrap_or_else(|err| panic!("seed {seed}: {err}\n{prog:#?}"));
     (generator, prog, core)
 }
-fn inputs(generator: &mut Gen, prog: &CoreProgram) -> (Vec<Value>, BTreeMap<ReadPath, Value>) {
+fn sample_inputs(
+    generator: &mut Gen,
+    prog: &CoreProgram,
+) -> (Vec<Value>, BTreeMap<ReadPath, Value>) {
     let params = prog
         .params
         .iter()
@@ -75,7 +78,7 @@ fn assert_sound(seed: u64) -> (BTreeSet<TrapKind>, bool) {
     let decoded: CoreProgram =
         serde_json::from_str(&serde_json::to_string(&prog).unwrap()).unwrap();
     assert_eq!(decoded, prog, "seed {seed}: JSON");
-    let (params, reads) = inputs(&mut generator, &prog);
+    let (params, reads) = sample_inputs(&mut generator, &prog);
     let inputs = ValidatedInputs::new(&core, params, reads).unwrap();
     let report = eval(&core, &inputs).unwrap();
     assert_eq!(eval(&core, &inputs).unwrap(), report, "seed {seed}: det");
@@ -104,20 +107,22 @@ fn assert_sound(seed: u64) -> (BTreeSet<TrapKind>, bool) {
         eval_bound_with_scratch(&core, &inputs, &bound_elision, &mut scratch),
         Ok(report.clone())
     );
-    let batch_rows = [
-        inputs.clone(),
-        inputs.clone(),
-        inputs.clone(),
-        inputs.clone(),
-    ];
+    let mut batch_rows = vec![inputs.clone()];
+    let mut expected = vec![report.clone()];
+    for _ in 1..4 {
+        let (params, reads) = sample_inputs(&mut generator, &prog);
+        let row = ValidatedInputs::new(&core, params, reads).unwrap();
+        expected.push(eval_reference(&core, &row, u64::MAX).unwrap());
+        batch_rows.push(row);
+    }
     assert_eq!(
         eval_batch(&core, &batch_rows).unwrap(),
-        vec![report.clone(); 4],
+        expected,
         "seed {seed}: batch parity"
     );
     assert_eq!(
         eval_batch_bound(&core, &batch_rows, &bound_elision).unwrap(),
-        vec![report.clone(); 4],
+        expected,
         "seed {seed}: batch bound parity"
     );
     let mut sites = cert.proven_elidable.clone();
@@ -181,3 +186,6 @@ fn generator_reaches_every_trap_kind_and_total_programs() {
     assert!(expected.is_subset(&kinds), "{kinds:?}");
     assert!(totals > 100, "{totals} total programs");
 }
+
+#[path = "observations.rs"]
+mod observations;
