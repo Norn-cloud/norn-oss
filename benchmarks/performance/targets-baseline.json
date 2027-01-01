@@ -49,7 +49,7 @@
     "settledRssKiB": 91016
   },
   "core": {
-    "simple_rule_evaluations_per_second": 7039710
+    "simple_rule_evaluations_per_second": 53311582
   },
   "checker": {
     "octagon_domains_per_second": 26736,
