@@ -20,9 +20,9 @@ pub(crate) use replay::QuantityReplay;
 pub(crate) const EXPIRY_TIMER_PREFIX: &str = "norn.quantity.expiry/";
 const MAX_RECORD_BYTES: usize = norn_kernel::quantity::MAX_QUANTITY_RECORD_BYTES;
 
-const BOUNDARY_SQL: &str = r#"SELECT "first_event_seq", "commit_seq" FROM "_norn_receipt" WHERE "has_quantity"=1 AND "first_event_seq">0 ORDER BY "first_event_seq" LIMIT 1"#;
-const LATEST_TRANSITION_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_ledger" WHERE "world"=?1 AND "qty_ledger"=?2 AND "event_kind" IN (1, 2) AND EXISTS (SELECT 1 FROM "_norn_receipt" AS r WHERE r."commit_seq"="_norn_ledger"."commit_seq" AND r."has_quantity"=1) AND "seq">?3 ORDER BY "seq" DESC LIMIT 1"#;
-const REVERSAL_EVIDENCE_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_ledger" WHERE "world"=?1 AND "qty_ledger"=?2 AND "qty_original_id"=?3 AND "event_kind"=2 AND "seq">?4 AND EXISTS (SELECT 1 FROM "_norn_receipt" AS r WHERE r."commit_seq"="_norn_ledger"."commit_seq" AND r."has_quantity"=1) LIMIT 2"#;
+const BOUNDARY_SQL: &str = r#"SELECT "first_event_seq", "commit_seq" FROM "_norn_receipt_quantity" WHERE "first_event_seq">0 ORDER BY "commit_seq" LIMIT 1"#;
+const LATEST_TRANSITION_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_ledger" WHERE "world"=?1 AND "qty_ledger"=?2 AND "event_kind" IN (1, 2) AND EXISTS (SELECT 1 FROM "_norn_receipt_quantity" AS r WHERE r."commit_seq"="_norn_ledger"."commit_seq") AND "seq">?3 ORDER BY "seq" DESC LIMIT 1"#;
+const REVERSAL_EVIDENCE_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_ledger" WHERE "world"=?1 AND "qty_ledger"=?2 AND "qty_original_id"=?3 AND "event_kind"=2 AND "seq">?4 AND EXISTS (SELECT 1 FROM "_norn_receipt_quantity" AS r WHERE r."commit_seq"="_norn_ledger"."commit_seq") LIMIT 2"#;
 
 fn corrupt() -> CellError {
     QuantityError::Corrupt.into()
@@ -49,24 +49,34 @@ pub(crate) fn expiry_timer(
 }
 
 pub(crate) fn clock_floor<S: SqlEngine>(engine: &S) -> Result<u64, CellError> {
-    engine.query_optional(
-        r#"SELECT c.logical_time,c.commit_seq,c.receipt_hash,r.world,r.commit_seq,r.receipt_hash,r.receipt FROM "_norn_clock" AS c LEFT JOIN "_norn_receipt" AS r ON r.commit_seq=(SELECT MAX(commit_seq) FROM "_norn_receipt") WHERE c.id=1"#,
-        &[],
-        |row| {
-            let projected = (to_u64(row.get(0)?, "cell clock")?, to_u64(row.get(1)?, "clock commit")?, row.get::<String>(2)?);
-            let record_val = row.get_ref(6)?;
-            if matches!(record_val, SqlValue::Null) {
-                return if projected == (0, 0, String::new()) { Ok(0) } else { Err(corrupt()) };
-            }
-            let record = crate::compression::decode_payload(engine, record_val)?;
-            let body: ReceiptBody = serde_json::from_str(&record)?;
-            let (world, seq, hash): (String, u64, String) = (row.get(3)?, to_u64(row.get(4)?, "clock receipt")?, row.get(5)?);
-            if body.world != world || body.commit_seq != seq || hash_json(&body)? != hash || projected != (body.logical_time, seq, hash) {
-                return Err(corrupt());
-            }
-            Ok(projected.0)
+    let projected = engine
+        .query_optional(
+            r#"SELECT logical_time,commit_seq,receipt_hash FROM "_norn_clock" WHERE id=1"#,
+            &[],
+            |row| {
+                Ok((
+                    to_u64(row.get(0)?, "cell clock")?,
+                    to_u64(row.get(1)?, "clock commit")?,
+                    row.get::<String>(2)?,
+                ))
+            },
+        )?
+        .ok_or_else(corrupt)?;
+    let newest = crate::commit_log::newest(engine)?.map_or_else(
+        || (0, 0, String::new()),
+        |entry| {
+            let body = &entry.receipt.body;
+            (
+                body.logical_time,
+                body.commit_seq,
+                entry.receipt.hash.clone(),
+            )
         },
-    )?.ok_or_else(corrupt)
+    );
+    if projected != newest {
+        return Err(corrupt());
+    }
+    Ok(projected.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -175,29 +185,21 @@ pub(crate) fn validate_boundary<S: SqlEngine>(
     {
         return Err(corrupt());
     }
-    let ev = engine.query_optional(
-        r#"SELECT "world", "event", "prev_hash", "hash", "commit_seq" FROM "_norn_ledger" WHERE "seq"=?1"#,
-        params![to_i64(boundary.seq, "quantity boundary")?],
-        |r| {
-            Ok((
-                r.get::<String>(0)?,
-                crate::compression::decode_payload(engine, r.get_ref(1)?)?,
-                r.get::<String>(2)?,
-                r.get::<String>(3)?,
-                r.get::<i64>(4)?,
-            ))
-        },
-    )?.ok_or_else(corrupt)?;
-    let event = norn_ir::RuntimeValue::from_json_text(&ev.1)?;
-    let receipt = receipt_evidence(engine, &ev.0, boundary.commit_seq)?;
+    let held = quantity_entry(engine, boundary.commit_seq)?;
+    let receipt = &held.receipt.body;
+    let entry = held
+        .ledger_entries()?
+        .into_iter()
+        .find(|entry| entry.seq == boundary.seq)
+        .ok_or_else(corrupt)?;
+    let event = &entry.event;
     if boundary.seq == 0
         || boundary.commit_seq == 0
-        || ev.4 != to_i64(boundary.commit_seq, "quantity boundary commit")?
         || !matches!(
             event.get("type").and_then(norn_ir::RuntimeValue::as_str),
             Some(crate::system::STORE_FORMAT | crate::system::LEGACY_STORE_FORMAT)
         )
-        || event
+        || *event
             != boundary_event_for(
                 event
                     .get("type")
@@ -205,20 +207,17 @@ pub(crate) fn validate_boundary<S: SqlEngine>(
                     .unwrap_or_default(),
                 boundary,
             )?
-        || !crate::fork_evidence::receipt_entry_hash_ok(
-            &receipt,
-            boundary.seq,
-            &event,
-            &ev.2,
-            &ev.3,
-        )?
         || receipt.first_event_seq != boundary.seq
         || receipt.event_count < 2
         || receipt.quantity.is_none()
     {
         return Err(corrupt());
     }
-    transition_requests(engine, &ev.0, ev.4)?;
+    transition_requests(
+        engine,
+        &entry.world,
+        to_i64(boundary.commit_seq, "quantity boundary commit")?,
+    )?;
     Ok(())
 }
 
@@ -386,18 +385,20 @@ pub(crate) fn transition_event(
     .map_err(CellError::Encoding)
 }
 
+fn quantity_entry<S: SqlEngine>(
+    engine: &S,
+    commit_seq: u64,
+) -> Result<crate::commit_log::Entry, CellError> {
+    crate::commit_log::entry_at(engine, commit_seq)?.ok_or_else(corrupt)
+}
+
 fn receipt_evidence<S: SqlEngine>(
     engine: &S,
     world: &str,
     commit_seq: u64,
 ) -> Result<ReceiptBody, CellError> {
-    let (text, hash): (String, String) = engine.query_optional(
-        r#"SELECT "receipt", "receipt_hash" FROM "_norn_receipt" WHERE "commit_seq"=?1 AND "world"=?2"#,
-        params![to_i64(commit_seq, "quantity receipt")?, world],
-        |row| Ok((crate::compression::decode_payload(engine, row.get_ref(0)?)?, row.get(1)?)),
-    )?.ok_or_else(corrupt)?;
-    let body: ReceiptBody = serde_json::from_str(&text)?;
-    if body.commit_seq != commit_seq || body.world != world || hash_json(&body)? != hash {
+    let body = quantity_entry(engine, commit_seq)?.receipt.body;
+    if body.world != world {
         return Err(corrupt());
     }
     Ok(body)
@@ -1024,38 +1025,22 @@ fn transition_requests<S: SqlEngine>(
     world: &str,
     commit_seq: i64,
 ) -> Result<Vec<QuantityRequest>, CellError> {
-    let receipt = receipt_evidence(engine, world, to_u64(commit_seq, "quantity commit seq")?)?;
+    let held = quantity_entry(engine, to_u64(commit_seq, "quantity commit seq")?)?;
+    let entries = held.ledger_entries()?;
+    let receipt = held.receipt.body;
+    if receipt.world != world {
+        return Err(corrupt());
+    }
     let requests = receipt.quantity_requests();
     let count = u64::try_from(requests.len()).map_err(|_r| corrupt())?;
     if count == 0 || count > 100 || receipt.event_count < count {
         return Err(corrupt());
     }
-    let start = receipt
-        .first_event_seq
-        .checked_add(receipt.event_count)
-        .and_then(|end| end.checked_sub(count))
-        .ok_or_else(corrupt)?;
-    let mut previous = None;
-    for (index, request) in requests.iter().enumerate() {
-        let seq = start
-            .checked_add(u64::try_from(index).map_err(|_r| corrupt())?)
-            .ok_or_else(corrupt)?;
-        let (event_raw, prev, hash): (String, String, String) = engine.query_optional(
-            r#"SELECT "event", "prev_hash", "hash" FROM "_norn_ledger" WHERE "seq"=?1 AND "commit_seq"=?2 AND "world"=?3"#,
-            params![to_i64(seq, "quantity transition seq")?, commit_seq, world],
-            |r| Ok((crate::compression::decode_payload(engine, r.get_ref(0)?)?, r.get(1)?, r.get(2)?)),
-        )?.ok_or_else(corrupt)?;
-        let event = norn_ir::RuntimeValue::from_json_text(&event_raw)?;
-        if event != transition_event(request)?
-            || previous.as_ref().is_some_and(|p| p != &prev)
-            || !crate::fork_evidence::receipt_entry_hash_ok(&receipt, seq, &event, &prev, &hash)?
-        {
+    let transitions = entries.iter().rev().take(requests.len()).rev();
+    for (request, entry) in requests.iter().zip(transitions) {
+        if entry.event != transition_event(request)? {
             return Err(corrupt());
         }
-        previous = Some(hash);
-    }
-    if previous.as_ref() != Some(&receipt.ledger_head) {
-        return Err(corrupt());
     }
     Ok(requests.to_vec())
 }

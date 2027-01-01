@@ -1,6 +1,5 @@
 use crate::engine::{SqlEngine, params};
-use crate::read::to_u64;
-use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION, RECEIPT};
+use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION};
 use crate::{CellError, HostStore, Model, Receipt};
 
 #[macro_export]
@@ -89,12 +88,7 @@ pub(crate) fn check_commit<E: SqlEngine>(
         "commit sequence did not advance by 1: old={old_commits} new={}",
         receipt.body.commit_seq
     );
-    let persisted_head: i64 = store.conn.query_row(
-        &format!("SELECT COALESCE(MAX(\"commit_seq\"), 0) FROM \"{RECEIPT}\""),
-        params![],
-        |row| row.get(0),
-    )?;
-    let persisted_commits = to_u64(persisted_head, "commit_seq")?;
+    let persisted_commits = crate::commit_log::newest_commit(&store.conn)?;
     crate::norn_cell_invariant!(
         store,
         persisted_commits == receipt.body.commit_seq,

@@ -494,7 +494,7 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(CountedAt {
             commit,
             definitions: active_definition_version(&self.conn)?,
-            storage: crate::engine_release::STORAGE_VERSION,
+            storage: crate::engine_release::LAYOUT_VERSION,
         })
     }
 

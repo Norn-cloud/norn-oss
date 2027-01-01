@@ -7,10 +7,11 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
-use norn_cell::engine::NativeEngine;
+use crate::commit_log::kept_entries;
+use norn_cell::engine::{NativeEngine, SqlEngine as _};
 use norn_cell::{
-    CellError, HostStore, LedgerHead, MAIN_WORLD, Model, SqliteCell, StoreOptions, adopt_fork,
-    adopt_hosted_fork,
+    CellError, ForkPin, HostStore, LedgerHead, MAIN_WORLD, Model, SqliteCell, StoreOptions,
+    adopt_fork, adopt_hosted_fork,
 };
 use norn_ir::RuntimeValue;
 use norn_kernel::cell_host::{FactKey, FactMutation, FactVersion, FactWrite};
@@ -87,11 +88,13 @@ fn forge(store: &HostStore, commit: u64, part: &str) -> Run<CellError> {
     let path = dir.path().join("forged.sqlite");
     store.backup_to_file(&path)?;
     let copy = HostStore::open(&path, model()?, StoreOptions::default())?;
-    let mut receipt = store
-        .read()
-        .receipt_at(commit)?
-        .ok_or("the fork receipt is missing")?;
-    let body = &mut receipt.body;
+    let file = NativeEngine::open(&path, StoreOptions::default())?;
+    let kept = |commit| crate::export_journal::read_record(&file, commit);
+    let mut record = kept(commit)?.ok_or("the fork record is missing")?;
+    let later = (commit.saturating_add(1)..=store.read().head_commit_seq()?)
+        .map(|commit| kept(commit)?.ok_or_else(|| "a later record is missing".into()))
+        .collect::<Run<Vec<_>>>()?;
+    let body = &mut record.receipt.body;
     match (part, body.fork_pin.as_mut()) {
         ("world", _) => "simulation".clone_into(&mut body.world),
         ("pin", Some(pin)) => "elsewhere".clone_into(&mut pin.world),
@@ -109,25 +112,17 @@ fn forge(store: &HostStore, commit: u64, part: &str) -> Run<CellError> {
         }
         _ => return Err(format!("nothing to forge in {part}").into()),
     }
-    let bytes = norn_ir::canonical::canonical_json_of(&receipt.body)?;
-    receipt.hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
-    let mut journal = store.export_record(1)?.ok_or("no main export record")?;
-    journal.receipt = receipt.clone();
-    let seq = i64::try_from(commit)?;
-    let file = rusqlite::Connection::open(&path)?;
-    file.execute(
-        "UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2, world = ?3 WHERE commit_seq = ?4",
-        rusqlite::params![
-            String::from_utf8(bytes)?,
-            receipt.hash,
-            receipt.body.world,
-            seq
-        ],
-    )?;
-    file.execute(
-        "UPDATE _norn_export_journal SET record = ?1, hash = ?2 WHERE commit_seq = ?3",
-        rusqlite::params![String::from_utf8(journal.bytes()?)?, journal.hash()?, seq],
-    )?;
+    record.batch.world.clone_from(&body.world);
+    kept_entries::sealed(&mut record.receipt, &mut record.entries)?;
+    kept_entries::replace_record(&file, &record)?;
+    for mut next in later {
+        next.previous = record.hash()?;
+        let first = next.entries.first_mut().ok_or("a later event")?;
+        first.prev_hash.clone_from(&record.receipt.body.ledger_head);
+        kept_entries::sealed(&mut next.receipt, &mut next.entries)?;
+        kept_entries::replace_record(&file, &next)?;
+        record = next;
+    }
     drop(file);
     let refusal = copy
         .read()
@@ -185,8 +180,57 @@ fn adopts_only_its_own_starting_point(store: &HostStore) -> Run<()> {
     Ok(())
 }
 
-fn adopts_the_copied_head(store: &HostStore, head: &LedgerHead) -> Run<()> {
+fn adopted_copy(
+    store: &HostStore,
+    damage: impl FnOnce(&NativeEngine) -> Result<(), CellError>,
+) -> Run<Result<ForkPin, CellError>> {
     let dir = tempfile::tempdir()?;
+    let path = dir.path().join("copy.sqlite");
+    store.backup_to_file(&path)?;
+    let engine = NativeEngine::open(&path, StoreOptions::default())?;
+    damage(&engine)?;
+    Ok(adopt_hosted_fork(&engine, "hosted"))
+}
+
+fn refuses_another_end(part: &str, adopted: &Result<ForkPin, CellError>) {
+    assert!(
+        matches!(adopted, Err(CellError::LedgerCorrupt { reason, .. }) if reason == "the fork copy's ledger does not end at its newest receipt"),
+        "{part}: {adopted:?}"
+    );
+}
+
+fn adopts_the_copied_head(store: &HostStore, head: &LedgerHead) -> Run<()> {
+    for (part, damage) in [
+        (
+            "added",
+            r#"INSERT INTO "_norn_ledger" ("seq","commit_seq","world") SELECT "seq"+1,"commit_seq"+1,"world" FROM "_norn_ledger" ORDER BY "seq" DESC LIMIT 1"#,
+        ),
+        (
+            "missing",
+            r#"DELETE FROM "_norn_ledger" WHERE "seq"=(SELECT MAX("seq") FROM "_norn_ledger")"#,
+        ),
+    ] {
+        refuses_another_end(
+            part,
+            &adopted_copy(store, |engine| engine.execute_batch(damage))?,
+        );
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("quiet.sqlite");
+    store.backup_to_file(&path)?;
+    let mut quiet = cell(HostStore::open(&path, model()?, StoreOptions::default())?)?;
+    quiet.commit(CellCommit::empty())?;
+    let quiet_head = quiet.owner().verified_head()?;
+    assert_eq!(quiet_head.commits, head.commits.saturating_add(1));
+    assert_eq!((quiet_head.seq, &quiet_head.hash), (head.seq, &head.hash));
+    assert_eq!(adopted_copy(quiet.owner(), |_| Ok(()))??.base, quiet_head);
+    let transplanted = adopted_copy(quiet.owner(), |engine| {
+        kept_entries::replace(engine, quiet_head.commits, |kept| {
+            kept.receipt.body.ledger_head = "a".repeat(64);
+            kept_entries::sealed(&mut kept.receipt, &mut kept.entries).expect("sealed");
+        })
+    })?;
+    refuses_another_end("transplanted", &transplanted);
     let path = dir.path().join("hosted.sqlite");
     store.backup_to_file(&path)?;
     let engine = NativeEngine::open(&path, StoreOptions::default())?;

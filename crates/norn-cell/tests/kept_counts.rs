@@ -5,12 +5,13 @@
 )]
 
 use crate::codec::canonical_json_and_hash;
-use crate::compression::decode_payload;
 use crate::hegel_support::{TestCase, assert_hegel, draw};
 use crate::kept_count::KeptGroups;
 use crate::read::{CurrentRecord, HEADER_COLUMNS, HostReader};
 use crate::record_proof::{Checked, Place, Receipted, take_turn};
-use crate::saved_versions::{TABLE as FACT_VALUES, older_hashes, older_records};
+use crate::saved_versions::{
+    self, TABLE as FACT_VALUES, at_version, joined, older_hashes, older_records,
+};
 use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION, MARKING_SNAPSHOT, VERSIONS};
 use crate::test_door::{
     BatchBudgets, RECORD_READ_EVIDENCE_BYTES, with_batch_budgets_charged, with_failed_fill,
@@ -43,6 +44,11 @@ use norn_projections::sqlite_ddl::{ID_COLUMN, quote_identifier};
 use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, install_input, put_row, writes_batch};
+
+#[path = "damaged_history.rs"]
+mod damaged_history;
+#[path = "older_layout.rs"]
+mod older_layout;
 
 pub(super) type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -515,10 +521,10 @@ impl Desk {
             r#"SELECT v.version, {} FROM "{VERSIONS}" AS v
             LEFT JOIN "{MARKING_SNAPSHOT}" AS s ON s.world = v.world
                 AND s.object_type = ?2 AND s.id = v.id AND s.is_current = 1
-            LEFT JOIN "{FACT_VALUES}" AS fv ON fv.world = v.world
-                AND fv.root_type = v.root_type AND fv.id = v.id AND fv.version = v.version
+            {}
             WHERE v.world = ?1 AND v.root_type = ?3 AND v.id = ?4 AND v.version > 0"#,
-            HEADER_COLUMNS.join(", ")
+            HEADER_COLUMNS.join(", "),
+            joined(["v.world", "v.root_type", "v.id", "v.version"])
         );
         let mut found = Vec::new();
         for record in records {
@@ -1374,16 +1380,34 @@ fn reported(error: CellError) -> Outcome<usize> {
         .parse()?)
 }
 
-fn without_values(engine: &NativeEngine, key: &SqlValue) -> Outcome<(String, String)> {
-    let last = format!(
-        r#"SELECT snapshot FROM "{FACT_VALUES}" WHERE id = ?1 ORDER BY version DESC LIMIT 1"#
-    );
-    let rows = engine.query(&last, std::slice::from_ref(key))?;
-    let stored = rows.first().and_then(|row| row.first());
-    let stored = decode_payload(engine, stored.ok_or("a snapshot")?)?;
-    let mut snapshot = serde_json::from_str::<Json>(&stored)?;
+fn last_snapshot(desk: &mut Desk, record: usize) -> Outcome<Json> {
+    let (root, id) = (Desk::kind(record).to_owned(), desk.id(record));
+    let reader = desk.store()?.read();
+    let version = i64::try_from(reader.version(MAIN_WORLD, &root, &id)?)?;
+    let saved = reader
+        .conn
+        .query_optional(
+            &at_version(),
+            &[
+                MAIN_WORLD.into(),
+                reader.root_type(&root)?.into(),
+                id.as_str().into(),
+                version.into(),
+            ],
+            |row| reader.saved_version(row),
+        )?
+        .ok_or("a snapshot")?;
+    Ok(serde_json::to_value(&*saved.snapshot)?)
+}
+
+fn whole(snapshot: &Json) -> SqlValue {
+    SqlValue::from(json!({ "whole": snapshot }).to_string())
+}
+
+fn without_values(mut snapshot: Json) -> Outcome<(SqlValue, String)> {
     *snapshot.get_mut("values").ok_or("values")? = Json::Null;
-    Ok(canonical_json_and_hash(&snapshot)?)
+    let (_, hash) = canonical_json_and_hash(&snapshot)?;
+    Ok((whole(&snapshot), hash))
 }
 
 fn lost_rows_are_reported(tc: &TestCase) -> Outcome<()> {
@@ -1410,11 +1434,11 @@ fn lost_rows_are_reported(tc: &TestCase) -> Outcome<()> {
     let other = NativeEngine::open(&desk.path, Desk::options())?;
     other.execute_batch("PRAGMA foreign_keys = OFF")?;
     let as_deleted = format!(
-        r#"UPDATE "{FACT_VALUES}" SET snapshot = (
-            SELECT snapshot FROM "{FACT_VALUES}" WHERE id = ?2 ORDER BY version DESC LIMIT 1)
-        WHERE id = ?1"#
+        r#"UPDATE "{FACT_VALUES}" SET place = NULL, rest = ?2 WHERE subject IN (SELECT subject FROM "{VERSIONS}" WHERE id = ?1)"#
     );
-    let rewrite = format!(r#"UPDATE "{FACT_VALUES}" SET snapshot = ?2, hash = ?3 WHERE id = ?1"#);
+    let rewrite = format!(
+        r#"UPDATE "{FACT_VALUES}" SET place = NULL, rest = ?2, hash = ?3 WHERE subject IN (SELECT subject FROM "{VERSIONS}" WHERE id = ?1)"#
+    );
     for record in &lost {
         let key = SqlValue::from(desk.id(**record));
         other.execute(
@@ -1423,11 +1447,12 @@ fn lost_rows_are_reported(tc: &TestCase) -> Outcome<()> {
         )?;
         match (draw(tc, 0..3_u8), deleted.first()) {
             (0, Some(deleted)) => {
-                other.execute(&as_deleted, &[key, SqlValue::from(desk.id(*deleted))])?;
+                let snapshot = last_snapshot(&mut desk, *deleted)?;
+                other.execute(&as_deleted, &[key, whole(&snapshot)])?;
             }
             (1, _) => {
-                let (snapshot, hash) = without_values(&other, &key)?;
-                other.execute(&rewrite, &[key, snapshot.into(), hash.into()])?;
+                let (rest, hash) = without_values(last_snapshot(&mut desk, **record)?)?;
+                other.execute(&rewrite, &[key, rest, hash.into()])?;
             }
             _ => {}
         }
@@ -1435,12 +1460,10 @@ fn lost_rows_are_reported(tc: &TestCase) -> Outcome<()> {
     for record in deleted.iter().filter(|_| draw(tc, 0..2_u8) == 0) {
         let id = desk.id(*record);
         let older = id.replace('\u{e9}', "e\u{301}");
-        for table in [VERSIONS, FACT_VALUES] {
-            other.execute(
-                &format!(r#"UPDATE "{table}" SET id = ?2 WHERE id = ?1"#),
-                &[id.as_str().into(), older.as_str().into()],
-            )?;
-        }
+        other.execute(
+            &format!(r#"UPDATE "{VERSIONS}" SET id = ?2 WHERE id = ?1"#),
+            &[id.as_str().into(), older.as_str().into()],
+        )?;
     }
     let now = desk.clock;
     let store = desk.store()?;
@@ -1528,8 +1551,7 @@ fn every_record_from_before_an_install_is_checked_against_its_receipt() {
 fn every_older_record(other: &NativeEngine, root: &str) -> Outcome<Vec<Vec<SqlValue>>> {
     let sql = format!(
         r#"SELECT v.id, fv.hash, fv.commit_seq FROM "{VERSIONS}" AS v
-        JOIN "{FACT_VALUES}" AS fv ON fv.world = v.world AND fv.root_type = v.root_type
-            AND fv.id = v.id AND fv.version = v.version
+        JOIN "{FACT_VALUES}" AS fv ON fv.subject = v.subject AND fv.version = v.version
         WHERE v.world = ?1 AND v.root_type = ?2 AND fv.commit_seq < (
             SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
             JOIN "{DEFINITION_VERSION}" AS d ON d.version = a.version WHERE a.id = 1)
@@ -1591,19 +1613,61 @@ fn plan(other: &NativeEngine, sql: &str, asked: &[SqlValue]) -> Outcome<Vec<Stri
 fn each_fact_is_found_by_its_own_key(other: &NativeEngine, root: &str) -> Outcome<()> {
     let [world, root, start] = [MAIN_WORLD, root, ""].map(SqlValue::from);
     let search = [world.clone(), root.clone(), start, SqlValue::Integer(64)];
-    let index = format!("COVERING INDEX {FACT_VALUES}/key_frontier (world=? AND id=?)");
+    let index = format!("INDEX {FACT_VALUES}/version (subject=? AND version=?)");
     assert_eq!(
         plan(other, &older_records(), &search)?,
         [format!("SEARCH f USING {index}")]
-    );
-    let index = format!(
-        "INDEX sqlite_autoindex_{FACT_VALUES}_1 (world=? AND root_type=? AND id=? AND version=?)"
     );
     let asked = SqlValue::from(r#"[["r0001",1,1],["r0002",1,1]]"#);
     assert_eq!(
         plan(other, &older_hashes(), &[world, root, asked])?,
         [format!("SEARCH f USING {index}")]
     );
+    Ok(())
+}
+
+fn no_question_reads_every_saved_version(other: &NativeEngine) -> Outcome<()> {
+    let questions = [
+        at_version(),
+        saved_versions::at_version_in_any_root(),
+        saved_versions::of_commit(),
+        saved_versions::of_commit_in_any_root(),
+        saved_versions::charged_through(),
+        saved_versions::charged_through_in_any_root(),
+        saved_versions::marking_state(),
+        saved_versions::commitments(),
+        saved_versions::any_of_type(),
+        saved_versions::worlds(),
+        saved_versions::after(),
+        saved_versions::changed_since(8),
+        saved_versions::any_rewritten_since(),
+    ];
+    for sql in questions {
+        let asked = (1..=9)
+            .take_while(|number| sql.contains(&format!("?{number}")))
+            .map(|_number| SqlValue::Null)
+            .collect::<Vec<_>>();
+        for row in other.query(&format!("EXPLAIN QUERY PLAN {sql}"), &asked)? {
+            let Some(SqlValue::Text(step)) = row.last() else {
+                return Err("a step".into());
+            };
+            let reads_all = step.starts_with("SCAN") && !step.starts_with("SCAN held");
+            assert!(!reads_all, "{step}: {sql}");
+        }
+    }
+    let page = saved_versions::after();
+    let asked = [MAIN_WORLD, PAPER].map(SqlValue::from);
+    let asked = asked.into_iter().chain([1, 1, 1, 8].map(SqlValue::Integer));
+    let steps = other.query(
+        &format!("EXPLAIN QUERY PLAN {page}"),
+        &asked.collect::<Vec<_>>(),
+    )?;
+    let index =
+        format!("SEARCH r USING INDEX {FACT_VALUES}/root (root=? AND (commit_seq,subject)>(?,?))");
+    let found = steps
+        .iter()
+        .any(|row| row.last() == Some(&SqlValue::from(index.as_str())));
+    assert!(found, "{steps:?}");
     Ok(())
 }
 
@@ -1614,8 +1678,9 @@ fn a_record_without_a_hash_stays_in_the_answer(
     start: &str,
 ) -> Outcome<()> {
     let sql = format!(
-        r#"SELECT id, hash, version, commit_seq FROM "{FACT_VALUES}"
-        WHERE world = ?1 AND root_type = ?2 ORDER BY id < ?3, id, version LIMIT 1"#
+        r#"SELECT v.id, r.hash, r.version, r.commit_seq FROM "{FACT_VALUES}" AS r
+        JOIN "{VERSIONS}" AS v ON v.subject = r.subject
+        WHERE v.world = ?1 AND v.root_type = ?2 ORDER BY v.id < ?3, v.id, r.version LIMIT 1"#
     );
     let rows = other.query(&sql, &[MAIN_WORLD, root, start].map(SqlValue::from))?;
     let Some(
@@ -1682,14 +1747,14 @@ fn older_records_are_those_of_a_full_query(tc: &TestCase) -> Outcome<()> {
     }
     let other = NativeEngine::open(&desk.path, Desk::options())?;
     let remove = format!(
-        r#"DELETE FROM "{FACT_VALUES}" WHERE id = ?1 AND version = (
+        r#"DELETE FROM "{FACT_VALUES}" WHERE subject IN (SELECT subject FROM "{VERSIONS}" WHERE id = ?1) AND version = (
             SELECT MAX(version) FROM "{VERSIONS}" WHERE id = ?1)"#
     );
     let shift = format!(
         r#"UPDATE "{FACT_VALUES}" SET commit_seq = ?3 + (
             SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
             JOIN "{DEFINITION_VERSION}" AS d ON d.version = a.version WHERE a.id = 1)
-        WHERE id = ?1 AND version = ?2"#
+        WHERE subject IN (SELECT subject FROM "{VERSIONS}" WHERE id = ?1) AND version = ?2"#
     );
     for _ in 0..draw(tc, 0..40_usize) {
         let key = SqlValue::from(desk.id(draw(tc, 0..RECORDS)));
@@ -1701,6 +1766,7 @@ fn older_records_are_those_of_a_full_query(tc: &TestCase) -> Outcome<()> {
             other.execute(&shift, &[key, version, distance])?;
         }
     }
+    no_question_reads_every_saved_version(&other)?;
     let accents = desk.accents;
     let reader = desk.store()?.read();
     for root in [PAPER, SOURCE] {
@@ -2075,7 +2141,14 @@ struct Damage {
 
 impl Damage {
     fn done(desk: &mut Desk, record: usize, kind: u8) -> Outcome<Self> {
-        let facts = |column: &str| [FACT_VALUES, column, "id"].map(quote_identifier);
+        let facts = |column: &str| {
+            let [table, column, key] = [FACT_VALUES, column, "subject"].map(quote_identifier);
+            [
+                table,
+                column,
+                format!(r#"(SELECT id FROM "{VERSIONS}" WHERE subject = "{FACT_VALUES}".{key})"#),
+            ]
+        };
         let [table, column, key] = match kind {
             0 => paper_body(desk)?,
             1 => facts("hash"),
