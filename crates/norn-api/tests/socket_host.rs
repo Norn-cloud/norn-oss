@@ -358,6 +358,40 @@ fn requests_that_never_arrive_take_no_place(tc: hegel::TestCase) {
     });
 }
 
+#[hegel::test(crate::hegel_cases(2))]
+fn large_requests_never_wait_for_each_other(tc: hegel::TestCase) {
+    const LARGEST: usize = 8 * 1_024 * 1_024;
+    let many = tc.draw(crate::ints(9_usize, 11));
+    let first = 64 * 1_024 * 1_024 / many;
+    let body = vec![b'a'; LARGEST];
+    hosting((many + 8, 2), |place| {
+        let begun = Instant::now();
+        let all_began = std::sync::Barrier::new(many);
+        let upload = || {
+            let mut stream = TcpStream::connect(place).unwrap();
+            let timeout = Some(Duration::from_secs(10));
+            stream.set_read_timeout(timeout).unwrap();
+            stream.set_write_timeout(timeout).unwrap();
+            let head = format!(
+                "POST /v1/cell/definitions:plan HTTP/1.1\r\ncontent-length: {LARGEST}\r\n\r\n"
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            let began = stream.write_all(&body[..first]);
+            all_began.wait();
+            let sent = began.and_then(|()| stream.write_all(&body[first..]));
+            let mut status = [0; 12];
+            sent.is_ok() && stream.read_exact(&mut status).is_ok() && &status == b"HTTP/1.1 200"
+        };
+        let finished = std::thread::scope(|scope| {
+            let uploads: Vec<_> = (0..many).map(|_| scope.spawn(upload)).collect();
+            let finished = uploads.into_iter().map(|upload| upload.join().unwrap());
+            finished.filter(|finished| *finished).count()
+        });
+        assert!(finished > 0);
+        assert!(begun.elapsed() < Duration::from_secs(10));
+    });
+}
+
 #[hegel::test(crate::hegel_cases(5))]
 fn a_flood_of_pings_leaves_room_for_others(tc: hegel::TestCase) {
     let length = tc.draw(crate::ints(0_usize, 125));

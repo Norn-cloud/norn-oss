@@ -365,6 +365,7 @@ pub(super) fn serve_listener(
 
 fn answer_job(job: Job, ctx: &ConnectionCtx<'_>) {
     if Instant::now() >= job.expires {
+        job.turn_away();
         return;
     }
     if matches!(ctx.clock, HostClock::Live)

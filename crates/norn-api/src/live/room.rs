@@ -540,8 +540,8 @@ impl<O: Outlet + 'static> LiveRoom<O> {
         (clock, pulses): (&dyn Fn() -> Moment, u64),
         until: u64,
     ) -> Step {
-        let mut step = self.serve(seat, cell, (clock, pulses));
         let mut told = clock().ms;
+        let mut step = self.serve(seat, cell, (clock, pulses));
         for _ in 1..IN_A_ROW {
             let now = clock().ms;
             if step != Step::Again || now >= until {

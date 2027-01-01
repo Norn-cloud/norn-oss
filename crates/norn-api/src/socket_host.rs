@@ -64,6 +64,10 @@ impl Job {
         self.asks_live
     }
 
+    pub fn turn_away(self) {
+        self.answer(Reply::Answer(busy()));
+    }
+
     pub fn answer(self, reply: Reply) {
         let act = match &reply {
             Reply::Answer(response) => Act::Answered {
@@ -182,12 +186,13 @@ impl<F: Floor> Host<F> {
         if more == 0 {
             return Ok(());
         }
-        let new = Arc::clone(&self.arriving).acquire_many_owned(more);
-        let new = timeout_at(expires, new).await;
-        let new = new.map_err(|_late| busy())?.map_err(|_closed| busy())?;
-        match room {
-            Some(room) => room.merge(new),
-            None => *room = Some(new),
+        let arriving = Arc::clone(&self.arriving);
+        if let Some(room) = room {
+            let new = arriving.try_acquire_many_owned(more);
+            room.merge(new.map_err(|_full| busy())?);
+        } else {
+            let new = timeout_at(expires, arriving.acquire_many_owned(more)).await;
+            *room = Some(new.map_err(|_late| busy())?.map_err(|_closed| busy())?);
         }
         Ok(())
     }
