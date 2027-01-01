@@ -878,11 +878,17 @@ def check_controls(controls, units):
                  "secret_value_independent_when_non_value_masked"}
             <= projection["theorem_statements"].keys(), "missing field masking or release theorem")
     replay = units["crates/norn-kernel/src/action_commit/v2_replay_core.rs"]
-    require({"claim_delta_bound", "same_call_identity", "decide_v2_replay", "same_authorized_call",
+    require({"claim_delta_bound", "same_call_identity", "same_named_call", "same_generated_call",
+             "classify_replay_slot", "decide_v2_replay", "same_authorized_call",
              "reusable_source_version", "check_publication_sources"}
             <= replay["executable_contracts"].keys()
             and {"unbound_delta_always_refuses", "fresh_iff_bound_and_empty_slot",
                  "replayed_binds_same_delta_and_identity", "different_identity_refuses_replay",
+                 "only_a_never_used_slot_is_fresh", "a_deleted_record_still_takes_its_slot",
+                 "a_named_call_gets_exactly_the_record_it_repeats",
+                 "a_generated_call_gets_exactly_the_record_it_repeats",
+                 "repeating_a_named_call_is_an_equivalence",
+                 "only_the_generated_form_reads_the_effect_kind",
                  "publication_requires_every_current_source", "published_request_replays_its_record"}
             <= replay["theorem_statements"].keys(), "unbound V2 replay decision")
     counter = units[COUNTER]

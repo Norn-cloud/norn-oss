@@ -23,10 +23,7 @@ use crate::decision_commit::TypeCatalog;
 use crate::naming_series::type_series;
 use crate::refusal::RefusalCategory;
 
-use super::super::series::{
-    V2SeriesAllocation, allocate_v2_candidate, authorize_v2_generated_replay,
-    recorded_v2_generated_call,
-};
+use super::super::series::{V2SeriesAllocation, allocate_v2_candidate};
 use super::super::types::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallAttribution,
     ActionCallRecord, ActionDenial, ActionReadAuthzRequest, ActionRefusal, ClaimBinding,
@@ -35,6 +32,9 @@ use super::super::v2_claims::{ClaimRead, ClaimSnapshotState, bind_claims, claim_
 use super::super::v2_commit::V2Stop;
 use super::super::v2_labels::{
     ClearanceStage, HostSnapshot, LabelRefusal, check_link_edge_visible, instantiate, occurrences,
+};
+use super::resolve::{
+    Attempt, Caller, GeneratedSlot, PendingRepeat, VacantSlot, resolve_generated,
 };
 use super::rules::{
     ActionDecl, LinkLog, Rule, V2Policy, View, admit, evaluate_pure, liveness_path,
@@ -285,29 +285,31 @@ fn bind<H: CellHost + ?Sized>(
     Ok((bound, deferred))
 }
 
-pub(super) enum SeriesBind<X> {
-    Replayed(Box<ActionCallRecord>),
+pub(super) enum Opened<'id> {
+    Unread(Attempt<'id>),
+    Vacant(VacantSlot<'id>),
+}
+
+pub(super) enum SeriesBind<'a, 'id, X> {
+    Repeat(PendingRepeat<'a>),
     Bound {
         bound: Vec<Bound>,
         deferred: Option<Refused<X>>,
         allocations: Vec<V2SeriesAllocation>,
-        recorded: Option<FactState>,
+        opened: Opened<'id>,
     },
 }
 
-pub(super) fn bind_attempt<H: CellHost + ?Sized>(
+pub(super) fn bind_attempt<'a, 'id, H: CellHost + ?Sized>(
+    attempt: Attempt<'id>,
     host: &H,
     catalog: &TypeCatalog<'_>,
     has_series: bool,
-    (call, authorizer, gate): (&ActionCall<'_>, &dyn ActionAuthorizer, &Gate<'_>),
-    (decl, ids, inputs): (
-        &ActionDecl,
-        &BTreeMap<String, String>,
-        &BTreeMap<String, Value>,
-    ),
-    (record_key, today): (&FactKey, Date),
+    (caller, gate): (Caller<'a>, &'a Gate<'a>),
+    (ids, inputs, today): (&BTreeMap<String, String>, &BTreeMap<String, Value>, Date),
     (log, clearance): (&LinkLog, Clearance<'_>),
-) -> Result<SeriesBind<H::Error>, Refused<H::Error>> {
+) -> Result<SeriesBind<'a, 'id, H::Error>, Refused<H::Error>> {
+    let decl = caller.decl;
     if let Some(binding) = decl.contract.bindings.iter().find(|binding| {
         binding.mode == BindingMode::Produce
             && ids
@@ -318,11 +320,12 @@ pub(super) fn bind_attempt<H: CellHost + ?Sized>(
     }
     if has_series {
         bind_with_series(
+            attempt,
             host,
             catalog,
-            (call, authorizer, gate),
+            (caller, gate),
             (decl, ids, inputs),
-            (record_key, today),
+            today,
             (log, clearance),
         )
     } else {
@@ -331,7 +334,7 @@ pub(super) fn bind_attempt<H: CellHost + ?Sized>(
             bound,
             deferred,
             allocations: Vec::new(),
-            recorded: None,
+            opened: Opened::Unread(attempt),
         })
     }
 }
@@ -498,18 +501,19 @@ pub(super) fn record<X>(
     })
 }
 
-fn bind_with_series<H: CellHost + ?Sized>(
+fn bind_with_series<'a, 'id, H: CellHost + ?Sized>(
+    attempt: Attempt<'id>,
     host: &H,
     catalog: &TypeCatalog<'_>,
-    (call, authorizer, gate): (&ActionCall<'_>, &dyn ActionAuthorizer, &Gate<'_>),
+    (caller, gate): (Caller<'a>, &'a Gate<'a>),
     (decl, ids, inputs): (
         &ActionDecl,
         &BTreeMap<String, String>,
         &BTreeMap<String, Value>,
     ),
-    (record_key, today): (&FactKey, Date),
+    today: Date,
     (log, clearance): (&LinkLog, Clearance<'_>),
-) -> Result<SeriesBind<H::Error>, Refused<H::Error>> {
+) -> Result<SeriesBind<'a, 'id, H::Error>, Refused<H::Error>> {
     if let Some(extra) = ids
         .keys()
         .find(|name| !decl.contract.bindings.iter().any(|b| &b.name == *name))
@@ -550,29 +554,32 @@ fn bind_with_series<H: CellHost + ?Sized>(
         .bindings
         .get(trigger_index)
         .ok_or_else(|| invalid("$ids"))?;
-    let fixed_trigger = slots
-        .get(trigger_index)
-        .and_then(Option::as_ref)
-        .map(|row| &row.key);
     if trigger_binding.mode == BindingMode::Produce {
+        let fixed_trigger = slots
+            .get(trigger_index)
+            .and_then(Option::as_ref)
+            .map(|row| &row.key);
         let unnamed = || {
             let name = trigger_binding.object_type.as_str();
             FactKey::new(name, name)
         };
         gate.admit_creator(&fixed_trigger.cloned().unwrap_or_else(unnamed))?;
     }
-    let recorded = host.load(record_key).map_err(super::super::host_failure)?;
-    if let Some(existing) =
-        recorded_v2_generated_call(&recorded, call, &trigger_binding.object_type, fixed_trigger)?
-    {
-        gate.admit_created(slots.iter().flatten())?;
-        authorize_v2_generated_replay(host, call, authorizer, &existing)?;
-        return Ok(SeriesBind::Replayed(Box::new(existing)));
-    }
+    let (vacant, mut slots) = match resolve_generated(
+        attempt,
+        host,
+        caller,
+        gate,
+        (&trigger_binding.object_type, trigger_index),
+        slots,
+    )? {
+        GeneratedSlot::Vacant(vacant, slots) => (vacant, slots),
+        GeneratedSlot::Repeat(repeat) => return Ok(SeriesBind::Repeat(repeat)),
+    };
     let allocations = allocate_series_slots(
         host,
         catalog,
-        (call, decl, &series_indices, inputs),
+        (caller.call, decl, &series_indices, inputs),
         &mut slots,
         (clearance, log, today),
     )?;
@@ -581,7 +588,7 @@ fn bind_with_series<H: CellHost + ?Sized>(
         bound,
         deferred,
         allocations,
-        recorded: Some(recorded),
+        opened: Opened::Vacant(vacant),
     })
 }
 

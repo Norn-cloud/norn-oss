@@ -3,18 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::{ObjectTypeName, PropertyId, RuntimeValue};
 
 use crate::cell_host::{
-    CellHost, CommitError, FactExpectation, FactKey, FactState, FactVersion, FactWrite, JsonObject,
-    LinkKey,
+    CellHost, FactExpectation, FactKey, FactVersion, FactWrite, JsonObject, LinkKey,
 };
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::naming_series::{SeriesCandidate, prepare_candidate, scope_from_values, type_series};
-use crate::replay_decision::{GeneratedTarget, Recorded, ReplayDecision, decide_generated_replay};
 
-use super::types::{
-    ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord, ActionDenial,
-    ActionOutcome, ActionRefusal, trace_identity,
-};
-use super::{host_failure, recorded_call};
+use super::types::ActionRefusal;
 
 pub(super) const MAX_NAMING_SERIES_RETRIES: usize = 128;
 
@@ -100,58 +94,6 @@ pub(super) fn allocate_v2_candidate<H: CellHost + ?Sized>(
         scope_label: norn_ir::v2::label::LabelSet::default(),
         scope_paths: Vec::new(),
     })
-}
-
-pub(super) fn recorded_v2_generated_call<X>(
-    recorded: &FactState,
-    call: &ActionCall<'_>,
-    trigger_type: &ObjectTypeName,
-    fixed_trigger: Option<&FactKey>,
-) -> Result<Option<ActionCallRecord>, ActionRefusal<X>> {
-    let stored = recorded_call(recorded);
-    let candidate = match &stored {
-        Recorded::Empty => Recorded::Empty,
-        Recorded::Unreadable => Recorded::Unreadable,
-        Recorded::Record(record) => {
-            Recorded::Record((record, record.generated_call(), record.input == call.input))
-        }
-    };
-    let target = GeneratedTarget {
-        action: &call.action.action_id,
-        trigger_type: trigger_type.as_str(),
-        fixed_trigger: fixed_trigger.map(|key| (key.object_type.as_str(), key.key.as_str())),
-        actor: &call.actor,
-        trace: trace_identity(call.trace.as_ref()),
-    };
-    match decide_generated_replay(candidate, &target) {
-        ReplayDecision::Fresh => Ok(None),
-        ReplayDecision::Replay(record) => Ok(Some(record.clone())),
-        ReplayDecision::Conflict => Err(ActionRefusal::IdempotencyConflict {
-            key: call.idempotency_key.clone(),
-        }),
-    }
-}
-
-pub(super) fn authorize_v2_generated_replay<H: CellHost + ?Sized>(
-    host: &H,
-    call: &ActionCall<'_>,
-    authorizer: &dyn ActionAuthorizer,
-    record: &ActionCallRecord,
-) -> Result<(), ActionRefusal<H::Error>> {
-    let state = host.load(&record.object).map_err(host_failure)?;
-    authorizer
-        .authorize(&ActionAuthzRequest {
-            action: call.action,
-            scope: &call.scope,
-            actor: &call.actor,
-            input: &call.input,
-            target: &record.object,
-            target_values: state.values.as_ref(),
-        })
-        .map_err(|denial| match denial {
-            ActionDenial::Invisible => ActionRefusal::TargetNotFound,
-            ActionDenial::Forbidden { reason } => ActionRefusal::PermissionDenied { reason },
-        })
 }
 
 pub(super) fn summarize_v2_series(
@@ -254,50 +196,4 @@ pub(super) fn stage_v2_series_commit(
         skipped_reads.extend(candidate.skipped_reads);
     }
     (skipped_reads, conflict_keys, targets)
-}
-
-pub(super) enum V2CommitRetry {
-    Replayed(Box<ActionCallRecord>),
-    Retry,
-    Refuse,
-}
-
-pub(super) fn classify_v2_commit_error<H: CellHost + ?Sized>(
-    host: &H,
-    call: &ActionCall<'_>,
-    authorizer: &dyn ActionAuthorizer,
-    (record_key, record): (&FactKey, &ActionCallRecord),
-    (has_series, trigger_type, fixed_trigger, series_conflict_keys): (
-        bool,
-        &ObjectTypeName,
-        Option<&FactKey>,
-        &BTreeSet<FactKey>,
-    ),
-    error: &CommitError<H::Error>,
-) -> Result<V2CommitRetry, ActionRefusal<H::Error>> {
-    if matches!(
-        error,
-        CommitError::Conflict { .. } | CommitError::NotPending { .. }
-    ) {
-        let raced = host.load(record_key).map_err(host_failure)?;
-        if has_series {
-            if let Some(existing) =
-                recorded_v2_generated_call(&raced, call, trigger_type, fixed_trigger)?
-            {
-                authorize_v2_generated_replay(host, call, authorizer, &existing)?;
-                return Ok(V2CommitRetry::Replayed(Box::new(existing)));
-            }
-            if matches!(
-                error,
-                CommitError::Conflict { key, .. } if series_conflict_keys.contains(key)
-            ) {
-                return Ok(V2CommitRetry::Retry);
-            }
-        } else if let Some(ActionOutcome::Replayed { record }) =
-            super::replay(&raced, record, None, &call.idempotency_key)?
-        {
-            return Ok(V2CommitRetry::Replayed(Box::new(record)));
-        }
-    }
-    Ok(V2CommitRetry::Refuse)
 }

@@ -9,7 +9,7 @@ mod history_selection;
 #[path = "../../crates/norn-kernel/src/action_commit/v2_replay_core.rs"]
 mod replay;
 
-use commit_versions::compare_version;
+use commit_versions::{compare_version, observation};
 use counter_identity::{
     Level, ParentCompatibility, TypeParent, canonical_fact, catalog_lookup, catalog_path,
     check_parent_compatibility, complete, defined_in, entry_matches, has_catalog_path, has_name,
@@ -491,5 +491,112 @@ verus! {
             j += 1;
         }
         true
+    }
+
+    struct Slot<R> {
+        version: u64,
+        live: Option<R>,
+        open: Map<int, u64>,
+        published: Seq<R>,
+    }
+
+    enum Move<R> {
+        Resolve(int),
+        Publish(int, R),
+        Delete,
+    }
+
+    spec fn fresh_slot<R>() -> Slot<R> {
+        Slot { version: 0, live: None, open: Map::empty(), published: Seq::empty() }
+    }
+
+    spec fn resolves_fresh<R>(slot: Slot<R>) -> bool
+    {
+        slot.version == 0 && slot.live.is_none()
+    }
+
+    spec fn next<R>(slot: Slot<R>, step: Move<R>) -> Slot<R>
+    {
+        match step {
+            Move::Resolve(attempt) => if resolves_fresh(slot) {
+                Slot { open: slot.open.insert(attempt, slot.version), ..slot }
+            } else {
+                Slot { open: slot.open.remove(attempt), ..slot }
+            },
+            Move::Publish(attempt, record) => if slot.open.dom().contains(attempt)
+                && slot.version < u64::MAX
+                && observation((), slot.open[attempt], Ok::<u64, ()>(slot.version), Ok(None))
+            {
+                Slot {
+                    version: (slot.version + 1) as u64,
+                    live: Some(record),
+                    open: slot.open.remove(attempt),
+                    published: slot.published.push(record),
+                }
+            } else {
+                slot
+            },
+            Move::Delete => if slot.live.is_some() && slot.version < u64::MAX {
+                Slot { version: (slot.version + 1) as u64, live: None, ..slot }
+            } else {
+                slot
+            },
+        }
+    }
+
+    spec fn run<R>(slot: Slot<R>, steps: Seq<Move<R>>) -> Slot<R>
+        decreases steps.len(),
+    {
+        if steps.len() == 0 {
+            slot
+        } else {
+            next(run(slot, steps.drop_last()), steps.last())
+        }
+    }
+
+    spec fn sound<R>(slot: Slot<R>) -> bool {
+        &&& (slot.version == 0 <==> slot.published.len() == 0)
+        &&& (slot.version == 0 ==> slot.live.is_none())
+        &&& slot.published.len() <= 1
+        &&& forall |attempt: int| #[trigger] slot.open.dom().contains(attempt)
+            ==> slot.open[attempt] == 0
+    }
+
+    #[verifier::verify]
+    proof fn a_step_keeps_the_slot_sound<R>(slot: Slot<R>, step: Move<R>)
+        requires sound(slot),
+        ensures
+            sound(next(slot, step)),
+            slot.published.len() == 1 ==> next(slot, step).published == slot.published,
+    {
+    }
+
+    #[verifier::verify]
+    proof fn a_slot_publishes_at_most_once<R>(steps: Seq<Move<R>>)
+        ensures
+            sound(run(fresh_slot::<R>(), steps)),
+            run(fresh_slot::<R>(), steps).published.len() <= 1,
+        decreases steps.len(),
+    {
+        if steps.len() > 0 {
+            a_slot_publishes_at_most_once(steps.drop_last());
+            a_step_keeps_the_slot_sound(run(fresh_slot::<R>(), steps.drop_last()), steps.last());
+        }
+    }
+
+    #[verifier::verify]
+    proof fn the_first_publication_is_never_replaced<R>(steps: Seq<Move<R>>, later: Seq<Move<R>>)
+        requires run(fresh_slot::<R>(), steps).published.len() == 1,
+        ensures run(run(fresh_slot::<R>(), steps), later).published
+            == run(fresh_slot::<R>(), steps).published,
+            sound(run(run(fresh_slot::<R>(), steps), later)),
+        decreases later.len(),
+    {
+        a_slot_publishes_at_most_once(steps);
+        if later.len() > 0 {
+            the_first_publication_is_never_replaced(steps, later.drop_last());
+            a_step_keeps_the_slot_sound(
+                run(run(fresh_slot::<R>(), steps), later.drop_last()), later.last());
+        }
     }
 }
