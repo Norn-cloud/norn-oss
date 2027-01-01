@@ -194,6 +194,147 @@
             "kind": "text"
           }
         }
+      ],
+      "invariants": [
+        {
+          "id": "active_cell_has_actor_id",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "active_cell_has_actor_id",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "cloud.CellInstance",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "status"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "active",
+                        "compensating",
+                        "deleted",
+                        "draining",
+                        "failed",
+                        "provisioning",
+                        "requested"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "enum",
+                        "value": "active"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "active"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "eq",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 6,
+                    "op": {
+                      "kind": "if",
+                      "cond": 2,
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 3,
+                            "op": {
+                              "kind": "read",
+                              "path": {
+                                "alias": "self",
+                                "property": "rivet_actor_id"
+                              }
+                            },
+                            "ty": {
+                              "inner": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              },
+                              "kind": "option"
+                            }
+                          },
+                          {
+                            "id": 4,
+                            "op": {
+                              "arg": 3,
+                              "fun": "is-some",
+                              "kind": "un"
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 4
+                      },
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 5,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": true
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 5
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 6
+              }
+            }
+          },
+          "message": "An active cell is always bound to the Rivet actor that hosts it."
+        }
       ]
     }
   },

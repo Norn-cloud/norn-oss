@@ -98,7 +98,81 @@
           }
         }
       ],
-      "role": "thing"
+      "role": "thing",
+      "invariants": [
+        {
+          "id": "tzdb_version_pinned",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "tzdb_version_pinned",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "time.Calendar",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "tzdb_version"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "2025b"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "enum",
+                        "value": "2025b"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "2025b"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "eq",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            }
+          },
+          "message": "Calendars must pin the exact supported IANA tzdb 2025b release (TIME-PIN-1)."
+        }
+      ]
     }
   },
   "provenance": {

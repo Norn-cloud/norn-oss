@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::{Map, Value, json};
 
+use crate::v2_ext::standing_laws::LawReach;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LawEnforcementStatus {
     Enforced,
@@ -145,6 +147,35 @@ pub fn classify_law_honesty_with_evidence(
     entries.sort();
     entries
 }
+
+#[must_use]
+pub fn standing_law_receipts(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Vec<LawReceiptEntry> {
+    crate::v2_ext::standing_laws::standing_laws(artifacts, base)
+        .into_iter()
+        .map(|law| {
+            let (enforcement, reason) = match law.reach {
+                LawReach::EverySave => (LawEnforcementStatus::Enforced, EVERY_SAVE.to_owned()),
+                LawReach::OverLinks => (LawEnforcementStatus::DeclaredOnly, OVER_LINKS.to_owned()),
+                LawReach::Nowhere(reason) => (LawEnforcementStatus::DeclaredOnly, reason),
+            };
+            LawReceiptEntry {
+                artifact_id: law.artifact_id,
+                law_id: law.law_id,
+                enforcement,
+                proof: LawProofStatus::Unknown,
+                evidence_digest: None,
+                reason: Some(reason),
+            }
+        })
+        .collect()
+}
+
+const EVERY_SAVE: &str =
+    "it names a rule of its own type, which every save of such a record applies; not proved";
+const OVER_LINKS: &str = "it reads linked records, so no save applies it";
 
 pub(crate) const V2_ENFORCED: &str = "v2 core program admitted by norn-core; runtime-enforced over the post-state of every v2 action commit writing its object, not proved";
 pub(crate) const V2_UNREACHED: &str = "v2 core program admitted by norn-core, but it is not an entity law with a trigger-object slice, so no v2 commit evaluates it";

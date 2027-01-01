@@ -120,7 +120,385 @@
           }
         }
       ],
-      "role": "happening"
+      "role": "happening",
+      "invariants": [
+        {
+          "id": "denominator_non_zero",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "denominator_non_zero",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "bi.MetricSlice",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "denominator"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 0
+                      }
+                    },
+                    "ty": {
+                      "hi": 0,
+                      "kind": "int",
+                      "lo": 0
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "ne",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            }
+          },
+          "message": "BI-ADD-1: every metric slice must carry a non-zero denominator; zero-denominator slices refuse rather than synthesizing zero or infinity."
+        },
+        {
+          "id": "non_additive_ratio_consistent",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "non_additive_ratio_consistent",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "bi.MetricSlice",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "additivity"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "additive",
+                        "non_additive",
+                        "semi_additive"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "enum",
+                        "value": "non_additive"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "non_additive"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "eq",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 19,
+                    "op": {
+                      "kind": "if",
+                      "cond": 2,
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 3,
+                            "op": {
+                              "kind": "read",
+                              "path": {
+                                "alias": "self",
+                                "property": "denominator"
+                              }
+                            },
+                            "ty": {
+                              "hi": "79228162514264337593543.950335",
+                              "kind": "decimal",
+                              "lo": "-79228162514264337593543.950335",
+                              "scale": 6
+                            }
+                          },
+                          {
+                            "id": 4,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "int",
+                                "value": 0
+                              }
+                            },
+                            "ty": {
+                              "hi": 0,
+                              "kind": "int",
+                              "lo": 0
+                            }
+                          },
+                          {
+                            "id": 5,
+                            "op": {
+                              "fun": "gt",
+                              "kind": "bin",
+                              "lhs": 3,
+                              "rhs": 4
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          },
+                          {
+                            "id": 17,
+                            "op": {
+                              "cond": 5,
+                              "kind": "if",
+                              "otherwise": {
+                                "lets": [
+                                  {
+                                    "id": 16,
+                                    "op": {
+                                      "kind": "const",
+                                      "value": {
+                                        "kind": "bool",
+                                        "value": false
+                                      }
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  }
+                                ],
+                                "result": 16
+                              },
+                              "then": {
+                                "lets": [
+                                  {
+                                    "id": 6,
+                                    "op": {
+                                      "kind": "read",
+                                      "path": {
+                                        "alias": "self",
+                                        "property": "value"
+                                      }
+                                    },
+                                    "ty": {
+                                      "hi": "79228162514264337593543.950335",
+                                      "kind": "decimal",
+                                      "lo": "-79228162514264337593543.950335",
+                                      "scale": 6
+                                    }
+                                  },
+                                  {
+                                    "id": 7,
+                                    "op": {
+                                      "kind": "read",
+                                      "path": {
+                                        "alias": "self",
+                                        "property": "numerator"
+                                      }
+                                    },
+                                    "ty": {
+                                      "hi": "79228162514264337593543.950335",
+                                      "kind": "decimal",
+                                      "lo": "-79228162514264337593543.950335",
+                                      "scale": 6
+                                    }
+                                  },
+                                  {
+                                    "id": 8,
+                                    "op": {
+                                      "kind": "read",
+                                      "path": {
+                                        "alias": "self",
+                                        "property": "denominator"
+                                      }
+                                    },
+                                    "ty": {
+                                      "hi": "79228162514264337593543.950335",
+                                      "kind": "decimal",
+                                      "lo": "-79228162514264337593543.950335",
+                                      "scale": 6
+                                    }
+                                  },
+                                  {
+                                    "id": 9,
+                                    "op": {
+                                      "fun": "nearest-quotients",
+                                      "kind": "bin",
+                                      "lhs": 7,
+                                      "rhs": 8
+                                    },
+                                    "ty": {
+                                      "elem": {
+                                        "hi": "79228162514264337593543.950335",
+                                        "kind": "decimal",
+                                        "lo": "-79228162514264337593543.950335",
+                                        "scale": 6
+                                      },
+                                      "kind": "list",
+                                      "maxLen": 2
+                                    }
+                                  },
+                                  {
+                                    "id": 10,
+                                    "op": {
+                                      "kind": "const",
+                                      "value": {
+                                        "kind": "bool",
+                                        "value": false
+                                      }
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  },
+                                  {
+                                    "id": 15,
+                                    "op": {
+                                      "acc": 11,
+                                      "elem": 12,
+                                      "init": 10,
+                                      "kind": "fold",
+                                      "list": 9,
+                                      "step": {
+                                        "lets": [
+                                          {
+                                            "id": 13,
+                                            "op": {
+                                              "fun": "eq",
+                                              "kind": "bin",
+                                              "lhs": 12,
+                                              "rhs": 6
+                                            },
+                                            "ty": {
+                                              "kind": "bool"
+                                            }
+                                          },
+                                          {
+                                            "id": 14,
+                                            "op": {
+                                              "fun": "or",
+                                              "kind": "bin",
+                                              "lhs": 11,
+                                              "rhs": 13
+                                            },
+                                            "ty": {
+                                              "kind": "bool"
+                                            }
+                                          }
+                                        ],
+                                        "result": 14
+                                      }
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  }
+                                ],
+                                "result": 15
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 17
+                      },
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 18,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": true
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 18
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 19
+              }
+            }
+          },
+          "message": "BI-ADD-1: a non-additive ratio slice requires a strictly positive denominator and value within half a scale-6 step of numerator / denominator."
+        }
+      ]
     }
   },
   "provenance": {

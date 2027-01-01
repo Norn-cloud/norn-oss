@@ -169,7 +169,221 @@
           }
         }
       ],
-      "role": "happening"
+      "role": "happening",
+      "invariants": [
+        {
+          "id": "publish_requires_diagnostics",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "publish_requires_diagnostics",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "analytics.Study",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "publication_status"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "evaluated",
+                        "preregistered",
+                        "published",
+                        "withheld"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "enum",
+                        "value": "published"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "published"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "ne",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 7,
+                    "op": {
+                      "cond": 2,
+                      "kind": "if",
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 4,
+                            "op": {
+                              "kind": "read",
+                              "path": {
+                                "alias": "self",
+                                "property": "diagnostics_passed"
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          },
+                          {
+                            "id": 5,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": true
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          },
+                          {
+                            "id": 6,
+                            "op": {
+                              "fun": "eq",
+                              "kind": "bin",
+                              "lhs": 4,
+                              "rhs": 5
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 6
+                      },
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 3,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": true
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 3
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 7
+              }
+            }
+          },
+          "message": "DATA-PUBLISH-GUARD: an analytical study may enter the published state only when all preregistered diagnostics have passed."
+        },
+        {
+          "id": "temporal_split_ordered",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "temporal_split_ordered",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "analytics.Study",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "train_cutoff_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "holdout_start_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "le",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            }
+          },
+          "message": "ANALYTICS-SPLIT-1: train_cutoff_at must be at or before holdout_start_at so training features never overlap holdout outcomes."
+        }
+      ]
     }
   },
   "provenance": {

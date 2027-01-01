@@ -142,7 +142,79 @@
           }
         }
       ],
-      "role": "thing"
+      "role": "thing",
+      "invariants": [
+        {
+          "id": "freshness_sla_positive",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "freshness_sla_positive",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "bi.CertifiedMetric",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "freshness_sla_ms"
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 0
+                      }
+                    },
+                    "ty": {
+                      "hi": 0,
+                      "kind": "int",
+                      "lo": 0
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "gt",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            }
+          },
+          "message": "DATA-FRESH: every certified metric must declare a strictly positive freshness SLA bound in milliseconds."
+        }
+      ]
     }
   },
   "provenance": {

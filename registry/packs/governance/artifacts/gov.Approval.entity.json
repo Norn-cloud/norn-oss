@@ -71,7 +71,77 @@
           }
         }
       ],
-      "role": "thing"
+      "role": "thing",
+      "invariants": [
+        {
+          "id": "independent_approver",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "independent_approver",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "gov.Approval",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "requester_principal"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "approver_principal"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "ne",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            }
+          },
+          "message": "Basic separation of duties: a principal cannot approve their own request (#47)."
+        }
+      ]
     }
   },
   "provenance": {

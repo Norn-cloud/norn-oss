@@ -50,6 +50,9 @@ pub fn law_honesty_with_context_json(
     let statuses: Vec<serde_json::Value> = proof
         .law_receipts(&envelopes)
         .iter()
+        .chain(&norn_checker::law_honesty::standing_law_receipts(
+            &envelopes, &base,
+        ))
         .map(norn_checker::law_honesty::LawReceiptEntry::to_json_value)
         .collect();
     serde_json::to_string(&statuses).map_err(|error| AbiError::Receipt(error.to_string()))

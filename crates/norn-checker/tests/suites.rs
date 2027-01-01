@@ -28,6 +28,7 @@ mod quantity_ledger;
 mod quantity_ledger_properties;
 mod refused_changes;
 mod sod_typed_paths;
+mod standing_laws;
 mod v2_extension;
 mod value_flows;
 mod weighted_goal;

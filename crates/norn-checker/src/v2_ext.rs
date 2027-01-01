@@ -19,6 +19,7 @@ pub mod made_links;
 mod obligations;
 mod presentation;
 mod prose;
+pub mod standing_laws;
 pub mod value_flows;
 pub(crate) use obligations::laws;
 mod view;

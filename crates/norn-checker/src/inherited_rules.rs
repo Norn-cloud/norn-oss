@@ -381,6 +381,46 @@ impl RuleContracts {
         Some(found)
     }
 
+    fn contracts_of(&self, owner: &str) -> Vec<&InterfaceDef> {
+        let lookup = |name: &InterfaceName| self.interfaces.get(name);
+        if let Some(interface) = lookup(&InterfaceName(owner.to_owned())) {
+            return interface.contract_owners(lookup);
+        }
+        self.stated_by_lineage(&ObjectTypeName(owner.to_owned()))
+            .into_iter()
+            .filter_map(lookup)
+            .flat_map(|interface| interface.contract_owners(lookup))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn names_link(&self, owner: &str, link: &str) -> bool {
+        self.link_target(&ObjectTypeName(owner.to_owned()), link)
+            .is_some()
+            || self
+                .contracts_of(owner)
+                .iter()
+                .any(|interface| interface.links.iter().any(|held| held.id.as_str() == link))
+    }
+
+    #[must_use]
+    pub fn rules_named(&self, owner: &str, id: &str) -> Vec<&Invariant> {
+        let name = ObjectTypeName(owner.to_owned());
+        let lineage = [&name].into_iter().chain(self.ancestors(&name));
+        let own = lineage
+            .filter_map(|held| Some((held.as_str(), self.invariants.get(held)?)))
+            .flat_map(|(held, rules)| rules.iter().map(move |rule| (held, rule)));
+        let contracts = self.contracts_of(owner).into_iter();
+        let inherited = contracts.flat_map(|interface| {
+            let rules = interface.invariants.iter();
+            rules.map(move |rule| (interface.name.as_str(), rule))
+        });
+        own.chain(inherited)
+            .filter(|(held, rule)| rule.id.as_str() == id && rule.governs(held))
+            .map(|(_, rule)| rule)
+            .collect()
+    }
+
     #[must_use]
     pub fn forms_above(&self, child: &ObjectTypeName) -> Vec<RulePayloadV3> {
         let own = self.forms.get(child).into_iter().flatten();

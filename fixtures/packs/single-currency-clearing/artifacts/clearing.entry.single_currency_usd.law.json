@@ -14,27 +14,6 @@
   "name": "Every clearing ledger effect is denominated in USD",
   "namespace": "clearing",
   "payload": {
-    "condition": {
-      "body": {
-        "lets": [
-          {
-            "id": 0,
-            "op": {
-              "kind": "const",
-              "value": {
-                "kind": "bool",
-                "value": true
-              }
-            },
-            "ty": {
-              "kind": "bool"
-            }
-          }
-        ],
-        "result": 0
-      },
-      "params": []
-    },
     "id": "clearing.entry.single_currency_usd",
     "lawVersion": "0.1",
     "modality": {
@@ -47,55 +26,9 @@
     },
     "rationale": "Single-currency clearing entries must carry currency USD.",
     "response": {
-      "expression": {
-        "body": {
-          "lets": [
-            {
-              "id": 0,
-              "op": {
-                "kind": "read",
-                "path": {
-                  "alias": "self",
-                  "property": "currency"
-                }
-              },
-              "ty": {
-                "kind": "text",
-                "maxBytes": 65536
-              }
-            },
-            {
-              "id": 1,
-              "op": {
-                "kind": "const",
-                "value": {
-                  "kind": "text",
-                  "value": "USD"
-                }
-              },
-              "ty": {
-                "kind": "text",
-                "maxBytes": 3
-              }
-            },
-            {
-              "id": 2,
-              "op": {
-                "fun": "eq",
-                "kind": "bin",
-                "lhs": 0,
-                "rhs": 1
-              },
-              "ty": {
-                "kind": "bool"
-              }
-            }
-          ],
-          "result": 2
-        },
-        "params": []
-      },
-      "kind": "predicate"
+      "kind": "invariant",
+      "objectType": "clearing.ClearingEntry",
+      "invariantId": "single_currency_usd"
     },
     "scope": {
       "objectTypes": [

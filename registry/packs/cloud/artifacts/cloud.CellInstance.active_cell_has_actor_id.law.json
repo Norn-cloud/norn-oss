@@ -14,64 +14,6 @@
   "name": "An active cell is always bound to the Rivet actor that hosts it.",
   "namespace": "cloud",
   "payload": {
-    "condition": {
-      "body": {
-        "lets": [
-          {
-            "id": 0,
-            "op": {
-              "kind": "read",
-              "path": {
-                "alias": "self",
-                "property": "status"
-              }
-            },
-            "ty": {
-              "kind": "enum",
-              "values": [
-                "active",
-                "compensating",
-                "deleted",
-                "draining",
-                "failed",
-                "provisioning",
-                "requested"
-              ]
-            }
-          },
-          {
-            "id": 1,
-            "op": {
-              "kind": "const",
-              "value": {
-                "kind": "enum",
-                "value": "active"
-              }
-            },
-            "ty": {
-              "kind": "enum",
-              "values": [
-                "active"
-              ]
-            }
-          },
-          {
-            "id": 2,
-            "op": {
-              "fun": "eq",
-              "kind": "bin",
-              "lhs": 0,
-              "rhs": 1
-            },
-            "ty": {
-              "kind": "bool"
-            }
-          }
-        ],
-        "result": 2
-      },
-      "params": []
-    },
     "id": "cloud.CellInstance.active_cell_has_actor_id",
     "lawVersion": "0.1",
     "modality": {
@@ -84,43 +26,9 @@
     },
     "rationale": "An active cell is always bound to the Rivet actor that hosts it.",
     "response": {
-      "expression": {
-        "body": {
-          "lets": [
-            {
-              "id": 0,
-              "op": {
-                "kind": "read",
-                "path": {
-                  "alias": "self",
-                  "property": "rivet_actor_id"
-                }
-              },
-              "ty": {
-                "inner": {
-                  "kind": "text",
-                  "maxBytes": 65536
-                },
-                "kind": "option"
-              }
-            },
-            {
-              "id": 1,
-              "op": {
-                "arg": 0,
-                "fun": "is-some",
-                "kind": "un"
-              },
-              "ty": {
-                "kind": "bool"
-              }
-            }
-          ],
-          "result": 1
-        },
-        "params": []
-      },
-      "kind": "predicate"
+      "kind": "invariant",
+      "objectType": "cloud.CellInstance",
+      "invariantId": "active_cell_has_actor_id"
     },
     "scope": {
       "objectTypes": [
