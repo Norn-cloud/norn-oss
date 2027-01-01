@@ -375,7 +375,12 @@ pub(crate) fn link_sources<S: SqlEngine>(
         return Ok(None);
     };
     let (decl, _) = reader.model().link(holder.as_str(), link)?;
-    if !reader.model().is_a(&concrete, decl.target.as_str()) {
+    let can_be_linked = crate::review_subjects::model_is_a(
+        reader.model().chain(&concrete)?,
+        &reader.model().interface_aliases(&concrete),
+        decl.target.as_str(),
+    );
+    if !can_be_linked {
         return Ok(Some(found));
     }
     let source = quote_identifier(SOURCE_COLUMN);

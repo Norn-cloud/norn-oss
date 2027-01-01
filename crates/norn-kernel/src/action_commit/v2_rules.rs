@@ -471,14 +471,14 @@ impl V2Policy {
     ) -> Option<BTreeSet<&MarkingId>> {
         let whole =
             |object_type: &ObjectTypeName| self.objects.get(object_type).into_iter().flatten();
-        let stages = self.stages(start, hops)?;
-        let mut found: BTreeSet<&MarkingId> = whole(start).collect();
-        found.extend(stages.iter().flatten().flat_map(whole));
-        let alone = BTreeSet::from([start.clone()]);
-        for end in stages.last().unwrap_or(&alone) {
-            let field = (end.clone(), property.to_owned());
-            found.extend(self.properties.get(&field).into_iter().flatten());
+        let mut at = start;
+        let mut found: BTreeSet<&MarkingId> = whole(at).collect();
+        for hop in hops {
+            at = self.links.get(&(at.clone(), hop.0.clone()))?;
+            found.extend(whole(at));
         }
+        let field = (at.clone(), property.to_owned());
+        found.extend(self.properties.get(&field).into_iter().flatten());
         Some(found)
     }
 

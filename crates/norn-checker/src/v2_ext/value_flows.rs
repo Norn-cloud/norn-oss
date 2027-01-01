@@ -109,9 +109,10 @@ impl World {
         &self,
         aliases: &BTreeMap<String, String>,
         path: &ReadPath,
+        types: &law_flow::TypesByKind,
     ) -> Option<Vec<MarkedPlace>> {
         let start = ObjectTypeName(aliases.get(&path.alias)?.clone());
-        let stages = self.stages(&start, path)?;
+        let stages = self.stages(&start, path, types)?;
         let mut places = vec![MarkedPlace::whole(start.as_str())];
         let reached = stages.iter().flatten();
         places.extend(reached.map(|reached| MarkedPlace::whole(reached.as_str())));
@@ -126,10 +127,11 @@ impl World {
         &self,
         aliases: &BTreeMap<String, String>,
         read: impl IntoIterator<Item = (ReadPath, Option<MarkingId>)>,
+        types: &law_flow::TypesByKind,
     ) -> Option<Sources> {
         let mut sources = Sources::new();
         for (path, released) in read {
-            let places = self.places(aliases, &path)?.into_iter();
+            let places = self.places(aliases, &path, types)?.into_iter();
             sources.extend(places.map(|place| Source {
                 place,
                 released: released.clone(),
@@ -176,7 +178,7 @@ impl World {
             let released = released.map(|marking| MarkingId(marking.to_owned()));
             read.extend(paths.into_iter().map(|path| (path, released.clone())));
         }
-        self.sources(aliases, read)
+        self.sources(aliases, read, &law_flow::TypesByKind::new())
     }
 
     fn value_flows(
@@ -297,12 +299,16 @@ impl World {
                     fields.insert(key);
                     continue;
                 }
-                let read = self.places(&law.slice_aliases, &path);
+                let read = self.places(&law.slice_aliases, &path, &self.types);
                 for read in read.into_iter().flatten() {
                     fields.extend(self.written_into(&read, derived, found));
                 }
                 if decides {
-                    sources.extend(self.sources(&law.slice_aliases, [(path, None)])?);
+                    sources.extend(self.sources(
+                        &law.slice_aliases,
+                        [(path, None)],
+                        &self.types,
+                    )?);
                 }
             }
             comparing.push(Comparing {

@@ -65,24 +65,21 @@ pub(super) fn beyond(
     start: &ObjectTypeName,
     (hops, property): (&[LinkId], &str),
 ) -> Option<Beyond> {
+    let mut at = start;
     let mut found = Beyond::default();
-    let stages = policy.stages(start, hops)?;
-    for reached in &stages {
-        found.field.clear();
-        for at in reached {
-            let object = catalog.effective_type(at)?;
-            let mut held = fields(policy, object, at);
-            let whole = policy.objects.get(at).into_iter().flatten();
-            let whole: BTreeSet<String> = names(whole.chain(&object.markings)).collect();
-            let keys = object.keys.iter().flat_map(|key| &key.components);
-            let keys = keys.filter_map(|key| held.get(key.as_str())).flatten();
-            found.record.extend(keys.chain(&whole).cloned());
-            let every = held.values().flatten();
-            found.every.extend(every.chain(&whole).cloned());
-            found
-                .field
-                .extend(held.remove(property).unwrap_or_default());
-        }
+    let mut held = Fields::new();
+    for hop in hops {
+        at = policy.links.get(&(at.clone(), hop.0.clone()))?;
+        let object = catalog.effective_type(at)?;
+        held = fields(policy, object, at);
+        let whole = policy.objects.get(at).into_iter().flatten();
+        let whole: BTreeSet<String> = names(whole.chain(&object.markings)).collect();
+        let keys = object.keys.iter().flat_map(|key| &key.components);
+        let keys = keys.filter_map(|key| held.get(key.as_str())).flatten();
+        found.record.extend(keys.chain(&whole).cloned());
+        let every = held.values().flatten();
+        found.every.extend(every.chain(&whole).cloned());
     }
+    found.field = held.remove(property).unwrap_or_default();
     Some(found)
 }

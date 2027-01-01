@@ -240,6 +240,7 @@ mod tests {
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
+    use norn_cell::earlier_install::with_earlier_install_checks;
     use norn_checker::object_types::codes::LINK_PROPERTY_NEEDS_DEFAULT;
     use norn_checker::v2_ext::codes::{DECISION_MARKED, IFC_FLOW, MARKING_UNKNOWN};
     use norn_checker::{
@@ -417,11 +418,16 @@ mod tests {
             let stored = with_a_law_no_save_applies("1.0.0");
             match started {
                 Started::New => {}
-                Started::LawInTheBase => stored_in(&directory, stored_beside(&[], &stored)?)?,
+                Started::LawInTheBase => {
+                    let input = stored_beside(&[], &stored)?;
+                    with_earlier_install_checks(|| stored_in(&directory, input))?;
+                }
                 Started::WithoutSource
                 | Started::Unchanged
                 | Started::WithAnother
-                | Started::WithTheLawChanged => stored_as_installed(&directory, &stored)?,
+                | Started::WithTheLawChanged => {
+                    with_earlier_install_checks(|| stored_as_installed(&directory, &stored))?;
+                }
             }
             let source = match started {
                 Started::WithoutSource | Started::LawInTheBase => Vec::new(),

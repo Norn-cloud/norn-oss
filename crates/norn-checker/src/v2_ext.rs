@@ -559,7 +559,6 @@ impl World {
             }
         }
         let rules = RuleContracts::readable(declared.iter().map(|(artifact, _)| *artifact));
-        let types = rules.types_by_kind();
         let judged = JudgedFields::of_artifacts(declared.iter().map(|(artifact, _)| *artifact));
         let added = add_inherited(&rules, objects.keys(), &mut governed);
         let catalog = LabelCatalog::new(markings.values());
@@ -593,8 +592,8 @@ impl World {
             .keys()
             .map(|name| (name.clone(), contracts.carried_by(name)))
             .collect();
-        let compared = compared_types(declared, &contracts, objects.keys());
         Self {
+            compared: compared_types(declared, &contracts, objects.keys()),
             catalog,
             every,
             objects,
@@ -605,11 +604,10 @@ impl World {
             actions,
             governed,
             added,
+            types: rules.types_by_kind(),
             rules,
-            types,
             judged,
             forms,
-            compared,
             policies,
             declassifies,
         }
@@ -651,7 +649,7 @@ impl World {
                     let label = law
                         .reads_written(path, binding, writes)
                         .map_or_else(
-                            || self.read(&law.slice_aliases, path),
+                            || self.law_read(&law.slice_aliases, path),
                             |write| {
                                 let row = self.row(object_type).ok()?;
                                 if created.contains(binding) && matches!(op, Op::Read { .. }) {
@@ -1256,15 +1254,33 @@ impl World {
         Some(ObjectTypeName(target.to_owned()))
     }
 
-    fn stages(&self, start: &ObjectTypeName, path: &ReadPath) -> Option<law_flow::Stages> {
-        law_flow::stages(start, &path.hops, &self.types, &|from, link| {
+    fn stages(
+        &self,
+        start: &ObjectTypeName,
+        path: &ReadPath,
+        types: &law_flow::TypesByKind,
+    ) -> Option<law_flow::Stages> {
+        law_flow::stages(start, &path.hops, types, &|from, link| {
             self.link_target(from, link)
         })
     }
 
     fn read(&self, aliases: &BTreeMap<String, String>, path: &ReadPath) -> Option<LabelSet> {
+        self.read_over(aliases, path, &law_flow::TypesByKind::new())
+    }
+
+    fn law_read(&self, aliases: &BTreeMap<String, String>, path: &ReadPath) -> Option<LabelSet> {
+        self.read_over(aliases, path, &self.types)
+    }
+
+    fn read_over(
+        &self,
+        aliases: &BTreeMap<String, String>,
+        path: &ReadPath,
+        types: &law_flow::TypesByKind,
+    ) -> Option<LabelSet> {
         let start = ObjectTypeName(aliases.get(&path.alias)?.clone());
-        let stages = self.stages(&start, path)?;
+        let stages = self.stages(&start, path, types)?;
         let mut label = self.row(start.as_str()).ok()?;
         for reached in stages.iter().flatten() {
             label = self.catalog.join(&label, &self.row(reached.as_str()).ok()?);

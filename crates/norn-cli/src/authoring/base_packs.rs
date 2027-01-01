@@ -40,7 +40,7 @@ pub(crate) fn foundation_artifacts_json() -> &'static str {
     })
 }
 
-const FOUNDATION_SHA256: &str = "d524fe6e360bf32c76f4fd38bea31d5987e7f20e24d8cd81541b464e33cdc927";
+const FOUNDATION_SHA256: &str = "01f67ceb244eaf548264fb5e08d80e7d4c02565f7bc101f56721755d5fec314b";
 
 pub(crate) struct FoundationIndex {
     context: String,

@@ -114,7 +114,7 @@ pub(super) fn check(
                 for hops in 1..=path.hops.len() {
                     let mut path = path.clone();
                     path.hops.truncate(hops);
-                    let Some(stages) = world.stages(start, &path) else {
+                    let Some(stages) = world.stages(start, &path, &world.types) else {
                         break;
                     };
                     types.extend(stages.into_iter().flatten());
