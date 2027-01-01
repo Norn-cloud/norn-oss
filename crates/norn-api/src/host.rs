@@ -846,6 +846,9 @@ impl<E: SqlEngine> DevHost<E> {
     }
 
     pub(crate) fn revocation_epoch(&self, person: &str) -> Result<u64, Refusal> {
+        if let Some(epoch) = self.sign_ins.kept_epoch(person) {
+            return Ok(epoch);
+        }
         self.sign_ins
             .revocation_epoch(&*self.locked_cell()?, person)
     }

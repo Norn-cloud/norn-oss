@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use norn_cell::SignInsEnded;
 use norn_cell::engine::SqlEngine;
@@ -17,19 +17,34 @@ struct Known {
 }
 
 #[derive(Default)]
-pub(super) struct SignIns(Mutex<Known>);
+pub(super) struct SignIns(Mutex<Option<Known>>);
+
+impl Known {
+    fn epoch_of(&self, person: &str) -> u64 {
+        self.epochs.get(person).copied().unwrap_or_default()
+    }
+}
 
 impl SignIns {
+    fn kept(&self) -> MutexGuard<'_, Option<Known>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn kept_epoch(&self, person: &str) -> Option<u64> {
+        self.kept().as_ref().map(|known| known.epoch_of(person))
+    }
+
     fn known<E: SqlEngine, T>(
         &self,
         cell: &ActionCell<E>,
         read: impl FnOnce(&Known) -> T,
     ) -> Result<T, Refusal> {
+        let mut kept = self.kept();
+        let mut known = kept.take().unwrap_or_default();
         let reader = cell.owner().read();
         let head = reader.ledger_head().map_err(Refusal::host)?;
-        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if head < known.through {
-            *known = Known::default();
+            known = Known::default();
         }
         if head > known.through {
             let ended = reader
@@ -42,7 +57,7 @@ impl SignIns {
             }
             known.through = head;
         }
-        Ok(read(&known))
+        Ok(read(kept.insert(known)))
     }
 
     pub(super) fn revocation_epoch<E: SqlEngine>(
@@ -50,9 +65,7 @@ impl SignIns {
         cell: &ActionCell<E>,
         person: &str,
     ) -> Result<u64, Refusal> {
-        self.known(cell, |known| {
-            known.epochs.get(person).copied().unwrap_or_default()
-        })
+        self.known(cell, |known| known.epoch_of(person))
     }
 
     pub(super) fn newest_end<E: SqlEngine>(&self, cell: &ActionCell<E>) -> Result<u64, Refusal> {
@@ -81,6 +94,7 @@ impl SignIns {
             at_secs,
             revocation_epoch: ended_by(at_secs, before),
         };
+        *self.kept() = None;
         let _recorded = cell.record_sign_ins_ended(&ended).map_err(Refusal::host)?;
         Ok(ended)
     }

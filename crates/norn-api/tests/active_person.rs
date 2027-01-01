@@ -1622,6 +1622,7 @@ fn check_ends(steps: Vec<(usize, u64, &str, bool)>) -> Result<(), Failure> {
         if let Ok(ended) = ended {
             epochs[who] = epochs[who].max(at.saturating_add(30));
             assert_eq!(ended.revocation_epoch, epochs[who]);
+            assert_eq!(runtime.revocation_epoch(WHO[who]), Some(epochs[who]));
             let latest = runtime.newest_end_of_sign_ins();
             assert!(latest > Some(newest));
             newest = latest.unwrap_or_default();
