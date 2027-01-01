@@ -98,6 +98,8 @@ mod live_frames;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 mod live_room;
 mod live_updates;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+mod marked_decisions;
 #[cfg(not(target_arch = "wasm32"))]
 mod marked_links;
 #[cfg(not(target_arch = "wasm32"))]

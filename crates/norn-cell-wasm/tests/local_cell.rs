@@ -1894,3 +1894,124 @@ fn a_local_reader_sees_what_both_the_caller_and_the_token_hold() -> Res {
         Ok(())
     })
 }
+
+const STATED_MARKS: [(&str, &str, &str); 3] = [
+    ("untrusted.a", "untrusted", "low"),
+    ("yard.b", "untrusted", "high"),
+    ("yard.c", "yard", "critical"),
+];
+
+fn stated_marks(chosen: usize) -> Vec<&'static str> {
+    let marks = STATED_MARKS.iter().enumerate();
+    let marks = marks.filter(|(index, _)| chosen & (1_usize << index) != 0);
+    marks.map(|(_, (id, _, _))| *id).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decides {
+    Never,
+    Declared,
+    Stored,
+}
+
+fn reconciling(definitions: &str, mark: &str, decides: Decides, released: usize) -> Res<String> {
+    let mut bundle: Value = from_str(&definitions.replace("treasury.blind_count", mark))?;
+    let marks = STATED_MARKS.map(|(id, category, severity)| {
+        json!({
+            "id": id, "label": id, "severity": severity, "category": category,
+            "mask": {"kind": "redacted"}
+        })
+    });
+    let grants = "/declassify/grants/treasury.reconcile_count/supervisor";
+    *bundle.pointer_mut("/markings").ok_or("markings")? = json!(marks);
+    *bundle.pointer_mut(grants).ok_or("grants")? = json!(stated_marks(released));
+    let definitions = bundle
+        .pointer_mut("/authoring/definitions")
+        .and_then(Value::as_array_mut)
+        .ok_or("definitions")?;
+    if decides != Decides::Never {
+        for (object, property) in [(2, "status"), (3, "counted"), (3, "band")] {
+            definitions
+                .get_mut(object)
+                .and_then(|object| object.pointer_mut("/payload/properties"))
+                .and_then(|properties| properties.get_mut(property))
+                .and_then(Value::as_object_mut)
+                .ok_or("property")?
+                .insert("markings".into(), json!([mark]));
+        }
+    }
+    if decides == Decides::Stored {
+        *definitions
+            .get_mut(3)
+            .and_then(|count| count.pointer_mut("/payload/invariants"))
+            .ok_or("invariants")? = json!([]);
+        definitions
+            .retain(|definition| definition.get("kind").and_then(Value::as_str) != Some("law"));
+    }
+    Ok(bundle.to_string())
+}
+
+#[test]
+fn a_preview_needs_each_marking_it_decides_by_or_releases() -> Res {
+    let key = SigningKey::from_bytes(&[29; 32]);
+    let (definitions, policies) = fixture(&key);
+    let raw: Vec<(&str, &str)> = from_str(KEYS)?;
+    let keys: Vec<_> = raw
+        .into_iter()
+        .map(|(ty, id)| FactKey::new(ty, id))
+        .collect();
+    let [supervisor, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let taken =
+        wasm::Snapshot::capture(&seeded()?, supervisor.clone(), &keys, BTreeSet::new(), 10)?;
+    let taken = serde_json::to_string(&taken)?;
+    let request = msg("reconcile_count", "named");
+    let cases = (0_usize..3).flat_map(|mark| {
+        [Decides::Never, Decides::Declared, Decides::Stored]
+            .into_iter()
+            .flat_map(move |decides| (0_usize..8).map(move |released| (mark, decides, released)))
+    });
+    norn_testkit::finite::check_oracle(cases, |(mark, decides, released)| -> Res {
+        let needed = 1_usize << mark;
+        let name = STATED_MARKS.get(mark).ok_or("no marking")?.0;
+        let bundle = reconciling(&definitions, name, decides, released)?;
+        let defs = Definitions::from_json(&bundle)?;
+        for held in 0_usize..8 {
+            let caller = Principal {
+                clearance: stated_marks(held)
+                    .into_iter()
+                    .map(|id| norn_ir::MarkingId(id.to_owned()))
+                    .collect(),
+                ..supervisor.clone()
+            };
+            let grant = Grant {
+                now_ms: 10,
+                ttl_ms: 20,
+                nonce: "named".into(),
+                key: &key,
+            };
+            let token = policies.issue(&defs, &caller, &request, grant)?;
+            let mut snapshot: wasm::Snapshot =
+                from_str(&taken.replace("treasury.blind_count", name))?;
+            snapshot.principal = caller;
+            if decides == Decides::Stored {
+                let mut rows = snapshot.rows.iter_mut();
+                let shift = rows.find(|row| row.object_type.as_str() == "treasury.CashShift");
+                let marks = BTreeSet::from([name.to_owned()]);
+                shift
+                    .ok_or("no shift")?
+                    .markings
+                    .insert("status".into(), marks);
+            }
+            let local = LocalCell::load(&bundle, &serde_json::to_string(&snapshot)?)?;
+            let answer = local.preflight(&request, Some(&token), 10);
+            let open = decides == Decides::Never || held & needed != 0;
+            let wanted = released & needed != 0 && open;
+            assert_eq!(
+                answer.can_run, wanted,
+                "{name} {decides:?} {released:03b} {held:03b}: {:?}",
+                answer.refusal
+            );
+        }
+        Ok(())
+    })
+}

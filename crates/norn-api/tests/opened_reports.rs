@@ -11,7 +11,7 @@ use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest};
 use norn_cell::engine::{NativeEngine, SqlEngine};
-use norn_cell::{MAIN_WORLD, OpenedReports};
+use norn_cell::{FactWriteRow, MAIN_WORLD, OpenedReports};
 use norn_kernel::{FactExpectation, FactKey, FactVersion};
 use serde_json::{Value, json};
 
@@ -709,7 +709,7 @@ const FIELD_MARKINGS: [(&str, &str, &str); 3] = [
     ("treasury.third", "treasury", "critical"),
 ];
 
-fn held_markings(chosen: usize) -> Vec<&'static str> {
+pub(crate) fn held_markings(chosen: usize) -> Vec<&'static str> {
     FIELD_MARKINGS
         .iter()
         .enumerate()
@@ -718,7 +718,7 @@ fn held_markings(chosen: usize) -> Vec<&'static str> {
         .collect()
 }
 
-fn marked_columns(field: usize) -> Result<Vec<Value>, Failure> {
+pub(crate) fn marked_columns(field: usize) -> Result<Vec<Value>, Failure> {
     let mut documents: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))?;
     let declared = documents[0]["payload"]["markings"]
@@ -790,10 +790,15 @@ fn marked_columns(field: usize) -> Result<Vec<Value>, Failure> {
     Ok(documents)
 }
 
-fn opened_columns(path: &Path, field: usize) -> Result<CellRuntime<NativeEngine>, Failure> {
-    drop(opened(path, &marked_columns(field)?)?);
+pub(crate) fn opened_columns(
+    path: &Path,
+    documents: &[Value],
+    field: usize,
+    beside: Vec<FactWriteRow>,
+) -> Result<CellRuntime<NativeEngine>, Failure> {
+    drop(opened(path, documents)?);
     let (own, value) = (format!("field_{field}"), i64::try_from(field)?);
-    for (tick, copied) in [(1, 0), (2, value)] {
+    for (tick, copied, beside) in [(1, 0, beside), (2, value, Vec::new())] {
         let values = [
             ("label", "main".into()),
             ("balance", 7_i64.into()),
@@ -801,11 +806,8 @@ fn opened_columns(path: &Path, field: usize) -> Result<CellRuntime<NativeEngine>
             (own.as_str(), value.into()),
         ];
         let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
-        let batch = writes(
-            demo_scope().key(),
-            time,
-            vec![put_row(VAULT, "main", values)],
-        );
+        let rows = std::iter::once(put_row(VAULT, "main", values)).chain(beside);
+        let batch = writes(demo_scope().key(), time, rows.collect());
         drop(commit_owned(kept(path)?, &batch)?);
     }
     opened(path, &[])
@@ -816,7 +818,8 @@ fn an_opened_report_needs_every_marking_of_its_fields() -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     norn_testkit::finite::check_oracle(1_usize..8, |field| -> Result<(), Failure> {
         let own = format!("field_{field}");
-        let runtime = opened_columns(&directory.path().join(&own), field)?;
+        let path = directory.path().join(&own);
+        let runtime = opened_columns(&path, &marked_columns(field)?, field, Vec::new())?;
         for (held, column) in (0_usize..8).flat_map(|held| [(held, own.as_str()), (held, "copied")])
         {
             let body = json!({
