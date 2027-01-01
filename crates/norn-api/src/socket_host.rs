@@ -49,7 +49,7 @@ pub enum Reply {
 
 pub struct Job {
     pub request: HttpRequest,
-    pub expires: Instant,
+    pub expires: std::time::Instant,
     pub reply: oneshot::Sender<Reply>,
 }
 
@@ -244,7 +244,7 @@ impl<F: Floor> Host<F> {
             let (reply, replied) = oneshot::channel();
             let job = Job {
                 request: arrived.request,
-                expires,
+                expires: expires.into_std(),
                 reply,
             };
             let reply = match self.jobs.try_send(job) {
