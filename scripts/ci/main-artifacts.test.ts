@@ -2309,6 +2309,53 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
       ),
     ))
 
+  test("a draft runs no heavy job and can never pass the required check", () =>
+    Effect.runPromise(
+      checkProperty("draft-pull-request-check", [1], () =>
+        Effect.sync(() => {
+          type Job = { readonly name?: string; readonly if?: string; readonly needs?: string | readonly string[]; readonly steps?: readonly Record<string, unknown>[] }
+          const jobsOf = (file: string) =>
+            (Bun.YAML.parse(readFileSync(join(REPO_ROOT, ".github/workflows", file), "utf8")) as { readonly jobs: Record<string, Job> }).jobs
+          const jobs = jobsOf("ci.yml")
+          assert.equal(jobs["plan"]?.if, "${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}")
+          for (const [id, job] of Object.entries(jobs)) {
+            if (id === "plan" || id === "ci") continue
+            assert.ok([job.needs ?? []].flat().includes("plan"), `${id} must wait for the plan`)
+            const condition = job.if ?? ""
+            assert.ok(!condition.includes("always()"), `${id} must not run without a plan`)
+            assert.ok(!condition.includes("!cancelled()") || condition.includes("needs.plan.result == 'success'"), `${id} must need a passing plan`)
+          }
+          const required = jobs["ci"]
+          assert.equal(required?.name, "ci")
+          assert.equal(required?.if, "${{ always() }}", "a skipped required check counts as passed")
+          const gate = required?.steps?.[0]
+          assert.equal(gate?.["if"], undefined)
+          assert.equal(gate?.["continue-on-error"], undefined)
+          const results = ["PLAN", "NAMES", "CORE", "TEST", "STUDIO", "PROOFS", "RUNTIME_CONTROLS", "ASSURANCE"]
+          const verdict = (draft: boolean, result: string) =>
+            Bun.spawnSync(["/bin/bash", "-c", String(gate?.["run"])], {
+              env: {
+                EVENT: "pull_request",
+                REF_NAME: "refs/pull/1/merge",
+                DRAFT: String(draft),
+                TEST_GROUPS: "[]",
+                PROMOTED_RUN_ID: "",
+                STUDIO_CHANGED: "false",
+                ...Object.fromEntries(results.map(name => [name, result])),
+              },
+            }).exitCode
+          assert.equal(verdict(false, "success"), 0)
+          assert.equal(verdict(false, "skipped"), 1)
+          assert.equal(verdict(true, "success"), 1)
+          assert.equal(verdict(true, "skipped"), 1)
+          assert.equal(
+            jobsOf("performance.yml")["sample"]?.if,
+            "${{ github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'run-perf') && (github.event.action != 'labeled' || github.event.label.name == 'run-perf')) }}",
+          )
+        }),
+      ),
+    ))
+
   test("locks ci.yml gate build command and env to GATE_KEY_VERSION", () =>
     Effect.runPromise(
       checkProperty("gate-build-command-key-version-lock", [1], () =>
