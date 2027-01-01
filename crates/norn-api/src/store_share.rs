@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
 use norn_cell::ProofStep;
@@ -191,6 +192,85 @@ impl Announced {
 impl Drop for Announced {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Debug, Default)]
+struct Inside {
+    all: usize,
+    people: BTreeMap<String, usize>,
+}
+
+#[derive(Debug)]
+pub struct Gate {
+    most: usize,
+    most_each: usize,
+    inside: Arc<std::sync::Mutex<Inside>>,
+}
+
+#[derive(Debug)]
+#[must_use]
+pub struct Place {
+    person: Option<String>,
+    inside: Arc<std::sync::Mutex<Inside>>,
+}
+
+impl Gate {
+    #[must_use]
+    pub fn new(most: usize, most_each: usize) -> Self {
+        Self {
+            most,
+            most_each,
+            inside: Arc::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn enter(&self, person: Option<&str>) -> Option<Place> {
+        let mut inside = self.inside.lock().unwrap_or_else(PoisonError::into_inner);
+        let theirs = person.map(|person| inside.people.get(person).copied().unwrap_or(0));
+        if inside.all >= self.most || theirs.is_some_and(|theirs| theirs >= self.most_each) {
+            return None;
+        }
+        inside.all = inside.all.saturating_add(1);
+        let person = person.map(str::to_owned);
+        if let Some(person) = person.clone() {
+            let theirs = inside.people.entry(person).or_default();
+            *theirs = theirs.saturating_add(1);
+        }
+        drop(inside);
+        Some(Place {
+            person,
+            inside: Arc::clone(&self.inside),
+        })
+    }
+}
+
+impl Place {
+    pub fn until_served<S, T>(
+        self,
+        run: impl FnOnce(&mut S) -> T + Send + 'static,
+    ) -> impl FnOnce(&mut S) -> T + Send + 'static {
+        move |kept| {
+            let _place = self;
+            run(kept)
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut inside = self.inside.lock().unwrap_or_else(PoisonError::into_inner);
+        inside.all = inside.all.saturating_sub(1);
+        if let Some(person) = self.person.take()
+            && let std::collections::btree_map::Entry::Occupied(mut theirs) =
+                inside.people.entry(person)
+        {
+            *theirs.get_mut() = theirs.get().saturating_sub(1);
+            if *theirs.get() == 0 {
+                let _none = theirs.remove();
+            }
+        }
     }
 }
 

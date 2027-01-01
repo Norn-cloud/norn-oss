@@ -12,6 +12,7 @@ pub mod alarm;
 pub mod analytics_actor;
 #[doc = "`pub mod blob_store`"]
 pub mod blob_store;
+mod blob_upload_core;
 #[doc = "`pub mod config`"]
 pub mod config;
 #[doc = "`pub mod engine`"]
