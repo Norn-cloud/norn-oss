@@ -63,7 +63,7 @@ struct ReportContext {
     links_by_type: EntityLinks,
     series_types: BTreeSet<String>,
     grants: PolicyGrants,
-    unreachable_transitions: BTreeSet<(String, String, String)>,
+    reachable_lifecycle_states: BTreeMap<(String, String), BTreeSet<String>>,
     bytes: ByteBreakdown,
 }
 
@@ -79,7 +79,7 @@ pub fn action_report(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) 
         links_by_type,
         series_types,
         grants: collect_granted_actions(&combined),
-        unreachable_transitions: collect_unreachable_transitions(&combined),
+        reachable_lifecycle_states: collect_reachable_lifecycle_states(&combined),
         bytes: measure_artifact_bytes(artifacts),
     };
 
@@ -109,8 +109,14 @@ pub fn action_report(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) 
     sort_actions(&mut actions);
     let top_actions_by_size = top_by_size(&actions);
     let writers_json = render_writers(&field_writers);
+    let framing_bytes = if artifacts.is_empty() {
+        16_u64
+    } else {
+        15_u64.saturating_add(u64::try_from(artifacts.len()).unwrap_or(u64::MAX))
+    };
+    let request_bytes = ctx.bytes.total.saturating_add(framing_bytes);
     let headroom =
-        i128::from(MAX_DEFINITION_REQUEST_BYTES).saturating_sub(i128::from(ctx.bytes.total));
+        i128::from(MAX_DEFINITION_REQUEST_BYTES).saturating_sub(i128::from(request_bytes));
     let headroom_i64 = i64::try_from(headroom).unwrap_or(i64::MIN);
 
     json!({
@@ -198,8 +204,9 @@ fn build_action_entry(
     let reasons = enablement_reasons(
         &action_id,
         action,
+        &scope,
         &ctx.grants,
-        &ctx.unreachable_transitions,
+        &ctx.reachable_lifecycle_states,
         always_refuses,
     );
     let status = if reasons.is_empty() {
@@ -228,18 +235,47 @@ fn build_action_entry(
     })
 }
 
+fn constant_written_state(raw: &Value, scope: &CoreEnv) -> Option<String> {
+    let Ok((rule, facts)) = admit_rule_cached(raw, scope) else {
+        return None;
+    };
+    if !rule.program.params.is_empty() || program_has_dynamic_op(&rule.program) {
+        return None;
+    }
+    let inputs = ValidatedInputs::new(facts.admitted(), Vec::new(), BTreeMap::new()).ok()?;
+    let report = eval_core(facts.admitted(), &inputs).ok()?;
+    match report.exit {
+        EvalExit::Value(CoreValue::Text(state)) => Some(state),
+        EvalExit::Value(
+            CoreValue::Bool(_)
+            | CoreValue::Int(_)
+            | CoreValue::Dec(_)
+            | CoreValue::Instant(_)
+            | CoreValue::Date(_)
+            | CoreValue::Duration(_)
+            | CoreValue::None
+            | CoreValue::Some(_)
+            | CoreValue::List(_)
+            | CoreValue::Record(_)
+            | CoreValue::Json(_),
+        )
+        | EvalExit::Trap(_)
+        | EvalExit::OutOfFuel => None,
+    }
+}
+
 fn enablement_reasons(
     action_id: &str,
     action: &Value,
+    scope: &CoreEnv,
     grants: &PolicyGrants,
-    unreachable_transitions: &BTreeSet<(String, String, String)>,
+    reachable_lifecycle_states: &BTreeMap<(String, String), BTreeSet<String>>,
     always_refuses: bool,
 ) -> Vec<&'static str> {
     let mut reasons = Vec::new();
     if grants.has_policy && !grants.grants_all && !grants.granted.contains(action_id) {
         reasons.push("no_role_grants_action");
     }
-    let local_id = action_id.rsplit('.').next().unwrap_or(action_id);
     let binding_types: BTreeMap<&str, &str> = array(at(action, "/contract/bindings"))
         .iter()
         .filter_map(|b| Some((at(b, "/name").as_str()?, at(b, "/objectType").as_str()?)))
@@ -248,18 +284,20 @@ fn enablement_reasons(
         let Some(property) = at(w, "/property").as_str() else {
             return false;
         };
-        let object_type = at(w, "/objectType").as_str().or_else(|| {
+        let Some(object_type) = at(w, "/objectType").as_str().or_else(|| {
             at(w, "/binding")
                 .as_str()
                 .and_then(|name| binding_types.get(name).copied())
-        });
-        object_type.is_some_and(|ty| {
-            unreachable_transitions.contains(&(
-                ty.to_owned(),
-                property.to_owned(),
-                local_id.to_owned(),
-            ))
-        })
+        }) else {
+            return false;
+        };
+        let Some(reachable) =
+            reachable_lifecycle_states.get(&(object_type.to_owned(), property.to_owned()))
+        else {
+            return false;
+        };
+        constant_written_state(at(w, "/rule"), scope)
+            .is_some_and(|target| !reachable.contains(target.as_str()))
     });
     if hits_unreachable {
         reasons.push("unreachable_lifecycle_state");
@@ -443,22 +481,39 @@ fn collect_entity_metadata(artifacts: &[&ArtifactEnvelope]) -> (EntityLinks, BTr
         links.sort();
         links.dedup();
     }
+    let mut resolved_links: EntityLinks = BTreeMap::new();
     let mut series_types = BTreeSet::new();
     for ty in &all_types {
         let mut cursor = Some(ty.as_str());
         let mut visited = BTreeSet::new();
+        let mut seen_link_ids: BTreeSet<String> = BTreeSet::new();
+        let mut collected: Vec<(String, String)> = Vec::new();
         while let Some(name) = cursor {
             if !visited.insert(name) {
                 break;
             }
             if direct_series.contains(name) {
                 series_types.insert(ty.clone());
-                break;
+            }
+            if let Some(links) = out.get(name) {
+                for (link_id, target) in links {
+                    if seen_link_ids.insert(link_id.clone()) {
+                        collected.push((link_id.clone(), target.clone()));
+                    }
+                }
             }
             cursor = parents.get(name).map(String::as_str);
         }
+        collected.sort();
+        collected.dedup();
+        if !collected.is_empty() {
+            resolved_links.insert(ty.clone(), collected);
+        }
     }
-    (out, series_types)
+    for (ty, links) in out {
+        resolved_links.entry(ty).or_insert(links);
+    }
+    (resolved_links, series_types)
 }
 
 fn collect_granted_actions(artifacts: &[&ArtifactEnvelope]) -> PolicyGrants {
@@ -499,49 +554,35 @@ fn collect_granted_actions(artifacts: &[&ArtifactEnvelope]) -> PolicyGrants {
     }
 }
 
-fn collect_unreachable_transitions(
+fn collect_reachable_lifecycle_states(
     artifacts: &[&ArtifactEnvelope],
-) -> BTreeSet<(String, String, String)> {
+) -> BTreeMap<(String, String), BTreeSet<String>> {
     let owned: Vec<ArtifactEnvelope> = artifacts.iter().map(|&a| a.clone()).collect();
-    let mut transition_states: BTreeMap<(String, String, String), (usize, usize)> = BTreeMap::new();
+    let mut out: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for declared in declared_lifecycles(&owned) {
-        let mut reachable: BTreeSet<&str> = BTreeSet::new();
-        let mut queue: VecDeque<&str> = VecDeque::new();
+        let mut reachable: BTreeSet<String> = BTreeSet::new();
+        let mut queue: VecDeque<String> = VecDeque::new();
         for state in &declared.lifecycle.initial {
-            if reachable.insert(state.as_str()) {
-                queue.push_back(state.as_str());
+            if reachable.insert(state.clone()) {
+                queue.push_back(state.clone());
             }
         }
         while let Some(state) = queue.pop_front() {
             for transition in &declared.lifecycle.transitions {
-                if transition.from.iter().any(|from| from == state)
-                    && reachable.insert(transition.to.as_str())
+                if transition.from.iter().any(|from| from == &state)
+                    && reachable.insert(transition.to.clone())
                 {
-                    queue.push_back(transition.to.as_str());
+                    queue.push_back(transition.to.clone());
                 }
             }
         }
-        for transition in &declared.lifecycle.transitions {
-            let key = (
-                declared.object_type.0.clone(),
-                declared.lifecycle.property.as_str().to_owned(),
-                transition.id.as_str().to_owned(),
-            );
-            let entry = transition_states.entry(key).or_default();
-            entry.0 = entry.0.saturating_add(1);
-            if transition
-                .from
-                .iter()
-                .any(|from| reachable.contains(from.as_str()))
-            {
-                entry.1 = entry.1.saturating_add(1);
-            }
-        }
+        let key = (
+            declared.object_type.0.clone(),
+            declared.lifecycle.property.as_str().to_owned(),
+        );
+        out.entry(key).or_default().extend(reachable);
     }
-    transition_states
-        .into_iter()
-        .filter_map(|(key, (total, reachable))| (total > 0 && reachable == 0).then_some(key))
-        .collect()
+    out
 }
 
 fn each_rule<'v>(held: &'v Value, place: &str, found: &mut Vec<(String, &'v Value)>) {
@@ -567,7 +608,7 @@ fn block_has_dynamic_op(block: &Block) -> bool {
         Op::If {
             then, otherwise, ..
         } => block_has_dynamic_op(then) || block_has_dynamic_op(otherwise),
-        Op::Fold { step, .. } => block_has_dynamic_op(step),
+        Op::Fold { step, .. } | Op::AgreeBy { step, .. } => block_has_dynamic_op(step),
         Op::Const { .. }
         | Op::Un { .. }
         | Op::Bin { .. }
@@ -585,7 +626,6 @@ fn block_has_dynamic_op(block: &Block) -> bool {
         | Op::ListConcat { .. }
         | Op::ScaledBinary { .. }
         | Op::ListQuery { .. }
-        | Op::AgreeBy { .. }
         | Op::Match { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
@@ -596,8 +636,18 @@ fn block_has_dynamic_op(block: &Block) -> bool {
     })
 }
 
+fn program_has_dynamic_op(program: &norn_ir::v2::core::CoreProgram) -> bool {
+    block_has_dynamic_op(&program.body)
+        || program.tables.iter().any(|table| {
+            table.arms.iter().any(|arm| {
+                arm.guard.as_ref().is_some_and(block_has_dynamic_op)
+                    || block_has_dynamic_op(&arm.body)
+            })
+        })
+}
+
 fn is_constant_true_facts(rule: &RulePayloadV3, facts: &ProgramFacts) -> bool {
-    if !rule.program.params.is_empty() || block_has_dynamic_op(&rule.program.body) {
+    if !rule.program.params.is_empty() || program_has_dynamic_op(&rule.program) {
         return false;
     }
     let Ok(inputs) = ValidatedInputs::new(facts.admitted(), Vec::new(), BTreeMap::new()) else {
@@ -607,6 +657,13 @@ fn is_constant_true_facts(rule: &RulePayloadV3, facts: &ProgramFacts) -> bool {
         eval_core(facts.admitted(), &inputs),
         Ok(report) if matches!(report.exit, EvalExit::Value(CoreValue::Bool(true)))
     )
+}
+
+fn is_direct_precondition_rule(place: &str, pre_prefix: &str) -> bool {
+    place
+        .strip_prefix(pre_prefix)
+        .and_then(|rest| rest.strip_suffix("/rule"))
+        .is_some_and(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn analyze_action_rules(action: &Value, scope: &CoreEnv) -> (usize, u64, u64, u64, usize, bool) {
@@ -631,8 +688,7 @@ fn analyze_action_rules(action: &Value, scope: &CoreEnv) -> (usize, u64, u64, u6
             if facts.over_budget() {
                 over_count = over_count.saturating_add(1);
             }
-            if place.starts_with(&pre_prefix)
-                && place.ends_with("/rule")
+            if is_direct_precondition_rule(&place, &pre_prefix)
                 && is_constant_true_facts(&rule, &facts)
             {
                 always_refuses = true;
@@ -673,9 +729,20 @@ fn collect_tied_and_written(action: &Value, tied: &mut BTreeSet<String>) -> BTre
         .into_iter()
         .flat_map(|map| map.keys().map(String::as_str))
         .collect();
+    let mut write_dependent: BTreeSet<String> = BTreeSet::new();
     for lw in array(at(action, "/linkWrites")) {
         if let Some(target) = at(lw, "/targetBinding").as_str() {
             tied.insert(target.to_owned());
+        }
+        if let Some(source) = at(lw, "/alias")
+            .as_str()
+            .or_else(|| at(lw, "/binding").as_str())
+        {
+            write_dependent.insert(source.to_owned());
+        }
+        for key in ["/targetId", "/rule", "/when"] {
+            let (read_aliases, _) = rule_reads_info(at(lw, key), &system_params);
+            write_dependent.extend(read_aliases);
         }
     }
     for guard in array(at(action, "/preconditions")) {
@@ -685,7 +752,6 @@ fn collect_tied_and_written(action: &Value, tied: &mut BTreeSet<String>) -> BTre
         }
     }
 
-    let mut write_dependent: BTreeSet<String> = BTreeSet::new();
     for write in array(at(action, "/writes")) {
         if let Some(binding) = at(write, "/binding").as_str() {
             write_dependent.insert(binding.to_owned());
@@ -1285,7 +1351,11 @@ mod tests {
                         {"name": "extra", "objectType": "Depot", "key": "triggerObject", "optional": false}
                     ],
                     "preconditions": [
-                        {"refusal": "not_ready", "rule": guard_rule}
+                        {
+                            "refusal": "not_ready",
+                            "rule": guard_rule,
+                            "payload": {"rule": const_bool_rule("acme.ok.payload", true)}
+                        }
                     ],
                     "writes": [
                         {"binding": "extra", "objectType": "Depot", "property": "active", "rule": write_rule}
@@ -1364,10 +1434,42 @@ mod tests {
         entity
     }
 
+    fn const_enum_rule(rule_id: &str, value: &str, variants: &[&str]) -> Value {
+        let result = ValueId::from_raw(0);
+        let enum_ty = CoreType::Enum {
+            values: variants.iter().copied().map(str::to_owned).collect(),
+        };
+        let payload = RulePayloadV3 {
+            rule_version: RuleVersionV3::V3,
+            rule_id: rule_id.to_owned(),
+            params: BTreeMap::new(),
+            output: enum_ty.clone(),
+            slice: Vec::<SliceDeclaration>::new(),
+            program: CoreProgram {
+                params: IdxVec::new(),
+                tables: IdxVec::new(),
+                body: Block {
+                    lets: vec![Let {
+                        id: result,
+                        ty: enum_ty,
+                        op: Op::Const {
+                            value: Literal::Enum(value.to_owned()),
+                        },
+                    }],
+                    result,
+                },
+            },
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        };
+        serde_json::to_value(payload).unwrap_or(Value::Null)
+    }
+
     #[test]
     fn qualified_action_matches_scoped_unreachable_lifecycle_and_produce_series_caller_id() {
         norn_testkit::finite::check_property([false, true], |has_series| {
             let entity = lifecycle_doc_entity(has_series);
+            let states = ["draft", "active", "archived", "purged"];
             let activate = action_envelope(
                 "acme.activate",
                 &json!({
@@ -1380,7 +1482,7 @@ mod tests {
                     ]
                 }),
             );
-            let status_write = const_bool_rule("acme.purge.status", true);
+            let purged_write = const_enum_rule("acme.purge.status", "purged", &states);
             let purge = action_envelope(
                 "acme.purge",
                 &json!({
@@ -1392,11 +1494,12 @@ mod tests {
                         {"name": "doc", "objectType": "acme.Doc", "key": "triggerObject", "optional": false}
                     ],
                     "writes": [
-                        {"binding": "doc", "objectType": "acme.Doc", "property": "status", "rule": status_write}
+                        {"binding": "doc", "objectType": "acme.Doc", "property": "status", "rule": purged_write}
                     ]
                 }),
             );
-            let read_only_purge = action_envelope(
+            let active_write = const_enum_rule("other.purge.status", "active", &states);
+            let reachable_named_purge = action_envelope(
                 "other.purge",
                 &json!({
                     "contract": {
@@ -1405,6 +1508,9 @@ mod tests {
                     },
                     "slice": [
                         {"name": "doc", "objectType": "acme.Doc", "key": "triggerObject", "optional": false}
+                    ],
+                    "writes": [
+                        {"binding": "doc", "objectType": "acme.Doc", "property": "status", "rule": active_write}
                     ]
                 }),
             );
@@ -1419,7 +1525,10 @@ mod tests {
                 }),
             );
 
-            let report = action_report(&[entity, activate, purge, read_only_purge, create], &[]);
+            let report = action_report(
+                &[entity, activate, purge, reachable_named_purge, create],
+                &[],
+            );
             let find = |id: &str| {
                 report["actions"]
                     .as_array()
