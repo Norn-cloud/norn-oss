@@ -92,6 +92,14 @@ impl<'m> CompiledProgram<'m> {
             reads,
         }
     }
+
+    pub(crate) const fn core(&self) -> &'m AdmittedCore {
+        self.core
+    }
+
+    pub(crate) fn reads(&self) -> &[(&'m ReadPath, Result<&'m ClaimRef, &'m str>)] {
+        &self.reads
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,11 +116,35 @@ pub(crate) struct StoreBinding<'m> {
     kind: StoreBindingKind,
 }
 
+impl<'m> StoreBinding<'m> {
+    pub(crate) const fn object(&self) -> &'m ClaimRef {
+        self.object
+    }
+
+    pub(crate) const fn kind(&self) -> StoreBindingKind {
+        self.kind
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct CompiledTransition<'m> {
     object: &'m ClaimRef,
     lifecycle: &'m LifecycleModel,
     transition: &'m TransitionModel,
+}
+
+impl<'m> CompiledTransition<'m> {
+    pub(crate) const fn object(&self) -> &'m ClaimRef {
+        self.object
+    }
+
+    pub(crate) const fn lifecycle(&self) -> &'m LifecycleModel {
+        self.lifecycle
+    }
+
+    pub(crate) const fn transition(&self) -> &'m TransitionModel {
+        self.transition
+    }
 }
 
 #[derive(Debug)]
@@ -128,6 +160,20 @@ pub(crate) struct CompiledWrite<'m> {
     property: &'m PropertyId,
     domain: &'m FieldDomain,
     update: CompiledUpdate<'m>,
+}
+
+impl<'m> CompiledWrite<'m> {
+    pub(crate) const fn object(&self) -> &'m ClaimRef {
+        self.object
+    }
+
+    pub(crate) const fn property(&self) -> &'m PropertyId {
+        self.property
+    }
+
+    pub(crate) const fn update(&self) -> &CompiledUpdate<'m> {
+        &self.update
+    }
 }
 
 #[derive(Debug)]
@@ -240,6 +286,42 @@ impl<'m> CompiledAction<'m> {
             writes,
         })
     }
+
+    pub(crate) fn store_bindings(&self) -> Option<&[StoreBinding<'m>]> {
+        self.store_bindings.as_deref()
+    }
+
+    pub(crate) const fn transition(&self) -> Option<&CompiledTransition<'m>> {
+        self.transition.as_ref()
+    }
+
+    pub(crate) const fn guard(&self) -> Option<&CompiledProgram<'m>> {
+        self.guard.as_ref()
+    }
+
+    pub(crate) fn refusals(&self) -> &[CompiledProgram<'m>] {
+        &self.refusals
+    }
+
+    pub(crate) fn produce(&self) -> &[(&'m ClaimRef, Instance)] {
+        &self.produce
+    }
+
+    pub(crate) fn consume(&self) -> &[&'m ClaimRef] {
+        &self.consume
+    }
+
+    pub(crate) fn pin(&self) -> &[&'m ClaimRef] {
+        &self.pin
+    }
+
+    pub(crate) fn release(&self) -> &[&'m ClaimRef] {
+        &self.release
+    }
+
+    pub(crate) fn writes(&self) -> &[CompiledWrite<'m>] {
+        &self.writes
+    }
 }
 
 #[derive(Debug)]
@@ -269,6 +351,14 @@ impl<'m> CompiledTick<'m> {
             max_timer_by_state,
         }
     }
+
+    pub(crate) const fn lifecycle(&self) -> &'m LifecycleModel {
+        self.lifecycle
+    }
+
+    pub(crate) fn max_timer(&self, state: &str) -> u32 {
+        self.max_timer_by_state.get(state).copied().unwrap_or(0)
+    }
 }
 
 #[derive(Debug)]
@@ -292,6 +382,14 @@ impl<'m> CompiledTimer<'m> {
             transition,
             ticks,
         }
+    }
+
+    pub(crate) const fn lifecycle(&self) -> &'m LifecycleModel {
+        self.lifecycle
+    }
+
+    pub(crate) const fn ticks(&self) -> u32 {
+        self.ticks
     }
 }
 
@@ -739,25 +837,12 @@ pub(crate) fn law_violation(laws: &[CompiledLaw<'_>], state: &McState) -> Option
     None
 }
 
-pub(crate) fn law_violation_subset(
-    laws: &[CompiledLaw<'_>],
-    subset: impl IntoIterator<Item = usize>,
-    state: &McState,
-) -> Option<Property> {
-    for idx in subset {
-        if let Some(law) = laws.get(idx)
-            && let Some(violation) = check_one_law(law, state)
-        {
-            return Some(violation);
-        }
-    }
-    None
-}
-
+#[cfg(test)]
 pub(crate) fn undischarged(state: &McState, claim: &ClaimRef) -> bool {
     status(state, claim).is_some_and(|found| found != ClaimStatus::Consumed)
 }
 
+#[cfg(test)]
 pub(crate) fn settled(model: &McModel, state: &McState) -> bool {
     state.objects.iter().all(|(name, instances)| {
         let Some(lifecycle) = model.types.get(name).and_then(|ty| ty.lifecycle.as_ref()) else {

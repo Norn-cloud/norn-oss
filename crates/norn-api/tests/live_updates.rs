@@ -129,6 +129,7 @@ impl LiveCell for Cell {
         Reply {
             status,
             body: body.to_string(),
+            marked: false,
         }
     }
 }
@@ -513,6 +514,7 @@ impl LiveCell for Busy {
         Reply {
             status: 409,
             body: json!({ "code": "object.snapshot_moved" }).to_string(),
+            marked: false,
         }
     }
 }
@@ -800,6 +802,7 @@ impl LiveCell for Refuses {
         Reply {
             status: 409,
             body: json!({ "code": self.code }).to_string(),
+            marked: false,
         }
     }
 }

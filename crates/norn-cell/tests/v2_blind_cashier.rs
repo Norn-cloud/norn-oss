@@ -16,6 +16,7 @@ use norn_ir::{MarkingId, ObjectTypeDef, RuntimeValue};
 use norn_kernel::action_commit::v2_claims::{ClaimFence, claim_delta_digest};
 use norn_kernel::action_commit::v2_claims::{ClaimRead, ClaimSnapshotState as St};
 use norn_kernel::action_commit::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, check_v2_commit};
+use norn_kernel::action_commit::v2_exec::resolve::{CallSlot, attempt};
 use norn_kernel::action_commit::v2_labels::{ClearanceStage, LabelRefusal};
 use norn_kernel::action_commit::{ActionCallRecord, ClaimBinding};
 use norn_kernel::{
@@ -174,11 +175,14 @@ fn reconcile_turn(turn: &str) -> Result<(), Box<dyn std::error::Error>> {
     let allow = |_: &ActionCallRecord| -> Result<(), String> { Ok(()) };
     let (total, fallible) = (reconcile(&catalog, &sinks, 1_000_000), reconcile(&catalog, &sinks, 9));
     let links = BTreeMap::new();
-    let check = |cell: &Cell, summary: &IfcSummary, recorded: Option<&ActionCallRecord>, record: &ActionCallRecord, delta: &ClaimDelta, reads: &[ClaimRead], version: u64| {
+    let check = |cell: &Cell, summary: &IfcSummary, record: &ActionCallRecord, delta: &ClaimDelta, reads: &[ClaimRead], version: u64| {
         let types = cell.owner().model().action_catalog();
-        check_v2_commit(&V2CommitPlan {
-            host: cell, idempotency_key: &record.turn, recorded, record, authorize: &allow, summary, catalog: &catalog, clearance: &public, sinks: &sink_map,
+        attempt(|attempt| {
+            let slot = CallSlot::of(&record.action_id, &record.turn).read(attempt, cell)?.resolve(cell, record, delta)?;
+            check_v2_commit(&V2CommitPlan {
+            host: cell, slot: &slot, record, authorize: &allow, summary, catalog: &catalog, clearance: &public, sinks: &sink_map,
             rows: &read_at(version), links: &links, traced: &BTreeMap::new(), delta, claim_reads: reads, laws: &[], now_ms: 10, types: norn_kernel::KeyScope::Catalog(&types),
+            })
         })
     };
     let live = [ClaimRead { claim: claim.clone(), state: St::Live, version: 1 }];
@@ -194,15 +198,15 @@ fn reconcile_turn(turn: &str) -> Result<(), Box<dyn std::error::Error>> {
     };
     let before = seen(&cell)?;
 
-    let refused = check(&cell, &fallible, None, &first, &consume, &live, 1);
+    let refused = check(&cell, &fallible, &first, &consume, &live, 1);
     let at_commit_pc = |r: &LabelRefusal<CellError>| matches!(r, LabelRefusal::Uncleared { stage: ClearanceStage::CommitPc, .. });
     assert!(matches!(&refused, Err(V2Stop::Labels(r)) if at_commit_pc(r)), "{refused:?}");
 
     let produce = ClaimDelta { produce: BTreeSet::from([claim.clone()]), ..ClaimDelta::default() };
     let absent = [ClaimRead { claim: claim.clone(), state: St::Absent, version: 0 }];
-    let admitted = check(&cell, &total, None, &first, &consume, &live, 1).map_err(|stop| format!("{stop:?}"))?;
-    let stale_pin = check(&cell, &total, None, &record("turn-3", &pin), &pin, &live, 1).map_err(|stop| format!("{stop:?}"))?;
-    let blind = check(&cell, &total, None, &record("turn-5", &produce), &produce, &absent, 1).map_err(|stop| format!("{stop:?}"))?;
+    let admitted = check(&cell, &total, &first, &consume, &live, 1).map_err(|stop| format!("{stop:?}"))?;
+    let stale_pin = check(&cell, &total, &record("turn-3", &pin), &pin, &live, 1).map_err(|stop| format!("{stop:?}"))?;
+    let blind = check(&cell, &total, &record("turn-5", &produce), &produce, &absent, 1).map_err(|stop| format!("{stop:?}"))?;
     assert_eq!((&admitted.labels().commit_pc, &admitted.labels().writes), (&public, &sinks.to_vec()));
     assert_eq!(admitted.fences(), [ClaimFence { claim: claim.clone(), mode: BindingMode::Consume, expected_version: 1 }]);
     assert_ne!(admitted.contract_digest(), stale_pin.contract_digest());
@@ -215,11 +219,11 @@ fn reconcile_turn(turn: &str) -> Result<(), Box<dyn std::error::Error>> {
     assert!(matches!(cell.commit_v2(wrong_slot, &admitted, None, None, None), Err(CommitError::ObservationAuthorization)));
     let no_claim = ClaimDelta::default();
     let audit = record("audit", &no_claim);
-    let auditing = check(&cell, &total, None, &audit, &no_claim, &[], 1).map_err(|stop| format!("{stop:?}"))?;
+    let auditing = check(&cell, &total, &audit, &no_claim, &[], 1).map_err(|stop| format!("{stop:?}"))?;
     let missing = cell.commit_v2(commit(&first, &no_claim, Some(FactVersion(1))), &admitted, None, None, None);
     assert!(matches!(missing, Err(CommitError::ObservationAuthorization)));
     cell.commit_v2(commit(&first, &consume, Some(FactVersion(1))), &admitted, None, None, None)?;
-    let refreshed = check(&cell, &total, None, &audit, &no_claim, &[], 2).map_err(|stop| format!("{stop:?}"))?;
+    let refreshed = check(&cell, &total, &audit, &no_claim, &[], 2).map_err(|stop| format!("{stop:?}"))?;
     check_source_fence(&mut cell, &audit, &auditing, &refreshed)?;
 
     let after = seen(&cell)?;
@@ -231,14 +235,14 @@ fn reconcile_turn(turn: &str) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(recorded.claim_binding, first.claim_binding);
     let consumed = [ClaimRead { claim: claim.clone(), state: St::Consumed, version: 2 }];
     let (mismatch_rec, second) = (record(turn, &pin), record("turn-2", &consume));
-    for (rec_opt, rec, delta, tag) in [
-        (Some(&recorded), &first, &consume, "replayed"),
-        (Some(&recorded), &mismatch_rec, &pin, "mismatch"),
-        (None, &second, &consume, "claims"),
+    for (rec, delta, tag) in [
+        (&first, &consume, "replayed"),
+        (&mismatch_rec, &pin, "mismatch"),
+        (&second, &consume, "claims"),
     ] {
-        let got = check(&cell, &total, rec_opt, rec, delta, &consumed, 2);
+        let got = check(&cell, &total, rec, delta, &consumed, 2);
         let ok = match tag {
-            "replayed" => matches!(got, Err(V2Stop::Replayed(_))),
+            "replayed" => matches!(got, Err(V2Stop::Replayed)),
             "mismatch" => matches!(got, Err(V2Stop::ReplayMismatch)),
             _ => matches!(got, Err(V2Stop::Claims(_))),
         };
@@ -249,7 +253,7 @@ fn reconcile_turn(turn: &str) -> Result<(), Box<dyn std::error::Error>> {
 
     cell.commit(CellCommit { writes: vec![FactWrite { key: s1.clone(), expected: FactVersion(2), mutation: FactMutation::Delete }], ..CellCommit::empty() })?;
     let tombstone = [ClaimRead::tombstone(claim, 3)];
-    let reborn = check(&cell, &total, None, &record("turn-4", &produce), &produce, &tombstone, 2);
+    let reborn = check(&cell, &total, &record("turn-4", &produce), &produce, &tombstone, 2);
     assert!(matches!(reborn, Err(V2Stop::Claims(_))), "{reborn:?}");
     assert!(conflicted(cell.commit_v2(commit(&record("turn-5", &produce), &produce, Some(FactVersion(0))), &blind, None, None, None), 0, 3));
     Ok(())
@@ -322,31 +326,36 @@ fn capture_counter(
         property: PropertyId("status".into()),
     };
     let types = cell.owner().model().action_catalog();
-    check_v2_commit(&V2CommitPlan {
-        host: cell,
-        idempotency_key: &call.turn,
-        recorded: None,
-        record: call,
-        authorize: &|_| Ok(()),
-        summary: &IfcSummary {
-            commit_pc: public.clone(),
-            write_set_pc: public,
-            writes: Vec::new(),
-            implicit_reads: Vec::new(),
-            declassify: Vec::new(),
-            endorse: Vec::new(),
-        },
-        catalog: &LabelCatalog::new([]),
-        clearance: &LabelSet::default(),
-        sinks: &BTreeMap::new(),
-        rows: &BTreeMap::from([(path, (FactKey::new(source, id), FactVersion(version)))]),
-        links: &BTreeMap::new(),
-        traced: &BTreeMap::new(),
-        delta: &ClaimDelta::default(),
-        claim_reads: &[],
-        laws: &[],
-        now_ms: 10,
-        types: norn_kernel::KeyScope::Catalog(&types),
+    attempt(|attempt| {
+        let delta = ClaimDelta::default();
+        let slot = CallSlot::of(&call.action_id, &call.turn)
+            .read(attempt, cell)?
+            .resolve(cell, call, &delta)?;
+        check_v2_commit(&V2CommitPlan {
+            host: cell,
+            slot: &slot,
+            record: call,
+            authorize: &|_| Ok(()),
+            summary: &IfcSummary {
+                commit_pc: public.clone(),
+                write_set_pc: public,
+                writes: Vec::new(),
+                implicit_reads: Vec::new(),
+                declassify: Vec::new(),
+                endorse: Vec::new(),
+            },
+            catalog: &LabelCatalog::new([]),
+            clearance: &LabelSet::default(),
+            sinks: &BTreeMap::new(),
+            rows: &BTreeMap::from([(path, (FactKey::new(source, id), FactVersion(version)))]),
+            links: &BTreeMap::new(),
+            traced: &BTreeMap::new(),
+            delta: &delta,
+            claim_reads: &[],
+            laws: &[],
+            now_ms: 10,
+            types: norn_kernel::KeyScope::Catalog(&types),
+        })
     })
     .map_err(|stop| format!("{stop:?}").into())
 }

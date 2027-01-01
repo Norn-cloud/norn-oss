@@ -12,14 +12,14 @@ use norn_kernel::action_commit::v2_claims::{
 };
 use norn_kernel::action_commit::v2_commit::{
     LawObservation, V2Admitted, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit_with_declassify,
-    decode_v2_replay_slot,
 };
 use norn_kernel::action_commit::v2_exec::claim_key;
+use norn_kernel::action_commit::v2_exec::resolve::{Attempt, CallSlot, attempt};
 use norn_kernel::action_commit::v2_lcwa::{SliceCoverage, UnknownPolicy};
 use norn_kernel::{
-    ACTION_CALL_TYPE, ActionCallAttribution, ActionCallRecord, ActionDerivedValue, CellHost,
-    ClaimBinding, DecisionRefusal, FactKey, FactMutation, FactState, FactVersion, FactWrite,
-    KeyScope, Refusable, Refusal, RefusalCategory, TypeCatalog,
+    ActionCallAttribution, ActionCallRecord, ActionDerivedValue, CellHost, ClaimBinding,
+    DecisionRefusal, FactKey, FactMutation, FactState, FactVersion, FactWrite, KeyScope, Refusable,
+    Refusal, RefusalCategory, TypeCatalog,
 };
 use serde::{Deserialize, Serialize};
 
@@ -117,27 +117,6 @@ pub struct Commit {
 pub struct Decided {
     pub preflight: Preflight,
     pub commit: Option<Commit>,
-    pub replayed: Option<Box<ActionCallRecord>>,
-}
-
-struct Stopped {
-    refusal: Box<RefusalV2>,
-    replayed: Option<Box<ActionCallRecord>>,
-}
-
-impl From<Box<RefusalV2>> for Stopped {
-    fn from(refusal: Box<RefusalV2>) -> Self {
-        Self {
-            refusal,
-            replayed: None,
-        }
-    }
-}
-
-impl From<RefusalV2> for Stopped {
-    fn from(refusal: RefusalV2) -> Self {
-        Self::from(Box::new(refusal))
-    }
 }
 
 pub struct Ctx<'a, H: ?Sized> {
@@ -196,7 +175,14 @@ pub fn decide_with_catalog<H: CellHost + ?Sized>(
     }
     let effective_clearance = ctx.authz.effective_clearance(ctx.defs, ctx.principal);
     let (masked, reveal) = masking(ctx.defs, action, &effective_clearance, catalog);
-    match run(ctx, action, msg, &effective_clearance, &masked, catalog) {
+    match attempt(|attempt| {
+        run(
+            attempt,
+            (ctx, action, msg),
+            (&effective_clearance, &masked),
+            catalog,
+        )
+    }) {
         Ok((preview, commit)) => Decided {
             preflight: Preflight {
                 can_run: true,
@@ -206,12 +192,8 @@ pub fn decide_with_catalog<H: CellHost + ?Sized>(
                 reveal_prompt: reveal,
             },
             commit: (!action.def.contract.preflight_only).then_some(commit),
-            replayed: None,
         },
-        Err(stopped) => Decided {
-            replayed: stopped.replayed,
-            ..refused(*stopped.refusal, masked, reveal)
-        },
+        Err(refusal) => refused(*refusal, masked, reveal),
     }
 }
 
@@ -243,18 +225,15 @@ fn refused(
             optimistic_preview: None,
         },
         commit: None,
-        replayed: None,
     }
 }
 
 fn run<H: CellHost + ?Sized>(
-    ctx: &Ctx<'_, H>,
-    action: &Action,
-    msg: &ActionMsg,
-    effective_clearance: &[MarkingId],
-    masked: &[MaskedField],
+    attempt: Attempt<'_>,
+    (ctx, action, msg): (&Ctx<'_, H>, &Action, &ActionMsg),
+    (effective_clearance, masked): (&[MarkingId], &[MaskedField]),
     catalog: Option<&TypeCatalog<'_>>,
-) -> Result<(Preview, Commit), Stopped> {
+) -> Result<(Preview, Commit), Box<RefusalV2>> {
     let inputs = inputs(action, msg)?;
     let bound = bind(ctx.host, action, msg)?;
     let rows: BTreeMap<&str, &Bound> = bound.iter().map(|b| (b.name.as_str(), b)).collect();
@@ -284,23 +263,25 @@ fn run<H: CellHost + ?Sized>(
             .authorize(ctx.defs, &action.def.access, ctx.principal, call)
     };
     authorize(&record).map_err(unauthorized)?;
-    let record_key = FactKey::new(
-        ACTION_CALL_TYPE,
-        format!("{}/{}", msg.action_id, msg.idempotency_key),
-    );
-    let recorded_state = ctx.host.load(&record_key).map_err(|_error| internal())?;
-    let recorded = decode_v2_replay_slot(&recorded_state).map_err(|stop| refuse(stop.refusal()))?;
+    let call_slot = CallSlot::of(&msg.action_id, &msg.idempotency_key);
+    let read_slot = call_slot.read(attempt, ctx.host).map_err(slot_refusal)?;
     let read_rows = read_rows(action, &rows);
     let clearance = ctx
         .defs
         .catalog
         .label(effective_clearance)
         .map_err(|_error| internal())?;
+    let grants = ctx
+        .defs
+        .release_authority(&msg.action_id, &ctx.principal.roles)
+        .map_err(|_error| internal())?;
+    let slot = read_slot
+        .resolve(ctx.host, &record, &delta)
+        .map_err(stop_refusal)?;
     let links = BTreeMap::new();
     let plan = V2CommitPlan {
         host: ctx.host,
-        idempotency_key: &msg.idempotency_key,
-        recorded: recorded.as_ref(),
+        slot: &slot,
         record: &record,
         authorize: &authorize,
         summary: &action.summary,
@@ -316,11 +297,7 @@ fn run<H: CellHost + ?Sized>(
         now_ms: ctx.now_ms,
         types: key_scope,
     };
-    let grants = ctx
-        .defs
-        .release_authority(&msg.action_id, &ctx.principal.roles)
-        .map_err(|_error| internal())?;
-    let admitted = check_v2_commit_with_declassify(&plan, &grants).map_err(stop_to_stopped)?;
+    let admitted = check_v2_commit_with_declassify(&plan, &grants).map_err(stop_refusal)?;
     guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;
     let (preview, after) = project(ctx.defs, action, &rows, write_values)?;
     check_fields((ctx.defs, action), catalog, &after, &rows)?;
@@ -341,9 +318,9 @@ fn run<H: CellHost + ?Sized>(
             .is_some_and(|ty| ctx.defs.is_owned_child_type(&ty));
         if ctx.defs.touches_owned_child_hierarchy(&row.key.object_type) || live_owned {
             let reason = format!("{} belongs to a protected owned-row transaction", row.key);
-            return Err(Stopped::from(Box::new(refuse(
+            return Err(Box::new(refuse(
                 DecisionRefusal::<Infallible>::InvalidOutput { reason }.refusal(),
-            ))));
+            )));
         }
     }
     let preview = mask_preview(action, preview, masked);
@@ -351,7 +328,7 @@ fn run<H: CellHost + ?Sized>(
         ctx.host,
         record,
         &preview,
-        (record_key, FactVersion::ABSENT),
+        (call_slot.key().clone(), FactVersion::ABSENT),
         (&delta, key_scope),
         after,
         &rows,
@@ -365,22 +342,17 @@ fn run<H: CellHost + ?Sized>(
     ))
 }
 
-fn stop_to_stopped<E>(stop: V2Stop<E>) -> Stopped {
-    let refusal = Box::new(refuse(stop.refusal()));
+fn slot_refusal<E>(stop: V2Stop<E>) -> RefusalV2 {
     match stop {
-        V2Stop::Unauthorized(code) => unauthorized(code).into(),
-        V2Stop::Replayed(recorded) => Stopped {
-            refusal,
-            replayed: Some(recorded),
-        },
-        V2Stop::Unwired
-        | V2Stop::ReplayMismatch
-        | V2Stop::DeltaDigestUnbound
-        | V2Stop::Labels(_)
-        | V2Stop::Claims(_)
-        | V2Stop::Law { .. }
-        | V2Stop::Host(_)
-        | V2Stop::StaleRead { .. } => Stopped::from(refusal),
+        V2Stop::Host(_) => internal(),
+        other => refuse(other.refusal()),
+    }
+}
+
+fn stop_refusal<E>(stop: V2Stop<E>) -> RefusalV2 {
+    match stop {
+        V2Stop::Unauthorized(code) => unauthorized(code),
+        other => refuse(other.refusal()),
     }
 }
 
@@ -388,11 +360,10 @@ fn admit_with_laws<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
     grants: &LabelSet,
     laws: &[WriteLaw],
-) -> Result<V2Admitted, Stopped> {
+) -> Result<V2Admitted, Box<RefusalV2>> {
     let with_laws = V2CommitPlan {
         host: plan.host,
-        idempotency_key: plan.idempotency_key,
-        recorded: plan.recorded,
+        slot: plan.slot,
         record: plan.record,
         authorize: plan.authorize,
         summary: plan.summary,
@@ -408,7 +379,7 @@ fn admit_with_laws<H: CellHost + ?Sized>(
         now_ms: plan.now_ms,
         types: plan.types,
     };
-    check_v2_commit_with_declassify(&with_laws, grants).map_err(stop_to_stopped)
+    check_v2_commit_with_declassify(&with_laws, grants).map_err(|stop| stop_refusal(stop).into())
 }
 
 fn evaluate_write_laws<H: CellHost + ?Sized>(
@@ -416,7 +387,7 @@ fn evaluate_write_laws<H: CellHost + ?Sized>(
     clearance: &LabelSet,
     after: &BTreeMap<&str, RuntimeObject>,
     rows: &BTreeMap<&str, &Bound>,
-) -> Result<Vec<WriteLaw>, Stopped> {
+) -> Result<Vec<WriteLaw>, Box<RefusalV2>> {
     let mut laws = Vec::new();
     for (&binding, values) in after {
         let row = rows.get(binding).ok_or_else(internal)?;
@@ -470,7 +441,7 @@ fn check_law_clearance<H: CellHost + ?Sized>(
     row: &Bound,
     law: &LocalLaw,
     clearance: &LabelSet,
-) -> Result<(), Stopped> {
+) -> Result<(), Box<RefusalV2>> {
     for path in law.rule.facts.admitted().program().read_paths() {
         let property = path.property.as_str();
         let static_label = ctx.defs.label(&row.key.object_type, property);

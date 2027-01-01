@@ -1,18 +1,255 @@
 use std::path::Path;
 
-use syn::parse::Parser;
 use syn::visit::Visit;
 
 use super::super::{Calls, body, fail, has_call, is_ident, parse};
+use super::{imports_shipped_module, required_imports, same_block, sources, top_fn};
 use crate::Violation;
+
+const RESOLVE: &str = "crates/norn-kernel/src/action_commit/resolve.rs";
+const V2_EXEC: &str = "crates/norn-kernel/src/action_commit/v2_exec.rs";
+
+const IMPORTS: &[(&str, &[&str])] = &[
+    (
+        "CallRequest",
+        &["super", "super", "v2_commit", "replay_core", "CallRequest"],
+    ),
+    (
+        "GeneratedCall",
+        &[
+            "super",
+            "super",
+            "v2_commit",
+            "replay_core",
+            "GeneratedCall",
+        ],
+    ),
+    (
+        "NamedCall",
+        &["super", "super", "v2_commit", "replay_core", "NamedCall"],
+    ),
+    (
+        "ReplaySlot",
+        &["super", "super", "v2_commit", "replay_core", "ReplaySlot"],
+    ),
+    (
+        "StoredCall",
+        &["super", "super", "v2_commit", "replay_core", "StoredCall"],
+    ),
+    (
+        "V2ReplayDecision",
+        &[
+            "super",
+            "super",
+            "v2_commit",
+            "replay_core",
+            "V2ReplayDecision",
+        ],
+    ),
+    (
+        "classify_replay_slot",
+        &[
+            "super",
+            "super",
+            "v2_commit",
+            "replay_core",
+            "classify_replay_slot",
+        ],
+    ),
+    (
+        "decide_v2_replay",
+        &[
+            "super",
+            "super",
+            "v2_commit",
+            "replay_core",
+            "decide_v2_replay",
+        ],
+    ),
+    ("V2Stop", &["super", "super", "v2_commit", "V2Stop"]),
+    (
+        "call_identity",
+        &["super", "super", "v2_commit", "call_identity"],
+    ),
+    (
+        "delta_claim",
+        &["super", "super", "v2_commit", "delta_claim"],
+    ),
+    (
+        "trace_identity",
+        &["super", "super", "v2_commit", "trace_identity"],
+    ),
+    (
+        "claim_delta_digest",
+        &["super", "super", "v2_claims", "claim_delta_digest"],
+    ),
+    (
+        "ActionCallRecord",
+        &["super", "super", "types", "ActionCallRecord"],
+    ),
+    (
+        "ACTION_CALL_TYPE",
+        &["super", "super", "types", "ACTION_CALL_TYPE"],
+    ),
+    ("FactVersion", &["crate", "cell_host", "FactVersion"]),
+];
+
+const FUNCTIONS: &[(&str, &[&str], &str)] = &[
+    (
+        "recorded_call",
+        &["state"],
+        r"{
+    match classify_replay_slot(state.version.0, state.exists()) {
+        ReplaySlot::Empty => Recorded::Empty,
+        ReplaySlot::Unreadable => Recorded::Unreadable,
+        ReplaySlot::Present => state
+            .values
+            .as_ref()
+            .and_then(ActionCallRecord::from_values)
+            .map_or(Recorded::Unreadable, |record| {
+                Recorded::Record(Box::new(record))
+            }),
+    }
+}",
+    ),
+    (
+        "exact_text",
+        &["input"],
+        r"{
+    let bytes = norn_ir::canonical::canonical_json_exact_of(input).ok()?;
+    String::from_utf8(bytes).ok()
+}",
+    ),
+    (
+        "decide",
+        &["state", "asked"],
+        r"{
+    let recorded = recorded_call(state);
+    let texts;
+    let stored = match &recorded {
+        Recorded::Empty => StoredCall::Empty,
+        Recorded::Unreadable => StoredCall::Unreadable,
+        Recorded::Record(record) => {
+            texts = (exact_text(&record.input), exact_text(asked.input()));
+            match &texts {
+                (Some(kept), Some(incoming)) => StoredCall::Present {
+                    record: record.as_ref(),
+                    identity: call_identity(record),
+                    effect_kind: record.effect_kind(),
+                    payloads: (kept, incoming),
+                },
+                (None, _) | (_, None) => StoredCall::Unreadable,
+            }
+        }
+    };
+    let digest;
+    let request = match *asked {
+        Asked::Named {
+            record,
+            delta,
+            earlier,
+        } => {
+            digest = claim_delta_digest(delta).ok();
+            let (computed, delta) = delta_claim(delta, digest.as_ref());
+            CallRequest::Named(NamedCall {
+                identity: call_identity(record),
+                computed,
+                delta,
+                earlier: earlier.map(norn_ir::function::Digest::as_str),
+            })
+        }
+        Asked::Generated {
+            action_id,
+            trigger_type,
+            fixed_trigger,
+            actor,
+            trace,
+            ..
+        } => CallRequest::Generated(GeneratedCall {
+            action_id,
+            object_type: trigger_type.as_str(),
+            fixed_object: fixed_trigger.map(|key| (key.object_type.as_str(), key.key.as_str())),
+            actor,
+            trace: trace.map(trace_identity),
+        }),
+    };
+    match decide_v2_replay(&request, stored) {
+        V2ReplayDecision::Fresh => V2ReplayDecision::Fresh,
+        V2ReplayDecision::Replayed(record) => V2ReplayDecision::Replayed(record.clone()),
+        V2ReplayDecision::ReplayMismatch => V2ReplayDecision::ReplayMismatch,
+        V2ReplayDecision::DeltaDigestUnbound => V2ReplayDecision::DeltaDigestUnbound,
+    }
+}",
+    ),
+];
+
+const METHODS: &[(&str, &str, &str, &str)] = &[
+    (
+        "CallSlot",
+        "of",
+        "action_id: &str, idempotency_key: &str",
+        r#"{
+    Self {
+        action_id: action_id.to_owned(),
+        key: FactKey::new(ACTION_CALL_TYPE, format!("{action_id}/{idempotency_key}")),
+    }
+}"#,
+    ),
+    (
+        "CallSlot",
+        "read",
+        "&self, attempt: Attempt<'id>, host: &H",
+        r"{
+    let state = host.load(&self.key).map_err(V2Stop::Host)?;
+    if matches!(recorded_call(&state), Recorded::Unreadable) {
+        return Err(V2Stop::ReplayMismatch);
+    }
+    Ok(ReadSlot {
+        slot: self,
+        state,
+        attempt,
+    })
+}",
+    ),
+    (
+        "ReadSlot",
+        "resolve",
+        "self, host: &H, record: &ActionCallRecord, delta: &ClaimDelta",
+        r"{
+    if !host.supports_v2_commit() {
+        return Err(V2Stop::Unwired);
+    }
+    let asked = Asked::Named {
+        record,
+        delta,
+        earlier: None,
+    };
+    match decide(&self.state, &asked) {
+        V2ReplayDecision::Fresh => Ok(self.slot.vacant(self.attempt, Form::Named)),
+        V2ReplayDecision::Replayed(_) => Err(V2Stop::Replayed),
+        V2ReplayDecision::ReplayMismatch => Err(V2Stop::ReplayMismatch),
+        V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),
+    }
+}",
+    ),
+    (
+        "VacantSlot",
+        "first_write",
+        "&self, record: &ActionCallRecord",
+        r"{
+    FactWrite {
+        key: self.slot.key.clone(),
+        expected: FactVersion::ABSENT,
+        mutation: FactMutation::Put {
+            values: record.to_values(),
+        },
+    }
+}",
+    ),
+];
 
 fn same_expr(expr: &syn::Expr, expected: &str) -> bool {
     syn::parse_str::<syn::Expr>(expected).is_ok_and(|wanted| expr == &wanted)
-}
-
-fn tail_eq(path: &syn::Path, parent: &str, leaf: &str) -> bool {
-    let mut rev = path.segments.iter().rev();
-    rev.next().is_some_and(|s| s.ident == leaf) && rev.next().is_some_and(|s| s.ident == parent)
 }
 
 fn try_base(expr: &syn::Expr) -> Option<&syn::Expr> {
@@ -84,10 +321,9 @@ fn local_try(block: &syn::Block, name: &str, expected: &str) -> Option<usize> {
 
 fn check_decide(file: &syn::File) -> Option<()> {
     let imports = [
-        "norn_kernel::ACTION_CALL_TYPE",
         "norn_kernel::action_commit::v2_commit::V2CommitPlan",
         "norn_kernel::action_commit::v2_commit::check_v2_commit_with_declassify",
-        "norn_kernel::action_commit::v2_commit::decode_v2_replay_slot",
+        "norn_kernel::action_commit::v2_exec::resolve::CallSlot",
     ];
     let run = imports_ok(file, &imports)
         .then(|| body(file, "run"))
@@ -102,125 +338,72 @@ fn check_decide(file: &syn::File) -> Option<()> {
         matches!(s, syn::Stmt::Expr(e, Some(_)) if try_expr(e, "authorize(&record)")).then_some(i)
     });
     let gate = gate_iter.next().filter(|_| gate_iter.next().is_none())?;
-    let key = local(
-        run,
-        "record_key",
-        |e| matches!(e, syn::Expr::Call(c) if same_expr(&c.func, "FactKey::new") && c.args.len() == 2 && c.args.first().is_some_and(|a| is_ident(a, "ACTION_CALL_TYPE")) && c.args.iter().nth(1).is_some_and(|a| same_expr(a, r#"format!("{}/{}", msg.action_id, msg.idempotency_key)"#))),
-    )?;
-    let load = local_try(run, "recorded_state", "ctx.host.load(&record_key)")?;
-    let slot = local_try(run, "recorded", "decode_v2_replay_slot(&recorded_state)")?;
+    let key = local(run, "call_slot", |e| {
+        same_expr(e, "CallSlot::of(&msg.action_id, &msg.idempotency_key)")
+    })?;
+    let load = local_try(run, "read_slot", "call_slot.read(attempt, ctx.host)")?;
+    let slot = local_try(run, "slot", "read_slot.resolve(ctx.host, &record, &delta)")?;
     let plan = local(
         run,
         "plan",
-        |e| matches!(e, syn::Expr::Struct(p) if p.qself.is_none() && p.path.is_ident("V2CommitPlan") && [("host", "ctx.host"), ("idempotency_key", "&msg.idempotency_key"), ("recorded", "recorded.as_ref()"), ("record", "&record"), ("authorize", "&authorize")].into_iter().all(|(f, v)| p.fields.iter().any(|x| matches!(&x.member, syn::Member::Named(id) if id == f) && same_expr(&x.expr, v)))),
+        |e| matches!(e, syn::Expr::Struct(p) if p.qself.is_none() && p.path.is_ident("V2CommitPlan") && [("host", "ctx.host"), ("slot", "&slot"), ("record", "&record"), ("authorize", "&authorize")].into_iter().all(|(f, v)| p.fields.iter().any(|x| matches!(&x.member, syn::Member::Named(id) if id == f) && same_expr(&x.expr, v)))),
     )?;
     let commit = local(run, "admitted", |e| {
         try_base(e).is_some_and(|x| matches!(x, syn::Expr::Call(c) if is_ident(&c.func, "check_v2_commit_with_declassify") && c.args.first().is_some_and(|a| same_expr(a, "&plan"))))
     })?;
     let writes = local(run, "writes", |e| {
-        try_base(e).is_some_and(|x| matches!(x, syn::Expr::Call(c) if is_ident(&c.func, "build_writes") && c.args.iter().nth(1).is_some_and(|a| is_ident(a, "record")) && c.args.iter().nth(3).is_some_and(|a| same_expr(a, "(record_key, FactVersion::ABSENT)"))))
+        try_base(e).is_some_and(|x| matches!(x, syn::Expr::Call(c) if is_ident(&c.func, "build_writes") && c.args.iter().nth(1).is_some_and(|a| is_ident(a, "record")) && c.args.iter().nth(3).is_some_and(|a| same_expr(a, "(call_slot.key().clone(), FactVersion::ABSENT)"))))
     })?;
     let ord = record_pos < gate && authz < gate && gate < load && key < load;
-    let early = [
-        "load",
-        "decode_v2_replay_slot",
-        "check_v2_commit_with_declassify",
-    ]
-    .into_iter()
-    .any(|wanted| {
-        let mut calls = Calls { wanted, found: 0 };
-        for statement in run.stmts.iter().take(gate) {
-            calls.visit_stmt(statement);
-        }
-        calls.found > 0
-    });
+    let early = ["load", "read", "resolve", "check_v2_commit_with_declassify"]
+        .into_iter()
+        .any(|wanted| {
+            let mut calls = Calls { wanted, found: 0 };
+            for statement in run.stmts.iter().take(gate) {
+                calls.visit_stmt(statement);
+            }
+            calls.found > 0
+        });
     (ord && [load, slot, plan, commit, writes].is_sorted_by(|a, b| a < b) && !early).then_some(())
 }
 
-fn match_arms<'a>(
-    file: &'a syn::File,
-    name: &'static str,
-    scrutinee: &str,
-) -> Option<&'a [syn::Arm]> {
-    let [syn::Stmt::Expr(syn::Expr::Match(m), None)] = body(file, name)?.stmts.as_slice() else {
-        return None;
-    };
-    (same_expr(&m.expr, scrutinee) && m.arms.len() == 3 && m.arms.iter().all(|a| a.guard.is_none()))
-        .then_some(m.arms.as_slice())
-}
-
-fn path_arm(arms: &[syn::Arm], parent: &str, leaf: &str, expected: &str) -> bool {
-    arms.iter().any(|a| {
-        matches!(&a.pat, syn::Pat::Path(p) if p.qself.is_none() && tail_eq(&p.path, parent, leaf))
-            && same_expr(&a.body, expected)
-    })
-}
-
-fn valid_decoder(file: &syn::File) -> bool {
-    match_arms(file, "decode_v2_replay_slot", "super::recorded_call(state)").is_some_and(|arms| {
-        path_arm(arms, "Recorded", "Empty", "Ok(None)")
-            && arms.iter().any(|a| matches!(&a.pat, syn::Pat::TupleStruct(p) if p.qself.is_none() && tail_eq(&p.path, "Recorded", "Record") && p.elems.len() == 1 && matches!(p.elems.first(), Some(syn::Pat::Ident(b)) if same_expr(&a.body, &format!("Ok(Some({}))", b.ident)))))
-            && path_arm(arms, "Recorded", "Unreadable", "Err(V2Stop::ReplayMismatch)")
-    })
-}
-
-fn valid_recorded(file: &syn::File) -> bool {
-    let call = "classify_replay_slot(state.version.0, state.exists())";
-    let present = "state.values.as_ref().and_then(ActionCallRecord::from_values).map_or(Recorded::Unreadable, Recorded::Record)";
-    imports_ok(file, &["crate::replay_decision::classify_replay_slot"])
-        && match_arms(file, "recorded_call", call).is_some_and(|arms| {
-            path_arm(arms, "ReplaySlot", "Empty", "Recorded::Empty")
-                && path_arm(arms, "ReplaySlot", "Unreadable", "Recorded::Unreadable")
-                && path_arm(arms, "ReplaySlot", "Present", present)
+fn valid_resolver(file: &syn::File) -> bool {
+    required_imports(file, IMPORTS)
+        && FUNCTIONS.iter().all(|&(name, params, body)| {
+            top_fn(file, name, params).is_some_and(|block| same_block(block, body))
+        })
+        && METHODS.iter().all(|&(owner, name, params, body)| {
+            sources::method(file, owner, None, name, params)
+                .is_some_and(|block| same_block(block, body))
         })
 }
 
-fn valid_classifier(file: &syn::File) -> bool {
-    let pat = |p: &syn::Pat, s| syn::Pat::parse_multi.parse_str(s).is_ok_and(|w| *p == w);
-    match_arms(file, "classify_replay_slot", "(version, has_values)").is_some_and(|arms| {
-        [
-            ("(0, false)", "ReplaySlot::Empty"),
-            ("(0, true) | (_, false)", "ReplaySlot::Unreadable"),
-            ("(_, true)", "ReplaySlot::Present"),
-        ]
-        .into_iter()
-        .zip(arms)
-        .all(|((p, out), a)| pat(&a.pat, p) && same_expr(&a.body, out))
-    })
-}
-
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
-    let decide_msg = "decide::run must authorize before loading ACTION_CALL_TYPE action/idempotency_key, decode via decode_v2_replay_slot into V2CommitPlan::recorded, and write fresh records as FactVersion::ABSENT";
+    let decide_msg = "decide::run must authorize before reading the slot of the action id and idempotency key, resolve it before the plan is checked, and write fresh records as FactVersion::ABSENT";
     if check_decide(&parse(root, "crates/norn-cell-wasm/src/decide.rs")?).is_none() {
         fail(findings, "wasm replay preflight", decide_msg);
     }
-    let commit = parse(root, "crates/norn-kernel/src/action_commit/v2_commit.rs")?;
-    let action = parse(root, "crates/norn-kernel/src/action_commit/mod.rs")?;
-    let decision = parse(root, "crates/norn-kernel/src/replay_decision.rs")?;
-    let classifier_message = "decode_v2_replay_slot must delegate to super::recorded_call and classify_replay_slot without failing open";
-    if !valid_decoder(&commit) || !valid_recorded(&action) || !valid_classifier(&decision) {
-        fail(findings, "v2 replay slot decoding", classifier_message);
+    if !imports_shipped_module(&parse(root, V2_EXEC)?, "resolve", "resolve.rs")
+        || !valid_resolver(&parse(root, RESOLVE)?)
+    {
+        fail(
+            findings,
+            "v2 call resolver",
+            "resolve.rs must classify the slot, extract the stored and the incoming identity, input text and effect kind into v2_replay_core, map every decision without failing open, and publish only into a slot that was never used",
+        );
     }
     Ok(())
 }
 
 #[cfg(test)]
 #[test]
-fn guards_wasm_replay_preflight_order_fields_and_decoder() {
+fn guards_wasm_replay_preflight_order_and_fields() {
     let parsed = super::super::parsed;
     let decide = include_str!("../../../../../../../crates/norn-cell-wasm/src/decide.rs");
-    let decoder =
-        include_str!("../../../../../../../crates/norn-kernel/src/action_commit/v2_commit.rs");
-    let admission =
-        include_str!("../../../../../../../crates/norn-kernel/src/action_commit/mod.rs");
-    let classifier = include_str!("../../../../../../../crates/norn-kernel/src/replay_decision.rs");
     let ok_d: fn(&syn::File) -> bool = |f| check_decide(f).is_some();
-    let ok = ok_d(&parsed(decide))
-        && valid_decoder(&parsed(decoder))
-        && valid_recorded(&parsed(admission));
-    assert!(ok && valid_classifier(&parsed(classifier)));
+    assert!(ok_d(&parsed(decide)));
     let auth = "authorize(&record).map_err(unauthorized)?;";
-    let load = "let recorded_state = ctx.host.load(&record_key).map_err(|_error| internal())?;";
+    let load = "let read_slot = call_slot.read(attempt, ctx.host).map_err(slot_refusal)?;";
     let swap = decide
         .replacen(auth, "", 1)
         .replacen(load, &format!("{load}\n    {auth}"), 1);
@@ -229,33 +412,93 @@ fn guards_wasm_replay_preflight_order_fields_and_decoder() {
         let mutated = source.replacen(old, new, 1);
         assert!(mutated != source && !f(&parsed(&mutated)), "{old}");
     };
-    bad(decide, "decode_v2_replay_slot(", "other(", ok_d);
-    bad(
-        decide,
-        "idempotency_key: &msg.idempotency_key,",
-        "idempotency_key: &record.turn,",
-        ok_d,
-    );
-    bad(
-        decide,
-        "recorded: recorded.as_ref(),",
-        "recorded: None,",
-        ok_d,
-    );
-    bad(
-        decide,
-        "FactVersion::ABSENT",
-        "recorded_state.version",
-        ok_d,
-    );
-    bad(decoder, "super::recorded_call", "other", valid_decoder);
-    let cls = "match classify_replay_slot(state.version.0, state.exists())";
-    bad(admission, cls, "match ReplaySlot::Empty", valid_recorded);
-    let unreadable = "=> ReplaySlot::Unreadable,";
-    bad(
-        classifier,
-        unreadable,
-        "=> ReplaySlot::Empty,",
-        valid_classifier,
-    );
+    for (old, new) in [
+        ("&msg.idempotency_key)", "&record.turn)"),
+        (
+            "resolve(ctx.host, &record, &delta)",
+            "resolve(ctx.host, &other, &delta)",
+        ),
+        ("slot: &slot,", "slot: &other,"),
+        ("FactVersion::ABSENT", "FactVersion(1)"),
+    ] {
+        bad(decide, old, new, ok_d);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn guards_the_resolver_adapter() {
+    let parsed = super::super::parsed;
+    let source =
+        include_str!("../../../../../../../crates/norn-kernel/src/action_commit/resolve.rs");
+    assert!(valid_resolver(&parsed(source)));
+    for (old, new) in [
+        (
+            "identity: call_identity(record),\n                    effect_kind",
+            "identity: other,\n                    effect_kind",
+        ),
+        ("effect_kind: record.effect_kind(),", "effect_kind: None,"),
+        ("payloads: (kept, incoming),", "payloads: (kept, kept),"),
+        (
+            "payloads: (kept, incoming),",
+            "payloads: (incoming, incoming),",
+        ),
+        (
+            "exact_text(&record.input), exact_text(asked.input())",
+            "exact_text(&record.input), exact_text(&record.input)",
+        ),
+        (
+            "(None, _) | (_, None) => StoredCall::Unreadable",
+            "(None, _) | (_, None) => StoredCall::Empty",
+        ),
+        (
+            "Recorded::Unreadable => StoredCall::Unreadable",
+            "Recorded::Unreadable => StoredCall::Empty",
+        ),
+        ("digest = claim_delta_digest(delta).ok();", "digest = None;"),
+        (
+            "earlier: earlier.map(norn_ir::function::Digest::as_str),",
+            "earlier: None,",
+        ),
+        (
+            "fixed_object: fixed_trigger.map(|key| (key.object_type.as_str(), key.key.as_str())),",
+            "fixed_object: None,",
+        ),
+        ("trace: trace.map(trace_identity),", "trace: None,"),
+        (
+            "V2ReplayDecision::ReplayMismatch => V2ReplayDecision::ReplayMismatch,",
+            "V2ReplayDecision::ReplayMismatch => V2ReplayDecision::Fresh,",
+        ),
+        (
+            "V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),",
+            "V2ReplayDecision::DeltaDigestUnbound => Ok(self.slot.vacant(self.attempt, Form::Named)),",
+        ),
+        (
+            "ReplaySlot::Unreadable => Recorded::Unreadable",
+            "ReplaySlot::Unreadable => Recorded::Empty",
+        ),
+        (
+            "map_or(Recorded::Unreadable, |record|",
+            "map_or(Recorded::Empty, |record|",
+        ),
+        (
+            "classify_replay_slot(state.version.0, state.exists())",
+            "classify_replay_slot(0, false)",
+        ),
+        ("canonical_json_exact_of(input)", "canonical_json_of(input)"),
+        (
+            "expected: FactVersion::ABSENT,",
+            "expected: FactVersion(1),",
+        ),
+        (
+            "format!(\"{action_id}/{idempotency_key}\")",
+            "format!(\"{action_id}/\")",
+        ),
+    ] {
+        let mutant = source.replacen(old, new, 1);
+        assert!(
+            mutant != source && !valid_resolver(&parsed(&mutant)),
+            "{old}"
+        );
+    }
 }

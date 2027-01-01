@@ -18,8 +18,7 @@ use crate::refusal::{Refusal, RefusalCategory};
 use super::approval::{PreparedCommit, PreparedIntent, bind_approved_intent};
 pub use super::types::CONFIDENTIAL_REFUSED_EFFECT;
 use super::types::{
-    ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord,
-    ActionDenial, ActionOutcome, ActionRefusal,
+    ACTION_CALL_TYPE, ActionAuthorizer, ActionCall, ActionCallRecord, ActionOutcome, ActionRefusal,
 };
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw};
 use super::v2_labels::{HostSnapshot, LabelRefusal};
@@ -33,6 +32,8 @@ mod confidential;
 pub(crate) mod effects;
 #[path = "v2_mandate.rs"]
 mod mandate;
+#[path = "resolve.rs"]
+pub mod resolve;
 #[path = "review.rs"]
 pub mod review;
 #[path = "v2_rules.rs"]
@@ -82,6 +83,9 @@ use bind::{
     split_input, unused_ids,
 };
 pub use bind::{claim_key, legacy_family_claim_keys};
+use resolve::{
+    Attempt, Attempted, CallSlot, Caller, Holding, LostRace, NamedRequest, Request, Resolved,
+};
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
@@ -151,7 +155,7 @@ struct V2AttemptContext<'a> {
     declassify_clearance: &'a LabelSet,
     outcome_label: Option<LabelSet>,
     outcome_clearance: confidential::OutcomeClearance,
-    record_key: &'a FactKey,
+    slot: &'a CallSlot,
     today: Date,
 }
 
@@ -363,10 +367,7 @@ where
     } else {
         confidential::OutcomeClearance::Uncleared
     };
-    let record_key = FactKey::new(
-        ACTION_CALL_TYPE,
-        format!("{}/{}", call.action.action_id, call.idempotency_key),
-    );
+    let slot = CallSlot::of(&call.action.action_id, &call.idempotency_key);
     let today = clauses.today(call.turn.now.as_millis())?;
     let ctx = V2AttemptContext {
         review,
@@ -384,7 +385,7 @@ where
         declassify_clearance: &declassify_clearance,
         outcome_label,
         outcome_clearance,
-        record_key: &record_key,
+        slot: &slot,
         today,
     };
     let max_attempts = if has_series {
@@ -395,14 +396,10 @@ where
         1
     };
     for _attempt in 0..max_attempts {
-        let attempt = commit_v2_attempt(
-            host,
-            catalog,
-            call,
-            authorizer,
-            &ctx,
-            capture.as_deref_mut(),
-        );
+        let attempt = resolve::attempt(|attempt| {
+            let capture = capture.as_deref_mut();
+            commit_v2_attempt(attempt, host, catalog, (call, authorizer), &ctx, capture)
+        });
         let attempt = match attempt {
             Err(unavailable) if is_unavailable(&unavailable) => {
                 let keys = decl.contract.bindings.iter().filter_map(|binding| {
@@ -413,8 +410,11 @@ where
                 });
                 let mut vacant = Vacant::new(&*host, catalog, keys);
                 let mut captured = None;
-                let slot = capture.is_some().then_some(&mut captured);
-                let found = commit_v2_attempt(&mut vacant, catalog, call, authorizer, &ctx, slot);
+                let wanted = capture.is_some().then_some(&mut captured);
+                let found = resolve::attempt(|attempt| {
+                    let host = &mut vacant;
+                    commit_v2_attempt(attempt, host, catalog, (call, authorizer), &ctx, wanted)
+                });
                 match found {
                     Ok(Some(_)) | Err(_) if !vacant.reached() && captured.is_none() => found,
                     Ok(_) | Err(_) => Err(unavailable),
@@ -422,7 +422,7 @@ where
             }
             Ok(_) | Err(_) => attempt,
         }
-        .map_err(|error| authority::ended(&*host, decl, call, &record_key, error))?;
+        .map_err(|error| authority::ended(&*host, decl, call, slot.key(), error))?;
         if let Some(outcome) = attempt {
             return Ok(outcome);
         }
@@ -433,10 +433,10 @@ where
 }
 
 fn commit_v2_attempt<H>(
+    attempt: Attempt<'_>,
     host: &mut H,
     catalog: &TypeCatalog<'_>,
-    call: &ActionCall<'_>,
-    authorizer: &dyn ActionAuthorizer,
+    (call, authorizer): (&ActionCall<'_>, &dyn ActionAuthorizer),
     ctx: &V2AttemptContext<'_>,
     capture: Option<&mut Option<PreparedIntent>>,
 ) -> Result<Option<ActionOutcome>, Refused<H::Error>>
@@ -462,7 +462,7 @@ where
         declassify_clearance,
         ref outcome_label,
         outcome_clearance,
-        record_key,
+        slot,
         today,
     } = *ctx;
     let outcome_label = outcome_label.as_ref();
@@ -473,36 +473,37 @@ where
         authorizer,
     };
     let decl = &ext.action;
+    let caller = Caller {
+        slot,
+        call,
+        authorizer,
+        decl,
+        opening,
+        refusals: &ext.refusals,
+    };
     let log = LinkLog::default();
-    let (bound, contradicted, allocations, preloaded_record) = match bind::bind_attempt(
+    let (bound, contradicted, allocations, opened) = match bind::bind_attempt(
+        attempt,
         &*host,
         catalog,
         has_series,
-        (call, authorizer, gate),
-        (decl, ids, inputs),
-        (record_key, today),
+        (caller, gate),
+        (ids, inputs, today),
         (&log, (policy, labels, clearance)),
     )? {
-        bind::SeriesBind::Replayed(record) => {
-            return Ok(Some(confidential::project_replay(
-                &*host,
-                record_key,
-                ActionOutcome::Replayed { record: *record },
-                opening,
-                &confidential::outcome_marking_ids(decl),
-                None,
-                &ext.refusals,
-            )?));
-        }
+        bind::SeriesBind::Repeat(repeat) => return repeat.release(&*host).map(Some),
         bind::SeriesBind::Bound {
             bound,
             deferred,
             allocations,
-            recorded,
-        } => (bound, deferred, allocations, recorded),
+            opened,
+        } => (bound, deferred, allocations, opened),
     };
     if let Err(refusal) = mandate::decides_on_unmarked(decl, policy, labels)
-        && !authority::repeats(&host.load(record_key).map_err(super::host_failure)?, call)
+        && !resolve::holds_the_same_request(
+            &host.load(slot.key()).map_err(super::host_failure)?,
+            call,
+        )
     {
         return Err(refusal);
     }
@@ -579,60 +580,33 @@ where
     } else if decl.count_binding.is_some() {
         return Err(invalid("countBinding"));
     }
-    let authorize = |record: &ActionCallRecord| {
-        if decl.decision_basis.is_some_and(|basis| {
-            !basis.is_count() && basis != norn_ir::v2::decision::DecisionBasis::RecordObservation
-        }) && !record
-            .principal_inputs
-            .as_ref()
-            .is_some_and(|inputs| authorizer.verifies_mandate(&call.actor, &inputs.values))
-        {
-            return Err(String::new());
+    let request = Request { gate, trigger_row };
+    let authorize = |record: &ActionCallRecord| caller.authorize_request(&request, record);
+    let vacant = match opened {
+        bind::Opened::Vacant(vacant) => vacant,
+        bind::Opened::Unread(attempt) => {
+            if trigger_row.mode == BindingMode::Produce {
+                gate.admit_creator(&trigger_row.key)?;
+            }
+            let named = NamedRequest {
+                request,
+                bound: &bound,
+                record: &record,
+                delta: &delta,
+                holding: Holding {
+                    guards,
+                    inputs,
+                    today,
+                    policy,
+                    labels,
+                    clearance,
+                },
+            };
+            match resolve::resolve_named(attempt, &*host, caller, named)? {
+                Resolved::Vacant(vacant) => vacant,
+                Resolved::Repeat(repeat) => return repeat.release(&*host).map(Some),
+            }
         }
-        authorizer
-            .authorize(&ActionAuthzRequest {
-                action: call.action,
-                scope: &call.scope,
-                actor: &call.actor,
-                input: &call.input,
-                target: &record.object,
-                target_values: gate.acted_on(trigger_row),
-            })
-            .map_err(|denial| match denial {
-                ActionDenial::Invisible => String::new(),
-                ActionDenial::Forbidden { reason } => reason,
-            })
-    };
-    let recorded = if let Some(recorded) = preloaded_record {
-        recorded
-    } else {
-        if trigger_row.mode == BindingMode::Produce {
-            gate.admit_creator(&trigger_row.key)?;
-        }
-        let recorded = host.load(record_key).map_err(super::host_failure)?;
-        let earlier = bind::earlier_claims(&recorded, &bound, &delta)?;
-        if let Some(outcome) =
-            super::replay(&recorded, &record, earlier.as_ref(), &call.idempotency_key)?
-        {
-            gate.admit_created(&bound)?;
-            authorize(&record).map_err(denied)?;
-            authority::still_holds(
-                &*host,
-                (decl, guards),
-                (&bound, inputs, today),
-                (policy, labels, clearance),
-            )?;
-            return Ok(Some(confidential::project_replay(
-                &*host,
-                record_key,
-                outcome,
-                opening,
-                &confidential::outcome_marking_ids(decl),
-                Some(recorded.version),
-                &ext.refusals,
-            )?));
-        }
-        recorded
     };
     unused_ids(&bound, &claim_reads)?;
     if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())
@@ -876,8 +850,7 @@ where
         super::v2_commit::check_v2_commit_with_outcome(
             &V2CommitPlan {
                 host: &*host,
-                idempotency_key: &call.idempotency_key,
-                recorded: None,
+                slot: &vacant,
                 record: &record,
                 authorize: &authorize,
                 summary,
@@ -1134,8 +1107,8 @@ where
                         bound: &bound,
                         written: &written,
                         trigger_row,
-                        record_key,
-                        recorded: &recorded,
+                        slot: &vacant,
+                        delta: &delta,
                         record: &record,
                         snapshot: &snapshot,
                         log: &log,
@@ -1143,9 +1116,9 @@ where
                         reach,
                     };
                     return confidential::handle_staged_refusal(
-                        (host, catalog, call, authorizer),
+                        (host, catalog, caller),
                         &refusal_ctx,
-                        (pre_admitted, opening, &ext.refusals),
+                        pre_admitted,
                         capture,
                         error,
                     );
@@ -1162,13 +1135,7 @@ where
     let (skipped_reads, series_conflict_keys, series_targets) =
         super::series::stage_v2_series_commit(allocations, &mut events, &mut fact_writes);
     fact_writes.extend(staged.function_commands);
-    fact_writes.push(FactWrite {
-        key: record_key.clone(),
-        expected: recorded.version,
-        mutation: FactMutation::Put {
-            values: record.to_values(),
-        },
-    });
+    fact_writes.push(vacant.first_write(&record));
     let mut commit = CellCommit::empty();
     commit.events = events.into_iter().map(H::Event::from).collect();
     commit.writes = fact_writes;
@@ -1263,7 +1230,7 @@ where
         &PreparedCommit {
             target: &trigger_row.key,
             effective_input: &call.input,
-            record: record_key,
+            record: vacant.key(),
             parameter_pins: &[],
             consumes: commit.consumes.as_ref(),
             reads: &intent_reads,
@@ -1316,33 +1283,23 @@ where
                 target_version,
             }))
         }
-        Err(error) => match super::series::classify_v2_commit_error(
+        Err(error) => match resolve::after_refused_commit(
             &*host,
-            call,
-            authorizer,
-            (record_key, &record),
-            (
-                has_series,
-                &trigger_row.key.object_type,
-                fixed_trigger.as_ref(),
-                &series_conflict_keys,
-            ),
+            caller,
+            &Attempted {
+                slot: &vacant,
+                record: &record,
+                delta: &delta,
+                trigger_type: &trigger_row.key.object_type,
+                fixed_trigger: fixed_trigger.as_ref(),
+                series_conflict_keys: &series_conflict_keys,
+            },
             &error,
         )? {
-            super::series::V2CommitRetry::Replayed(_) if decl.authority.is_some() => Ok(None),
-            super::series::V2CommitRetry::Replayed(record) => {
-                Ok(Some(confidential::project_replay(
-                    &*host,
-                    record_key,
-                    ActionOutcome::Replayed { record: *record },
-                    opening,
-                    &confidential::outcome_marking_ids(decl),
-                    None,
-                    &ext.refusals,
-                )?))
-            }
-            super::series::V2CommitRetry::Retry => Ok(None),
-            super::series::V2CommitRetry::Refuse => {
+            LostRace::Repeat(_) if decl.authority.is_some() => Ok(None),
+            LostRace::Repeat(repeat) => repeat.release(&*host).map(Some),
+            LostRace::Retry => Ok(None),
+            LostRace::Refuse => {
                 let Some(reach) = &reach else {
                     return Err(ActionRefusal::Decision(DecisionRefusal::from_commit(error)));
                 };
@@ -1351,8 +1308,8 @@ where
                     bound: &bound,
                     written: &written,
                     trigger_row,
-                    record_key,
-                    recorded: &recorded,
+                    slot: &vacant,
+                    delta: &delta,
                     record: &record,
                     snapshot: &snapshot,
                     log: &log,
@@ -1360,9 +1317,9 @@ where
                     reach,
                 };
                 confidential::handle_store_refusal(
-                    (host, catalog, call, authorizer),
+                    (host, catalog, caller),
                     &refusal_ctx,
-                    (pre_admitted, opening, &ext.refusals),
+                    pre_admitted,
                     error,
                 )
             }
@@ -1457,7 +1414,7 @@ fn stopped<X>(stop: V2Stop<X>) -> Refused<X> {
             "a write law does not hold",
         ),
         V2Stop::Unwired
-        | V2Stop::Replayed(_)
+        | V2Stop::Replayed
         | V2Stop::ReplayMismatch
         | V2Stop::DeltaDigestUnbound
         | V2Stop::Host(_)
