@@ -631,6 +631,13 @@ impl RivetForkHost {
         for (name, actors) in [(CELL_ACTOR, &cells), (AGENT_ACTOR, &agents)] {
             report_strays(name, actors, known, &mut swept);
         }
+        let present = ids(&cells);
+        for fork in cells.iter().filter(|cell| orphaned(cell, &present)) {
+            if let Some(Address::Fork(scope, world)) = address(&fork.key) {
+                self.renew_fork(&scope, &world, &fork.actor_id, known, &mut swept)
+                    .await;
+            }
+        }
         for main in &cells {
             let (Some(Address::Main(scope)), None) = (address(&main.key), &main.forked_from) else {
                 continue;
@@ -700,6 +707,7 @@ impl RivetForkHost {
         apply: bool,
     ) -> Result<Rehomed> {
         let (mut mains, mut forks) = (Vec::new(), Vec::new());
+        let mut told = Rehomed::default();
         for name in [CELL_ACTOR, AGENT_ACTOR] {
             for actor in self.every(name).await? {
                 match (address(&actor.key), actor.forked_from.is_some()) {
@@ -707,12 +715,16 @@ impl RivetForkHost {
                     (Some(Address::Fork(scope, world)), true) if name == CELL_ACTOR => {
                         forks.push((name, actor, scope, Some(world)));
                     }
-                    (Some(Address::Main(_) | Address::Fork(..)) | None, _) => {}
+                    (Some(Address::Main(_) | Address::Fork(..)), _) => told
+                        .skipped
+                        .push(format!("{}: it is a copy nobody asked for", actor.key)),
+                    (None, _) => told
+                        .skipped
+                        .push(format!("{}: its key names no cell", actor.key)),
                 }
             }
         }
         mains.append(&mut forks);
-        let mut told = Rehomed::default();
         for (name, actor, scope, world) in mains {
             if only.is_some_and(|only| only != &scope) {
                 continue;
@@ -794,7 +806,11 @@ impl RivetForkHost {
                 Tidy::Keep => {
                     if fork.stage == Stage::Ready {
                         until_ms = until_ms.into_iter().chain(fork.keep_until_ms).min();
-                        settled &= self.renew_fork(scope, fork, known, swept).await;
+                        if let Some(actor_id) = &fork.fork_actor_id {
+                            settled &= self
+                                .renew_fork(scope, &fork.world, actor_id, known, swept)
+                                .await;
+                        }
                     }
                     continue;
                 }
@@ -825,24 +841,22 @@ impl RivetForkHost {
     async fn renew_fork(
         &self,
         scope: &CellScope,
-        fork: ForkRecord,
+        world: &str,
+        actor_id: &str,
         known: &mut Known,
         swept: &mut Swept,
     ) -> bool {
-        let Some(actor_id) = fork
-            .fork_actor_id
-            .filter(|actor_id| !known.certified.contains(actor_id))
-        else {
+        if known.certified.contains(actor_id) {
             return true;
-        };
-        let name = format!("{}#{}", cell_key(scope), fork.world);
-        let asked = self.keep_certified(CELL_ACTOR, &actor_id, scope, Some(&fork.world));
+        }
+        let name = format!("{}#{world}", cell_key(scope));
+        let asked = self.keep_certified(CELL_ACTOR, actor_id, scope, Some(world));
         match tokio::time::timeout(ONE_CELL, asked)
             .await
             .unwrap_or_else(|_late| Err(anyhow!("the fork did not answer in time")))
         {
             Ok(issued) => {
-                known.certified.insert(actor_id);
+                known.certified.insert(actor_id.to_owned());
                 if issued {
                     swept.certified.push(name);
                 }
