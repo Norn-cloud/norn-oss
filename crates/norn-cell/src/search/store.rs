@@ -1,22 +1,34 @@
 use std::collections::BTreeMap;
-use std::ops::Range;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
+#[cfg(feature = "native")]
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
-use object_store::path::Path as ObjectPath;
-use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutOptions, UpdateVersion};
+#[cfg(feature = "native")]
+use object_store::{
+    ObjectStore, ObjectStoreExt as _, PutMode, PutOptions, UpdateVersion, path::Path as ObjectPath,
+};
+#[cfg(feature = "native")]
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "native")]
 use super::governed::SearchSnapshot;
-use super::manifest::{
-    SearchManifest, SegmentManifestEntry, is_reserved_manifest_path, validate_relative_path,
-};
+use super::manifest::SearchManifest;
 use super::revision_core::{LiveDocRef, selects_live_revision};
-use super::sealed::SealedSegment;
-use super::segment::{is_valid_segment_id, sha256_hex};
-use super::segment_reader::{OpenSegment, Ready, SegmentHost};
-use super::types::{SearchError, SearchQuery, SearchResponse, VisibilitySet};
+use super::segment_reader::OpenSegment;
+#[cfg(feature = "native")]
+use super::{
+    manifest::{SegmentManifestEntry, is_reserved_manifest_path, validate_relative_path},
+    sealed::SealedSegment,
+    segment::{is_valid_segment_id, sha256_hex},
+    segment_reader::{Ready, SegmentHost},
+    types::{SearchError, SearchQuery, SearchResponse, VisibilitySet},
+};
 
+#[cfg(feature = "native")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchIoStats {
     pub remote_gets: u64,
@@ -28,12 +40,14 @@ pub struct SearchIoStats {
     pub corrupt_rejections: u64,
 }
 
+#[cfg(feature = "native")]
 struct CacheEntry {
     value: Ready,
     bytes: u64,
     last_access: u64,
 }
 
+#[cfg(feature = "native")]
 #[derive(Default)]
 struct CacheState {
     entries: BTreeMap<String, CacheEntry>,
@@ -42,6 +56,7 @@ struct CacheState {
     tick: u64,
 }
 
+#[cfg(feature = "native")]
 impl CacheState {
     fn remove(&mut self, key: &str) {
         if let Some(entry) = self.entries.remove(key) {
@@ -83,6 +98,7 @@ impl CacheState {
     }
 }
 
+#[cfg(feature = "native")]
 pub struct DisposableSearchCache {
     max_bytes: u64,
     cache_dir: Option<PathBuf>,
@@ -90,6 +106,7 @@ pub struct DisposableSearchCache {
     files: Mutex<CacheState>,
 }
 
+#[cfg(feature = "native")]
 impl std::fmt::Debug for DisposableSearchCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DisposableSearchCache")
@@ -99,6 +116,7 @@ impl std::fmt::Debug for DisposableSearchCache {
     }
 }
 
+#[cfg(feature = "native")]
 impl DisposableSearchCache {
     #[must_use]
     pub fn new(max_bytes: u64, cache_dir: Option<PathBuf>) -> Self {
@@ -250,6 +268,7 @@ impl DisposableSearchCache {
     }
 }
 
+#[cfg(feature = "native")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedManifest {
     manifest: SearchManifest,
@@ -258,6 +277,7 @@ pub struct LoadedManifest {
     version: Option<String>,
 }
 
+#[cfg(feature = "native")]
 impl LoadedManifest {
     #[must_use]
     pub const fn manifest(&self) -> &SearchManifest {
@@ -270,6 +290,7 @@ impl LoadedManifest {
     }
 }
 
+#[cfg(feature = "native")]
 #[derive(Debug)]
 pub struct DisaggregatedSearchStore {
     object_store: Arc<dyn ObjectStore>,
@@ -278,6 +299,7 @@ pub struct DisaggregatedSearchStore {
     stats: Mutex<SearchIoStats>,
 }
 
+#[cfg(feature = "native")]
 impl DisaggregatedSearchStore {
     #[must_use]
     pub fn new(
@@ -585,10 +607,12 @@ pub(super) fn resolve_live_doc_refs(
     latest
 }
 
+#[cfg(feature = "native")]
 fn held_key(object_path: &str, digest: &str, part: &str) -> String {
     format!("{object_path}:{digest}:{part}")
 }
 
+#[cfg(feature = "native")]
 impl SegmentHost for DisaggregatedSearchStore {
     async fn read(
         &self,

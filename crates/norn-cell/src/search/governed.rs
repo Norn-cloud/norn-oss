@@ -7,7 +7,6 @@ use super::manifest::SearchManifest;
 use super::packed::Keyed;
 use super::packed_writer::filter_key;
 use super::ranking::{LoadedList, RankSegment, RankTerm, rank};
-#[cfg(feature = "native")]
 use super::revision_core::LiveDocRef;
 use super::scoring::{
     AuthorizedCorpus, canonical_query_terms, extract_snippet, extract_trigrams, rrf_fuse,
@@ -17,13 +16,10 @@ use super::segment::{
     DocMetaBlock, DocMetaEntry, FilterColBlock, StoredDocFields, StoredVectorEntry, VectorBlock,
 };
 use super::segment_reader::{OpenSegment, SegmentHost};
-#[cfg(feature = "native")]
 use super::store::resolve_live_doc_refs;
-#[cfg(feature = "native")]
-use super::types::SearchDocument;
 use super::types::{
-    EmbeddingPin, FilterPredicate, SearchError, SearchHit, SearchMode, SearchQuery, SearchResponse,
-    VisibilitySet,
+    EmbeddingPin, FilterPredicate, SearchDocument, SearchError, SearchHit, SearchMode, SearchQuery,
+    SearchResponse, VisibilitySet,
 };
 
 const LARGEST_KEY_BATCH: usize = 1 << 20;
@@ -136,7 +132,6 @@ impl<'a> SearchSnapshot<'a> {
             .collect()
     }
 
-    #[cfg(feature = "native")]
     #[must_use]
     pub fn live_records(&self) -> BTreeMap<(String, String), LiveDocRef> {
         resolve_live_doc_refs(&self.segments, self.manifest)
@@ -238,7 +233,6 @@ impl<'a> SearchSnapshot<'a> {
         Ok(out)
     }
 
-    #[cfg(feature = "native")]
     pub async fn live_documents<H: SegmentHost>(
         &self,
         host: &H,
