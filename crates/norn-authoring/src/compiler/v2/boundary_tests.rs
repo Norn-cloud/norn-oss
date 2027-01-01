@@ -1754,14 +1754,17 @@ fn builder_members(source: &str, marker: &str) -> Vec<String> {
 
 #[test]
 fn every_v2_type_and_expr_builder_has_compiler_support() {
-    let builders = include_str!("../../../../../tools/norn-ts/src/v2/builders.ts");
+    let builders_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts/src/v2/builders.ts");
+    let builders = std::fs::read_to_string(&builders_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", builders_path.display()));
     let types_src = include_str!("types.rs");
     let dx_src = include_str!("dx.rs");
     let anf_src = include_str!("anf.rs");
     let expr_src = include_str!("expr.rs");
 
-    let t_members = builder_members(builders, "export const T = {\n");
-    let e_members = builder_members(builders, "export const E = {\n");
+    let t_members = builder_members(&builders, "export const T = {\n");
+    let e_members = builder_members(&builders, "export const E = {\n");
     assert!(!t_members.is_empty() && !e_members.is_empty());
 
     let mut pairs: Vec<(&'static str, String)> = Vec::new();
