@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
+use hegel::generators as gs;
 use object_store::memory::InMemory;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt as _};
@@ -22,6 +23,7 @@ use super::manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 use super::scoring::{AuthorizedCorpus, rrf_fuse};
 use super::sealed::SealedSegment;
 use super::segment::{DocMetaBlock, DocMetaEntry, StoredDocFields};
+use super::segment_reader::{Ready, SegmentHost};
 use super::store::{DisaggregatedSearchStore, DisposableSearchCache, LoadedManifest};
 use super::types::{
     AnalyzerPin, EmbeddingPin, FilterPredicate, SearchDocument, SearchError, SearchHit, SearchMode,
@@ -823,8 +825,110 @@ fn search_scopes_do_not_share_cached_blocks() {
     });
 }
 
+struct Recorded<'a> {
+    store: &'a DisaggregatedSearchStore,
+    reads: std::sync::Mutex<Vec<(String, std::ops::Range<u64>)>>,
+}
+
+impl SegmentHost for Recorded<'_> {
+    async fn read(
+        &self,
+        object_path: &str,
+        range: std::ops::Range<u64>,
+    ) -> Result<Vec<u8>, SearchError> {
+        let read = (object_path.to_owned(), range.clone());
+        self.reads.lock().expect("reads").push(read);
+        self.store.read(object_path, range).await
+    }
+
+    fn held(&self, _object_path: &str, _digest: &str, _part: &str) -> Option<Ready> {
+        None
+    }
+
+    fn hold(&self, _path: &str, _digest: &str, _part: &str, _bytes: usize, _value: Ready) {}
+
+    fn refuse(&self, object_path: &str, range: std::ops::Range<u64>) {
+        self.store.refuse(object_path, range);
+    }
+}
+
+#[hegel::test(cases(4))]
+fn what_a_caller_may_read_never_changes_which_parts_are_read(tc: TestCase) {
+    let hidden: Vec<bool> = tc.draw(gs::vecs(gs::booleans()).min_size(8).max_size(8));
+    run_async(async {
+        let docs: Vec<SearchDocument> = (0..400)
+            .map(|doc_id| {
+                make_doc(DocSpec {
+                    doc_id,
+                    object_type: "Report",
+                    object_id: &format!("doc-{doc_id:05}"),
+                    version: 1,
+                    commit_seq: 1,
+                    title: &format!("apollo mission {} unique{doc_id}", "noise ".repeat(20)),
+                    secret_note: "classified",
+                    status: if doc_id % 2 == 0 {
+                        "published"
+                    } else {
+                        "draft"
+                    },
+                    embedding: vec![1.0, 0.0, 0.0, 0.0],
+                })
+            })
+            .collect();
+        for format in [Format::Packed, Format::Old] {
+            let (_mem, store, loaded) = publish_single_segment_store(&docs, format).await;
+            let mut partial = bind_segment_docs(0, &docs);
+            for (doc, _) in docs
+                .iter()
+                .zip(hidden.iter().cycle())
+                .filter(|(_, hidden)| **hidden)
+            {
+                partial.revoke_doc(&doc.object_type, &doc.object_id);
+            }
+            let callers = [bind_segment_docs(0, &docs), partial, VisibilitySet::empty()];
+            for (mode, top_k) in [
+                (SearchMode::Bm25Wand, 5),
+                (SearchMode::Bm25Wand, 0),
+                (SearchMode::Bm25Exhaustive, 5),
+            ] {
+                let query = SearchQuery {
+                    mode,
+                    text: Some("apollo classified unique399".to_owned()),
+                    vector: None,
+                    substring: None,
+                    filters: vec![FilterPredicate::Eq {
+                        field: "status".to_owned(),
+                        value: "published".to_owned(),
+                    }],
+                    top_k,
+                    include_snippets: false,
+                };
+                let mut seen = Vec::new();
+                for visibility in &callers {
+                    let host = Recorded {
+                        store: &store,
+                        reads: std::sync::Mutex::default(),
+                    };
+                    let snapshot = SearchSnapshot::open(&host, loaded.manifest())
+                        .await
+                        .expect("snapshot");
+                    let readable = snapshot.readable(visibility);
+                    snapshot
+                        .answer(&host, &readable, visibility, &query)
+                        .await
+                        .expect("answer");
+                    seen.push(host.reads.into_inner().expect("reads"));
+                }
+                assert_ne!(seen[0].len(), 0);
+                assert_eq!(seen[0], seen[1]);
+                assert_eq!(seen[0], seen[2]);
+            }
+        }
+    });
+}
+
 #[test]
-fn ranking_skips_weak_blocks_without_changing_the_answer() {
+fn disaggregated_store_wand_skips_remote_posting_blocks() {
     run_async(async {
         let docs: Vec<SearchDocument> = (0..600)
             .map(|doc_id| {
@@ -1161,7 +1265,7 @@ fn compaction_keeps_tombstones_and_cas_conflict_fails_closed(tc: TestCase) {
 }
 
 #[test]
-fn a_changed_byte_anywhere_fails_closed() {
+fn corrupt_posting_block_fails_closed_with_digest_mismatch() {
     run_async(async {
         let docs = authorized_fixture_docs();
         for format in [Format::Packed, Format::Old] {
