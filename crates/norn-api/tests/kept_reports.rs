@@ -41,6 +41,9 @@ struct Watched {
 
 impl SqlEngine for Watched {
     forward_engine_metadata!();
+    fn external_data_version(&self) -> Result<Option<u64>, CellError> {
+        self.inner.external_data_version()
+    }
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.inner.execute(sql, params)
     }
