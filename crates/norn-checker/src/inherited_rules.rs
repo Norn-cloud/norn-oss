@@ -461,7 +461,7 @@ impl RuleContracts {
     }
 
     #[must_use]
-    pub fn field_kind(&self, name: &ObjectTypeName, field: &str) -> Option<&str> {
+    pub fn field_kind<'a>(&'a self, name: &'a ObjectTypeName, field: &str) -> Option<&'a str> {
         let mut lineage = self.lineage(name);
         lineage
             .find_map(|(_, shape)| shape.fields.get(field))
