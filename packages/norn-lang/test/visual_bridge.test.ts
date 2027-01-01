@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { Effect, checkContract, checkOracle, checkProperty } from "../../../tools/norn-ts/test/property.ts"
 import { formatNorn } from "../src/fmt.ts"
-import { CONSTRUCT_INVENTORY, exportInventoryManifest, missingInventoryIds } from "../src/inventory.ts"
+import { CONSTRUCT_INVENTORY, exportInventoryManifest, INVENTORY_VERSION, missingInventoryIds } from "../src/inventory.ts"
 import { parseNorn } from "../src/parser.ts"
+import { createStudioBuilderHandler, type BuilderGrant, type StudioSessionGrant } from "../src/studio_rpc.ts"
 import { VisualBuilderSession, type VisualObjectDecl } from "../src/visual_bridge.ts"
 import {
   FULL_COVERAGE_NORN,
@@ -15,8 +16,8 @@ import {
 
 const ROOT = resolve(import.meta.dir, "../../..")
 
-describe("norn-lang visual builder bridge, opaque nodeIds, commands, inventory coverage, and diagnostics", () => {
-  test("machine-readable construct inventory has 100% coverage in FULL_COVERAGE_NORN and formats idempotently", () =>
+describe("norn-lang visual builder bridge, concurrency, studio RPC, inventory coverage, and diagnostics", () => {
+  test("machine-readable construct inventory has 100% coverage in FULL_COVERAGE_NORN and derives counts from ids", () =>
     Effect.runPromise(
       checkContract(
         "every construct, field, and nested variant in CONSTRUCT_INVENTORY is exercised by FULL_COVERAGE_NORN",
@@ -25,8 +26,10 @@ describe("norn-lang visual builder bridge, opaque nodeIds, commands, inventory c
         (c, { ast, formatted }) =>
           Effect.sync(() => {
             const manifest = exportInventoryManifest()
-            expect(manifest.total).toBe(CONSTRUCT_INVENTORY.length)
-            expect(manifest.total).toBeGreaterThanOrEqual(110)
+            expect(manifest.version).toBe(INVENTORY_VERSION)
+            expect(manifest.ids.length).toBe(CONSTRUCT_INVENTORY.length)
+            expect(manifest.items.length).toBe(manifest.ids.length)
+            expect(new Set(manifest.ids).size).toBe(manifest.ids.length)
             expect(missingInventoryIds([ast])).toEqual([])
             expect(formatNorn(formatted, c.file)).toBe(formatted)
 
@@ -167,6 +170,124 @@ describe("norn-lang visual builder bridge, opaque nodeIds, commands, inventory c
       ),
     ))
 
+  test("concurrent commands, concurrent replaceFromSource, concurrent replays, and verify-vs-edit races stay linearizable", () =>
+    Effect.runPromise(
+      checkProperty(
+        "serialized session commands reject concurrent stale writers, replay duplicates once, and discard stale verify results",
+        ["update_race", "source_race", "replay_race", "verify_race"] as const,
+        (mode) =>
+          Effect.tryPromise(async () => {
+            if (mode === "update_race") {
+              const session = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+                file: "leave_visual.norn",
+                foundation: true,
+              })
+              const [resA, resB] = await Promise.all([
+                session.applyCommand({
+                  expectedRevision: 1,
+                  commandId: "a",
+                  op: { kind: "updateDomain", patch: { timezone: "UTC" } },
+                }),
+                session.applyCommand({
+                  expectedRevision: 1,
+                  commandId: "b",
+                  op: { kind: "updateDomain", patch: { timezone: "Europe/Paris" } },
+                }),
+              ])
+              expect(resA.ok).toBe(true)
+              expect(resB.ok).toBe(false)
+              if (!resB.ok) {
+                expect(resB.code).toBe("NORN-BRIDGE-STALE-REVISION")
+                expect(resB.currentRevision).toBe(2)
+              }
+              const snap = session.getSnapshot()
+              expect(snap.revision).toBe(2)
+              expect(snap.draft.domain.timezone).toBe("UTC")
+              return
+            }
+
+            if (mode === "source_race") {
+              const session = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+                file: "leave_visual.norn",
+                foundation: true,
+              })
+              const srcUtc = LIVE_WORKFLOW_NORN.replace("access leave_visual.reader", 'access leave_visual.reader\n  timezone "UTC"')
+              const srcCairo = LIVE_WORKFLOW_NORN.replace("access leave_visual.reader", 'access leave_visual.reader\n  timezone "Africa/Cairo"')
+              const [resA, resB] = await Promise.all([
+                session.applyCommand({
+                  expectedRevision: 1,
+                  commandId: "src-a",
+                  op: { kind: "replaceFromSource", dsl: "norn", source: srcUtc },
+                }),
+                session.applyCommand({
+                  expectedRevision: 1,
+                  commandId: "src-b",
+                  op: { kind: "replaceFromSource", dsl: "norn", source: srcCairo },
+                }),
+              ])
+              expect(resA.ok).toBe(true)
+              expect(resB.ok).toBe(false)
+              if (!resB.ok) {
+                expect(resB.code).toBe("NORN-BRIDGE-STALE-REVISION")
+              }
+              expect(session.getSnapshot().revision).toBe(2)
+              expect(session.getSnapshot().draft.domain.timezone).toBe("UTC")
+              return
+            }
+
+            if (mode === "replay_race") {
+              const session = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+                file: "leave_visual.norn",
+                foundation: true,
+              })
+              const [r1, r2] = await Promise.all([
+                session.applyCommand({
+                  expectedRevision: 1,
+                  commandId: "dup-cmd",
+                  op: { kind: "updateDomain", patch: { timezone: "UTC" } },
+                }),
+                session.applyCommand({
+                  expectedRevision: 1,
+                  commandId: "dup-cmd",
+                  op: { kind: "updateDomain", patch: { timezone: "Europe/Paris" } },
+                }),
+              ])
+              expect(r1.ok).toBe(true)
+              expect(r2.ok).toBe(true)
+              if (r1.ok && r2.ok) {
+                expect(r1.revision).toBe(2)
+                expect(r2.revision).toBe(2)
+                expect(r1.idempotentReplay).toBe(false)
+                expect(r2.idempotentReplay).toBe(true)
+              }
+              expect(session.getSnapshot().revision).toBe(2)
+              expect(session.getSnapshot().draft.domain.timezone).toBe("UTC")
+              return
+            }
+
+            const session = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+              file: "leave_visual.norn",
+              foundation: true,
+            })
+            const verifyPromise = session.verify()
+            const editRes = await session.applyCommand({
+              expectedRevision: 1,
+              commandId: "race-edit",
+              op: { kind: "replaceFromSource", dsl: "norn", source: "domain bad version 1.0\n  access bad.desk\n" },
+            })
+            const verifyRes = await verifyPromise
+            expect(editRes.ok).toBe(true)
+            expect(verifyRes.stale).toBe(true)
+            expect(verifyRes.admitted).toBe(false)
+            expect(verifyRes.verifiedRevision).toBe(1)
+            expect(verifyRes.revision).toBe(2)
+            expect(verifyRes.admittedSnapshot).toBeNull()
+            expect(session.getSnapshot().admittedSnapshot).toBeNull()
+            expect(session.getSnapshot().diagnostics.length).toBeGreaterThan(0)
+          }),
+      ),
+    ))
+
   test("invalid drafts stay strictly separated from admittedSnapshot while diagnostics pin exact nodeId and fieldPath", () =>
     Effect.runPromise(
       checkContract(
@@ -199,6 +320,8 @@ describe("norn-lang visual builder bridge, opaque nodeIds, commands, inventory c
         (_item, out) =>
           Effect.sync(() => {
             expect(out.admittedRes.admitted).toBe(true)
+            expect(out.admittedRes.stale).toBe(false)
+            expect(out.admittedRes.verifiedRevision).toBe(1)
             expect(out.snap1).not.toBeNull()
             expect(out.snap1!.semanticHash).toMatch(/^sha256:/)
 
@@ -211,6 +334,7 @@ describe("norn-lang visual builder bridge, opaque nodeIds, commands, inventory c
             expect(out.afterInvalid.admittedSnapshot!.revision).toBe(out.snap1!.revision)
 
             expect(out.leakVerify.admitted).toBe(false)
+            expect(out.leakVerify.stale).toBe(false)
             expect(out.leakVerify.admittedSnapshot).toBeNull()
             const ifc = out.leakVerify.diagnostics.find((d) => d.code === "v2.ifc.flow")
             expect(ifc).toBeDefined()
@@ -228,7 +352,7 @@ describe("norn-lang visual builder bridge, opaque nodeIds, commands, inventory c
         "reverse editing from TS produces the same semantic hash as Visual/Norn and live actor refusals match the scenario",
         [{ tsPath: resolve(ROOT, "crates/norn-cli/tests/fixtures/v2/vault.ts") }],
         {
-          oracle: () => Effect.sync(() => ({ reverseOk: true, actorOk: true, actorFailed: 0 })),
+          oracle: () => Effect.sync(() => ({ reverseOk: true, actorOk: true, actorFailed: 0, scenarioRevision: 1 })),
           subject: ({ tsPath }) =>
             Effect.tryPromise(async () => {
               const tsSource = readFileSync(tsPath, "utf8")
@@ -252,9 +376,160 @@ describe("norn-lang visual builder bridge, opaque nodeIds, commands, inventory c
               const verified = await liveSession.verify()
               expect(verified.admitted).toBe(true)
               const run = await liveSession.runScenario(LIVE_WORKFLOW_SCENARIO, { target: "admitted" })
-              return { reverseOk: reversed.ok, actorOk: run.ok, actorFailed: run.failed }
+              return { reverseOk: reversed.ok, actorOk: run.ok, actorFailed: run.failed, scenarioRevision: run.revision }
             }),
         },
+      ),
+    ))
+
+  test("authenticated Studio builder RPC enforces session grants, scope isolation, revision binding, and full E2E endpoints", () =>
+    Effect.runPromise(
+      checkContract(
+        "Studio builder RPC enforces 401/403/404/409 boundaries and serves revision-bound snapshot, command, verify, scenario, and inventory",
+        ["studio_rpc_e2e"] as const,
+        () =>
+          Effect.tryPromise(async () => {
+            const sessions = new Map<string, VisualBuilderSession>()
+            sessions.set(
+              "org_demo/dev/leave-1",
+              VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, { file: "leave_visual.norn", foundation: true }),
+            )
+
+            const tokens = new Map<string, StudioSessionGrant>([
+              ["reader", { actorId: "u-read", orgId: "org_demo", envId: "dev", grants: ["builder.read"] as readonly BuilderGrant[] }],
+              [
+                "editor",
+                {
+                  actorId: "u-edit",
+                  orgId: "org_demo",
+                  envId: "dev",
+                  grants: ["builder.read", "builder.write", "builder.verify", "builder.scenario"] as readonly BuilderGrant[],
+                },
+              ],
+              [
+                "other-org",
+                {
+                  actorId: "u-other",
+                  orgId: "org_other",
+                  envId: "dev",
+                  grants: ["builder.read", "builder.write", "builder.verify", "builder.scenario"] as readonly BuilderGrant[],
+                },
+              ],
+            ])
+
+            const handler = createStudioBuilderHandler({
+              authenticate: async (req) => {
+                const token = req.headers.get("x-session-token")
+                return token !== null ? tokens.get(token) ?? null : null
+              },
+              resolveSession: async (grant, sessionId) =>
+                sessions.get(`${grant.orgId}/${grant.envId}/${sessionId}`) ?? null,
+            })
+
+            const call = (path: string, init?: RequestInit) => handler(new Request(`http://studio.local${path}`, init))
+
+            const unauth = await call("/api/studio/builder/inventory")
+            const invRes = await call("/api/studio/builder/inventory", { headers: { "x-session-token": "reader" } })
+            const invJson = (await invRes.json()) as { readonly inventory: { readonly version: string; readonly ids: readonly string[] } }
+
+            const crossOrg = await call("/api/studio/builder/sessions/leave-1/snapshot", {
+              headers: { "x-session-token": "other-org" },
+            })
+            const forbiddenWrite = await call("/api/studio/builder/sessions/leave-1/command", {
+              method: "POST",
+              headers: { "x-session-token": "reader", "content-type": "application/json" },
+              body: JSON.stringify({
+                expectedRevision: 1,
+                commandId: "no-write",
+                op: { kind: "updateDomain", patch: { timezone: "UTC" } },
+              }),
+            })
+
+            const [cmd1Res, cmd2Res] = await Promise.all([
+              call("/api/studio/builder/sessions/leave-1/command", {
+                method: "POST",
+                headers: { "x-session-token": "editor", "content-type": "application/json" },
+                body: JSON.stringify({
+                  expectedRevision: 1,
+                  commandId: "http-a",
+                  op: { kind: "updateDomain", patch: { timezone: "UTC" } },
+                }),
+              }),
+              call("/api/studio/builder/sessions/leave-1/command", {
+                method: "POST",
+                headers: { "x-session-token": "editor", "content-type": "application/json" },
+                body: JSON.stringify({
+                  expectedRevision: 1,
+                  commandId: "http-b",
+                  op: { kind: "updateDomain", patch: { timezone: "Europe/Paris" } },
+                }),
+              }),
+            ])
+
+            const staleVerify = await call("/api/studio/builder/sessions/leave-1/verify", {
+              method: "POST",
+              headers: { "x-session-token": "editor", "content-type": "application/json" },
+              body: JSON.stringify({ expectedRevision: 1 }),
+            })
+            const okVerify = await call("/api/studio/builder/sessions/leave-1/verify", {
+              method: "POST",
+              headers: { "x-session-token": "editor", "content-type": "application/json" },
+              body: JSON.stringify({ expectedRevision: 2 }),
+            })
+            const verifyJson = (await okVerify.json()) as {
+              readonly admitted: boolean
+              readonly stale: boolean
+              readonly verifiedRevision: number
+              readonly revision: number
+            }
+
+            const okScenario = await call("/api/studio/builder/sessions/leave-1/scenario", {
+              method: "POST",
+              headers: { "x-session-token": "editor", "content-type": "application/json" },
+              body: JSON.stringify({ expectedRevision: 2, target: "admitted", scenario: LIVE_WORKFLOW_SCENARIO }),
+            })
+            const scenarioJson = (await okScenario.json()) as {
+              readonly ok: boolean
+              readonly failed: number
+              readonly revision: number
+            }
+
+            return {
+              unauthStatus: unauth.status,
+              invStatus: invRes.status,
+              invVersion: invJson.inventory.version,
+              invCount: invJson.inventory.ids.length,
+              crossOrgStatus: crossOrg.status,
+              forbiddenWriteStatus: forbiddenWrite.status,
+              cmd1Status: cmd1Res.status,
+              cmd2Status: cmd2Res.status,
+              staleVerifyStatus: staleVerify.status,
+              okVerifyStatus: okVerify.status,
+              verifyJson,
+              okScenarioStatus: okScenario.status,
+              scenarioJson,
+            }
+          }),
+        (_tag, out) =>
+          Effect.sync(() => {
+            expect(out.unauthStatus).toBe(401)
+            expect(out.invStatus).toBe(200)
+            expect(out.invVersion).toBe(INVENTORY_VERSION)
+            expect(out.invCount).toBe(CONSTRUCT_INVENTORY.length)
+            expect(out.crossOrgStatus).toBe(404)
+            expect(out.forbiddenWriteStatus).toBe(403)
+            expect([out.cmd1Status, out.cmd2Status].sort()).toEqual([200, 409])
+            expect(out.staleVerifyStatus).toBe(409)
+            expect(out.okVerifyStatus).toBe(200)
+            expect(out.verifyJson.admitted).toBe(true)
+            expect(out.verifyJson.stale).toBe(false)
+            expect(out.verifyJson.verifiedRevision).toBe(2)
+            expect(out.verifyJson.revision).toBe(2)
+            expect(out.okScenarioStatus).toBe(200)
+            expect(out.scenarioJson.ok).toBe(true)
+            expect(out.scenarioJson.failed).toBe(0)
+            expect(out.scenarioJson.revision).toBe(2)
+          }),
       ),
     ))
 })

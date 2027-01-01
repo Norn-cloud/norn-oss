@@ -17,6 +17,7 @@
     "./print-ir": "./src/print_ir.ts",
     "./runner": "./src/runner.ts",
     "./inventory": "./src/inventory.ts",
+    "./studio-rpc": "./src/studio_rpc.ts",
     "./visual-bridge": "./src/visual_bridge.ts"
   },
   "scripts": {

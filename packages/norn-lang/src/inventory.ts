@@ -396,14 +396,16 @@ export function missingInventoryIds(files: readonly NornFile[]): readonly string
   return CONSTRUCT_INVENTORY.map((item) => item.id).filter((id) => !covered.has(id))
 }
 
-export function exportInventoryManifest(): {
+export interface InventoryManifest {
   readonly version: string
-  readonly total: number
+  readonly ids: readonly string[]
   readonly items: readonly InventoryItem[]
-} {
+}
+
+export function exportInventoryManifest(): InventoryManifest {
   return {
     version: INVENTORY_VERSION,
-    total: CONSTRUCT_INVENTORY.length,
+    ids: CONSTRUCT_INVENTORY.map((item) => item.id),
     items: CONSTRUCT_INVENTORY,
   }
 }

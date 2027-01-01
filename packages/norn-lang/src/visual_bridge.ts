@@ -357,9 +357,16 @@ export type CommandResult =
 
 export interface VerifyResult {
   readonly admitted: boolean
+  readonly stale: boolean
+  readonly verifiedRevision: number
   readonly revision: number
   readonly diagnostics: readonly VisualDiagnostic[]
   readonly admittedSnapshot: AdmittedSnapshot | null
+}
+
+export interface VisualScenarioResult extends ScenarioTestResult {
+  readonly revision: number
+  readonly target: "draft" | "admitted"
 }
 
 export interface VisualSessionSnapshot {
@@ -1097,6 +1104,7 @@ export class VisualBuilderSession {
   private admittedSnapshot: AdmittedSnapshot | null = null
   private readonly commandLog = new Map<string, CommandResult>()
   private readonly runOptions: RunOptions
+  private commandQueue: Promise<void> = Promise.resolve()
 
   private constructor(initialDoc: VisualDocument, idGen: OpaqueIdGenerator, runOptions: RunOptions) {
     this.idGen = idGen
@@ -1106,6 +1114,21 @@ export class VisualBuilderSession {
     this.draftSource = synced.draftSource
     this.diagnostics = synced.diagnostics
     this.selectionMap = synced.selectionMap
+  }
+
+  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.commandQueue
+    let release!: () => void
+    this.commandQueue = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return prev.then(async () => {
+      try {
+        return await fn()
+      } finally {
+        release()
+      }
+    })
   }
 
   static fromNorn(source: string, options: RunOptions = {}): VisualBuilderSession {
@@ -1211,63 +1234,65 @@ export class VisualBuilderSession {
     }
   }
 
-  async applyCommand(cmd: BridgeCommand): Promise<CommandResult> {
-    if (cmd.commandId.trim().length === 0) {
-      return {
-        ok: false,
-        code: "NORN-BRIDGE-COMMAND-ID",
-        message: "commandId must be a non-empty string",
-        currentRevision: this.revision,
-        diagnostics: this.diagnostics,
+  applyCommand(cmd: BridgeCommand): Promise<CommandResult> {
+    return this.runSerialized(async () => {
+      if (cmd.commandId.trim().length === 0) {
+        return {
+          ok: false,
+          code: "NORN-BRIDGE-COMMAND-ID",
+          message: "commandId must be a non-empty string",
+          currentRevision: this.revision,
+          diagnostics: this.diagnostics,
+        }
       }
-    }
 
-    const prior = this.commandLog.get(cmd.commandId)
-    if (prior !== undefined) {
-      return prior.ok ? { ...prior, idempotentReplay: true } : prior
-    }
-
-    if (cmd.expectedRevision !== this.revision) {
-      return {
-        ok: false,
-        code: "NORN-BRIDGE-STALE-REVISION",
-        message: `stale expectedRevision ${cmd.expectedRevision}; current revision is ${this.revision}`,
-        currentRevision: this.revision,
-        diagnostics: this.diagnostics,
+      const prior = this.commandLog.get(cmd.commandId)
+      if (prior !== undefined) {
+        return prior.ok ? { ...prior, idempotentReplay: true } : prior
       }
-    }
 
-    const applied = await this.executeOp(cmd.op)
-    if (!applied.ok) {
-      return {
-        ok: false,
-        code: applied.code,
-        message: applied.message,
-        currentRevision: this.revision,
-        diagnostics: this.diagnostics,
+      if (cmd.expectedRevision !== this.revision) {
+        return {
+          ok: false,
+          code: "NORN-BRIDGE-STALE-REVISION",
+          message: `stale expectedRevision ${cmd.expectedRevision}; current revision is ${this.revision}`,
+          currentRevision: this.revision,
+          diagnostics: this.diagnostics,
+        }
       }
-    }
 
-    this.revision += 1
-    this.draft = applied.nextDraft
-    this.draftSource = applied.draftSource
-    this.diagnostics = applied.diagnostics
-    this.selectionMap = applied.selectionMap
+      const applied = await this.executeOp(cmd.op)
+      if (!applied.ok) {
+        return {
+          ok: false,
+          code: applied.code,
+          message: applied.message,
+          currentRevision: this.revision,
+          diagnostics: this.diagnostics,
+        }
+      }
 
-    const result: CommandResult = {
-      ok: true,
-      idempotentReplay: false,
-      revision: this.revision,
-      changedNodeIds: applied.changedNodeIds,
-      ...(applied.insertedNodeId !== undefined ? { insertedNodeId: applied.insertedNodeId } : {}),
-      diagnostics: this.diagnostics,
-      draft: this.draft,
-      draftSource: this.draftSource,
-      selectionMap: this.selectionMap,
-      admittedSnapshot: this.admittedSnapshot,
-    }
-    this.commandLog.set(cmd.commandId, result)
-    return result
+      this.revision += 1
+      this.draft = applied.nextDraft
+      this.draftSource = applied.draftSource
+      this.diagnostics = applied.diagnostics
+      this.selectionMap = applied.selectionMap
+
+      const result: CommandResult = {
+        ok: true,
+        idempotentReplay: false,
+        revision: this.revision,
+        changedNodeIds: applied.changedNodeIds,
+        ...(applied.insertedNodeId !== undefined ? { insertedNodeId: applied.insertedNodeId } : {}),
+        diagnostics: this.diagnostics,
+        draft: this.draft,
+        draftSource: this.draftSource,
+        selectionMap: this.selectionMap,
+        admittedSnapshot: this.admittedSnapshot,
+      }
+      this.commandLog.set(cmd.commandId, result)
+      return result
+    })
   }
 
   private async executeOp(
@@ -1764,60 +1789,122 @@ export class VisualBuilderSession {
     return { nextDraft: { ...doc, declarations: nextDecls }, parentNodeId }
   }
 
-  async verify(options: RunOptions = {}): Promise<VerifyResult> {
-    const merged: RunOptions = { ...this.runOptions, ...options, file: this.draft.file }
-    if (this.draftSource.norn === null) {
+  async verify(options: RunOptions & { readonly expectedRevision?: number } = {}): Promise<VerifyResult> {
+    const captured = await this.runSerialized(async () => ({
+      targetRevision: this.revision,
+      targetNorn: this.draftSource.norn,
+      targetTs: this.draftSource.ts ?? "",
+      targetDoc: structuredClone(this.draft),
+      targetSelection: this.selectionMap,
+      targetFile: this.draft.file,
+      targetDiagnostics: this.diagnostics,
+      targetAdmitted: this.admittedSnapshot,
+    }))
+
+    if (options.expectedRevision !== undefined && options.expectedRevision !== captured.targetRevision) {
       return {
         admitted: false,
+        stale: true,
+        verifiedRevision: options.expectedRevision,
+        revision: captured.targetRevision,
+        diagnostics: captured.targetDiagnostics,
+        admittedSnapshot: captured.targetAdmitted,
+      }
+    }
+
+    if (captured.targetNorn === null) {
+      return {
+        admitted: false,
+        stale: false,
+        verifiedRevision: captured.targetRevision,
+        revision: captured.targetRevision,
+        diagnostics: captured.targetDiagnostics,
+        admittedSnapshot: captured.targetAdmitted,
+      }
+    }
+
+    const nornSource = captured.targetNorn
+    const merged: RunOptions = { ...this.runOptions, ...options, file: captured.targetFile }
+    const checked = await checkNorn(nornSource, merged)
+    const mapped = checked.diagnostics.map((d) => mapDiagnosticToVisual(d, captured.targetSelection))
+    const compiled = checked.admitted ? await compileNorn(nornSource, merged) : null
+
+    return this.runSerialized(async () => {
+      if (this.revision !== captured.targetRevision) {
+        return {
+          admitted: false,
+          stale: true,
+          verifiedRevision: captured.targetRevision,
+          revision: this.revision,
+          diagnostics: this.diagnostics,
+          admittedSnapshot: this.admittedSnapshot,
+        }
+      }
+
+      this.diagnostics = mapped
+      if (!checked.admitted || compiled === null) {
+        return {
+          admitted: false,
+          stale: false,
+          verifiedRevision: captured.targetRevision,
+          revision: this.revision,
+          diagnostics: this.diagnostics,
+          admittedSnapshot: this.admittedSnapshot,
+        }
+      }
+
+      const snapshot: AdmittedSnapshot = {
+        revision: captured.targetRevision,
+        semanticHash: compiled.semanticHash,
+        definitionHashes: Object.fromEntries(compiled.definitionHashes),
+        artifacts: compiled.artifacts,
+        receiptSha256: checked.receiptSha256 ?? null,
+        nornSource,
+        tsSource: captured.targetTs,
+        document: captured.targetDoc,
+      }
+      this.admittedSnapshot = snapshot
+      return {
+        admitted: true,
+        stale: false,
+        verifiedRevision: captured.targetRevision,
         revision: this.revision,
         diagnostics: this.diagnostics,
         admittedSnapshot: this.admittedSnapshot,
       }
-    }
-
-    const checked = await checkNorn(this.draftSource.norn, merged)
-    const mapped = checked.diagnostics.map((d) => mapDiagnosticToVisual(d, this.selectionMap))
-    this.diagnostics = mapped
-
-    if (!checked.admitted) {
-      return {
-        admitted: false,
-        revision: this.revision,
-        diagnostics: this.diagnostics,
-        admittedSnapshot: this.admittedSnapshot,
-      }
-    }
-
-    const compiled = await compileNorn(this.draftSource.norn, merged)
-    const snapshot: AdmittedSnapshot = {
-      revision: this.revision,
-      semanticHash: compiled.semanticHash,
-      definitionHashes: Object.fromEntries(compiled.definitionHashes),
-      artifacts: compiled.artifacts,
-      receiptSha256: checked.receiptSha256 ?? null,
-      nornSource: this.draftSource.norn,
-      tsSource: this.draftSource.ts ?? "",
-      document: structuredClone(this.draft),
-    }
-    this.admittedSnapshot = snapshot
-    return {
-      admitted: true,
-      revision: this.revision,
-      diagnostics: this.diagnostics,
-      admittedSnapshot: this.admittedSnapshot,
-    }
+    })
   }
 
   async runScenario(
     scenario: Record<string, unknown>,
-    options: RunOptions & { readonly target?: "draft" | "admitted" } = {},
-  ): Promise<ScenarioTestResult> {
+    options: RunOptions & { readonly target?: "draft" | "admitted"; readonly expectedRevision?: number } = {},
+  ): Promise<VisualScenarioResult> {
     const target = options.target ?? "draft"
-    const source = target === "admitted" ? this.admittedSnapshot?.nornSource ?? null : this.draftSource.norn
-    if (source === null) {
+    const captured = await this.runSerialized(async () => ({
+      revision: target === "admitted" ? this.admittedSnapshot?.revision ?? null : this.revision,
+      currentRevision: this.revision,
+      source: target === "admitted" ? this.admittedSnapshot?.nornSource ?? null : this.draftSource.norn,
+      file: this.draft.file,
+    }))
+    if (options.expectedRevision !== undefined && options.expectedRevision !== captured.revision) {
+      throw new NornLangError([
+        {
+          code: "NORN-BRIDGE-STALE-REVISION",
+          severity: "error",
+          message: `stale expectedRevision ${options.expectedRevision}; current ${target} revision is ${String(captured.revision)}`,
+          span: ZERO_SPAN,
+        },
+      ])
+    }
+    if (captured.source === null || captured.revision === null) {
       throw new Error(target === "admitted" ? "no admitted snapshot exists yet" : "current draft has no valid .norn source")
     }
-    return testNorn(source, scenario, { ...this.runOptions, ...options, file: this.draft.file })
+    const result = await testNorn(captured.source, scenario, { ...this.runOptions, ...options, file: captured.file })
+    return {
+      ...result,
+      revision: captured.revision,
+      target,
+    }
   }
 }
 
