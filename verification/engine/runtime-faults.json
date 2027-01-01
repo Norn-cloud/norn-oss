@@ -1894,8 +1894,8 @@
           "edits": [
             {
               "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
-              "before": "    if caused.is_empty() {\n        return found;",
-              "after": "    if !caused.is_empty() {\n        found.extend(caused);\n        return found;"
+              "before": "by_these(finding) || !before.contains(finding)",
+              "after": "by_these(finding) || before.is_empty() || !before.is_empty()"
             }
           ]
         },
@@ -1908,6 +1908,18 @@
               "path": "crates/norn-checker/src/entity_artifacts.rs",
               "before": "|| crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&diagnostic.code.as_str())",
               "after": "|| crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&diagnostic.message.as_str())"
+            }
+          ]
+        },
+        "a-changed-target-is-not-checked": {
+          "suite": "interface_links",
+          "test": "a_changed_target_is_checked_against_the_links_that_lead_to_it",
+          "failure": "was and is tagged: true false",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "by_these(finding) || !before.contains(finding)",
+              "after": "by_these(finding) && !before.contains(finding)"
             }
           ]
         }

@@ -1,15 +1,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ArtifactEnvelope, ArtifactKind, InterfaceDef, InterfaceLink, ObjectTypeName};
+use norn_ir::{
+    ArtifactEnvelope, ArtifactKind, InterfaceDef, InterfaceLink, ObjectTypeName, ScopeRef,
+};
 use serde_json::Value;
 
 use super::{Site, array, at, payload_json};
 use crate::Diagnostic;
+use crate::entity_scopes::scope_visible;
 use crate::inherited_rules::RuleContracts;
 use crate::interfaces::codes::DISJOINT_VIOLATION;
 use crate::object_types::codes::{
     INTERFACE_LINK_TARGET_MISMATCH, INTERFACE_LINK_WIDENS_CARDINALITY, MISSING_INTERFACE_LINK,
 };
+
+const FORMS: [(&str, &str); 3] = [
+    ("objectType", "name"),
+    ("objectTypeExtension", "target"),
+    ("interface", "name"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Link<'a> {
@@ -75,7 +84,7 @@ impl<'a> Link<'a> {
 }
 
 struct Holder<'a> {
-    artifact: &'a str,
+    artifact: &'a ArtifactEnvelope,
     name: &'a str,
     form: &'static str,
 }
@@ -83,25 +92,18 @@ struct Holder<'a> {
 #[derive(Default)]
 struct Declared<'a> {
     holders: Vec<Holder<'a>>,
-    links: BTreeMap<&'a str, Vec<Link<'a>>>,
-    stated_by: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    links: BTreeMap<&'a str, Vec<(&'a ScopeRef, Link<'a>)>>,
 }
 
 impl<'a> Declared<'a> {
-    fn of(entities: &'a [(&'a ArtifactEnvelope, Value)]) -> Self {
+    fn of(entities: &[(&'a ArtifactEnvelope, &'a Value)]) -> Self {
         let mut found = Self::default();
-        for (artifact, payload) in entities {
-            let artifact = artifact.artifact_id.as_str();
-            for (form, named) in [
-                ("objectType", "name"),
-                ("objectTypeExtension", "target"),
-                ("interface", "name"),
-            ] {
+        for &(artifact, payload) in entities {
+            for (form, named) in FORMS {
                 let stated = at(payload, &format!("/{form}"));
                 let Some(name) = stated.get(named).and_then(Value::as_str) else {
                     continue;
                 };
-                found.stated_by.entry(name).or_default().insert(artifact);
                 if form != "objectTypeExtension" {
                     found.holders.push(Holder {
                         artifact,
@@ -111,7 +113,13 @@ impl<'a> Declared<'a> {
                 }
                 let links = array(at(stated, "/links"));
                 let links = links.iter().filter_map(Link::stated);
-                found.links.entry(name).or_default().extend(links);
+                let links = links.map(|link| (&artifact.scope, link));
+                let held = found.links.entry(name).or_default();
+                if form == "objectTypeExtension" {
+                    held.splice(0..0, links);
+                } else {
+                    held.extend(links);
+                }
             }
         }
         found
@@ -122,8 +130,11 @@ impl<'a> Declared<'a> {
         let mut owners = vec![&name];
         owners.extend(rules.ancestors(&name));
         owners.into_iter().find_map(|owner| {
-            let mut links = self.links.get(owner.as_str()).into_iter().flatten();
-            links.find(|link| link.id == id).copied()
+            let links = self.links.get(owner.as_str()).into_iter().flatten();
+            links
+                .filter(|(scope, _)| scope_visible(&holder.artifact.scope, scope))
+                .map(|(_, link)| *link)
+                .find(|link| link.id == id)
         })
     }
 }
@@ -225,83 +236,71 @@ fn clashes(
     }
 }
 
-fn read(artifact: &ArtifactEnvelope) -> (&ArtifactEnvelope, Value) {
-    (artifact, payload_json(artifact))
-}
-
-fn judge(
-    entities: &[(&ArtifactEnvelope, Value)],
-    submitted: &BTreeSet<&str>,
-) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
+fn judge(entities: &[(&ArtifactEnvelope, &Value)]) -> Vec<Diagnostic> {
     let rules = RuleContracts::readable(entities.iter().map(|(artifact, _)| *artifact));
     let declared = Declared::of(entities);
-    let (mut own, mut below) = (Vec::new(), Vec::new());
+    let mut out = Vec::new();
     for holder in &declared.holders {
         let contracts: BTreeMap<&str, &InterfaceDef> = rules
             .contracts_of(holder.name)
             .into_iter()
             .map(|contract| (contract.name.as_str(), contract))
             .collect();
-        let name = ObjectTypeName(holder.name.to_owned());
-        let above = rules.ancestors(&name);
-        let above = above.into_iter().map(ObjectTypeName::as_str);
-        let concerns = above.chain([holder.name]).chain(contracts.keys().copied());
-        let mut changed = concerns
-            .filter_map(|owner| declared.stated_by.get(owner))
-            .flatten()
-            .filter(|artifact| submitted.contains(**artifact));
-        let Some(first) = changed.next() else {
-            continue;
+        let mut site = Site {
+            artifact: &holder.artifact.artifact_id,
+            out: &mut out,
         };
-        let (artifact, out) = if submitted.contains(holder.artifact) {
-            (holder.artifact, &mut own)
-        } else {
-            (*first, &mut below)
-        };
-        let mut site = Site { artifact, out };
         clashes(&mut site, &rules, holder, &contracts);
         let asked = contracts.values();
         for contract in asked.filter(|contract| contract.name.as_str() != holder.name) {
             broken_links(&mut site, (&declared, &rules), holder, contract);
         }
     }
-    (own, below)
+    out
+}
+
+fn shapes(artifacts: &[ArtifactEnvelope]) -> Vec<(&ArtifactEnvelope, Value)> {
+    artifacts
+        .iter()
+        .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
+        .filter(|artifact| {
+            let payload = artifact.payload.as_object_map();
+            FORMS.iter().any(|(form, _)| payload.contains_key(*form))
+        })
+        .map(|artifact| (artifact, payload_json(artifact)))
+        .collect()
+}
+
+fn pairs<'a>(
+    shapes: &'a [(&'a ArtifactEnvelope, Value)],
+) -> impl Iterator<Item = (&'a ArtifactEnvelope, &'a Value)> {
+    shapes
+        .iter()
+        .map(|(artifact, payload)| (*artifact, payload))
 }
 
 pub(crate) fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    let is_entity = |artifact: &&ArtifactEnvelope| artifact.kind() == ArtifactKind::Entity;
-    let submitted: BTreeSet<&str> = artifacts
-        .iter()
-        .filter(is_entity)
-        .map(|artifact| artifact.artifact_id.as_str())
-        .collect();
-    if submitted.is_empty() {
+    let own = shapes(artifacts);
+    if own.is_empty() {
         return Vec::new();
     }
-    let below: Vec<_> = base.iter().filter(is_entity).map(read).collect();
-    let mut entities: Vec<_> = below
+    let submitted: BTreeSet<&str> = artifacts
         .iter()
-        .filter(|(artifact, _)| !submitted.contains(artifact.artifact_id.as_str()))
-        .cloned()
+        .map(|artifact| artifact.artifact_id.as_str())
         .collect();
-    entities.extend(artifacts.iter().filter(is_entity).map(read));
-    let (mut found, caused) = judge(&entities, &submitted);
-    if caused.is_empty() {
+    let below = shapes(base);
+    let kept =
+        pairs(&below).filter(|(artifact, _)| !submitted.contains(artifact.artifact_id.as_str()));
+    let entities: Vec<_> = kept.chain(pairs(&own)).collect();
+    let mut found = judge(&entities);
+    let by_these = |finding: &Diagnostic| {
+        let named = finding.artifact_id.as_deref();
+        named.is_some_and(|named| submitted.contains(named))
+    };
+    if found.iter().all(by_these) {
         return found;
     }
-    let every: BTreeSet<&str> = below
-        .iter()
-        .map(|(artifact, _)| artifact.artifact_id.as_str())
-        .collect();
-    let (before, _) = judge(&below, &every);
-    let known: BTreeSet<(&str, &str)> = before
-        .iter()
-        .map(|finding| (finding.code.as_str(), finding.message.as_str()))
-        .collect();
-    found.extend(
-        caused
-            .into_iter()
-            .filter(|finding| !known.contains(&(finding.code.as_str(), finding.message.as_str()))),
-    );
+    let before = judge(&pairs(&below).collect::<Vec<_>>());
+    found.retain(|finding| by_these(finding) || !before.contains(finding));
     found
 }
