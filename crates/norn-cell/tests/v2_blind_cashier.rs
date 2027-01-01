@@ -1981,7 +1981,7 @@ fn a_filtered_query_gives_the_listed_rows_that_match() -> Result<(), Box<dyn std
         });
         let view = cell.store().read(&reader);
         let listed = view.list(SHIFT, None, 10)?;
-        assert!(!listed.is_empty());
+        assert_eq!(listed.len(), 1);
         for name in [
             "status",
             "counted",
