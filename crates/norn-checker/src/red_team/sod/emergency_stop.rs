@@ -88,6 +88,16 @@ pub(super) fn analyze_emergency_stops(
         }
     }
 
+    if terminal_candidates.is_empty() && non_terminal_candidates.is_empty() {
+        return EmergencyStopAnalysis {
+            credited: BTreeSet::new(),
+            verified_stop_states: BTreeSet::new(),
+            verified_terminal_stops: BTreeSet::new(),
+            authority_restorations: BTreeSet::new(),
+            rejections,
+        };
+    }
+
     finish_emergency_stops(
         set,
         ambiguous,

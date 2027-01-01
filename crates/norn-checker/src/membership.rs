@@ -155,9 +155,12 @@ fn property_faults(
 }
 
 fn stated_type(artifact: &ArtifactEnvelope) -> Option<String> {
-    let payload = artifact.payload.to_json_value();
-    let stated = payload.as_object()?.get("objectType")?.as_object()?;
-    let name = stated.get("name").and_then(|name| name.as_str());
+    let stated = artifact
+        .payload
+        .as_object_map()
+        .get("objectType")?
+        .as_object()?;
+    let name = stated.get("name").and_then(norn_ir::JsonValue::as_str);
     Some(name.unwrap_or_default().to_owned())
 }
 
@@ -223,25 +226,19 @@ fn narrower_faults(
 }
 
 fn review_evidence(artifact: &ArtifactEnvelope) -> Option<String> {
-    let payload = artifact.payload.to_json_value();
-    [
-        "extensions",
-        V2_EXTENSION_SLOT,
-        "action",
-        "review",
-        "subjectType",
-    ]
-    .into_iter()
-    .try_fold(&payload, |held, name| held.as_object()?.get(name))?
-    .as_str()
-    .map(str::to_owned)
+    let first = artifact.payload.as_object_map().get("extensions")?;
+    [V2_EXTENSION_SLOT, "action", "review", "subjectType"]
+        .into_iter()
+        .try_fold(first, |held, name| held.as_object()?.get(name))?
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn declared(set: &[ArtifactEnvelope]) -> impl Iterator<Item = (&ArtifactEnvelope, MembershipRoot)> {
     set.iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Membership)
         .filter_map(|artifact| {
-            let root = artifact.payload.to_json_value().decode();
+            let root = crate::ir_json::decode_membership_root_ir(artifact.payload.as_object_map());
             Some((artifact, root.ok()?))
         })
 }

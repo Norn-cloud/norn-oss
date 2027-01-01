@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use norn_cell::Model;
-use norn_ir::access::{AccessIr, AccessRule, PolicyRoot};
+use norn_ir::access::{AccessIr, AccessRule};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, InterfaceDef, ObjectTypeDef};
 use norn_kernel::ActionAuthzRequest;
@@ -60,11 +60,9 @@ pub(super) fn access_policies(
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Policy)
         .filter_map(|artifact| {
-            let Ok(PolicyRoot::Access(access)) =
-                artifact.payload.to_json_value().decode::<PolicyRoot>()
-            else {
-                return None;
-            };
+            let access = crate::kernel_set::json_decode::decode_access_ir_ref(
+                artifact.payload.as_object_map(),
+            )?;
             Some((artifact.artifact_id.as_str(), access))
         })
 }
@@ -110,11 +108,10 @@ pub(super) fn unconfined_rules(
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Action)
         .filter_map(|artifact| {
-            let action = artifact
-                .payload
-                .to_json_value()
-                .decode::<ActionRoot>()
-                .ok()?;
+            let action = crate::kernel_set::json_decode::decode_object_ref::<ActionRoot>(
+                artifact.payload.as_object_map(),
+            )
+            .ok()?;
             let target = primary_binding(&action)?;
             (target.mode != BindingMode::Produce)
                 .then_some((action.action_id, target.object_type.0))
@@ -151,7 +148,9 @@ impl DeclaredActions {
             if artifact.kind() != ArtifactKind::Action {
                 continue;
             }
-            if let Ok(action) = artifact.payload.to_json_value().decode::<ActionRoot>() {
+            if let Ok(action) = crate::kernel_set::json_decode::decode_object_ref::<ActionRoot>(
+                artifact.payload.as_object_map(),
+            ) {
                 if let Some(access) = &action.access {
                     by_action.insert(action.action_id.clone(), access.artifact_id.clone());
                 }

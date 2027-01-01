@@ -84,8 +84,12 @@ pub(crate) fn collect_artifact_diagnostics(
     );
     validate_provenance(&artifact.provenance, &mut diagnostics, artifact_id);
 
-    let payload = artifact.payload.to_json_value();
-    validate_json_value(&payload, "payload", &mut diagnostics, artifact_id);
+    validate_json_object(
+        artifact.payload.as_object_map(),
+        "payload",
+        &mut diagnostics,
+        artifact_id,
+    );
     validate_kind_payload(artifact, &mut diagnostics);
 
     (diagnostics, ExpressionLocations::new())
@@ -108,9 +112,8 @@ fn validate_kind_payload(artifact: &ArtifactEnvelope, diagnostics: &mut Vec<Diag
     let code = artifact_payload_validation_code(&artifact.kind());
     if artifact
         .payload
-        .to_json_value()
-        .as_object()
-        .and_then(|o| o.get("extensions"))
+        .as_object_map()
+        .get("extensions")
         .is_some_and(|v| !matches!(v, JsonValue::Object(_)))
     {
         diagnostics.push(invalid_diagnostic(
@@ -256,30 +259,62 @@ fn validate_provenance(
     }
 }
 
-fn validate_json_value(
-    value: &JsonValue,
-    path: impl Into<String>,
+fn validate_json_object(
+    object: &std::collections::BTreeMap<String, JsonValue>,
+    path: &str,
     diagnostics: &mut Vec<Diagnostic>,
     artifact_id: Option<&str>,
 ) {
-    let path = path.into();
-    match value {
-        JsonValue::Number(n) if !n.is_finite() => diagnostics.push(invalid_diagnostic(
-            "ir.validation.invalid_artifact",
-            "number must be finite",
-            path,
-            artifact_id,
-        )),
-        JsonValue::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                validate_json_value(item, format!("{path}[{index}]"), diagnostics, artifact_id);
+    for (key, item) in object {
+        match item {
+            JsonValue::Number(n) if !n.is_finite() => diagnostics.push(invalid_diagnostic(
+                "ir.validation.invalid_artifact",
+                "number must be finite",
+                format!("{path}.{key}"),
+                artifact_id,
+            )),
+            JsonValue::Array(items) => {
+                validate_json_array(items, &format!("{path}.{key}"), diagnostics, artifact_id);
             }
-        }
-        JsonValue::Object(object) => {
-            for (key, item) in object {
-                validate_json_value(item, format!("{path}.{key}"), diagnostics, artifact_id);
+            JsonValue::Object(nested) => {
+                validate_json_object(nested, &format!("{path}.{key}"), diagnostics, artifact_id);
             }
+            JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {}
         }
-        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {}
+    }
+}
+
+fn validate_json_array(
+    items: &[JsonValue],
+    path: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+    artifact_id: Option<&str>,
+) {
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            JsonValue::Number(n) if !n.is_finite() => diagnostics.push(invalid_diagnostic(
+                "ir.validation.invalid_artifact",
+                "number must be finite",
+                format!("{path}[{index}]"),
+                artifact_id,
+            )),
+            JsonValue::Array(nested) => {
+                validate_json_array(
+                    nested,
+                    &format!("{path}[{index}]"),
+                    diagnostics,
+                    artifact_id,
+                );
+            }
+            JsonValue::Object(nested) => {
+                validate_json_object(
+                    nested,
+                    &format!("{path}[{index}]"),
+                    diagnostics,
+                    artifact_id,
+                );
+            }
+            JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {}
+        }
     }
 }
