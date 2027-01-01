@@ -1474,6 +1474,7 @@ fn a_local_query_answers_from_the_fields_its_caller_may_see() -> Res {
         BTreeMap::new(),
         BTreeMap::from([("note".to_owned(), RuntimeValue::Null)]),
         BTreeMap::from([("note".to_owned(), text.clone())]),
+        BTreeMap::from([("note".to_owned(), RuntimeValue::String("2.00".into()))]),
         BTreeMap::from([("expected_balance".to_owned(), RuntimeValue::Null)]),
         BTreeMap::from([
             ("expected_balance".to_owned(), text),

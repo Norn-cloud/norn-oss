@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
-use norn_checker::ifc::v2::row_projection::{RowField, matches_filter, project_row};
+use norn_checker::ifc::v2::row_projection::matches_filter;
+use norn_checker::ifc::v2::row_projection_core::{RowField, project_row};
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::v2::label::LabelSet;
 use norn_ir::{MarkingId, ObjectTypeName, RuntimeObject};

@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use norn_checker::ifc::v2::row_projection::{RowField, matches_filter, project_row};
+use norn_checker::ifc::v2::row_projection::matches_filter;
+use norn_checker::ifc::v2::row_projection_core::{RowField, project_row};
 use norn_ir::{ArtifactEnvelope, MarkingId, MarkingIr, RuntimeValue};
 use serde::Serialize;
 
@@ -708,6 +709,7 @@ mod tests {
             BTreeMap::new(),
             BTreeMap::from([("a".to_owned(), RuntimeValue::Null)]),
             BTreeMap::from([("a".to_owned(), text.clone())]),
+            BTreeMap::from([("a".to_owned(), RuntimeValue::String("y".to_owned()))]),
             BTreeMap::from([("a".to_owned(), text), ("b".to_owned(), RuntimeValue::Null)]),
             BTreeMap::from([("undeclared".to_owned(), RuntimeValue::Null)]),
         ];

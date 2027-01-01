@@ -847,8 +847,8 @@
       "law": "information-flow",
       "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
       "function": "permits_all",
-      "before": "if !permits(marking)",
-      "after": "if false"
+      "before": "assert(!permitted(*permits, markings@[index as int]));\n            }\n            return false;",
+      "after": "assert(!permitted(*permits, markings@[index as int]));\n            }\n            return true;"
     },
     {
       "name": "show-a-field-without-markings",
@@ -863,8 +863,8 @@
       "law": "feature-completeness",
       "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
       "function": "project_row",
-      "before": "if is_shown(field, &permits)",
-      "after": "if false"
+      "before": "=~= fields@);\n    }\n    shown",
+      "after": "=~= fields@);\n    }\n    Vec::new()"
     },
     {
       "name": "equate-null-and-redacted-mask-strength",

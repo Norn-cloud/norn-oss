@@ -251,7 +251,7 @@
     "proof:uncovered_required_bit": "proof fn uncovered_required_bit(\n        required: u64, grants: u64, closure: Seq<u64>,\n    ) -> (bit: u64)\n        requires\n            !every_required_bit_covered(required, grants, closure),\n        ensures\n            bit < 64u64,\n            (required & (1u64 << bit)) != 0u64,\n            forall |parent: int| 0 <= parent < 64 && parent < closure.len()\n                && ((grants & (1u64 << (parent as u64))) != 0u64)\n                ==> ((#[trigger] closure[parent] & (1u64 << bit)) == 0u64),"
   },
   "crates/norn-checker/src/ifc/v2/row_projection_core.rs": {
-    "@specification": "09519475772b650c4cbe68879da203e9039b241c0272be0a18ae604ac8ec19f9",
+    "@specification": "4705973d9b7f9e4b00bd4349b574d377a00fdcbfd41472a727738eeedc43f7ec",
     "is_shown": "result =>\n    requires\n        forall|marking: &M| #[trigger] (*permits).requires((marking,)),\n        forall|marking: &M| !(#[trigger] (*permits).ensures((marking,), true)\n            && (*permits).ensures((marking,), false)),\n    ensures\n        result == field_shown(*field, *permits),",
     "permits_all": "result =>\n    requires\n        forall|marking: &M| #[trigger] (*permits).requires((marking,)),\n        forall|marking: &M| !(#[trigger] (*permits).ensures((marking,), true)\n            && (*permits).ensures((marking,), false)),\n    ensures\n        result == all_permitted(markings@, *permits),",
     "project_row": "result =>\n    requires\n        forall|marking: &M| #[trigger] permits.requires((marking,)),\n        forall|marking: &M| !(#[trigger] permits.ensures((marking,), true)\n            && permits.ensures((marking,), false)),\n    ensures\n        result@ == shown_row(fields@, permits),",

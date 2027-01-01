@@ -92,7 +92,10 @@ verus! {
     ensures
         result == all_permitted(markings@, *permits),
 ))]
-fn permits_all<M, P: Fn(&M) -> bool>(markings: &[M], permits: &P) -> bool {
+fn permits_all<M, P>(markings: &[M], permits: &P) -> bool
+where
+    P: Fn(&M) -> bool,
+{
     let mut index: usize = 0_usize;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -132,7 +135,10 @@ fn permits_all<M, P: Fn(&M) -> bool>(markings: &[M], permits: &P) -> bool {
     ensures
         result == field_shown(*field, *permits),
 ))]
-fn is_shown<K, V, M, P: Fn(&M) -> bool>(field: &RowField<K, V, M>, permits: &P) -> bool {
+fn is_shown<K, V, M, P>(field: &RowField<K, V, M>, permits: &P) -> bool
+where
+    P: Fn(&M) -> bool,
+{
     let Some(markings) = field.markings.as_ref() else {
         return false;
     };
@@ -148,10 +154,12 @@ fn is_shown<K, V, M, P: Fn(&M) -> bool>(field: &RowField<K, V, M>, permits: &P) 
     ensures
         result@ == shown_row(fields@, permits),
 ))]
-pub fn project_row<K: Copy, V: Copy, M, P: Fn(&M) -> bool>(
-    fields: &[RowField<K, V, M>],
-    permits: P,
-) -> Vec<(K, V)> {
+pub fn project_row<K, V, M, P>(fields: &[RowField<K, V, M>], permits: P) -> Vec<(K, V)>
+where
+    K: Copy,
+    V: Copy,
+    P: Fn(&M) -> bool,
+{
     let mut shown: Vec<(K, V)> = Vec::with_capacity(fields.len());
     let mut index: usize = 0_usize;
     #[cfg(verus_keep_ghost)]
