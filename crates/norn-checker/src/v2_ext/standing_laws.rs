@@ -137,6 +137,9 @@ fn named_rule(payload: &Value, known: Contracts<'_>) -> Result<LawReach, String>
         if !rule.classification.is_integrity() {
             return Err(format!("the rule {id:?} of {owner} doesn't refuse a save"));
         }
+        if !rule.rule.params.is_empty() {
+            return Err(format!("the rule {id:?} of {owner} takes parameters"));
+        }
         let program = &rule.rule.program;
         let reads = reads(program, owner, rules);
         if reads.collections || reads.whole_link {

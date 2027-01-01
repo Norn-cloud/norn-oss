@@ -773,7 +773,13 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             let holder = link_holder(self.host, self.policy, &at, &hop.0)?;
             let mut empty = None;
             if let Some(holder) = holder {
-                match read_target(self.host, &holder, &hop.0, self.log)? {
+                let mut linked = read_target(self.host, &holder, &hop.0, self.log)?;
+                if let Linked::To(next) = &linked
+                    && self.removes(&holder, (&hop.0, next))
+                {
+                    linked = Linked::Empty;
+                }
+                match linked {
                     Linked::To(next) => {
                         links.push(LinkKey::new(holder, hop.0.clone(), next.clone()));
                         at = next;
@@ -800,6 +806,15 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             links,
             visits,
             empty: None,
+        })
+    }
+
+    fn removes(&self, source: &FactKey, (link, target): (&str, &FactKey)) -> bool {
+        self.links.iter().any(|write| {
+            matches!(write.mutation, crate::cell_host::LinkMutation::Remove)
+                && write.key.link == link
+                && write.key.source.key == source.key
+                && write.key.target.key == target.key
         })
     }
 
