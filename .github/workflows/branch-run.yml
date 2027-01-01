@@ -85,7 +85,7 @@ jobs:
               if os.environ["MISTAKES"] == "true":
                   for name, _, unit, function, before, after in controls.CONTROLS:
                       if unit == part:
-                          jobs.append((part, name, controls.mutate_body(source, function, before, after)))
+                          jobs.append((part, name, controls.mutate_body(source, function, before, after)[0]))
           failed = False
           with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(max_workers=4) as pool:
               results = list(pool.map(lambda job: verify(job[1][2], Path(work) / str(job[0])), enumerate(jobs)))
