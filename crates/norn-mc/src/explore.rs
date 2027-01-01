@@ -247,6 +247,19 @@ pub struct PreparedModel<'m> {
     compiled: Compiled<'m>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeadsToOutcome {
+    Satisfied,
+    Violated(Box<CounterexampleTrace>),
+    Unknown { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeadsToReport {
+    pub outcome: LeadsToOutcome,
+    pub stats: McStats,
+}
+
 impl<'m> PreparedModel<'m> {
     pub fn new(model: &'m McModel) -> Result<Self, McError> {
         Ok(Self {
@@ -302,6 +315,115 @@ impl<'m> PreparedModel<'m> {
         run_compiled(&self.compiled, initial, config, safety_before_stuck)
     }
 
+    pub(crate) const fn compiled(&self) -> &Compiled<'m> {
+        &self.compiled
+    }
+
+    pub fn check_production_trace(
+        &self,
+        initial_overrides: &BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>,
+        events: &[crate::conformance::ObservedStep],
+    ) -> Result<crate::conformance::ConformanceReport, McError> {
+        let initial = self.compiled.materialize_initial(initial_overrides)?;
+        Ok(crate::conformance::check_production_trace(
+            &self.compiled,
+            initial,
+            events,
+            false,
+        ))
+    }
+
+    pub fn check_full_conformance(
+        &self,
+        initial_overrides: &BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>,
+        events: &[crate::conformance::ObservedStep],
+    ) -> Result<crate::conformance::ConformanceReport, McError> {
+        let initial = self.compiled.materialize_initial(initial_overrides)?;
+        Ok(crate::conformance::check_production_trace(
+            &self.compiled,
+            initial,
+            events,
+            true,
+        ))
+    }
+
+    pub fn check_leads_to(
+        &self,
+        name: &str,
+        bindings: &BTreeMap<String, ClaimRef>,
+        trigger: &crate::model::McProgram,
+        response: &crate::model::McProgram,
+        config: &McConfig,
+    ) -> Result<LeadsToReport, McError> {
+        let initial = self.compiled.initial.clone();
+        let words_per_state = self.compiled.layout.words_per_state();
+        let mut memo = MemoState::for_pool(&self.compiled.packed.pool);
+        let mut search = Search {
+            compiled: &self.compiled,
+            initial,
+            config: McConfig {
+                enable_por: false,
+                ..*config
+            },
+            por: false,
+            safety_before_stuck: false,
+            first_stuck: None,
+            depth_truncated: false,
+            graph: Graph::new(words_per_state, true),
+            index: StateIndex::new(),
+            memo: &mut memo,
+            scratch_current: vec![0_u64; words_per_state],
+            scratch_next: vec![0_u64; words_per_state],
+            scratch_write_codes: Vec::new(),
+            scratch_succ_words: Vec::new(),
+            scratch_successors: Vec::new(),
+        };
+        let explored = search.run()?;
+        let graph = search.graph;
+        let initial = search.initial;
+        let max_depth_reached = graph
+            .depth
+            .iter()
+            .copied()
+            .max()
+            .and_then(|d| usize::try_from(d).ok())
+            .unwrap_or_default();
+        let stats = McStats {
+            states_explored: graph.len(),
+            edges_explored: graph.edge_count,
+            max_depth_reached,
+            por_applied: false,
+            depth_truncated: search.depth_truncated,
+        };
+        let spec = liveness::LeadsToSpec {
+            name,
+            bindings,
+            trigger,
+            response,
+        };
+        if let Some(trace) =
+            liveness::leads_to(&self.compiled, &initial, &graph, &spec, config.fairness)?
+        {
+            return Ok(LeadsToReport {
+                outcome: LeadsToOutcome::Violated(Box::new(trace)),
+                stats,
+            });
+        }
+        let outcome = match explored {
+            Explored::Done { complete: true } => LeadsToOutcome::Satisfied,
+            Explored::Done { complete: false } => LeadsToOutcome::Unknown {
+                reason: "depth_truncated".to_owned(),
+            },
+            Explored::Budget => LeadsToOutcome::Unknown {
+                reason: "state_budget_exceeded".to_owned(),
+            },
+            Explored::Violation(_) => LeadsToOutcome::Unknown {
+                reason: "aborted_on_safety_violation".to_owned(),
+            },
+        };
+        Ok(LeadsToReport { outcome, stats })
+    }
+
     pub fn replay_trace(&self, trace: &CounterexampleTrace) -> Result<(), McError> {
         let objects = trace.initial.objects.iter().flat_map(|(ty, instances)| {
             instances.keys().map(move |id| ClaimRef {
@@ -339,6 +461,7 @@ pub(crate) struct Graph {
     depth: Vec<u32>,
     track_edges: bool,
     edges: Vec<Vec<(usize, usize)>>,
+    expanded: Vec<bool>,
     edge_count: usize,
     enabled: Vec<BitSet>,
 }
@@ -353,6 +476,7 @@ impl Graph {
             depth: Vec::new(),
             track_edges,
             edges: Vec::new(),
+            expanded: Vec::new(),
             edge_count: 0,
             enabled: Vec::new(),
         }
@@ -379,11 +503,22 @@ impl Graph {
         self.depth.push(u32::try_from(depth).unwrap_or(u32::MAX));
         if self.track_edges {
             self.edges.push(Vec::new());
+            self.expanded.push(false);
         }
         if track_enabled {
             self.enabled.push(BitSet::empty());
         }
         node
+    }
+
+    fn mark_expanded(&mut self, node: usize) {
+        if let Some(flag) = self.expanded.get_mut(node) {
+            *flag = true;
+        }
+    }
+
+    pub(crate) fn is_expanded(&self, node: usize) -> bool {
+        self.expanded.get(node).copied().unwrap_or(false)
     }
 
     fn push_edge(&mut self, from: usize, step: usize, to: usize) {
@@ -587,7 +722,7 @@ struct Successor {
     existing: Option<usize>,
 }
 
-struct Search<'c, 'm> {
+struct Search<'c, 'm, 'memo> {
     compiled: &'c Compiled<'m>,
     initial: McState,
     config: McConfig,
@@ -597,7 +732,7 @@ struct Search<'c, 'm> {
     depth_truncated: bool,
     graph: Graph,
     index: StateIndex,
-    memo: MemoState,
+    memo: &'memo mut MemoState,
     scratch_current: Vec<u64>,
     scratch_next: Vec<u64>,
     scratch_write_codes: Vec<Option<u64>>,
@@ -646,7 +781,7 @@ fn build_violation(
     Ok(Explored::Violation(Box::new(trace)))
 }
 
-impl Search<'_, '_> {
+impl Search<'_, '_, '_> {
     fn track_enabled(&self) -> bool {
         self.config.fairness != FairnessMode::None
     }
@@ -656,7 +791,7 @@ impl Search<'_, '_> {
         if !self
             .compiled
             .packed
-            .enabled(step, &self.scratch_current, &mut self.memo)
+            .enabled(step, &self.scratch_current, self.memo)
             .map_err(refused)?
         {
             return Ok(None);
@@ -668,7 +803,7 @@ impl Search<'_, '_> {
                 &self.scratch_current,
                 &mut self.scratch_next,
                 &mut self.scratch_write_codes,
-                &mut self.memo,
+                self.memo,
             )
             .map_err(refused)?;
         let affected = self
@@ -682,7 +817,7 @@ impl Search<'_, '_> {
                 .copied()
                 .filter(|&i| !self.compiled.constraint_laws.has(i)),
             &self.scratch_next,
-            &mut self.memo,
+            self.memo,
         );
         if violation.is_none() && !self.compiled.constraint_laws.is_empty() {
             violation = self.compiled.packed.law_violation_subset(
@@ -691,7 +826,7 @@ impl Search<'_, '_> {
                     .copied()
                     .filter(|&i| self.compiled.constraint_laws.has(i)),
                 &self.scratch_next,
-                &mut self.memo,
+                self.memo,
             );
             if matches!(violation, Some(Property::Law { .. })) {
                 return Ok(None);
@@ -799,15 +934,62 @@ impl Search<'_, '_> {
         }
         if depth >= self.config.max_depth {
             let has_more = start_idx < self.scratch_successors.len();
+            if !has_more {
+                self.graph.mark_expanded(node);
+            }
             self.scratch_successors.clear();
             return Ok(has_more.then_some(Explored::Done { complete: false }));
         }
         Ok(None)
     }
 
+    fn check_horizon_cutoff(&mut self, node: usize) -> Result<Option<Explored>, McError> {
+        let mut any_enabled = false;
+        for step in 0..self.compiled.steps.len() {
+            if self
+                .compiled
+                .packed
+                .enabled(step, &self.scratch_current, self.memo)
+                .unwrap_or(true)
+            {
+                any_enabled = true;
+                if let Some(enabled) = self.graph.enabled.get_mut(node) {
+                    enabled.insert(step);
+                } else {
+                    break;
+                }
+            }
+        }
+        if !any_enabled {
+            self.graph.mark_expanded(node);
+            if let Some((kind, property)) = self.compiled.packed.stuck(&self.scratch_current) {
+                if self.safety_before_stuck {
+                    if self.first_stuck.is_none() {
+                        self.first_stuck = Some((node, kind, property));
+                    }
+                    return Ok(None);
+                }
+                return build_violation(
+                    self.compiled,
+                    &self.initial,
+                    &self.graph,
+                    node,
+                    None,
+                    kind,
+                    property,
+                )
+                .map(Some);
+            }
+        }
+        Ok(any_enabled.then_some(Explored::Done { complete: false }))
+    }
+
     fn expand(&mut self, node: usize) -> Result<Option<Explored>, McError> {
         self.scratch_current.copy_from_slice(self.graph.words(node));
         let depth = self.graph.depth(node);
+        if depth >= self.config.max_depth {
+            return self.check_horizon_cutoff(node);
+        }
         let use_lazy_por = self.por && depth < self.config.max_depth;
         let collected = if use_lazy_por {
             self.collect_por_successors()
@@ -884,6 +1066,7 @@ impl Search<'_, '_> {
             };
             self.graph.push_edge(node, step, target);
         }
+        self.graph.mark_expanded(node);
         Ok(None)
     }
 
@@ -937,11 +1120,12 @@ impl Search<'_, '_> {
     }
 }
 
-fn run_compiled(
+pub(crate) fn run_compiled_with_memo(
     compiled: &Compiled<'_>,
     initial: McState,
     config: &McConfig,
     safety_before_stuck: bool,
+    memo: &mut MemoState,
 ) -> Result<McReport, McError> {
     let por = config.enable_por && config.fairness == FairnessMode::None;
     let track_edges = !compiled.linear.is_empty();
@@ -956,7 +1140,7 @@ fn run_compiled(
         depth_truncated: false,
         graph: Graph::new(words_per_state, track_edges),
         index: StateIndex::new(),
-        memo: MemoState::for_pool(&compiled.packed.pool),
+        memo,
         scratch_current: vec![0_u64; words_per_state],
         scratch_next: vec![0_u64; words_per_state],
         scratch_write_codes: Vec::new(),
@@ -1001,6 +1185,16 @@ fn run_compiled(
         }
     };
     Ok(McReport { outcome, stats })
+}
+
+fn run_compiled(
+    compiled: &Compiled<'_>,
+    initial: McState,
+    config: &McConfig,
+    safety_before_stuck: bool,
+) -> Result<McReport, McError> {
+    let mut memo = MemoState::for_pool(&compiled.packed.pool);
+    run_compiled_with_memo(compiled, initial, config, safety_before_stuck, &mut memo)
 }
 
 pub fn check(model: &McModel, config: &McConfig) -> Result<McReport, McError> {
