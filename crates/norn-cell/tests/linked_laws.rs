@@ -749,9 +749,7 @@ fn a_named_row_that_is_removed_or_replaced_does_not_tell_what_its_law_reads() ->
             answers.push(commit_as(&mut cell, &caller, &action, &given)?);
         }
         let case = format!("{kept} {hidden} {unread:?} {answers:?}");
-        if !kept {
-            assert!(answers.iter().all(Result::is_ok), "{case}");
-        } else if hidden || unread.is_some() {
+        if !kept || hidden || unread.is_some() {
             answers.dedup();
             assert_eq!(answers.len(), 1, "{case}");
             assert!(answers.iter().all(Result::is_err), "{case}");
