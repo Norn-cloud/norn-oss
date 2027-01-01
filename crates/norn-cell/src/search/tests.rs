@@ -816,9 +816,15 @@ fn search_scopes_do_not_share_cached_blocks() {
                 Ok(expected),
                 "{scope} was served cached blocks of another scope"
             );
+            let unshared = new_store(&mem, scope, None);
+            unshared
+                .query_hybrid(loaded.manifest(), &bind_segment_docs(0, owned), &query)
+                .await
+                .expect("query without a shared cache");
+            assert!(unshared.stats().remote_gets > 0, "{scope} read nothing");
             assert_eq!(
-                store.stats().cache_hits,
-                0,
+                store.stats(),
+                unshared.stats(),
                 "{scope} reused a block from another scope"
             );
         }
