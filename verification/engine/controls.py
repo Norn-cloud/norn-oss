@@ -640,6 +640,18 @@ ENGINE_RUNTIME = {
         (("crates/norn-checker/src/obligations/conservation.rs",
           "BindingMode::Consume => return None,",
           "BindingMode::Consume => continue,"),)),
+    "conservation-match-event-link-by-name": (
+        "conservation", "non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors",
+        "non-effects inverse must not certify",
+        (("crates/norn-checker/src/obligations/conservation.rs",
+          "if inv.as_deref() == Some(\"effects\")",
+          "if (inv.as_deref() == Some(\"effects\") || id == \"event\")"),)),
+    "conservation-miss-event-side-effects-write": (
+        "conservation", "event_side_effects_link_write_does_not_certify",
+        "event-side effects write must not certify",
+        (("crates/norn-checker/src/obligations/conservation.rs",
+          "if writes_event_effects(assembly, payload, action) {\n        return ActionEval::Unknown;\n    }",
+          "let _ = writes_event_effects(assembly, payload, action);"),)),
 }
 
 def _keep_a_slot(outside, inside):

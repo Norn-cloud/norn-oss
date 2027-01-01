@@ -921,7 +921,12 @@ fn extract_pinned_leg(
     tables: &ActionTables<'_>,
 ) -> PinnedLeg {
     let relinks_event = array(at(action, "/linkWrites")).iter().any(|lw| {
-        at(lw, "/alias").as_str() == Some(name) && at(lw, "/link").as_str() == Some(event_link)
+        at(lw, "/alias").as_str().is_none()
+            || at(lw, "/link").as_str().is_none()
+            || at(lw, "/link").as_str() == Some("effects")
+            || at(lw, "/targetBinding").as_str() == Some(name)
+            || (at(lw, "/alias").as_str() == Some(name)
+                && at(lw, "/link").as_str() == Some(event_link))
     });
     if relinks_event || tables.writes.contains_key(&(name, "currency")) {
         return PinnedLeg::Unsupported;
@@ -1130,12 +1135,66 @@ fn lower_to_core_legs(
     Some((core_legs, n_vars, partition_names))
 }
 
+fn action_has_guards(payload: &Json, action: &Json) -> bool {
+    let ext = at(payload, EXT);
+    !array(at(action, "/preconditions")).is_empty()
+        || !array(at(action, "/refusals")).is_empty()
+        || !array(at(action, "/distinctFrom")).is_empty()
+        || !array(at(ext, "/refusals")).is_empty()
+        || !at(ext, "/makerChecker").is_null()
+        || !at(ext, "/noOverlap").is_null()
+        || !at(ext, "/unique").is_null()
+}
+
+fn binding_is_caller_supplied(action: &Json, binding_name: &str) -> bool {
+    let slice = array(at(action, "/slice"));
+    match slice
+        .iter()
+        .find(|entry| at(entry, "/name").as_str() == Some(binding_name))
+    {
+        Some(entry) => at(entry, "/key").as_str() == Some("triggerObject"),
+        None => true,
+    }
+}
+
+fn writes_event_effects(assembly: &Assembly<'_>, payload: &Json, action: &Json) -> bool {
+    let has_event_binding = array(at(action, "/contract/bindings")).iter().any(|b| {
+        at(b, "/objectType")
+            .as_str()
+            .is_some_and(|ty| assembly.event_types.contains(ty))
+    });
+    let has_effects_link_write = array(at(action, "/linkWrites")).iter().any(|lw| {
+        at(lw, "/link").as_str().is_none()
+            || at(lw, "/alias").as_str().is_none()
+            || at(lw, "/link").as_str() == Some("effects")
+    });
+    let has_event_unmodeled_surface = has_event_binding
+        && (!check_action_surface(payload, action)
+            || array(at(action, "/writes"))
+                .iter()
+                .any(|w| at(w, "/property").as_str() == Some("effects")));
+    has_effects_link_write || has_event_unmodeled_surface
+}
+
 fn residual_has_feasible_nonzero(
+    payload: &Json,
     action: &Json,
     extracted: &[ExtractedLeg],
     partition: &PartitionKey,
 ) -> bool {
-    if !array(at(action, "/preconditions")).is_empty() {
+    if action_has_guards(payload, action) {
+        return false;
+    }
+    let event_currencies: BTreeSet<&CurrencyKey> = extracted
+        .iter()
+        .filter(|leg| leg.partition.event_binding == partition.event_binding)
+        .map(|leg| &leg.partition.currency)
+        .collect();
+    if event_currencies.len() > 1
+        && event_currencies
+            .iter()
+            .any(|ccy| !matches!(ccy, CurrencyKey::Literal(_)))
+    {
         return false;
     }
     let mut residual = Affine::default();
@@ -1181,7 +1240,8 @@ fn residual_has_feasible_nonzero(
     let Some(mut eval_at_lo) = rescale(residual.constant, 0, var_scale) else {
         return false;
     };
-    let mut has_variable = false;
+    let mut has_free_param = false;
+    let mut has_read_term = false;
     for (atom, &coeff) in &residual.terms {
         let Some((lo, hi)) = bounds.get(atom) else {
             return false;
@@ -1195,8 +1255,12 @@ fn residual_has_feasible_nonzero(
         if lo_s > hi_s {
             return false;
         }
-        if lo_s < hi_s && coeff != 0 {
-            has_variable = true;
+        if coeff != 0 {
+            match atom {
+                Atom::Param(_) if lo_s < hi_s => has_free_param = true,
+                Atom::Param(_) => {}
+                Atom::Read(_) => has_read_term = true,
+            }
         }
         let Some(term) = coeff.checked_mul(lo_s) else {
             return false;
@@ -1206,7 +1270,7 @@ fn residual_has_feasible_nonzero(
         };
         eval_at_lo = next_eval;
     }
-    has_variable || eval_at_lo != 0
+    has_free_param || (!has_read_term && eval_at_lo != 0)
 }
 
 fn evaluate_action(assembly: &Assembly<'_>, payload: &Json) -> ActionEval {
@@ -1214,12 +1278,17 @@ fn evaluate_action(assembly: &Assembly<'_>, payload: &Json) -> ActionEval {
     let action = at(at(payload, EXT), "/action");
     if !action.is_object() {
         return if mentions_effect
+            || mentions_any(payload, &assembly.event_types)
             || mentions_any(payload, &BTreeSet::from([PARENT_ROWS_EFFECT.to_owned()]))
         {
             ActionEval::Unknown
         } else {
             ActionEval::NotWriter
         };
+    }
+
+    if writes_event_effects(assembly, payload, action) {
+        return ActionEval::Unknown;
     }
 
     let touches_effect = array(at(action, "/contract/bindings")).iter().any(|b| {
@@ -1257,7 +1326,7 @@ fn evaluate_action(assembly: &Assembly<'_>, payload: &Json) -> ActionEval {
                 .get(idx)
                 .cloned()
                 .map_or(ActionEval::Unknown, |p| {
-                    if residual_has_feasible_nonzero(action, &extracted, &p) {
+                    if residual_has_feasible_nonzero(payload, action, &extracted, &p) {
                         ActionEval::Unbalanced { partition: p }
                     } else {
                         ActionEval::Unknown
@@ -1268,12 +1337,20 @@ fn evaluate_action(assembly: &Assembly<'_>, payload: &Json) -> ActionEval {
             left_index,
             right_index,
         } => {
+            if action_has_guards(payload, action) {
+                return ActionEval::Unknown;
+            }
             let left = extracted
                 .get(left_index)
                 .map_or_else(String::new, |l| l.binding_name.clone());
             let right = extracted
                 .get(right_index)
                 .map_or_else(String::new, |l| l.binding_name.clone());
+            if !binding_is_caller_supplied(action, &left)
+                || !binding_is_caller_supplied(action, &right)
+            {
+                return ActionEval::Unknown;
+            }
             ActionEval::Aliased {
                 left_binding: left,
                 right_binding: right,

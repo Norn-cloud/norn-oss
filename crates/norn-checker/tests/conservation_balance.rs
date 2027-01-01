@@ -1483,7 +1483,8 @@ fn non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors
                 assert!(
                     report
                         .balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID)
-                        .is_none()
+                        .is_none(),
+                    "non-effects inverse must not certify"
                 );
             }
             1 => {
@@ -1509,12 +1510,69 @@ fn non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors
                 );
             }
             _ => {
-                let d = param_rule("acme.guarded.d", "amt", int_ty(-1_000, 1_000), Vec::new());
-                let c = affine_param_rule("acme.guarded.c", "amt", 0, 0, Vec::new());
+                let p_ty = int_ty(-1_000, 1_000);
+                let eq_guard = RulePayloadV3 {
+                    rule_id: "acme.guarded.eq".to_owned(),
+                    rule_version: RuleVersionV3::V3,
+                    params: params_map(&[("debit", p_ty.clone()), ("credit", p_ty.clone())]),
+                    output: CoreType::Bool,
+                    slice: Vec::new(),
+                    program: CoreProgram {
+                        params: params_vec(&[("debit", p_ty.clone()), ("credit", p_ty.clone())]),
+                        tables: IdxVec::new(),
+                        body: Block {
+                            lets: vec![
+                                Let {
+                                    id: ValueId::from_raw(0),
+                                    ty: p_ty.clone(),
+                                    op: Op::Param {
+                                        param: ParamId::from_raw(0),
+                                    },
+                                },
+                                Let {
+                                    id: ValueId::from_raw(1),
+                                    ty: p_ty.clone(),
+                                    op: Op::Param {
+                                        param: ParamId::from_raw(1),
+                                    },
+                                },
+                                Let {
+                                    id: ValueId::from_raw(2),
+                                    ty: CoreType::Bool,
+                                    op: Op::Bin {
+                                        fun: BinOp::Ne,
+                                        lhs: ValueId::from_raw(0),
+                                        rhs: ValueId::from_raw(1),
+                                    },
+                                },
+                            ],
+                            result: ValueId::from_raw(2),
+                        },
+                    },
+                    bound: None,
+                    on_unknown: LawPolicy::default(),
+                };
+                let d = param_rule("acme.guarded.d", "debit", p_ty.clone(), Vec::new());
+                let c = neg_param_rule("acme.guarded.c", "credit", p_ty, Vec::new());
                 let mut act = post_pair_action("guarded", &d, &c, "USD", "USD");
                 let mut p = serde_json::to_value(&act.payload).unwrap_or(Value::Null);
+                p["inputSchema"]["properties"]["input"] = json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["debit", "credit"],
+                    "properties": {
+                        "debit": {"type": "integer"},
+                        "credit": {"type": "integer"}
+                    }
+                });
                 if let Some(action) = p.pointer_mut("/extensions/norn.v2~11.0.0/action") {
-                    action["preconditions"] = json!([{"refusal": "acme.nonzero", "rule": d}]);
+                    action["inputSchema"] = json!({
+                        "debit": {"kind": "int", "lo": -1000, "hi": 1000},
+                        "credit": {"kind": "int", "lo": -1000, "hi": 1000}
+                    });
+                    action["preconditions"] =
+                        json!([{"refusal": "acme.unbalanced", "rule": eq_guard, "payload": {}}]);
+                    action["refusals"] = json!(["acme.unbalanced"]);
                 }
                 let jp: norn_ir::JsonValue =
                     serde_json::from_value(p).unwrap_or(norn_ir::JsonValue::Null);
@@ -1523,13 +1581,171 @@ fn non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors
                         ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
                     });
                 artifacts.push(act);
-                artifacts.push(access_policy(&["acme.guarded"]));
+                let mut policy = access_policy(&["acme.guarded"]);
+                let mut pp = serde_json::to_value(&policy.payload).unwrap_or(Value::Null);
+                if let Some(ext) = pp.pointer_mut("/extensions/norn.v2~11.0.0") {
+                    ext["refusals"] =
+                        json!([{"category": "precondition", "code": "acme.unbalanced"}]);
+                }
+                let pjp: norn_ir::JsonValue =
+                    serde_json::from_value(pp).unwrap_or(norn_ir::JsonValue::Null);
+                policy.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Policy, pjp)
+                    .unwrap_or_else(|_| {
+                        ArtifactPayload::from_kind_object(&ArtifactKind::Policy, BTreeMap::new())
+                    });
+                artifacts.push(policy);
                 let errors = check_diags(&artifacts, &[]);
                 assert!(
-                    !errors.iter().any(|code| code == UNBALANCED_CODE),
-                    "guarded action should not emit {UNBALANCED_CODE}: {errors:?}"
+                    errors.is_empty(),
+                    "guarded debit == credit action must admit cleanly: {errors:?}"
+                );
+                let report = prove_admitted_artifact_set(&artifacts, &[], &BTreeSet::new(), None);
+                assert!(
+                    report
+                        .balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID)
+                        .is_none()
                 );
             }
+        }
+    });
+}
+
+#[test]
+fn guarded_aliased_pinned_action_is_unknown_not_refused() {
+    norn_testkit::finite::check_property([false, true], |with_distinct| {
+        let mut artifacts = valued_interfaces_and_law();
+        artifacts.extend(journal_entities());
+        let mut act = aliased_pinned_action();
+        if with_distinct {
+            let mut p = serde_json::to_value(&act.payload).unwrap_or(Value::Null);
+            if let Some(action) = p.pointer_mut("/extensions/norn.v2~11.0.0/action") {
+                action["distinctFrom"] =
+                    json!([{"target": "a", "reason": "separate debit and credit rows"}]);
+            }
+            let jp: norn_ir::JsonValue =
+                serde_json::from_value(p).unwrap_or(norn_ir::JsonValue::Null);
+            act.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, jp)
+                .unwrap_or_else(|_| {
+                    ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
+                });
+        }
+        artifacts.push(act);
+        artifacts.push(access_policy(&["acme.alias_edit"]));
+        let errors = check_diags(&artifacts, &[]);
+        let has_alias_err = errors.iter().any(|code| code == KEY_ALIAS_CODE);
+        assert_eq!(has_alias_err, !with_distinct, "with_distinct={with_distinct}: {errors:?}");
+    });
+}
+
+fn event_side_action(mode: u8) -> ArtifactEnvelope {
+    let ccy_j = const_text_rule("acme.side.j_ccy", "USD");
+    let target_rule = const_text_rule("acme.side.target", "eff-1");
+    let (bindings, ids_req, ids_props, link_writes, writes) = match mode {
+        0 => (
+            json!([{"name": "ev", "objectType": "acme.Journal", "mode": "pin"}]),
+            json!(["ev"]),
+            json!({"ev": {"type": "string"}}),
+            json!([{"alias": "ev", "link": "effects", "rule": target_rule}]),
+            json!([]),
+        ),
+        1 => (
+            json!([
+                {"name": "ev", "objectType": "acme.Journal", "mode": "pin"},
+                {"name": "e", "objectType": "acme.LedgerLine", "mode": "pin"}
+            ]),
+            json!(["ev", "e"]),
+            json!({"ev": {"type": "string"}, "e": {"type": "string"}}),
+            json!([{"alias": "ev", "link": "effects", "targetBinding": "e"}]),
+            json!([]),
+        ),
+        _ => (
+            json!([{"name": "ev", "objectType": "acme.Journal", "mode": "pin"}]),
+            json!(["ev"]),
+            json!({"ev": {"type": "string"}}),
+            json!([]),
+            json!([{"binding": "ev", "objectType": "acme.Journal", "property": "valuation_currency", "rule": ccy_j}]),
+        ),
+    };
+    let slice = if mode == 1 {
+        json!([
+            {"name": "ev", "objectType": "acme.Journal", "key": "triggerObject"},
+            {"name": "e", "objectType": "acme.LedgerLine", "key": "triggerObject"}
+        ])
+    } else {
+        json!([{"name": "ev", "objectType": "acme.Journal", "key": "triggerObject"}])
+    };
+    env(
+        &ArtifactKind::Action,
+        "acme.side.action",
+        "side",
+        json!({
+            "access": {"artifactId": "acme.read.policy", "version": "1.0.0"},
+            "actionId": "acme.side",
+            "idempotent": false,
+            "ledgered": true,
+            "scopeRequired": ["orgId", "environmentId"],
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ids", "input"],
+                "properties": {
+                    "ids": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ids_req,
+                        "properties": ids_props
+                    },
+                    "input": {"type": "object", "additionalProperties": false, "properties": {}}
+                }
+            },
+            "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
+            "writes": [{"change": "modified", "entityKind": "acme.Journal"}],
+            "extensions": {
+                "norn.v2/1.0.0": {
+                    "action": {
+                        "access": "acme.read",
+                        "contract": {
+                            "actionId": "acme.side",
+                            "actionVersion": "2",
+                            "bindings": bindings
+                        },
+                        "slice": slice,
+                        "inputSchema": {},
+                        "linkWrites": link_writes,
+                        "scope": ["org", "environment"],
+                        "timezone": "UTC",
+                        "writes": writes
+                    }
+                }
+            }
+        }),
+    )
+}
+
+#[test]
+fn event_side_effects_link_write_does_not_certify() {
+    norn_testkit::finite::check_property([0_u8, 1, 2], |mode| {
+        let mut artifacts = valued_interfaces_and_law();
+        artifacts.extend(journal_entities());
+        let d = param_rule("acme.post.d", "amt", int_ty(-1_000, 1_000), Vec::new());
+        let c = neg_param_rule("acme.post.c", "amt", int_ty(-1_000, 1_000), Vec::new());
+        artifacts.push(post_pair_action("post", &d, &c, "USD", "USD"));
+        artifacts.push(event_side_action(mode));
+        artifacts.push(access_policy(&["acme.post", "acme.side"]));
+        let report = prove_admitted_artifact_set(&artifacts, &[], &BTreeSet::new(), None);
+        let certified = report
+            .balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID)
+            .is_some();
+        if mode < 2 {
+            assert!(
+                !certified,
+                "mode {mode}: event-side effects write must not certify"
+            );
+        } else {
+            assert!(
+                certified,
+                "mode {mode}: unrelated event write should still certify"
+            );
         }
     });
 }
