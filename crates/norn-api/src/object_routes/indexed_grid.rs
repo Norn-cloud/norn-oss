@@ -188,15 +188,17 @@ fn disclose<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     actor: &str,
-    candidates: Vec<super::RowWithSources>,
+    (candidates, query): (Vec<super::RowWithSources>, &ObjectQuery),
     start: &mut Option<(u64, Option<(u64, u64)>)>,
     visibility_cache: &mut RowVisibilityCache<'_, E>,
 ) -> Result<Vec<DisclosedListed>, Refusal> {
     let visible = grid_visibility_cached(visibility_cache, candidates);
     let checked = held_marked_disclosed(host, access, actor, None, visible, start)?;
+    let compared = query.compared();
     let mut out = Vec::new();
     for observed in checked.rows {
         if let Some(listed) = project_listed_row(host, actor, &checked.catalog, observed) {
+            listed.note_compared(&compared);
             out.push(listed);
         }
     }
@@ -224,11 +226,18 @@ fn resume<E: SqlEngine>(
             reader.governed_objects(MAIN_WORLD, object_type, &[id]),
         )
     })?;
-    let row = disclose(host, access, actor, candidates, start, visibility_cache)?
-        .into_iter()
-        .next()
-        .filter(|row| object_query::matches(&query.filter, row.comparable_values()))
-        .ok_or_else(object_query::cursor_invalid)?;
+    let row = disclose(
+        host,
+        access,
+        actor,
+        (candidates, query),
+        start,
+        visibility_cache,
+    )?
+    .into_iter()
+    .next()
+    .filter(|row| object_query::matches(&query.filter, row.comparable_values()))
+    .ok_or_else(object_query::cursor_invalid)?;
     Ok(match plan {
         Plan::ById => Position::ById(Some(id.to_owned())),
         Plan::Equality(..) => Position::Equality(Some(id.to_owned())),
@@ -325,7 +334,14 @@ fn fill_page<E: SqlEngine>(
         if let Some((last, _)) = candidates.last() {
             position.advance(plan, last).map_err(Refusal::host)?;
         }
-        let disclosed = disclose(host, access, actor, candidates, start, visibility_cache)?;
+        let disclosed = disclose(
+            host,
+            access,
+            actor,
+            (candidates, query),
+            start,
+            visibility_cache,
+        )?;
         let before = page.len();
         page.extend(
             disclosed

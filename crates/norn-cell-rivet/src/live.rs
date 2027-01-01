@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use flate2::{Compress, Compression, FlushCompress, Status};
 use norn_api::live::{
-    CHANGES_PROTOCOL, COMPRESS_FROM, Doorway, LiveCell, LiveReads, LiveSession, MAX_MESSAGE,
+    CHANGES_PROTOCOL, Doorway, LiveCell, LiveReads, LiveSession, MAX_MESSAGE,
     MAX_PERSON_CONNECTIONS, Outgoing, PULSE_MS, Position, SUBSCRIBE_PATH, TOO_SLOW, TOO_SLOW_MS,
-    closing,
+    Text, closing,
 };
 use norn_api::scope::CellScope;
 use norn_api::{CellRuntime, HttpRequest};
@@ -479,13 +479,14 @@ impl Outlet {
     fn write_text(
         &self,
         session: &mut LiveSession,
-        text: String,
+        text: Text,
         current: Option<&str>,
     ) -> Result<(), (u16, &'static str)> {
-        let packed = (text.len() >= COMPRESS_FROM)
+        let packed = text
+            .may_be_compressed()
             .then(|| deflated(text.as_bytes()))
             .flatten();
-        let message = packed.map_or(WsMessage::Text(text), WsMessage::Binary);
+        let message = packed.map_or_else(|| WsMessage::Text(text.into()), WsMessage::Binary);
         let bytes = match &message {
             WsMessage::Text(text) => text.len(),
             WsMessage::Binary(packed) => packed.len(),

@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 
 use norn_cell::{ObjectRecord, engine::SqlEngine};
@@ -126,6 +127,16 @@ impl DisclosedListed {
         }
     }
 
+    pub(crate) fn note_compared(&self, compared: &BTreeSet<&str>) {
+        if let Self::Projected { projected, .. } = self
+            && compared
+                .iter()
+                .any(|property| projected.masked.contains_key(*property))
+        {
+            note_marked_record();
+        }
+    }
+
     pub(crate) fn to_queried(&self) -> DisclosedQueriedObject {
         let inner = match self {
             Self::Withheld(identity) => NornQueriedRecord {
@@ -184,6 +195,28 @@ pub(crate) fn project_object_page(
     }
 }
 
+thread_local! {
+    static MARKED: Cell<bool> = const { Cell::new(false) };
+}
+
+struct Noted(bool);
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        MARKED.set(self.0 || MARKED.get());
+    }
+}
+
+pub(crate) fn noting_marked_records<T>(read: impl FnOnce() -> T) -> (T, bool) {
+    let _outer = Noted(MARKED.replace(false));
+    let answer = read();
+    (answer, MARKED.get())
+}
+
+pub(crate) fn note_marked_record() {
+    MARKED.set(true);
+}
+
 pub(crate) fn project_listed_row<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
@@ -192,8 +225,14 @@ pub(crate) fn project_listed_row<E: SqlEngine>(
 ) -> Option<DisclosedListed> {
     match observed {
         ObservedRow::Quarantined => None,
-        ObservedRow::Withheld(identity) => Some(DisclosedListed::Withheld(identity)),
+        ObservedRow::Withheld(identity) => {
+            note_marked_record();
+            Some(DisclosedListed::Withheld(identity))
+        }
         ObservedRow::Projected(identity, values, markings) => {
+            if !markings.deciding().is_empty() {
+                note_marked_record();
+            }
             let mut row = identity.with_values(values);
             let projected = project(host, actor, catalog, markings.by_field(), &mut row);
             Some(DisclosedListed::Projected { row, projected })

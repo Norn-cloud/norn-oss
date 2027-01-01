@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use norn_ir::{Decimal, PropertyType, RuntimeValue};
@@ -200,6 +200,12 @@ impl ObjectQuery {
         (!self.filter.is_empty()).then(|| {
             serde_json::json!({ "all": self.filter.iter().map(|clause| clause.normalized.clone()).collect::<Vec<_>>() })
         })
+    }
+
+    pub(crate) fn compared(&self) -> BTreeSet<&str> {
+        let sorted = self.sort.iter().map(|key| key.property.as_str());
+        let filtered = self.filter.iter().map(|clause| clause.property.as_str());
+        sorted.chain(filtered).collect()
     }
 
     pub(crate) fn needs_full_scan(&self) -> bool {
