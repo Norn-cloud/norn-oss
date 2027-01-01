@@ -213,6 +213,23 @@ pub(crate) fn binding_types<E: SqlEngine>(
         .collect())
 }
 
+pub(crate) fn primary_binding<E: SqlEngine>(
+    host: &DevHost<E>,
+    action_id: &str,
+) -> Result<Option<(String, String)>, Refusal> {
+    let _epoch = host.definition_read()?;
+    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+    let cell = host.cell()?;
+    let retained = installed(&mut mount, &cell, None)?;
+    Ok(retained
+        .actions
+        .get(action_id)
+        .map(RetainedAction::root)
+        .transpose()?
+        .and_then(crate::actions::timers::primary_binding)
+        .map(|binding| (binding.name, binding.object_type.0)))
+}
+
 fn verified_subject<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,

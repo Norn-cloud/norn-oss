@@ -31,7 +31,7 @@ mod copied_values;
 pub(crate) mod guest;
 mod held_records;
 mod held_texts;
-mod install;
+pub(crate) mod install;
 mod marking_changes;
 mod optional_fields;
 mod system_write;
@@ -53,6 +53,7 @@ pub use optional_fields::{
 };
 pub(crate) use system_write::{At, SystemWrite};
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -916,11 +917,18 @@ pub(crate) struct DefinitionInstallContext<'a> {
     pub(crate) input: &'a InstalledDefinitionInput,
     pub(crate) expected_version: Option<u64>,
     pub(crate) snapshot: Option<&'a DefinitionSnapshot>,
+    pub(crate) by: Option<&'a crate::promotion::Installer>,
     pub(crate) retained: Option<&'a crate::retained::RetainedDefinitionChange>,
     pub(crate) riding: &'a [crate::retained::RetainedDefinitionChange],
     pub(crate) committed: Option<&'a RefCell<Option<InstalledDefinitionSet>>>,
     pub(crate) deferred_law_check: bool,
 }
+
+pub(crate) type InstallTerms<'a> = (
+    Option<u64>,
+    Option<&'a DefinitionSnapshot>,
+    Option<&'a crate::promotion::Installer>,
+);
 
 pub(crate) struct DefinitionPreflight {
     pub(crate) quantity: Option<QuantityBatch<norn_ir::quantity_ledger::QuantityRequest>>,
@@ -1183,6 +1191,7 @@ impl<E: SqlEngine> HostStore<E> {
             input,
             expected_version: Some(0),
             snapshot: None,
+            by: None,
             retained: None,
             riding: &[],
             committed: None,
@@ -1782,7 +1791,7 @@ impl<E: SqlEngine> HostStore<E> {
         self.install_definitions_inner(
             Model::from_retained_install(install)?,
             &input,
-            (Some(install.installed.version.saturating_sub(1)), None),
+            (Some(install.installed.version.saturating_sub(1)), None, None),
             &record.batch.scope,
             (install.retained.as_ref(), &install.riding),
             CommitOrigin::Retained(record),
@@ -1800,21 +1809,25 @@ impl<E: SqlEngine> HostStore<E> {
         expected_version: Option<u64>,
         scope: &str,
     ) -> Result<InstalledDefinitionSet, CellError> {
-        self.install_definitions_at(candidate_model, &input, expected_version, scope, None)
+        self.install_definitions_at(
+            candidate_model,
+            &input,
+            (expected_version, None, None),
+            scope,
+        )
     }
 
     pub(crate) fn install_definitions_at(
         &mut self,
         candidate_model: Model,
         input: &InstalledDefinitionInput,
-        expected_version: Option<u64>,
+        terms: InstallTerms<'_>,
         scope: &str,
-        snapshot: Option<&DefinitionSnapshot>,
     ) -> Result<InstalledDefinitionSet, CellError> {
         self.install_definitions_inner(
             candidate_model,
             input,
-            (expected_version, snapshot),
+            terms,
             scope,
             (None, &[]),
             CommitOrigin::Current,
@@ -1832,7 +1845,7 @@ impl<E: SqlEngine> HostStore<E> {
         self.install_definitions_inner(
             candidate_model,
             input,
-            (expected_version, None),
+            (expected_version, None, None),
             scope,
             (None, riding),
             CommitOrigin::Current,
@@ -1843,7 +1856,7 @@ impl<E: SqlEngine> HostStore<E> {
         &mut self,
         candidate_model: Model,
         input: &InstalledDefinitionInput,
-        (expected_version, snapshot): (Option<u64>, Option<&DefinitionSnapshot>),
+        (expected_version, snapshot, by): InstallTerms<'_>,
         scope: &str,
         (retained, riding): (
             Option<&crate::retained::RetainedDefinitionChange>,
@@ -1866,6 +1879,7 @@ impl<E: SqlEngine> HostStore<E> {
             input,
             expected_version,
             snapshot,
+            by,
             retained,
             riding,
             committed: Some(&committed),
@@ -1905,6 +1919,7 @@ impl<E: SqlEngine> HostStore<E> {
             input,
             expected_version,
             snapshot: None,
+            by: None,
             retained: None,
             riding: &[],
             committed: None,
@@ -2074,6 +2089,16 @@ impl<E: SqlEngine> HostStore<E> {
                     &self.conn, &self.model, install, actual_version, retained,
                     (Some(batch.scope.as_str()), &self.earlier_markings),
                 )?;
+                let diff = if matches!(origin, CommitOrigin::Current) {
+                    crate::promotion::admit_install(
+                        &self.conn,
+                        &HostReader::new(&self.conn, &self.model),
+                        install,
+                        self.fork.is_some(),
+                    )?
+                } else {
+                    Cow::Borrowed(&install.input.diff)
+                };
                 crate::definition_scope::check_install_policy(&self.conn, install.input, matches!(origin, CommitOrigin::Provisioning(..)))?;
                 crate::definition_scope::bind_cell_scope(&self.conn, batch.scope.as_str())?;
                 installed_law_checked.set(Some(preflight.migration.law_checked));
@@ -2083,12 +2108,12 @@ impl<E: SqlEngine> HostStore<E> {
                 crate::quantity::install::attach(&mut event_batch, preflight.quantity, version);
                 event_batch.events = vec![definition_event(
                     version, actual_version, &install.input.receipt_sha256,
-                    &install.input.registry, &install.input.diff, install.input.readmission.as_ref(),
+                    &install.input.registry, &diff, install.input.readmission.as_ref(),
                 )?];
                 let record = DefinitionInstallRecord {
                     installed: preflight.installed,
                     model: install.candidate_model.definitions_snapshot(),
-                    diff: install.input.diff.clone(),
+                    diff: diff.into_owned(),
                     readmission: install.input.readmission.clone(),
                     retained: install.retained.cloned(),
                     riding: install.riding.to_vec(),
@@ -2280,6 +2305,7 @@ impl<E: SqlEngine> HostStore<E> {
                 let install_record = if let (Some(install), Some(mut record)) = (installation.as_ref(), install_record) {
                     record.installed.commit_seq = commit_seq;
                     persist_definition_rows(&self.conn, version, commit_seq, &record, install.candidate_model.ddl_hash())?;
+                    crate::promotion::land(&self.conn, install, &record.installed)?;
                     committed_install.replace(Some(record.installed.clone()));
                     Some(record)
                 } else {
@@ -2437,6 +2463,9 @@ impl<E: SqlEngine> HostStore<E> {
                         &next_log,
                     )?;
                     crate::open_checkpoint::persist(&self.conn, key, checked)?;
+                }
+                if self.fork.is_some() {
+                    crate::fork_reads::keep_edges(&self.conn, &touches)?;
                 }
                 Ok(receipt)
             })?;

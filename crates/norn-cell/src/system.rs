@@ -40,6 +40,9 @@ table_consts! {
     NORM_KEY = "_norn_norm_key";
     TYPE_HEAD = "_norn_type_head";
     TYPE_REMOVED = "_norn_type_removed";
+    FORK_EDGE = "_norn_fork_edge";
+    DEFINER = "_norn_definer";
+    CHANGE = "_norn_definition_change";
 }
 
 pub(crate) const EVENT_KIND_QTY_TRANSITION: i64 = 1;
@@ -466,6 +469,10 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_norm_key/unique" ON "_norn_norm_key" ("world", "owner", "key_name", "scope", "norm_tuple")"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_type_head" ("object_type" TEXT NOT NULL PRIMARY KEY, "written" INTEGER NOT NULL, "unlinked" INTEGER NOT NULL, "defined" INTEGER NOT NULL)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_type_removed" ("object_type" TEXT NOT NULL, "id" TEXT NOT NULL, "commit_seq" INTEGER NOT NULL, PRIMARY KEY ("object_type", "id"))"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_fork_edge" ("target" TEXT NOT NULL, "source" TEXT NOT NULL, PRIMARY KEY ("target", "source"))"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_definer" ("person" TEXT NOT NULL, "installed" INTEGER NOT NULL, PRIMARY KEY ("person", "installed"))"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_definition_change" ("operation" TEXT NOT NULL PRIMARY KEY, "world" TEXT NOT NULL, "pending" INTEGER NOT NULL, "body" TEXT NOT NULL)"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_definition_change/open" ON "_norn_definition_change" ("world", "pending")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_type_removed/since" ON "_norn_type_removed" ("object_type", "commit_seq", "id")"#,
 ];
 

@@ -61,6 +61,8 @@ pub struct ForkQuestion {
     pub horizon: LedgerHead,
     #[doc = "`pub operation: ForkOperation`"]
     pub operation: ForkOperation,
+    #[doc = "`pub every_type: bool`"]
+    pub every_type: bool,
     #[doc = "`pub sources: BTreeMap<String, Option<BTreeSet<String>>>`"]
     pub sources: BTreeMap<String, Option<BTreeSet<String>>>,
 }
@@ -401,7 +403,8 @@ pub fn answer<E: SqlEngine>(
             reveals: &reveals,
         };
         let mut sources = BTreeMap::new();
-        let mut asks_every_type = question.operation == ForkOperation::Define;
+        let mut asks_every_type =
+            question.every_type || question.operation == ForkOperation::Define;
         for (object_type, named) in &question.sources {
             let sight = match main.standing_now(object_type, &mut start)? {
                 Standing::Unknown => {

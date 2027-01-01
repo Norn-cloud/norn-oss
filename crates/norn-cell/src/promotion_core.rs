@@ -21,10 +21,20 @@ pub enum Decision {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) enum Rule {
+#[doc = "`pub enum Rule`"]
+pub enum Rule {
+    #[doc = "`Solo`"]
     Solo,
+    #[doc = "`Second`"]
     Second,
+    #[doc = "`Waived`"]
+    Waived,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +43,6 @@ pub(crate) struct Approver {
     pub(crate) proposed: bool,
     pub(crate) installed_here: bool,
     pub(crate) held_before: bool,
-    pub(crate) raised_by_proposer: bool,
     pub(crate) current: bool,
     pub(crate) same_change: bool,
 }
@@ -70,15 +79,18 @@ verus! {
         &&& !approver.proposed
         &&& !approver.installed_here
         &&& approver.held_before
-        &&& !approver.raised_by_proposer
         &&& approver.current
         &&& approver.same_change
+    }
+
+    pub(crate) closed spec fn alone(rule: Rule, holders: u64) -> bool {
+        rule is Waived || (rule is Solo && holders <= 1)
     }
 
     pub(crate) closed spec fn approved_spec(
         proposed_under: Rule, now: Rule, holders: u64, approver: Option<Approver>,
     ) -> bool {
-        if proposed_under is Solo && now is Solo && holders <= 1 {
+        if alone(proposed_under, holders) && alone(now, holders) {
             true
         } else {
             approver matches Some(who) && independent(who)
@@ -152,13 +164,15 @@ verus! {
         proposed_under: Rule, now: Rule, holders: u64, who: Approver,
     )
         requires
-            who.proposed || who.installed_here || who.raised_by_proposer,
+            who.proposed || who.installed_here,
             approved_spec(proposed_under, now, holders, Some(who)),
-        ensures proposed_under is Solo && now is Solo && holders <= 1,
+        ensures alone(proposed_under, holders), alone(now, holders),
     {}
 
     proof fn a_second_person_ends_solo(proposed_under: Rule, now: Rule, holders: u64)
-        requires holders > 1 || proposed_under is Second || now is Second,
+        requires
+            proposed_under is Second || now is Second
+                || (holders > 1 && (proposed_under is Solo || now is Solo)),
         ensures !approved_spec(proposed_under, now, holders, None),
     {}
 
@@ -166,6 +180,7 @@ verus! {
         requires independent(who),
         ensures
             approved_spec(Rule::Solo, Rule::Solo, 1, None),
+            approved_spec(Rule::Waived, Rule::Waived, 2, None),
             approved_spec(Rule::Second, Rule::Second, 2, Some(who)),
             outcome_spec(Decision::Pending, Evidence {
                 same_change: true, descends: true, inputs_hold: true, approved: true,
@@ -191,6 +206,16 @@ verus! {
 }
 
 #[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == alone(rule, holders)))]
+pub(crate) const fn one_is_enough(rule: Rule, holders: u64) -> bool {
+    match rule {
+        Rule::Waived => true,
+        Rule::Solo => holders <= 1,
+        Rule::Second => false,
+    }
+}
+
+#[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == approved_spec(proposed_under, now, holders, approver)
 ))]
@@ -200,17 +225,18 @@ pub(crate) const fn approved(
     holders: u64,
     approver: Option<Approver>,
 ) -> bool {
-    match (proposed_under, now, approver) {
-        (Rule::Solo, Rule::Solo, _) if holders <= 1 => true,
-        (_, _, Some(who)) => {
+    if one_is_enough(proposed_under, holders) && one_is_enough(now, holders) {
+        return true;
+    }
+    match approver {
+        Some(who) => {
             !who.proposed
                 && !who.installed_here
                 && who.held_before
-                && !who.raised_by_proposer
                 && who.current
                 && who.same_change
         }
-        (_, _, None) => false,
+        None => false,
     }
 }
 
