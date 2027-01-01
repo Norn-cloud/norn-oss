@@ -92,6 +92,10 @@ pub enum MainSight {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each answer is independent and sent by name"
+)]
 #[doc = "`pub struct ForkAnswer`"]
 pub struct ForkAnswer {
     #[doc = "`pub question: String`"]

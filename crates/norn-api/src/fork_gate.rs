@@ -105,9 +105,7 @@ impl Lineage {
 fn certified(plan: &Plan, reached: &BTreeSet<String>, whole: impl Fn(&str) -> bool) -> bool {
     let names: Vec<&str> = reached.iter().map(String::as_str).collect();
     let node = |name: &str| {
-        names
-            .binary_search(&name)
-            .unwrap_or_else(|_absent| names.len())
+        names.binary_search(&name).unwrap_or(names.len())
     };
     let asked: Vec<usize> = plan.reading.asked.iter().map(|name| node(name)).collect();
     let edges: Vec<(usize, usize)> = names

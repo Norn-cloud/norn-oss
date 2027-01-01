@@ -47,10 +47,13 @@ fn words_of(value: &Value, words: &mut BTreeSet<String>) {
             for word in text.split(|letter: char| {
                 !(letter.is_alphanumeric() || matches!(letter, '_' | '.' | '-' | ':'))
             }) {
-                let mut end = word.len();
-                while end > 0 {
-                    words.insert(word[..end].to_owned());
-                    end = word[..end].rfind('.').unwrap_or(0);
+                let mut left = Some(word).filter(|word| !word.is_empty());
+                while let Some(named) = left {
+                    words.insert(named.to_owned());
+                    left = named
+                        .rsplit_once('.')
+                        .map(|(before, _last)| before)
+                        .filter(|before| !before.is_empty());
                 }
             }
         }
@@ -184,7 +187,7 @@ fn asks(request: &HttpRequest) -> Result<(ForkOperation, Asks), Refusal> {
     let read = |asks| Ok((ForkOperation::Read, asks));
     match (request.method.as_str(), segments.as_slice()) {
         ("GET", ["v1", "defs" | "definitions" | "labels" | "openapi.json"]) => read(Asks::Nothing),
-        ("GET", ["v1", "activity"]) => read(Asks::Every),
+        ("GET", ["v1", "activity"]) | ("POST", ["v1", "views", "reveal"]) => read(Asks::Every),
         ("GET", ["v1", "objects", object_type]) => {
             let params = parse_query(&request.query);
             let query = ObjectQueryParams {
@@ -208,7 +211,6 @@ fn asks(request: &HttpRequest) -> Result<(ForkOperation, Asks), Refusal> {
         ("POST", ["v1", "objects", object_type, id]) if id.ends_with(":reveal") => {
             read(Asks::Whole(BTreeSet::from([decoded(object_type)?])))
         }
-        ("POST", ["v1", "views", "reveal"]) => read(Asks::Every),
         ("GET", ["v1", "views", view]) | ("POST", ["v1", "views", view, "lookup" | "decision"]) => {
             read(Asks::Artifact(decoded(view)?))
         }

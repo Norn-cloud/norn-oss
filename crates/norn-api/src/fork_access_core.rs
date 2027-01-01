@@ -195,6 +195,10 @@ fn marks_node(marks: &[bool], node: usize) -> bool {
 }
 
 #[must_use]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(clippy::indexing_slicing, reason = "the proof bounds every index")
+)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == closes(asked@, edges@, marked@, whole@),
     r ==> forall|node: usize| #[trigger] feeds(asked@, edges@, node) ==> marked_at(whole@, node),

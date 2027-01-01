@@ -35,6 +35,7 @@ pub const ABORT_PATH: &str = "/v1/cell/definitions:abort";
 #[doc = "`pub const CHANGE_PATH: &str`"]
 pub const CHANGE_PATH: &str = "/v1/cell/definitions:change";
 
+const TAKEN: &str = "defs.operation_taken";
 const LONGEST_OPERATION: usize = 128;
 const WITHOUT_RECORDS: [&str; 6] = ["action", "view", "policy", "goal", "pack", "agent"];
 
@@ -245,42 +246,49 @@ fn named(operation: &str) -> Result<(), Refusal> {
     }
 }
 
-pub(crate) fn told(error: CellError) -> Refusal {
+pub(crate) fn told(error: &CellError) -> Refusal {
     let conflict = |code: &str, message: &str, then: &str| {
         Refusal::new(StatusCode::CONFLICT, code, message, then)
     };
-    match error {
-        CellError::ComputeRefused(NEEDS_APPROVAL) => conflict(
+    let code = if let CellError::ComputeRefused(code) = error {
+        *code
+    } else if matches!(error, CellError::IdempotencyConflict(_)) {
+        TAKEN
+    } else {
+        return Refusal::from_cell_error(error);
+    };
+    match code {
+        NEEDS_APPROVAL => conflict(
             NEEDS_APPROVAL,
             "a second person must approve this change",
             "propose the change with definitions:propose, let another person who may change definitions approve it, then apply it by its operation",
         ),
-        CellError::ComputeRefused(NEEDS_FRESH_REVIEW) => conflict(
+        NEEDS_FRESH_REVIEW => conflict(
             NEEDS_FRESH_REVIEW,
             "what was reviewed has changed",
             "nothing was written; propose the same operation again, review the new plan and approve it again",
         ),
-        CellError::ComputeRefused(NOT_INDEPENDENT) => conflict(
+        NOT_INDEPENDENT => conflict(
             NOT_INDEPENDENT,
             "this person may not approve this change",
             "the approver is another person than the proposer and everyone who changed the definitions in the fork, and was known to this cell as someone who may change definitions before the change was proposed",
         ),
-        CellError::ComputeRefused(CHANGE_CLOSED) => conflict(
+        CHANGE_CLOSED => conflict(
             CHANGE_CLOSED,
             "this change is already decided",
             "propose a new operation",
         ),
-        CellError::ComputeRefused(UNKNOWN_CHANGE) => conflict(
+        UNKNOWN_CHANGE => conflict(
             UNKNOWN_CHANGE,
             "no such change was proposed",
             "propose it first",
         ),
-        CellError::IdempotencyConflict(_) => conflict(
-            "defs.operation_taken",
+        TAKEN => conflict(
+            TAKEN,
             "another change is open under this operation or for this fork",
             "finish or abort the open change, or use a new operation",
         ),
-        error => Refusal::from_cell_error(&error),
+        _ => Refusal::from_cell_error(error),
     }
 }
 
@@ -394,8 +402,8 @@ impl<E: SqlEngine> CellRuntime<E> {
             .cell()?
             .owner()
             .change(operation)
-            .map_err(told)?
-            .ok_or_else(|| told(CellError::ComputeRefused(UNKNOWN_CHANGE)))
+            .map_err(|error| told(&error))?
+            .ok_or_else(|| told(&CellError::ComputeRefused(UNKNOWN_CHANGE)))
     }
 
     #[doc = "`pub fn note_definer(&self, actor: Option<&LocalActor>) -> Result<(), Refusal>`\n\n# Errors\n\n`Result<(), Refusal>`"]
@@ -461,7 +469,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             .cell()?
             .owner()
             .propose_change(&asked.operation, subject, (&person(actor), self.clock_ms()))
-            .map_err(told)
+            .map_err(|error| told(&error))
     }
 
     fn submitted(
@@ -610,7 +618,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             .cell()?
             .owner()
             .review_change(operation, found.submission, found.findings)
-            .map_err(told)?;
+            .map_err(|error| told(&error))?;
         self.shown(scope, actor, &change)
     }
 
@@ -669,14 +677,14 @@ impl<E: SqlEngine> CellRuntime<E> {
         let actor = self.may_propose(scope, actor)?;
         let asked: DefinitionsApproval = read(body)?;
         if !human(actor) {
-            return Err(told(CellError::ComputeRefused(NOT_INDEPENDENT)));
+            return Err(told(&CellError::ComputeRefused(NOT_INDEPENDENT)));
         }
         let change = self
             .host()
             .cell()?
             .owner()
             .approve_change(&asked.operation, asked.terms.into(), (&actor.user_id, self.clock_ms()))
-            .map_err(told)?;
+            .map_err(|error| told(&error))?;
         Ok(state_of(&change, None))
     }
 
@@ -693,7 +701,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             .cell()?
             .owner()
             .abort_change(&read::<DefinitionsOperation>(body)?.operation)
-            .map_err(told)?;
+            .map_err(|error| told(&error))?;
         self.shown(scope, actor, &change)
     }
 
@@ -707,21 +715,23 @@ impl<E: SqlEngine> CellRuntime<E> {
         let actor = self.may_propose(scope, actor)?;
         let mut change = self.change_named(operation)?;
         if change.decision == Decision::Aborted {
-            return Err(told(CellError::ComputeRefused(CHANGE_CLOSED)));
+            return Err(told(&CellError::ComputeRefused(CHANGE_CLOSED)));
         }
         if change.decision == Decision::Pending {
             let Some(review) = &change.review else {
-                return Err(told(CellError::ComputeRefused(NEEDS_FRESH_REVIEW)));
+                return Err(told(&CellError::ComputeRefused(NEEDS_FRESH_REVIEW)));
             };
             if let Some(body) = &change.submission {
                 let mut body: Value = serde_json::from_str(body).map_err(Refusal::host)?;
-                body["expectedVersion"] = json!(review.definitions.0);
+                if let Some(fields) = body.as_object_mut() {
+                    fields.insert("expectedVersion".to_owned(), json!(review.definitions.0));
+                }
                 let body = body.to_string();
                 let _applied = self
                     .install_for(by, scope, Some(actor), (&body, Some(operation)))
                     .map_err(|refusal| {
                         if refusal.code == "defs.stale" {
-                            told(CellError::ComputeRefused(NEEDS_FRESH_REVIEW))
+                            told(&CellError::ComputeRefused(NEEDS_FRESH_REVIEW))
                         } else {
                             refusal
                         }
@@ -733,7 +743,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                     operation: Some(operation.to_owned()),
                     approver_has_access: self.host().approver_has_access(&cell, operation)?,
                 };
-                let _decided = cell.owner().change_rule(&installer).map_err(told)?;
+                let _decided = cell.owner().change_rule(&installer).map_err(|error| told(&error))?;
             }
             change = self.change_named(operation)?;
         }

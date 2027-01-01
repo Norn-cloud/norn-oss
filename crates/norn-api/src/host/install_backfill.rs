@@ -80,7 +80,7 @@ pub(super) fn map_install_error(error: CellError) -> Refusal {
                 | norn_cell::promotion::UNKNOWN_CHANGE
         )
     ) {
-        return crate::definition_changes::told(error);
+        return crate::definition_changes::told(&error);
     }
     if matches!(error, CellError::DefinitionSnapshotConflict) {
         return crate::cell_definitions::stale_snapshot();
