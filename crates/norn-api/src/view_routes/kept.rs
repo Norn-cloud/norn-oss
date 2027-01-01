@@ -144,13 +144,16 @@ pub(super) fn report_unanswered<E: SqlEngine>(
             .extra
             .as_ref()
             .and_then(|extra| extra.cause.as_ref());
-        let _reported = reading.host.cell()?.owner().enforce_invariant_failed_fmt(
-            "CELL-KEPT-TALLY-2",
-            format_args!(
-                "{view} was read from its records: {}",
-                cause.unwrap_or(&refusal.code)
-            ),
-        );
+        return reading.host.with_store(|store| {
+            let _reported = store.enforce_invariant_failed_fmt(
+                "CELL-KEPT-TALLY-2",
+                format_args!(
+                    "{view} was read from its records: {}",
+                    cause.unwrap_or(&refusal.code)
+                ),
+            );
+            Ok(())
+        });
     }
     Ok(())
 }

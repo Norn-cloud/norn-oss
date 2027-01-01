@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use norn_ir::{RuntimeObject, RuntimeValue};
 
 use crate::bucket_sums::{BucketSum, Placed, Totals, joined_buckets, new_bucket, write_record};
-use crate::count_groups::{CountedAt, counted_after_commit, counted_now};
+use crate::count_groups::{CountedAt, ShownAt, counted_after_commit, counted_now, shown_now};
 use crate::engine::SqlEngine;
 use crate::error::CellError;
 use crate::kept_count::{RecordGroup, counted_type, written_records};
@@ -104,9 +104,8 @@ pub(crate) struct KeptTallies {
 
 #[derive(Debug)]
 pub(crate) struct Shown {
-    opened: u64,
+    label: ShownAt,
     rules: String,
-    at: CountedAt,
     tallies: BTreeMap<Arc<TallyPlan>, Arc<Kept>>,
 }
 
@@ -478,6 +477,13 @@ impl KeptTallies {
             .get(plan)
     }
 
+    fn label(&self) -> Option<ShownAt> {
+        Some(ShownAt {
+            counted: self.at?,
+            opened: self.opened?,
+        })
+    }
+
     fn shown(&self) -> Option<Arc<Shown>> {
         let tallies = self
             .roots
@@ -490,17 +496,14 @@ impl KeptTallies {
             return None;
         }
         Some(Arc::new(Shown {
-            opened: self.opened?,
+            label: self.label()?,
             rules: self.rules.clone(),
-            at: self.at?,
             tallies,
         }))
     }
 
     fn adopted(&self, shown: &Shown, plan: &TallyPlan) -> Option<Arc<Kept>> {
-        let same_state = self.opened == Some(shown.opened)
-            && self.rules == shown.rules
-            && self.at.is_some_and(|now| counted_now(shown.at, now));
+        let same_state = self.rules == shown.rules && shown_now(shown.label, self.label()?);
         same_state
             .then(|| shown.tallies.get(plan).map(Arc::clone))
             .flatten()

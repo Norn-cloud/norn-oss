@@ -7,7 +7,8 @@ use subtle::ConstantTimeEq as _;
 
 use crate::codec::canonical_json;
 use crate::count_groups::{
-    Counted, CountedAt, count_after_write, counted_after_commit, counted_now, permitted_total,
+    Counted, CountedAt, ShownAt, count_after_write, counted_after_commit, counted_now,
+    permitted_total, shown_now,
 };
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
@@ -238,6 +239,14 @@ impl Root {
 }
 
 impl KeptCounts {
+    fn told_at(&self, opened: Option<u64>, rules: &str, now: CountedAt) -> bool {
+        let label = |counted, opened| ShownAt { counted, opened };
+        let (Some(shown), Some(was), Some(opened)) = (self.at, self.opened, opened) else {
+            return false;
+        };
+        self.rules == rules && shown_now(label(shown, was), label(now, opened))
+    }
+
     fn untouched(&self, external: Option<u64>, rules: &str, now: CountedAt) -> bool {
         external.is_some()
             && self.external == external
@@ -510,7 +519,7 @@ impl<E: SqlEngine> HostStore<E> {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
-                .filter(|shown| shown.untouched(external, &rules, now));
+                .filter(|shown| shown.told_at(opened, &rules, now));
             let (roots, saved) = match shown {
                 Some(shown) => (shown.roots.clone(), Seals::new()),
                 None if untouched => return Ok(now),
@@ -793,7 +802,7 @@ impl<E: SqlEngine> HostStore<E> {
                 (name.clone(), shown)
             });
             Arc::new(KeptCounts {
-                external: kept.opened,
+                external: None,
                 opened: kept.opened,
                 rules: kept.rules.clone(),
                 at: kept.at,

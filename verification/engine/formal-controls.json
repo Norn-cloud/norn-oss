@@ -1987,6 +1987,22 @@
       "after": "kept.commit.checked_add(2)"
     },
     {
+      "name": "show-totals-of-another-opening",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/count_groups.rs",
+      "function": "shown_now",
+      "before": "shown.opened == now.opened",
+      "after": "true"
+    },
+    {
+      "name": "show-totals-of-another-state",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/count_groups.rs",
+      "function": "shown_now",
+      "before": "counted_now(shown.counted, now.counted)",
+      "after": "true"
+    },
+    {
       "name": "accept-a-moved-snapshot",
       "law": "information-flow",
       "module": "crates/norn-cell/src/engine/snapshot_core.rs",
