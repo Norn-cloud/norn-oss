@@ -1589,8 +1589,7 @@ fn non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors
                             "debit": {"kind": "int", "lo": -1000, "hi": 1000},
                             "credit": {"kind": "int", "lo": -1000, "hi": 1000}
                         });
-                        action["preconditions"] =
-                            json!([{"refusal": "acme.unbalanced", "rule": eq_guard, "payload": {}}]);
+                        action["preconditions"] = json!([{"refusal": "acme.unbalanced", "rule": eq_guard, "payload": {}}]);
                         action["refusals"] = json!(["acme.unbalanced"]);
                     }
                 });
@@ -1713,7 +1712,10 @@ fn guarded_aliased_pinned_action_is_unknown_not_refused() {
         artifacts.push(policy);
         let errors = check_diags(&artifacts, &[]);
         let has_alias_err = errors.iter().any(|code| code == KEY_ALIAS_CODE);
-        assert_eq!(has_alias_err, !with_guard, "with_guard={with_guard}: {errors:?}");
+        assert_eq!(
+            has_alias_err, !with_guard,
+            "with_guard={with_guard}: {errors:?}"
+        );
         if with_guard {
             assert!(
                 errors.is_empty(),
