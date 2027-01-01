@@ -34,6 +34,7 @@ pub struct Slot {
     pub(crate) handle: Handle,
     live: Weak<Live>,
     pub(crate) unasked: bool,
+    pub(crate) refusing: bool,
 }
 
 impl Slot {
@@ -196,6 +197,7 @@ impl CellThread {
             handle,
             live: Weak::new(),
             unasked: false,
+            refusing: false,
         };
         let begun = Instant::now();
         let clock = Arc::new(move || begun.elapsed());

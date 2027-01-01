@@ -657,10 +657,17 @@ fn dispatch_on_slot(
         runtime.timers().resume(failed_wakes);
         let _looked = runtime.next_timer_wake();
     }
-    let ready = match ready(http_req, || runtime.needs_timers().ok(), || guard(&handle)) {
+    let ready = ready(http_req, || runtime.needs_timers().ok(), || guard(&handle));
+    let was_refusing = std::mem::replace(&mut slot.refusing, ready.is_err());
+    let ready = match ready {
         Ok(ready) => ready,
         Err(error) => {
-            tracing::warn!(%error, "did not start a request: the wake that covers its timers isn't stored");
+            let line = format!(
+                "did not start a request: the wake that covers its timers isn't stored: {error:#}"
+            );
+            if let Some(line) = crate::ignored_rule::at_open(!was_refusing, &line) {
+                tracing::warn!("{line}");
+            }
             return (unarmed_response(), None);
         }
     };
