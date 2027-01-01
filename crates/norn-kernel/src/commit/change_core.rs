@@ -133,8 +133,7 @@ verus! {
         append_only: bool, deleted: bool, changes: Seq<FieldChange>, state: int,
     )
         requires
-            0 <= state < changes.len(),
-            append_only || rests_frozen(changes[state]),
+            append_only || (0 <= state < changes.len() && rests_frozen(changes[state])),
         ensures
             !permitted(append_only, deleted, true, changes),
     {

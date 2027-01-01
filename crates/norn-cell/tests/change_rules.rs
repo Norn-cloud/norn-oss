@@ -1060,7 +1060,7 @@ fn a_fixed_record_keeps_its_links() -> TestResult {
 }
 
 #[test]
-fn a_deleted_record_with_a_fixed_field_is_not_created_again() -> TestResult {
+fn a_deleted_record_is_not_created_again() -> TestResult {
     check_oracle(RULES, |rule| {
         let definitions = with_markings(ruled(BIN, (rule, Declared::Own), Marked::default(), &[]));
         let [first, second] = HELD.map(|held| Row {
@@ -1070,10 +1070,131 @@ fn a_deleted_record_with_a_fixed_field_is_not_created_again() -> TestResult {
         });
         let rows = [(BIN.to_owned(), "bin".to_owned(), first.values())];
         let mut cell = stocked(&definitions, &rows, Vec::new())?;
-        let deleted = change(&mut cell, (BIN, "bin"), None)?;
-        assert_eq!(deleted.is_ok(), rule != Rule::AppendOnly, "{rule:?}");
-        let again = change(&mut cell, (BIN, "bin"), Some(second.values()))?;
-        assert_eq!(again.is_ok(), rule == Rule::Open, "{rule:?} {again:?}");
+        let (deleted, again) = if rule == Rule::AppendOnly {
+            (Some(APPEND_ONLY), APPEND_ONLY)
+        } else {
+            (None, "core.identity.reuse")
+        };
+        let told = change(&mut cell, (BIN, "bin"), None)?;
+        assert_eq!(told.err(), deleted, "{rule:?}");
+        let told = change(&mut cell, (BIN, "bin"), Some(second.values()))?;
+        assert_eq!(told.err(), Some(again), "{rule:?}");
+        Ok(())
+    })
+}
+
+#[test]
+fn another_record_can_link_to_a_fixed_one() -> TestResult {
+    let domain = RULES
+        .into_iter()
+        .flat_map(|rule| PHASES.map(|phase| (rule, phase)));
+    check_oracle(domain, |(rule, phase)| {
+        let mut entities = ruled(BIN, (rule, Declared::Own), Marked::default(), &[]);
+        entities.push(object(&json!({"name": CRATE, "properties": [],
+            "links": [{"id": "bin", "target": BIN,
+                "cardinality": {"from": "many", "to": "one"}}]})));
+        let row = Row {
+            note: 1,
+            held: "first",
+            phase,
+        };
+        let rows = [
+            (BIN.to_owned(), "bin".to_owned(), row.values()),
+            (CRATE.to_owned(), "crate".to_owned(), RuntimeObject::new()),
+        ];
+        let mut cell = stocked(&with_markings(entities), &rows, Vec::new())?;
+        let key = LinkKey::new(
+            FactKey::new(CRATE, "crate"),
+            "bin",
+            FactKey::new(BIN, "bin"),
+        );
+        let saved = cell.commit(CellCommit {
+            links: vec![LinkWrite {
+                key,
+                expected: FactVersion::ABSENT,
+                mutation: LinkMutation::Add {
+                    values: JsonObject::new(),
+                },
+            }],
+            ..CellCommit::empty()
+        });
+        assert!(saved.is_ok(), "{rule:?} {phase} {saved:?}");
+        Ok(())
+    })
+}
+
+const GENERAL: &str = "stock.Holder";
+
+#[test]
+fn a_more_general_name_does_not_open_a_fixed_record() -> TestResult {
+    let domain = RULES
+        .into_iter()
+        .flat_map(|rule| [false, true].map(|hidden| (rule, hidden)));
+    check_oracle(domain, |(rule, hidden)| {
+        let marked = Marked {
+            note: false,
+            held: false,
+            phase: hidden,
+        };
+        let mut entities = ruled(BIN, (rule, Declared::Own), marked, &[]);
+        let bin = entities.first_mut().ok_or("no bin")?;
+        bin["objectType"]["extends"] = json!(GENERAL);
+        entities.push(object(&json!({"name": GENERAL, "properties": [],
+            "links": [{"id": "shelf", "target": SHELF,
+                "cardinality": {"from": "many", "to": "one"}}]})));
+        entities.push(object(&json!({"name": SHELF,
+            "properties": [{"id": "note", "type": {"kind": "integer"}}]})));
+        let definitions = with_markings(entities);
+        let policy = policy_of(&definitions)?;
+        let mut action = relinking()?;
+        let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
+        stated["contract"]["bindings"][0]["objectType"] = json!(GENERAL);
+        stated["linkWrites"][0]["objectType"] = json!(GENERAL);
+        let mut answers = Vec::new();
+        for phase in PHASES {
+            let row = Row {
+                note: 1,
+                held: "first",
+                phase,
+            };
+            let case = format!("{rule:?} {hidden} {phase}");
+            let rows = beside_shelves(vec![(BIN.to_owned(), "bin".to_owned(), row.values())]);
+            let key = LinkKey::new(
+                FactKey::new(GENERAL, "bin"),
+                "shelf",
+                FactKey::new(SHELF, "new"),
+            );
+            let mut cell = stocked(&definitions, &rows, Vec::new())?;
+            let saved = cell.commit(CellCommit {
+                links: vec![LinkWrite {
+                    key: key.clone(),
+                    expected: FactVersion::ABSENT,
+                    mutation: LinkMutation::Add {
+                        values: JsonObject::new(),
+                    },
+                }],
+                ..CellCommit::empty()
+            });
+            let told = saved.map(|_| ()).map_err(|error| error.code());
+            let broken = broken_by_link(rule, phase, Step::Added);
+            assert_eq!(told.err(), broken, "{case}");
+
+            let mut cell = stocked(&definitions, &rows, Vec::new())?;
+            let given = json!({"qty": 1});
+            let asked = ask(&mut cell, &policy, (&action, false), ("bin", &given))?;
+            let [checked, saved] = asked.first;
+            assert_eq!(checked, saved, "{case}");
+            let linked = cell.load_link(&key)?.version != FactVersion::ABSENT;
+            assert_eq!(linked, saved.is_ok(), "{case} {saved:?}");
+            if matches!(rule, Rule::AppendOnly | Rule::Frozen) {
+                assert!(saved.is_err(), "{case}");
+            } else if !hidden {
+                assert!(saved.is_ok(), "{case} {saved:?}");
+            }
+            answers.push((saved, asked.again));
+        }
+        answers.dedup();
+        assert_eq!(answers.len(), 1, "{rule:?} {hidden} {answers:?}");
         Ok(())
     })
 }
@@ -1146,11 +1267,13 @@ fn an_action_leaves_the_links_of_a_fixed_record() -> TestResult {
 }
 
 #[test]
-fn a_fixed_record_takes_no_more_rows() -> TestResult {
-    let domain = RULES
-        .into_iter()
-        .flat_map(|rule| PHASES.map(|phase| (rule, phase)));
-    check_oracle(domain, |(rule, phase)| {
+fn a_fixed_record_keeps_the_rows_it_owns() -> TestResult {
+    let domain = RULES.into_iter().flat_map(|rule| {
+        PHASES.into_iter().flat_map(move |phase| {
+            [(0, 1), (1, 0), (1, 1), (1, 2)].map(|(held, given)| (rule, phase, held, given))
+        })
+    });
+    check_oracle(domain, |(rule, phase, held, given)| {
         let mut entities = ruled(BIN, (rule, Declared::Own), Marked::default(), &[]);
         let bin = entities.first_mut().ok_or("no bin")?;
         bin["objectType"]["links"] = json!([{"id": "crates", "target": CRATE,
@@ -1170,19 +1293,42 @@ fn a_fixed_record_takes_no_more_rows() -> TestResult {
             held: "first",
             phase,
         };
-        let rows = [(BIN.to_owned(), "bin".to_owned(), row.values())];
-        let mut cell = stocked(&definitions, &rows, Vec::new())?;
+        let mut rows = vec![(BIN.to_owned(), "bin".to_owned(), row.values())];
+        let mut links = Vec::new();
+        if held == 1 {
+            let values = BTreeMap::from([
+                ("note".to_owned(), RuntimeValue::from(1_i64)),
+                ("held".to_owned(), "first".into()),
+                ("row_id".to_owned(), "crate".into()),
+                ("position".to_owned(), RuntimeValue::from(1_i64)),
+            ]);
+            rows.push((CRATE.to_owned(), "crate".to_owned(), values));
+            links.push(add_link(BIN, "crates", "bin", "crate"));
+        }
+        let mut cell = stocked(&definitions, &rows, links)?;
         let mut action = saving_rows()?;
         action["extensions"][V2_EXTENSION_SLOT]["action"]["writes"] = json!([]);
-        let given = json!({"qty": 1, "crates": [{"note": 1, "held": "first"}]});
+        let crates = vec![json!({"note": 2, "held": "second"}); given];
+        let sent = json!({"qty": 1, "crates": crates});
         let policy = policy_of(&definitions)?;
-        let asked = ask(&mut cell, &policy, (&action, false), ("bin", &given))?;
+        let asked = ask(&mut cell, &policy, (&action, false), ("bin", &sent))?;
         let [_, saved] = asked.first;
+        let case = format!("{rule:?} {phase} {held} {crates:?} {saved:?}");
         let code = saved.as_ref().err().map(|(code, _)| code.as_str());
         let broken = broken_by_link(rule, phase, Step::Added);
-        assert_eq!(code, broken, "{rule:?} {phase} {saved:?}");
-        let held = cell.owner().read().links_touching("main", BIN, "bin")?;
-        assert_eq!(held.is_empty(), broken.is_some(), "{rule:?} {phase}");
+        assert_eq!(code, broken, "{case}");
+        let reader = cell.owner().read();
+        let mut notes = Vec::new();
+        for edge in reader.links_touching("main", BIN, "bin")? {
+            let record = reader.object("main", CRATE, &edge.target)?;
+            notes.push(record.and_then(|record| record.values.get("note").cloned()));
+        }
+        let expected = if broken.is_some() {
+            vec![Some(RuntimeValue::from(1_i64)); held]
+        } else {
+            vec![Some(RuntimeValue::from(2_i64)); crates.len()]
+        };
+        assert_eq!(notes, expected, "{case}");
         Ok(())
     })
 }
