@@ -94,7 +94,7 @@ async function readBoundedStream(
   return { text: Buffer.from(merged).toString("utf8"), overflowed: false }
 }
 
-export async function runBoundedProcessForTest(
+export async function runBoundedProcess(
   proc: {
     readonly stdout: ReadableStream<Uint8Array> | null
     readonly stderr: ReadableStream<Uint8Array> | null
@@ -183,7 +183,7 @@ async function runNornSubprocess(
     stdout: "pipe",
     stderr: "pipe",
   })
-  return runBoundedProcessForTest(proc, options)
+  return runBoundedProcess(proc, options)
 }
 
 export interface CompileResult {

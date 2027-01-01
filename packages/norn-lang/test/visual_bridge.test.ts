@@ -12,7 +12,7 @@ import {
   missingInventoryIds,
 } from "../src/inventory.ts"
 import { parseNorn } from "../src/parser.ts"
-import { compileNorn, runBoundedProcessForTest } from "../src/runner.ts"
+import { compileNorn, runBoundedProcess } from "../src/runner.ts"
 import { NornLangError } from "../src/span.ts"
 import { createStudioBuilderHandler, type BuilderGrant, type StudioSessionGrant } from "../src/studio_rpc.ts"
 import { VisualBuilderSession, type VisualObjectDecl } from "../src/visual_bridge.ts"
@@ -1521,7 +1521,7 @@ permissions desk
               },
             })
             try {
-              await runBoundedProcessForTest({
+              await runBoundedProcess({
                 stdout: failingStdout,
                 stderr: hangingStderr,
                 exited: mockExited,

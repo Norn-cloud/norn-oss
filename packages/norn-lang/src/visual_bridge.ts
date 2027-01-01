@@ -610,6 +610,9 @@ function validateConfinedTsSource(source: string): string | null {
   if (Buffer.byteLength(source, "utf8") > MAX_CONFINED_TS_BYTES) {
     return `TypeScript source exceeds ${MAX_CONFINED_TS_BYTES} bytes`
   }
+  if (source.startsWith("#!") || source.startsWith("\uFEFF#!")) {
+    return "hashbang directives are not permitted in confined TypeScript source"
+  }
   if (/[\u2028\u2029]/.test(source) || /\r(?!\n)/.test(source)) {
     return "bare CR or Unicode line separators are not permitted in confined TypeScript source"
   }
@@ -3319,6 +3322,7 @@ export class VisualBuilderSession {
         }
 
         const dir = mkdtempSync(join(tmpdir(), "norn-bridge-ts-"))
+        let compiled
         try {
           const tsPath = join(dir, "input.ts")
           writeFileSync(tsPath, op.source, "utf8")
@@ -3327,17 +3331,7 @@ export class VisualBuilderSession {
             ...(runOverrides?.org !== undefined ? { org: runOverrides.org } : {}),
             ...(runOverrides?.env !== undefined ? { env: runOverrides.env } : {}),
           }
-          const compiled = await compileTsFile(tsPath, mergedOpts)
-          const printed = printIrToNorn(compiled.artifacts)
-          const ast = parseNorn(printed, this.draft.file)
-          const nextDraft = normalizeDocument(astToVisualDocument(ast, this.idGen, this.draft))
-          const synced = this.syncDraftOutputs(nextDraft)
-          return {
-            ok: true,
-            nextDraft,
-            changedNodeIds: [nextDraft.rootNodeId],
-            ...synced,
-          }
+          compiled = await compileTsFile(tsPath, mergedOpts)
         } catch (err) {
           const diags: VisualDiagnostic[] =
             err instanceof NornLangError
@@ -3372,6 +3366,51 @@ export class VisualBuilderSession {
           }
         } finally {
           rmSync(dir, { recursive: true, force: true })
+        }
+
+        try {
+          const printed = printIrToNorn(compiled.artifacts)
+          const ast = parseNorn(printed, this.draft.file)
+          const nextDraft = normalizeDocument(astToVisualDocument(ast, this.idGen, this.draft))
+          const synced = this.syncDraftOutputs(nextDraft)
+          return {
+            ok: true,
+            nextDraft,
+            changedNodeIds: [nextDraft.rootNodeId],
+            ...synced,
+          }
+        } catch (err) {
+          const diags: VisualDiagnostic[] =
+            err instanceof NornLangError
+              ? err.diagnostics.map((d) => ({
+                  code: d.code,
+                  severity: d.severity,
+                  message: d.message,
+                  nodeId: null,
+                  fieldPath: null,
+                  artifactId: d.artifactId ?? null,
+                  pointer: d.pointer ?? null,
+                  span: d.span,
+                }))
+              : [
+                  {
+                    code: "NORN-BRIDGE-TS-PRINT-ERROR",
+                    severity: "error",
+                    message: err instanceof Error ? err.message : String(err),
+                    nodeId: null,
+                    fieldPath: null,
+                    artifactId: null,
+                    pointer: null,
+                  },
+                ]
+          return {
+            ok: true,
+            nextDraft: this.draft,
+            changedNodeIds: [],
+            draftSource: { norn: null, ts: null, rawInvalidSource: op.source },
+            diagnostics: diags,
+            selectionMap: this.selectionMap,
+          }
         }
       }
     }
