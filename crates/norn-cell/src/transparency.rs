@@ -4,9 +4,10 @@ use transparency_sha2::{Digest as _, Sha256};
 
 use crate::{
     CellError, HostStore,
-    engine::{SqlEngine, SqlRow, params, params_ref},
+    commit_log::LOG,
+    engine::{SqlEngine, params, params_ref},
     read::to_i64,
-    system::{MERKLE_NODE, RECEIPT},
+    system::MERKLE_NODE,
 };
 
 const MAX_TREE_SIZE: u64 = 1_u64 << 63;
@@ -262,21 +263,16 @@ fn ensure_merkle_nodes<E: SqlEngine>(conn: &E, num_leaves: u64) -> Result<(), Ce
         return Ok(());
     }
     let mut frontier: Vec<(u8, u64, [u8; 32])> = Vec::with_capacity(64);
-    let mut after = 0_i64;
+    let mut after = 0_u64;
     let mut leaf_idx = 0_u64;
     loop {
-        let rows = conn.query_ref(
-            &format!("SELECT \"commit_seq\", \"receipt_hash\" FROM \"{RECEIPT}\" WHERE \"commit_seq\" > ?1 ORDER BY \"commit_seq\" LIMIT 256"),
-            params_ref![after],
-        )?;
+        let rows = crate::commit_log::heads_after(conn, after, 256)?;
         if rows.is_empty() {
             break;
         }
-        for raw in rows {
-            let row = SqlRow(raw);
-            after = row.get(0)?;
-            let rh: String = row.get(1)?;
-            let mut hash = leaf_hash(&rh);
+        for (commit_seq, head) in rows {
+            after = commit_seq;
+            let mut hash = leaf_hash(&head.receipt);
             let mut level = 0_u8;
             let mut idx = leaf_idx;
             insert_node(conn, level, idx, &hash)?;
@@ -407,29 +403,24 @@ pub(crate) fn load_frontier_fast<E: SqlEngine>(
 }
 
 pub(crate) fn load<E: SqlEngine>(conn: &E) -> Result<ReceiptLog, CellError> {
-    let count: i64 = conn.query_row(
-        &format!("SELECT COUNT(*) FROM \"{RECEIPT}\""),
-        params![],
-        |r| r.get(0),
-    )?;
+    let count: i64 =
+        conn.query_row(&format!("SELECT COUNT(*) FROM \"{LOG}\""), params![], |r| {
+            r.get(0)
+        })?;
     let num_leaves = u64::try_from(count).map_err(|_err| CellError::OutOfRange("receipt count"))?;
     if let Some(fast) = load_frontier_fast(conn, num_leaves)? {
         return Ok(fast);
     }
     let mut log = ReceiptLog::new();
-    let mut after = 0_i64;
+    let mut after = 0_u64;
     loop {
-        let rows = conn.query_ref(
-            &format!("SELECT \"commit_seq\", \"receipt_hash\" FROM \"{RECEIPT}\" WHERE \"commit_seq\" > ?1 ORDER BY \"commit_seq\" LIMIT 256"),
-            params_ref![after],
-        )?;
+        let rows = crate::commit_log::heads_after(conn, after, 256)?;
         if rows.is_empty() {
             break;
         }
-        for values in rows {
-            let row = SqlRow(values);
-            after = row.get(0)?;
-            log.push(&row.get::<String>(1)?);
+        for (commit_seq, head) in rows {
+            after = commit_seq;
+            log.push(&head.receipt);
         }
     }
     Ok(log)

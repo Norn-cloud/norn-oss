@@ -133,6 +133,7 @@ fileGroups:
     - "/tools/norn-ts/src/**/*"
     - "/packages/norn-sdk/src/**/*"
     - "/packages/norn-reconcile/src/**/*"
+    - "/packages/norn-lang/src/**/*"
     - "/registry/**/*"
     - "!/registry/catalog.json"
     - "!/registry/packs/goals/**/*"

@@ -259,7 +259,7 @@ struct Model(Arc<World>);
 
 #[async_trait::async_trait]
 impl AlarmSchedule for Model {
-    async fn arm_trigger(&self, at: i64) -> Result<()> {
+    async fn arm_trigger(&self, at: i64) -> Result<i64> {
         self.0.check_arm();
         self.0.facts().armed_generation = None;
         self.0.database().await?;
@@ -272,7 +272,11 @@ impl AlarmSchedule for Model {
         facts.armed_generation = facts.row.map(|row| row.generation);
         drop(facts);
         self.0.rearmed.notify_one();
-        Ok(())
+        Ok(at.max(self.0.time()).saturating_add(BACKUP_MS))
+    }
+
+    async fn add_trigger(&self, _at: i64) -> Result<()> {
+        self.0.database().await
     }
 }
 
@@ -328,11 +332,20 @@ impl AlarmHost for Model {
         Ok(())
     }
 
+    async fn keep_scope(&self, _scope: &str) -> Result<()> {
+        self.0.database().await
+    }
+
     fn wake_at(&self, at: i64) -> Result<()> {
         let now = self.0.time();
         let mut facts = self.0.facts();
         facts.told.push((now, at));
         facts.engine = Some(at);
+        Ok(())
+    }
+
+    fn call_back(&self, at: i64) -> Result<()> {
+        self.0.facts().engine = Some(at);
         Ok(())
     }
 }
