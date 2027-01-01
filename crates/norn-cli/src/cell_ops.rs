@@ -192,7 +192,7 @@ pub(super) fn execute_convert(args: &ConvertArgs) -> Result<(String, bool), Stri
     let backup = report.get("backup").and_then(serde_json::Value::as_str);
     Ok((
         format!(
-            "moved {} saved record versions to the new layout\nthe file as it was: {}",
+            "moved {} saved record versions to the new layout\nthe file as it was: {}\ndelete it once you have checked the store: it is a whole copy, with the keys of sealed fields",
             versions.unwrap_or(0),
             backup.unwrap_or_default()
         ),

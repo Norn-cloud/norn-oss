@@ -937,7 +937,7 @@ style.PerfRoofline("kpi_incremental_tenant_ram") {
 
 style.PerfRoofline("kpi_sqlite_growth_per_commit") {
     title = "SQLite database storage growth per commit"
-    statement = "Packing history, journal, receipt, markings, versions, action rows, and sight cuts DB growth ~5x-10x (measured 3,793-3,936 B/commit spans 6 tables, not just the record history). Ceilings for the layout that keeps saved versions as references to the journal, all tables and indexes, per save of an action: 3,480 B narrow create, 3,260 B narrow edit, 7,880 B wide create, 4,680 B wide edit."
+    statement = "Packing history, journal, receipt, markings, versions, action rows, and sight cuts DB growth ~5x-10x (measured 3,793-3,936 B/commit spans 6 tables, not just the record history). Ceilings for the layout that keeps one log entry per commit, the whole file per save of an action, creates and edits mixed: 2,600 B narrow records, 5,500 B wide records, 5,550 B purchase requests."
     kpi_group = "storage"
     gate = "exact"
     tolerance = 0.01
@@ -1439,19 +1439,20 @@ style.LoopClosure("loop_r2_verification_plan") {
 }
 
 style.LoopClosure("loop_r3_resolve_call") {
-    title = "R3: Single pre-binding resolve_call kernel"
-    statement = "Route native commit, preflight, WASM decider, and CAS recovery through one resolve_call backed by Verus-checked replay semantics and unified approval checks."
+    title = "R3: Single pre-binding resolve_call kernel and tombstone-preserving snapshots"
+    statement = "Route native commit, preflight, WASM decider, and CAS recovery through one resolve_call backed by Verus-checked replay semantics, tombstone-preserving snapshots, and unified approval checks."
     loops = ["L02", "L04", "L06"]
     target_properties = [
         "Single pre-binding resolve_call entrypoint shared across native commit, preflight, WASM decider, and CAS retry",
-        "Receipt-versioned replay disclosure across native and WASM",
+        "Tombstone-preserving snapshots across native and WASM with receipt-versioned replay disclosure",
         "Single canonical WASM commit path with native-to-WASM parity"
     ]
     sealed_witness = "ResolvedCall (private constructor produced solely by resolve_call before binding)"
-    verus_obligation = "resolve_call and replay idempotency, conflict, and retry-after-delete"
+    verus_obligation = "resolve_call and replay idempotency, conflict, retry-after-delete, and tombstone snapshot preservation"
     spock_obligation = "Concurrent CAS, duplicate replay, delete-then-retry, crash/reopen, and native-vs-WASM parity"
     negative_controls = [
-        "Mutant dropping recorded replay slot before replay decision must fail runtime control"
+        "Mutant dropping recorded replay slot before replay decision must fail runtime control",
+        "Mutant dropping tombstones during snapshot serialization must fail parity control"
     ]
     wave = "wave_1"
     status = "target"

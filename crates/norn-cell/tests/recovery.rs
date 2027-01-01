@@ -920,3 +920,23 @@ fn a_commits_row_holds_only_for_its_own_number_and_sight(tc: TestCase) {
     assert!(head().is_err() && sight().is_err(), "{here} {other}");
     run("ROLLBACK");
 }
+
+#[hegel::test(cases(8))]
+fn a_page_of_the_ledger_notices_a_missing_event(tc: TestCase) {
+    let size = draw(&tc, 2u64..5);
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let _kept = saved(&path, 1..4, size);
+    let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+    let model = model();
+    let page = || crate::read::HostReader::new(&engine, &model).ledger(1);
+    let events = page().expect("page").len();
+    let missing = draw(&tc, 2..events);
+    engine
+        .execute(
+            "DELETE FROM _norn_ledger WHERE seq = ?1",
+            &[i64::try_from(missing).expect("seq").into()],
+        )
+        .expect("delete");
+    assert!(page().is_err(), "{missing} of {events}");
+}

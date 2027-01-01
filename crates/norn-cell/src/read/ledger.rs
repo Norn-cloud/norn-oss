@@ -258,6 +258,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
         limit: Option<usize>,
     ) -> Result<Vec<LedgerEntry>, CellError> {
         let rows = self.ledger_rows(from, limit)?;
+        for (before, row) in rows.iter().zip(rows.iter().skip(1)) {
+            if row.seq != next(before.seq, "seq")? {
+                return Err(corrupt(row.seq, "ledger sequence gap"));
+            }
+        }
         let store_pin = (!rows.is_empty())
             .then(|| crate::fork::read_pin_unvalidated_state(self.conn))
             .transpose()?

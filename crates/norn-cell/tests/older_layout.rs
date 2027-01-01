@@ -1,6 +1,7 @@
 use rusqlite::config::DbConfig;
 
 use super::*;
+use crate::action_sight::Sight;
 use crate::commit_log::kept_entries;
 use crate::compression::{decode_payload, encode_payload};
 use crate::engine_release::{
@@ -335,6 +336,16 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
         desk.write(tc)?;
         the_newest_commit_is_saved_as_agreed(&mut desk)?;
     }
+    let store = desk.store()?;
+    let commits = crate::commit_log::newest_commit(&store.conn)?;
+    for body in [r#"{"seen":1}"#, r#"{ "seen": 1 }"#] {
+        let sight = Sight::kept(format!("call {}", body.len()), body.to_owned())?;
+        kept_entries::replace(&store.conn, draw(tc, 1..=commits), |kept| {
+            kept.sight = sight;
+        })?;
+    }
+    let sights = crate::sight_restore::recorded_sights(&store.conn)?;
+    assert!(!sights.is_empty());
     let expected = answers(&mut desk)?;
     drop(desk.store.take());
     let history = proven(&desk.path)?;
@@ -385,6 +396,10 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     assert_eq!(proven(&desk.path)?, history);
     desk.reopen()?;
     same(&answers(&mut desk)?, &expected, stop)?;
+    assert_eq!(
+        crate::sight_restore::recorded_sights(&desk.store()?.conn)?,
+        sights
+    );
     let kept = r#"SELECT "charge" FROM "_norn_saved_row" ORDER BY "row""#;
     assert_eq!(desk.store()?.conn.query(kept, &[])?, charges.versions);
     let heads = crate::commit_log::heads_after(&desk.store()?.conn, 0, u32::MAX)?;

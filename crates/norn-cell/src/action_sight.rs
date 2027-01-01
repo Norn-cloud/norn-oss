@@ -30,6 +30,7 @@ impl Sight {
         Ok(Self::AsWritten { call, body })
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn into_texts(self) -> Result<Option<(String, String)>, CellError> {
         Ok(match self {
             Self::None | Self::Unknown => None,
