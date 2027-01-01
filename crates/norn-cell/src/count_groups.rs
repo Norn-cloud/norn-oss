@@ -144,6 +144,7 @@ verus! {
             moments[0].edits <= moments[2].announced,
             moments[0].at == moments[2].at,
             labelled(moments, Look { number: 2, state: 2 }, ShownAt { counted: at, opened: moments[2].opened }),
+            labelled(moments, Look { number: 2, state: 1 }, ShownAt { counted: at, opened: moments[2].opened }),
             moments[0].records != moments[2].records,
     {
         let first = Moment { at, opened: 0u64, edits: 0nat, announced: 0nat, records: 0int };

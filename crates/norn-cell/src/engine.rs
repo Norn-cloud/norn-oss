@@ -531,7 +531,7 @@ mod native {
         definitions: Arc<AtomicBool>,
         target: Arc<Mutex<Option<String>>>,
         journal_mode: Cell<Option<&'static str>>,
-        reading: Cell<Option<u64>>,
+        reading: Cell<Option<ReadNumber>>,
         checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
         payload_limit: crate::PayloadLimit,
         state: Arc<StoreState>,
@@ -675,10 +675,20 @@ mod native {
 
         fn notice_outside_writes(&self) -> Result<(i64, u64), CellError> {
             let reading = self.reading.get();
-            let before = reading.unwrap_or_else(|| self.state.opened());
-            let noticed = self.notice_since(before, 0)?;
-            self.reading.set(reading.map(|_| noticed.1));
-            Ok(noticed)
+            if let Some(ReadNumber {
+                opened,
+                looked: Some(now),
+            }) = reading
+            {
+                return Ok((now, opened));
+            }
+            let before = reading.map_or_else(|| self.state.opened(), |read| read.opened);
+            let (now, opened) = self.notice_since(before, 0)?;
+            self.reading.set(reading.map(|_| ReadNumber {
+                opened,
+                looked: Some(now),
+            }));
+            Ok((now, opened))
         }
 
         fn notice_since(&self, before: u64, changes: u64) -> Result<(i64, u64), CellError> {
@@ -975,7 +985,13 @@ mod native {
         Ok(())
     }
 
-    struct Reading<'a>(&'a Cell<Option<u64>>);
+    struct Reading<'a>(&'a Cell<Option<ReadNumber>>);
+
+    #[derive(Debug, Clone, Copy)]
+    struct ReadNumber {
+        opened: u64,
+        looked: Option<i64>,
+    }
 
     impl Drop for Reading<'_> {
         fn drop(&mut self) {
@@ -1056,7 +1072,10 @@ mod native {
             }
             let opened = self.state.opened();
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
-            self.reading.set(Some(opened));
+            self.reading.set(Some(ReadNumber {
+                opened,
+                looked: None,
+            }));
             let reading = Reading(&self.reading);
             let out = f();
             drop(reading);

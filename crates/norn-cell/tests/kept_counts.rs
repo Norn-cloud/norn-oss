@@ -767,9 +767,17 @@ impl Desk {
         };
         if while_the_writer_reads {
             store.conn.read_snapshot(|| {
-                let _started = store.read().head_commit_seq()?;
+                if writer_first == 0 {
+                    let _started = store.read().head_commit_seq()?;
+                }
                 edit()?;
                 let _definitions = source.begin(reader, Duration::from_secs(600))?;
+                let named = store.conn.read_cache_revision()?;
+                assert_eq!(
+                    store.conn.read_cache_revision()?,
+                    named,
+                    "one read, two names"
+                );
                 let _wanted = store.wants_tally_plans()?;
                 store.kept_groups(PAPER).map(drop)
             })?;
