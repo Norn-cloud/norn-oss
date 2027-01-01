@@ -278,7 +278,7 @@ describe("runtime control reuse", () => {
       ),
     ), 30_000)
 
-  test("the key covers every file the reuse scripts import", () => {
+  test("the key covers the pinned inputs and every file the reuse scripts import", () => {
     const transpiler = new Bun.Transpiler({ loader: "ts" })
     const pending = ["scripts/ci/main-artifacts.ts", "scripts/ci/runtime-controls.ts"]
     const seen = new Set<string>()
@@ -291,6 +291,12 @@ describe("runtime control reuse", () => {
       }
     }
     assert(seen.size >= 8)
+    for (const path of [
+      ".cargo", "Cargo.lock", "Cargo.toml", POLICY, "scripts/ci/install-mbx.ts", "tools/norn-ts/bun.lock",
+      "verification/engine/controls.py", "verification/engine/formal-controls.json", "verification/engine/report.py",
+    ]) {
+      assert(SHARED_INPUTS.includes(path), `${path} must be part of every key`)
+    }
     assert.deepEqual([...seen].filter(path => !SHARED_INPUTS.includes(path)), [])
   })
 
