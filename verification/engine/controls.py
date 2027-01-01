@@ -426,8 +426,8 @@ ENGINE_RUNTIME = {
     "plan-skips-its-claims": (
         "call_plan", "exact_retries_replay_before_authorization_and_stale_coverage_refuses",
         "right: Err(DeltaDigestUnbound)",
-        ((PLAN, "if claim_delta_bound(call.claim_binding, computed, shape) {",
-          "if claim_delta_bound(call.claim_binding, computed, shape) || shape.produce > 0 {"),)),
+        ((PLAN, "            delta,\n            earlier: None,",
+          "            delta: ClaimDeltaShape { consume: 0, produce: 0, pin: 0 },\n            earlier: None,"),)),
     "plan-publishes-over-a-used-slot": (
         "call_plan", "a_call_is_published_only_in_its_own_slot_and_with_an_exact_text", "a used slot at 1",
         ((PUBLICATION, "if call.expected != FactVersion::ABSENT\n                || call.mutation",

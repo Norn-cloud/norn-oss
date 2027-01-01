@@ -232,7 +232,7 @@ const METHODS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "VacantSlot",
-        "publish",
+        "first_write",
         "&self, record: &ActionCallRecord",
         r"{
     FactWrite {

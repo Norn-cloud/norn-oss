@@ -129,7 +129,7 @@ impl VacantSlot<'_> {
         self.slot.action_id == record.action_id
     }
 
-    pub(super) fn publish(&self, record: &ActionCallRecord) -> FactWrite {
+    pub(super) fn first_write(&self, record: &ActionCallRecord) -> FactWrite {
         FactWrite {
             key: self.slot.key.clone(),
             expected: FactVersion::ABSENT,

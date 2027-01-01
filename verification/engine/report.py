@@ -883,6 +883,7 @@ def check_controls(controls, units):
              "reusable_source_version", "check_publication_sources"}
             <= replay["executable_contracts"].keys()
             and {"unbound_delta_always_refuses", "fresh_iff_bound_and_empty_slot",
+                 "replayed_binds_same_delta_and_identity", "different_identity_refuses_replay",
                  "only_a_never_used_slot_is_fresh", "a_deleted_record_still_takes_its_slot",
                  "a_named_call_gets_exactly_the_record_it_repeats",
                  "a_generated_call_gets_exactly_the_record_it_repeats",

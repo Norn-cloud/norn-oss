@@ -609,7 +609,7 @@ fn build_refusal_commit<H: CellHost + ?Sized>(
             });
         }
     }
-    fact_writes.push(ctx.slot.publish(record));
+    fact_writes.push(ctx.slot.first_write(record));
     let mut commit = CellCommit::empty();
     commit.writes = fact_writes;
     commit

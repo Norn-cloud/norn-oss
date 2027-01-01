@@ -150,8 +150,8 @@
     "nativeReplay": null,
     "sha256": {
       "crates/norn-kernel/src/commit_versions.rs": "d846f46de3839252daa00104f3b359a057571cab72319c4658ad9f73b6a516f9",
-      "crates/norn-kernel/src/action_commit/v2_replay_core.rs": "894e791b5089f8c5cce68265031f5210ef29a6dd30b1b4311807f7aeefe55609",
-      "crates/norn-kernel/src/action_commit/resolve.rs": "60857ce3a3027e3ed2f4b1fdd79fd1d9e9963cbeefbbefe33d123cf5c7c00cc9",
+      "crates/norn-kernel/src/action_commit/v2_replay_core.rs": "ee91dee5b4ed92139901c4079539657cceb07d1c024f1a13173586942df6ba73",
+      "crates/norn-kernel/src/action_commit/resolve.rs": "1a6e25fdc570a9a0cf6eaa94d7942722f52886e16d9c6dcddd34e0de73436ed7",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad"
     }
   },
@@ -168,7 +168,7 @@
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
       "crates/norn-kernel/src/action_commit/review.rs": "5b8da4ff56d30ae864d3c713b16d4fd3f027f53343a2891e099d4b3ae2063284",
-      "crates/norn-kernel/src/action_commit/v2_exec.rs": "78ac47c9ab2ca79c0151789a6f87a5eefc01600de4761557c27939a648458c43",
+      "crates/norn-kernel/src/action_commit/v2_exec.rs": "055cd7277c4573c84051ce14e9519d8dd017e387299d0227dd1a378ca59126bb",
       "crates/norn-api/src/actions/v2/native/review.rs": "e3ee2c0fbc9d4f61a75934e627c5d22ab3f853cabcc9ee4b070201cf20828846",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "formal/spock/hosted_approval.spock": "c7d78bff0fb7ec802f5a8c760537f013da810f50bb91f3be6331bb5fe30621ab"

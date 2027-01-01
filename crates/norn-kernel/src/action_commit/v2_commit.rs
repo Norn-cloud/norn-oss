@@ -33,7 +33,8 @@ pub(super) use publication::Publication;
 pub(super) mod replay_core;
 
 use replay_core::{
-    CallIdentity, ClaimDeltaShape, ClaimDigest, ComputedDigest, TraceIdentity, claim_delta_bound,
+    CallIdentity, CallRequest, ClaimDeltaShape, ClaimDigest, ComputedDigest, NamedCall, StoredCall,
+    TraceIdentity, V2ReplayDecision, decide_v2_replay,
 };
 
 use super::v2_exec::resolve::VacantSlot;
@@ -192,12 +193,18 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
 
     fn replay(&mut self, _snap: Snap<'id>) -> Result<(), Self::Refusal> {
         let digest = claim_delta_digest(self.plan.delta).ok();
-        let (computed, shape) = delta_claim(self.plan.delta, digest.as_ref());
-        let call = call_identity(self.plan.record);
-        if claim_delta_bound(call.claim_binding, computed, shape) {
-            Ok(())
-        } else {
-            Err(V2Stop::DeltaDigestUnbound)
+        let (computed, delta) = delta_claim(self.plan.delta, digest.as_ref());
+        let request = CallRequest::Named(NamedCall {
+            identity: call_identity(self.plan.record),
+            computed,
+            delta,
+            earlier: None,
+        });
+        match decide_v2_replay::<()>(&request, StoredCall::Empty) {
+            V2ReplayDecision::Fresh => Ok(()),
+            V2ReplayDecision::Replayed(())
+            | V2ReplayDecision::ReplayMismatch
+            | V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),
         }
     }
 

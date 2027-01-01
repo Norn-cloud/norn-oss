@@ -1122,7 +1122,7 @@ where
     let (skipped_reads, series_conflict_keys, series_targets) =
         super::series::stage_v2_series_commit(allocations, &mut events, &mut fact_writes);
     fact_writes.extend(staged.function_commands);
-    fact_writes.push(vacant.publish(&record));
+    fact_writes.push(vacant.first_write(&record));
     let mut commit = CellCommit::empty();
     commit.events = events.into_iter().map(H::Event::from).collect();
     commit.writes = fact_writes;
