@@ -23,6 +23,8 @@ mod production;
 mod surfaces;
 
 #[cfg(test)]
+mod base_tests;
+#[cfg(test)]
 mod retirement_tests;
 #[cfg(test)]
 mod tests;
@@ -71,10 +73,11 @@ pub(crate) fn retirements(root: &Path) -> Result<Retirements, String> {
 
 fn review(root: &Path, graph: &ModuleGraph<'_>, base: Option<&str>) -> Result<Review, String> {
     let policy = policy::Policy::load(root)?;
-    let contracts = Contracts::parse(&read(&root.join(CONTRACTS))?)?;
+    let text = read(&root.join(CONTRACTS))?;
+    let contracts = Contracts::parse(&text)?;
     let units = proofs::scopes(root)?;
     contracts.validate(root, &units)?;
-    let mut findings = Vec::new();
+    let mut findings = contracts::layout(&text)?;
     mediation::check(root, graph, &contracts, &mut findings)?;
     let surfaces = Inventory::scan(root, graph, &mut findings)?;
     surfaces.reconcile(&contracts, &mut findings);

@@ -3,7 +3,7 @@ use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::baseline_shrink::{base_blob, git};
+use crate::baseline_shrink::{git, in_base, required_base_file};
 use crate::production_ast::ModuleGraph;
 use crate::retirements::{Retirements, Surface, present};
 use crate::{Violation, violation};
@@ -94,6 +94,39 @@ fn require(all: &[&str], present: impl Iterator<Item = impl AsRef<str>>) -> Resu
         return Err(bad(&format!("missing required dimensions {missing:?}")));
     }
     Ok(())
+}
+
+pub(super) fn layout(text: &str) -> Result<Vec<Violation>, String> {
+    #[derive(Deserialize)]
+    struct Layers {
+        layers: BTreeMap<String, Arrays>,
+    }
+    #[derive(Deserialize)]
+    struct Arrays {
+        sources: toml::Spanned<Names>,
+        units: toml::Spanned<Names>,
+    }
+    let parsed: Layers = toml::from_str(text).map_err(|e| bad(&e.to_string()))?;
+    let mut findings = Vec::new();
+    for (id, arrays) in &parsed.layers {
+        for (field, names) in [("sources", &arrays.sources), ("units", &arrays.units)] {
+            let written = text.get(names.span()).unwrap_or_default();
+            let rows: Vec<_> = names
+                .get_ref()
+                .iter()
+                .map(|name| format!("    {name:?},\n"))
+                .collect();
+            if written.replace("\r\n", "\n") != format!("[\n{}]", rows.concat()) {
+                findings.push(violation(
+                    "assurance-layout",
+                    bad(&format!(
+                        "write {field} of layers.{id} as one sorted, unique entry per line"
+                    )),
+                ));
+            }
+        }
+    }
+    Ok(findings)
 }
 
 pub(super) fn lost_mediations(
@@ -394,55 +427,50 @@ impl Contracts {
         let rev = format!("{base}^{{commit}}");
         let commit = git(root, &["rev-parse", "--verify", "--end-of-options", &rev])?;
         let commit = commit.trim_end();
-        if let Some(raw) = base_blob(root, commit, CONTRACTS)? {
-            let old = Self::parse(&raw)?;
-            self.regressions(&old, findings);
-            self.retired.compare(
-                &old.retired,
-                &old.surface(),
-                &self.surface(),
-                |path| Ok(git(root, &["cat-file", "-e", &format!("{commit}:{path}")]).is_ok()),
-                |path| present(root, path),
-                findings,
-            )?;
-            for key in lost_mediations(&old, self, |key| effects::active_site(graph, key)) {
-                findings.push(violation(
-                    "assurance-regression",
-                    bad(&format!("removed or reassigned mediation binding {key}")),
-                ));
-            }
+        let old = Self::parse(&required_base_file(root, commit, CONTRACTS)?)?;
+        self.regressions(&old, findings);
+        self.retired.compare(
+            &old.retired,
+            &old.surface(),
+            &self.surface(),
+            |path| in_base(root, commit, path),
+            |path| present(root, path),
+            findings,
+        )?;
+        for key in lost_mediations(&old, self, |key| effects::active_site(graph, key)) {
+            findings.push(violation(
+                "assurance-regression",
+                bad(&format!("removed or reassigned mediation binding {key}")),
+            ));
         }
-        if let Some(raw) = base_blob(root, commit, surfaces::OPENAPI)? {
-            let (old, writes) = surfaces::api(&raw)?;
-            for lost in self.lost_operations(&old, &writes, inventory) {
-                findings.push(violation(
-                    "lost-client-operation",
-                    format!("{}: {lost}", surfaces::OPENAPI),
-                ));
-            }
-            for key in inventory
-                .client_only
-                .iter()
-                .filter(|key| !old.contains_key(*key))
-            {
-                findings.push(violation(
-                    "unsupported-client-operation",
-                    format!("{}: {key}", surfaces::OPENAPI),
-                ));
-            }
+        let (old, writes) = surfaces::api(&required_base_file(root, commit, surfaces::OPENAPI)?)?;
+        for lost in self.lost_operations(&old, &writes, inventory) {
+            findings.push(violation(
+                "lost-client-operation",
+                format!("{}: {lost}", surfaces::OPENAPI),
+            ));
         }
-        if let Some(raw) = base_blob(root, commit, surfaces::LEGACY_API)? {
-            let (old, writes) = surfaces::api(&raw)
-                .map_err(|e| e.replace(surfaces::OPENAPI, surfaces::LEGACY_API))?;
-            if inventory.legacy_client != old || inventory.legacy_committing_operations != writes {
-                findings.push(violation(
-                    "legacy-client-drift",
-                    format!(
-                        "{}: archived operations or commit semantics changed",
-                        surfaces::LEGACY_API
-                    ),
-                ));
-            }
+        for key in inventory
+            .client_only
+            .iter()
+            .filter(|key| !old.contains_key(*key))
+        {
+            findings.push(violation(
+                "unsupported-client-operation",
+                format!("{}: {key}", surfaces::OPENAPI),
+            ));
+        }
+        let raw = required_base_file(root, commit, surfaces::LEGACY_API)?;
+        let (old, writes) =
+            surfaces::api(&raw).map_err(|e| e.replace(surfaces::OPENAPI, surfaces::LEGACY_API))?;
+        if inventory.legacy_client != old || inventory.legacy_committing_operations != writes {
+            findings.push(violation(
+                "legacy-client-drift",
+                format!(
+                    "{}: archived operations or commit semantics changed",
+                    surfaces::LEGACY_API
+                ),
+            ));
         }
         effects::compare(root, commit, graph, self, findings)?;
         Ok(commit.to_owned())
