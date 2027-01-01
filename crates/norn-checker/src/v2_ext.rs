@@ -41,6 +41,8 @@ mod goal;
 pub mod interfaces;
 pub use fuel::rule_fuel_risks;
 pub mod law_flow;
+mod law_gaps;
+pub use law_gaps::{DEFAULT_LAW_GAPS_LIMIT, LAW_GAPS_FORMAT, law_gaps, law_gaps_with_context};
 pub mod link_fields;
 pub mod made_links;
 mod obligations;
@@ -342,6 +344,10 @@ struct DecodedGovernedLaw {
 }
 
 impl GovernedLaw {
+    pub(super) fn payload(&self) -> Option<&RulePayloadV3> {
+        self.decoded.as_ref().map(|d| &d.payload)
+    }
+
     fn from_value(rule: &Value) -> Self {
         let on_unknown_require_approval =
             at(rule, "/onUnknown").as_str() == Some("require_approval");
