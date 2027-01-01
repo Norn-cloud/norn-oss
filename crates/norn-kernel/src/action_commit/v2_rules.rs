@@ -1,11 +1,13 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_checker::entity_instance::EffectiveObjectType;
 use norn_checker::ifc::v2::{
     admission::{ActionFlows, ProgramFacts},
     lattice::LabelCatalog,
     summary::{DeclassifyGuard, WriteTarget},
 };
+use norn_checker::judged_fields::JudgedFields;
 use norn_checker::v2_ext::coverage::{Sources, sources};
 use norn_checker::v2_ext::law_flow::{self, Bindings, Writes};
 use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
@@ -45,6 +47,8 @@ use super::values::{decode, present};
 use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, rule_refusal, typed, unwired};
 use norn_core::persisted::core;
 
+#[path = "v2_fits.rs"]
+mod fits;
 #[path = "v2_write_laws.rs"]
 mod write_laws;
 
@@ -57,6 +61,7 @@ pub struct V2Policy {
     pub objects: BTreeMap<ObjectTypeName, Vec<MarkingId>>,
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
     field_types: BTreeMap<ObjectTypeName, BTreeMap<String, CoreType>>,
+    judged: JudgedFields,
     pub reveals: BTreeMap<String, BTreeSet<String>>,
     pub declassifies: BTreeMap<String, BTreeSet<String>>,
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
@@ -81,16 +86,26 @@ fn named_writes_intersect_registry_constraints_with_core_refinements()
         {"name":"demo.code","type":{"kind":"text"},"constraints":{"minLength":1,"pattern":"^[A-Z]+$"}},
         {"name":"demo.amount","type":{"kind":"decimal","scale":2},"constraints":{"min":"0.00","max":"5.00"}}
     ]))?;
-    let item: ObjectTypeDef = serde_json::from_value(json!({"name":"demo.Item","properties":[
-        {"id":"code","type":{"kind":"ref","name":"demo.code"}},
-        {"id":"amount","type":{"kind":"ref","name":"demo.amount"},"constraints":{"nullable":true}}
-    ]}))?;
-    let catalog = TypeCatalog::new([&item]).with_property_types(&types);
+    let items: Vec<ObjectTypeDef> = serde_json::from_value(json!([
+        {"name":"demo.Item","properties":[
+            {"id":"code","type":{"kind":"ref","name":"demo.code"}},
+            {"id":"amount","type":{"kind":"ref","name":"demo.amount"},"constraints":{"nullable":true}}
+        ]},
+        {"name":"demo.Plain","properties":[
+            {"id":"code","type":{"kind":"text"},"constraints":{"minLength":1,"pattern":"^[A-Z]+$"}},
+            {"id":"amount","type":{"kind":"decimal","scale":2},
+             "constraints":{"nullable":true,"min":"0.00","max":"5.00"}}
+        ]},
+        {"name":"demo.Child","extends":"demo.Plain","properties":[]}
+    ]))?;
+    let catalog = TypeCatalog::new(&items).with_property_types(&types);
     let mut policy = V2Policy::default();
-    policy.object_policy(&item.name, serde_json::from_value(json!({"properties":{
-        "code":{"type":{"kind":"text","maxBytes":3}},
-        "amount":{"type":{"kind":"option","inner":{"kind":"decimal","scale":2,"lo":"0.00","hi":"4.00"}}}
-    }}))?);
+    for item in items.iter().filter(|item| item.extends.is_none()) {
+        policy.object_policy(&item.name, serde_json::from_value(json!({"properties":{
+            "code":{"type":{"kind":"text","maxBytes":3}},
+            "amount":{"type":{"kind":"option","inner":{"kind":"decimal","scale":2,"lo":"0.00","hi":"4.00"}}}
+        }}))?);
+    }
     for (code, amount, ok) in [
         ("USD", None, true),
         ("A", Some("4.00"), true),
@@ -108,14 +123,12 @@ fn named_writes_intersect_registry_constraints_with_core_refinements()
             ),
         ]
         .into();
-        let pending = [(FactKey::new("demo.Item", "sample"), row)].into();
-        assert_eq!(
-            policy
-                .check_named::<()>(&catalog, &pending, |_, _, _| false)
-                .is_ok(),
-            ok,
-            "{code} {amount:?}"
-        );
+        for item in &items {
+            let name = item.name.as_str();
+            let pending = [(FactKey::new(name, "sample"), row.clone())].into();
+            let checked = policy.check_fields::<()>(&catalog, &pending, |_, _, _| false);
+            assert_eq!(checked.is_ok(), ok, "{name} {code} {amount:?}");
+        }
     }
     Ok(())
 }
@@ -262,6 +275,7 @@ impl V2Policy {
         crate::normative::bind_norms(artifacts)?;
         let mut policy = Self {
             evidence_fields: super::review::evidence_fields(artifacts)?,
+            judged: JudgedFields::of_artifacts(artifacts),
             sources: sources(artifacts)
                 .map_err(|(id, path, code)| format!("{id}{path}: {code}"))?,
             ..Self::default()
@@ -402,7 +416,7 @@ impl V2Policy {
         self.laws.get(object_type).into_iter().flatten()
     }
 
-    pub(super) fn check_named<X>(
+    pub(super) fn check_fields<X>(
         &self,
         catalog: &crate::decision_commit::TypeCatalog<'_>,
         pending: &BTreeMap<FactKey, JsonObject>,
@@ -410,20 +424,22 @@ impl V2Policy {
     ) -> Result<(), Refused<X>> {
         for (key, values) in pending {
             let kept = |id: &str| kept(key, id, values.get(id));
-            let refinement = self
-                .field_types
-                .get(&key.object_type)
-                .map(|types| move |id: &str| types.get(id));
-            if !catalog.named_fields_in_range(
+            let object = catalog.effective_type(&key.object_type);
+            let owners = || object.into_iter().flat_map(EffectiveObjectType::owners);
+            let forms = || {
+                owners().filter_map(|owner| self.field_types.get(&ObjectTypeName(owner.to_owned())))
+            };
+            let form = |id: &str| forms().find_map(|held| held.get(id));
+            if !catalog.fields_in_range(
                 &key.object_type,
                 (values, &kept),
                 None,
-                refinement.as_ref(),
+                forms().next().is_some().then_some(&form),
             ) {
                 return Err(typed(
                     "core.out_of_range",
                     RefusalCategory::Precondition,
-                    "a named property is outside its contract",
+                    "a field is outside its stated limits",
                 ));
             }
         }
@@ -558,7 +574,7 @@ pub(super) struct ActionDecl {
     #[serde(default)]
     pub(super) scope: Vec<String>,
     #[serde(default)]
-    pub(super) confidential_outcome: Option<Vec<MarkingId>>,
+    pub(super) confidential_outcome: Option<norn_ir::v2::label::ConfidentialOutcome>,
     #[serde(default)]
     pub(super) review: Option<norn_ir::v2::review::ReviewMapping>,
     #[serde(default)]
@@ -871,6 +887,47 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         Some(catalog.closed_label(self.policy.declared(start, read)?))
     }
 
+    fn stored_label(
+        &self,
+        catalog: &LabelCatalog,
+        path: &ReadPath,
+        (rows, links, traced): &Snapshot,
+    ) -> LabelExpr {
+        let every = || catalog.label(self.policy.markings.iter().map(|marking| &marking.id));
+        let label = self.path_label(catalog, path);
+        let parts = vec![LabelExpr::Static {
+            label: label.unwrap_or_else(|| every().unwrap_or_default()),
+        }];
+        occurrences(path, parts, rows, links, traced)
+    }
+
+    const fn fits<'f>(&'f self, types: &'f TypeCatalog<'f>) -> fits::Fits<'f> {
+        fits::Fits {
+            types,
+            policy: self.policy,
+            starts: &self.types,
+        }
+    }
+
+    pub(super) fn misread<'r>(
+        &self,
+        (types, catalog): (&TypeCatalog<'_>, &LabelCatalog),
+        rules: impl Iterator<Item = &'r Rule>,
+        snapshot: &Snapshot,
+    ) -> Vec<ImplicitRead> {
+        if self.policy.markings.is_empty() {
+            return Vec::new();
+        }
+        let fits = self.fits(types);
+        rules
+            .flat_map(|rule| fits.misread(rule))
+            .map(|path| ImplicitRead {
+                guard: ValueId::from_raw(0),
+                label: self.stored_label(catalog, path, snapshot),
+            })
+            .collect()
+    }
+
     fn declared(&self, path: &ReadPath) -> Option<BTreeSet<String>> {
         let start = self.types.get(path.alias.as_str())?;
         self.declared_from(start, (path.hops.as_slice(), path.property.as_str()))
@@ -991,18 +1048,16 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         key: &FactKey,
         property: &str,
     ) -> Result<Option<RuntimeValue>, Refused<H::Error>> {
-        let values = match self.pending.get(key) {
-            Some(values) => Some(values.clone()),
-            None => {
-                self.host
-                    .load(key)
-                    .map_err(super::super::host_failure)?
-                    .values
-            }
+        let value = match self.pending.get(key) {
+            Some(values) => values.get(property).cloned(),
+            None => self
+                .host
+                .load(key)
+                .map_err(super::super::host_failure)?
+                .values
+                .and_then(|mut values| values.remove(property)),
         };
-        Ok(values
-            .and_then(|mut values| values.remove(property))
-            .filter(|value| *value != RuntimeValue::Null))
+        Ok(value.filter(|value| *value != RuntimeValue::Null))
     }
 
     pub(super) fn evaluate(
@@ -1030,7 +1085,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             .map(|param| inputs.get(&param.name).cloned())
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| invalid("$input"))?;
-        let mut reads = BTreeMap::new();
+        let mut reads = Vec::with_capacity(rule.reads.len());
         for (path, ty) in &rule.reads {
             let Some(start) = aliases.get(path.alias.as_str()) else {
                 continue;
@@ -1056,11 +1111,11 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 }
                 None => Value::Bool(true),
             };
-            reads.insert(path.clone(), value);
+            reads.push((path, value));
         }
         let settings = super::effects::settings(self.policy, admitted, today)
             .ok_or_else(|| rule_refusal(rule, "core.setting"))?;
-        let validated = ValidatedInputs::new(admitted, params, reads)
+        let validated = ValidatedInputs::from_ordered_reads(admitted, params, reads)
             .and_then(|validated| validated.with_settings(admitted, settings))
             .map_err(|_contract| rule_refusal(rule, "core.contract"))?;
         let report =
@@ -1112,8 +1167,9 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     view: &View<'_, H>,
     writes: &[Rule],
     guards: &[Guard],
-    (governing, compared, (rows, links, traced), delta, bound): Facts<'_>,
+    (governing, compared, snapshot, delta, bound): Facts<'_>,
 ) -> Result<Summaries, Refused<H::Error>> {
+    let rows = &snapshot.0;
     let policy = view.policy;
     let declared: BTreeMap<&str, &MarkingIr> = policy
         .markings
@@ -1203,18 +1259,8 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
             refusals.push(part(rule, std::slice::from_ref(&target), member == "when"));
         }
     }
-    let every = catalog
-        .label(policy.markings.iter().map(|marking| &marking.id))
-        .unwrap_or_default();
     let guard = ValueId::from_raw(0);
-    let from_store = |path: &ReadPath| {
-        let parts = vec![LabelExpr::Static {
-            label: view
-                .path_label(catalog, path)
-                .unwrap_or_else(|| every.clone()),
-        }];
-        occurrences(path, parts, rows, links, traced)
-    };
+    let from_store = |path: &ReadPath| view.stored_label(catalog, path, snapshot);
     let mut implicit: Vec<ImplicitRead> = governing
         .iter()
         .map(|path| {
@@ -1262,6 +1308,18 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         guard,
         label: liveness,
     });
+    let fits = view.fits(types);
+    let has_markings = !policy.markings.is_empty();
+    let rules = decl.writes.iter().zip(writes).filter(|_| has_markings);
+    let told = rules.filter(|(write, rule)| {
+        let object_type = view.types.get(write.binding.as_str());
+        object_type.is_none_or(|held| fits.can_refuse(held, write.property.as_str(), rule))
+    });
+    let told = told.filter_map(|(write, _)| stored.get(&(write.binding.as_str(), &write.property)));
+    implicit.extend(told.flatten().map(|label| ImplicitRead {
+        guard,
+        label: label.clone(),
+    }));
     if let Some(rule) = flagged {
         return Err(typed(
             "ifc.v2.flow",

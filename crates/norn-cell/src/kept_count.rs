@@ -16,7 +16,7 @@ use crate::read::{
     CurrentRecord, HEADER_COLUMNS, HostReader, active_definition_version, marking_header,
 };
 use crate::store::{CommitBatch, FactWriteRow};
-use crate::system::{FACT_VALUES, MARKING_SNAPSHOT, META, VERSIONS};
+use crate::system::{MARKING_SNAPSHOT, META, VERSIONS};
 use crate::write::Writer;
 use crate::{HostStore, MAIN_WORLD, ProofStep};
 use norn_projections::sqlite_ddl::{
@@ -328,10 +328,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 LEFT JOIN "{VERSIONS}" AS v ON v.world = ?1 AND v.root_type = ?2 AND v.id = p.id
                 LEFT JOIN "{MARKING_SNAPSHOT}" AS s ON s.world = ?1
                     AND s.object_type = p.object_type AND s.id = p.id AND s.is_current = 1
-                LEFT JOIN "{FACT_VALUES}" AS fv ON fv.world = ?1 AND fv.root_type = ?2
-                    AND fv.id = p.id AND fv.version = v.version
+                {}
                 ORDER BY p.id"#,
-                HEADER_COLUMNS.join(", ")
+                HEADER_COLUMNS.join(", "),
+                crate::saved_versions::joined(["?1", "?2", "p.id", "v.version"])
             ),
             params![MAIN_WORLD, root, chosen, limit],
         )?;
@@ -854,7 +854,7 @@ impl<E: SqlEngine> HostStore<E> {
         let _now = self.refresh_kept_counts(reader.head_commit_seq()?)?;
         let kept = self.kept_counts.borrow();
         let state = kept.roots.get(root);
-        if state.is_some_and(|state| state.given_up) {
+        if kept.finished && state.is_some_and(|state| state.given_up) {
             return Ok(KeptGroups::NotKept);
         }
         let ready = state

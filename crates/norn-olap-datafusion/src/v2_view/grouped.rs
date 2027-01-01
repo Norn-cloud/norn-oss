@@ -271,6 +271,7 @@ enum Accumulator {
 
 pub struct PagedView<'a> {
     plan: Prepared<'a>,
+    order_keys: Vec<(usize, norn_ir::v2::view::SortDirection)>,
     accumulator: Accumulator,
     clearance: LabelSet,
     declassify: BTreeMap<String, LabelSet>,
@@ -286,8 +287,9 @@ impl<'a> PagedView<'a> {
         limit: Option<u32>,
         retention_limit: usize,
     ) -> Result<Self, ViewError> {
+        let admitted = super::cached_view_plan(view)?;
         let limit = validate_limit(view, limit)?;
-        let accumulator = if super::grouped(view) {
+        let accumulator = if admitted.is_grouped() {
             Accumulator::Grouped(Groups::new(view, retention_limit)?)
         } else {
             Accumulator::Rows {
@@ -296,7 +298,36 @@ impl<'a> PagedView<'a> {
             }
         };
         Ok(Self {
-            plan: Prepared::new(view)?,
+            plan: Prepared::from_parts(view, admitted.read_properties())?,
+            order_keys: admitted.order_keys().to_vec(),
+            accumulator,
+            clearance,
+            declassify,
+            limit,
+            snapshot: None,
+        })
+    }
+
+    pub fn from_admitted(
+        admitted: &'a norn_checker::AdmittedViewPlan,
+        clearance: LabelSet,
+        declassify: BTreeMap<String, LabelSet>,
+        limit: Option<u32>,
+        retention_limit: usize,
+    ) -> Result<Self, ViewError> {
+        let view = admitted.view();
+        let limit = validate_limit(view, limit)?;
+        let accumulator = if admitted.is_grouped() {
+            Accumulator::Grouped(Groups::new(view, retention_limit)?)
+        } else {
+            Accumulator::Rows {
+                best: Vec::new(),
+                bound: retention_limit,
+            }
+        };
+        Ok(Self {
+            plan: Prepared::from_plan(admitted)?,
+            order_keys: admitted.order_keys().to_vec(),
             accumulator,
             clearance,
             declassify,
@@ -333,7 +364,7 @@ impl<'a> PagedView<'a> {
                 for row in &rows {
                     best.push(output(view, &self.plan.computed, row, None, &mut scratch)?);
                 }
-                super::retain_page(view, best, self.limit);
+                super::retain_page(&self.order_keys, best, self.limit);
                 if best.len() > *bound {
                     return Err(ViewError::GroupLimit);
                 }
@@ -350,7 +381,14 @@ impl<'a> PagedView<'a> {
             Accumulator::Grouped(groups) => groups.project(&self.plan)?,
             Accumulator::Rows { best, .. } => best,
         };
-        finish(self.plan.view, rows, self.limit, version, label)
+        finish(
+            self.plan.view,
+            &self.order_keys,
+            rows,
+            self.limit,
+            version,
+            label,
+        )
     }
 }
 

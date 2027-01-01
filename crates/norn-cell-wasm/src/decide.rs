@@ -309,12 +309,27 @@ fn run<H: CellHost + ?Sized>(
     check_v2_commit_with_declassify(&plan, &grants).map_err(stop_refusal)?;
     guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;
     let (preview, after) = project(ctx.defs, action, &rows, write_values)?;
-    check_named((ctx.defs, action), catalog, &after, &rows)?;
+    check_fields((ctx.defs, action), catalog, &after, &rows)?;
     let write_laws = evaluate_write_laws(ctx, &clearance, &after, &rows)?;
     if !write_laws.is_empty() {
         admit_with_laws(&plan, &grants, &write_laws)?;
     }
     check_written(action, catalog, &after, &rows)?;
+    for &binding in after.keys() {
+        let row = rows.get(binding).ok_or_else(internal)?;
+        let live_owned = ctx
+            .host
+            .load_projected(&row.key, &[], 65_536)
+            .map_err(|_error| internal())?
+            .and_then(|bounded| bounded.concrete_type)
+            .is_some_and(|ty| ctx.defs.is_owned_child_type(&ty));
+        if ctx.defs.touches_owned_child_hierarchy(&row.key.object_type) || live_owned {
+            let reason = format!("{} belongs to a protected owned-row transaction", row.key);
+            return Err(Box::new(refuse(
+                DecisionRefusal::<Infallible>::InvalidOutput { reason }.refusal(),
+            )));
+        }
+    }
     check_claims_load(ctx.host, &delta, key_scope)?;
     Ok(mask_preview(action, preview, masked))
 }
@@ -526,7 +541,7 @@ fn evaluate_law(law: &LocalLaw, values: &RuntimeObject) -> Evaluated {
     }
 }
 
-fn check_named(
+fn check_fields(
     (defs, action): (&Definitions, &Action),
     catalog: Option<&TypeCatalog<'_>>,
     after: &BTreeMap<&str, RuntimeObject>,
@@ -550,19 +565,14 @@ fn check_named(
             }
             continue;
         };
-        let lookup = |id: &str| defs.types.get(&(name.clone(), id.to_owned()));
+        let lookup = |id: &str| defs.field_type(name, id);
         if (declared.is_none() && !catalog.contains(name))
-            || !catalog.named_fields_in_range(
-                name,
-                (values, &kept),
-                declared,
-                declared.map(|_| &lookup),
-            )
+            || !catalog.fields_in_range(name, (values, &kept), declared, declared.map(|_| &lookup))
         {
             return Err(Box::new(fail(
                 "core.out_of_range",
                 RefusalCategory::Precondition,
-                "a named property is outside its contract",
+                "a field is outside its stated limits",
             )));
         }
     }

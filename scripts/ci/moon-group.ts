@@ -29,6 +29,7 @@ import {
   writeLine,
   writeStdout,
 } from "./lib/runtime.ts"
+import { CACHE_CREDENTIAL_KEYS } from "./task-env.ts"
 
 export function stripMbxIncompatibleRustflags(flags: string): string {
   const tokens = flags.trim().split(/\s+/).filter(Boolean)
@@ -53,10 +54,7 @@ export function stripMbxIncompatibleRustflags(flags: string): string {
 export function mbxNamespaceForGroup(requestedGroup: string, targets: readonly string[]): string {
   if (
     requestedGroup === "checks-lint" ||
-    requestedGroup === "checks-clippy" ||
-    requestedGroup === "checks-wasm" ||
-    requestedGroup === "checks-runtime" ||
-    requestedGroup === "checks-cell"
+    requestedGroup === "checks-runtime"
   ) {
     return "norn-oss-checks"
   }
@@ -147,10 +145,7 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
     let group = requestedGroup
     if (
       group === "checks-lint" ||
-      group === "checks-clippy" ||
-      group === "checks-wasm" ||
-      group === "checks-runtime" ||
-      group === "checks-cell"
+      group === "checks-runtime"
     ) {
       group = "checks"
     } else if (group === "native-tests") {
@@ -232,6 +227,8 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
         new ScriptError({ message: "NORN_CI_PROFILE must be auto, hosted, warm or local", exitCode: 2 }),
       )
     }
+
+    if (group === "core") for (const key of CACHE_CREDENTIAL_KEYS) delete env[key]
 
     yield* writeLine(
       `CI profile=${profile} group=${group} cpus=${cpus} moon_concurrency=${env.MOON_CONCURRENCY || "auto"} aux_jobs=${env.NORN_CI_AUX_JOBS || "8"}`,
@@ -320,7 +317,7 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
             delete passEnv.NORN_CI_MBX_REPORTS
           }
           const code =
-            (requestedGroup === "checks-lint" || requestedGroup === "checks-clippy") && Boolean(env.GITHUB_ACTIONS)
+            requestedGroup === "checks-lint" && Boolean(env.GITHUB_ACTIONS)
               ? yield* runMoonWithDiagnostics(moonArgs, root, passEnv)
               : yield* runInherit(["moon", "run", ...moonArgs], { cwd: root, env: passEnv })
 

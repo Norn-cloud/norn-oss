@@ -16,7 +16,7 @@ use hegel::generators as gs;
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::object_query::ObjectQueryParams;
-use norn_api::object_routes::get_object_query;
+use norn_api::object_routes::{ObjectAccess, get_object_query};
 use norn_api::objects::NornQueryTotal;
 use norn_api::refusal::Refusal;
 use norn_api::routes::object_counts;
@@ -68,11 +68,15 @@ fn typed(name: &str) -> norn_ir::ObjectTypeDef {
     serde_json::from_value(enc).unwrap()
 }
 
-fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
+fn host(rows: &[(&str, String)], grants: impl Authorizer + 'static) -> DevHost<NativeEngine> {
     revision_host(rows, grants, 0)
 }
 
-fn revision_host(rows: &[(&str, String)], grants: Grants, revisions: u64) -> DevHost<NativeEngine> {
+fn revision_host(
+    rows: &[(&str, String)],
+    grants: impl Authorizer + 'static,
+    revisions: u64,
+) -> DevHost<NativeEngine> {
     let types = [typed(TYPE), typed(OTHER)];
     let model = norn_cell::Model::from_definitions(&types, &[]).unwrap();
     let artifacts: Vec<_> = types
@@ -179,6 +183,58 @@ fn a_count_is_the_lists_total_and_an_unlistable_type_has_none(tc: hegel::TestCas
         }
     }
     assert!(counts.keys().all(|name| name == TYPE || name == OTHER));
+}
+
+struct Everything;
+
+impl Authorizer for Everything {
+    fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn read(&self, _: &ReadRequest<'_>) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn read_is_row_independent(&self, _: &str) -> bool {
+        true
+    }
+}
+
+struct Uniform;
+
+impl ObjectAccess for Uniform {
+    fn access(
+        &self,
+        scope: &norn_api::scope::CellScope,
+        actor: &str,
+        capability: ReadCapability,
+        object_type: &str,
+        row: Option<&norn_cell::ObjectRecord>,
+    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+        Mapping.access(scope, actor, capability, object_type, row)
+    }
+    fn is_row_independent_mapping(&self) -> bool {
+        true
+    }
+}
+
+#[hegel::test(crate::hegel_cases(12))]
+fn a_catalog_count_keeps_its_bound_while_the_records_are_counted(tc: hegel::TestCase) {
+    let (from, to) = tc.draw(gs::sampled_from(vec![(250_usize, 262), (498, 503)]));
+    let rows = tc.draw(crate::ints(from, to));
+    let stored: Vec<_> = (0..rows).map(|row| (TYPE, format!("A-{row:03}"))).collect();
+    let cell = host(&stored, Everything);
+    let scope = query_scope(Some("org_demo"), Some("dev"));
+    let counts = object_counts(&cell, &scope, Some(CALLER), &Uniform, 500);
+    let count = |most: usize| {
+        Some(NornQueryTotal {
+            count: u64::try_from(rows.min(most)).unwrap(),
+            approximate: rows > most || (most == 256 && rows == most),
+        })
+    };
+    assert_eq!(counts.get(TYPE).copied(), count(500));
+    let params = ObjectQueryParams::default();
+    let listed = get_object_query(&cell, &scope, Some(CALLER), TYPE, &params, &Uniform);
+    assert_eq!(listed.unwrap().total, count(256));
 }
 
 #[test]

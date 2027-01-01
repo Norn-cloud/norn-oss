@@ -48,6 +48,7 @@ import {
   stageLean,
   type FetchFn,
 } from "./main-artifacts.ts"
+import { CONTROL_SUITES, CONTROL_SUITE_NAMES } from "./runtime-controls.ts"
 
 const REPO_ROOT = resolve(dirname(new URL(import.meta.url).pathname), "../..")
 const REPO = "norn-org/norn"
@@ -103,10 +104,10 @@ const ALLOWED_EXTERNAL_TEST_INCLUDES: readonly string[] = [
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay.rs -> crates/norn-kernel/src/action_commit/v2_replay_core.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay.rs -> crates/norn-kernel/src/action_commit/v2_witness.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/preflight.rs -> crates/norn-cell-wasm/src/decide.rs",
+  "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/preflight.rs -> crates/norn-kernel/src/action_commit/resolve.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/publication.rs -> crates/norn-cell/src/host.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/publication.rs -> crates/norn-kernel/src/action_commit/v2_commit.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/publication.rs -> crates/norn-kernel/src/action_commit/v2_exec.rs",
-  "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/resolver.rs -> crates/norn-kernel/src/action_commit/resolve.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/sources.rs -> crates/norn-cell/src/host.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/sources.rs -> crates/norn-cell/src/read/objects.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/sources.rs -> crates/norn-kernel/src/action_commit/v2_publication.rs",
@@ -2234,15 +2235,15 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             }
           }
 
-          assert.ok(mainArtifactsSteps >= 9, `expected at least 9 main-artifacts.ts steps, found ${mainArtifactsSteps}`)
+          assert.ok(mainArtifactsSteps >= 14, `expected at least 14 main-artifacts.ts steps, found ${mainArtifactsSteps}`)
 
-          const verusSteps = ci.jobs.verus?.steps ?? []
+          const verusSteps = ci.jobs.proofs?.steps ?? []
           assert.equal(
             verusSteps.some(
               step => typeof step.run === "string" && step.run.includes("main-artifacts.ts fetch") && step.run.includes("--kind controls"),
             ),
             true,
-            "ci.yml:verus must fetch controls verdicts via main-artifacts.ts --kind controls",
+            "ci.yml:proofs must fetch controls verdicts via main-artifacts.ts --kind controls",
           )
           assert.equal(
             verusSteps.some(
@@ -2252,7 +2253,7 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
                 step.run.includes("--kind controls"),
             ),
             true,
-            "ci.yml:verus must prune controls verdicts via main-artifacts.ts prune-verdicts --kind controls",
+            "ci.yml:proofs must prune controls verdicts via main-artifacts.ts prune-verdicts --kind controls",
           )
           assert.equal(
             verusSteps.some(
@@ -2263,7 +2264,7 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
                   "proof-verdicts-controls-${{ github.run_attempt }}",
             ),
             true,
-            "ci.yml:verus must upload proof-verdicts-controls-${{ github.run_attempt }}",
+            "ci.yml:proofs must upload proof-verdicts-controls-${{ github.run_attempt }}",
           )
           assert.equal(
             ciRaw.includes("norn-proofs-controls-"),
@@ -2274,9 +2275,32 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
           const ciCheckout = (ci.jobs.ci?.steps ?? []).find(
             step => typeof step.uses === "string" && step.uses.startsWith("actions/checkout@"),
           )
-          const sparse = String(((ciCheckout?.with ?? {}) as Record<string, unknown>)["sparse-checkout"] ?? "")
-          assert.ok(sparse.includes("scripts/ci"), "ci job sparse-checkout must include scripts/ci")
-          assert.ok(sparse.includes("tools/norn-ts"), "ci job sparse-checkout must include tools/norn-ts")
+          assert.deepEqual(ciCheckout?.with, { "persist-credentials": false }, "ci job must check out every test it accounts for")
+          const reportStep = (ci.jobs.ci?.steps ?? []).find(step => step.run === 'bun scripts/ci/test-report.ts "$RUNNER_TEMP/tests"')
+          assert.ok(reportStep, "ci job must fail when a selected test did not run")
+          assert.equal(reportStep["continue-on-error"], undefined)
+          assert.equal(
+            reportStep.if,
+            "${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
+          )
+
+          const controlSteps = ci.jobs.runtime_controls?.steps ?? []
+          const reuseControls = controlSteps.find(step => String(step.run ?? "").includes("--kind runtime-controls"))
+          assert.equal(reuseControls?.if, "${{ github.event_name == 'pull_request' }}", "only pull requests may reuse runtime controls")
+          const selectControls = controlSteps.find(step => step.id === "suites")
+          assert.equal(reuseControls?.id, "reuse")
+          assert.deepEqual(selectControls?.env, { REUSED: "${{ steps.reuse.outputs.hit }}" })
+          assert(String(selectControls?.run).includes('[[ $REUSED == true ]] || rm -rf -- "$RUNNER_TEMP/control-reports"\n'))
+          assert.equal(controlSteps.some(step => String(step.uses ?? "").startsWith("actions/cache")), false)
+          const stageSteps = controlSteps.filter(step => JSON.stringify(step).includes("proof-verdicts-runtime-controls"))
+          assert.equal(stageSteps.length, 2)
+          for (const step of stageSteps) {
+            assert.equal(step.if, "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}")
+          }
+          const countStep = controlSteps.find(step => step.name === "Require every planted fault")
+          assert.ok(countStep)
+          assert.equal(countStep.if, undefined)
+          assert.equal(String(countStep.run).match(/jq -e/g)?.length, 5)
 
           const testNeeds = ci.jobs.test?.needs
           const needsList = Array.isArray(testNeeds) ? testNeeds : typeof testNeeds === "string" ? [testNeeds] : []
@@ -2322,9 +2346,9 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             `ci.yml must not define top-level defaults under ${GATE_KEY_VERSION} lock; bump GATE_KEY_VERSION and update this test`,
           )
 
-          const gateJob = ci.jobs.gate
-          assert.ok(gateJob, "ci.yml must define jobs.gate")
-          assert.equal(gateJob.name, "gate build")
+          const gateJob = ci.jobs.plan
+          assert.ok(gateJob, "ci.yml must define jobs.plan")
+          assert.equal(gateJob.name, "plan")
           assert.equal(gateJob["runs-on"], "ubuntu-24.04")
           assert.equal(
             gateJob.defaults,
@@ -2337,6 +2361,7 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
               RUSTUP_TOOLCHAIN: "1.100.0",
               CARGO_INCREMENTAL: "0",
               CARGO_TERM_COLOR: "never",
+              NORN_CI_SCOPE: "${{ github.event_name == 'pull_request' && 'affected' || 'full' }}",
             },
             `gate build job env drifted from ${GATE_KEY_VERSION} lock; bump GATE_KEY_VERSION and update this test`,
           )
@@ -2620,6 +2645,84 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
       ),
     ))
 
+  test("fetchFromMain --kind runtime-controls reuses matching suites on pull requests only", () =>
+    Effect.runPromise(
+      withTempDir("norn-controls-fetch-", dir =>
+        Effect.gen(function* () {
+          const inputsDir = join(dir, "inputs")
+          mkdirSync(inputsDir)
+          const suites: Record<string, unknown> = {}
+          const files = CONTROL_SUITE_NAMES.map(suite => {
+            const { report, section } = CONTROL_SUITES[suite]
+            const path = suite === "match-runtime" ? "crates/norn-match/src/lib.rs" : "crates/norn-cell/src/lib.rs"
+            const key = suite === "batch-runtime" ? KEY_B : KEY_A
+            writeFileSync(join(inputsDir, `${suite}.json`), JSON.stringify({
+              schema: 1, suite, key, files: { "crates/norn-checker/src/proof_policy.json": KEY_B, [path]: KEY_A },
+            }))
+            const data = new TextEncoder().encode(JSON.stringify({
+              scope: "sampled",
+              policy_sha256: KEY_B,
+              [section]: {
+                inputs: { [suite === "match-runtime" ? "lib.rs" : path]: KEY_A },
+                rejected_mutants: { planted: {} },
+              },
+            }))
+            suites[suite] = { key: KEY_A, sha256: sha256(data) }
+            return { name: report, data }
+          })
+          const zip = buildZip([{ name: "manifest.json", data: JSON.stringify({ schema: 1, suites }) }, ...files])
+          const art = makeArtifact(zip, { id: 951, name: "proof-verdicts-runtime-controls-1" })
+          const blobUrl = "https://blob.example.test/controls.zip"
+          const attempt = (name: string, change: Record<string, unknown> = {}, digest?: string) =>
+            Effect.gen(function* () {
+              const listed = digest === undefined ? art : { ...art, digest }
+              const { fetchFn, requests } = createMockFetch({
+                runs: [makeRun({ id: 500 })],
+                artifactsByRun: { 500: { artifacts: [listed] } },
+                redirects: { [String(art.archive_download_url)]: { status: 302, location: blobUrl } },
+                blobs: { [blobUrl]: zip },
+              })
+              const dest = join(dir, name)
+              const result = yield* fetchFromMain({
+                kind: "runtime-controls",
+                repo: REPO,
+                event: "pull_request",
+                ref: "refs/pull/9/merge",
+                headSha: HEAD_SHA,
+                baseSha: BASE_SHA,
+                headRepo: REPO,
+                controlInputs: inputsDir,
+                dest,
+                token: "tok",
+                fetchFn,
+                log: () => {},
+                ...change,
+              })
+              return { result, requests: requests.length, reports: existsSync(dest) ? readdirSync(dest).sort() : [] }
+            })
+
+          const reused = yield* attempt("reused")
+          assert.equal(reused.result.hit, true)
+          assert.deepEqual(
+            reused.reports,
+            CONTROL_SUITE_NAMES.filter(suite => suite !== "batch-runtime").map(suite => CONTROL_SUITES[suite].report as string).sort(),
+          )
+          for (const [name, change] of [
+            ["main", { event: "push", ref: "refs/heads/main" }],
+            ["staging", { event: "push", ref: "refs/heads/staging" }],
+            ["dispatch", { event: "workflow_dispatch", ref: "refs/heads/main" }],
+            ["fork", { headRepo: "someone/norn" }],
+            ["no-inputs", { controlInputs: undefined }],
+          ] as const) {
+            const cold = yield* attempt(name, change)
+            assert.deepEqual([cold.result.hit, cold.requests, cold.reports], [false, 0, []], name)
+          }
+          const swapped = yield* attempt("swapped", {}, `sha256:${KEY_B}`)
+          assert.deepEqual([swapped.result.hit, swapped.reports], [false, []])
+        }),
+      ),
+    ))
+
   test("locks ci.yml lean build command and env to LEAN_KEY_VERSION", () =>
     Effect.runPromise(
       checkProperty("lean-build-command-key-version-lock", [1], () =>
@@ -2651,17 +2754,20 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
           assert.equal(ci.env, undefined)
           assert.equal(ci.defaults, undefined)
 
-          const leanJob = ci.jobs.lean
-          assert.ok(leanJob, "ci.yml must define jobs.lean")
-          assert.equal(leanJob.name, "lean")
+          const leanJob = ci.jobs.proofs
+          assert.ok(leanJob, "ci.yml must define jobs.proofs")
+          assert.equal(leanJob.name, "proofs")
           assert.equal(leanJob["runs-on"], "ubuntu-24.04")
           assert.equal(leanJob.defaults, undefined)
           assert.deepEqual(leanJob.permissions, { contents: "read", actions: "read" })
           assert.deepEqual(leanJob.env, {
             LEAN_VERSION: "4.34.1",
             LEAN_DIGEST: "47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4",
+            RUSTUP_TOOLCHAIN: "1.100.0-x86_64-unknown-linux-gnu",
+            NORN_CI_BASE: "${{ needs.plan.outputs.base_sha }}",
+            VERUS_USE_RUSTUP: "1",
           })
-          assert.equal(leanJob.outputs?.outcome, "${{ steps.digests.outputs.outcome }}")
+          assert.equal(leanJob.outputs?.lean_outcome, "${{ steps.lean-digests.outputs.outcome }}")
 
           const steps = leanJob.steps ?? []
           const keyStep = steps.find(step => step.id === "lean-key")
@@ -2694,7 +2800,7 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             true,
           )
 
-          const digestsStep = steps.find(step => step.id === "digests")
+          const digestsStep = steps.find(step => step.id === "lean-digests")
           assert.ok(digestsStep, "lean job must define digests step")
           assert.deepEqual(digestsStep.env, {
             REUSE_HIT: "${{ steps.reuse-lean.outputs.hit }}",
@@ -2709,7 +2815,6 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             'if [[ "$REUSE_HIT" == "true" ]]; then',
             "outcome=cached",
             "fi",
-            'echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"',
             'echo "report=$(sha256sum "$RUNNER_TEMP/lean.json" | cut -d \' \' -f1)" >> "$GITHUB_OUTPUT"',
             'echo "outcome=$outcome" >> "$GITHUB_OUTPUT"',
           ])
@@ -2719,8 +2824,12 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             s => typeof s.run === "string" && s.run.includes("verification/engine/report.py"),
           )
           assert.ok(reportStep, "assurance job must invoke verification/engine/report.py")
-          assert.equal((reportStep.env as Record<string, unknown> | undefined)?.LEAN_OUTCOME, "${{ needs.lean.outputs.outcome }}")
-          assert.equal(String(reportStep.run ?? "").includes('"$LEAN_OUTCOME"'), true)
+          assert.equal((reportStep.env as Record<string, unknown> | undefined)?.LEAN_OUTCOME, "${{ needs.proofs.outputs.lean_outcome }}")
+          assert.equal(String(reportStep.run ?? "").includes('"$LEAN_OUTCOME" "$RUNTIME_OUTCOMES" >'), true)
+          assert.equal(
+            (reportStep.env as Record<string, unknown> | undefined)?.RUNTIME_OUTCOMES,
+            "${{ needs.runtime_controls.outputs.outcomes }}",
+          )
         }),
       ),
     ))

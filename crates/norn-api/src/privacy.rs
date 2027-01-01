@@ -489,10 +489,8 @@ pub fn reveal<E: SqlEngine>(
     access: &dyn crate::object_routes::ObjectAccess,
 ) -> Result<NornRevealed, Refusal> {
     let key = request.idempotency_key.as_str();
-    if key.is_empty() || key.len() > 128 {
-        return Err(Refusal::invalid("idempotencyKey must be 1..=128 bytes"));
-    }
-    let purpose = request.purpose.clone().unwrap_or_default();
+    accept_key(key)?;
+    let purpose = norn_ir::canonical::nfc(request.purpose.as_deref().unwrap_or_default());
     if purpose.chars().count() > MAX_PURPOSE_CHARS || purpose.chars().any(char::is_control) {
         return Err(Refusal::invalid(format!(
             "purpose must be at most {MAX_PURPOSE_CHARS} characters without control characters"
@@ -640,6 +638,15 @@ pub(crate) fn recorded(outcome: CommitOutcome) -> Result<Receipt, Refusal> {
         CommitOutcome::Committed(receipt) => Ok(receipt),
         CommitOutcome::Replayed(_) => Err(Refusal::host("the reveal was not recorded")),
     }
+}
+
+pub(crate) fn accept_key(key: &str) -> Result<(), Refusal> {
+    if key.is_empty() || key.len() > 128 || norn_ir::canonical::nfc(key) != key {
+        return Err(Refusal::invalid(
+            "idempotencyKey must be 1..=128 bytes in Unicode Normalization Form C",
+        ));
+    }
+    Ok(())
 }
 
 fn saved_reveal<E: SqlEngine>(

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
+use norn_checker::entity_instance::{InstanceError, holds_json};
 use norn_checker::entity_model::{EntityContext, EntityModel};
 use norn_checker::property_codec::{self, PropertyCodecError};
 use norn_checker::{
@@ -63,6 +64,7 @@ pub struct DefinitionWork {
 struct EffectiveModel {
     links: BTreeMap<ObjectTypeName, Vec<norn_checker::EffectiveLink>>,
     object_types: BTreeMap<ObjectTypeName, EffectiveObjectType>,
+    within: BTreeMap<String, Vec<ObjectTypeName>>,
 }
 
 impl<'a> TypeCatalog<'a> {
@@ -163,6 +165,12 @@ impl<'a> TypeCatalog<'a> {
         self.effective_model().ok()?.object_types.get(object_type)
     }
 
+    pub(crate) fn types_within(&self, name: &ObjectTypeName) -> Option<Vec<&EffectiveObjectType>> {
+        let model = self.effective_model().ok()?;
+        let within = model.within.get(name.as_str())?.iter();
+        within.map(|held| model.object_types.get(held)).collect()
+    }
+
     pub(crate) fn stored_inputs(
         &self,
         object_type: &ObjectTypeName,
@@ -229,6 +237,13 @@ impl<'a> TypeCatalog<'a> {
         };
         let mut effective_model = EffectiveModel::default();
         for (_, (object_type, links)) in effective_object_types(&model, &context)? {
+            for owner in object_type.owners() {
+                let within = effective_model.within.entry(owner.to_owned());
+                let within = within.or_default();
+                if within.last() != Some(&object_type.name) {
+                    within.push(object_type.name.clone());
+                }
+            }
             effective_model
                 .links
                 .insert(object_type.name.clone(), links);
@@ -357,7 +372,7 @@ impl<'a> TypeCatalog<'a> {
     }
 
     #[must_use]
-    pub fn named_fields_in_range<'t>(
+    pub fn fields_in_range<'t>(
         &self,
         object_type: &ObjectTypeName,
         (submitted, kept): (&JsonObject, &dyn Fn(&str) -> bool),
@@ -383,9 +398,6 @@ impl<'a> TypeCatalog<'a> {
                 return false;
             }
         }
-        if object.referenced_property_types.is_empty() {
-            return true;
-        }
         let value_limits = norn_ir::ResourceLimitProfile::norn_limits_v1().value_limits();
         object
             .properties
@@ -393,18 +405,24 @@ impl<'a> TypeCatalog<'a> {
             .filter(|field| !field.is_computed() && !kept(field.id.as_str()))
             .all(|field| {
                 let id = field.id.as_str();
+                let is_named = field.named_type.is_some();
                 let Ok(value) = effective_value(field, submitted.get(id), &value_limits) else {
                     return false;
                 };
-                field.named_type.is_none()
-                    || field.check_runtime_value(&value).is_ok()
-                        && refinement.is_none_or(|lookup| {
-                            lookup(id).is_some_and(|ty| {
-                                norn_core::persisted::core(ty, &value).is_some_and(|v| {
-                                    norn_core::Abs::of(ty).is_ok_and(|bounds| bounds.contains(&v))
-                                })
-                            })
+                if !is_named && value.is_null() {
+                    return true;
+                }
+                let is_within = match field.check_runtime_value(&value) {
+                    Ok(()) => true,
+                    Err(InstanceError::Unsupported(_)) => !is_named,
+                    Err(_) => false,
+                };
+                is_within
+                    && refinement.is_none_or(|lookup| {
+                        lookup(id).map_or(!is_named, |ty| {
+                            !is_named && holds_json(ty) || fits_form(ty, &value)
                         })
+                    })
             })
     }
 
@@ -889,6 +907,11 @@ fn effective_property_kind(property: &EffectiveProperty) -> PropertyKind {
         EffectiveKind::Base(property_type) => property_type.kind(),
         EffectiveKind::Registry(_) | EffectiveKind::Unresolved => PropertyKind::Ref,
     }
+}
+
+fn fits_form(form: &norn_ir::v2::ty::CoreType, value: &RuntimeValue) -> bool {
+    norn_core::persisted::core(form, value)
+        .is_some_and(|value| norn_core::Abs::of(form).is_ok_and(|bounds| bounds.contains(&value)))
 }
 
 fn effective_value(

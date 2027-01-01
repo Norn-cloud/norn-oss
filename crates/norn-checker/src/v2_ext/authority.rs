@@ -1,6 +1,7 @@
 use norn_ir::v2::claims::{ActionContractV2, BindingMode};
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::decision::AUTHORITY_CAPABILITY;
+use norn_ir::v2::label::{ConfidentialOutcome, ConfidentialOutcomeParse};
 use serde_json::{Value, json};
 
 use super::confidential_outcome::has_naming_series;
@@ -31,10 +32,14 @@ pub(super) fn check(world: &World, action: &Value) -> Result<(), String> {
             "authority {name} is not a consumed or pinned binding"
         ));
     }
-    for clause in ["review", "confidentialOutcome"] {
-        if action.get(clause).is_some() {
-            return Err(format!("authority excludes {clause}"));
-        }
+    if action.get("review").is_some() {
+        return Err("authority excludes review".into());
+    }
+    if !matches!(
+        ConfidentialOutcome::parse_serde_value(action.get("confidentialOutcome")),
+        ConfidentialOutcomeParse::Absent
+    ) {
+        return Err("authority excludes confidentialOutcome".into());
     }
     if contract.bindings.iter().any(|binding| {
         binding.mode == BindingMode::Produce

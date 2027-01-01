@@ -4,6 +4,7 @@
     clippy::duplicate_mod,
     reason = "each suite keeps the visibility and the shared helpers it had as its own test binary"
 )]
+mod admitted_world;
 mod carried_markings;
 #[path = "support/checker_fixture.rs"]
 mod checker_fixture;
@@ -30,3 +31,4 @@ mod sod_typed_paths;
 mod v2_extension;
 mod value_flows;
 mod weighted_goal;
+mod written_values;

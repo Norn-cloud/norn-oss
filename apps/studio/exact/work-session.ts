@@ -8,6 +8,7 @@ import { recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 import { scopedPath } from "./installed.ts"
+import { clearLabelCatalogCache } from "./labels.ts"
 import { hideReports } from "./shown-reports.ts"
 import { AccessEnded, businessDay, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
@@ -182,7 +183,7 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
     }
     if (data.next === null) {
       if (approximate ? seen.size < count : seen.size !== count) throw Error("Incomplete record page")
-      return { rows, incomplete: incomplete || approximate, approximate }
+      return { rows, incomplete, approximate }
     }
     if (timeline !== undefined) return {rows,incomplete:true,approximate}
     after = text(data.next)
@@ -198,6 +199,7 @@ let disclosureEpoch = 0
 export function hideProtected() {
   disclosureEpoch++
   revealed.clear()
+  clearLabelCatalogCache()
   hideReports()
 }
 

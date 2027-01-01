@@ -5,7 +5,6 @@ use super::{HostStore, MAIN_WORLD};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::read::ObjectRecord;
-use crate::system::FACT_VALUES;
 
 const MOST_BYTES: usize = 32 * 1_024 * 1_024;
 const A_RECORD: usize = 1_024;
@@ -107,9 +106,11 @@ impl<E: SqlEngine> HostStore<E> {
         }
         self.conn.read_snapshot(|| {
             let object_type = held.object_type.clone();
-            let root =
-                crate::history_selection::storage_root(&object_type, self.model.chain(&object_type)?)
-                    .ok_or_else(|| CellError::UnknownObjectType(object_type.clone()))?;
+            let root = crate::history_selection::storage_root(
+                &object_type,
+                self.model.chain(&object_type)?,
+            )
+            .ok_or_else(|| CellError::UnknownObjectType(object_type.clone()))?;
             let now = ReadAt::now(&self.conn)?;
             let since = match held.read_at.take() {
                 Some(before) if held.model == self.model.model_hash() => {
@@ -119,10 +120,7 @@ impl<E: SqlEngine> HostStore<E> {
             };
             let changed = if let Some(since) = since {
                 self.conn.query(
-                    &format!(
-                        r#"SELECT DISTINCT "id" FROM "{FACT_VALUES}" INDEXED BY "{FACT_VALUES}/root_frontier" WHERE "world"=?1 AND "root_type"=?2 AND "commit_seq">?3 LIMIT {}"#,
-                        held.most_changed.saturating_add(1)
-                    ),
+                    &crate::saved_versions::changed_since(held.most_changed.saturating_add(1)),
                     params![MAIN_WORLD, root, since],
                 )?
             } else {
@@ -142,8 +140,12 @@ impl<E: SqlEngine> HostStore<E> {
                 }
             }
             if !held.all && limit > 0 {
-                let ids =
-                    reader.type_ids_after(MAIN_WORLD, &object_type, held.after.as_deref(), limit)?;
+                let ids = reader.type_ids_after(
+                    MAIN_WORLD,
+                    &object_type,
+                    held.after.as_deref(),
+                    limit,
+                )?;
                 held.all = ids.len() < limit;
                 for id in ids {
                     let record = reader.object(MAIN_WORLD, &object_type, &id)?;
@@ -158,7 +160,11 @@ impl<E: SqlEngine> HostStore<E> {
             }
             held.read_at = Some(now);
             self.model.model_hash().clone_into(&mut held.model);
-            Ok(if held.all { HeldSoFar::All } else { HeldSoFar::Some })
+            Ok(if held.all {
+                HeldSoFar::All
+            } else {
+                HeldSoFar::Some
+            })
         })
     }
 }

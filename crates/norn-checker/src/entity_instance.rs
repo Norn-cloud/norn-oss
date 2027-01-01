@@ -30,6 +30,8 @@ pub use types::{
     ComputedInputs, EffectiveKind, EffectiveLifecycle, InstanceError, InvariantPresence,
     LinkPresence, PostCreateMutability, PropertyKind, Unsupported, WriteAuthority,
 };
+mod written;
+pub use written::{WrittenValue, can_refuse, holds_json};
 
 #[derive(Debug, Clone)]
 pub struct EffectiveObjectType {
@@ -1583,6 +1585,11 @@ impl EffectiveCatalog {
         self.by_name
             .get(object_type)
             .and_then(|artifact_id| self.object_type(artifact_id))
+    }
+
+    #[must_use]
+    pub fn knows_type(&self, name: &str) -> bool {
+        self.by_name.contains_key(name) || self.interface_names.contains(name)
     }
 
     #[must_use]

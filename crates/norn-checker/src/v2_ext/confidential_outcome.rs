@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::MarkingId;
 use norn_ir::v2::core::ReadPath;
-use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
+use norn_ir::v2::label::{
+    ConfidentialOutcome, ConfidentialOutcomeParse, IntegrityLevel, LabelExpr, LabelSet,
+};
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use serde_json::Value;
 
 use super::flow_text::{blame, release};
-use super::{Program, SLOT, Sink, Site, World, array, at, codes, strings};
+use super::{Program, SLOT, Sink, Site, World, array, at, codes};
 
 #[derive(Default)]
 pub(super) struct ActionIfc {
@@ -92,43 +93,17 @@ pub(super) fn resolve(
     action_id: &str,
     action: &Value,
 ) -> Result<Option<LabelSet>, ()> {
-    let Some(raw) = action.get("confidentialOutcome") else {
-        return Ok(None);
-    };
-    if raw.is_null() {
-        return Ok(None);
-    }
     let pointer = format!("{SLOT}/action/confidentialOutcome");
-    let Some(items) = raw.as_array() else {
-        site.push(
-            codes::IFC_FLOW,
-            &pointer,
-            format!("{action_id}: confidentialOutcome must be an array of marking ids"),
-        );
-        return Err(());
+    let outcome = match ConfidentialOutcome::parse_serde_value(action.get("confidentialOutcome")) {
+        ConfidentialOutcomeParse::Absent => return Ok(None),
+        ConfidentialOutcomeParse::Invalid(reason) => {
+            site.push(codes::IFC_FLOW, &pointer, format!("{action_id}: {reason}"));
+            return Err(());
+        }
+        ConfidentialOutcomeParse::Valid(outcome) => outcome,
     };
-    if items.is_empty() {
-        site.push(
-            codes::IFC_FLOW,
-            &pointer,
-            format!(
-                "{action_id}: confidentialOutcome must carry at least one non-public marking; omit it for a public outcome"
-            ),
-        );
-        return Err(());
-    }
-    if items
-        .iter()
-        .any(|item| item.as_str().is_none_or(|id| id.trim().is_empty()))
-    {
-        site.push(
-            codes::IFC_FLOW,
-            &pointer,
-            format!("{action_id}: confidentialOutcome entries must be non-empty marking ids"),
-        );
-        return Err(());
-    }
-    let label = match world.marked(&strings(raw).into_iter().map(MarkingId).collect()) {
+    let ids: BTreeSet<_> = outcome.markings().iter().cloned().collect();
+    let label = match world.marked(&ids) {
         Ok(label) => label,
         Err(reason) => {
             site.push(
@@ -428,7 +403,7 @@ fn check_comparisons(
     }
 }
 
-fn is_lifecycle_property(world: &World, object_type: &str, property: &str) -> bool {
+pub(super) fn is_lifecycle_property(world: &World, object_type: &str, property: &str) -> bool {
     let Some(object) = world.objects.get(object_type) else {
         return false;
     };

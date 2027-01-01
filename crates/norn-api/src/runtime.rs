@@ -3,6 +3,8 @@ mod activity;
 mod changes;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
+#[cfg(all(test, feature = "native"))]
+mod set_limit;
 mod shown;
 mod startup;
 pub mod timers;
@@ -190,6 +192,7 @@ fn decode_base_artifacts(
 
 fn kernel_refusal_to_refusal(refusal: KernelRefusal) -> Refusal {
     match refusal {
+        KernelRefusal::TooLarge(limit) => crate::cell_definitions::set_too_large(limit),
         KernelRefusal::Refused(findings) => {
             let mut out = Refusal::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -221,23 +224,19 @@ fn kernel_refusal_to_refusal(refusal: KernelRefusal) -> Refusal {
 }
 
 fn provision_fresh_store<E: SqlEngine>(
+    turn: &Turn<'_>,
     engine: E,
     seal: Option<&PackSeal>,
     scope: &CellScope,
     (base, app): (&[ArtifactEnvelope], &[Box<RawValue>]),
     clock_ms: u64,
 ) -> Result<HostStore<E>, Refusal> {
-    let (model, input) = prepare_base(
-        &ChangeLock::default().whenever_free(),
-        seal,
-        scope,
-        base,
-        clock_ms,
-    )?;
+    let (model, input) = prepare_base(turn, seal, scope, base, clock_ms)?;
     if !app.is_empty()
         && let Ok(app) = decode_base_artifacts(app)
     {
         norn_cell::store::readable_dates(&[base, &app].concat()).map_err(Refusal::from_compute)?;
+        kernel_set::fits_with_base(turn, base, &app).map_err(kernel_refusal_to_refusal)?;
     }
     HostStore::provision_definitions(engine, model, &input, &scope.key())
         .map_err(crate::provision::provisioning_refusal)
@@ -316,6 +315,7 @@ fn require_ordinary_cell<E: SqlEngine>(engine: &E) -> Result<(), Refusal> {
 }
 
 fn open_or_provision_store<E: SqlEngine>(
+    turn: &Turn<'_>,
     engine: E,
     seal: Option<&PackSeal>,
     scope: &CellScope,
@@ -355,7 +355,7 @@ fn open_or_provision_store<E: SqlEngine>(
         let pack = global_pack_registry().get_or_compile(model, &active, &retained);
         return Ok((store, Some(pack)));
     }
-    let store = provision_fresh_store(engine, seal, scope, definitions, clock_ms)?;
+    let store = provision_fresh_store(turn, engine, seal, scope, definitions, clock_ms)?;
     let pack = intern_active_pack(&store, None);
     Ok((store, pack))
 }
@@ -400,7 +400,19 @@ impl<E: SqlEngine> CellRuntime<E> {
         packs: &LocalCellPacks<'_>,
         seal: Option<PackSeal>,
     ) -> Result<Self, Refusal> {
-        let runtime = Self::open_base(engine, scope, clock_ms, packs, seal)?;
+        let changes = ChangeLock::default();
+        Self::open_with(changes, engine, scope, clock_ms, packs, seal)
+    }
+
+    fn open_with(
+        changes: ChangeLock,
+        engine: E,
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+        seal: Option<PackSeal>,
+    ) -> Result<Self, Refusal> {
+        let runtime = Self::open_base(changes, engine, scope, clock_ms, packs, seal)?;
         runtime.initialize_cell()?;
         runtime.apply_startup_pack(packs.app_artifacts)
     }
@@ -413,6 +425,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     fn open_base(
+        changes: ChangeLock,
         engine: E,
         scope: CellScope,
         clock_ms: u64,
@@ -422,9 +435,17 @@ impl<E: SqlEngine> CellRuntime<E> {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
         let base = decode_base_artifacts(packs.base_artifacts)?;
         let definitions = (base.as_slice(), packs.app_artifacts);
-        let (store, compiled_pack) =
-            open_or_provision_store(engine, seal.as_ref(), &scope, definitions, clock_ms)?;
-        Self::from_base_store(store, compiled_pack, scope, clock_ms, seal)
+        let (store, compiled_pack) = open_or_provision_store(
+            &changes.whenever_free(),
+            engine,
+            seal.as_ref(),
+            &scope,
+            definitions,
+            clock_ms,
+        )?;
+        let mut runtime = Self::from_base_store(store, compiled_pack, scope, clock_ms, seal)?;
+        runtime.changes = changes;
+        Ok(runtime)
     }
 
     fn from_base_store(
@@ -606,9 +627,11 @@ impl<E: SqlEngine> CellRuntime<E> {
     pub fn prove_next_records(
         &self,
         waited: std::time::Duration,
+        now_ms: u64,
     ) -> Result<norn_cell::ProofStep, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        self.host.prove_next_records(waited, self.clock_ms())
+        self.host
+            .prove_next_records(waited, self.clock_ms().max(now_ms))
     }
 
     pub fn shrink_memory(&self) {

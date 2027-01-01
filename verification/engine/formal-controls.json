@@ -1043,6 +1043,166 @@
       "after": "false"
     },
     {
+      "name": "equate-null-and-redacted-mask-strength",
+      "law": "information-flow",
+      "module": "crates/norn-ir/src/marking_core.rs",
+      "function": "mask_strength",
+      "before": "MaskPolicyCore::Null => 4,",
+      "after": "MaskPolicyCore::Null => 3,"
+    },
+    {
+      "name": "invert-last-n-weakening",
+      "law": "information-flow",
+      "module": "crates/norn-ir/src/marking_core.rs",
+      "function": "mask_weakened_by",
+      "before": "new_count > old_count",
+      "after": "new_count < old_count"
+    },
+    {
+      "name": "invert-mask-join-strength",
+      "law": "information-flow",
+      "module": "crates/norn-ir/src/marking_core.rs",
+      "function": "join_strongest",
+      "before": "if mask_weakened_by(second, first)",
+      "after": "if mask_weakened_by(first, second)"
+    },
+    {
+      "name": "drop-unresolved-view-order-key",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/admitted_world_core.rs",
+      "function": "plan_order_keys",
+      "before": "let pos = find_u64(select_ids, col)?;",
+      "after": "let Some(pos) = find_u64(select_ids, col) else { return Some(out); };"
+    },
+    {
+      "name": "allow-ungrouped-view-read",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/admitted_world_core.rs",
+      "function": "validate_grouped_reads",
+      "before": "if !contains_u64(group_keys, col) {\n            return false;\n        }",
+      "after": "if !contains_u64(group_keys, col) {\n            return true;\n        }"
+    },
+    {
+      "name": "skip-interface-effective-markings",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/admitted_world_core.rs",
+      "function": "effective_marking_closure",
+      "before": "extend_unique(&mut out, iface);",
+      "after": "extend_unique(&mut out, &[]);"
+    },
+    {
+      "name": "skip-nonzero-view-hop-check",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/admitted_world_core.rs",
+      "function": "validate_zero_hops",
+      "before": "if hops != 0 {\n            return false;\n        }",
+      "after": "if hops != 0 {\n            return true;\n        }"
+    },
+    {
+      "name": "skip-owned-parent-delete-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_fact",
+      "before": "|| (matches!(write.mutation, FactMutationKind::Delete) && touches_parent)",
+      "after": "|| false"
+    },
+    {
+      "name": "skip-owned-child-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_fact",
+      "before": "touches_meta\n        || touches_child",
+      "after": "touches_meta\n        || false"
+    },
+    {
+      "name": "skip-owned-meta-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_fact",
+      "before": "touches_meta\n        || touches_child",
+      "after": "false\n        || touches_child"
+    },
+    {
+      "name": "exempt-naming-counter-delete",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_fact",
+      "before": "if matches!(write.mutation, FactMutationKind::Put)\n        && write.declared_type == catalog.naming_counter_type",
+      "after": "if write.declared_type == catalog.naming_counter_type"
+    },
+    {
+      "name": "skip-owning-link-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_endpoint",
+      "before": "is_child || is_owning",
+      "after": "is_child"
+    },
+    {
+      "name": "skip-child-endpoint-link-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_endpoint",
+      "before": "is_child || is_owning",
+      "after": "is_owning"
+    },
+    {
+      "name": "admit-unapproved-owned-fact-write",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "check_fact_writes_ownership",
+      "before": "if protected && !approved {\n                return Some(i);\n            }",
+      "after": "if protected && !approved {\n                return None;\n            }"
+    },
+    {
+      "name": "admit-unapproved-owned-link-write",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "check_link_writes_ownership",
+      "before": "if protected && !approved {\n                    return Some(ep.link_index);\n                }",
+      "after": "if protected && !approved {\n                    return None;\n                }"
+    },
+    {
+      "name": "admit-omitted-staged-write",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "check_all_staged_present",
+      "before": "Some(&staged_id) if staged_id == 0_u64 || !contains_u64(present_ids, staged_id) => {\n                return Some(i);\n            }",
+      "after": "Some(&staged_id) if staged_id == 0_u64 || !contains_u64(present_ids, staged_id) => {\n                return None;\n            }"
+    },
+    {
+      "name": "demote-exact-locale-to-primary",
+      "law": "execution-refinement",
+      "module": "crates/norn-ir/src/labels_core.rs",
+      "function": "select_locale_index",
+      "before": "Some(LocaleMatchKind::Exact) => return Some(i),",
+      "after": "Some(LocaleMatchKind::Exact) => return primary,"
+    },
+    {
+      "name": "drop-case-fold-locale-fallback",
+      "law": "execution-refinement",
+      "module": "crates/norn-ir/src/labels_core.rs",
+      "function": "select_locale_index",
+      "before": "if case_fold.is_some() {\n        return case_fold;\n    }",
+      "after": "if case_fold.is_some() {\n        return primary;\n    }"
+    },
+    {
+      "name": "drop-primary-locale-fallback",
+      "law": "execution-refinement",
+      "module": "crates/norn-ir/src/labels_core.rs",
+      "function": "select_locale_index",
+      "before": "\n    primary",
+      "after": "\n    None"
+    },
+    {
+      "name": "drop-winning-label-layer",
+      "law": "execution-refinement",
+      "module": "crates/norn-ir/src/labels_core.rs",
+      "function": "winning_layer_index",
+      "before": "\n    best_idx",
+      "after": "\n    None"
+    },
+    {
       "name": "approve-ungranted-name",
       "law": "information-flow",
       "module": "crates/norn-cell/src/review_subjects.rs",
@@ -2139,6 +2299,222 @@
       "after": "if used > limit {"
     },
     {
+      "name": "forget-earlier-observation",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/observation_core.rs",
+      "function": "observe",
+      "before": "word | (1_u64 << position)",
+      "after": "1_u64 << position"
+    },
+    {
+      "name": "toggle-repeat-observation",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/observation_core.rs",
+      "function": "observe",
+      "before": "word | (1_u64 << position)",
+      "after": "word ^ (1_u64 << position)"
+    },
+    {
+      "name": "share-partial-value-reads",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/observation_core.rs",
+      "function": "can_share",
+      "before": "reads == all_reads && ",
+      "after": ""
+    },
+    {
+      "name": "share-partial-presence-reads",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/observation_core.rs",
+      "function": "can_share",
+      "before": "exists == all_exists && ",
+      "after": ""
+    },
+    {
+      "name": "share-spilled-value-reads",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/observation_core.rs",
+      "function": "can_share",
+      "before": " && high_reads.is_empty()",
+      "after": ""
+    },
+    {
+      "name": "share-spilled-presence-reads",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/observation_core.rs",
+      "function": "can_share",
+      "before": " && high_exists.is_empty()",
+      "after": ""
+    },
+    {
+      "name": "forget-earlier-permission",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "insert",
+      "before": "self.bits |= 1_u64 << next;",
+      "after": "self.bits = 1_u64 << next;"
+    },
+    {
+      "name": "ignore-overflow-permission",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "insert",
+      "before": "self.overflow.push(next);",
+      "after": "self.overflow.push(0);"
+    },
+    {
+      "name": "skip-final-permission-input",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "from_ids",
+      "before": "index < ids.len()",
+      "after": "index.saturating_add(1) < ids.len()"
+    },
+    {
+      "name": "grant-unlisted-permission",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "allows",
+      "before": "return self.bits & (1_u64 << query) != 0;",
+      "after": "return true;"
+    },
+    {
+      "name": "refuse-listed-permission",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "allows",
+      "before": "return self.bits & (1_u64 << query) != 0;",
+      "after": "return false;"
+    },
+    {
+      "name": "grant-first-overflow-permission",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "allows",
+      "before": "id == query",
+      "after": "id >= 64"
+    },
+    {
+      "name": "skip-last-permission",
+      "law": "execution-refinement",
+      "module": "crates/norn-authz/src/permission_core.rs",
+      "function": "allows",
+      "before": "index < self.overflow.len()",
+      "after": "index.saturating_add(1) < self.overflow.len()"
+    },
+    {
+      "name": "remove-own-marking",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+      "function": "apply_parent",
+      "before": "remaining & !(row & !parent)",
+      "after": "remaining & !row"
+    },
+    {
+      "name": "skip-marking-parents",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+      "function": "apply_parent",
+      "before": "remaining & !(row & !parent)",
+      "after": "remaining"
+    },
+    {
+      "name": "reverse-selected-markings",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+      "function": "apply_parent",
+      "before": "if mask & parent != 0",
+      "after": "if mask & parent == 0"
+    },
+    {
+      "name": "ignore-removed-marking-parent",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+      "function": "apply_parent",
+      "before": "if mask & parent != 0",
+      "after": "if remaining & parent != 0"
+    },
+    {
+      "name": "skip-last-marking-parent",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+      "function": "normalize_bits",
+      "before": "while index < 64",
+      "after": "while index < 63"
+    },
+    {
+      "name": "erase-marking-without-parent",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+      "function": "apply_parent",
+      "before": "None => 0,",
+      "after": "None => u64::MAX,"
+    },
+    {
+      "name": "confuse-left-binding",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "lower",
+      "before": "Some(Code {\n        left,",
+      "after": "Some(Code {\n        left: right,"
+    },
+    {
+      "name": "forget-predicate-read",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "lower",
+      "before": "observed: reads,",
+      "after": "observed: 0,"
+    },
+    {
+      "name": "omit-result-weight",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "lower",
+      "before": "        fuel,",
+      "after": "        fuel: fuel.saturating_sub(2),"
+    },
+    {
+      "name": "drop-input-charge",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "lower",
+      "before": "        fuel,",
+      "after": "        fuel: 4,"
+    },
+    {
+      "name": "reverse-predicate-order",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "compare",
+      "before": "(a < b, a == b)",
+      "after": "(a > b, a == b)"
+    },
+    {
+      "name": "refuse-exact-budget",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "compare",
+      "before": "budget < code.fuel",
+      "after": "budget <= code.fuel"
+    },
+    {
+      "name": "allow-short-budget",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "compare",
+      "before": "budget < code.fuel",
+      "after": "false"
+    },
+    {
+      "name": "bypass-equality",
+      "law": "execution-refinement",
+      "module": "crates/norn-core/src/predicate_core.rs",
+      "function": "compare",
+      "before": "(a < b, a == b)",
+      "after": "(a < b, false)"
+    },
+    {
       "name": "reuse-exhausted-fuel",
       "law": "progress",
       "module": "crates/norn-core/src/fuel_core.rs",
@@ -3091,10 +3467,28 @@
       "files": [
         "crates/norn-checker/src/ifc/flow_core.rs",
         "crates/norn-checker/src/ifc/v2/coverage_core.rs",
+        "crates/norn-checker/src/ifc/v2/normalize_core.rs",
         "verification/engine/catalogue_bits.rs"
       ],
       "scope": "the compiled mask decision agrees with dotted path coverage for all masks, including unknown bits",
       "queries": {
+        "normalized_catalogue_is_minimal": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "catalogue_normalization": {
+          "mode": "exec",
+          "faults": {
+            "leave-ancestor-and-child": {
+              "before": "normalize_core::normalize_bits(mask, &rows)",
+              "after": "mask"
+            },
+            "erase-selected-parent": {
+              "before": "normalize_core::normalize_bits(mask, &rows)",
+              "after": "0u64"
+            }
+          }
+        },
         "catalogue_covers_bits": {
           "mode": "exec",
           "faults": {
@@ -3148,6 +3542,7 @@
       "files": [
         "crates/norn-checker/src/ifc/flow_core.rs",
         "crates/norn-checker/src/ifc/v2/coverage_core.rs",
+        "crates/norn-checker/src/ifc/v2/normalize_core.rs",
         "verification/engine/catalogue_bits.rs",
         "verification/engine/catalogue_overflow.rs"
       ],

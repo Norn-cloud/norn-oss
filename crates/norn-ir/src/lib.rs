@@ -41,10 +41,12 @@ pub mod identifier_limits;
 mod integer_text;
 pub mod jdm;
 pub mod labels;
+pub mod labels_core;
 pub mod limit_profile;
 pub mod lineage;
 pub mod mapping;
 pub mod marking;
+mod marking_core;
 pub mod marking_wire;
 pub mod members;
 pub mod membership;
@@ -142,7 +144,9 @@ pub use lineage::{
     DecisionRef, LineageCommit, LineageInput, LineageLink, LineageObject, LineageObservation,
     LineageTrigger, commit_stable_id, object_stable_id,
 };
-pub use marking::{MARKING_ID_PATTERN, MarkingId, MarkingIr, MarkingSeverity, MaskPolicy};
+pub use marking::{
+    EffectiveMarkingMode, MARKING_ID_PATTERN, MarkingId, MarkingIr, MarkingSeverity, MaskPolicy,
+};
 pub use members::{IrVersion01, WholeNumber};
 pub use membership::{MembershipKeepers, MembershipRoot};
 pub use metric::{MetricDefinition, metric_definition_schema, metric_ir_schema};

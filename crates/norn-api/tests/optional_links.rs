@@ -30,6 +30,8 @@ mod created;
 mod decided;
 #[path = "optional_effects.rs"]
 mod effects;
+#[path = "optional_fits.rs"]
+mod fits;
 #[path = "optional_moves.rs"]
 mod moves;
 #[path = "optional_presence.rs"]

@@ -21,7 +21,7 @@ use crate::store::{
     Receipt, ReceiptBody, TimerEntry, WrittenRow,
 };
 use crate::system::{
-    FACT_VALUES, INBOX, LEDGER, LINK_CREATION, LINK_VERSIONS, MARKING_CURRENT, MARKING_OCCURRENCE,
+    INBOX, LEDGER, LINK_CREATION, LINK_VERSIONS, MARKING_CURRENT, MARKING_OCCURRENCE,
     MARKING_SNAPSHOT, META, MarkingSlot, MarkingTarget, OUTBOX, RECEIPT, RUN, SlotEdit, TIMER,
     VERSIONS, apply_sparse_declassification, edit_marking_slot, ensure_marking_subject,
     has_marking_snapshot, marking_subject, persist_sparse_marking_rows, query_marking_slot,
@@ -106,8 +106,12 @@ struct PreparedPut {
     kept_empty: BTreeSet<String>,
 }
 
+pub(crate) fn in_one_form(text: &str) -> bool {
+    text.is_ascii() || norn_ir::canonical::nfc(text) == text
+}
+
 fn accept_new_id(object_type: &str, key: &str) -> Result<(), CellError> {
-    if key.is_ascii() || norn_ir::canonical::nfc(key) == key {
+    if in_one_form(key) {
         return Ok(());
     }
     Err(CellError::RecordIdForm {
@@ -1505,8 +1509,17 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let ver_sql = to_i64(snapshot.version, "snapshot version")?;
         let cseq_sql = self.commit_seq_sql()?;
         self.conn.execute_ref(
-            &format!("INSERT INTO \"{FACT_VALUES}\" (\"world\",\"root_type\",\"object_type\",\"id\",\"version\",\"commit_seq\",\"snapshot\",\"hash\") VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"),
-            params_ref![snapshot.world, snapshot.root_type, snapshot.object_type, snapshot.key, ver_sql, cseq_sql, stored_snap, hash],
+            &crate::saved_versions::insert(),
+            params_ref![
+                snapshot.world,
+                snapshot.root_type,
+                snapshot.object_type,
+                snapshot.key,
+                ver_sql,
+                cseq_sql,
+                stored_snap,
+                hash
+            ],
         )?;
         self.pending_snapshot_digests
             .insert((root, row.key.clone(), row.version), hash.clone());
@@ -2227,6 +2240,10 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     }
 
     pub(crate) fn write_receipt(&mut self, body: ReceiptBody) -> Result<Receipt, CellError> {
+        let key = body.idempotency_key.as_deref();
+        if !in_one_form(&body.world) || !key.is_none_or(in_one_form) {
+            return Err(CellError::ReceiptForm);
+        }
         let (encoded, hash) = canonical_json_and_hash(&body)?;
         let stored_receipt = crate::compression::encode_payload_with_conn(
             self.conn,

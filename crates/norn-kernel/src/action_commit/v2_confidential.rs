@@ -4,7 +4,7 @@ use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::posting::AccountingError;
 use norn_ir::v2::claims::{BindingMode, ClaimDelta};
 use norn_ir::v2::closure::UnknownPolicy;
-use norn_ir::v2::label::{IfcSummary, IntegrityLevel, LabelSet};
+use norn_ir::v2::label::{ConfidentialOutcome, IfcSummary, IntegrityLevel, LabelSet};
 use norn_ir::{JsonValue, MarkingId, ObjectTypeName};
 
 use crate::cell_host::{
@@ -104,11 +104,12 @@ pub(super) fn reach<H: CellHost + ?Sized>(
 
 pub(super) fn resolve_outcome_label<X>(
     labels: &LabelCatalog,
-    markings: Option<&[MarkingId]>,
+    outcome: Option<&ConfidentialOutcome>,
 ) -> Result<Option<LabelSet>, Refused<X>> {
-    let Some(markings) = markings else {
+    let Some(outcome) = outcome else {
         return Ok(None);
     };
+    let markings = outcome.markings();
     if markings.is_empty() {
         return Err(typed(
             "ifc.v2.flow",
@@ -139,7 +140,7 @@ pub(super) fn resolve_outcome_label<X>(
 pub(super) fn outcome_marking_ids(decl: &ActionDecl) -> BTreeSet<String> {
     decl.confidential_outcome
         .iter()
-        .flatten()
+        .flat_map(ConfidentialOutcome::markings)
         .map(|id| id.as_str().to_owned())
         .collect()
 }
@@ -608,7 +609,7 @@ fn build_refusal_commit<H: CellHost + ?Sized>(
             });
         }
     }
-    fact_writes.push(ctx.slot.publish(record));
+    fact_writes.push(ctx.slot.first_write(record));
     let mut commit = CellCommit::empty();
     commit.writes = fact_writes;
     commit

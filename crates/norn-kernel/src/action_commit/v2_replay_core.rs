@@ -352,6 +352,44 @@ verus! {
     {}
 
     #[verifier::verify]
+    proof fn replayed_binds_same_delta_and_identity<'a, 'b, R>(
+        call: NamedCall<'a>,
+        record: R,
+        identity: CallIdentity<'b>,
+        effect_kind: Option<&'b str>,
+        payloads: (&'b str, &'b str),
+    )
+        requires
+            decide_replay_spec(
+                CallRequest::Named(call),
+                StoredCall::Present { record, identity, effect_kind, payloads },
+            ) == V2ReplayDecision::Replayed(record),
+        ensures
+            delta_bound_spec(call.identity.claim_binding, call.computed, call.delta),
+            same_named_spec(identity, call, payloads),
+            call.earlier.is_none() ==> same_call_spec(identity, call.identity, payloads)
+                && delta_bound_spec(identity.claim_binding, call.computed, call.delta),
+    {}
+
+    #[verifier::verify]
+    proof fn different_identity_refuses_replay<'a, 'b, R>(
+        call: NamedCall<'a>,
+        record: R,
+        identity: CallIdentity<'b>,
+        effect_kind: Option<&'b str>,
+        payloads: (&'b str, &'b str),
+    )
+        requires
+            delta_bound_spec(call.identity.claim_binding, call.computed, call.delta),
+            !same_named_spec(identity, call, payloads),
+        ensures
+            decide_replay_spec(
+                CallRequest::Named(call),
+                StoredCall::Present { record, identity, effect_kind, payloads },
+            ) == V2ReplayDecision::ReplayMismatch,
+    {}
+
+    #[verifier::verify]
     proof fn unclaimed_nonempty_delta_refused<'b>(
         computed: ComputedDigest<'b>,
         delta: ClaimDeltaShape,

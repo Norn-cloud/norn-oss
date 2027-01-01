@@ -1,22 +1,29 @@
-use std::sync::{Arc, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use norn_api::CellRuntime;
 use norn_api::http_server::PrincipalResolver;
 #[doc = "`pub use norn_api::store_share::CellGone`"]
 pub use norn_api::store_share::CellGone;
-use norn_api::store_share::{Announced, Kept, Line, Workers};
+use norn_api::store_share::{Announced, Gate, Kept, Line, News, Place, Turned, Workers};
+use norn_api::{CellRuntime, LocalActor};
 use norn_cell::engine::SqlEngine as _;
 use norn_cell::{CheckedHistories, CheckedHistory, ProofStep};
 use rivetkit::SqliteDb;
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::actor::CellActor;
 use crate::alarm::HandedOver;
 use crate::config::{DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR};
 use crate::engine::RivetEngine;
+use crate::live::Live;
 
 const MAX_CONCURRENT_EXTRA_TURNS: usize = MAX_CONCURRENT_CELL_OPS / 4;
+const MAX_PENDING_PER_PERSON: usize = 80;
+const _: () = assert!(
+    MAX_PENDING_PER_PERSON < MAX_PENDING_PER_ACTOR
+        && MAX_PENDING_PER_ACTOR < <CellActor as rivetkit::Actor>::MAX_CONCURRENT_HTTP_CALLBACKS
+);
 const MAX_KEPT_HISTORIES: usize = 4_096;
 
 #[doc = "`pub struct Slot`"]
@@ -25,9 +32,14 @@ pub struct Slot {
     pub runtime: Option<CellRuntime<RivetEngine>>,
     db: SqliteDb,
     handle: Handle,
+    live: Weak<Live>,
 }
 
 impl Slot {
+    pub(crate) fn tell_when_counted(&mut self, live: &Arc<Live>) {
+        self.live = Arc::downgrade(live);
+    }
+
     #[must_use]
     #[doc = "`pub fn open_engine(&self) -> RivetEngine`"]
     pub fn open_engine(&self) -> RivetEngine {
@@ -123,14 +135,39 @@ impl Kept for Slot {
         self.runtime.as_ref()?.next_proof_turn()
     }
 
-    fn turn(&self, waited: Duration) -> Option<ProofStep> {
-        let runtime = self.runtime.as_ref()?;
-        let _advanced = runtime.advance_clock_to(crate::actor::now_ms());
-        Some(
-            runtime
-                .prove_next_records(waited)
-                .unwrap_or(ProofStep::Paced),
-        )
+    fn turn(&self, waited: Duration) -> Turned {
+        let Some(runtime) = self.runtime.as_ref() else {
+            return Turned::Closed;
+        };
+        let now = runtime.advance_clock_to(crate::actor::now_ms());
+        let Ok(step) = runtime.prove_next_records(waited, now) else {
+            return Turned::Failed;
+        };
+        if step == ProofStep::Counted
+            && let Some(live) = self.live.upgrade()
+        {
+            live.counted();
+        }
+        Turned::Did(step)
+    }
+
+    fn tell(&self, news: News) {
+        let line = match news {
+            News::Failed => "a step of the background record check failed",
+            News::Ended => "the background record check has ended",
+            News::EndedAfterFailures => {
+                "the background record check has ended; some records may be unchecked"
+            }
+        };
+        let Some(line) = crate::ignored_rule::at_open(true, line) else {
+            return;
+        };
+        let actor = self.actor_id();
+        if news == News::Ended {
+            tracing::info!(actor, "{line}");
+        } else {
+            tracing::warn!(actor, "{line}");
+        }
     }
 
     fn close(&mut self) {
@@ -141,6 +178,7 @@ impl Kept for Slot {
 #[doc = "`pub struct CellThread`"]
 pub struct CellThread {
     line: Line<Slot>,
+    gate: Gate,
     resolver: Arc<PrincipalResolver>,
 }
 
@@ -155,11 +193,13 @@ impl CellThread {
             runtime: None,
             db,
             handle,
+            live: Weak::new(),
         };
         let begun = Instant::now();
         let clock = Arc::new(move || begun.elapsed());
         Ok(Self {
-            line: Line::new(slot, MAX_PENDING_PER_ACTOR, workers(), clock),
+            line: Line::new(slot, Semaphore::MAX_PERMITS, workers(), clock),
+            gate: Gate::new(MAX_PENDING_PER_ACTOR, MAX_PENDING_PER_PERSON),
             resolver,
         })
     }
@@ -197,6 +237,12 @@ impl CellThread {
             }
         };
         self.line.call(f, then).await
+    }
+
+    pub(crate) fn enter(&self, actor: Option<&LocalActor>) -> Option<Place> {
+        let signed_in = actor.filter(|actor| actor.verified);
+        self.gate
+            .enter(signed_in.map(|actor| actor.user_id.as_str()))
     }
 
     #[doc = "`pub async fn call_announced<T: Send + 'static>(&self, f: impl FnOnce(&mut Slot) -> T + Send + 'static) -> Result<T, CellGone>`\n\n# Errors\n\n`Result<T, CellGone>`"]

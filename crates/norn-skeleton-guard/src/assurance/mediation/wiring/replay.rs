@@ -7,7 +7,6 @@ use crate::Violation;
 
 mod preflight;
 mod publication;
-mod resolver;
 mod sources;
 
 const V2_COMMIT: &str = "crates/norn-kernel/src/action_commit/v2_commit.rs";
@@ -31,7 +30,11 @@ const REQUIRED_IMPORTS: &[(&str, &[&str])] = &[
     ("ClaimDigest", &["replay_core", "ClaimDigest"]),
     ("ComputedDigest", &["replay_core", "ComputedDigest"]),
     ("TraceIdentity", &["replay_core", "TraceIdentity"]),
-    ("claim_delta_bound", &["replay_core", "claim_delta_bound"]),
+    ("CallRequest", &["replay_core", "CallRequest"]),
+    ("NamedCall", &["replay_core", "NamedCall"]),
+    ("StoredCall", &["replay_core", "StoredCall"]),
+    ("V2ReplayDecision", &["replay_core", "V2ReplayDecision"]),
+    ("decide_v2_replay", &["replay_core", "decide_v2_replay"]),
 ];
 
 const TRACE_IDENTITY_BODY: &str = r"{
@@ -85,12 +88,18 @@ const DELTA_CLAIM_BODY: &str = r"{
 
 const REPLAY_BODY: &str = r"{
     let digest = claim_delta_digest(self.plan.delta).ok();
-    let (computed, shape) = delta_claim(self.plan.delta, digest.as_ref());
-    let call = call_identity(self.plan.record);
-    if claim_delta_bound(call.claim_binding, computed, shape) {
-        Ok(())
-    } else {
-        Err(V2Stop::DeltaDigestUnbound)
+    let (computed, delta) = delta_claim(self.plan.delta, digest.as_ref());
+    let request = CallRequest::Named(NamedCall {
+        identity: call_identity(self.plan.record),
+        computed,
+        delta,
+        earlier: None,
+    });
+    match decide_v2_replay::<()>(&request, StoredCall::Empty) {
+        V2ReplayDecision::Fresh => Ok(()),
+        V2ReplayDecision::Replayed(())
+        | V2ReplayDecision::ReplayMismatch
+        | V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),
     }
 }";
 
@@ -455,7 +464,6 @@ fn valid_witness_ordering(file: &syn::File) -> bool {
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
     preflight::check(root, findings)?;
     publication::check(root, findings)?;
-    resolver::check(root, findings)?;
     sources::check(root, findings)?;
     let commit = parse(root, V2_COMMIT)?;
     let core = parse(root, V2_REPLAY_CORE)?;
@@ -603,14 +611,14 @@ mod tests {
                 ),
                 ("drop pin delta count", "pin: pin.len(),", "pin: 0,"),
                 (
-                    "skip claim_delta_bound precheck",
-                    "if claim_delta_bound(call.claim_binding, computed, shape) {",
-                    "if true {",
+                    "decide the plan without its delta",
+                    "            delta,\n            earlier: None,",
+                    "            delta: ClaimDeltaShape { consume: 0, produce: 0, pin: 0 },\n            earlier: None,",
                 ),
                 (
                     "accept a call that does not bind its delta",
-                    "        } else {\n            Err(V2Stop::DeltaDigestUnbound)\n        }",
-                    "        } else {\n            Ok(())\n        }",
+                    "            | V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),",
+                    "            => Err(V2Stop::DeltaDigestUnbound),\n            V2ReplayDecision::DeltaDigestUnbound => Ok(()),",
                 ),
             ],
             valid_v2_commit,
@@ -641,9 +649,9 @@ mod tests {
                     "mod replay_core {}",
                 ),
                 (
-                    "shadow claim_delta_bound import",
-                    "ComputedDigest, TraceIdentity, claim_delta_bound,",
-                    "ComputedDigest, TraceIdentity,",
+                    "shadow decide_v2_replay import",
+                    "TraceIdentity, V2ReplayDecision, decide_v2_replay,",
+                    "TraceIdentity, V2ReplayDecision,",
                 ),
             ],
             valid_v2_commit,
