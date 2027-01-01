@@ -191,15 +191,19 @@ sources = [
     "crates/norn-api/src/runtime.rs",
     "crates/norn-api/src/scope.rs",
     "crates/norn-api/src/view_routes.rs",
+    "crates/norn-api/src/view_routes/kept.rs",
     "crates/norn-api/src/view_routes/pages.rs",
     "crates/norn-authz/src/by_resource.rs",
     "crates/norn-authz/src/grants.rs",
     "crates/norn-authz/src/pdp.rs",
     "crates/norn-authz/src/principal_inputs.rs",
     "crates/norn-authz/src/request.rs",
+    "crates/norn-cell-wasm/src/query.rs",
     "crates/norn-cell/src/disclosure/mod.rs",
+    "crates/norn-cell/src/disclosure/tally.rs",
     "crates/norn-checker/src/ifc/mod.rs",
     "crates/norn-checker/src/ifc/v2/lattice.rs",
+    "crates/norn-checker/src/ifc/v2/row_projection.rs",
     "crates/norn-kernel/src/action_commit/v2_confidential.rs",
     "crates/norn-kernel/src/action_commit/v2_labels.rs",
     "crates/norn-kernel/src/action_commit/v2_sources.rs",
@@ -213,6 +217,7 @@ units = [
     "crates/norn-checker/src/ifc/flow_core.rs",
     "crates/norn-checker/src/ifc/v2/coverage_core.rs",
     "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+    "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
     "crates/norn-kernel/src/action_commit/ifc_core.rs",
     "spock:prove:approval",
     "spock:prove:visibility",
@@ -233,6 +238,7 @@ gap = "Credential and policy translation, release authorization and two-run cove
 "crates/norn-checker/src/ifc/flow_core.rs#closure_rows" = ["crates/norn-checker/src/ifc/v2/lattice.rs::LabelCatalog::new"]
 "crates/norn-checker/src/ifc/flow_core.rs#flows" = ["crates/norn-checker/src/ifc/mod.rs::ClassificationLabel::flows_to"]
 "crates/norn-checker/src/ifc/v2/coverage_core.rs#covers_bits" = ["crates/norn-checker/src/ifc/v2/lattice.rs::LabelCatalog::flows_to"]
+"crates/norn-checker/src/ifc/v2/row_projection_core.rs#project_row" = ["crates/norn-cell/src/disclosure/mod.rs::Projection::project_classified", "crates/norn-cell-wasm/src/query.rs::visible"]
 "crates/norn-kernel/src/action_commit/ifc_core.rs#link_edge_visible" = ["crates/norn-kernel/src/action_commit/v2_labels.rs::check_link_edge_visible"]
 
 [layers.commit]
@@ -334,6 +340,7 @@ sources = [
     "crates/norn-cell/src/host/helpers.rs",
     "crates/norn-cell/src/host/v2_commit.rs",
     "crates/norn-cell/src/kept_count.rs",
+    "crates/norn-cell/src/kept_tally.rs",
     "crates/norn-cell/src/link_lineage.rs",
     "crates/norn-cell/src/migration.rs",
     "crates/norn-cell/src/model.rs",
@@ -360,6 +367,7 @@ sources = [
 units = [
     "crates/norn-cell-rivet/src/fork_core.rs",
     "crates/norn-cell-rivet/src/seat_core.rs",
+    "crates/norn-cell/src/bucket_sums.rs",
     "crates/norn-cell/src/companion_core.rs",
     "crates/norn-cell/src/count_groups.rs",
     "crates/norn-cell/src/history_selection.rs",
@@ -385,6 +393,10 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 "crates/norn-cell/src/history_selection.rs#decode_high_water" = ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"]
 "crates/norn-cell/src/history_selection.rs#receipt_last_sequence" = ["crates/norn-cell/src/read/ledger.rs::HostReader::verify_ledger_streaming", "crates/norn-cell/src/store.rs::HostStore::commit_guarded_inner"]
 "crates/norn-cell/src/history_selection.rs#select_known_version" = ["crates/norn-cell/src/history.rs::HostReader::fact_evidence_known_at_with_budget"]
+"crates/norn-cell/src/bucket_sums.rs#BucketSum::totals" = ["crates/norn-cell/src/kept_tally.rs::Lists::total"]
+"crates/norn-cell/src/bucket_sums.rs#joined_buckets" = ["crates/norn-cell/src/kept_tally.rs::Lists::total"]
+"crates/norn-cell/src/bucket_sums.rs#new_bucket" = ["crates/norn-cell/src/kept_tally.rs::Lists::opened"]
+"crates/norn-cell/src/bucket_sums.rs#write_record" = ["crates/norn-cell/src/kept_tally.rs::Lists::write"]
 "crates/norn-cell/src/count_groups.rs#count_after_write" = ["crates/norn-cell/src/kept_count.rs::moved"]
 "crates/norn-cell/src/count_groups.rs#counted_after_commit" = ["crates/norn-cell/src/kept_count.rs::HostStore::moved_groups", "crates/norn-cell/src/kept_count.rs::HostStore::save_counts"]
 "crates/norn-cell/src/count_groups.rs#counted_now" = ["crates/norn-cell/src/kept_count.rs::HostStore::saved_counts", "crates/norn-cell/src/kept_count.rs::KeptCounts::untouched"]
@@ -459,6 +471,7 @@ requires = ["durable"]
 laws = ["provenance", "quarantine", "incremental-equivalence", "authorized-snapshot", "hidden-counts-and-rank", "cache-invalidation", "export-confinement"]
 sources = [
     "crates/norn-api/src/view_routes.rs",
+    "crates/norn-api/src/view_routes/kept.rs",
     "crates/norn-api/src/view_routes/pages.rs",
     "crates/norn-cell-rivet/src/search_actor.rs",
     "crates/norn-cell/src/export.rs",

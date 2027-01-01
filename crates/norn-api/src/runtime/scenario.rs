@@ -1,8 +1,12 @@
 use std::sync::{Arc, OnceLock};
 
+#[cfg(feature = "datafusion")]
+use norn_cell::engine::SqlEngine;
 use norn_cell::{HostStore, InstalledDefinitionInput, Model, engine::NativeEngine};
 use serde_json::value::RawValue;
 
+#[cfg(feature = "datafusion")]
+use super::CellRuntime;
 use super::{decode_base_artifacts, intern_active_pack, prepare_base};
 use crate::change_lock::ChangeLock;
 use crate::local_cell::LocalCell;
@@ -68,5 +72,12 @@ impl ScenarioBase {
             LocalCell::from_base_store(store, compiled, self.scope.clone(), clock_ms, None)?;
         runtime.initialize_cell()?;
         Ok(runtime)
+    }
+}
+
+#[cfg(feature = "datafusion")]
+impl<E: SqlEngine> CellRuntime<E> {
+    pub const fn scan_at_most(&mut self, records: u32) {
+        self.host.scanned_records = records;
     }
 }
