@@ -205,7 +205,7 @@ fn read_claim(words: &[u64], span: Option<Span>) -> u64 {
 fn compile_produce<'m>(
     action: &CompiledAction<'m>,
     layout: &CompactLayout,
-) -> Vec<PackedTemplate<'m>> {
+) -> Result<Vec<PackedTemplate<'m>>, crate::model::McError> {
     action
         .produce()
         .iter()
@@ -216,19 +216,23 @@ fn compile_produce<'m>(
                 && let (Some(obj), Some(fr)) = (layout.objects().get(obj_id), layout.frame(obj_id))
             {
                 for (prop, slot) in obj.properties.iter().zip(&fr.slots) {
-                    if let Some(val) = instance.fields.get(prop)
-                        && let Some(code) = encode_domain_value(&slot.domain, val)
-                    {
+                    if let Some(val) = instance.fields.get(prop) {
+                        let code = encode_domain_value(&slot.domain, val).ok_or_else(|| {
+                            crate::model::McError::Invalid(format!(
+                                "produce template for {} has value outside domain of {}",
+                                claim.object_id, prop.0
+                            ))
+                        })?;
                         fields.push((slot.span, code));
                     }
                 }
             }
-            PackedTemplate {
+            Ok(PackedTemplate {
                 claim,
                 claim_span: frame.map(|f| f.claim),
                 clock_span: frame.map(|f| f.clock),
                 fields,
-            }
+            })
         })
         .collect()
 }
@@ -302,7 +306,7 @@ fn compile_action<'m>(
     action: &CompiledAction<'m>,
     layout: &CompactLayout,
     pool: &mut MemoPool<'m>,
-) -> PackedAction<'m> {
+) -> Result<PackedAction<'m>, crate::model::McError> {
     let store_bindings = action.store_bindings().map(|bindings| {
         bindings
             .iter()
@@ -362,17 +366,17 @@ fn compile_action<'m>(
             .map(|&claim| (layout.frame_for(claim).map(|(_, f)| f.claim), claim))
             .collect()
     };
-    PackedAction {
+    Ok(PackedAction {
         store_bindings,
         transition,
         guard,
         refusals,
-        produce: compile_produce(action, layout),
+        produce: compile_produce(action, layout)?,
         consume: map_claims(action.consume()),
         pin: map_claims(action.pin()),
         release: map_claims(action.release()),
         writes: compile_writes(action, layout, pool),
-    }
+    })
 }
 
 fn compile_tick(tick: &CompiledTick<'_>, layout: &CompactLayout) -> PackedTick {
@@ -484,16 +488,16 @@ impl<'m> PackedModel<'m> {
         steps: &[Step<'m>],
         laws: &[CompiledLaw<'m>],
         linear: impl IntoIterator<Item = ClaimRef>,
-    ) -> Self {
+    ) -> Result<Self, crate::model::McError> {
         let mut pool = MemoPool::default();
         let packed_steps = steps
             .iter()
             .map(|step| match step {
-                Step::Action(act) => PackedStep::Action(compile_action(act, layout, &mut pool)),
-                Step::Tick(tick) => PackedStep::Tick(compile_tick(tick, layout)),
-                Step::Timer(timer) => PackedStep::Timer(compile_timer(timer, layout)),
+                Step::Action(act) => Ok(PackedStep::Action(compile_action(act, layout, &mut pool)?)),
+                Step::Tick(tick) => Ok(PackedStep::Tick(compile_tick(tick, layout))),
+                Step::Timer(timer) => Ok(PackedStep::Timer(compile_timer(timer, layout))),
             })
-            .collect();
+            .collect::<Result<Vec<_>, crate::model::McError>>()?;
         let packed_laws = laws
             .iter()
             .map(|law| compile_law(law, layout, &mut pool))
@@ -526,13 +530,13 @@ impl<'m> PackedModel<'m> {
                 });
             }
         }
-        Self {
+        Ok(Self {
             pool,
             steps: packed_steps,
             laws: packed_laws,
             linear_claims,
             lifecycle_checks,
-        }
+        })
     }
 
     pub(crate) fn enabled(
@@ -796,19 +800,24 @@ fn fire_action(
                     });
                 };
                 let raw = read_bits(next, field_span);
-                let current = i64::try_from(raw)
-                    .ok()
-                    .and_then(|d| lo.checked_add(d))
-                    .ok_or_else(|| Property::Domain {
+                let current_wide = i128::from(lo).checked_add(i128::from(raw)).ok_or_else(|| {
+                    Property::Domain {
                         object: write.object.clone(),
                         property: write.property.clone(),
-                    })?;
+                    }
+                })?;
+                let current = i64::try_from(current_wide).map_err(|_ovf| Property::Domain {
+                    object: write.object.clone(),
+                    property: write.property.clone(),
+                })?;
                 let updated = current.checked_add(delta).ok_or_else(|| Property::Domain {
                     object: write.object.clone(),
                     property: write.property.clone(),
                 })?;
                 if updated >= lo && updated <= hi {
-                    updated.checked_sub(lo).and_then(|d| u64::try_from(d).ok())
+                    i128::from(updated)
+                        .checked_sub(i128::from(lo))
+                        .and_then(|d| u64::try_from(d).ok())
                 } else {
                     None
                 }
@@ -919,7 +928,10 @@ fn check_one_law(
                     });
                 };
                 let raw = read_bits(words, field_span);
-                let Some(val) = i64::try_from(raw).ok().and_then(|d| lo.checked_add(d)) else {
+                let Some(val) = i128::from(lo)
+                    .checked_add(i128::from(raw))
+                    .and_then(|wide| i64::try_from(wide).ok())
+                else {
                     return Some(Property::Law {
                         name: (*name).to_owned(),
                     });

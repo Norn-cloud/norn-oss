@@ -251,7 +251,7 @@ gap = "Role-specific interaction, rendering, local storage and offline reconcili
 [layers.simulation]
 requires = ["execution"]
 laws = ["branch-isolation", "pinned-replay", "proposal-revalidation", "objective-recomputation", "optimality-certificate"]
-sources = ["crates/norn-checker/src/decision.rs", "crates/norn-api/src/actions/v2/native/capacity.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-ir/src/v2/decision.rs", "crates/norn-mc/src/model.rs", "crates/norn-mc/src/compact.rs", "crates/norn-mc/src/explore.rs", "crates/norn-mc/src/trace.rs", "crates/norn-mc/src/state.rs", "crates/norn-mc/src/liveness.rs", "crates/norn-cell/src/compute.rs", "crates/norn-cell/src/fork_evidence.rs", "crates/norn-cell/src/function_receipt.rs", "crates/norn-kernel/src/connector_function.rs"]
+sources = ["crates/norn-checker/src/decision.rs", "crates/norn-api/src/actions/v2/native/capacity.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-ir/src/v2/decision.rs", "crates/norn-mc/src/model.rs", "crates/norn-mc/src/compact.rs", "crates/norn-mc/src/explore.rs", "crates/norn-mc/src/memo.rs", "crates/norn-mc/src/packed.rs", "crates/norn-mc/src/trace.rs", "crates/norn-mc/src/state.rs", "crates/norn-mc/src/liveness.rs", "crates/norn-cell/src/compute.rs", "crates/norn-cell/src/fork_evidence.rs", "crates/norn-cell/src/function_receipt.rs", "crates/norn-kernel/src/connector_function.rs"]
 units = ["crates/norn-checker/src/decision/frontier_core.rs", "crates/norn-mc/src/compact_core.rs"]
 gap = "Production step evaluation, hash indexing, depth truncation, partial-order reduction and early exits, feasibility and score construction, forecast fidelity, arbitrary solver claims, application and merge safety"
 
@@ -260,7 +260,7 @@ gap = "Production step evaluation, hash indexing, depth truncation, partial-orde
 "crates/norn-mc/src/compact_core.rs#pack" = ["crates/norn-mc/src/compact.rs::CompactLayout::encode"]
 "crates/norn-mc/src/compact_core.rs#plan" = ["crates/norn-mc/src/compact.rs::CompactLayout::new"]
 "crates/norn-mc/src/compact_core.rs#read_bits" = ["crates/norn-mc/src/compact.rs::CompactLayout::is_undischarged"]
-"crates/norn-mc/src/compact_core.rs#reserve_state" = ["crates/norn-mc/src/explore.rs::Search::expand", "crates/norn-mc/src/explore.rs::Search::run"]
+"crates/norn-mc/src/compact_core.rs#reserve_state" = ["crates/norn-mc/src/explore.rs::Search::commit_successors", "crates/norn-mc/src/explore.rs::Search::run"]
 "crates/norn-mc/src/compact_core.rs#same_state" = ["crates/norn-mc/src/explore.rs::StateIndex::get"]
 "crates/norn-mc/src/compact_core.rs#unpack" = ["crates/norn-mc/src/compact.rs::CompactLayout::decode"]
 

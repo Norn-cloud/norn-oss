@@ -127,7 +127,7 @@ impl<'m> Compiled<'m> {
         }
         let laws_by_step = por::laws_by_step(&frames, &law_sets);
         let laws: Vec<CompiledLaw<'m>> = model.laws.iter().map(CompiledLaw::new).collect();
-        let packed = PackedModel::new(model, &layout, &steps, &laws, linear.iter().cloned());
+        let packed = PackedModel::new(model, &layout, &steps, &laws, linear.iter().cloned())?;
         Ok(Self {
             model,
             steps,

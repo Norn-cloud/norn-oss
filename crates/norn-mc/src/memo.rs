@@ -93,8 +93,8 @@ pub(crate) fn domain_cardinality(domain: &Domain) -> Option<usize> {
     match domain {
         Domain::Bool => Some(2),
         Domain::Int { lo, hi } => {
-            let span = hi.checked_sub(*lo)?;
-            let count = u64::try_from(span).ok()?.checked_add(1)?;
+            let span = i128::from(*hi).checked_sub(i128::from(*lo))?;
+            let count = span.checked_add(1)?;
             usize::try_from(count).ok()
         }
         Domain::Enum { values } => Some(values.len()),
@@ -105,7 +105,7 @@ pub(crate) fn encode_domain_value(domain: &Domain, value: &FieldValue) -> Option
     match (domain, value) {
         (Domain::Bool, FieldValue::Bool(flag)) => Some(u64::from(*flag)),
         (Domain::Int { lo, hi }, FieldValue::Int(number)) if number >= lo && number <= hi => {
-            let delta = number.checked_sub(*lo)?;
+            let delta = i128::from(*number).checked_sub(i128::from(*lo))?;
             u64::try_from(delta).ok()
         }
         (Domain::Enum { values }, FieldValue::Enum(text)) => values
@@ -124,9 +124,12 @@ pub(crate) fn decode_core_value(domain: &Domain, code: u64) -> Option<Value> {
             _ => None,
         },
         Domain::Int { lo, hi } => {
-            let delta = i64::try_from(code).ok()?;
-            let number = lo.checked_add(delta)?;
-            (number <= *hi).then_some(Value::Int(number))
+            let number = i128::from(*lo).checked_add(i128::from(code))?;
+            if number <= i128::from(*hi) {
+                i64::try_from(number).ok().map(Value::Int)
+            } else {
+                None
+            }
         }
         Domain::Enum { values } => {
             let idx = usize::try_from(code).ok()?;
