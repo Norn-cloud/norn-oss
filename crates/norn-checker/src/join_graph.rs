@@ -1040,6 +1040,8 @@ mod tests {
             markings: Vec::new(),
             referenced_property_types: BTreeSet::new(),
             lifecycles: Vec::new(),
+            unresolved_lifecycles: BTreeSet::new(),
+            append_only: false,
         }
     }
 

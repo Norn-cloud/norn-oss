@@ -19,6 +19,7 @@ use crate::cell_host::{
     FactWrite, JsonObject, LinkKey, LinkMutation, LinkReadTarget, LinkWrite, OwnedRowsCommitProof,
     QuantityFenceMode,
 };
+use crate::commit::ChangeRules;
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::limits::EnvelopeLimits;
 use crate::refusal::RefusalCategory;
@@ -28,6 +29,7 @@ use super::super::types::{ActionCall, ActionRefusal};
 use super::super::v2_commit::V2Admitted;
 use super::super::v2_labels::occurrences;
 use super::bind::{Clearance, Gate, link_cleared};
+use super::change;
 use super::rules::{Snapshot, V2Policy, View, footprint, liveness_path};
 use super::values::{decode, runtime};
 use super::{Bound, Refused, authorized, invalid, transitions, typed, unwired};
@@ -194,8 +196,13 @@ impl Owned {
                 snapshot,
                 link.as_ref(),
             )?;
-            let after = post(&child, values, view.policy, (declared, position))
-                .ok_or_else(|| invalid(&decl.input))?;
+            let after = post(
+                &child,
+                values,
+                change::rules_of(catalog, &child.key.object_type)?,
+                (declared, position),
+            )
+            .ok_or_else(|| invalid(&decl.input))?;
             self.rows.push(child);
             self.posts.push((after, link));
         }
@@ -361,11 +368,11 @@ impl Owned {
             }));
         }
         for row in every.iter().filter(|row| row.state.exists()) {
-            let lifecycles = view.policy.lifecycles.get(&row.key.object_type);
-            paths.extend(lifecycles.into_iter().flatten().map(|lifecycle| ReadPath {
+            let rules = change::rules_of(catalog, &row.key.object_type)?;
+            paths.extend(rules.lifecycles().map(|lifecycle| ReadPath {
                 alias: row.name.clone(),
                 hops: Vec::new(),
-                property: PropertyId(lifecycle.property.clone()),
+                property: lifecycle.property.clone(),
             }));
         }
         for row in self.rows.iter().filter(|row| row.state.exists()) {
@@ -375,6 +382,26 @@ impl Owned {
                 hops: Vec::new(),
                 property: PropertyId(property),
             }));
+        }
+        let deleted = self.removed.iter().filter(|(.., cascade)| *cascade);
+        let replaced = self.rows.iter().chain(deleted.map(|(row, ..)| row));
+        let mut whole = BTreeMap::new();
+        for row in replaced.filter(|row| row.state.exists()) {
+            let object_type = &row.key.object_type;
+            if !change::rules_of(catalog, object_type)?.restrict_changes() {
+                continue;
+            }
+            row.state.judged(None);
+            let fields = catalog
+                .effective_type(object_type)
+                .into_iter()
+                .flat_map(|object| &object.properties)
+                .map(|field| LabelExpr::Static {
+                    label: view.policy.label(labels, object_type, field.id.as_str()),
+                });
+            let path = change::whole_row(&row.name);
+            whole.insert(path.clone(), fields.collect::<Vec<_>>());
+            paths.push(path);
         }
         paths.extend(self.ordered.iter().map(|(alias, property)| ReadPath {
             alias: alias.clone(),
@@ -389,7 +416,8 @@ impl Owned {
                 .path_label(labels, path)
                 .or_else(|| all().ok())
                 .unwrap_or_default();
-            let parts = vec![LabelExpr::Static { label }];
+            let mut parts = vec![LabelExpr::Static { label }];
+            parts.extend(whole.remove(path).into_iter().flatten());
             implicit.push(occurrences(
                 path,
                 parts,
@@ -402,13 +430,13 @@ impl Owned {
         Ok(())
     }
 
-    pub(super) fn summarize(
+    pub(super) fn summarize<X>(
         &self,
-        policy: &V2Policy,
+        (catalog, policy): (&TypeCatalog<'_>, &V2Policy),
         summary: &mut IfcSummary,
         sinks: &mut Sinks,
         labels: &LabelCatalog,
-    ) {
+    ) -> Result<(), Refused<X>> {
         let written = self
             .rows
             .iter()
@@ -421,15 +449,20 @@ impl Owned {
         let guard = ValueId::from_raw(0);
         for (row, values) in written.chain(removed) {
             let object_type = &row.key.object_type;
-            let lifecycles = policy.lifecycles.get(object_type).into_iter().flatten();
+            let rules = change::rules_of(catalog, object_type)?;
             let properties = values
                 .into_iter()
                 .flat_map(JsonObject::keys)
-                .chain(lifecycles.map(|lifecycle| &lifecycle.property))
+                .map(String::as_str)
+                .chain(
+                    rules
+                        .lifecycles()
+                        .map(|lifecycle| lifecycle.property.as_str()),
+                )
                 .collect::<BTreeSet<_>>();
             for property in properties {
                 let label = policy.label(labels, object_type, property);
-                let property = PropertyId(property.clone());
+                let property = PropertyId(property.to_owned());
                 sinks.insert((object_type.clone(), property.clone()), label);
                 summary.writes.push(WriteSite {
                     object_type: object_type.clone(),
@@ -461,6 +494,7 @@ impl Owned {
                 guard,
                 label: label.clone(),
             }));
+        Ok(())
     }
 
     pub(super) fn stage<X>(
@@ -477,7 +511,8 @@ impl Owned {
         let (mut staged, mut linked) = (Vec::new(), std::mem::take(&mut self.backlinks));
         for (row, (after, link)) in self.rows.iter().zip(&self.posts) {
             let mut after = after.clone();
-            let moved = transitions(policy, call, row, (&mut after, None))?;
+            let moved = transitions(catalog, call, row, (&mut after, None))?;
+            change::check_replaced(catalog, row, Some(&after))?;
             super::review::check_correction(catalog, &policy.evidence_fields, row, (&after, None))?;
             gate.judged(row);
             gate.check(&row.name, &row.key, Some(&authorized(row, &after, &moved)))?;
@@ -496,6 +531,7 @@ impl Owned {
             linked.push(link.clone());
             if *cascade && row.state.exists() {
                 super::review::check_delete(catalog, &policy.evidence_fields, row)?;
+                change::check_replaced(catalog, row, None)?;
                 staged.push(FactWrite {
                     key: row.key.clone(),
                     expected: row.state.version,
@@ -676,16 +712,16 @@ fn fresh<H: CellHost + ?Sized>(
 fn post(
     child: &Bound,
     mut values: JsonObject,
-    policy: &V2Policy,
+    rules: &ChangeRules,
     (rows, position): (&OwnedChildCollection, usize),
 ) -> Option<JsonObject> {
-    let lifecycles = policy.lifecycles.get(&child.key.object_type);
-    for lifecycle in lifecycles.into_iter().flatten() {
+    for lifecycle in rules.lifecycles() {
+        let property = lifecycle.property.as_str();
         let before = child.state.carried();
-        if let Some(state) = before.and_then(|before| before.get(&lifecycle.property))
-            && !values.contains_key(&lifecycle.property)
+        if let Some(state) = before.and_then(|before| before.get(property))
+            && !values.contains_key(property)
         {
-            values.insert(lifecycle.property.clone(), state.clone());
+            values.insert(property.to_owned(), state.clone());
         }
     }
     let id = RuntimeValue::String(child.key.key.clone());

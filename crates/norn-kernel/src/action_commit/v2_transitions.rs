@@ -1,30 +1,25 @@
 use std::collections::BTreeSet;
 
-use norn_ir::{PropertyId, RuntimeValue, TransitionId};
+use norn_ir::{RuntimeValue, Transition};
 
 use crate::cell_host::JsonObject;
-use crate::decision_commit::FactEvent;
+use crate::decision_commit::{FactEvent, TypeCatalog};
 use crate::refusal::RefusalCategory;
 
 use super::super::types::ActionCall;
-use super::bind::state;
-use super::rules::{V2Policy, V2Transition};
+use super::change::{rests_frozen, rules_of, stored_state};
 use super::{Bound, Refused, typed};
 
 pub(super) fn transitions<X>(
-    policy: &V2Policy,
+    catalog: &TypeCatalog<'_>,
     call: &ActionCall<'_>,
     row: &Bound,
     (after, written): (&mut JsonObject, Option<&BTreeSet<String>>),
 ) -> Result<Vec<FactEvent>, Refused<X>> {
     let local = call.action.action_id.rsplit('.').next().unwrap_or_default();
     let mut events = Vec::new();
-    for lifecycle in policy
-        .lifecycles
-        .get(&row.key.object_type)
-        .into_iter()
-        .flatten()
-    {
+    let rules = rules_of(catalog, &row.key.object_type)?;
+    for lifecycle in rules.lifecycles() {
         let property = lifecycle.property.as_str();
         let refused = |to: Option<&str>| {
             typed(
@@ -37,11 +32,11 @@ pub(super) fn transitions<X>(
             row.state.decides(property);
             row.state.settles(property);
         }
-        let from = state(row.state.carried(), property);
+        let from = stored_state(catalog, row, (row.state.carried(), property));
         let unset = after
             .get(property)
             .is_none_or(|value| *value == RuntimeValue::Null);
-        let to = match state(Some(after), property) {
+        let to = match stored_state(catalog, row, (Some(after), property)) {
             Some(to) => to,
             None if from.is_none() && unset => {
                 match (row.state.exists(), lifecycle.initial.as_slice()) {
@@ -56,7 +51,12 @@ pub(super) fn transitions<X>(
             None => return Err(refused(None)),
         };
         let Some(from) = from else {
-            if lifecycle.starts_at(&to) {
+            let frozen = || {
+                rules
+                    .freezing()
+                    .any(|other| rests_frozen(catalog, row, other))
+            };
+            if lifecycle.initial.contains(&to) && !frozen() {
                 continue;
             }
             return Err(refused(Some(&to)));
@@ -68,8 +68,8 @@ pub(super) fn transitions<X>(
             .ok_or_else(|| refused(Some(&to)))?;
         events.push(FactEvent::Transitioned {
             key: row.key.clone(),
-            lifecycle: PropertyId(property.to_owned()),
-            transition: TransitionId(chosen.id.clone()),
+            lifecycle: lifecycle.property.clone(),
+            transition: chosen.id.clone(),
             from,
             to,
         });
@@ -98,17 +98,17 @@ pub(super) fn authorized(row: &Bound, after: &JsonObject, moved: &[FactEvent]) -
 }
 
 fn declared_transition<'t>(
-    transitions: &'t [V2Transition],
+    transitions: &'t [Transition],
     local: &str,
     from: &String,
     to: &str,
-) -> Option<&'t V2Transition> {
-    let legal = |transition: &&V2Transition| transition.to == to && transition.from.contains(from);
+) -> Option<&'t Transition> {
+    let legal = |transition: &&Transition| transition.to == to && transition.from.contains(from);
     let mut candidates = transitions.iter().filter(legal);
     let first = candidates.next();
     transitions
         .iter()
         .filter(legal)
-        .find(|transition| transition.id == local)
+        .find(|transition| transition.id.as_str() == local)
         .or_else(|| first.filter(|_| candidates.next().is_none()))
 }

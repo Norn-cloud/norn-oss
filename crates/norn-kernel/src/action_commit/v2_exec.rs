@@ -27,6 +27,8 @@ use vacant::Vacant;
 
 #[path = "v2_authority.rs"]
 mod authority;
+#[path = "v2_change.rs"]
+mod change;
 #[path = "v2_confidential.rs"]
 mod confidential;
 #[path = "v2_effects.rs"]
@@ -85,7 +87,7 @@ pub use bind::{claim_key, legacy_family_claim_keys};
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
-pub use rules::{V2Lifecycle, V2NoOverlap, V2Policy, V2Setting, V2Transition};
+pub use rules::{V2NoOverlap, V2Policy, V2Setting};
 pub use saved_input::{
     FilledFields, SavedInputFlow, SavedInputPolicy, SavedProtection, SavedSources,
     saved_call_protections,
@@ -733,7 +735,7 @@ where
         .iter()
         .filter(|row| writes_fact(row) || BTreeSet::contains(&link_sources, row.name.as_str()))
         .collect();
-    let (governing, framed, compared) = produced.governing_paths(&governed, flow)?;
+    let (governing, framed, compared) = produced.governing_paths(catalog, &governed, flow)?;
     let mut snapshot = Snapshot::default();
     let rules = writes
         .iter()
@@ -788,13 +790,14 @@ where
         confidential::check_runtime_effects(
             (decl, raw),
             clauses,
-            policy,
+            (catalog, policy),
             labels,
             l_out,
             (has_series, &view.types, &owned.rows),
         )?;
         confidential::check_alias_write_conflicts(decl, &written)?;
     }
+    change::same_versions(bound.iter().chain(owned.others()), &snapshot)?;
     let contradicted = contradicted.or(deferred);
     let mut summaries = summarize(
         call,
@@ -831,7 +834,7 @@ where
         (&view, &snapshot),
         &constrained,
     )?;
-    owned.summarize(policy, &mut summaries.main, &mut sinks, labels);
+    owned.summarize((catalog, policy), &mut summaries.main, &mut sinks, labels)?;
     if let Some(admission) = review {
         admission.attach(&mut snapshot, &mut summaries.main, labels)?;
     }
@@ -912,6 +915,7 @@ where
         .map(|_| confidential::reach(&view, catalog, (decl, &bound, &governed), &snapshot))
         .transpose()?;
     if let Some(reach) = &reach {
+        change::still_current(&*host, &bound, &snapshot)?;
         opening.check(reach)?;
     }
     let staged_turn = (|| -> Result<_, Refused<H::Error>> {
@@ -992,7 +996,10 @@ where
             };
             let written = written_props.get(&key);
             review::check_correction(catalog, &policy.evidence_fields, first, (&*after, written))?;
-            let moved = transitions(policy, call, first, (&mut *after, written))?;
+            if let Some(written) = written {
+                change::check_named(catalog, first, written)?;
+            }
+            let moved = transitions(catalog, call, first, (&mut *after, written))?;
             for row in rows {
                 gate.judged(row);
                 gate.check(&row.name, &row.key, Some(&authorized(row, after, &moved)))?;
@@ -1331,7 +1338,7 @@ where
             super::series::V2CommitRetry::Retry => Ok(None),
             super::series::V2CommitRetry::Refuse => {
                 let Some(reach) = &reach else {
-                    return Err(ActionRefusal::Decision(DecisionRefusal::from_commit(error)));
+                    return Err(change::store_refusal(error));
                 };
                 let refusal_ctx = confidential::RefusalCommit {
                     decl,

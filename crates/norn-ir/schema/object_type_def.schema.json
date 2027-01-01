@@ -913,7 +913,7 @@
           "type": "array"
         },
         "immutable": {
-          "description": "States in which non-lifecycle properties cannot be written. Declared\ntransitions may still leave these states. Omitted when empty.",
+          "description": "States in which non-lifecycle properties cannot be written and the\nobject cannot be deleted. Declared transitions may still leave these\nstates. Omitted when empty.",
           "items": {
             "type": "string"
           },

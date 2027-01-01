@@ -387,6 +387,59 @@ fn marks<E: SqlEngine>(
     Ok(out)
 }
 
+fn declares_change_rules(envelope: &Value) -> bool {
+    let set = |value: Option<&Value>| value.and_then(Value::as_bool) == Some(true);
+    let Some(payload) = envelope.get("payload") else {
+        return false;
+    };
+    ["/objectType", "/objectTypeExtension"]
+        .into_iter()
+        .filter_map(|root| payload.pointer(root))
+        .any(|root| {
+            let each = |list: &str| {
+                root.get(list)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            };
+            set(root.get("immutable"))
+                || each("properties").any(|property| set(property.get("immutableAfterCreate")))
+                || each("lifecycles").any(|lifecycle| {
+                    lifecycle
+                        .get("immutable")
+                        .and_then(Value::as_array)
+                        .is_some_and(|states| !states.is_empty())
+                })
+        })
+}
+
+fn change_ruled_types<'a>(
+    envelopes: &[Value],
+    artifacts: &impl Fn() -> Result<Cow<'a, [ArtifactEnvelope]>, String>,
+) -> Result<BTreeSet<String>, String> {
+    if !envelopes.iter().any(declares_change_rules) {
+        return Ok(BTreeSet::new());
+    }
+    let Ok(model) = crate::kernel_set::kernel_model(&artifacts()?) else {
+        return Ok(envelopes
+            .iter()
+            .filter_map(|envelope| envelope.pointer("/payload/objectType/name")?.as_str())
+            .map(str::to_owned)
+            .collect());
+    };
+    let catalog = model.type_catalog();
+    Ok(model
+        .object_types()
+        .filter(|object| {
+            !matches!(
+                catalog.change_rules(&object.name),
+                Ok(Some(rules)) if !rules.restrict_changes()
+            )
+        })
+        .map(|object| object.name.as_str().to_owned())
+        .collect())
+}
+
 pub(crate) struct SharedV2Pack {
     defs: Definitions,
     policies: Policies,
@@ -495,6 +548,13 @@ impl SharedV2Pack {
                     .flatten()
                     .map(|law| json!({ "kind": "law", "payload": law })),
             );
+        }
+        let ruled = change_ruled_types(envelopes, &artifacts)?;
+        if !ruled.is_empty() {
+            definitions.push(json!({
+                "kind": norn_cell_wasm::CHANGE_RULES,
+                "payload": { "objectTypes": ruled },
+            }));
         }
         let ledger = namespaces.first().filter(|_| namespaces.len() == 1);
         let authoring_json = serde_json::to_string(&json!({ "definitions": definitions }))
