@@ -203,11 +203,11 @@ struct Noted(bool);
 
 impl Drop for Noted {
     fn drop(&mut self) {
-        MARKED.set(self.0 || MARKED.get());
+        MARKED.set(self.0);
     }
 }
 
-pub(crate) fn noting_marked_records<T>(read: impl FnOnce() -> T) -> (T, bool) {
+pub fn noting_marked_records<T>(read: impl FnOnce() -> T) -> (T, bool) {
     let _outer = Noted(MARKED.replace(false));
     let answer = read();
     (answer, MARKED.get())

@@ -20,8 +20,8 @@ use crate::{
         DisclosedQueriedObject,
         cell_disclosure::disclosed_batch,
         disclosure::{
-            DisclosedListed, note_marked_record, project_listed_row, project_object,
-            project_object_page, project_object_query_page,
+            DisclosedListed, note_marked_record, noting_marked_records, project_listed_row,
+            project_object, project_object_page, project_object_query_page,
         },
         row_visibility::{Disclosure, Grant, compose, disclose_matching_rows, grant},
     },
@@ -664,6 +664,19 @@ type ScanContext<'scan, 'request, E> = (
     &'scan mut RowVisibilityCache<'request, E>,
 );
 
+fn listed_when(
+    compared_raw: bool,
+    read: impl FnOnce() -> Option<DisclosedListed>,
+    wanted: impl FnOnce(&DisclosedListed) -> bool,
+) -> Option<DisclosedListed> {
+    let (row, marked) = noting_marked_records(read);
+    let listed = row.filter(wanted);
+    if marked && (listed.is_some() || !compared_raw) {
+        note_marked_record();
+    }
+    listed
+}
+
 fn scan_listed_where<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -737,14 +750,14 @@ fn scan_listed_where<E: SqlEngine>(
             match observed {
                 ObservedRow::Quarantined => {}
                 ObservedRow::Withheld(_) | ObservedRow::Projected(..) => {
-                    let Some(listed) = project_listed_row(host, actor, &checked.catalog, observed)
-                    else {
-                        continue;
-                    };
-                    listed.note_compared(&compared);
-                    if object_query::matches(filter, listed.comparable_values()) {
-                        scan.listed.push(listed);
-                    }
+                    scan.listed.extend(listed_when(
+                        index.is_some(),
+                        || {
+                            project_listed_row(host, actor, &checked.catalog, observed)
+                                .inspect(|row| row.note_compared(&compared))
+                        },
+                        |row| object_query::matches(filter, row.comparable_values()),
+                    ));
                 }
             }
             if scan.listed.len() > max || scan.listed.len() >= want {

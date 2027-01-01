@@ -671,7 +671,9 @@ impl Authorizer for RowPolicy {
     fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
         let allowed = match request.access.resource().id.as_str() {
             "e-hidden" | "h-held-hidden" => false,
-            "c-held-pop" | "d-withheld" => request.capability != Values,
+            "c-held-pop" | "d-withheld" | "x-withheld" | "y-withheld" => {
+                request.capability != Values
+            }
             _ => true,
         };
         if allowed {
@@ -682,42 +684,63 @@ impl Authorizer for RowPolicy {
     }
 }
 
-fn review_grid_rows() -> Vec<norn_cell::FactWriteRow> {
-    [
-        ("review.Claim", "a-held-1", "open", "r1", Some("{}")),
-        ("review.Note", "b-vis-1", "open", "r2", None),
-        ("review.Claim", "c-held-pop", "open", "r3", Some("{}")),
-        ("review.Note", "d-withheld", "open", "r4", None),
-        ("review.Note", "e-hidden", "open", "r5", None),
-        ("review.Claim", "f-held-2", "closed", "r6", Some("{}")),
-        ("review.Note", "g-vis-2", "closed", "r1", None),
-        ("review.Claim", "h-held-hidden", "open", "r7", Some("{}")),
-    ]
-    .into_iter()
-    .map(|(ty, key, status, rank, graph)| {
-        let mut values = BTreeMap::from([
-            ("status".into(), status.into()),
-            ("rank".into(), rank.into()),
-        ]);
-        if let Some(raw) = graph {
-            values.insert("graph".into(), raw.into());
-        }
-        norn_cell::FactWriteRow::Put {
-            object_type: ty.into(),
-            key: key.into(),
-            values,
-        }
-    })
-    .collect()
+type GridRow<'row> = (
+    &'row str,
+    &'row str,
+    Option<&'row str>,
+    &'row str,
+    Option<&'row str>,
+);
+
+fn grid_rows(rows: &[GridRow<'_>]) -> Vec<norn_cell::FactWriteRow> {
+    rows.iter()
+        .map(|(ty, key, status, rank, graph)| {
+            let fields = [
+                ("status", *status),
+                ("rank", Some(*rank)),
+                ("graph", *graph),
+            ];
+            norn_cell::FactWriteRow::Put {
+                object_type: (*ty).into(),
+                key: (*key).into(),
+                values: fields
+                    .into_iter()
+                    .filter_map(|(name, value)| Some((name.into(), value?.into())))
+                    .collect(),
+            }
+        })
+        .collect()
 }
 
-fn review_grid_fixture() -> (DevHost<NativeEngine>, Model, tempfile::TempDir) {
+fn review_grid_rows() -> Vec<norn_cell::FactWriteRow> {
+    grid_rows(&[
+        ("review.Claim", "a-held-1", Some("open"), "r1", Some("{}")),
+        ("review.Note", "b-vis-1", Some("open"), "r2", None),
+        ("review.Claim", "c-held-pop", Some("open"), "r3", Some("{}")),
+        ("review.Note", "d-withheld", Some("open"), "r4", None),
+        ("review.Note", "e-hidden", Some("open"), "r5", None),
+        ("review.Claim", "f-held-2", Some("closed"), "r6", Some("{}")),
+        ("review.Note", "g-vis-2", Some("closed"), "r1", None),
+        (
+            "review.Claim",
+            "h-held-hidden",
+            Some("open"),
+            "r7",
+            Some("{}"),
+        ),
+    ])
+}
+
+fn review_grid_fixture(
+    rows: Vec<norn_cell::FactWriteRow>,
+) -> (DevHost<NativeEngine>, Model, tempfile::TempDir) {
     use crate::query_support::governed::GovernedCommit as _;
     use norn_cell::BindingIndexSpec;
 
     let dir = tempfile::tempdir().expect("temp");
     let item = json!({"name":"review.Item","properties":[
-        {"id":"status","type":{"kind":"text"}},{"id":"rank","type":{"kind":"text"}}
+        {"id":"status","type":{"kind":"text"},"constraints":{"nullable":true}},
+        {"id":"rank","type":{"kind":"text"}}
     ]});
     let note = json!({"name":"review.Note","extends":"review.Item","properties":[]});
     let claim = json!({"name":"review.Claim","extends":"review.Item","properties":[
@@ -785,7 +808,7 @@ fn review_grid_fixture() -> (DevHost<NativeEngine>, Model, tempfile::TempDir) {
             world: norn_cell::MAIN_WORLD.into(),
             scope: "example/dev".into(),
             logical_time: 2,
-            writes: review_grid_rows(),
+            writes: rows,
             ..Default::default()
         })
         .expect("seed rows");
@@ -932,7 +955,7 @@ fn assert_grid_bounds_snapshot_and_evidence(
 
 #[test]
 fn indexed_and_unindexed_grid_paths_agree_on_quarantine_release_and_snapshots() {
-    let (host, model, dir) = review_grid_fixture();
+    let (host, model, dir) = review_grid_fixture(review_grid_rows());
     let query = scope_query("example", "dev");
     let eq_open = r#"{"all":[{"property":"status","op":"eq","value":"open"}]}"#;
     let eq_missing = r#"{"all":[{"property":"status","op":"eq","value":"missing"}]}"#;
@@ -1014,6 +1037,57 @@ fn indexed_and_unindexed_grid_paths_agree_on_quarantine_release_and_snapshots() 
         &dir.path().join("cell.sqlite"),
         cursors,
     );
+}
+
+#[hegel::test(crate::hegel_cases(12))]
+fn a_page_counts_a_withheld_row_only_when_it_lists_it(tc: hegel::TestCase) {
+    use norn_api::object_query::ObjectQueryParams;
+    use norn_api::privacy::disclosure::noting_marked_records;
+
+    let hidden = || gs::sampled_from(vec![None, Some("a"), Some("m"), Some("z")]);
+    let (first, second) = tc.draw(hegel::tuples!(hidden(), hidden()));
+    let (host, _, _directory) = review_grid_fixture(grid_rows(&[
+        ("review.Note", "v-empty", None, "r1", None),
+        ("review.Note", "w-middle", Some("m"), "r2", None),
+        ("review.Note", "x-withheld", first, "r3", None),
+        ("review.Note", "y-withheld", second, "r4", None),
+    ]));
+    let page = |limit: usize, sort: Option<&str>, filter: Option<&str>| {
+        let (page, counted) = noting_marked_records(|| {
+            get_object_query(
+                &host,
+                &scope_query("example", "dev"),
+                Some("viewer"),
+                "review.Item",
+                &ObjectQueryParams {
+                    limit: Some(limit.to_string()),
+                    sort: sort.map(str::to_owned),
+                    filter: filter.map(str::to_owned),
+                    after: None,
+                    total_pending: None,
+                },
+                &Mapping,
+            )
+        });
+        let page = page.expect("grid page");
+        let ids: Vec<String> = page.records.iter().map(|row| row.id.clone()).collect();
+        (ids, counted)
+    };
+    let all = ["w-middle", "v-empty", "x-withheld", "y-withheld"];
+    for limit in 1..=all.len() {
+        for sort in ["status:asc", "status:desc"] {
+            let (ids, counted) = page(limit, Some(sort), None);
+            let listed: Vec<&str> = all.iter().copied().take(limit).collect();
+            assert_eq!(ids, listed, "{first:?} {second:?} {sort}");
+            assert_eq!(counted, limit > 1, "{first:?} {second:?} {sort} {limit}");
+        }
+    }
+    for (value, listed) in [("a", vec![]), ("m", vec!["w-middle"]), ("z", vec![])] {
+        let equal = json!({"all": [{"property": "status", "op": "eq", "value": value}]});
+        let (ids, counted) = page(1, None, Some(&equal.to_string()));
+        assert_eq!(ids, listed, "{first:?} {second:?} {value}");
+        assert!(!counted, "{first:?} {second:?} {value}");
+    }
 }
 
 fn tills(revisions: usize) -> Contact {
