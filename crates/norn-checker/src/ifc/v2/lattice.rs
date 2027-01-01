@@ -120,12 +120,29 @@ impl LabelCatalog {
         Ok(self.normalize(&label))
     }
 
+    pub fn clearance_label<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a MarkingId>,
+    ) -> Result<LabelSet, UnknownMarking> {
+        Ok(LabelSet {
+            integrity: IntegrityLevel::Untrusted,
+            ..self.reading_label(ids)?
+        })
+    }
+
+    #[must_use]
+    pub fn writing_label(&self, label: &LabelSet) -> LabelSet {
+        let mut written = label.clone();
+        written.overflow.retain(|id| !self.untrusted(id));
+        written
+    }
+
     #[must_use]
     pub fn closed_label<'a>(&self, ids: impl IntoIterator<Item = &'a MarkingId>) -> LabelSet {
         let (known, unknown): (Vec<_>, Vec<_>) = ids
             .into_iter()
             .partition(|id| self.entries.contains_key(*id));
-        let mut label = self.label(known).unwrap_or_default();
+        let mut label = self.reading_label(known).unwrap_or_default();
         label.overflow.extend(unknown.into_iter().cloned());
         label
     }
@@ -347,24 +364,39 @@ mod tests {
                     && (!local || chosen(held).any(|(_, _, _, _, other)| other))
             })
         };
+        let ids = |selected: u8| -> Vec<MarkingId> {
+            chosen(selected)
+                .map(|(id, ..)| MarkingId(id.to_owned()))
+                .collect()
+        };
+        let plains = catalogs.each_ref().map(|catalog| -> Vec<_> {
+            (0_u8..=255)
+                .map(|selected| catalog.label(&ids(selected)).expect("declared"))
+                .collect()
+        });
         norn_testkit::finite::check_property(0_u8..=255, |needed| {
-            for catalog in &catalogs {
-                let read = |selected: u8| {
-                    let ids: Vec<_> = chosen(selected)
-                        .map(|(id, ..)| MarkingId(id.to_owned()))
-                        .collect();
-                    catalog.reading_label(&ids).expect("declared")
-                };
+            for (catalog, plain) in catalogs.iter().zip(&plains) {
+                let read = |selected: u8| catalog.reading_label(&ids(selected)).expect("declared");
                 let field = read(needed);
+                let written = catalog.writing_label(&field);
                 assert_eq!(catalog.normalize(&field), field);
-                for held in 0_u8..=255 {
+                for (held, closed) in (0_u8..=255).zip(plain) {
                     let rights = read(held);
                     assert_eq!(
                         catalog.flows_to(&field, &rights),
                         opens(needed, held),
                         "{needed:08b} {held:08b}"
                     );
-                    assert_eq!(catalog.join(&field, &rights), read(needed | held));
+                    let both = catalog.join(&field, &rights);
+                    assert_eq!(both, read(needed | held));
+                    assert_eq!(
+                        catalog.writing_label(&both),
+                        plain[usize::from(needed | held)]
+                    );
+                    assert_eq!(
+                        catalog.flows_to(&written, &rights),
+                        catalog.flows_to(&plain[usize::from(needed)], closed)
+                    );
                 }
             }
         });

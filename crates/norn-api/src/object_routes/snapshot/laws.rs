@@ -32,6 +32,9 @@ impl SqlEngine for Hosted {
     fn read_isolation(&self) -> ReadIsolation {
         self.0.read_isolation()
     }
+    fn refuse_writes(&self, refuse: bool) {
+        self.0.refuse_writes(refuse);
+    }
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,

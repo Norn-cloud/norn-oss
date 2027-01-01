@@ -21,14 +21,14 @@ impl ScenarioPack {
         Self(OnceLock::new())
     }
 
-    fn bind(&self, store: &HostStore<NativeEngine>) -> Option<Arc<CompiledPack>> {
+    fn bind(&self, store: &HostStore<NativeEngine>) -> Option<&Arc<CompiledPack>> {
         self.0
             .get_or_init(|| intern_active_pack(store, None))
-            .clone()
+            .as_ref()
     }
 
     pub(crate) fn refresh(&self, cell: &LocalCell) -> Result<(), Refusal> {
-        cell.refresh_with(|store| self.bind(store))
+        cell.refresh_with(|store| self.bind(store).cloned())
     }
 }
 

@@ -402,6 +402,10 @@ impl Door {
         })
     }
 
+    pub(super) fn reads(&self) -> bool {
+        self.clock.is_held()
+    }
+
     pub(super) fn follow<E: SqlEngine>(&self, cell: &ActionCell<E>) {
         self.clock.advance_to(cell.now().as_millis());
     }

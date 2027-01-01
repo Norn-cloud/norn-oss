@@ -104,7 +104,13 @@ impl<E: SqlEngine> HostStore<E> {
         model: crate::Model,
         expected: &CellId,
     ) -> Result<Self, CellError> {
-        Self::open_admitted(engine, model, &mut |_| Ok(expected.clone()), Some(expected))
+        Self::open_admitted(
+            engine,
+            model,
+            &mut |_| Ok(expected.clone()),
+            Some(expected),
+            None,
+        )
     }
 
     pub fn cell_id(&self) -> Result<Option<CellId>, CellError> {
