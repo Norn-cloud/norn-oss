@@ -1339,14 +1339,16 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     let model = CommitModel::new(types);
     let liveness = claim_commit_pc(public(), delta, |claim: &ClaimRef| {
         let canonical_claim = model.canonical_claim(claim);
-        bound
+        let named = bound
             .iter()
-            .find_map(|row| {
-                (model.canonical_key(&row.key) == canonical_claim)
-                    .then(|| liveness_path(&row.name))
-                    .filter(|path| rows.contains_key(path))
-            })
-            .map_or_else(public, |path| LabelExpr::RowMarkings { path })
+            .filter(|row| model.canonical_key(&row.key) == canonical_claim);
+        let parts = named
+            .map(|row| liveness_path(&row.name))
+            .filter(|path| rows.contains_key(path))
+            .map(|path| LabelExpr::RowMarkings { path });
+        LabelExpr::Join {
+            parts: parts.collect(),
+        }
     });
     implicit.push(ImplicitRead {
         guard,

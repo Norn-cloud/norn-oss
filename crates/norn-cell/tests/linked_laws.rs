@@ -452,7 +452,7 @@ fn a_hidden_record_that_a_change_reaches_does_not_decide_the_answer() -> TestRes
 const BOX: &str = "stock.Box";
 
 #[test]
-fn a_link_changed_under_a_general_name_keeps_the_law_of_the_record() -> TestResult {
+fn a_link_is_not_changed_under_a_general_name_of_the_record() -> TestResult {
     let mut definitions = tagged(false);
     let mut boxes = object(&json!({"name": BOX, "extends": CRATE, "properties": []}));
     boxes["extensions"] = json!({(V2_EXTENSION_SLOT): {"laws": [same_note(BOX, &["bin"])]}});
@@ -484,10 +484,10 @@ fn a_link_changed_under_a_general_name_keeps_the_law_of_the_record() -> TestResu
         }
         let saved = commit_given(&mut cell, &policy, &action, &given)?;
         let case = format!("{holder} {twice} {other} {saved:?}");
-        let holds = holder == CRATE || twice && other == 1;
+        let holds = holder == CRATE;
         assert_eq!(saved.is_ok(), holds, "{case}");
         if let Err(refused) = saved {
-            assert_eq!(!refused.contains("unknown_marking"), twice, "{case}");
+            assert!(refused.contains("unknown_marking"), "{case}");
         }
         let edges = cell
             .owner()
