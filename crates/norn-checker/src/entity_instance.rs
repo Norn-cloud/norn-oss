@@ -31,7 +31,7 @@ pub use types::{
     LinkPresence, PostCreateMutability, PropertyKind, Unsupported, WriteAuthority,
 };
 mod written;
-pub use written::{WrittenValue, can_refuse};
+pub use written::{WrittenValue, can_refuse, holds_json};
 
 #[derive(Debug, Clone)]
 pub struct EffectiveObjectType {

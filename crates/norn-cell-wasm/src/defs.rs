@@ -525,6 +525,17 @@ impl Definitions {
                     .any(|child| self.is_a(child.as_str(), object_type.as_str()) != Some(false)))
     }
 
+    pub(crate) fn field_type(&self, object_type: &ObjectTypeName, id: &str) -> Option<&CoreType> {
+        let mut name = object_type;
+        for _ in 0..=self.object_parents.len() {
+            if let Some(ty) = self.types.get(&(name.clone(), id.to_owned())) {
+                return Some(ty);
+            }
+            name = self.object_parents.get(name)?.as_ref()?;
+        }
+        None
+    }
+
     #[must_use]
     pub fn is_a(&self, object_type: &str, ancestor: &str) -> Option<bool> {
         let known = |name: &str| {
