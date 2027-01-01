@@ -2,7 +2,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { emitTs, type EmittedTs } from "./emit_ts.ts"
-import { definitionHashes, semanticSetHash } from "./hash.ts"
+import {
+  definitionHashesFromJson,
+  semanticSetHashFromJson,
+} from "./hash.ts"
 import { parseNorn } from "./parser.ts"
 import type { NornFile } from "./ast.ts"
 import { NornLangError, type Diagnostic, type Span } from "./span.ts"
@@ -188,6 +191,7 @@ async function runNornSubprocess(
 
 export interface CompileResult {
   readonly artifacts: readonly Record<string, unknown>[]
+  readonly rawArtifactsJson: string
   readonly semanticHash: string
   readonly definitionHashes: ReadonlyMap<string, string>
   readonly clientCode?: string
@@ -481,15 +485,17 @@ export async function compileNorn(
     }
 
     const maxBytes = resolveMaxOutputBytes(options)
-    const artifacts = JSON.parse(await readBoundedFileText(outPath, maxBytes)) as Record<string, unknown>[]
+    const rawArtifactsJson = await readBoundedFileText(outPath, maxBytes)
+    const artifacts = JSON.parse(rawArtifactsJson) as Record<string, unknown>[]
     const lifecycleErrors = verifyCompiledLifecycles(ast, artifacts)
     if (lifecycleErrors.length > 0) {
       throw new NornLangError(lifecycleErrors)
     }
     const result: CompileResult = {
       artifacts,
-      semanticHash: semanticSetHash(artifacts),
-      definitionHashes: definitionHashes(artifacts),
+      rawArtifactsJson,
+      semanticHash: semanticSetHashFromJson(rawArtifactsJson),
+      definitionHashes: definitionHashesFromJson(rawArtifactsJson),
     }
     if (options.withClient === true) {
       const clientCode = await readBoundedFileText(clientPath, maxBytes)
@@ -716,11 +722,13 @@ export async function compileTsFile(
       throw new Error(`norn compile failed: ${detail}`)
     }
     const maxBytes = resolveMaxOutputBytes(options)
-    const artifacts = JSON.parse(await readBoundedFileText(outPath, maxBytes)) as Record<string, unknown>[]
+    const rawArtifactsJson = await readBoundedFileText(outPath, maxBytes)
+    const artifacts = JSON.parse(rawArtifactsJson) as Record<string, unknown>[]
     const result: CompileResult = {
       artifacts,
-      semanticHash: semanticSetHash(artifacts),
-      definitionHashes: definitionHashes(artifacts),
+      rawArtifactsJson,
+      semanticHash: semanticSetHashFromJson(rawArtifactsJson),
+      definitionHashes: definitionHashesFromJson(rawArtifactsJson),
     }
     if (options.withClient === true) {
       return { ...result, clientCode: await readBoundedFileText(clientPath, maxBytes) }

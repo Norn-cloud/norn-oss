@@ -88,6 +88,30 @@ fn mark(place: &mut Value, markings: &BTreeSet<&str>) {
     }
 }
 
+const FIELD_MARKINGS: [(&str, &str, &str); 3] = [
+    ("treasury.first", "untrusted", "low"),
+    ("treasury.second", "untrusted", "high"),
+    ("treasury.third", "treasury", "critical"),
+];
+
+pub(crate) fn held_markings(chosen: usize) -> Vec<&'static str> {
+    FIELD_MARKINGS
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| chosen & (1_usize << index) != 0)
+        .map(|(_, (id, _, _))| *id)
+        .collect()
+}
+
+pub(crate) fn declared_markings() -> [Value; 3] {
+    FIELD_MARKINGS.map(|(id, category, severity)| {
+        json!({
+            "id": id, "label": id, "severity": severity, "category": category,
+            "mask": {"kind": "null"}
+        })
+    })
+}
+
 pub(crate) fn view(id: &str, columns: &[&str]) -> Value {
     let select: Vec<Value> = columns
         .iter()
