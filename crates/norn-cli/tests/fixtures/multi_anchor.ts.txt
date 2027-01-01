@@ -1,0 +1,90 @@
+import { Norn, T } from "@norn/authoring/v2"
+
+export const multi = Norn.domain({
+  namespace: "multi",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "multi.desk",
+  timezone: "UTC",
+})
+const lineMoney = T.decimal({
+  scale: 2,
+  lo: "0.00",
+  hi: "10000.00",
+  currencySource: { links: [], property: "currency" },
+  additivity: { kind: "additive" },
+})
+const claimMoney = T.decimal({
+  scale: 6,
+  lo: "0.000001",
+  hi: "10000.000000",
+  currencySource: { links: [], property: "currency" },
+  additivity: { kind: "additive" },
+})
+const commitmentQty = T.named(
+  "core.quantity",
+  T.decimal({ scale: 6, lo: "0.000001", hi: "10000.000000" }),
+)
+export const Member = Norn.object(multi, {
+  name: "Member",
+  implements: ["core.Agent"],
+  properties: {
+    display_name: T.named("core.display_name", T.text({ maxBytes: 96 })),
+    kind: T.enum(["person"]),
+  },
+})
+export const VoucherLine = Norn.object(multi, {
+  name: "VoucherLine",
+  implements: ["canon.LineItem"],
+  links: { document: T.link("multi.Voucher", "one") },
+  properties: {
+    row_id: T.text({ maxBytes: 32 }),
+    position: T.int({ lo: 1, hi: 10 }),
+    currency: T.currency(),
+    amount: lineMoney,
+  },
+})
+export const Voucher = Norn.object(multi, {
+  name: "Voucher",
+  implements: ["core.Claim", "canon.ItemizedDocument"],
+  links: {
+    creditor: T.link(Member, "one"),
+    debtor: T.link(Member, "one"),
+  },
+  properties: {
+    currency: T.currency(),
+    amount: claimMoney,
+    total: lineMoney,
+    due_date: T.named("iso8601.date", T.date()),
+  },
+  ownedRows: { lines: { of: VoucherLine, max: 10 } },
+})
+export const PromiseLine = Norn.object(multi, {
+  name: "PromiseLine",
+  implements: ["canon.LineItem"],
+  links: { document: T.link("multi.PromiseDoc", "one") },
+  properties: {
+    row_id: T.text({ maxBytes: 32 }),
+    position: T.int({ lo: 1, hi: 10 }),
+    currency: T.currency(),
+    amount: lineMoney,
+  },
+})
+export const PromiseDoc = Norn.object(multi, {
+  name: "PromiseDoc",
+  implements: ["core.Commitment", "canon.ItemizedDocument"],
+  links: {
+    provider: T.link(Member, "one"),
+    receiver: T.link(Member, "one"),
+  },
+  properties: {
+    status: T.enum(["requested", "promised", "fulfilled", "cancelled", "breached"]),
+    due_at: T.named("iso8601.timestamp", T.instant()),
+    quantity: commitmentQty,
+    unit: T.option(T.named("ucum.unit_code", T.enum(["g"]))),
+    currency: T.currency(),
+    total: lineMoney,
+  },
+  ownedRows: { lines: { of: PromiseLine, max: 10 } },
+})
+export const desk = Norn.access(multi, { id: "desk", roles: ["clerk"] })

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_canonical::{CanonicalJsonError, HashProfile, JsonValue};
+use norn_canonical::{CanonicalJsonError, CanonicalSink as _, HashProfile, JsonValue};
 use norn_ir::identifier_limits::HISTORICAL_IDENTIFIER_PROFILE;
 pub use norn_ir::identifier_limits::IDENTIFIER_ADMISSION_PROFILE;
 use norn_ir::{
@@ -623,21 +623,131 @@ fn has_errors(diagnostics: &[Diagnostic]) -> bool {
         .any(|d| d.severity == DiagnosticSeverity::Error)
 }
 
+const EMPTY_DIAGNOSTICS_CANONICAL: &str = concat!(
+    "{\"checkerVersion\":\"",
+    env!("CARGO_PKG_VERSION"),
+    "\",\"diagnostics\":[],\"format\":\"norn-checker/diagnostics@1\"}"
+);
+
 pub(crate) fn hash_serde_json(value: &serde_json::Value) -> Result<String, CanonicalJsonError> {
-    Ok(RECEIPT_HASH_PROFILE.hash_canonical_bytes(&norn_canonical::canonical_json_of(value)?))
+    let digest = norn_canonical::digest_of(RECEIPT_HASH_PROFILE, value)?;
+    Ok(norn_canonical::hex::encode(&digest))
+}
+
+fn write_u64<S: norn_canonical::CanonicalSink>(mut value: u64, sink: &mut S) {
+    let mut buf = [0_u8; 20];
+    let mut pos = buf.len();
+    if value == 0 {
+        pos = pos.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(pos) {
+            *slot = b'0';
+        }
+    } else {
+        while value > 0 {
+            let rem = value.checked_rem(10).unwrap_or(0);
+            value = value.checked_div(10).unwrap_or(0);
+            pos = pos.saturating_sub(1);
+            if let Some(slot) = buf.get_mut(pos) {
+                *slot = b'0'.saturating_add(u8::try_from(rem).unwrap_or(0));
+            }
+        }
+    }
+    if let Some(text) = buf
+        .get(pos..)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+    {
+        sink.push_str(text);
+    }
+}
+
+fn write_artifact_refs<S: norn_canonical::CanonicalSink>(refs: &[ArtifactRef], sink: &mut S) {
+    sink.push_char('[');
+    for (index, item) in refs.iter().enumerate() {
+        if index != 0 {
+            sink.push_char(',');
+        }
+        sink.push_str("{\"artifactId\":");
+        norn_canonical::write_canonical_str(&item.artifact_id, sink);
+        sink.push_str(",\"sha256\":");
+        norn_canonical::write_canonical_str(&item.sha256, sink);
+        sink.push_str(",\"version\":");
+        norn_canonical::write_canonical_str(&item.version, sink);
+        sink.push_char('}');
+    }
+    sink.push_char(']');
+}
+
+fn write_profile_ref<S: norn_canonical::CanonicalSink>(
+    id: &str,
+    version: u32,
+    sha256: &str,
+    sink: &mut S,
+) {
+    sink.push_str("{\"id\":");
+    norn_canonical::write_canonical_str(id, sink);
+    sink.push_str(",\"sha256\":");
+    norn_canonical::write_canonical_str(sha256, sink);
+    sink.push_str(",\"version\":");
+    write_u64(u64::from(version), sink);
+    sink.push_char('}');
+}
+
+fn write_receipt<S: norn_canonical::CanonicalSink>(receipt: &CheckReceipt, sink: &mut S) {
+    sink.push_str("{\"admitted\":");
+    sink.push_str(if receipt.admitted { "true" } else { "false" });
+    sink.push_str(",\"artifactSet\":{\"artifacts\":");
+    write_artifact_refs(&receipt.artifact_set.artifacts, sink);
+    sink.push_str(",\"base\":");
+    write_artifact_refs(&receipt.artifact_set.base, sink);
+    sink.push_str(",\"sha256\":");
+    norn_canonical::write_canonical_str(&receipt.artifact_set.sha256, sink);
+    sink.push_str("},\"checker\":{\"name\":");
+    norn_canonical::write_canonical_str(&receipt.checker, sink);
+    sink.push_str(",\"version\":");
+    norn_canonical::write_canonical_str(&receipt.checker_version, sink);
+    sink.push_str("},\"diagnostics\":{\"count\":");
+    write_u64(receipt.diagnostics.count, sink);
+    sink.push_str(",\"errors\":");
+    write_u64(receipt.diagnostics.errors, sink);
+    sink.push_str(",\"sha256\":");
+    norn_canonical::write_canonical_str(&receipt.diagnostics.sha256, sink);
+    sink.push_str("},\"exprProfile\":");
+    norn_canonical::write_canonical_str(&receipt.expr_profile, sink);
+    sink.push_str(",\"format\":");
+    norn_canonical::write_canonical_str(RECEIPT_FORMAT, sink);
+    sink.push_str(",\"identifierProfile\":");
+    norn_canonical::write_canonical_str(&receipt.identifier_profile, sink);
+    sink.push_str(",\"limitProfile\":");
+    write_profile_ref(
+        &receipt.limit_profile.id,
+        receipt.limit_profile.version,
+        &receipt.limit_profile.sha256,
+        sink,
+    );
+    if let Some(env) = &receipt.type_env {
+        sink.push_str(",\"typeEnv\":");
+        write_profile_ref(&env.id, env.version, &env.sha256, sink);
+    }
+    sink.push_char('}');
 }
 
 impl ArtifactRef {
     pub fn of(artifact: &ArtifactEnvelope) -> Result<Self, ReceiptError> {
-        let value =
-            serde_json::to_value(artifact).map_err(|error| ReceiptError::Unserializable {
-                artifact_id: artifact.artifact_id.clone(),
-                detail: error.to_string(),
+        let digest =
+            norn_canonical::digest_of(RECEIPT_HASH_PROFILE, artifact).map_err(|error| {
+                if let CanonicalJsonError::Serialize { message } = error {
+                    ReceiptError::Unserializable {
+                        artifact_id: artifact.artifact_id.clone(),
+                        detail: message,
+                    }
+                } else {
+                    ReceiptError::Canonical(error)
+                }
             })?;
         Ok(Self {
             artifact_id: artifact.artifact_id.clone(),
             version: artifact.version.clone(),
-            sha256: hash_serde_json(&value)?,
+            sha256: norn_canonical::hex::encode(&digest),
         })
     }
 
@@ -664,12 +774,14 @@ impl ArtifactSetRef {
             Ok(out)
         };
         let (artifacts, base) = (refs(artifacts)?, refs(base)?);
-        let members = object([
-            ("artifacts", refs_value(&artifacts)),
-            ("base", refs_value(&base)),
-        ]);
-        let sha256 =
-            RECEIPT_HASH_PROFILE.hash_canonical_bytes(&norn_canonical::serialize(&members)?);
+        let mut sink = norn_canonical::Sha256Sink::new(RECEIPT_HASH_PROFILE.domain_tag());
+        sink.push_str("{\"artifacts\":");
+        write_artifact_refs(&artifacts, &mut sink);
+        sink.push_str(",\"base\":");
+        write_artifact_refs(&base, &mut sink);
+        sink.push_char('}');
+        norn_canonical::counters::bump(norn_canonical::counters::Counter::Hashes);
+        let sha256 = norn_canonical::hex::encode(&sink.finish());
         Ok(Self {
             artifacts,
             base,
@@ -699,6 +811,14 @@ fn refs_value(refs: &[ArtifactRef]) -> JsonValue {
 
 impl DiagnosticsDigest {
     pub fn of(diagnostics: &[Diagnostic]) -> Result<Self, CanonicalJsonError> {
+        if diagnostics.is_empty() {
+            return Ok(Self {
+                count: 0,
+                errors: 0,
+                sha256: RECEIPT_HASH_PROFILE
+                    .hash_canonical_bytes(EMPTY_DIAGNOSTICS_CANONICAL.as_bytes()),
+            });
+        }
         let errors = diagnostics
             .iter()
             .filter(|d| d.severity == DiagnosticSeverity::Error)
@@ -765,11 +885,16 @@ impl CheckReceipt {
     }
 
     pub fn canonical_json(&self) -> Result<Vec<u8>, CanonicalJsonError> {
-        norn_canonical::serialize(&self.to_canonical_value()?)
+        let mut out = String::with_capacity(512);
+        write_receipt(self, &mut out);
+        Ok(out.into_bytes())
     }
 
     pub fn content_sha256(&self) -> Result<String, CanonicalJsonError> {
-        Ok(RECEIPT_HASH_PROFILE.hash_canonical_bytes(&self.canonical_json()?))
+        let mut sink = norn_canonical::Sha256Sink::new(RECEIPT_HASH_PROFILE.domain_tag());
+        write_receipt(self, &mut sink);
+        norn_canonical::counters::bump(norn_canonical::counters::Counter::Hashes);
+        Ok(norn_canonical::hex::encode(&sink.finish()))
     }
 
     pub fn canonical_json_and_sha256(&self) -> Result<(Vec<u8>, String), CanonicalJsonError> {
@@ -1040,4 +1165,174 @@ fn object<const N: usize>(entries: [(&str, JsonValue); N]) -> JsonValue {
             .map(|(k, v)| (k.to_owned(), v))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use norn_ir::{
+        ArtifactKind, ArtifactLifecycle, ArtifactPayload, ArtifactProvenance,
+        JsonValue as IrJsonValue, ProvenanceSource, ScopeRef,
+    };
+    use norn_testkit::hegel::{TestCase, generators as gs};
+
+    fn sample_text(tc: &TestCase) -> String {
+        let choices = vec![
+            "plain",
+            "e\u{0301}",
+            "quote\"slash\\",
+            "line\nbreak\tctrl\u{0001}",
+            "demo.order",
+            "1.0.0",
+        ];
+        tc.draw(gs::sampled_from(choices)).to_owned()
+    }
+
+    fn sample_envelope(tc: &TestCase, prefix: &str, index: usize) -> ArtifactEnvelope {
+        let mut map = BTreeMap::new();
+        map.insert("label".to_owned(), IrJsonValue::String(sample_text(tc)));
+        if tc.draw(gs::booleans()) {
+            let num = f64::from(tc.draw(crate::ints(-100_i32, 100_i32)));
+            map.insert("n".to_owned(), IrJsonValue::Number(num));
+        }
+        ArtifactEnvelope {
+            ir_version: "0.1".to_owned(),
+            artifact_id: format!("{prefix}.{index}.{}", sample_text(tc)),
+            namespace: "demo".to_owned(),
+            name: format!("item_{index}"),
+            version: format!("0.{}.0", tc.draw(crate::ints(0_u8, 9_u8))),
+            lifecycle: ArtifactLifecycle::Active,
+            scope: ScopeRef::default(),
+            dependencies: Vec::new(),
+            provenance: ArtifactProvenance {
+                source: ProvenanceSource::AuthoringSdk,
+                source_path: None,
+                actor_id: None,
+                created_at: None,
+            },
+            payload: ArtifactPayload::from_kind_object(&ArtifactKind::Entity, map),
+        }
+    }
+
+    fn sample_receipt(tc: &TestCase, set_ref: ArtifactSetRef) -> CheckReceipt {
+        let count_edges = vec![0_u64, 1, 10, 42, u64::MAX];
+        let version_edges = vec![0_u32, 1, 7, u32::MAX];
+        let count = tc.draw(gs::sampled_from(count_edges));
+        let errors = if count == 0 {
+            0
+        } else {
+            tc.draw(crate::ints(0_u64, count.min(10)))
+        };
+        let type_env = tc.draw(gs::booleans()).then(|| TypeEnvRef {
+            id: sample_text(tc),
+            version: tc.draw(gs::sampled_from(version_edges.clone())),
+            sha256: "a".repeat(64),
+        });
+        CheckReceipt {
+            checker: sample_text(tc),
+            checker_version: sample_text(tc),
+            artifact_set: set_ref,
+            limit_profile: LimitProfileRef {
+                id: sample_text(tc),
+                version: tc.draw(gs::sampled_from(version_edges)),
+                sha256: "b".repeat(64),
+            },
+            expr_profile: sample_text(tc),
+            identifier_profile: sample_text(tc),
+            type_env,
+            diagnostics: DiagnosticsDigest {
+                count,
+                errors,
+                sha256: "c".repeat(64),
+            },
+            admitted: tc.draw(gs::booleans()),
+        }
+    }
+
+    #[test]
+    fn streaming_receipt_and_set_ref_match_canonical_value_oracle() {
+        crate::hegel(128, |tc| {
+            let art_count = usize::from(tc.draw(crate::ints(0_u8, 3_u8)));
+            let base_count = usize::from(tc.draw(crate::ints(0_u8, 2_u8)));
+            let artifacts: Vec<ArtifactEnvelope> = (0..art_count)
+                .map(|i| sample_envelope(&tc, "art", i))
+                .collect();
+            let base: Vec<ArtifactEnvelope> = (0..base_count)
+                .map(|i| sample_envelope(&tc, "base", i))
+                .collect();
+
+            for env in artifacts.iter().chain(base.iter()) {
+                let got = ArtifactRef::of(env);
+                let ref_bytes = serde_json::to_string(env)
+                    .ok()
+                    .and_then(|text| norn_canonical::canonicalize_json(text).ok());
+                let expected = ref_bytes.map(|bytes| ArtifactRef {
+                    artifact_id: env.artifact_id.clone(),
+                    version: env.version.clone(),
+                    sha256: RECEIPT_HASH_PROFILE.hash_canonical_bytes(&bytes),
+                });
+                assert_eq!(got.ok(), expected);
+            }
+
+            let set_ref_res = ArtifactSetRef::of(&artifacts, &base);
+            assert!(set_ref_res.is_ok());
+            let Ok(set_ref) = set_ref_res else {
+                return;
+            };
+            let set_value = object([
+                ("artifacts", refs_value(&set_ref.artifacts)),
+                ("base", refs_value(&set_ref.base)),
+            ]);
+            let expected_set_sha = norn_canonical::serialize(&set_value)
+                .ok()
+                .map(|bytes| RECEIPT_HASH_PROFILE.hash_canonical_bytes(&bytes));
+            assert_eq!(Some(set_ref.sha256.clone()), expected_set_sha);
+
+            let diag_count = usize::from(tc.draw(crate::ints(0_u8, 2_u8)));
+            let mut diags = Vec::with_capacity(diag_count);
+            for i in 0..diag_count {
+                let severity = if tc.draw(gs::booleans()) {
+                    DiagnosticSeverity::Error
+                } else {
+                    DiagnosticSeverity::Warning
+                };
+                diags.push(Diagnostic {
+                    code: DiagnosticCode::new(format!("demo.code.{i}")),
+                    severity,
+                    artifact_id: Some(sample_text(&tc)),
+                    message: sample_text(&tc),
+                    remediation: None.into(),
+                    span: Some(crate::Span::pointer(format!("/item/{i}"))),
+                    witness: None,
+                });
+            }
+            let got_diag = DiagnosticsDigest::of(&diags);
+            let ref_diag_bytes =
+                norn_canonical::canonical_json_of(&diagnostics_to_json(&diags)).ok();
+            let ref_diag_sha =
+                ref_diag_bytes.map(|bytes| RECEIPT_HASH_PROFILE.hash_canonical_bytes(&bytes));
+            assert_eq!(
+                got_diag.as_ref().ok().map(|d| d.sha256.clone()),
+                ref_diag_sha
+            );
+
+            let receipt = sample_receipt(&tc, set_ref);
+
+            let canonical_res = receipt.to_canonical_value();
+            assert!(canonical_res.is_ok());
+            let Ok(canonical_value) = canonical_res else {
+                return;
+            };
+            let expected_bytes = norn_canonical::serialize(&canonical_value).ok();
+            let expected_sha = expected_bytes
+                .as_deref()
+                .map(|bytes| RECEIPT_HASH_PROFILE.hash_canonical_bytes(bytes));
+            assert_eq!(receipt.canonical_json().ok(), expected_bytes);
+            assert_eq!(receipt.content_sha256().ok(), expected_sha);
+            assert_eq!(
+                receipt.canonical_json_and_sha256().ok(),
+                expected_bytes.zip(expected_sha)
+            );
+        });
+    }
 }

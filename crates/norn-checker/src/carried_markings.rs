@@ -182,9 +182,10 @@ impl MarkingContracts {
             .into_iter()
             .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
             .map(|artifact| {
-                serde_json::to_value(artifact.payload.to_json_value())
-                    .and_then(serde_json::from_value::<EntityMarkings>)
-                    .map_err(|error| format!("{}: {error}", artifact.artifact_id))
+                serde_json::from_value::<EntityMarkings>(crate::ir_json::object_to_serde(
+                    artifact.payload.as_object_map(),
+                ))
+                .map_err(|error| format!("{}: {error}", artifact.artifact_id))
             })
             .collect::<Result<Vec<_>, _>>()
             .map(Self::of_payloads)
