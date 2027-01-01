@@ -175,7 +175,6 @@ fn broken_by_change(rule: Rule, before: Row, after: Option<Row>) -> BTreeSet<&'s
     let moved = after.is_some_and(|after| after.phase != before.phase);
     let illegal = after.is_some_and(|after| !declares(before.phase, after.phase));
     match rule {
-        Rule::Open => {}
         Rule::AppendOnly if plain || moved => {
             broken.insert(APPEND_ONLY);
         }
@@ -185,7 +184,7 @@ fn broken_by_change(rule: Rule, before: Row, after: Option<Row>) -> BTreeSet<&'s
         Rule::Frozen if before.phase == "closed" && (plain || moved && illegal) => {
             broken.insert(FROZEN);
         }
-        Rule::AppendOnly | Rule::CreateOnly | Rule::Frozen => {}
+        Rule::Open | Rule::AppendOnly | Rule::CreateOnly | Rule::Frozen => {}
     }
     broken
 }

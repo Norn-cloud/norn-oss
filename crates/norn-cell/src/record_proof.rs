@@ -9,7 +9,8 @@ use crate::error::CellError;
 use crate::history::FactSnapshot;
 use crate::read::{HostReader, ObjectRecord};
 use crate::record_vouch::{Commitment, Vouched, WrittenRow};
-use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION, FACT_VALUES, VERSIONS};
+use crate::saved_versions::{older_hashes, older_records};
+use crate::system::VERSIONS;
 use crate::{HostStore, MAIN_WORLD, Receipt};
 
 const PROVEN_RECORDS: usize = 131_072;
@@ -83,28 +84,6 @@ pub(crate) struct Receipted {
     pub(crate) id: String,
     pub(crate) stored: Option<String>,
     pub(crate) commit: i64,
-}
-
-pub(crate) fn older_records() -> String {
-    format!(
-        r#"SELECT v.id, v.version, (
-            SELECT f.commit_seq FROM "{FACT_VALUES}" AS f INDEXED BY "{FACT_VALUES}/key_frontier"
-            WHERE f.world = v.world AND f.id = v.id AND f.root_type = v.root_type
-                AND f.version = v.version ORDER BY f.commit_seq DESC LIMIT 1), (
-            SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
-            JOIN "{DEFINITION_VERSION}" AS d ON d.version = a.version WHERE a.id = 1)
-        FROM "{VERSIONS}" AS v
-        WHERE v.world = ?1 AND v.root_type = ?2 AND v.id > ?3 ORDER BY v.id LIMIT ?4"#
-    )
-}
-
-pub(crate) fn older_hashes() -> String {
-    format!(
-        r#"SELECT f.id, f.hash FROM json_each(?3) AS q
-        CROSS JOIN "{FACT_VALUES}" AS f ON f.world = ?1 AND f.root_type = ?2
-            AND f.id = json_extract(q.value, '$[0]')
-            AND f.version = json_extract(q.value, '$[1]')"#
-    )
 }
 
 fn next_record() -> String {
