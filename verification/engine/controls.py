@@ -258,6 +258,7 @@ EVOLUTION_CLI_SUITES = {
 SCORING = "crates/norn-cell/src/search/scoring.rs"
 SEGMENTS = "crates/norn-cell/src/search/store.rs"
 COMMIT_LOG = "crates/norn-cell/src/commit_log.rs"
+SAVED_VERSIONS = "crates/norn-cell/src/saved_versions.rs"
 CELL_ENGINE = "crates/norn-cell/src/engine.rs"
 EXPORT_JOURNAL = "crates/norn-cell/src/export_journal.rs"
 CONVERSION = "crates/norn-cell/src/saved_versions/older_layout.rs"
@@ -510,6 +511,9 @@ ENGINE_RUNTIME = {
         "damaged_history", "a_moved_or_missing_version_gives_an_error", 'UPDATE "_norn_version" SET "',
         ((VERSION_HISTORY, "        if known_root.is_some() {\n            saved_versions::no_name",
           "        if known_root.is_some() && false {\n            saved_versions::no_name"),)),
+    "create-a-lost-record-again": (
+        "damaged_history", "a_record_whose_name_was_lost_cannot_be_created_again", "created again after ",
+        ((SAVED_VERSIONS, "    no_name_is_lost(engine, world, key)?;\n    engine.execute_ref(", "    engine.execute_ref("),)),
     "answer-for-a-type-the-record-never-had": (
         "damaged_history", "a_moved_or_missing_version_gives_an_error", 'UPDATE "_norn_saved_kind" SET "lineage"',
         ((VERSION_HISTORY, "if header.object_type != object_type {", "if header.object_type != object_type && false {"),)),

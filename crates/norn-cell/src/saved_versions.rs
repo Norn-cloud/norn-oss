@@ -432,6 +432,7 @@ pub(crate) fn keep_name(
     if crate::history_selection::decode_high_water(Some(version), 1) != Some(1) {
         return Ok(());
     }
+    no_name_is_lost(engine, world, key)?;
     engine.execute_ref(
         &format!(
             r#"INSERT INTO "{NAME}" ("name","subject") SELECT ?1,"subject" FROM "{VERSIONS}" WHERE "world"=?2 AND "root_type"=?3 AND "id"=?4"#

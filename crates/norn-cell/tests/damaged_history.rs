@@ -323,6 +323,52 @@ fn a_moved_or_missing_version_is_refused(tc: &TestCase) -> Outcome<()> {
     Ok(())
 }
 
+fn a_lost_record_is_not_created_again(tc: &TestCase) -> Outcome<()> {
+    for damage in [
+        "",
+        r#"DELETE FROM "_norn_version" WHERE "id" = ?1"#,
+        r#"UPDATE "_norn_version" SET "id" = "id" || 'x' WHERE "id" = ?1"#,
+    ] {
+        let folder = tempfile::tempdir()?;
+        let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
+        desk.install()?;
+        let record = draw(tc, 0..SEEDED);
+        let (key, first) = (desk.id(record), desk.record(record, "seed"));
+        let other = if Desk::kind(record) == PAPER {
+            MEMO
+        } else {
+            PAPER
+        };
+        let FactWriteRow::Put { values, .. } = first.clone() else {
+            return Err("a put".into());
+        };
+        let removed = delete_row(Desk::kind(record), key.clone());
+        for row in [first, removed] {
+            let batch = desk.batch(vec![row]);
+            let _written = desk.store()?.commit(&batch)?;
+        }
+        if !damage.is_empty() {
+            let changed = desk.store()?.conn.conn.execute(damage, [&key])?;
+            assert_eq!(changed, 1, "{damage}");
+        }
+        let again = desk.batch(vec![put_row(other, key, values)]);
+        let told = desk.store()?.commit(&again);
+        let lost = matches!(told, Err(CellError::HistoricalValueUnproven(_)));
+        assert!(
+            told.is_err() && lost != damage.is_empty(),
+            "created again after {damage}: {told:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_record_whose_name_was_lost_cannot_be_created_again() {
+    assert_hegel(4, |tc| {
+        a_lost_record_is_not_created_again(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
 fn a_later_version_is_read_within_its_own_limit(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
