@@ -1707,7 +1707,7 @@ jobs:
           git log --format=%B "$BASE..HEAD" "${published[@]}" | "${gate[@]}" text
 
   ci:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'ci (started by hand)' || 'ci' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && 'ci (started by hand)' || github.event_name == 'pull_request' && github.base_ref != 'main' && 'ci (not against main)' || 'ci' }}
     needs: [plan, names, core, test, studio, proofs, runtime_controls, assurance]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
