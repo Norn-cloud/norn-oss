@@ -6,12 +6,14 @@ use serde_json::Value;
 
 use super::{array, at, decode};
 
-fn op(block: &Block, id: ValueId) -> Option<&Op> {
-    block
-        .lets
-        .iter()
-        .find(|entry| entry.id == id)
-        .map(|entry| &entry.op)
+fn op<'a>(scopes: &[&'a Block], id: ValueId) -> Option<&'a Op> {
+    scopes.iter().rev().find_map(|block| {
+        block
+            .lets
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| &entry.op)
+    })
 }
 
 fn parameter(program: &CoreProgram, value: &Op, name: &str) -> bool {
@@ -27,20 +29,20 @@ impl Reading<'_> {
     fn difference<'a>(
         &self,
         program: &CoreProgram,
-        block: &'a Block,
+        scopes: &[&'a Block],
         id: ValueId,
     ) -> Option<&'a str> {
-        let mut result = op(block, id)?;
+        let mut result = op(scopes, id)?;
         if let Op::Div { num, den, .. } = result {
             if !matches!(
-                op(block, *den),
+                op(scopes, *den),
                 Some(Op::Const {
                     value: Literal::Int(1)
                 })
             ) {
                 return None;
             }
-            result = op(block, *num)?;
+            result = op(scopes, *num)?;
         }
         let Op::Bin {
             fun: BinOp::Sub,
@@ -50,24 +52,24 @@ impl Reading<'_> {
         else {
             return None;
         };
-        let Op::Read { path } = op(block, *rhs)? else {
+        let Op::Read { path } = op(scopes, *rhs)? else {
             return None;
         };
         (path.alias == self.instrument
             && path.hops.is_empty()
-            && parameter(program, op(block, *lhs)?, self.input))
+            && parameter(program, op(scopes, *lhs)?, self.input))
         .then_some(path.property.as_str())
     }
 
-    fn band(&self, program: &CoreProgram, block: &Block, id: ValueId, field: &str) -> bool {
+    fn band(&self, program: &CoreProgram, scopes: &[&Block], id: ValueId, field: &str) -> bool {
         let Some(Op::If {
             cond,
             then,
             otherwise,
-        }) = op(block, id)
+        }) = op(scopes, id)
         else {
             return matches!(
-                op(block, id),
+                op(scopes, id),
                 Some(Op::Const {
                     value: Literal::Enum(_)
                 })
@@ -77,37 +79,44 @@ impl Reading<'_> {
             fun: BinOp::Eq | BinOp::Le | BinOp::Lt | BinOp::Ge | BinOp::Gt,
             lhs,
             rhs,
-        }) = op(block, *cond)
+        }) = op(scopes, *cond)
         else {
             return false;
         };
         let Some(Op::Un {
             fun: UnOp::Abs,
             arg,
-        }) = op(block, *lhs)
+        }) = op(scopes, *lhs)
         else {
             return false;
         };
-        self.difference(program, block, *arg) == Some(field)
+        let mut then_scopes = Vec::with_capacity(scopes.len().saturating_add(1));
+        then_scopes.extend_from_slice(scopes);
+        then_scopes.push(then);
+        let mut else_scopes = Vec::with_capacity(scopes.len().saturating_add(1));
+        else_scopes.extend_from_slice(scopes);
+        else_scopes.push(otherwise);
+        self.difference(program, scopes, *arg) == Some(field)
             && matches!(
-                op(block, *rhs),
+                op(scopes, *rhs),
                 Some(Op::Const {
                     value: Literal::Decimal(_) | Literal::Int(_)
                 })
             )
-            && self.band(program, then, then.result, field)
-            && self.band(program, otherwise, otherwise.result, field)
+            && self.band(program, &then_scopes, then.result, field)
+            && self.band(program, &else_scopes, otherwise.result, field)
     }
 }
 
 fn metadata(prop: &str, program: &CoreProgram, subject: &str, action: &Value) -> bool {
     let block = &program.body;
-    let Some(value) = op(block, block.result) else {
+    let scopes = [block];
+    let Some(value) = op(&scopes, block.result) else {
         return false;
     };
     if prop == "phenomenon_time" {
         return matches!(value, Op::Record { fields } if fields.len() == 1
-            && fields.get("instant").and_then(|id| op(block, *id)).is_some_and(|instant| parameter(program, instant, "__norn_now")));
+            && fields.get("instant").and_then(|id| op(&scopes, *id)).is_some_and(|instant| parameter(program, instant, "__norn_now")));
     }
     if block.lets.len() != 1 {
         return false;
@@ -152,7 +161,7 @@ pub(super) fn check(action: &Value, binding: &CountBinding, input: &str) -> Resu
         if metadata(prop, &rule.program, &binding.subject, action) {
             continue;
         }
-        if let Some(field) = reading.difference(&rule.program, body, body.result) {
+        if let Some(field) = reading.difference(&rule.program, &[body], body.result) {
             if difference.replace(field.to_owned()).is_some() {
                 return Err("count evidence allows a single measured difference".into());
             }
@@ -166,13 +175,14 @@ pub(super) fn check(action: &Value, binding: &CountBinding, input: &str) -> Resu
     }
     if let Some(program) = band {
         let body = &program.body;
-        let Some(Op::Declassify { value, .. }) = op(body, body.result) else {
+        let scopes = [body];
+        let Some(Op::Declassify { value, .. }) = op(&scopes, body.result) else {
             return Err("a count band requires an audited release".into());
         };
-        if !matches!(op(body, *value), Some(Op::If { .. }))
+        if !matches!(op(&scopes, *value), Some(Op::If { .. }))
             || !difference
                 .as_ref()
-                .is_some_and(|field| reading.band(&program, body, *value, field))
+                .is_some_and(|field| reading.band(&program, &scopes, *value, field))
         {
             return Err("count band must classify the recorded absolute difference".into());
         }
