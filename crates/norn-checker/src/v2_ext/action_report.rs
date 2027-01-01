@@ -369,12 +369,7 @@ fn canonical_byte_len(artifact: &ArtifactEnvelope) -> u64 {
     norn_canonical::canonical_json_exact_of(artifact)
         .ok()
         .and_then(|bytes| u64::try_from(bytes.len()).ok())
-        .unwrap_or_else(|| {
-            serde_json::to_vec(artifact)
-                .ok()
-                .and_then(|bytes| u64::try_from(bytes.len()).ok())
-                .unwrap_or(0)
-        })
+        .unwrap_or(0)
 }
 
 fn unknown_action_keys(action: &Value) -> Vec<String> {
