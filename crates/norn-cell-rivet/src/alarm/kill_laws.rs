@@ -78,7 +78,7 @@ struct Facts {
     steps: usize,
     kill_at: usize,
     refuse_at: usize,
-    refuse_for: i64,
+    refuse_steps: usize,
     outage: Option<(usize, i64)>,
     refuses_until: i64,
     refused_until: i64,
@@ -173,10 +173,7 @@ impl World {
                 facts.dead |= facts.steps == facts.kill_at;
             }
             let now = self.time();
-            let refusal = facts
-                .outage
-                .filter(|(at, _)| facts.steps == *at)
-                .or_else(|| (facts.steps == facts.refuse_at).then_some((0, facts.refuse_for)));
+            let refusal = facts.outage.filter(|(at, _)| facts.steps == *at);
             if facts.counting
                 && let Some((_, lasting)) = refusal
             {
@@ -184,7 +181,9 @@ impl World {
                 facts.refuses_until = facts.refuses_until.max(until);
                 facts.refused_until = until;
             }
-            (facts.dead, now < facts.refuses_until)
+            let last = facts.refuse_at.saturating_add(facts.refuse_steps);
+            let refused = facts.counting && (facts.refuse_at..last).contains(&facts.steps);
+            (facts.dead, refused || now < facts.refuses_until)
         };
         if dead {
             self.killed.notify_one();
@@ -502,6 +501,7 @@ struct Plan {
     late: i64,
     outage: Option<(usize, i64)>,
     refusals: bool,
+    retried: bool,
 }
 
 fn around_a_wake(plain: Plan, late: i64, due_in: i64) -> Vec<Plan> {
@@ -542,10 +542,14 @@ fn plans() -> Vec<Plan> {
         late: 0,
         outage: None,
         refusals: true,
+        retried: false,
     };
-    let mut plans: Vec<Plan> = (20..=90)
-        .map(|at| Plan {
-            earlier: Some(5 * SECOND),
+    let mut plans: Vec<Plan> = (20..=110)
+        .flat_map(|at| [(at, false), (at, true)])
+        .filter(|(at, retried)| *retried || *at <= 90)
+        .map(|(at, retried)| Plan {
+            earlier: (!retried).then_some(5 * SECOND),
+            retried,
             begins: (5 * SECOND).saturating_sub(20),
             requests: [Some((SECOND, 0)), None],
             pause: 130 * SECOND,
@@ -677,11 +681,24 @@ async fn everything_ends(world: &World, engine: i64, end: i64) -> Result<()> {
 async fn one_life(
     plan: Plan,
     kill_at: usize,
-    (refuse_at, refuse_for): (usize, i64),
+    (refuse_at, refuse_steps): (usize, usize),
 ) -> Result<bool> {
     let world = Arc::new(World::new());
     let mut tasks = JoinSet::new();
-    world.facts().late = plan.late;
+    {
+        let mut facts = world.facts();
+        facts.late = plan.late;
+        if plan.retried {
+            let (saved, at) = (EPOCH_MS, EPOCH_MS.saturating_add(5 * SECOND));
+            facts.orders.push(Order { due: at, saved });
+            facts.saved = 1;
+            facts.row = Some(Row {
+                at,
+                retries: 9,
+                generation: 1,
+            });
+        }
+    }
     let alarm = begin(&world, &mut tasks, plan.pause).await?;
     let born = world.time();
     if let Some(due_in) = plan.earlier {
@@ -697,7 +714,7 @@ async fn one_life(
         facts.again = plan.again;
         facts.kill_at = kill_at;
         facts.refuse_at = refuse_at;
-        facts.refuse_for = refuse_for;
+        facts.refuse_steps = refuse_steps;
         facts.outage = plan.outage;
         facts.counting = true;
     }
@@ -764,23 +781,30 @@ async fn one_life(
 }
 
 async fn every_kill(plan: Plan) -> Result<[usize; 3]> {
-    let mut kills = [0_usize; 3];
-    let sweeps = if plan.refusals { 3 } else { 1 };
-    for (killed, (before, refuse_for)) in kills
-        .iter_mut()
-        .zip([(0_usize, 0), (4, 0), (6, SECOND)])
-        .take(sweeps)
-    {
-        for kill_at in before.saturating_add(1).. {
-            let refused = (kill_at.saturating_sub(before), refuse_for);
-            let refused = if before == 0 { (0, 0) } else { refused };
-            let dead = one_life(plan, kill_at, refused).await.with_context(|| {
-                format!("{plan:?} killed at step {kill_at}, refused {refused:?}")
-            })?;
-            if !dead {
-                break;
-            }
-            *killed = killed.saturating_add(1);
+    let mut steps = 0_usize;
+    for kill_at in 1.. {
+        let dead = one_life(plan, kill_at, (0, 0))
+            .await
+            .with_context(|| format!("{plan:?} killed at step {kill_at}"))?;
+        if !dead {
+            break;
+        }
+        steps = kill_at;
+    }
+    let mut kills = [steps, 0, 0];
+    let [_, one, all] = &mut kills;
+    for (killed, refused, before) in [(one, 1, 4), (all, 6, 6)] {
+        if !plan.refusals {
+            continue;
+        }
+        for refuse_at in 1..=steps {
+            let kill_at = refuse_at.saturating_add(before);
+            let dead = one_life(plan, kill_at, (refuse_at, refused))
+                .await
+                .with_context(|| {
+                    format!("{plan:?} refused {refused} from {refuse_at}, killed at step {kill_at}")
+                })?;
+            *killed = killed.saturating_add(usize::from(dead));
         }
     }
     Ok(kills)
