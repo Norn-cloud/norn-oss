@@ -2300,11 +2300,96 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
           const countStep = controlSteps.find(step => step.name === "Require every planted fault")
           assert.ok(countStep)
           assert.equal(countStep.if, undefined)
-          assert.equal(String(countStep.run).match(/jq -e/g)?.length, 5)
+          const comparison = String(countStep.run)
+          assert.deepEqual(
+            /^for section in (.+); do$/m.exec(comparison)?.[1]?.split(" ").sort(),
+            CONTROL_SUITE_NAMES.map(suite => CONTROL_SUITES[suite].section as string).sort(),
+          )
+          assert(comparison.startsWith("set -euo pipefail\n"))
+          assert.equal(
+            comparison.slice(comparison.indexOf("; do\n") + 5),
+            [
+              '  jq -e --arg section "$section" --slurpfile faults "$GITHUB_WORKSPACE/verification/engine/runtime-faults.json" \'',
+              "    (.[$section].rejected_mutants | keys) == ($faults[0].groups[$section] | [.faults, .probes, .examples | values | keys[]] | sort)",
+              '  \' "${section//_/-}-controls.json"',
+              "done\n",
+            ].join("\n"),
+          )
 
           const testNeeds = ci.jobs.test?.needs
           const needsList = Array.isArray(testNeeds) ? testNeeds : typeof testNeeds === "string" ? [testNeeds] : []
           assert.deepEqual(needsList, ["plan"])
+        }),
+      ),
+    ))
+
+  test("a draft runs no heavy job and can never pass the required check", () =>
+    Effect.runPromise(
+      checkProperty("draft-pull-request-check", [1], () =>
+        Effect.sync(() => {
+          type Job = { readonly name?: string; readonly if?: string; readonly needs?: string | readonly string[]; readonly "continue-on-error"?: unknown; readonly steps?: readonly Record<string, unknown>[] }
+          type Workflow = { readonly on: { readonly pull_request?: unknown }; readonly jobs: Record<string, Job> }
+          const workflow = (file: string) =>
+            Bun.YAML.parse(readFileSync(join(REPO_ROOT, ".github/workflows", file), "utf8")) as Workflow
+          const { on, jobs } = workflow("ci.yml")
+          assert.deepEqual(on.pull_request, { types: ["opened", "synchronize", "reopened", "ready_for_review"] })
+          assert.equal(jobs["plan"]?.if, "${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}")
+          for (const [id, job] of Object.entries(jobs)) {
+            if (id === "plan" || id === "ci") continue
+            assert.ok([job.needs ?? []].flat().includes("plan"), `${id} must wait for the plan`)
+            const condition = job.if ?? ""
+            assert.ok(!condition.includes("always()"), `${id} must not run without a plan`)
+            if (id !== "assurance" && id !== "cache") assert.ok(!condition.includes("cancelled()"), `${id} must need a passing plan`)
+          }
+          assert.equal(jobs["assurance"]?.if, "${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}")
+          assert.equal(
+            jobs["cache"]?.if?.split("needs.plan.result == 'success' &&").length,
+            (jobs["cache"]?.if?.split("||").length ?? 0) + 1,
+            "each way to write the cache must need a passing plan",
+          )
+          const required = jobs["ci"]
+          assert.equal(required?.name, "${{ github.event_name == 'workflow_dispatch' && 'ci (started by hand)' || github.event_name == 'pull_request' && github.base_ref != 'main' && 'ci (not against main)' || 'ci' }}", "a run that can compare with anything but main must not report the required check")
+          assert.equal(required?.if, "${{ always() }}", "a skipped required check counts as passed")
+          const gate = required?.steps?.[0]
+          assert.equal(gate?.["if"], undefined)
+          assert.equal(gate?.["continue-on-error"], undefined)
+          assert.equal(required?.["continue-on-error"], undefined)
+          const results = ["PLAN", "NAMES", "CORE", "TEST", "STUDIO", "PROOFS", "RUNTIME_CONTROLS", "ASSURANCE"]
+          assert.deepEqual(gate?.["env"], {
+            EVENT: "${{ github.event_name }}",
+            REF_NAME: "${{ github.ref }}",
+            DRAFT: "${{ github.event.pull_request.draft || false }}",
+            TARGET: "${{ github.base_ref }}",
+            TEST_GROUPS: "${{ needs.plan.outputs.groups }}",
+            PROMOTED_RUN_ID: "${{ needs.plan.outputs.promoted_run_id }}",
+            STUDIO_CHANGED: "${{ needs.plan.outputs.studio }}",
+            ...Object.fromEntries(results.map(name => [name, `\${{ needs.${name.toLowerCase()}.result }}`])),
+          })
+          const verdict = (draft: boolean, result: string, target = "main") =>
+            Bun.spawnSync(["/bin/bash", "-c", String(gate?.["run"])], {
+              env: {
+                EVENT: "pull_request",
+                REF_NAME: "refs/pull/1/merge",
+                DRAFT: String(draft),
+                TARGET: target,
+                TEST_GROUPS: "[]",
+                PROMOTED_RUN_ID: "",
+                STUDIO_CHANGED: "false",
+                ...Object.fromEntries(results.map(name => [name, result])),
+              },
+            }).exitCode
+          assert.equal(verdict(false, "success"), 0)
+          assert.equal(verdict(false, "success", "another-branch"), 0)
+          assert.equal(verdict(false, "success", "Main"), 1)
+          assert.equal(verdict(false, "skipped"), 1)
+          assert.equal(verdict(true, "success"), 1)
+          assert.equal(verdict(true, "skipped"), 1)
+          const performance = workflow("performance.yml")
+          assert.deepEqual(performance.on.pull_request, { types: ["labeled", "synchronize", "reopened"] })
+          assert.equal(
+            performance.jobs["sample"]?.if,
+            "${{ github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'run-perf') && (github.event.action != 'labeled' || github.event.label.name == 'run-perf')) }}",
+          )
         }),
       ),
     ))

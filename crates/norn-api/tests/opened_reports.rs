@@ -10,13 +10,14 @@ use std::path::Path;
 use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest};
-use norn_cell::engine::NativeEngine;
-use norn_cell::{MAIN_WORLD, OpenedReports};
+use norn_cell::engine::{NativeEngine, SqlEngine};
+use norn_cell::{FactWriteRow, MAIN_WORLD, OpenedReports};
 use norn_kernel::{FactExpectation, FactKey, FactVersion};
 use serde_json::{Value, json};
 
 use crate::carried_markings::{EXTENSION, Failure, VAULT, kept, opened, view};
 use crate::cell_fixture::{demo_scope, put_row, writes};
+use crate::kept_reports::fill;
 use crate::query_support::governed::commit_owned;
 
 const LABELS: &str = "/v1/views/treasury.labels";
@@ -24,7 +25,7 @@ const COUNT: &str = "/v1/views/treasury.count";
 const SAFE: &str = "treasury.Safe";
 const CHEST: &str = "treasury.Chest";
 const LOOKUP: &str = "/v1/views/treasury.labels/lookup";
-const REVEAL: &str = "/v1/views/reveal";
+pub(crate) const REVEAL: &str = "/v1/views/reveal";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kept {
@@ -171,8 +172,8 @@ fn store(path: &Path, named: bool, vaults: &[(String, Kept)]) -> Result<(), Fail
     Ok(())
 }
 
-fn told(
-    runtime: &CellRuntime<NativeEngine>,
+pub(crate) fn told<E: SqlEngine>(
+    runtime: &CellRuntime<E>,
     role: &str,
     path: &str,
     body: Option<&Value>,
@@ -253,13 +254,21 @@ fn check(named: bool, vaults: &[(String, Kept)]) -> Result<(), Failure> {
     let marked = open.len() < vaults.len();
     let everyone = labels(vaults.iter().map(|(label, _)| label));
     let visible = labels(open.iter().map(|(label, _)| label));
-    for (report, seen, every) in [
+    let reports = [
         (LABELS, visible.clone(), everyone.clone()),
         (COUNT, counted(&visible), counted(&everyone)),
-    ] {
+    ];
+    for (filled, (report, seen, every)) in [false, true]
+        .into_iter()
+        .flat_map(|filled| reports.iter().map(move |report| (filled, report)))
+    {
+        if filled {
+            fill(&runtime)?;
+            fill(&without)?;
+        }
         let page = told(&runtime, "operator", report, None);
         assert_eq!(page, told(&without, "operator", report, None));
-        assert_eq!((page.0, &page.1["rows"]), (200, &seen), "{report}");
+        assert_eq!((page.0, &page.1["rows"]), (200, seen), "{report}");
         let page = told(&runtime, "auditor", report, None);
         if marked {
             assert_eq!(
@@ -268,7 +277,7 @@ fn check(named: bool, vaults: &[(String, Kept)]) -> Result<(), Failure> {
                 "{report}"
             );
         } else {
-            assert_eq!((page.0, &page.1["rows"]), (200, &every), "{report}");
+            assert_eq!((page.0, &page.1["rows"]), (200, every), "{report}");
         }
     }
     let asked = |key: &str| {
@@ -489,7 +498,7 @@ fn an_opened_report_keeps_its_key_as_given_or_is_refused(tc: hegel::TestCase) {
     assert_eq!(checked, Ok(()), "{asked:?}");
 }
 
-const ITEM: &str = "shelf.Item";
+pub(crate) const ITEM: &str = "shelf.Item";
 const REPORTS: [&str; 5] = ["shown", "high", "ordered", "grouped", "total"];
 
 fn shelf(
@@ -604,6 +613,11 @@ fn check_fields(items: &[(bool, i64)], sources: bool) -> Result<(), Failure> {
         _ => None,
     };
     let (clerk, lead) = (answers(&runtime, "clerk"), answers(&runtime, "lead"));
+    fill(&runtime)?;
+    assert_eq!(
+        (&clerk, &lead),
+        (&answers(&runtime, "clerk"), &answers(&runtime, "lead"))
+    );
     for (report, (status, answer)) in REPORTS.iter().zip(&lead) {
         if !marked {
             let rows = expected(&every, report);
@@ -658,6 +672,8 @@ fn check_fields(items: &[(bool, i64)], sources: bool) -> Result<(), Failure> {
             .collect();
         let other = shelf(&directory.path().join("other.sqlite"), &other, sources)?;
         assert_eq!(clerk, answers(&other, "clerk"));
+        fill(&other)?;
+        assert_eq!(clerk, answers(&other, "clerk"));
     }
     let views: Vec<Value> = REPORTS
         .iter()
@@ -685,4 +701,144 @@ fn a_marking_on_one_field_closes_what_it_decides_and_tells_no_value(tc: hegel::T
     let sources = tc.draw(gs::booleans());
     let checked = check_fields(&items, sources).map_err(|error| error.to_string());
     assert_eq!(checked, Ok(()), "{sources} {items:?}");
+}
+
+const FIELD_MARKINGS: [(&str, &str, &str); 3] = [
+    ("treasury.first", "untrusted", "low"),
+    ("treasury.second", "untrusted", "high"),
+    ("treasury.third", "treasury", "critical"),
+];
+
+pub(crate) fn held_markings(chosen: usize) -> Vec<&'static str> {
+    FIELD_MARKINGS
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| chosen & (1_usize << index) != 0)
+        .map(|(_, (id, _, _))| *id)
+        .collect()
+}
+
+pub(crate) fn marked_columns(field: usize) -> Result<Vec<Value>, Failure> {
+    let mut documents: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))?;
+    let declared = documents[0]["payload"]["markings"]
+        .as_array_mut()
+        .ok_or("no markings")?;
+    declared.extend(FIELD_MARKINGS.map(|(id, category, severity)| {
+        json!({
+            "id": id, "label": id, "severity": severity, "category": category,
+            "mask": {"kind": "null"}
+        })
+    }));
+    documents[3]["payload"]["extensions"][EXTENSION]["action"]
+        .as_object_mut()
+        .ok_or("no action")?
+        .remove("confidentialOutcome");
+    let own = format!("field_{field}");
+    let (open, marks) = (json!([]), json!(held_markings(field)));
+    let vault = &mut documents[2]["payload"];
+    let listed = vault["objectType"]["properties"]
+        .as_array_mut()
+        .ok_or("no properties")?;
+    listed.retain(|property| property["id"] != "balance");
+    for (column, marks) in [
+        ("balance", &open),
+        ("copied", &open),
+        (own.as_str(), &marks),
+    ] {
+        listed.push(json!({"id": column, "type": {"kind": "integer"}, "markings": marks}));
+    }
+    let ty = json!({"kind": "int", "lo": 0, "hi": 1000});
+    let typed = &mut vault["extensions"][EXTENSION]["object"]["properties"];
+    for (column, marks) in [
+        ("balance", &open),
+        ("copied", &open),
+        (own.as_str(), &marks),
+    ] {
+        typed[column] = json!({"type": ty, "markings": marks});
+    }
+    vault["extensions"][EXTENSION]["views"] = [own.as_str(), "copied"]
+        .map(|column| view(&format!("treasury.{column}"), &["label", column]))
+        .into();
+    let access = &mut documents[4]["payload"];
+    for chosen in 0..8 {
+        let role = json!(format!("reader_{chosen}"));
+        access["extensions"][EXTENSION]["access"]["roles"]
+            .as_array_mut()
+            .ok_or("no roles")?
+            .push(role.clone());
+        let rules = access["rules"].as_array_mut().ok_or("no rules")?;
+        rules
+            .iter_mut()
+            .find(|rule| rule["ruleId"] == json!("read_Vault"))
+            .and_then(|rule| rule.pointer_mut("/allOf/0/role/anyOf"))
+            .and_then(Value::as_array_mut)
+            .ok_or("no read rule")?
+            .push(role.clone());
+        let marks = held_markings(chosen);
+        if marks.is_empty() {
+            continue;
+        }
+        rules.push(json!({
+            "ruleId": format!("reveal_{chosen}"), "actions": ["norn.reveal"],
+            "resourceType": "norn.Marking", "scope": {"dimensions": ["org", "environment"]},
+            "allOf": [{"role": {"anyOf": [role]}}, {"marking": {"anyOf": marks}}]
+        }));
+        access["extensions"][EXTENSION]["access"]["reveal"][format!("reader_{chosen}")] =
+            json!(marks);
+    }
+    Ok(documents)
+}
+
+pub(crate) fn opened_columns(
+    path: &Path,
+    documents: &[Value],
+    field: usize,
+    beside: Vec<FactWriteRow>,
+) -> Result<CellRuntime<NativeEngine>, Failure> {
+    drop(opened(path, documents)?);
+    let (own, value) = (format!("field_{field}"), i64::try_from(field)?);
+    for (tick, copied, beside) in [(1, 0, beside), (2, value, Vec::new())] {
+        let values = [
+            ("label", "main".into()),
+            ("balance", 7_i64.into()),
+            ("copied", copied.into()),
+            (own.as_str(), value.into()),
+        ];
+        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
+        let rows = std::iter::once(put_row(VAULT, "main", values)).chain(beside);
+        let batch = writes(demo_scope().key(), time, rows.collect());
+        drop(commit_owned(kept(path)?, &batch)?);
+    }
+    opened(path, &[])
+}
+
+#[test]
+fn an_opened_report_needs_every_marking_of_its_fields() -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    norn_testkit::finite::check_oracle(1_usize..8, |field| -> Result<(), Failure> {
+        let own = format!("field_{field}");
+        let path = directory.path().join(&own);
+        let runtime = opened_columns(&path, &marked_columns(field)?, field, Vec::new())?;
+        for (held, column) in (0_usize..8).flat_map(|held| [(held, own.as_str()), (held, "copied")])
+        {
+            let body = json!({
+                "views": [{"viewId": format!("treasury.{column}")}],
+                "purpose": "audit", "idempotencyKey": format!("{column}-{held}")
+            });
+            let (status, answer) = told(&runtime, &format!("reader_{held}"), REVEAL, Some(&body));
+            if field & !held == 0 {
+                let mut row = json!({"label": "main"});
+                row[column] = json!(field);
+                assert_eq!((status, &answer["views"][0]["rows"]), (200, &json!([row])));
+            } else {
+                assert_eq!(
+                    (status, &answer["code"]),
+                    (403, &json!("view.withheld")),
+                    "{column} {held:03b} {field:03b}"
+                );
+            }
+        }
+        Ok(())
+    })
 }

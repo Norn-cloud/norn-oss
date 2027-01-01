@@ -346,7 +346,7 @@ impl ExportManifest {
 
     pub fn from_bytes(bytes: Option<&[u8]>) -> Result<Self, ExportError> {
         let manifest = bytes
-            .map(serde_json::from_slice::<Self>)
+            .map(crate::codec::from_json_bytes::<Self>)
             .transpose()?
             .unwrap_or_default();
         if manifest.format != EXPORT_FORMAT || !supported_store_format(&manifest.store_format) {
@@ -576,7 +576,7 @@ impl<S: ExportStorage> StorageExporter<S> {
             .await
             .map_err(ExportError::Storage)?
             .ok_or_else(|| ExportError::Storage(format!("missing object {key}")))?;
-        let record: ExportRecord = serde_json::from_slice(&bytes)?;
+        let record: ExportRecord = crate::codec::from_json_bytes(&bytes)?;
         if record.hash()? != hash || record.bytes()?.as_slice() != bytes.as_slice() {
             return Err(ExportError::ContentAddressMismatch);
         }

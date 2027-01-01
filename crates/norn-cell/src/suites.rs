@@ -16,10 +16,17 @@ mod companion;
 mod declared_members;
 #[path = "../tests/exact_values.rs"]
 mod exact_values;
+#[path = "../tests/fork_reopen.rs"]
+mod fork_reopen;
 #[path = "../tests/held_texts.rs"]
 mod held_texts;
+#[cfg(feature = "native")]
+#[path = "../tests/interrupted_saves.rs"]
+mod interrupted_saves;
 #[path = "../tests/kept_counts.rs"]
 mod kept_counts;
+#[path = "../tests/kept_tallies.rs"]
+mod kept_tallies;
 #[path = "../tests/ledger_export.rs"]
 mod ledger_export;
 #[cfg(feature = "native")]

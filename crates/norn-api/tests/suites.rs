@@ -85,11 +85,15 @@ mod catalog_counts;
 #[cfg(not(target_arch = "wasm32"))]
 mod earlier_reads;
 mod host_perimeter;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+mod kept_reports;
 #[cfg(not(target_arch = "wasm32"))]
 mod later_markings;
 #[cfg(not(target_arch = "wasm32"))]
 mod live_batches;
 mod live_updates;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+mod marked_decisions;
 #[cfg(not(target_arch = "wasm32"))]
 mod marked_links;
 #[cfg(not(target_arch = "wasm32"))]

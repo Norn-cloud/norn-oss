@@ -1,0 +1,33 @@
+{
+  "name": "@norn/lang",
+  "private": true,
+  "description": "Syntax-optional .norn v1.0 frontend, formatter, and content-addressed IR parity toolchain",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "norn-lang": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./lexer": "./src/lexer.ts",
+    "./parser": "./src/parser.ts",
+    "./fmt": "./src/fmt.ts",
+    "./hash": "./src/hash.ts",
+    "./emit-ts": "./src/emit_ts.ts",
+    "./print-ir": "./src/print_ir.ts",
+    "./runner": "./src/runner.ts",
+    "./inventory": "./src/inventory.ts",
+    "./studio-rpc": "./src/studio_rpc.ts",
+    "./visual-bridge": "./src/visual_bridge.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "bunx tsrs --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "effect": "4.2.2",
+    "tsrs": "7.1.0"
+  },
+  "sideEffects": false
+}

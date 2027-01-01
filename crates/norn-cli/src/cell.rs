@@ -18,6 +18,7 @@ impl CellArgs {
             CellCommand::Plan(target) | CellCommand::Apply { target, .. } => target.json,
             CellCommand::Backup(args) => args.json,
             CellCommand::Restore(args) => args.json,
+            CellCommand::Convert(args) => args.json,
             CellCommand::VerifyProof(args) => args.json,
         }
     }
@@ -102,6 +103,8 @@ enum CellCommand {
     Backup(crate::cell_ops::BackupArgs),
     #[doc = " Diagnose or rebuild a local SQLite cell's proven history prefix into an absent target file."]
     Restore(crate::cell_ops::RestoreArgs),
+    #[doc = " Move a local SQLite cell file to this release's storage layout. The file as it was stays beside it."]
+    Convert(crate::cell_ops::ConvertArgs),
     #[doc = " Verify an RFC 6962 receipt inclusion or consistency proof against retained checkpoints."]
     VerifyProof(crate::cell_ops::VerifyProofArgs),
 }
@@ -836,6 +839,7 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
         }
         CellCommand::Backup(backup) => crate::cell_ops::execute_backup(backup),
         CellCommand::Restore(restore) => crate::cell_ops::execute_restore(restore),
+        CellCommand::Convert(convert) => crate::cell_ops::execute_convert(convert),
         CellCommand::VerifyProof(verify) => crate::cell_ops::execute_verify_proof(verify),
     }
 }

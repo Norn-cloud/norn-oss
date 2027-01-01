@@ -264,6 +264,7 @@ opt-level = 2
 # never acceptable in kernel/runtime code, while third-party dependencies omit
 # overflow checks for binary size and throughput.
 [profile.release]
+opt-level = "s"
 overflow-checks = true
 strip = "symbols"
 lto = "fat"
@@ -271,6 +272,21 @@ codegen-units = 1
 
 [profile.release.package."*"]
 overflow-checks = false
+
+[profile.release.package.norn-core]
+opt-level = 3
+
+[profile.release.package.norn-cell]
+opt-level = 2
+
+[profile.release.package.norn-canonical]
+opt-level = 2
+
+[profile.release.package.libsqlite3-sys]
+opt-level = 2
+
+[profile.release.package.serde_json]
+opt-level = 2
 
 # The checker ABI WebAssembly package (crates/norn-checker-wasm,
 # scripts/build-pkg.ts): size-optimized, whole-program LTO. Overflow checks
@@ -284,6 +300,21 @@ panic = "abort"
 
 [profile.wasm-release.package."*"]
 overflow-checks = false
+
+[profile.wasm-release.package.norn-core]
+opt-level = "z"
+
+[profile.wasm-release.package.norn-cell]
+opt-level = "z"
+
+[profile.wasm-release.package.norn-canonical]
+opt-level = "z"
+
+[profile.wasm-release.package.libsqlite3-sys]
+opt-level = "z"
+
+[profile.wasm-release.package.serde_json]
+opt-level = "z"
 
 [profile.wasm-cell]
 inherits = "wasm-release"

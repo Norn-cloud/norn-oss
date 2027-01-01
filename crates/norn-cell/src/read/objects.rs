@@ -33,9 +33,9 @@ pub(super) const SLOT_COLUMNS: [&str; 8] = [
 ];
 
 pub(crate) const HEADER_COLUMNS: [&str; 9] = [
-    "fv.world",
-    "fv.object_type",
-    "fv.id",
+    "fs.world",
+    "fk.object_type",
+    "fs.id",
     "fv.version",
     "s.world",
     "s.object_type",

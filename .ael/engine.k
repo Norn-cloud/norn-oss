@@ -699,6 +699,12 @@ ael.Component("ts_authoring_sdk") {
     statement = "Provides the typed declarations that builders write and the generated client they call."
 }
 
+ael.Component("norn_lang") {
+    title = "Norn surface language toolchain"
+    statement = "Parses, formats, prints and compiles the .norn surface syntax to the canonical IR via the authoring compiler."
+    uses = [ref.component("cli")]
+}
+
 ael.Component("client_sdk") {
     title = "Client SDKs"
     statement = "Expose the cell API to TypeScript and Python callers from the published OpenAPI contract."
@@ -1149,6 +1155,7 @@ impl.Bind(ref.component("checker_wasm")) { owns = [impl.glob("crates/norn-checke
 impl.Bind(ref.component("authoring")) { owns = [impl.glob("crates/norn-authoring/**")] }
 impl.Bind(ref.component("cli")) { owns = [impl.glob("crates/norn-cli/**"), impl.glob("crates/norn-pack-lock/**")] }
 impl.Bind(ref.component("ts_authoring_sdk")) { owns = [impl.glob("tools/norn-ts/**")] }
+impl.Bind(ref.component("norn_lang")) { owns = [impl.glob("packages/norn-lang/**")] }
 impl.Bind(ref.component("client_sdk")) { owns = [impl.glob("packages/norn-sdk/**"), impl.glob("sdks/**")] }
 impl.Bind(ref.component("reconcile")) { owns = [impl.glob("packages/norn-reconcile/**")] }
 impl.Bind(ref.component("ontology")) { owns = [impl.glob("registry/**")] }

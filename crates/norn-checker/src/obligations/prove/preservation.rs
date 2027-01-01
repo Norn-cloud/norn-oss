@@ -20,7 +20,7 @@ use crate::residual_slicer::{CertBudget, LawCertificate, LawSite};
 use crate::v2_ext::env;
 use writers::{Action, Writers};
 
-pub(super) use writers::Pool;
+pub(crate) use writers::Pool;
 
 const MAX_ALIASES: usize = 4;
 const MAX_STEPS: usize = 64;
@@ -37,6 +37,14 @@ pub struct Violation {
 pub(super) enum Verdict {
     Preserved(Box<LawCertificate>),
     Violated(Violation),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ActionPreservation {
+    Preserved,
+    Violated(Violation),
+    NoStep,
+    Unknown,
 }
 
 struct Law {
@@ -132,6 +140,46 @@ pub(super) fn certify(
         siblings,
     }
     .induct(&writers, solver)
+}
+
+pub(crate) fn certify_rule_for_action(
+    rule: RulePayloadV3,
+    site: LawSite,
+    owner_artifact: Option<&str>,
+    target_action_id: &str,
+    pool: &Pool<'_>,
+    solver: &mut dyn Solver,
+) -> ActionPreservation {
+    let [entry] = rule.slice.as_slice() else {
+        return ActionPreservation::Unknown;
+    };
+    if !rule.params.is_empty() || rule.on_unknown.effective() != UnknownPolicy::Refuse {
+        return ActionPreservation::Unknown;
+    }
+    if let Some(artifact) = owner_artifact
+        && !pool.declares(artifact, entry.object_type.as_str())
+    {
+        return ActionPreservation::Unknown;
+    }
+    let Ok(admitted) = ProgramFacts::admit_rule(&rule, &env(&rule.slice)) else {
+        return ActionPreservation::Unknown;
+    };
+    let fields = admitted
+        .admitted()
+        .read_types()
+        .iter()
+        .map(|(path, ty)| (path.property.clone(), ty.clone()))
+        .collect();
+    let Some(writers) = Writers::collect(pool, entry.object_type.as_str()) else {
+        return ActionPreservation::Unknown;
+    };
+    Law {
+        rule,
+        site,
+        fields,
+        siblings: Vec::new(),
+    }
+    .induct_action(&writers, target_action_id, solver)
 }
 
 fn subsets(names: &[String]) -> Option<Vec<BTreeSet<&str>>> {
@@ -564,6 +612,86 @@ impl Law {
             active = next_active;
         }
         None
+    }
+
+    fn induct_action(
+        mut self,
+        writers: &Writers,
+        target_action_id: &str,
+        solver: &mut dyn Solver,
+    ) -> ActionPreservation {
+        let Some(all_steps) = Self::steps_for(&self.fields, writers) else {
+            return ActionPreservation::Unknown;
+        };
+        let steps: Vec<_> = all_steps
+            .into_iter()
+            .filter(|step| step.action.id == target_action_id)
+            .collect();
+        if steps.is_empty() {
+            return ActionPreservation::NoStep;
+        }
+        let mut fuel = TurnFuel::new(LAW_FUEL);
+        let Some(obligations) = steps
+            .iter()
+            .map(|step| {
+                Self::obligation_with_fields(
+                    &self.rule,
+                    &[&self.rule],
+                    &self.fields,
+                    step,
+                    writers,
+                    &mut fuel,
+                )
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return ActionPreservation::Unknown;
+        };
+        let identity: Vec<(String, &[u8; 32])> = obligations
+            .iter()
+            .map(|obligation| (obligation.step.name(), obligation.core.digest()))
+            .collect();
+        let Ok(digest) = norn_canonical::digest_of(
+            norn_canonical::HashProfile::Norn1,
+            &("per-action-writers", identity),
+        ) else {
+            return ActionPreservation::Unknown;
+        };
+        self.site.writer_set_digest = digest;
+        let context = GoalContext::for_site(
+            &self.site,
+            self.site.semantics_version,
+            self.site.arithmetic_scale,
+        );
+        let budget = CertBudget::default();
+        let mut expected = BTreeSet::new();
+        let mut complete = true;
+        for obligation in &obligations {
+            match prove_core_program_metered(
+                &obligation.core,
+                (&context, &budget),
+                Some(&mut *solver),
+                &mut expected,
+                &mut fuel,
+            ) {
+                CoreProofOutcome::Proved { .. } => {}
+                CoreProofOutcome::Refuted { model } => {
+                    if let Some(assignment) = self.replay(obligation, writers, &model) {
+                        return ActionPreservation::Violated(Violation {
+                            action: obligation.step.action.id.clone(),
+                            assignment,
+                        });
+                    }
+                    complete = false;
+                }
+                CoreProofOutcome::Unknown(_) => complete = false,
+            }
+        }
+        if complete {
+            ActionPreservation::Preserved
+        } else {
+            ActionPreservation::Unknown
+        }
     }
 
     fn steps_for<'a>(
