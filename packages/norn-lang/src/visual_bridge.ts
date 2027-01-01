@@ -1554,9 +1554,7 @@ function validateViewSelectExpr(raw: unknown): string | null {
     const fn = raw["fn"]
     if (typeof fn !== "string" || !VALID_AGG_FNS.has(fn)) return "viewSelect agg requires valid fn"
     if (fn === "count") {
-      return raw["field"] === undefined || isNonEmptyString(raw["field"])
-        ? null
-        : "viewSelect count field must be a non-empty string when present"
+      return raw["field"] === undefined ? null : "viewSelect count does not accept a field"
     }
     return isNonEmptyString(raw["field"]) ? null : `viewSelect agg '${fn}' requires non-empty string field`
   }
@@ -2181,12 +2179,16 @@ function parseSnippetType(typeSource: string): TypeNode {
   return prop.ty
 }
 
+const KEY_VALUE_KEYS: ReadonlySet<string> = new Set(["key", "value", "span"])
+const TRANSLATION_KEYS: ReadonlySet<string> = new Set(["locale", "text", "span"])
+
 function isKeyValueArray(v: unknown): boolean {
   return (
     Array.isArray(v) &&
     v.every(
       (item) =>
         isPlainRecord(item) &&
+        assertAllowedKeys(item, KEY_VALUE_KEYS, "key/value entry") === null &&
         typeof item["key"] === "string" &&
         item["key"].length > 0 &&
         typeof item["value"] === "string",
@@ -2200,6 +2202,7 @@ function isTranslationsArray(v: unknown): boolean {
     v.every(
       (item) =>
         isPlainRecord(item) &&
+        assertAllowedKeys(item, TRANSLATION_KEYS, "translation entry") === null &&
         typeof item["locale"] === "string" &&
         item["locale"].length > 0 &&
         typeof item["text"] === "string",

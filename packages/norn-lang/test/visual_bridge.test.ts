@@ -1303,6 +1303,38 @@ permissions desk
             expect(unknownKeyDecl.ok).toBe(false)
             if (!unknownKeyDecl.ok) expect(unknownKeyDecl.code).toBe("NORN-BRIDGE-INSERT-INVALID")
 
+            const badCountField = await freshSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "bad-count-field",
+              op: {
+                kind: "updateNodeField",
+                nodeId: freshSelectId,
+                fieldPath: "expr",
+                value: { kind: "agg", fn: "count", field: "price" },
+              },
+            })
+            expect(badCountField.ok).toBe(false)
+            if (!badCountField.ok) expect(badCountField.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+
+            const freshAction = freshSnap.draft.declarations.find((d) => d.kind === "action")!
+            const badCmdFieldTypo = await freshSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "bad-cmd-field-typo",
+              op: {
+                kind: "insertNode",
+                parentNodeId: freshAction.nodeId,
+                collection: "commands",
+                node: {
+                  connector: "erp",
+                  operation: "create",
+                  doctype: "Payment",
+                  fields: [{ key: "order", value: "ids.order", typo: true }],
+                },
+              },
+            })
+            expect(badCmdFieldTypo.ok).toBe(false)
+            if (!badCmdFieldTypo.ok) expect(badCmdFieldTypo.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+
             const commentSnippet = await freshSession.applyCommand({
               expectedRevision: 1,
               commandId: "comment-snippet",
