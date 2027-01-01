@@ -513,7 +513,7 @@ async fn assert_search_revocation_and_compaction(
     let mut secret_headers = headers.clone();
     secret_headers.insert("authorization", issue("secret_reader").parse()?);
     let private = asked(
-        &svc,
+        svc,
         &SearchQuery {
             text: Some("ledger".to_owned()),
             ..query.clone()
@@ -1929,7 +1929,7 @@ async fn assert_partial_field_search(
         top_k: 5,
         include_snippets: true,
     };
-    let visible = asked(&search, &partial, authorized).await?;
+    let visible = asked(search, &partial, authorized).await?;
     assert_eq!(visible.total_hits, 1);
     assert_eq!(visible.hits[0].object_id, "partial");
     assert!(
@@ -1946,7 +1946,7 @@ async fn assert_partial_field_search(
             .contains("classified")
     );
     let hidden_body = asked(
-        &search,
+        search,
         &SearchQuery {
             substring: Some("classified".to_owned()),
             ..partial.clone()
@@ -1956,7 +1956,7 @@ async fn assert_partial_field_search(
     .await?;
     assert_eq!(hidden_body.total_hits, 0);
     let hidden_filter = asked(
-        &search,
+        search,
         &SearchQuery {
             filters: vec![FilterPredicate::Eq {
                 field: "status".to_owned(),
@@ -1984,7 +1984,7 @@ async fn assert_partial_field_search(
     assert_eq!(shown_filter.total_hits, 1);
     assert_eq!(shown_filter.hits[0].object_id, "shown");
     let whole_document = asked(
-        &search,
+        search,
         &SearchQuery {
             mode: SearchMode::Bm25Wand,
             text: Some("Visible".to_owned()),
