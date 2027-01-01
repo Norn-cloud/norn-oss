@@ -109,7 +109,7 @@ test("staging compares with main and must contain it", () =>
     ),
   ))
 
-test("pull requests use HEAD^1, fail ready runs on outdated base, and warn on drafts", () =>
+test("pull requests use HEAD^1, warn when the base moved on, and fail when it was rewritten", () =>
   Effect.runPromise(
     withTempDir("pr-freshness-", root =>
       Effect.gen(function* () {
@@ -170,7 +170,7 @@ test("pull requests use HEAD^1, fail ready runs on outdated base, and warn on dr
           "",
         ]
         const imported = yield* runChecked(["git", "fast-import", "--quiet"], { cwd: root, stdin: commands.join("\n") })
-        const [main1, main2, pr1, , main3, rebasedPr] = imported.stdout.trim().split("\n")
+        const [main1, main2, pr1, merged, main3, rebasedPr] = imported.stdout.trim().split("\n")
 
         const fresh = yield* Effect.result(
           resolveComparisonBase(
@@ -197,6 +197,28 @@ test("pull requests use HEAD^1, fail ready runs on outdated base, and warn on dr
         }
 
         yield* runChecked(["git", "update-ref", "refs/remotes/origin/main", main3!], { cwd: root })
+        const movedReady = yield* Effect.result(
+          resolveComparisonBase(
+            {
+              event: "pull_request",
+              ref: "refs/pull/1/merge",
+              given: main1!,
+              parentOnMain: false,
+              baseRef: "main",
+              draft: false,
+            },
+            root,
+          ),
+        )
+        assert.equal(Result.isSuccess(movedReady), true, JSON.stringify(movedReady))
+        if (Result.isSuccess(movedReady)) {
+          assert.equal(movedReady.success.base, main2)
+          assert.match(movedReady.success.warning!, /main moved from [0-9a-f]{12} to [0-9a-f]{12} after this run was queued/)
+          const seen = (yield* runChecked(["git", "rev-list", `${movedReady.success.base}..HEAD`], { cwd: root })).stdout.trim().split("\n")
+          assert.deepEqual(seen.sort(), [merged!, pr1!].sort())
+        }
+
+        yield* runChecked(["git", "update-ref", "refs/remotes/origin/main", pr1!], { cwd: root })
         const staleReady = yield* Effect.result(
           resolveComparisonBase(
             {
@@ -270,6 +292,23 @@ test("pull requests use HEAD^1, fail ready runs on outdated base, and warn on dr
         })
         assert.equal(cliReady.exitCode, 1)
         assert.match(cliReady.stderr, /Close and reopen the pull request, or merge main into the branch/)
+
+        yield* runChecked(["git", "update-ref", "refs/remotes/origin/main", main3!], { cwd: root })
+        const cliMoved = yield* runCapture(["bun", scriptPath], {
+          cwd: root,
+          env: {
+            ...process.env,
+            EVENT_NAME: "pull_request",
+            REF_NAME: "refs/pull/1/merge",
+            BASE_REF: "main",
+            PR_DRAFT: "false",
+            GIVEN_BASE: main1!,
+            GITHUB_STEP_SUMMARY: summaryPath,
+          },
+        })
+        assert.equal(cliMoved.exitCode, 0, cliMoved.stderr)
+        assert.equal(cliMoved.stdout.trim(), main2)
+        assert.match(readFileSync(summaryPath, "utf8"), /main moved from/)
 
         const invalidRef = yield* Effect.result(
           resolveComparisonBase(
