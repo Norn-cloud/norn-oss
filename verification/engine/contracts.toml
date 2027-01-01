@@ -120,6 +120,7 @@ sources = [
     "crates/norn-core/src/eval.rs",
     "crates/norn-core/src/fuel.rs",
     "crates/norn-core/src/ops.rs",
+    "crates/norn-core/src/predicate.rs",
     "crates/norn-core/src/scaled.rs",
     "crates/norn-core/src/temporal.rs",
     "crates/norn-core/src/vm.rs",
@@ -131,6 +132,8 @@ sources = [
 ]
 units = [
     "crates/norn-core/src/fuel_core.rs",
+    "crates/norn-core/src/observation_core.rs",
+    "crates/norn-core/src/predicate_core.rs",
     "crates/norn-core/src/scaled_alignment.rs",
     "crates/norn-core/src/scaled_policy.rs",
     "crates/norn-core/src/scaled_quotient.rs",
@@ -146,6 +149,10 @@ gap = "Refinement of every lowering, fast path, native and WASM binary"
 "crates/norn-core/src/fuel_core.rs#FuelState::charge" = ["crates/norn-core/src/fuel.rs::TurnFuel::charge"]
 "crates/norn-core/src/fuel_core.rs#FuelState::new" = ["crates/norn-core/src/fuel.rs::TurnFuel::new"]
 "crates/norn-core/src/fuel_core.rs#FuelState::remaining" = ["crates/norn-core/src/fuel.rs::TurnFuel::remaining"]
+"crates/norn-core/src/observation_core.rs#can_share" = ["crates/norn-core/src/eval.rs::CompleteReads::for_reads", "crates/norn-core/src/eval.rs::ExecutedMask::into_footprint"]
+"crates/norn-core/src/observation_core.rs#observe" = ["crates/norn-core/src/batch.rs::run_columnar_chunk", "crates/norn-core/src/eval.rs::ExecutedMask::mark_exists", "crates/norn-core/src/eval.rs::ExecutedMask::mark_read", "crates/norn-core/src/eval.rs::mark_hi"]
+"crates/norn-core/src/predicate_core.rs#compare" = ["crates/norn-core/src/predicate.rs::Predicate::evaluate"]
+"crates/norn-core/src/predicate_core.rs#lower" = ["crates/norn-core/src/predicate.rs::Predicate::lower"]
 "crates/norn-core/src/scaled_alignment.rs#to_decimal" = ["crates/norn-core/src/scaled.rs::to_decimal"]
 "crates/norn-core/src/scaled_policy.rs#rounding_site" = ["crates/norn-core/src/scaled.rs::rounding_site"]
 "crates/norn-core/src/scaled_quotient.rs#rounded_quotient" = ["crates/norn-core/src/scaled.rs::rounded_quotient"]
@@ -181,6 +188,7 @@ sources = [
     "crates/norn-api/src/view_routes.rs",
     "crates/norn-api/src/view_routes/pages.rs",
     "crates/norn-authz/src/by_resource.rs",
+    "crates/norn-authz/src/grants.rs",
     "crates/norn-authz/src/pdp.rs",
     "crates/norn-authz/src/principal_inputs.rs",
     "crates/norn-authz/src/request.rs",
@@ -195,9 +203,11 @@ units = [
     "crates/norn-api/src/privacy/projection_core.rs",
     "crates/norn-api/src/privacy/read_binding.rs",
     "crates/norn-api/src/privacy/row_visibility.rs",
+    "crates/norn-authz/src/permission_core.rs",
     "crates/norn-authz/src/scope_core.rs",
     "crates/norn-checker/src/ifc/flow_core.rs",
     "crates/norn-checker/src/ifc/v2/coverage_core.rs",
+    "crates/norn-checker/src/ifc/v2/normalize_core.rs",
     "crates/norn-kernel/src/action_commit/ifc_core.rs",
     "spock:prove:approval",
     "spock:prove:visibility",
@@ -210,6 +220,9 @@ gap = "Credential and policy translation, release authorization and two-run cove
 "crates/norn-api/src/privacy/read_binding.rs#mapped_read_matches" = ["crates/norn-api/src/object_routes.rs::mapped"]
 "crates/norn-api/src/privacy/read_binding.rs#scoped_read_matches" = ["crates/norn-api/src/authz.rs::ReadRequest::matches_physical_scope"]
 "crates/norn-api/src/privacy/row_visibility.rs#disclose_matching_rows" = ["crates/norn-api/src/object_routes.rs::held_marked_disclosed"]
+"crates/norn-authz/src/permission_core.rs#Permissions::allows" = ["crates/norn-authz/src/grants.rs::ValidatedGrant::matches"]
+"crates/norn-authz/src/permission_core.rs#Permissions::from_ids" = ["crates/norn-authz/src/grants.rs::CompiledGrants::compile"]
+"crates/norn-checker/src/ifc/v2/normalize_core.rs#normalize_bits" = ["crates/norn-checker/src/ifc/v2/lattice.rs::LabelCatalog::normalize"]
 "crates/norn-authz/src/scope_core.rs#ScopeDimension::label" = ["crates/norn-authz/src/principal_inputs.rs::held_at", "crates/norn-authz/src/request.rs::ScopeKey::dimensions"]
 "crates/norn-authz/src/scope_core.rs#collect_dimensions" = ["crates/norn-authz/src/request.rs::ScopeKey::core_dimensions", "crates/norn-authz/src/request.rs::ScopeKey::dimensions"]
 "crates/norn-checker/src/ifc/flow_core.rs#closure_rows" = ["crates/norn-checker/src/ifc/v2/lattice.rs::LabelCatalog::new"]
