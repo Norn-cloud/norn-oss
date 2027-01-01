@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use object_store::path::Path as ObjectPath;
@@ -57,12 +57,36 @@ impl CacheState {
         self.used.insert(self.tick, owned);
         Some(Arc::clone(&entry.value))
     }
+
+    fn admit(&mut self, key: String, bytes: u64, value: Ready, max_bytes: u64) -> Vec<String> {
+        self.remove(&key);
+        let mut evicted = Vec::new();
+        while self.current_bytes.saturating_add(bytes) > max_bytes {
+            let Some((_, victim)) = self.used.pop_first() else {
+                break;
+            };
+            self.remove(&victim);
+            evicted.push(victim);
+        }
+        self.tick = self.tick.saturating_add(1);
+        let last_access = self.tick;
+        self.used.insert(last_access, key.clone());
+        self.current_bytes = self.current_bytes.saturating_add(bytes);
+        let entry = CacheEntry {
+            value,
+            bytes,
+            last_access,
+        };
+        self.entries.insert(key, entry);
+        evicted
+    }
 }
 
 pub struct DisposableSearchCache {
     max_bytes: u64,
     cache_dir: Option<PathBuf>,
     inner: Mutex<CacheState>,
+    files: Mutex<CacheState>,
 }
 
 impl std::fmt::Debug for DisposableSearchCache {
@@ -81,6 +105,7 @@ impl DisposableSearchCache {
             max_bytes,
             cache_dir,
             inner: Mutex::new(CacheState::default()),
+            files: Mutex::new(CacheState::default()),
         }
     }
 
@@ -97,24 +122,7 @@ impl DisposableSearchCache {
         if bytes > self.max_bytes {
             return;
         }
-        let mut state = self.state();
-        state.remove(&key);
-        while state.current_bytes.saturating_add(bytes) > self.max_bytes {
-            let Some((_, victim)) = state.used.pop_first() else {
-                break;
-            };
-            state.remove(&victim);
-        }
-        state.tick = state.tick.saturating_add(1);
-        let last_access = state.tick;
-        state.used.insert(last_access, key.clone());
-        state.current_bytes = state.current_bytes.saturating_add(bytes);
-        let entry = CacheEntry {
-            value,
-            bytes,
-            last_access,
-        };
-        state.entries.insert(key, entry);
+        self.state().admit(key, bytes, value, self.max_bytes);
     }
 
     fn file(&self, object_path: &str, digest: &str, range: &Range<u64>) -> Option<PathBuf> {
@@ -123,8 +131,55 @@ impl DisposableSearchCache {
         Some(self.cache_dir.as_ref()?.join(name))
     }
 
+    fn files(&self) -> MutexGuard<'_, CacheState> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn read_file(&self, file: &Path, wanted: u64) -> Option<Vec<u8>> {
+        let bytes = std::fs::read(file).ok()?;
+        if u64::try_from(bytes.len()) != Ok(wanted) {
+            return None;
+        }
+        self.keep_file(file, wanted).then_some(bytes)
+    }
+
+    fn write_file(&self, file: &Path, bytes: &[u8]) {
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if len > self.max_bytes
+            || file
+                .parent()
+                .is_none_or(|dir| std::fs::create_dir_all(dir).is_err())
+        {
+            return;
+        }
+        if std::fs::write(file, bytes).is_err() || !self.keep_file(file, len) {
+            self.drop_file(file);
+        }
+    }
+
+    fn keep_file(&self, file: &Path, len: u64) -> bool {
+        let Some(name) = file.to_str().filter(|_| len <= self.max_bytes) else {
+            return false;
+        };
+        let mut files = self.files();
+        if files.touch(name).is_none() {
+            for evicted in files.admit(name.to_owned(), len, Arc::new(()), self.max_bytes) {
+                drop(std::fs::remove_file(evicted));
+            }
+        }
+        true
+    }
+
+    fn drop_file(&self, file: &Path) {
+        if let Some(name) = file.to_str() {
+            self.files().remove(name);
+        }
+        drop(std::fs::remove_file(file));
+    }
+
     pub fn wipe(&self) -> Result<(), SearchError> {
         *self.state() = CacheState::default();
+        *self.files() = CacheState::default();
         if let Some(dir) = self.cache_dir.as_ref()
             && dir.exists()
         {
@@ -145,6 +200,11 @@ impl DisposableSearchCache {
     #[must_use]
     pub fn bytes_used(&self) -> u64 {
         self.state().current_bytes
+    }
+
+    #[must_use]
+    pub fn disk_bytes_used(&self) -> u64 {
+        self.files().current_bytes
     }
 
     #[must_use]
@@ -476,9 +536,9 @@ impl SegmentHost for DisaggregatedSearchStore {
     ) -> Result<Vec<u8>, SearchError> {
         let path = self.resolve_segment_path(object_path)?;
         let file = self.cache.file(object_path, digest, &range);
-        let wanted = usize::try_from(range.end.saturating_sub(range.start));
-        if let Some(bytes) = file.as_ref().and_then(|file| std::fs::read(file).ok())
-            && wanted == Ok(bytes.len())
+        let wanted = range.end.saturating_sub(range.start);
+        if let Some(file) = &file
+            && let Some(bytes) = self.cache.read_file(file, wanted)
         {
             return Ok(bytes);
         }
@@ -488,12 +548,8 @@ impl SegmentHost for DisaggregatedSearchStore {
             .await
             .map_err(|err| SearchError::Storage(err.to_string()))?;
         self.record_remote_get(bytes.len());
-        if let Some(file) = file
-            && let Some(dir) = file.parent()
-            && std::fs::create_dir_all(dir).is_ok()
-            && std::fs::write(&file, &bytes).is_err()
-        {
-            drop(std::fs::remove_file(&file));
+        if let Some(file) = &file {
+            self.cache.write_file(file, &bytes);
         }
         Ok(bytes.to_vec())
     }
@@ -518,7 +574,7 @@ impl SegmentHost for DisaggregatedSearchStore {
 
     fn refuse(&self, object_path: &str, digest: &str, range: Range<u64>) {
         if let Some(file) = self.cache.file(object_path, digest, &range) {
-            drop(std::fs::remove_file(file));
+            self.cache.drop_file(&file);
         }
         let mut stats = self.counters();
         stats.corrupt_rejections = stats.corrupt_rejections.saturating_add(1);

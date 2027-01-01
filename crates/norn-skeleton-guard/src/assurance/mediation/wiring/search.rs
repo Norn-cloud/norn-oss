@@ -1733,15 +1733,15 @@ fn path_in_modules(path: &[String], allowed_modules: &[&[&str]], leaf: &str) -> 
     })
 }
 
-fn imports_authorized_corpus(file: &syn::File, allowed_modules: &[&[&str]]) -> bool {
+pub(super) fn imports_only(file: &syn::File, name: &str, allowed_modules: &[&[&str]]) -> bool {
     let mut matched = false;
     for item in &file.items {
         if let syn::Item::Use(use_item) = item {
             let mut prefix = Vec::new();
             let mut invalid = false;
             imports(&use_item.tree, &mut prefix, &mut |path, alias| {
-                if alias == "AuthorizedCorpus" {
-                    if path_in_modules(path, allowed_modules, "AuthorizedCorpus") {
+                if alias == name {
+                    if path_in_modules(path, allowed_modules, name) {
                         matched = true;
                     } else {
                         invalid = true;
@@ -1753,7 +1753,7 @@ fn imports_authorized_corpus(file: &syn::File, allowed_modules: &[&[&str]]) -> b
             if invalid {
                 return false;
             }
-        } else if item_ident(item).is_some_and(|ident| ident == "AuthorizedCorpus") {
+        } else if item_ident(item).is_some_and(|ident| ident == name) {
             return false;
         }
     }
@@ -1837,7 +1837,7 @@ fn resolves_shared_corpus(file: &syn::File, allowed_modules: &[&[&str]]) -> bool
         return false;
     }
     let targets = ResolveTargets {
-        imported: imports_authorized_corpus(file, allowed_modules),
+        imported: imports_only(file, "AuthorizedCorpus", allowed_modules),
         allowed_modules,
         tombstones,
         visibility,
@@ -1889,6 +1889,10 @@ fn resolves_shared_corpus(file: &syn::File, allowed_modules: &[&[&str]]) -> bool
 
 fn ranks_readable_records_only(file: &syn::File) -> bool {
     resolves_shared_corpus(file, ENGINE_MODULES)
+        && imports_only(file, "rank", &[&["super", "ranking"]])
+        && imports_only(file, "RankSegment", &[&["super", "ranking"]])
+        && imports_only(file, "CorpusStats", &[&["super", "doc_bits"]])
+        && imports_only(file, "DocBits", &[&["super", "doc_bits"]])
         && [
             "impl<'a> SearchSnapshot<'a> {
     pub fn readable<V: Deref<Target = VisibilitySet>>(&self, visibility: V) -> ReadableRecords<V> {
@@ -2147,9 +2151,10 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
 }
 
 fn asks_the_shared_engine(file: &syn::File) -> bool {
-    same_method(
-        file,
-        "impl DisaggregatedSearchStore {
+    imports_only(file, "SearchSnapshot", &[&["super", "governed"]])
+        && same_method(
+            file,
+            "impl DisaggregatedSearchStore {
     pub async fn query_hybrid(
         &self,
         manifest: &SearchManifest,
@@ -2164,7 +2169,7 @@ fn asks_the_shared_engine(file: &syn::File) -> bool {
         stats.blocks_skipped_wand = stats.blocks_skipped_wand.saturating_add(skipped);
         Ok(response)
     }}",
-    )
+        )
 }
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
@@ -2564,6 +2569,15 @@ mod tests {
                     "self.keep_matching(host, &everything, &query.filters)",
                 ),
                 ("bits.keep(&matching);", "*bits = matching;"),
+                ("RankTerm, rank};", "RankTerm, guess as rank};"),
+                (
+                    "CorpusStats, DocBits};",
+                    "CorpusStats, AllBits as DocBits};",
+                ),
+                (
+                    "{CorpusStats, DocBits}",
+                    "{AllStats as CorpusStats, DocBits}",
+                ),
                 (
                     "impl<'a> SearchSnapshot<'a> {",
                     "struct Other<'a>(&'a ()); impl<'a> Other<'a> {",
@@ -2606,6 +2620,10 @@ mod tests {
                 (
                     "impl DisaggregatedSearchStore {",
                     "struct Other; impl Other {",
+                ),
+                (
+                    "use super::governed::SearchSnapshot;",
+                    "use super::forged::SearchSnapshot;",
                 ),
                 (
                     "        visibility: &VisibilitySet,\n        query: &SearchQuery,",

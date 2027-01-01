@@ -3,7 +3,7 @@ use std::ops::Range;
 use super::types::SearchError;
 use super::wire::{Reader, put_column, put_shared, put_size};
 
-const MAX_ID_BYTES: usize = 1 << 30;
+const MAX_ID_BYTES: usize = 1 << 28;
 
 fn invalid(what: &str) -> SearchError {
     SearchError::InvalidSegment(format!("document table: {what}"))

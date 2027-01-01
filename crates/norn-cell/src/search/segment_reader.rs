@@ -92,11 +92,9 @@ impl OpenSegment {
         host: &H,
         entry: &SegmentManifestEntry,
     ) -> Result<Arc<Self>, SearchError> {
-        let front = format!(
-            "front:{}:{}:{}",
-            entry.toc_sha256, entry.header_len, entry.total_bytes
-        );
-        if let Some(ready) = host.held(&entry.object_path, &entry.whole_sha256, &front)
+        let digest = format!("{}:{}", entry.whole_sha256, entry.toc_sha256);
+        let front = format!("front:{}:{}", entry.header_len, entry.total_bytes);
+        if let Some(ready) = host.held(&entry.object_path, &digest, &front)
             && let Ok(segment) = ready.downcast::<Self>()
         {
             segment.check_entry(entry)?;
@@ -109,13 +107,11 @@ impl OpenSegment {
         let eager = header_end
             .saturating_add(EAGER_BYTES)
             .min(entry.total_bytes);
-        let bytes = host
-            .read(&entry.object_path, &entry.whole_sha256, 0..eager)
-            .await?;
+        let bytes = host.read(&entry.object_path, &digest, 0..eager).await?;
         let header = bytes.get(..size(header_end)?).unwrap_or_default();
         let actual = sha256_hex(header);
         if actual != entry.toc_sha256 {
-            host.refuse(&entry.object_path, &entry.whole_sha256, 0..eager);
+            host.refuse(&entry.object_path, &digest, 0..eager);
             return Err(SearchError::DigestMismatch {
                 label: format!("header:{}", entry.segment_id),
                 expected: entry.toc_sha256.clone(),
@@ -123,9 +119,9 @@ impl OpenSegment {
             });
         }
         let segment = if header.starts_with(PACKED_MAGIC) {
-            Self::open_packed(host, entry, header, &bytes).await?
+            Self::open_packed(host, entry, digest, header, &bytes).await?
         } else if header.starts_with(SEGMENT_MAGIC) {
-            Self::convert(host, entry).await?
+            Self::convert(host, entry, digest).await?
         } else {
             return Err(invalid("unrecognized segment magic"));
         };
@@ -137,7 +133,7 @@ impl OpenSegment {
             .saturating_add(segment.converted.as_ref().map_or(0, |bytes| bytes.len()));
         host.hold(
             &entry.object_path,
-            &entry.whole_sha256,
+            &segment.digest,
             &front,
             weight,
             Arc::<Self>::clone(&segment),
@@ -148,6 +144,7 @@ impl OpenSegment {
     async fn open_packed<H: SegmentHost>(
         host: &H,
         entry: &SegmentManifestEntry,
+        digest: String,
         header: &[u8],
         bytes: &[u8],
     ) -> Result<Self, SearchError> {
@@ -158,7 +155,7 @@ impl OpenSegment {
         let reader = PageReader {
             host,
             object_path: &entry.object_path,
-            digest: &entry.whole_sha256,
+            digest: &digest,
             header: &header,
         };
         let mut pages = Pages {
@@ -172,7 +169,7 @@ impl OpenSegment {
         let front = pages.window(&header, range)?;
         Ok(Self {
             object_path: entry.object_path.clone(),
-            digest: entry.whole_sha256.clone(),
+            digest,
             front: PackedFront::open(&header, front.as_slice())?,
             header,
             converted: None,
@@ -182,21 +179,14 @@ impl OpenSegment {
     async fn convert<H: SegmentHost>(
         host: &H,
         entry: &SegmentManifestEntry,
+        digest: String,
     ) -> Result<Self, SearchError> {
         let bytes = host
-            .read(
-                &entry.object_path,
-                &entry.whole_sha256,
-                0..entry.total_bytes,
-            )
+            .read(&entry.object_path, &digest, 0..entry.total_bytes)
             .await?;
         let actual = sha256_hex(&bytes);
         if actual != entry.whole_sha256 {
-            host.refuse(
-                &entry.object_path,
-                &entry.whole_sha256,
-                0..entry.total_bytes,
-            );
+            host.refuse(&entry.object_path, &digest, 0..entry.total_bytes);
             return Err(SearchError::DigestMismatch {
                 label: entry.segment_id.clone(),
                 expected: entry.whole_sha256.clone(),
@@ -216,7 +206,7 @@ impl OpenSegment {
         let front = bytes.get(header.front_range()).unwrap_or_default();
         Ok(Self {
             object_path: entry.object_path.clone(),
-            digest: entry.whole_sha256.clone(),
+            digest,
             front: PackedFront::open(&header, front)?,
             header,
             converted: Some(bytes.into()),

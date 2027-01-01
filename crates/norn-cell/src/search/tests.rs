@@ -1524,8 +1524,26 @@ fn corrupt_disk_cache_is_rejected_without_promoting_to_memory() {
             .map(|entry| entry.expect("cache file").path())
             .collect();
         assert_ne!(files.len(), 0);
+        let sizes = |files: &[std::path::PathBuf]| -> Vec<u64> {
+            let len = |file: &std::path::PathBuf| std::fs::metadata(file).expect("size").len();
+            files.iter().map(len).collect()
+        };
+        let whole = sizes(&files);
         for file in &files {
-            std::fs::write(file, b"tampered").expect("tamper");
+            std::fs::write(file, b"cut").expect("cut short");
+        }
+        assert_eq!(ask(&open()).await.expect("cut files are replaced"), wanted);
+        assert_eq!(sizes(&files), whole);
+        let small = DisposableSearchCache::new(0, Some(temp.path().join("none")));
+        let small =
+            DisaggregatedSearchStore::new(Arc::<InMemory>::clone(&mem), "org-test/search", small);
+        assert_eq!(ask(&small).await.expect("no cache"), wanted);
+        assert_eq!(small.cache().disk_bytes_used(), 0);
+        assert!(!temp.path().join("none").exists());
+        for file in &files {
+            let mut bytes = std::fs::read(file).expect("cache file");
+            bytes[20] ^= 1;
+            std::fs::write(file, bytes).expect("tamper");
         }
         let store = open();
         assert!(matches!(

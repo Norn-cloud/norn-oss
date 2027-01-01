@@ -1,3 +1,4 @@
+use super::search::imports_only;
 use super::{body, fail, owned_body, parse, same_method};
 use crate::Violation;
 use std::path::Path;
@@ -857,9 +858,10 @@ fn query_vector_refusal_precedes_manifest(block: &syn::Block) -> bool {
 }
 
 fn binds_disclosed_locations(file: &syn::File) -> bool {
-    owned_body(
-        file,
-        "impl SearchActorService {
+    imports_only(file, "SearchSnapshot", &[&["norn_cell", "search"]])
+        && owned_body(
+            file,
+            "impl SearchActorService {
     pub async fn governed_query(
         &self,
         query: &SearchQuery,
@@ -867,12 +869,12 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
         pass: SearchPass,
     ) -> Result<SearchResponse, SearchError> {}
 }",
-    )
-    .is_some_and(|block| {
-        query_vector_refusal_precedes_manifest(block)
-            && ends_with(
-                block,
-                r#"{
+        )
+        .is_some_and(|block| {
+            query_vector_refusal_precedes_manifest(block)
+                && ends_with(
+                    block,
+                    r#"{
         let stamp = pass
             .stamp(&self.scope, &loaded.sha256)
             .ok_or_else(|| SearchError::InvalidManifest("unreadable manifest digest".to_owned()))?;
@@ -890,10 +892,11 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
         self.record_wand_skips(skipped);
         Ok(response)
     }"#,
-            )
-    }) && same_method(
-        file,
-        "impl SearchActorService {
+                )
+        })
+        && same_method(
+            file,
+            "impl SearchActorService {
     async fn disclose(
         &self,
         snapshot: &SearchSnapshot<'_>,
@@ -918,7 +921,7 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
             .insert(Stamp { authority, ..asked }, weight, &readership);
         Ok(readership)
     }}",
-    )
+        )
 }
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
@@ -1364,6 +1367,10 @@ mod tests {
                 ("impl SearchActorService {", "struct Other; impl Other {"),
                 (".saturating_add(records.size())", ""),
                 ("self.disclosures.get(stamp)", "self.disclosures.get(other)"),
+                (
+                    "SealedSegment, SearchSnapshot, SegmentHost};",
+                    "SealedSegment, Loose as SearchSnapshot, SegmentHost};",
+                ),
                 ("Stamp { authority, ..asked }", "asked"),
             ],
         );
