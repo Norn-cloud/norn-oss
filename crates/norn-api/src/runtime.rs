@@ -1,6 +1,8 @@
 mod activity;
 #[cfg(all(test, feature = "native"))]
 mod changes;
+#[cfg(all(test, feature = "native"))]
+mod one_time;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
 #[cfg(all(test, feature = "native"))]
@@ -505,15 +507,15 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     #[must_use]
     pub fn advance_clock(&self, delta_ms: u64) -> u64 {
-        let next = self.clock.now().as_millis().saturating_add(delta_ms);
+        let next = self.clock.present().as_millis().saturating_add(delta_ms);
         self.clock.advance_to(next);
-        self.clock.now().as_millis()
+        self.clock.present().as_millis()
     }
 
     #[must_use]
     pub fn advance_clock_to(&self, target_ms: u64) -> u64 {
         self.clock.advance_to(target_ms);
-        self.clock.now().as_millis()
+        self.clock.present().as_millis()
     }
 
     pub fn next_due_timer(&self) -> Result<Option<u64>, Refusal> {
@@ -749,6 +751,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let actor = actor
             .filter(|a| a.verified && a.is_valid())
             .ok_or_else(read_denied)?;
+        let _one_time = self.clock.hold();
         let scope = self.scope();
         if request.query
             != format!(
@@ -1051,6 +1054,10 @@ impl<E: SqlEngine> CellRuntime<E> {
                 HttpResponse::method_not_allowed("GET")
             };
         }
+        let reads = path == "/v1/mcp"
+            || crate::route_table::effect(method, path)
+                == Some(crate::route_table::RouteEffect::Reads);
+        let _one_time = reads.then(|| self.clock.hold());
         let _admitted = match admitted_request(actor, || self.host.admit_request()) {
             Ok(admitted) => admitted,
             Err(refusal) => return HttpResponse::refusal(&refusal),
@@ -1073,16 +1080,25 @@ impl<E: SqlEngine> CellRuntime<E> {
                 let actor_id = actor.map(|a| a.user_id.as_str());
                 let access = PolicyObjectAccess;
                 let now_ms = self.clock_ms();
-                if let Some((status, json_body)) = with_actor(actor, || {
-                    crate::actions::v2::serve_http_json(
+                let told = with_actor(actor, || {
+                    let told = crate::actions::v2::serve_http_json(
                         &self.host,
                         actor_id,
                         &access,
                         (method, path, &req.body),
                         now_ms,
-                    )
-                }) {
-                    return HttpResponse::json(status.as_u16(), json_body);
+                    );
+                    if reads {
+                        self.host.cell().map(drop)?;
+                    }
+                    Ok::<_, Refusal>(told)
+                });
+                match told {
+                    Ok(Some((status, json_body))) => {
+                        return HttpResponse::json(status.as_u16(), json_body);
+                    }
+                    Ok(None) => {}
+                    Err(refusal) => return HttpResponse::refusal(&refusal),
                 }
             }
         }

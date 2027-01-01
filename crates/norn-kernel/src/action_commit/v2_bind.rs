@@ -34,7 +34,7 @@ use super::super::v2_labels::{
     ClearanceStage, HostSnapshot, LabelRefusal, check_link_edge_visible, instantiate, occurrences,
 };
 use super::resolve::{
-    Attempt, Caller, GeneratedSlot, PendingRepeat, VacantSlot, resolve_generated,
+    Attempt, Caller, GeneratedSlot, PendingRepeat, VacantSlot, earlier_form, resolve_generated,
 };
 use super::rules::{
     ActionDecl, LinkLog, Rule, V2Policy, View, admit, evaluate_pure, liveness_path,
@@ -1105,12 +1105,7 @@ pub(super) fn earlier_claims<X>(
         .collect();
     let as_named = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
         .map_err(|refused| stopped(V2Stop::Claims(refused)))?;
-    if as_named == *delta {
-        return Ok(None);
-    }
-    claim_delta_digest(&as_named)
-        .map(Some)
-        .map_err(|e| unwired(&e.to_string()))
+    earlier_form(recorded, delta, &as_named).map_err(|e| unwired(&e.to_string()))
 }
 
 pub(super) fn produced_links<H: CellHost + ?Sized>(

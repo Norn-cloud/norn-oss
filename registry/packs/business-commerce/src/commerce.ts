@@ -94,7 +94,7 @@ const OrderFields = Schema.Struct({
   id: Schema.String, order_no: Code, order_kind: Norn.ref("commerce.order_kind"),
   facility_id: Schema.String, provider_id: Schema.String, receiver_id: Schema.String, product_id: Schema.String,
   status: Schema.Literals(orderStatuses), phase: Schema.Literals(["draft", "open", "closed"]),
-  due_at: Timestamp, quantity: Quantity, unit: Unit, currency: Currency,
+  due_at: Timestamp, quantity: Quantity, unit: Unit, currency: Schema.NullOr(Norn.ref("iso4217.currency_code")),
   total_amount: Decimal, price_currency: Norn.ref("iso4217.currency_code"),
   agreement_id: Schema.NullOr(Schema.String), prepared_by: Schema.String,
 })
@@ -123,7 +123,7 @@ export const Order = Norn.type({
 const LineFields = Schema.Struct({
   id: Schema.String, order_id: Schema.String, line_no: Schema.Int, product_id: Schema.String,
   provider_id: Schema.String, receiver_id: Schema.String, status: Schema.Literals(orderStatuses),
-  due_at: Timestamp, quantity: Quantity, unit: Unit, currency: Currency,
+  due_at: Timestamp, quantity: Quantity, unit: Unit, currency: Schema.NullOr(Norn.ref("iso4217.currency_code")),
   unit_price: Decimal, price_currency: Norn.ref("iso4217.currency_code"),
 })
 export const OrderLine = Norn.type({

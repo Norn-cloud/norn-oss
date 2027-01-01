@@ -839,6 +839,7 @@ mod tests {
                 "spock:prove:overlay",
                 "spock:prove:quantity-ledger",
                 "spock:prove:reconciliation",
+                "spock:prove:search-deletions",
                 "spock:prove:timers",
                 "spock:prove:visibility",
             ]
@@ -897,6 +898,11 @@ mod tests {
                 "spock:prove:outbox",
                 "verification/kernel-v2/models/outbox.spock",
                 "outbox",
+            ),
+            (
+                "spock:prove:search-deletions",
+                "verification/kernel-v2/models/search-deletions.spock",
+                "search_deletions",
             ),
         ] {
             let text = std::fs::read_to_string(root.join(rel)).map_err(|e| e.to_string())?;
