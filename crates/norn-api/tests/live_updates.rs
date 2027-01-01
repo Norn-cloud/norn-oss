@@ -14,7 +14,7 @@ use http::StatusCode;
 use norn_api::LocalActor;
 use norn_api::live::{
     CHANGES_PROTOCOL, Doorway, LiveCell, LiveReads, LiveSession, MAX_UNSIGNED, Outgoing, Question,
-    Reply, Rules, Written, closing,
+    Reply, Rules, SNAPSHOTS_PROTOCOL, Written, closing,
 };
 use norn_api::refusal::{Refusal, codes};
 use serde_json::{Value, json};
@@ -34,6 +34,7 @@ struct World {
     rows: Vec<Row>,
     barred: BTreeSet<usize>,
     named: bool,
+    marked: bool,
     model: u64,
 }
 
@@ -125,11 +126,12 @@ impl LiveCell for Cell {
 
     fn ask(&self, question: &Question) -> Reply {
         *self.1.borrow_mut() += 1;
-        let (status, body) = self.0.borrow().body(person(question));
+        let world = self.0.borrow();
+        let (status, body) = world.body(person(question));
         Reply {
             status,
             body: body.to_string(),
-            marked: false,
+            marked: world.marked,
         }
     }
 }
@@ -920,6 +922,54 @@ fn a_page_stays_open_only_while_its_reader_is_admitted(tc: hegel::TestCase) {
         assert_eq!(out.first().and_then(closed), Some(code), "{turn}: {out:?}");
         assert!(out.iter().all(|sent| closed(sent).is_some()), "{out:?}");
         return;
+    }
+}
+
+#[hegel::test(crate::hegel_cases(100))]
+fn a_screen_hears_at_once_when_its_answer_may_no_longer_stay(tc: hegel::TestCase) {
+    let cell = Cell(RefCell::default(), RefCell::default());
+    cell.0.borrow_mut().rows.push(Row {
+        id: 0,
+        edits: 1,
+        readers: [0].into(),
+    });
+    let reads = LiveReads::default();
+    let [mut changes, mut snapshots] = [CHANGES_PROTOCOL, SNAPSHOTS_PROTOCOL].map(|protocol| {
+        let actor = LocalActor::new(PEOPLE[0], vec![]);
+        LiveSession::admitted(Some(protocol), Some(actor), &cell).unwrap()
+    });
+    let told = |out: Vec<Outgoing>| -> Vec<Value> {
+        out.into_iter()
+            .map(|sent| match sent {
+                Outgoing::Message(text) => serde_json::from_str::<Value>(&text).unwrap(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .filter(|message| message["digest"].is_string())
+            .collect()
+    };
+    let ask = r#"{"type":"subscribe","id":"s","path":"/v1/objects/demo.Row?limit=50"}"#;
+    let first = told(changes.receive(&reads, &cell, ask));
+    assert_eq!(first[0]["keep"], "device");
+    assert_eq!(told(snapshots.receive(&reads, &cell, ask)).len(), 1);
+    for _ in 0..tc.draw(crate::ints(1_usize, 8)) {
+        let (edited, marked) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+        let mut world = cell.0.borrow_mut();
+        let moved = world.marked != marked;
+        world.marked = marked;
+        world.rows[0].edits += u64::from(edited);
+        world.seq += 1;
+        drop(world);
+        reads.committed(&cell, None);
+        let heard = told(changes.refresh(&reads, &cell));
+        assert_eq!(heard.len(), usize::from(edited || moved), "{heard:?}");
+        for message in &heard {
+            assert_eq!(message["keep"], ["device", "memory"][usize::from(marked)]);
+            assert_eq!(message["type"], "change");
+            assert_eq!(message["ops"] == json!([]), !edited, "{message}");
+            assert_eq!(message["from"] == message["digest"], !edited, "{message}");
+        }
+        let heard = told(snapshots.refresh(&reads, &cell));
+        assert_eq!(heard.len(), usize::from(edited), "{heard:?}");
     }
 }
 

@@ -238,8 +238,9 @@ impl Answer {
         let readable = document.is_some() || serde_json::from_str::<&RawValue>(&body).is_ok();
         let records = question.pathname.starts_with("/v1/objects/");
         let restricted = document.is_none_or(|document| document.holds_restricted_values());
+        let marked = marked || restricted || status != 200;
         let keep = match status {
-            200 if records && !restricted => "device",
+            200 if records && !marked => "device",
             200 => "memory",
             _ => "none",
         };
@@ -247,7 +248,7 @@ impl Answer {
         Self {
             status,
             ended,
-            marked: marked || restricted || status != 200,
+            marked,
             digest: short_digest(&format!("{scope}\n{status}\n{body}")),
             keep,
             at,
@@ -1109,7 +1110,7 @@ impl LiveSession {
         let sent = subscription.sent.replace(Arc::clone(&answer));
         let ops = match &sent {
             Some(held) if held.digest == answer.digest => {
-                if !told {
+                if !told && (!self.changes || held.keep == answer.keep) {
                     return Vec::new();
                 }
                 Some(answer.change(id, &held.digest, "[]"))
