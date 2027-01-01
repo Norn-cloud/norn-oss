@@ -62,11 +62,10 @@ pub(crate) fn unapplied_reads(model: &Model, artifacts: &[ArtifactEnvelope]) -> 
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Action)
         .filter_map(|artifact| {
-            artifact
-                .payload
-                .to_json_value()
-                .decode::<ActionRoot>()
-                .ok()
+            crate::kernel_set::json_decode::decode_object_ref::<ActionRoot>(
+                artifact.payload.as_object_map(),
+            )
+            .ok()
         })
         .flat_map(|action| {
             let bindings = v2_contract(&action).map(|contract| contract.bindings);

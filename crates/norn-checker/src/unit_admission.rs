@@ -12,9 +12,22 @@ const PACK_SUFFIX: &str = ".UnitDefinition.entity";
 const MISMATCH: &str = "core.values.unit_mismatch";
 
 pub(crate) fn check(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    let with_units: Vec<&ArtifactEnvelope> = candidates
+        .iter()
+        .filter(|artifact| {
+            matches!(
+                &artifact.payload,
+                norn_ir::ArtifactPayload::Entity(payload)
+                    if crate::ir_json::has_any_key_anywhere(&payload.0, &["unit", "perUnit"])
+            )
+        })
+        .collect();
+    if with_units.is_empty() {
+        return Vec::new();
+    }
     let catalogs = unit_catalogs(base.iter().chain(candidates));
     let mut out = Vec::new();
-    for artifact in candidates {
+    for artifact in with_units {
         let vocabulary = pinned_codes(artifact, &catalogs);
         let codes = vocabulary.as_ref();
         let Decoded::Root(root) = decode_v2(artifact) else {

@@ -204,8 +204,9 @@ pub(crate) fn entity_object_type_owners<'a>(
     let mut owners = BTreeMap::new();
     for artifact in artifacts.iter().chain(base) {
         if artifact.kind() == norn_ir::ArtifactKind::Entity
-            && let Ok(value) = serde_json::to_value(artifact.payload.to_json_value())
-            && let Ok(root) = serde_json::from_value::<EntityRoot>(value)
+            && artifact.payload.as_object_map().contains_key("objectType")
+            && let Ok(root) =
+                crate::ir_json::decode_entity_root_serde(artifact.payload.as_object_map())
         {
             match root {
                 EntityRoot::V2(def) => {

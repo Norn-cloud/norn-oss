@@ -32,6 +32,12 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for StrictMap<T> {
     }
 }
 
+pub(super) fn unique_keys<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, T>, D::Error> {
+    StrictMap::deserialize(deserializer).map(|StrictMap(values)| values)
+}
+
 pub(crate) fn parse_contracts(
     source: &str,
 ) -> Result<BTreeMap<String, BTreeMap<String, String>>, String> {

@@ -61,6 +61,10 @@ impl FieldLimits {
             .iter()
             .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
         {
+            let map = artifact.payload.as_object_map();
+            if !map.contains_key("objectType") && !map.contains_key("objectTypeExtension") {
+                continue;
+            }
             let payload = payload_json(artifact);
             if let Some(extension) = payload.get("objectTypeExtension") {
                 if let Ok(extension) = serde_json::from_value(extension.clone()) {

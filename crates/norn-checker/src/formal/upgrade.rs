@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ArtifactEnvelope, ArtifactKind};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, JsonValue};
 use serde_json::Value;
 
 use crate::obligations::prove::law::{Declaration, declarations};
-use crate::v2_ext::{EXT, SLOT, payload_json};
+use crate::v2_ext::{EXTENSION_KEY, SLOT};
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Owner {
@@ -35,16 +35,29 @@ pub(super) fn effective_laws(artifacts: &[ArtifactEnvelope]) -> BTreeMap<Owner, 
         .iter()
         .filter(|a| a.kind() == ArtifactKind::Entity)
     {
-        let payload = payload_json(artifact);
-        let Some(name) = payload.pointer("/objectType/name").and_then(Value::as_str) else {
+        let payload = artifact.payload.as_object_map();
+        let Some(object_type) = payload.get("objectType").and_then(JsonValue::as_object) else {
+            continue;
+        };
+        let Some(name) = object_type.get("name").and_then(JsonValue::as_str) else {
             continue;
         };
         let owner = Owner::Object(name.to_owned());
         owners.insert(artifact.artifact_id.as_str(), owner.clone());
-        if let Some(parent) = payload
-            .pointer("/objectType/extends")
-            .and_then(Value::as_str)
-            .or_else(|| payload.pointer(EXT)?.pointer("/object/extends")?.as_str())
+        if let Some(parent) = object_type
+            .get("extends")
+            .and_then(JsonValue::as_str)
+            .or_else(|| {
+                payload
+                    .get("extensions")
+                    .and_then(JsonValue::as_object)?
+                    .get(EXTENSION_KEY)
+                    .and_then(JsonValue::as_object)?
+                    .get("object")
+                    .and_then(JsonValue::as_object)?
+                    .get("extends")
+                    .and_then(JsonValue::as_str)
+            })
         {
             parents.insert(owner.clone(), Owner::Object(parent.to_owned()));
         }

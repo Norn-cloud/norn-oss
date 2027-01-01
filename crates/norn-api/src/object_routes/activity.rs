@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::{
-    HistoricalEvidence, HostReader, KnowledgeCutoff, LinkedRow, MAIN_WORLD, ObjectRecord, Receipt,
-    ReceiptBody, engine::SqlEngine,
+    CellError, HistoricalEvidence, HostReader, KnowledgeCutoff, LinkedRow, MAIN_WORLD,
+    ObjectRecord, Receipt, ReceiptBody, engine::SqlEngine,
 };
 use norn_ir::{ResourceLimitProfile, RuntimeValue};
 use norn_kernel::{ActionCallRecord, LogicalTime};
@@ -18,7 +18,9 @@ use super::lineage::{
     ClosedOutcomes, DAY_MS, FieldChanges, History, Pin, Settled, Trail, WINDOW, calendar_day,
     revealed_markings, withheld_fields, written_calls,
 };
-use super::{Cursor, ObjectAccess, Population, continued, locked, mapped, not_found};
+use super::{
+    Cursor, ObjectAccess, Population, continued, locked, mapped, not_found, unless_failed, unread,
+};
 use crate::authz::{ReadRequest, read_denied};
 use crate::host::DevHost;
 use crate::object_query::{Bound, cursor_invalid};
@@ -176,7 +178,7 @@ impl<'r, 'c, E: SqlEngine> Versions<'r, 'c, E> {
                 let found = self
                     .reader
                     .field_and_occurrence_markings(MAIN_WORLD, self.object_type, self.id, version)
-                    .map_err(|_error| not_found())?;
+                    .map_err(unread)?;
                 open.insert(
                     found
                         .filter(|(_fields, occurrence)| occurrence.is_empty())
@@ -197,7 +199,7 @@ impl<'r, 'c, E: SqlEngine> Versions<'r, 'c, E> {
             Entry::Vacant(open) => open.insert(
                 self.reader
                     .object_at_version(MAIN_WORLD, self.object_type, self.id, version)
-                    .map_err(|_error| not_found())?
+                    .map_err(unread)?
                     .ok_or_else(not_found)?
                     .values,
             ),
@@ -242,38 +244,44 @@ fn revision<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     commit: &Commit<'_>,
     (object_type, id): (&str, &str),
-) -> Option<Revision> {
-    let named = reader
-        .object(MAIN_WORLD, object_type, id)
-        .ok()?
-        .map_or_else(|| object_type.to_owned(), |row| row.object_type);
+) -> Result<Option<Revision>, Refusal> {
+    let Some(row) = unless_failed(reader.object(MAIN_WORLD, object_type, id))? else {
+        return Ok(None);
+    };
+    let named = row.map_or_else(|| object_type.to_owned(), |row| row.object_type);
     let written = commit
         .written
         .get(&(named.as_str(), id))
         .map(|version| (named.clone(), *version));
-    let (object_type, version) = written.or_else(|| {
+    let found = if written.is_some() {
+        written
+    } else {
         let limits = ResourceLimitProfile::norn_limits_v1();
         let mut budget = DecodeBudget::new(&ReactiveLimits::from_profile(&limits));
         let cutoff = KnowledgeCutoff {
             frontier: commit.body.commit_seq,
             recorded_at: LogicalTime::from_millis(commit.body.logical_time),
         };
-        let known = reader
-            .fact_evidence_known_at_with_budget(MAIN_WORLD, &named, id, cutoff, &mut budget)
-            .ok()?;
+        let known = unless_failed(reader.fact_evidence_known_at_with_budget(
+            MAIN_WORLD,
+            &named,
+            id,
+            cutoff,
+            &mut budget,
+        ))?;
         match known {
-            HistoricalEvidence::Found(fact) => {
+            Some(HistoricalEvidence::Found(fact)) => {
                 let found = fact.snapshot();
                 Some((found.object_type.clone(), found.version))
             }
-            HistoricalEvidence::Missing | HistoricalEvidence::Exhausted => None,
+            Some(HistoricalEvidence::Missing | HistoricalEvidence::Exhausted) | None => None,
         }
-    })?;
-    Some(Revision {
+    };
+    Ok(found.map(|(object_type, version)| Revision {
         object_type,
         id: id.to_owned(),
         version,
-    })
+    }))
 }
 
 fn weight(body: &ReceiptBody) -> u64 {
@@ -292,22 +300,21 @@ fn link_open<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     link: &LinkedRow,
     revealed: &BTreeSet<String>,
-) -> Option<()> {
+) -> Result<bool, CellError> {
     let (source, target) = (link.source.as_str(), link.target.as_str());
     let (kind, name) = (link.object_type.as_str(), link.link.as_str());
-    if reader.stores_link_markings(MAIN_WORLD, kind, name).ok()? {
-        reader.link(MAIN_WORLD, kind, name, source, target).ok()??;
-        let latest = reader
-            .link_version(MAIN_WORLD, kind, name, source, &link.target_type, target)
-            .ok()?;
-        let marks = reader
-            .link_markings(MAIN_WORLD, kind, name, source, target)
-            .ok()?;
-        if latest != link.version || !marks.is_subset(revealed) {
-            return None;
-        }
+    if !reader.stores_link_markings(MAIN_WORLD, kind, name)? {
+        return Ok(true);
     }
-    Some(())
+    if reader
+        .link(MAIN_WORLD, kind, name, source, target)?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    let latest = reader.link_version(MAIN_WORLD, kind, name, source, &link.target_type, target)?;
+    let marks = reader.link_markings(MAIN_WORLD, kind, name, source, target)?;
+    Ok(latest == link.version && marks.is_subset(revealed))
 }
 
 type NamedCalls = (String, String, Rc<[(ActionCallRecord, bool)]>);
@@ -476,7 +483,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             let at = |version| {
                 reader
                     .object_at_version(MAIN_WORLD, &revision.object_type, &revision.id, version)
-                    .map_err(|_error| not_found())
+                    .map_err(unread)
             };
             let row = match at(revision.version)? {
                 Some(row) => row,
@@ -510,7 +517,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         if let Some(found) = self.left.get(&key) {
             return Ok(found.clone());
         }
-        let found = self.read(|reader| Ok(revision(reader, commit, (object_type, id))))?;
+        let found = self.read(|reader| revision(reader, commit, (object_type, id)))?;
         self.left.insert(key, found.clone());
         Ok(found)
     }
@@ -545,10 +552,8 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
     fn saw_links(&mut self, commit: &Commit<'_>) -> Result<bool, Refusal> {
         let revealed = Rc::clone(&self.revealed);
         for link in &commit.body.linked {
-            if self
-                .read(|reader| Ok(link_open(reader, link, &revealed)))?
-                .is_none()
-            {
+            let open = self.read(|reader| unless_failed(link_open(reader, link, &revealed)))?;
+            if open != Some(true) {
                 return Ok(false);
             }
             for end in [
@@ -600,19 +605,17 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         }
         let revealed = Rc::clone(&self.revealed);
         let found = self.read(|reader| {
-            let current = reader
-                .object(MAIN_WORLD, object_type, id)
-                .map_err(|_error| not_found())?;
+            let current = reader.object(MAIN_WORLD, object_type, id).map_err(unread)?;
             let (row, version) = match (current, deleted) {
                 (Some(row), false) => (row, None),
                 (None, true) => {
                     let last = reader
                         .version(MAIN_WORLD, object_type, id)
-                        .map_err(|_error| not_found())?
+                        .map_err(unread)?
                         .saturating_sub(1);
                     let Some(row) = reader
                         .object_at_version(MAIN_WORLD, object_type, id, last)
-                        .map_err(|_error| not_found())?
+                        .map_err(unread)?
                     else {
                         return Ok(None);
                     };
@@ -624,7 +627,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
                 || row.object_type != object_type
                 || !reader
                     .run_question_source_types(MAIN_WORLD, object_type, id)
-                    .map_err(|_error| not_found())?
+                    .map_err(unread)?
                     .is_empty()
             {
                 return Ok(None);
@@ -750,11 +753,10 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         let settled = Rc::clone(&self.settled);
         let revealed = Rc::clone(&self.revealed);
         let named = self.named.take();
-        let mut answered = true;
         let (written, calls, receipt, row) = self.read(|reader| {
             let (row, receipt) = reader
                 .object_and_receipt_at_version(MAIN_WORLD, object_type, key, seen.version)
-                .map_err(|_error| not_found())?;
+                .map_err(unread)?;
             let receipt = receipt.ok_or_else(not_found)?;
             let kept =
                 named.filter(|(at, scope, _calls)| *at == receipt.hash && *scope == current.scope);
@@ -768,15 +770,14 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
                 .map(|(row, call)| {
                     let (ty, id, version) = (&row.object_type, &row.id, Some(row.version));
                     let marks = reader.fact_occurrence_markings(MAIN_WORLD, ty, id, version);
-                    answered &= marks.is_ok();
-                    let marks = marks.ok().flatten();
-                    (call, marks.is_some_and(|marks| marks.is_subset(&revealed)))
+                    let marks = unless_failed(marks)?.flatten();
+                    Ok((call, marks.is_some_and(|marks| marks.is_subset(&revealed))))
                 })
-                .collect::<Rc<[_]>>();
+                .collect::<Result<Rc<[_]>, Refusal>>()?;
             Ok((written_calls(&receipt), calls, receipt, row))
         })?;
         let Receipt { body, hash } = &*receipt;
-        self.named = answered.then(|| (hash.clone(), current.scope.clone(), Rc::clone(&calls)));
+        self.named = Some((hash.clone(), current.scope.clone(), Rc::clone(&calls)));
         self.spend(written.saturating_sub(1))?;
         if written > 0 {
             self.weigh(body)?;
