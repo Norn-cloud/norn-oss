@@ -679,9 +679,49 @@ fn verified_bounds_reject_forged_bounds_and_prune_soundly() {
             null_count: 1,
         },
     )]);
-    let verified =
-        VerifiedBounds::verify_against_columns(&valid_declared, 4, &actual).expect("valid bounds");
+    let seg_sha = "a".repeat(64);
+    let other_sha = "b".repeat(64);
+    let schema_digest = [0x42_u8; 32];
+    let other_schema = [0x99_u8; 32];
+    let verified = VerifiedBounds::verify_against_columns(
+        &seg_sha,
+        schema_digest,
+        &valid_declared,
+        4,
+        &actual,
+    )
+    .expect("valid bounds");
+    assert_eq!(verified.segment_sha256(), seg_sha);
+    assert_eq!(verified.schema_digest(), schema_digest);
     assert_eq!(verified.row_count(), 4);
+    assert!(
+        !verified
+            .may_satisfy_for_segment(
+                &seg_sha,
+                schema_digest,
+                "amount",
+                &BoundsPredicate::Eq(BoundScalar::Int(5))
+            )
+            .expect("segment bound eq")
+    );
+    assert!(matches!(
+        verified.may_satisfy_for_segment(
+            &other_sha,
+            schema_digest,
+            "amount",
+            &BoundsPredicate::Eq(BoundScalar::Int(25))
+        ),
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+    assert!(matches!(
+        verified.may_satisfy_for_segment(
+            &seg_sha,
+            other_schema,
+            "amount",
+            &BoundsPredicate::Eq(BoundScalar::Int(25))
+        ),
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
     assert_eq!(
         verified.column("amount"),
         Some(&ColumnBounds {
@@ -765,7 +805,7 @@ fn verified_bounds_reject_forged_bounds_and_prune_soundly() {
         },
     )]);
     assert!(matches!(
-        VerifiedBounds::verify_against_columns(&forged_max, 4, &actual),
+        VerifiedBounds::verify_against_columns(&seg_sha, schema_digest, &forged_max, 4, &actual),
         Err(LakeStoreError::InvalidManifest(_))
     ));
 
@@ -780,7 +820,13 @@ fn verified_bounds_reject_forged_bounds_and_prune_soundly() {
         },
     )]);
     assert!(matches!(
-        VerifiedBounds::verify_against_columns(&forged_nulls, 4, &actual),
+        VerifiedBounds::verify_against_columns(
+            &seg_sha,
+            schema_digest,
+            &forged_nulls,
+            4,
+            &actual
+        ),
         Err(LakeStoreError::InvalidManifest(_))
     ));
 
@@ -792,7 +838,7 @@ fn verified_bounds_reject_forged_bounds_and_prune_soundly() {
         },
     )]);
     assert!(matches!(
-        VerifiedBounds::verify_against_columns(&missing_col, 4, &actual),
+        VerifiedBounds::verify_against_columns(&seg_sha, schema_digest, &missing_col, 4, &actual),
         Err(LakeStoreError::InvalidManifest(_))
     ));
 }

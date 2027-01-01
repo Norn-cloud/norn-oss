@@ -479,15 +479,24 @@ pub enum BoundsPredicate {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedBounds {
+    segment_sha256: String,
+    schema_digest: [u8; 32],
     row_count: u64,
     columns: BTreeMap<String, ColumnBounds>,
 }
 
 impl VerifiedBounds {
     pub fn compute_from_columns(
+        segment_sha256: &str,
+        schema_digest: [u8; 32],
         row_count: u64,
         columns: &BTreeMap<String, Vec<Option<BoundScalar>>>,
     ) -> Result<Self, LakeStoreError> {
+        if !is_valid_sha256_hex(segment_sha256) {
+            return Err(LakeStoreError::InvalidManifest(format!(
+                "verified_bounds.segment_sha256 `{segment_sha256}` is not valid lowercase sha256 hex"
+            )));
+        }
         let mut verified = BTreeMap::new();
         for (column, values) in columns {
             validate_ascii_token(column, "verified_bounds.column")?;
@@ -504,17 +513,26 @@ impl VerifiedBounds {
             verified.insert(column.clone(), bounds);
         }
         Ok(Self {
+            segment_sha256: segment_sha256.to_owned(),
+            schema_digest,
             row_count,
             columns: verified,
         })
     }
 
     pub fn verify_against_columns(
+        segment_sha256: &str,
+        schema_digest: [u8; 32],
         declared: &BTreeMap<String, ColumnBounds>,
         row_count: u64,
         actual_columns: &BTreeMap<String, Vec<Option<BoundScalar>>>,
     ) -> Result<Self, LakeStoreError> {
-        let actual = Self::compute_from_columns(row_count, actual_columns)?;
+        let actual = Self::compute_from_columns(
+            segment_sha256,
+            schema_digest,
+            row_count,
+            actual_columns,
+        )?;
         for (column, decl) in declared {
             decl.validate(column, row_count)?;
             let observed = actual.columns.get(column).ok_or_else(|| {
@@ -528,6 +546,16 @@ impl VerifiedBounds {
     }
 
     #[must_use]
+    pub fn segment_sha256(&self) -> &str {
+        &self.segment_sha256
+    }
+
+    #[must_use]
+    pub const fn schema_digest(&self) -> [u8; 32] {
+        self.schema_digest
+    }
+
+    #[must_use]
     pub const fn row_count(&self) -> u64 {
         self.row_count
     }
@@ -535,6 +563,30 @@ impl VerifiedBounds {
     #[must_use]
     pub fn column(&self, name: &str) -> Option<&ColumnBounds> {
         self.columns.get(name)
+    }
+
+    pub fn may_satisfy_for_segment(
+        &self,
+        expected_segment_sha256: &str,
+        expected_schema_digest: [u8; 32],
+        column: &str,
+        predicate: &BoundsPredicate,
+    ) -> Result<bool, LakeStoreError> {
+        if self.segment_sha256 != expected_segment_sha256 {
+            return Err(LakeStoreError::DigestMismatch {
+                context: "verified_bounds.segment_sha256".to_owned(),
+                expected: expected_segment_sha256.to_owned(),
+                actual: self.segment_sha256.clone(),
+            });
+        }
+        if self.schema_digest != expected_schema_digest {
+            return Err(LakeStoreError::DigestMismatch {
+                context: "verified_bounds.schema_digest".to_owned(),
+                expected: hex::encode(expected_schema_digest),
+                actual: hex::encode(self.schema_digest),
+            });
+        }
+        self.may_satisfy(column, predicate)
     }
 
     pub fn may_satisfy(
