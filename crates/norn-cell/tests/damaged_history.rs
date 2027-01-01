@@ -116,6 +116,7 @@ fn told(engine: &NativeEngine, models: &[Model; 2], asked: &Asked) -> Vec<Result
         (1 << 40, asked.commit),
         (1 << 40, asked.commit.saturating_sub(1)),
         (asked.recorded_at, 1 << 20),
+        (asked.recorded_at, asked.commit.saturating_add(1)),
     ];
     for (model, (recorded_at, frontier)) in models
         .iter()
