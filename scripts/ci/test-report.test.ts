@@ -181,8 +181,10 @@ describe("tests run and left out", () => {
         const listCmd = buildNextestListArgs("shard-2", fakePlan, null)
         assert(listCmd.includes("list") && listCmd.includes("--message-format") && listCmd.includes("json"))
         assert(!listCmd.some(arg => arg.startsWith("--no-tests")), "nextest list must not pass --no-tests")
-        const buildCmd = buildNextestBuildArgs("shard-2", fakePlan, null)
-        assert(buildCmd.includes("--no-run") && buildCmd.includes("--no-tests=fail"))
+        const buildCmd = buildNextestBuildArgs("shard-2", fakePlan)
+        assert.deepEqual(buildCmd, [
+          "cargo", "nextest", "--profile", "ci", "list", "--list-type", "binaries-only", "--locked", ...fakePlan.scope,
+        ])
         const partRunCmd = buildNextestRunArgs("shard-2", fakePlan, null, { index: 2, total: 3 })
         assert(partRunCmd.includes("--no-tests=pass") && partRunCmd.includes("--partition") && partRunCmd.includes("hash:2/3"))
 
