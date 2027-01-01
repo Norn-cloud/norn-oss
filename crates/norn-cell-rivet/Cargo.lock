@@ -2362,6 +2362,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "norn-linkage"
+version = "0.1.0"
+dependencies = [
+ "norn-canonical",
+ "serde",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "norn-match"
 version = "0.1.0"
 dependencies = [
@@ -2387,7 +2396,9 @@ dependencies = [
  "arrow-select",
  "norn-checker",
  "norn-core",
+ "norn-datalog",
  "norn-ir",
+ "norn-linkage",
  "serde",
  "serde_json",
  "sha2 0.11.1",
