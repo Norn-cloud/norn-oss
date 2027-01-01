@@ -1,10 +1,3 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    reason = "the model check stops at the first difference"
-)]
-
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -20,6 +13,7 @@ use norn_api::runtime::{HttpRequest, HttpResponse};
 use norn_api::socket_host::{Floor, Job, Limits, MOST_REQUESTS, Reply, Seated, serve};
 use norn_api::ws_frame::{PING, whole_frame};
 
+use crate::carried_markings::Failure;
 use crate::live_room::Door;
 
 const TOO_MUCH: &str = "/too-much";
@@ -39,17 +33,22 @@ impl Sent {
     fn draw(tc: &hegel::TestCase) -> Self {
         let body = tc.draw(crate::ints(0_usize, 3_000));
         Self {
-            method: ["GET", "POST", "DELETE", "HEAD"][tc.draw(crate::ints(0_usize, 3))],
+            method: tc.draw(gs::sampled_from(vec!["GET", "POST", "DELETE", "HEAD"])),
             path: format!(
                 "/v1/{}{}",
                 tc.draw(gs::integers::<u32>()),
-                ["", "", "", TOO_MUCH][tc.draw(crate::ints(0_usize, 3))]
+                tc.draw(gs::sampled_from(vec!["", "", "", TOO_MUCH]))
             ),
             person: format!("user:{}", tc.draw(gs::integers::<u32>())),
             body: "é".repeat(body / 2),
-            version: ["1.1", "1.1", "1.1", "1.0"][tc.draw(crate::ints(0_usize, 3))],
-            connection: ["keep-alive", "x, upgrade", "keep-alive, Close"]
-                [tc.draw(crate::ints(0_usize, 6)) / 3],
+            version: tc.draw(gs::sampled_from(vec!["1.1", "1.1", "1.1", "1.0"])),
+            connection: tc.draw(gs::sampled_from(vec![
+                "keep-alive",
+                "keep-alive",
+                "x, upgrade",
+                "x, upgrade",
+                "keep-alive, Close",
+            ])),
         }
     }
 
@@ -86,11 +85,12 @@ impl Sent {
 
 fn heard(request: &HttpRequest) -> (String, String, String, String) {
     assert_eq!(request.query, "a=b");
-    let person = request.headers["authorization"][0].clone();
+    let person = request.headers.get("authorization");
+    let person = person.and_then(|sent| sent.first()).cloned();
     let HttpRequest {
         method, path, body, ..
     } = request.clone();
-    (method, path, person, body)
+    (method, path, person.unwrap_or_default(), body)
 }
 
 fn read_all(mut wire: &[u8], tc: &hegel::TestCase, longest: usize) -> (Vec<Arrived>, Option<u16>) {
@@ -168,22 +168,23 @@ impl Floor for Nobody {
     fn has_room(&self, _seat: u64) {}
 }
 
-fn seated(door: &Door) -> Reply {
-    let lease = Arc::new(door.lease(&door.sign_in(0), 0).unwrap());
-    Reply::Live(Seated {
+fn seated(door: &Door) -> Option<Reply> {
+    let lease = Arc::new(door.lease(&door.sign_in(0), 0)?);
+    Some(Reply::Live(Seated {
         seat: 1,
         inbox: Arc::new(Inbox::default()),
         outbox: Arc::new(Outbox::new(lease)),
         accept: "accepted".to_owned(),
         protocol: None,
-    })
+    }))
 }
 
-fn work(jobs: &Receiver<Job>) {
-    let door = Door::new();
+fn work(jobs: &Receiver<Job>, door: &Door) {
     while let Ok(job) = jobs.recv() {
         if job.asks_live() {
-            job.answer(seated(&door));
+            if let Some(reply) = seated(door) {
+                job.answer(reply);
+            }
             continue;
         }
         if job.request.path == LOST {
@@ -196,13 +197,16 @@ fn work(jobs: &Receiver<Job>) {
     }
 }
 
-fn hosting<T>((connections, threads): (usize, usize), talk: impl FnOnce(SocketAddr) -> T) -> T {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let place = listener.local_addr().unwrap();
+fn hosting(
+    (connections, threads): (usize, usize),
+    talk: impl FnOnce(SocketAddr),
+) -> Result<(), Failure> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let (place, door) = (listener.local_addr()?, Door::new()?);
     let (jobs, arrived) = sync_channel(4);
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        scope.spawn(move || work(&arrived));
+        scope.spawn(move || work(&arrived, &door));
         let host = scope.spawn(|| {
             let limits = Limits {
                 connections,
@@ -210,15 +214,18 @@ fn hosting<T>((connections, threads): (usize, usize), talk: impl FnOnce(SocketAd
             };
             serve(&listener, (Arc::new(Nobody), jobs), &limits, &stop, || {})
         });
-        let idle = TcpStream::connect(place).unwrap();
+        let idle = TcpStream::connect(place);
         let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| talk(place)));
         stop.store(true, Ordering::Release);
         let _woken = TcpStream::connect(place);
         let asked = Instant::now();
-        host.join().unwrap().unwrap();
+        assert!(host.join().is_ok_and(|served| served.is_ok()));
         assert!(asked.elapsed() < Duration::from_secs(5));
-        drop(idle);
-        said.unwrap_or_else(|stopped| std::panic::resume_unwind(stopped))
+        if let Err(stopped) = said {
+            std::panic::resume_unwind(stopped);
+        }
+        drop(idle?);
+        Ok(())
     })
 }
 
@@ -237,11 +244,15 @@ fn response(reader: &mut BufReader<TcpStream>, asks_head: bool) -> Option<(Strin
     let length = lines
         .iter()
         .find_map(|line| line.strip_prefix("content-length: "))?;
-    let length = length.parse().unwrap();
+    let length = length.parse().ok()?;
     let mut body = vec![0; if asks_head { 0 } else { length }];
-    reader.read_exact(&mut body).unwrap();
+    reader.read_exact(&mut body).ok()?;
     let closes = lines.iter().any(|line| line == "connection: close");
-    Some((lines[0].clone(), closes, String::from_utf8(body).unwrap()))
+    Some((
+        lines.first()?.clone(),
+        closes,
+        String::from_utf8(body).ok()?,
+    ))
 }
 
 #[hegel::test(crate::hegel_cases(40))]
@@ -287,13 +298,14 @@ fn one_connection_answers_every_request_as_its_own_sender(tc: hegel::TestCase) {
                 break;
             }
         }
-    });
+    })
+    .unwrap();
 }
 
 #[hegel::test(crate::hegel_cases(20))]
 fn a_full_house_says_so_and_has_room_again(tc: hegel::TestCase) {
     let most = tc.draw(crate::ints(2_usize, 7));
-    let leaves = tc.draw(crate::ints(0_usize, most - 2));
+    let leaves = tc.draw(crate::ints(0_usize, most.saturating_sub(2)));
     hosting((most, 2), |place| {
         let sent = Sent {
             method: "GET",
@@ -314,34 +326,36 @@ fn a_full_house_says_so_and_has_room_again(tc: hegel::TestCase) {
         let (status, closes, _) = response(&mut full, false).unwrap();
         assert!(status.contains(" 503 ") && closes, "{status}");
         held.remove(leaves);
-        let until = Instant::now() + Duration::from_secs(5);
+        let left = Instant::now();
         while open().is_none_or(|(answered, _)| !answered) {
-            assert!(Instant::now() < until);
+            assert!(left.elapsed() < Duration::from_secs(5));
         }
-    });
+    })
+    .unwrap();
 }
 
-fn get(place: SocketAddr, path: &str, body: &str) -> String {
-    let mut stream = TcpStream::connect(place).unwrap();
+fn get(place: SocketAddr, path: &str, body: &str) -> Option<String> {
+    let mut stream = TcpStream::connect(place).ok()?;
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+        .ok()?;
     let length = body.len();
     let asked = format!(
         "POST {path}?a=b HTTP/1.1\r\nauthorization: ana\r\ncontent-length: {length}\r\n\r\n{body}"
     );
-    stream.write_all(asked.as_bytes()).unwrap();
-    let (status, ..) = response(&mut BufReader::new(stream), false).unwrap();
-    status
+    stream.write_all(asked.as_bytes()).ok()?;
+    response(&mut BufReader::new(stream), false).map(|(status, ..)| status)
 }
 
 #[hegel::test(crate::hegel_cases(5))]
 fn requests_that_never_arrive_take_no_place(tc: hegel::TestCase) {
-    let many = MOST_REQUESTS + tc.draw(crate::ints(1_usize, 60));
+    let many = MOST_REQUESTS.saturating_add(tc.draw(crate::ints(1_usize, 60)));
     let claimed = tc.draw(crate::ints(1_usize, 8 * 1_024 * 1_024));
-    let sent = tc.draw(crate::ints(0_usize, 2_000)).min(claimed - 1);
+    let sent = tc
+        .draw(crate::ints(0_usize, 2_000))
+        .min(claimed.saturating_sub(1));
     let body = "a".repeat(tc.draw(crate::ints(0_usize, 60_000)));
-    hosting((many + 8, 2), |place| {
+    hosting((many.saturating_add(8), 2), |place| {
         let begun = format!(
             "POST /v1/cell/definitions:plan HTTP/1.1\r\ncontent-length: {claimed}\r\n\r\n{}",
             "a".repeat(sent)
@@ -352,19 +366,20 @@ fn requests_that_never_arrive_take_no_place(tc: hegel::TestCase) {
             stream
         };
         let held: Vec<_> = (0..many).map(begin).collect();
-        assert!(get(place, "/v1/one", &body).contains(" 200 "));
-        assert!(get(place, LOST, &body).contains(" 500 "));
+        assert!(get(place, "/v1/one", &body).is_some_and(|told| told.contains(" 200 ")));
+        assert!(get(place, LOST, &body).is_some_and(|told| told.contains(" 500 ")));
         drop(held);
-    });
+    })
+    .unwrap();
 }
 
 #[hegel::test(crate::hegel_cases(2))]
 fn large_requests_never_wait_for_each_other(tc: hegel::TestCase) {
     const LARGEST: usize = 8 * 1_024 * 1_024;
     let many = tc.draw(crate::ints(9_usize, 11));
-    let first = 64 * 1_024 * 1_024 / many;
+    let first = (64_usize * 1_024 * 1_024).checked_div(many).unwrap();
     let body = vec![b'a'; LARGEST];
-    hosting((many + 8, 2), |place| {
+    hosting((many.saturating_add(8), 2), |place| {
         let begun = Instant::now();
         let all_began = std::sync::Barrier::new(many);
         let upload = || {
@@ -390,7 +405,8 @@ fn large_requests_never_wait_for_each_other(tc: hegel::TestCase) {
         });
         assert!(finished.into_inner() > 0);
         assert!(begun.elapsed() < Duration::from_secs(10));
-    });
+    })
+    .unwrap();
 }
 
 #[hegel::test(crate::hegel_cases(5))]
@@ -423,7 +439,9 @@ fn a_flood_of_pings_leaves_room_for_others(tc: hegel::TestCase) {
                     while reader.read(&mut heard).is_ok_and(|size| size > 0) {}
                 });
             }
-            let ask = || (0..5).all(|_| get(place, "/v1/one", "").contains(" 200 "));
+            let ask = || {
+                (0..5).all(|_| get(place, "/v1/one", "").is_some_and(|told| told.contains(" 200 ")))
+            };
             let answered = std::panic::catch_unwind(ask);
             over.store(true, Ordering::Release);
             for stream in &flooding {
@@ -431,5 +449,6 @@ fn a_flood_of_pings_leaves_room_for_others(tc: hegel::TestCase) {
             }
             assert!(matches!(answered, Ok(true)));
         });
-    });
+    })
+    .unwrap();
 }

@@ -1,10 +1,3 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    reason = "the model check stops at the first difference"
-)]
-
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -13,7 +6,9 @@ use hegel::generators as gs;
 use norn_api::live::{HeldBudget, LiveReads, Outgoing};
 use serde_json::json;
 
-use crate::live_updates::{Cell, PEOPLE, Row, Screen, World};
+use crate::live_updates::{Cell, PEOPLE, Row, Screen, World, one_of};
+
+const LAST_PERSON: usize = PEOPLE.len() - 1;
 
 struct Shop {
     cell: Cell,
@@ -29,7 +24,7 @@ fn shop(budget: &Arc<HeldBudget>, id: u8) -> Shop {
         readers: everyone.clone(),
     };
     let world = World {
-        rows: (0..4 + id % 12).map(row).collect(),
+        rows: (0..(id % 12).saturating_add(4)).map(row).collect(),
         ..World::default()
     };
     Shop {
@@ -60,9 +55,9 @@ impl Shop {
 
     fn save(&mut self, pick: usize) {
         let mut world = self.cell.0.borrow_mut();
-        let row = pick % world.rows.len();
-        world.rows[row].edits += 1;
-        world.seq += 1;
+        let row = pick.checked_rem(world.rows.len()).unwrap_or_default();
+        world.edit(row);
+        world.saved();
         drop(world);
         self.reads.committed(&self.cell, None);
         for screen in &mut self.screens {
@@ -87,17 +82,17 @@ fn cells_share_one_budget_without_sharing_an_answer(tc: hegel::TestCase) {
             shops.push(shop(&budget, next));
             next = next.wrapping_add(1);
         } else if action == 1 {
-            shops.swap_remove(pick % many);
-        } else if let Some(shop) = shops.get_mut(pick % many) {
+            shops.swap_remove(pick.checked_rem(many).unwrap());
+        } else if let Some(shop) = shops.get_mut(pick.checked_rem(many).unwrap()) {
             match action {
                 2..=5 => {
-                    let screen = shop.open(pick % PEOPLE.len(), pick);
+                    let screen = shop.open(one_of(pick), pick);
                     if action < 4 {
                         shop.screens.push(screen);
                     }
                 }
                 6 | 7 if !shop.screens.is_empty() => {
-                    let place = pick % shop.screens.len();
+                    let place = pick.checked_rem(shop.screens.len()).unwrap();
                     shop.screens.swap_remove(place);
                 }
                 _ => shop.save(pick),
@@ -130,10 +125,10 @@ fn readers_may_leave_in_any_order(tc: hegel::TestCase) {
         .map(|id| shop(&budget, id))
         .collect();
     for _ in 0..tc.draw(crate::ints(1_usize, 12)) {
-        let place = tc.draw(crate::ints(0_usize, shops.len() - 1));
+        let place = tc.draw(crate::ints(0_usize, shops.len().saturating_sub(1)));
         let (who, page) = (
-            tc.draw(crate::ints(0_usize, PEOPLE.len() - 1)),
-            tc.draw(crate::ints(1_usize, 4)) * 4,
+            tc.draw(crate::ints(0_usize, LAST_PERSON)),
+            tc.draw(crate::ints(1_usize, 4)).saturating_mul(4),
         );
         let screen = shops[place].open(who, page);
         shops[place].screens.push(screen);
@@ -142,10 +137,10 @@ fn readers_may_leave_in_any_order(tc: hegel::TestCase) {
         }
     }
     while shops.iter().any(|shop| !shop.screens.is_empty()) {
-        let place = tc.draw(crate::ints(0_usize, shops.len() - 1));
+        let place = tc.draw(crate::ints(0_usize, shops.len().saturating_sub(1)));
         let many = shops[place].screens.len();
         if many > 0 {
-            let leaves = tc.draw(crate::ints(0_usize, many - 1));
+            let leaves = tc.draw(crate::ints(0_usize, many.saturating_sub(1)));
             shops[place].screens.swap_remove(leaves);
         }
     }
@@ -176,13 +171,16 @@ fn readers_in_many_threads_leave_nothing_over_the_limit(tc: hegel::TestCase) {
                 for (action, pick) in plan {
                     match action {
                         0..=3 => {
-                            let screen = shop.open(pick % PEOPLE.len(), (pick % 4 + 1) * 4);
+                            let screen = shop.open(
+                                one_of(*pick),
+                                (pick % 4).saturating_add(1).saturating_mul(4),
+                            );
                             shop.screens.push(screen);
                         }
                         4 => shop.save(*pick),
                         _ if shop.screens.is_empty() => {}
                         _ => {
-                            let leaves = pick % shop.screens.len();
+                            let leaves = pick.checked_rem(shop.screens.len()).unwrap();
                             shop.screens.swap_remove(leaves);
                         }
                     }

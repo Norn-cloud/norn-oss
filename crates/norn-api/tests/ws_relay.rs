@@ -1,10 +1,3 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    reason = "the model check stops at the first difference"
-)]
-
 use hegel::generators as gs;
 use norn_api::ws_frame::{
     BINARY, CLOSE, FrameReader, PING, PONG, Part, TEXT, unmask, whole_frame, write_head,
@@ -13,16 +6,17 @@ use norn_api::ws_relay::{Ends, Lane};
 
 const LONGEST: usize = 300;
 
-fn frame(fin: bool, opcode: u8, payload: &[u8], key: Option<[u8; 4]>) -> Vec<u8> {
-    let length = u64::try_from(payload.len()).unwrap();
-    let mut wire = write_head(fin, opcode, length).unwrap().bytes().to_vec();
-    if let Some(key) = key {
-        wire[1] |= 0x80;
+pub(crate) fn frame(fin: bool, opcode: u8, payload: &[u8], key: Option<[u8; 4]>) -> Vec<u8> {
+    let length = u64::try_from(payload.len()).ok();
+    let head = length.and_then(|length| write_head(fin, opcode, length));
+    let mut wire = head.map_or_else(Vec::new, |head| head.bytes().to_vec());
+    let mut body = payload.to_vec();
+    if let (Some(key), Some(length)) = (key, wire.get_mut(1)) {
+        *length |= 0x80;
         wire.extend_from_slice(&key);
+        unmask(&mut body, key, 0);
     }
-    let from = wire.len();
-    wire.extend_from_slice(payload);
-    unmask(&mut wire[from..], key.unwrap_or_default(), 0);
+    wire.append(&mut body);
     wire
 }
 
@@ -31,11 +25,17 @@ type Whole = (bool, u8, Vec<u8>, Option<[u8; 4]>);
 fn whole_frames(mut wire: &[u8], masked: bool) -> (Vec<Whole>, bool) {
     let mut frames = FrameReader::new(masked);
     let (mut whole, mut open) = (Vec::new(), None::<Whole>);
-    while let Some(part) = frames.read(&mut wire).unwrap() {
-        match part {
-            Part::Head(head, _) => open = Some((head.fin, head.opcode, Vec::new(), head.key)),
-            Part::Payload { bytes, ends, .. } => {
-                let (fin, opcode, mut payload, key) = open.take().unwrap();
+    loop {
+        match frames.read(&mut wire) {
+            Err(refused) => unreachable!("a passed frame does not read back: {refused:?}"),
+            Ok(None) => return (whole, frames.is_between_frames()),
+            Ok(Some(Part::Head(head, _))) => {
+                open = Some((head.fin, head.opcode, Vec::new(), head.key));
+            }
+            Ok(Some(Part::Payload { bytes, ends, .. })) => {
+                let Some((fin, opcode, mut payload, key)) = open.take() else {
+                    unreachable!("a payload comes before its head");
+                };
                 payload.extend_from_slice(bytes);
                 if ends {
                     unmask(&mut payload, key.unwrap_or_default(), 0);
@@ -46,7 +46,6 @@ fn whole_frames(mut wire: &[u8], masked: bool) -> (Vec<Whole>, bool) {
             }
         }
     }
-    (whole, frames.is_between_frames())
 }
 
 const LAST: [(&[u8], Option<u16>); 10] = [
@@ -81,7 +80,8 @@ fn a_lane_passes_each_message_unchanged_and_keeps_control_frames(tc: hegel::Test
         if cut_off {
             message.push(0xC3);
         }
-        let size = (message.len() / tc.draw(crate::ints(1_usize, 4))).max(1);
+        let size = message.len().checked_div(tc.draw(crate::ints(1_usize, 4)));
+        let size = size.unwrap().max(1);
         let pieces: Vec<&[u8]> = if message.is_empty() {
             vec![&[]]
         } else {
@@ -91,9 +91,9 @@ fn a_lane_passes_each_message_unchanged_and_keeps_control_frames(tc: hegel::Test
         for (piece, payload) in pieces.iter().enumerate() {
             let kind = if text { TEXT } else { BINARY };
             let opcode = if piece == 0 { kind } else { 0 };
-            let fin = piece + 1 == pieces.len();
+            let fin = piece.saturating_add(1) == pieces.len();
             wire.extend_from_slice(&frame(fin, opcode, payload, key));
-            total += payload.len();
+            total = payload.len().saturating_add(total);
             if total > LONGEST {
                 ends = Some(1009);
                 break 'sent;
@@ -116,7 +116,7 @@ fn a_lane_passes_each_message_unchanged_and_keeps_control_frames(tc: hegel::Test
     }
     let mut left = None;
     if ends.is_none() && tc.draw(gs::booleans()) {
-        let (last, refused) = LAST[tc.draw(crate::ints(0_usize, LAST.len() - 1))];
+        let (last, refused) = tc.draw(gs::sampled_from(LAST.to_vec()));
         wire.extend(frame(true, CLOSE, last, key));
         ends = refused;
         left = refused.is_none().then(|| last.to_vec());

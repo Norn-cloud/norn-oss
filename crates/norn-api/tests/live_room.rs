@@ -1,11 +1,3 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    clippy::panic,
-    reason = "the model check stops at the first difference"
-)]
-
 use std::cell::{Cell as Held, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{Read as _, Write as _};
@@ -27,7 +19,8 @@ use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use serde_json::json;
 
-use crate::live_updates::{Cell, PEOPLE, Row, Screen, World, person};
+use crate::carried_markings::Failure;
+use crate::live_updates::{Cell, PEOPLE, Row, Screen, World, name_of, one_of, person};
 
 const SEATS: Seats = Seats { all: 5, each: 3 };
 const SLICE: Slice = Slice { seats: 2, ms: 2 };
@@ -37,6 +30,11 @@ const TOO_SLOW: u16 = 4408;
 const TOO_MANY_WAITING: u16 = 1008;
 
 const PAUSE_SECS: u64 = 30;
+const LAST_PERSON: usize = PEOPLE.len() - 1;
+
+fn beside(who: usize, places: usize) -> usize {
+    one_of(who.saturating_add(places))
+}
 
 struct Fragile {
     cell: Cell,
@@ -47,18 +45,18 @@ struct Fragile {
 impl Fragile {
     fn end_sign_ins(&self, (who, at): (usize, u64)) {
         let mut world = self.cell.0.borrow_mut();
-        world.seq += 1;
+        world.saved();
         world.ends = world.seq;
-        let epoch = world.epochs.entry(PEOPLE[who].to_owned()).or_default();
-        *epoch = (*epoch).max(at + PAUSE_SECS);
-        for row in &mut world.rows {
-            row.edits += 1;
+        let epoch = world.epochs.entry(name_of(who).to_owned()).or_default();
+        *epoch = (*epoch).max(at.saturating_add(PAUSE_SECS));
+        for place in 0..world.rows.len() {
+            world.edit(place);
         }
     }
 
     fn ended(&self, reader: &Reader) -> bool {
-        let epoch = self.cell.revocation_epoch(PEOPLE[reader.who]);
-        reader.issued <= epoch.unwrap()
+        let epoch = self.cell.revocation_epoch(name_of(reader.who));
+        epoch.is_none_or(|epoch| reader.issued <= epoch)
     }
 }
 
@@ -124,35 +122,34 @@ fn secret(version: u32) -> String {
     format!("shared-secret-{version:08}")
 }
 
-fn save(directory: &Path, version: u32) {
+fn save(directory: &Path, version: u32) -> Result<(), Failure> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(directory.join("token"))
-        .unwrap();
-    file.write_all(secret(version).as_bytes()).unwrap();
+        .open(directory.join("token"))?;
+    Ok(file.write_all(secret(version).as_bytes())?)
 }
 
 impl Door {
-    pub(crate) fn new() -> Self {
-        let file = tempfile::tempdir().unwrap();
-        save(file.path(), 0);
-        let token = StaticToken::load(&file.path().join("token")).unwrap();
-        let resolver = Arc::new(PrincipalResolver::serve(Some(token), None).unwrap());
-        Self {
+    pub(crate) fn new() -> Result<Self, Failure> {
+        let file = tempfile::tempdir()?;
+        save(file.path(), 0)?;
+        let token = StaticToken::load(&file.path().join("token"))?;
+        let resolver = Arc::new(PrincipalResolver::serve(Some(token), None)?);
+        Ok(Self {
             resolver,
             file,
             version: 0,
-        }
+        })
     }
 
-    fn change(&mut self) {
-        self.version += 1;
-        save(self.file.path(), self.version);
-        let token = self.resolver.static_token.as_ref().unwrap();
-        token.reload().unwrap();
+    fn change(&mut self) -> Result<(), Failure> {
+        self.version = self.version.saturating_add(1);
+        save(self.file.path(), self.version)?;
+        let token = self.resolver.static_token.as_ref().ok_or("no token")?;
+        Ok(token.reload()?)
     }
 
     pub(crate) fn lease(&self, sign_in: &SignIn, secs: u64) -> Option<AuthLease> {
@@ -170,7 +167,7 @@ impl Door {
         SignIn::new(
             [
                 header("authorization", format!("Bearer {}", secret(self.version))),
-                header("x-norn-actor", PEOPLE[who].to_owned()),
+                header("x-norn-actor", name_of(who).to_owned()),
                 header("x-norn-roles", "reader".to_owned()),
             ]
             .into(),
@@ -207,9 +204,8 @@ fn opened(frame: Frame) -> (String, bool) {
     frame.joined().map_or_else(
         |packed| {
             let mut text = String::new();
-            DeflateDecoder::new(packed.as_slice())
-                .read_to_string(&mut text)
-                .unwrap();
+            let read = DeflateDecoder::new(packed.as_slice()).read_to_string(&mut text);
+            assert!(read.is_ok(), "a packed message does not open: {read:?}");
             (text, true)
         },
         |text| (text, false),
@@ -217,10 +213,10 @@ fn opened(frame: Frame) -> (String, bool) {
 }
 
 impl Hall {
-    fn new(world: World) -> Self {
-        let door = Door::new();
+    fn new(world: World) -> Result<Self, Failure> {
+        let door = Door::new()?;
         let room = LiveRoom::new(Arc::clone(&door.resolver), SEATS, Box::new(|| {}));
-        Self {
+        Ok(Self {
             fragile: Fragile {
                 cell: Cell(RefCell::new(world), RefCell::default()),
                 breaks: Held::new(None),
@@ -232,7 +228,11 @@ impl Hall {
             secs: 1,
             broke: Held::new(0),
             readers: Vec::new(),
-        }
+        })
+    }
+
+    fn wait(&self, ms: u64) {
+        self.now.set(self.now.get().saturating_add(ms));
     }
 
     fn moment(&self) -> Moment {
@@ -244,7 +244,9 @@ impl Hall {
 
     fn sit(&mut self, who: usize) {
         let sign_in = self.door.sign_in(who);
-        let lease = Arc::new(self.door.lease(&sign_in, self.secs).unwrap());
+        let Some(lease) = self.door.lease(&sign_in, self.secs).map(Arc::new) else {
+            unreachable!("a new sign-in is refused");
+        };
         let session = LiveSession::opening(
             Some(CHANGES_PROTOCOL),
             lease.actor().map(|actor| (**actor).clone()),
@@ -269,7 +271,7 @@ impl Hall {
         };
         let ask =
             json!({ "type": "subscribe", "id": "s", "path": "/v1/objects/demo.Row?limit=50" });
-        inbox.push(ask.to_string()).unwrap();
+        assert!(inbox.push(ask.to_string()).is_ok());
         self.readers.push(Reader {
             who,
             screen: Screen::open(who, &self.fragile.cell),
@@ -318,9 +320,9 @@ impl Hall {
             if reader.closed.is_some() || !self.fragile.ended(reader) {
                 continue;
             }
-            let Some(Next::Close(code, _)) = reader.outbox.next(|lease| resolver.stands(lease, 0))
-            else {
-                panic!("still open after its sign-in ended");
+            let told = reader.outbox.next(|lease| resolver.stands(lease, 0));
+            let Some(Next::Close(code, _)) = told else {
+                unreachable!("still open after its sign-in ended");
             };
             assert!(code == SIGNED_OUT || reader.left || reader.was_slow);
             reader.closed = Some(code);
@@ -344,7 +346,7 @@ impl Hall {
                         }
                         if text == r#"{"type":"confirm"}"# {
                             let confirmed = json!({ "type": "confirmed" });
-                            reader.inbox.push(confirmed.to_string()).unwrap();
+                            assert!(reader.inbox.push(confirmed.to_string()).is_ok());
                             continue;
                         }
                         let ended = self.fragile.ended(reader);
@@ -371,7 +373,7 @@ impl Hall {
                         reader.closed = Some(code);
                         break;
                     }
-                    Next::Pong(_) => panic!("nobody asked"),
+                    Next::Pong(_) => unreachable!("nobody asked"),
                 }
             }
         }
@@ -379,8 +381,8 @@ impl Hall {
 
     fn turn(&self) -> Pause {
         let pause = self.room.turn(&self.fragile, &|| self.moment(), SLICE);
-        let broke = self.broke.get() + usize::from(pause == Pause::Broken);
-        self.broke.set(broke);
+        let broke = usize::from(pause == Pause::Broken);
+        self.broke.set(self.broke.get().saturating_add(broke));
         pause
     }
 
@@ -392,15 +394,15 @@ impl Hall {
             match pause {
                 Pause::More | Pause::Broken => {}
                 Pause::Empty => return,
-                Pause::Until(at) if at > self.now.get() + 200 => {
+                Pause::Until(at) if at > self.now.get().saturating_add(200) => {
                     if self.turn() == pause {
                         return;
                     }
                 }
-                Pause::Until(at) => self.now.set(at.max(self.now.get() + 1)),
+                Pause::Until(at) => self.now.set(at.max(self.now.get().saturating_add(1))),
             }
         }
-        panic!("the room never rests");
+        unreachable!("the room never rests");
     }
 
     fn listen_again(&mut self) {
@@ -412,9 +414,9 @@ impl Hall {
     }
 
     fn committed(&self, writer: usize) {
-        self.fragile.cell.0.borrow_mut().seq += 1;
+        self.fragile.cell.0.borrow_mut().saved();
         self.room
-            .committed(&self.fragile.cell, Some(PEOPLE[writer]));
+            .committed(&self.fragile.cell, Some(name_of(writer)));
     }
 }
 
@@ -423,7 +425,7 @@ fn change(tc: &hegel::TestCase, world: &mut World, next: &mut u8) {
     let readers: BTreeSet<_> = (0..PEOPLE.len())
         .filter(|who| pick >> who & 1 == 0)
         .collect();
-    let at = pick % world.rows.len().max(1);
+    let at = pick.checked_rem(world.rows.len()).unwrap_or_default();
     match (tc.draw(crate::ints(0_u8, 5)), world.rows.is_empty()) {
         (0, _) | (_, true) => {
             for _ in 0..=pick % 24 {
@@ -432,20 +434,25 @@ fn change(tc: &hegel::TestCase, world: &mut World, next: &mut u8) {
                     edits: 1,
                     readers: readers.clone(),
                 });
-                *next = next.saturating_add(1 + u8::from(pick > 127));
+                *next = next.saturating_add(if pick > 127 { 2 } else { 1 });
             }
         }
-        (1, _) => world.rows[at].edits += 1,
-        (2, _) => world.rows[at].readers = readers,
+        (1, _) => world.edit(at),
+        (2, _) => {
+            if let Some(row) = world.rows.get_mut(at) {
+                row.readers = readers;
+            }
+        }
         (3, _) => {
             world.rows.remove(at);
         }
         (4, _) => {
-            if !world.barred.remove(&(pick % PEOPLE.len())) {
-                world.barred.insert(pick % PEOPLE.len());
+            let who = one_of(pick);
+            if !world.barred.remove(&who) {
+                world.barred.insert(who);
             }
         }
-        _ => world.model += 1,
+        _ => world.model = world.model.saturating_add(1),
     }
 }
 
@@ -455,10 +462,10 @@ fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: heg
         named: tc.draw(gs::booleans()),
         ..World::default()
     };
-    let mut hall = Hall::new(world);
+    let mut hall = Hall::new(world).unwrap();
     let (mut next, mut broken) = (0_u8, BTreeSet::new());
     for _ in 0..tc.draw(crate::ints(1_usize, 24)) {
-        let who = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
+        let who = tc.draw(crate::ints(0_usize, LAST_PERSON));
         let chosen = tc.draw(crate::ints(0_usize, 5));
         match tc.draw(crate::ints(0_u8, 18)) {
             0..=2 => {
@@ -477,9 +484,9 @@ fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: heg
             }
             11 => hall.listen_again(),
             12 => {
-                let later = hall.now.get() + tc.draw(crate::ints(1_u64, 15_000));
-                hall.now.set(later);
-                hall.secs += tc.draw(crate::ints(0, PAUSE_SECS * 2));
+                hall.wait(tc.draw(crate::ints(1_u64, 15_000)));
+                let secs = tc.draw(crate::ints(0, PAUSE_SECS * 2));
+                hall.secs = hall.secs.saturating_add(secs);
             }
             13 => {
                 let token = if tc.draw(gs::booleans()) {
@@ -508,8 +515,8 @@ fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: heg
             15..=17 => hall.end_sign_ins(who, tc.draw(gs::booleans())),
             _ => {
                 if chosen == 0 {
-                    hall.door.change();
-                } else if let Some(reader) = hall.readers.get_mut(chosen - 1) {
+                    hall.door.change().unwrap();
+                } else if let Some(reader) = hall.readers.get_mut(chosen.saturating_sub(1)) {
                     reader.inbox.end(1000, "done");
                     reader.left = true;
                 }
@@ -518,7 +525,7 @@ fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: heg
         hall.settle();
     }
     hall.listen_again();
-    hall.now.set(hall.now.get() + 10_001);
+    hall.wait(10_001);
     hall.settle();
     let broken_off = |reader: &&Reader| reader.closed == Some(BROKEN);
     assert!(hall.readers.iter().filter(broken_off).count() <= hall.broke.get());
@@ -542,7 +549,7 @@ fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: heg
 
 #[hegel::test(crate::hegel_cases(300))]
 fn an_outbox_sends_in_order_and_only_what_the_current_sign_in_may_see(tc: hegel::TestCase) {
-    let door = Door::new();
+    let door = Door::new().unwrap();
     let lease = |who| Arc::new(door.lease(&door.sign_in(who), 0).unwrap());
     let mut current = lease(0);
     let mut earlier = lease(0);
@@ -635,12 +642,12 @@ fn rows(count: u8) -> World {
 
 #[hegel::test(crate::hegel_cases(100))]
 fn a_reader_who_never_stops_asking_still_sees_every_change(tc: hegel::TestCase) {
-    let mut hall = Hall::new(rows(3));
+    let mut hall = Hall::new(rows(3)).unwrap();
     hall.sit(0);
     hall.settle();
     for _ in 0..tc.draw(crate::ints(1_usize, 6)) {
         let row = tc.draw(crate::ints(0_usize, 2));
-        hall.fragile.cell.0.borrow_mut().rows[row].edits += 1;
+        hall.fragile.cell.0.borrow_mut().edit(row);
         hall.committed(1);
         for _ in 0..55 {
             let ask = json!({ "type": "catchUp", "id": "mine" }).to_string();
@@ -649,7 +656,7 @@ fn a_reader_who_never_stops_asking_still_sees_every_change(tc: hegel::TestCase) 
         for _ in 0..20 {
             hall.turn();
             hall.hear(true);
-            hall.now.set(hall.now.get() + 10);
+            hall.wait(10);
         }
         let held = hall.readers[0].screen.held.as_ref().unwrap();
         assert_eq!(
@@ -662,21 +669,21 @@ fn a_reader_who_never_stops_asking_still_sees_every_change(tc: hegel::TestCase) 
 
 #[hegel::test(crate::hegel_cases(50))]
 fn a_writer_who_never_stops_saving_holds_nobody_back(tc: hegel::TestCase) {
-    let mut hall = Hall::new(rows(3));
+    let mut hall = Hall::new(rows(3)).unwrap();
     let people = tc.draw(crate::ints(2_usize, 3));
     for who in 0..people {
-        hall.sit(who % PEOPLE.len());
+        hall.sit(one_of(who));
     }
     hall.settle();
     let one = Slice { seats: 1, ms: 2 };
     for _ in 0..tc.draw(crate::ints(1_usize, 5)) {
         let before = hall.fragile.cell.0.borrow().rows[0].edits;
-        for _ in 0..people * 4 {
-            hall.fragile.cell.0.borrow_mut().rows[0].edits += 1;
+        for _ in 0..people.saturating_mul(4) {
+            hall.fragile.cell.0.borrow_mut().edit(0);
             hall.committed(0);
             hall.room.turn(&hall.fragile, &|| hall.moment(), one);
             hall.hear(true);
-            hall.now.set(hall.now.get() + 1);
+            hall.wait(1);
         }
         for reader in hall.readers.iter().filter(|reader| reader.who < 2) {
             let shown = &reader.screen.held.as_ref().unwrap().2;
@@ -691,13 +698,13 @@ fn everyone_whose_save_landed_in_a_group_is_answered_first(tc: hegel::TestCase) 
     for row in &mut world.rows {
         row.readers = (0..PEOPLE.len()).collect();
     }
-    let mut hall = Hall::new(world);
-    let quiet = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
+    let mut hall = Hall::new(world).unwrap();
+    let quiet = tc.draw(crate::ints(0_usize, LAST_PERSON));
     for _ in 0..tc.draw(crate::ints(0_usize, SEATS.each)) {
         hall.sit(quiet);
     }
     for _ in 0..tc.draw(crate::ints(1_usize, SEATS.all - SEATS.each)) {
-        hall.sit((quiet + tc.draw(crate::ints(0_usize, 2))) % PEOPLE.len());
+        hall.sit(beside(quiet, tc.draw(crate::ints(0_usize, 2))));
     }
     hall.settle();
     let one = Slice { seats: 1, ms: 2 };
@@ -705,11 +712,11 @@ fn everyone_whose_save_landed_in_a_group_is_answered_first(tc: hegel::TestCase) 
         let (mut writes, mut writers) = (Vec::new(), BTreeSet::new());
         let stays_quiet = usize::from(tc.draw(gs::booleans()));
         for _ in 0..tc.draw(crate::ints(1_usize, 4)) {
-            let who = (quiet + tc.draw(crate::ints(stays_quiet, 2))) % PEOPLE.len();
+            let who = beside(quiet, tc.draw(crate::ints(stays_quiet, 2)));
             let mut world = hall.fragile.cell.0.borrow_mut();
-            world.rows[who].edits += 1;
-            world.seq += 1;
-            writes.push((Some(PEOPLE[who]), world.seq));
+            world.edit(who);
+            world.saved();
+            writes.push((Some(name_of(who)), world.seq));
             writers.insert(who);
         }
         if tc.draw(gs::booleans()) {
@@ -721,7 +728,7 @@ fn everyone_whose_save_landed_in_a_group_is_answered_first(tc: hegel::TestCase) 
             let ask = json!({ "type": "catchUp", "id": "mine" }).to_string();
             reader.inbox.push(ask).unwrap();
         }
-        let waits = 2 * hall.readers.iter().filter(wrote).count();
+        let waits = hall.readers.iter().filter(wrote).count().saturating_mul(2);
         for _ in 0..waits {
             hall.room.turn(&hall.fragile, &|| hall.moment(), one);
             hall.hear(true);
@@ -730,7 +737,7 @@ fn everyone_whose_save_landed_in_a_group_is_answered_first(tc: hegel::TestCase) 
             if !writers.contains(&reader.who) {
                 continue;
             }
-            reader.rounds += 1;
+            reader.rounds = reader.rounds.saturating_add(1);
             assert_eq!(
                 reader.screen.caught_up.len(),
                 reader.rounds,
@@ -754,12 +761,12 @@ fn everyone_whose_save_landed_in_a_group_is_answered_first(tc: hegel::TestCase) 
 
 #[hegel::test(crate::hegel_cases(100))]
 fn what_waited_under_old_rules_is_dropped_when_a_sign_in_is_renewed(tc: hegel::TestCase) {
-    let mut hall = Hall::new(rows(3));
+    let mut hall = Hall::new(rows(3)).unwrap();
     hall.sit(0);
     hall.settle();
     hall.readers[0].stalled = true;
     for _ in 0..tc.draw(crate::ints(1_u8, 4)) {
-        hall.fragile.cell.0.borrow_mut().rows[0].edits += 1;
+        hall.fragile.cell.0.borrow_mut().edit(0);
         hall.committed(1);
         hall.settle();
     }
@@ -769,7 +776,7 @@ fn what_waited_under_old_rules_is_dropped_when_a_sign_in_is_renewed(tc: hegel::T
     while hall.turn() == Pause::More {}
     let rules_change = tc.draw(gs::booleans());
     if rules_change {
-        hall.fragile.cell.0.borrow_mut().model += 1;
+        hall.fragile.cell.0.borrow_mut().model = 1;
         hall.committed(1);
         while hall.turn() == Pause::More {}
     }
@@ -795,19 +802,17 @@ fn what_waited_under_old_rules_is_dropped_when_a_sign_in_is_renewed(tc: hegel::T
 
 #[hegel::test(crate::hegel_cases(50))]
 fn a_reader_whose_receipt_cannot_arrive_is_told_so(tc: hegel::TestCase) {
-    let mut hall = Hall::new(rows(250));
+    let mut hall = Hall::new(rows(250)).unwrap();
     hall.sit(0);
     hall.readers[0].stalled = true;
     hall.settle();
     let more = tc.draw(crate::ints(0_usize, 3));
-    let mut waiting = 0;
-    while waiting < 64 + more {
+    for waiting in 0..more.saturating_add(64) {
         let id = format!("s{waiting}");
         let ask = json!({ "type": "subscribe", "id": id, "path": "/v1/objects/demo.Row?limit=9" });
         if hall.readers[0].inbox.push(ask.to_string()).is_err() {
             break;
         }
-        waiting += 1;
         if tc.draw(gs::booleans()) {
             hall.turn();
         }

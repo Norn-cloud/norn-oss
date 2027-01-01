@@ -10,7 +10,7 @@ use norn_api::principal::TestHostIssuer;
 use norn_api::runtime::{HttpRequest, HttpResponse};
 use serde_json::{Value, json};
 
-use crate::test_support::TempWorkspace;
+use crate::test_support::{TempWorkspace, assert_hegel, range};
 
 use super::dev_auth::DevAuth;
 use super::dev_server::{
@@ -1532,92 +1532,119 @@ fn serve_live_websocket_closes_with_4401_when_jwt_expires() {
     assert_eq!(finish(&cell).unwrap().exit_code, 0);
 }
 
-fn answer_head(bound: SocketAddr, auth_header: &str, start: &str, body: &str) -> String {
-    let mut client = TcpStream::connect(bound).unwrap();
-    let _t = client.set_read_timeout(Some(Duration::from_secs(5)));
+fn answer_status(
+    bound: SocketAddr,
+    auth_header: &str,
+    start: &str,
+    body: &str,
+) -> std::io::Result<String> {
+    let mut client = TcpStream::connect(bound)?;
+    client.set_read_timeout(Some(Duration::from_secs(5)))?;
     let asked = format!(
         "{start}?{Q_DEV} HTTP/1.1\r\nhost: {bound}\r\nauthorization: {auth_header}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     );
-    client.write_all(asked.as_bytes()).unwrap();
-    client.flush().unwrap();
-    read_http_head(&mut BufReader::new(client)).unwrap()
+    client.write_all(asked.as_bytes())?;
+    let mut status = String::new();
+    BufReader::new(client).read_line(&mut status)?;
+    Ok(status.split(' ').nth(1).unwrap_or_default().to_owned())
 }
 
 #[test]
 fn serve_refuses_an_ended_sign_in_and_closes_its_live_connection() {
+    const END: &str = "POST /v1/cell/sign-ins:end";
     let issuer = TestHostIssuer::from_seed([7_u8; 32], "k-ended");
     let jwks = spawn_jwks_server(issuer.jwks_json()).unwrap();
-    let host_tokens = HostTokens::new(
-        jwks.url.clone(),
-        ISSUER.to_owned(),
-        HOST_AUDIENCE.to_owned(),
-    )
-    .map(HostTokens::with_environment_scope)
-    .unwrap();
-    let scratch = TempWorkspace::new("serve-ended-sign-in").unwrap();
-    let db_path = prepare_data_dir(&scratch.path().join("data")).unwrap();
-    let cell = boot_durable_cell(("org_demo", "dev"), None, &db_path, &[], None, None)
-        .map_err(boot_err)
+    assert_hegel(6, |tc| {
+        let host_tokens = HostTokens::new(
+            jwks.url.clone(),
+            ISSUER.to_owned(),
+            HOST_AUDIENCE.to_owned(),
+        )
+        .map(HostTokens::with_environment_scope)
         .unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let bound = listener.local_addr().unwrap();
-    let state = Arc::new(ServeState::new(
-        ServeAuth {
-            token: None,
-            host: Some(host_tokens),
-        },
-        bound,
-    ));
-    let signed = |person: &str| {
-        let mut claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
-        claims["sub"] = json!(person);
-        format!("Bearer {}", issuer.sign_jwt(&claims))
-    };
-    let (leaving, staying) = (signed("u1"), signed("u2"));
-
-    let wal = WalCheckpointer::new(WalCheckpointPolicy::default_serve());
-    std::thread::scope(|scope| {
-        let _shutdown = ShutdownGuard::new(&state);
-        let state_srv = Arc::clone(&state);
-        let (cell_ref, wal_ref, listener_ref) = (&cell, &wal, &listener);
-        let _server = scope.spawn(move || {
-            let dispatch = |req: &HttpRequest| dispatch_serve_outcome(cell_ref, &state_srv, req);
-            let hooks = ServeHooks {
-                dispatch: &dispatch,
-                resolver: &state_srv.resolver,
-                wal: Some(wal_ref),
-            };
-            serve_listener(
-                listener_ref,
-                cell_ref,
-                &HostClock::Live,
-                &hooks,
-                state_srv.stop_flag(),
-            )
-            .unwrap();
+        let scratch = TempWorkspace::new("serve-ended-sign-in")?;
+        let db_path = prepare_data_dir(&scratch.path().join("data"))?;
+        let cell = boot_durable_cell(("org_demo", "dev"), None, &db_path, &[], None, None)
+            .map_err(boot_err)?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let bound = listener.local_addr()?;
+        let state = Arc::new(ServeState::new(
+            ServeAuth {
+                token: None,
+                host: Some(host_tokens),
+            },
+            bound,
+        ));
+        let people: Vec<_> = (0..range(&tc, 2, 4))
+            .map(|who| {
+                let mut claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
+                claims["sub"] = json!(format!("u{who}"));
+                format!("Bearer {}", issuer.sign_jwt(&claims))
+            })
+            .collect();
+        let last = people.len().saturating_sub(1);
+        let ends: Vec<_> = (0..range(&tc, 1, 4))
+            .map(|_| (range(&tc, 0, last), range(&tc, 0, last)))
+            .collect();
+        let wal = WalCheckpointer::new(WalCheckpointPolicy::default_serve());
+        std::thread::scope(|scope| {
+            let _shutdown = ShutdownGuard::new(&state);
+            let state_srv = Arc::clone(&state);
+            let (cell_ref, wal_ref, listener_ref) = (&cell, &wal, &listener);
+            let _server = scope.spawn(move || {
+                let dispatch =
+                    |req: &HttpRequest| dispatch_serve_outcome(cell_ref, &state_srv, req);
+                let hooks = ServeHooks {
+                    dispatch: &dispatch,
+                    resolver: &state_srv.resolver,
+                    wal: Some(wal_ref),
+                };
+                serve_listener(
+                    listener_ref,
+                    cell_ref,
+                    &HostClock::Live,
+                    &hooks,
+                    state_srv.stop_flag(),
+                )
+                .unwrap();
+            });
+            let mut live: Vec<_> = people
+                .iter()
+                .map(|bearer| Some(open_live_ws(bound, bearer)))
+                .collect();
+            for (operator, person) in ends {
+                let wanted = if live[operator].is_some() {
+                    "200"
+                } else {
+                    "401"
+                };
+                let body = json!({"person": format!("user:u{person}"), "reason": "left"});
+                let told = answer_status(bound, &people[operator], END, &body.to_string());
+                assert_eq!(told.unwrap(), wanted, "{operator} ends {person}");
+                if wanted == "200"
+                    && let Some((mut reader, _writer)) = live[person].take()
+                {
+                    assert_eq!(read_server_ws_close(&mut reader).unwrap().0, 4401);
+                }
+                for (who, bearer) in people.iter().enumerate() {
+                    let wanted = if live[who].is_some() { "200" } else { "401" };
+                    let told = answer_status(bound, bearer, "GET /v1/defs", "");
+                    assert_eq!(
+                        told.unwrap(),
+                        wanted,
+                        "{who} after {operator} ends {person}"
+                    );
+                }
+            }
+            state.begin_shutdown();
+            for (mut reader, _writer) in live.into_iter().flatten() {
+                assert_eq!(read_server_ws_close(&mut reader).unwrap().0, 1001);
+            }
         });
-        let (mut left, _left_writer) = open_live_ws(bound, &leaving);
-        let (mut stayed, _stayed_writer) = open_live_ws(bound, &staying);
-        for bearer in [&leaving, &staying] {
-            let head = answer_head(bound, bearer, "GET /v1/defs", "");
-            assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
-        }
-        let body = json!({"person": "user:u1", "reason": "left the company"}).to_string();
-        let head = answer_head(bound, &staying, "POST /v1/cell/sign-ins:end", &body);
-        assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
-        assert_eq!(read_server_ws_close(&mut left).unwrap().0, 4401);
-        for start in ["GET /v1/defs", "POST /v1/cell/sign-ins:end"] {
-            let head = answer_head(bound, &leaving, start, &body);
-            assert!(head.starts_with("HTTP/1.1 401 "), "{start}: {head}");
-        }
-        let head = answer_head(bound, &staying, "GET /v1/defs", "");
-        assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
-        state.begin_shutdown();
-        assert_eq!(read_server_ws_close(&mut stayed).unwrap().0, 1001);
+        assert_eq!(finish(&cell)?.exit_code, 0);
+        Ok(())
     });
-
-    assert_eq!(finish(&cell).unwrap().exit_code, 0);
 }
 
 #[test]

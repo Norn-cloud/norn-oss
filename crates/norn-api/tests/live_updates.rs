@@ -46,7 +46,23 @@ fn token(row: &Row) -> String {
     format!("held-{}-{}-", row.id, row.edits)
 }
 
+pub(crate) fn one_of(pick: usize) -> usize {
+    pick % PEOPLE.len()
+}
+
+pub(crate) fn name_of(who: usize) -> &'static str {
+    PEOPLE[who]
+}
+
 impl World {
+    pub(crate) fn edit(&mut self, place: usize) {
+        self.rows[place].edits += 1;
+    }
+
+    pub(crate) fn saved(&mut self) {
+        self.seq += 1;
+    }
+
     pub(crate) fn body(&self, person: usize) -> (u16, Value) {
         if self.barred.contains(&person) {
             return (403, json!({ "code": "authz.denied" }));
