@@ -76,7 +76,8 @@ pub struct V2Policy {
 }
 
 #[test]
-fn named_writes_intersect_registry_constraints_with_core_refinements() -> Result<(), serde_json::Error> {
+fn named_writes_intersect_registry_constraints_with_core_refinements()
+-> Result<(), serde_json::Error> {
     use crate::decision_commit::TypeCatalog;
     use norn_ir::{ObjectTypeDef, PropertyTypeDef};
     use serde_json::json;
