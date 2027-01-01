@@ -73,11 +73,51 @@ pub(crate) struct AuthorizedCall<'a> {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum StoredCall<'a, R> {
     Empty,
+    Unreadable,
     Present {
         record: R,
         identity: CallIdentity<'a>,
+        effect_kind: Option<&'a str>,
         payloads: (&'a str, &'a str),
     },
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum ReplaySlot {
+    Empty,
+    Present,
+    Unreadable,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct NamedCall<'a> {
+    pub(crate) identity: CallIdentity<'a>,
+    pub(crate) computed: ComputedDigest<'a>,
+    pub(crate) delta: ClaimDeltaShape,
+    pub(crate) earlier: Option<&'a str>,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct GeneratedCall<'a> {
+    pub(crate) action_id: &'a str,
+    pub(crate) object_type: &'a str,
+    pub(crate) fixed_object: Option<(&'a str, &'a str)>,
+    pub(crate) actor: &'a str,
+    pub(crate) trace: Option<TraceIdentity<'a>>,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum CallRequest<'a> {
+    Named(NamedCall<'a>),
+    Generated(GeneratedCall<'a>),
 }
 
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
@@ -225,48 +265,128 @@ verus! {
             approved.turn@ == submitted.turn@,
             approved.slot@ == submitted.slot@,
             inputs.0@ == inputs.1@,
-            decide_replay_spec(approved.identity, computed, delta, StoredCall::Present {
-                record, identity: submitted.identity, payloads: inputs,
-            }) == V2ReplayDecision::Replayed(record),
+            forall |earlier: Option<&str>, effect_kind: Option<&str>|
+                #[trigger] decide_replay_spec(
+                    CallRequest::Named(NamedCall { identity: approved.identity, computed, delta, earlier }),
+                    StoredCall::Present { record, identity: submitted.identity, effect_kind, payloads: inputs },
+                ) == V2ReplayDecision::Replayed(record),
     {}
 
-    pub(crate) closed spec fn decide_replay_spec<'a, 'b, 'c, R>(
-        call: CallIdentity<'a>,
-        computed: ComputedDigest<'b>,
-        delta: ClaimDeltaShape,
-        stored: StoredCall<'c, R>,
+    spec fn with_claim<'a>(call: CallIdentity<'a>, claim_binding: ClaimDigest<'a>) -> CallIdentity<'a> {
+        CallIdentity { claim_binding, ..call }
+    }
+
+    spec fn same_named_spec(recorded: CallIdentity, call: NamedCall, payloads: (&str, &str)) -> bool {
+        same_call_spec(recorded, call.identity, payloads)
+            || match call.earlier {
+                Some(earlier) => same_call_spec(
+                    recorded, with_claim(call.identity, ClaimDigest::Digest(earlier)), payloads),
+                None => false,
+            }
+    }
+
+    spec fn fixed_object_matches(recorded: CallIdentity, fixed: Option<(&str, &str)>) -> bool {
+        match fixed {
+            None => true,
+            Some((object_type, object_key)) => recorded.object_type@ == object_type@
+                && recorded.object_key@ == object_key@,
+        }
+    }
+
+    spec fn same_generated_spec(
+        recorded: CallIdentity, effect_kind: Option<&str>, call: GeneratedCall, payloads: (&str, &str),
+    ) -> bool {
+        optional_text_eq(effect_kind, Some("v2"))
+            && recorded.action_id@ == call.action_id@
+            && recorded.object_type@ == call.object_type@
+            && fixed_object_matches(recorded, call.fixed_object)
+            && recorded.actor@ == call.actor@
+            && trace_eq(recorded.trace, call.trace)
+            && payloads.0@ == payloads.1@
+    }
+
+    spec fn same_request_spec(
+        recorded: CallIdentity, effect_kind: Option<&str>, request: CallRequest, payloads: (&str, &str),
+    ) -> bool {
+        match request {
+            CallRequest::Named(call) => same_named_spec(recorded, call, payloads),
+            CallRequest::Generated(call) => same_generated_spec(recorded, effect_kind, call, payloads),
+        }
+    }
+
+    spec fn request_bound(request: CallRequest) -> bool {
+        match request {
+            CallRequest::Named(call) =>
+                delta_bound_spec(call.identity.claim_binding, call.computed, call.delta),
+            CallRequest::Generated(_) => true,
+        }
+    }
+
+    pub(crate) closed spec fn decide_replay_spec<'a, 'b, R>(
+        request: CallRequest<'a>,
+        stored: StoredCall<'b, R>,
     ) -> V2ReplayDecision<R> {
-        if !delta_bound_spec(call.claim_binding, computed, delta) {
+        if !request_bound(request) {
             V2ReplayDecision::DeltaDigestUnbound
         } else {
             match stored {
                 StoredCall::Empty => V2ReplayDecision::Fresh,
-                StoredCall::Present {
-                    record,
-                    identity,
-                    payloads,
-                } => {
-                    if same_call_spec(identity, call, payloads) {
+                StoredCall::Unreadable => V2ReplayDecision::ReplayMismatch,
+                StoredCall::Present { record, identity, effect_kind, payloads } =>
+                    if same_request_spec(identity, effect_kind, request, payloads) {
                         V2ReplayDecision::Replayed(record)
                     } else {
                         V2ReplayDecision::ReplayMismatch
-                    }
-                }
+                    },
             }
         }
     }
 
     #[verifier::verify]
-    proof fn unbound_delta_always_refuses<'a, 'b, 'c, R>(
-        call: CallIdentity<'a>,
-        computed: ComputedDigest<'b>,
-        delta: ClaimDeltaShape,
-        stored: StoredCall<'c, R>,
+    proof fn unbound_delta_always_refuses<'a, 'b, R>(
+        request: CallRequest<'a>,
+        stored: StoredCall<'b, R>,
     )
-        requires !delta_bound_spec(call.claim_binding, computed, delta),
+        requires !request_bound(request),
+        ensures decide_replay_spec(request, stored) == V2ReplayDecision::DeltaDigestUnbound,
+    {}
+
+    #[verifier::verify]
+    proof fn replayed_binds_same_delta_and_identity<'a, 'b, R>(
+        call: NamedCall<'a>,
+        record: R,
+        identity: CallIdentity<'b>,
+        effect_kind: Option<&'b str>,
+        payloads: (&'b str, &'b str),
+    )
+        requires
+            decide_replay_spec(
+                CallRequest::Named(call),
+                StoredCall::Present { record, identity, effect_kind, payloads },
+            ) == V2ReplayDecision::Replayed(record),
         ensures
-            decide_replay_spec(call, computed, delta, stored)
-                == V2ReplayDecision::DeltaDigestUnbound,
+            delta_bound_spec(call.identity.claim_binding, call.computed, call.delta),
+            same_named_spec(identity, call, payloads),
+            call.earlier.is_none() ==> same_call_spec(identity, call.identity, payloads)
+                && delta_bound_spec(identity.claim_binding, call.computed, call.delta),
+    {}
+
+    #[verifier::verify]
+    proof fn different_identity_refuses_replay<'a, 'b, R>(
+        call: NamedCall<'a>,
+        record: R,
+        identity: CallIdentity<'b>,
+        effect_kind: Option<&'b str>,
+        payloads: (&'b str, &'b str),
+    )
+        requires
+            delta_bound_spec(call.identity.claim_binding, call.computed, call.delta),
+            !same_named_spec(identity, call, payloads),
+        ensures
+            decide_replay_spec(
+                CallRequest::Named(call),
+                StoredCall::Present { record, identity, effect_kind, payloads },
+            ) == V2ReplayDecision::ReplayMismatch,
     {}
 
     #[verifier::verify]
@@ -292,97 +412,293 @@ verus! {
     {}
 
     #[verifier::verify]
-    proof fn fresh_iff_bound_and_empty_slot<'a, 'b, 'c, R>(
-        call: CallIdentity<'a>,
-        computed: ComputedDigest<'b>,
-        delta: ClaimDeltaShape,
-        stored: StoredCall<'c, R>,
+    proof fn fresh_iff_bound_and_empty_slot<'a, 'b, R>(
+        request: CallRequest<'a>,
+        stored: StoredCall<'b, R>,
     )
         ensures
-            (decide_replay_spec(call, computed, delta, stored) == V2ReplayDecision::Fresh)
-                <==> (delta_bound_spec(call.claim_binding, computed, delta)
-                    && stored == StoredCall::Empty),
+            (decide_replay_spec(request, stored) == V2ReplayDecision::Fresh)
+                <==> (request_bound(request) && stored == StoredCall::Empty),
     {
         match stored {
             StoredCall::Empty => {},
-            StoredCall::Present {
-                record: _,
-                identity: _,
-                payloads: _,
-            } => {},
+            StoredCall::Unreadable => {},
+            StoredCall::Present { record: _, identity: _, effect_kind: _, payloads: _ } => {},
+        }
+    }
+
+    pub(crate) closed spec fn replay_slot_matches(
+        version: u64,
+        has_values: bool,
+        slot: ReplaySlot,
+    ) -> bool {
+        (slot == ReplaySlot::Empty <==> (version == 0 && !has_values))
+            && (slot == ReplaySlot::Present <==> (version != 0 && has_values))
+            && (slot == ReplaySlot::Unreadable <==> (version != 0 && !has_values
+                || version == 0 && has_values))
+    }
+
+    spec fn stored_from<R>(slot: ReplaySlot, stored: StoredCall<R>) -> bool {
+        match slot {
+            ReplaySlot::Empty => stored == StoredCall::<R>::Empty,
+            ReplaySlot::Unreadable => stored == StoredCall::<R>::Unreadable,
+            ReplaySlot::Present => stored != StoredCall::<R>::Empty,
         }
     }
 
     #[verifier::verify]
-    proof fn replayed_binds_same_delta_and_identity<'a, 'b, 'c, R>(
-        call: CallIdentity<'a>,
-        computed: ComputedDigest<'b>,
-        delta: ClaimDeltaShape,
-        record: R,
-        identity: CallIdentity<'c>,
-        payloads: (&'c str, &'c str),
+    proof fn only_a_never_used_slot_is_fresh<'a, 'b, R>(
+        version: u64, has_values: bool, slot: ReplaySlot,
+        request: CallRequest<'a>, stored: StoredCall<'b, R>,
     )
         requires
-            decide_replay_spec(
-                call,
-                computed,
-                delta,
-                StoredCall::Present {
-                    record,
-                    identity,
-                    payloads,
-                },
-            ) == V2ReplayDecision::Replayed(record),
+            replay_slot_matches(version, has_values, slot),
+            stored_from(slot, stored),
         ensures
-            delta_bound_spec(call.claim_binding, computed, delta),
-            same_call_spec(identity, call, payloads),
-            delta_bound_spec(identity.claim_binding, computed, delta),
+            (decide_replay_spec(request, stored) == V2ReplayDecision::Fresh)
+                <==> (request_bound(request) && version == 0 && !has_values),
     {
-        match call.claim_binding {
-            ClaimDigest::Unclaimed => {
-                match identity.claim_binding {
-                    ClaimDigest::Unclaimed => {},
-                    ClaimDigest::Digest(_) => {},
-                }
-            }
-            ClaimDigest::Digest(_) => {
-                match identity.claim_binding {
-                    ClaimDigest::Unclaimed => {},
-                    ClaimDigest::Digest(_) => {
-                        match computed {
-                            ComputedDigest::Digest(_) => {},
-                            ComputedDigest::Unavailable => {},
-                        }
-                    }
-                }
-            }
+        fresh_iff_bound_and_empty_slot(request, stored);
+    }
+
+    #[verifier::verify]
+    proof fn a_deleted_record_still_takes_its_slot(version: u64, slot: ReplaySlot)
+        requires version > 0, replay_slot_matches(version, false, slot),
+        ensures slot == ReplaySlot::Unreadable,
+    {}
+
+    pub(crate) struct AskedTrace {
+        pub(crate) trace_id: Seq<char>,
+        pub(crate) intent_ref: Option<Seq<char>>,
+        pub(crate) session_digest: Option<Seq<char>>,
+    }
+
+    pub(crate) struct AskedClaim {
+        pub(crate) mode: int,
+        pub(crate) declared_type: Seq<char>,
+        pub(crate) canonical_type: Seq<char>,
+        pub(crate) object_id: Seq<char>,
+    }
+
+    pub(crate) struct Asked {
+        pub(crate) action: Seq<char>,
+        pub(crate) object_type: Seq<char>,
+        pub(crate) object_key: Seq<char>,
+        pub(crate) actor: Seq<char>,
+        pub(crate) rule: Option<Seq<char>>,
+        pub(crate) trace: Option<AskedTrace>,
+        pub(crate) input: int,
+        pub(crate) claimed: bool,
+        pub(crate) claims: Seq<AskedClaim>,
+        pub(crate) earlier_allowed: bool,
+    }
+
+    pub(crate) struct Kept {
+        pub(crate) asked: Asked,
+        pub(crate) declared_claims: bool,
+        pub(crate) effect_kind: Option<Seq<char>>,
+    }
+
+    pub(crate) type NamedClaims = Seq<(int, Seq<char>, Seq<char>)>;
+
+    pub(crate) struct Encoding {
+        pub(crate) text: spec_fn(int) -> Seq<char>,
+        pub(crate) digest: spec_fn(NamedClaims) -> Seq<char>,
+    }
+
+    spec fn canonical_claims(asked: Asked) -> NamedClaims {
+        asked.claims.map_values(|c: AskedClaim| (c.mode, c.canonical_type, c.object_id))
+    }
+
+    spec fn declared_claims(asked: Asked) -> NamedClaims {
+        asked.claims.map_values(|c: AskedClaim| (c.mode, c.declared_type, c.object_id))
+    }
+
+    spec fn kept_claims(kept: Kept) -> NamedClaims {
+        if kept.declared_claims { declared_claims(kept.asked) } else { canonical_claims(kept.asked) }
+    }
+
+    spec fn optional_view(text: Option<&str>) -> Option<Seq<char>> {
+        match text {
+            Some(text) => Some(text@),
+            None => None,
+        }
+    }
+
+    spec fn trace_view(trace: Option<TraceIdentity>) -> Option<AskedTrace> {
+        match trace {
+            Some(trace) => Some(AskedTrace {
+                trace_id: trace.trace_id@,
+                intent_ref: optional_view(trace.intent_ref),
+                session_digest: optional_view(trace.session_digest),
+            }),
+            None => None,
+        }
+    }
+
+    spec fn claim_shows(binding: ClaimDigest, claimed: bool, claims: NamedClaims, by: Encoding) -> bool {
+        match binding {
+            ClaimDigest::Unclaimed => !claimed,
+            ClaimDigest::Digest(digest) => claimed && digest@ == (by.digest)(claims),
+        }
+    }
+
+    spec fn identity_shows(identity: CallIdentity, asked: Asked, claims: NamedClaims, by: Encoding) -> bool {
+        identity.action_id@ == asked.action
+            && identity.object_type@ == asked.object_type
+            && identity.object_key@ == asked.object_key
+            && identity.actor@ == asked.actor
+            && optional_view(identity.rule_binding) == asked.rule
+            && trace_view(identity.trace) == asked.trace
+            && claim_shows(identity.claim_binding, asked.claimed, claims, by)
+    }
+
+    spec fn earlier_shows(earlier: Option<&str>, asked: Asked, by: Encoding) -> bool {
+        match earlier {
+            Some(digest) => names_earlier_claims(asked)
+                && digest@ == (by.digest)(declared_claims(asked)),
+            None => !names_earlier_claims(asked),
+        }
+    }
+
+    spec fn names_earlier_claims(asked: Asked) -> bool {
+        asked.earlier_allowed && declared_claims(asked) != canonical_claims(asked)
+    }
+
+    spec fn same_apart_from_claims(kept: Asked, asked: Asked, by: Encoding) -> bool {
+        kept.action == asked.action
+            && kept.object_type == asked.object_type
+            && kept.object_key == asked.object_key
+            && kept.actor == asked.actor
+            && kept.rule == asked.rule
+            && kept.trace == asked.trace
+            && (by.text)(kept.input) == (by.text)(asked.input)
+    }
+
+    spec fn same_claims(kept: Kept, asked: Asked, by: Encoding) -> bool {
+        kept.asked.claimed == asked.claimed
+            && (asked.claimed ==>
+                (by.digest)(kept_claims(kept)) == (by.digest)(canonical_claims(asked)))
+    }
+
+    spec fn repeats_named(kept: Kept, asked: Asked, by: Encoding) -> bool {
+        same_apart_from_claims(kept.asked, asked, by) && same_claims(kept, asked, by)
+    }
+
+    spec fn repeats_earlier_claims(kept: Kept, asked: Asked, by: Encoding) -> bool {
+        same_apart_from_claims(kept.asked, asked, by)
+            && names_earlier_claims(asked)
+            && kept.asked.claimed
+            && (by.digest)(kept_claims(kept)) == (by.digest)(declared_claims(asked))
+    }
+
+    spec fn repeats_generated(kept: Kept, asked: Asked, fixed: bool, by: Encoding) -> bool {
+        kept.effect_kind == Some("v2"@)
+            && kept.asked.action == asked.action
+            && kept.asked.object_type == asked.object_type
+            && (fixed ==> kept.asked.object_key == asked.object_key)
+            && kept.asked.actor == asked.actor
+            && kept.asked.trace == asked.trace
+            && (by.text)(kept.asked.input) == (by.text)(asked.input)
+    }
+
+    proof fn equal_views_are_equal_texts(left: Option<&str>, right: Option<&str>)
+        ensures optional_text_eq(left, right) <==> optional_view(left) == optional_view(right),
+    {}
+
+    proof fn equal_views_are_equal_traces(left: Option<TraceIdentity>, right: Option<TraceIdentity>)
+        ensures trace_eq(left, right) <==> trace_view(left) == trace_view(right),
+    {
+        if let (Some(a), Some(b)) = (left, right) {
+            equal_views_are_equal_texts(a.intent_ref, b.intent_ref);
+            equal_views_are_equal_texts(a.session_digest, b.session_digest);
         }
     }
 
     #[verifier::verify]
-    proof fn different_identity_refuses_replay<'a, 'b, 'c, R>(
-        call: CallIdentity<'a>,
-        computed: ComputedDigest<'b>,
-        delta: ClaimDeltaShape,
-        record: R,
-        identity: CallIdentity<'c>,
-        payloads: (&'c str, &'c str),
+    proof fn a_named_call_gets_exactly_the_record_it_repeats<'a, 'b, R>(
+        kept: Kept, asked: Asked, by: Encoding, call: NamedCall<'a>, record: R,
+        identity: CallIdentity<'b>, effect_kind: Option<&'b str>, payloads: (&'b str, &'b str),
     )
         requires
-            delta_bound_spec(call.claim_binding, computed, delta),
-            !same_call_spec(identity, call, payloads),
+            identity_shows(identity, kept.asked, kept_claims(kept), by),
+            identity_shows(call.identity, asked, canonical_claims(asked), by),
+            earlier_shows(call.earlier, asked, by),
+            payloads.0@ == (by.text)(kept.asked.input),
+            payloads.1@ == (by.text)(asked.input),
+            delta_bound_spec(call.identity.claim_binding, call.computed, call.delta),
         ensures
-            decide_replay_spec(
-                call,
-                computed,
-                delta,
-                StoredCall::Present {
-                    record,
-                    identity,
-                    payloads,
+            decide_replay_spec(CallRequest::Named(call),
+                StoredCall::Present { record, identity, effect_kind, payloads })
+                == if repeats_named(kept, asked, by) || repeats_earlier_claims(kept, asked, by) {
+                    V2ReplayDecision::Replayed(record)
+                } else {
+                    V2ReplayDecision::ReplayMismatch
                 },
-            ) == V2ReplayDecision::ReplayMismatch,
+    {
+        equal_views_are_equal_texts(identity.rule_binding, call.identity.rule_binding);
+        equal_views_are_equal_traces(identity.trace, call.identity.trace);
+    }
+
+    #[verifier::verify]
+    proof fn a_generated_call_gets_exactly_the_record_it_repeats<'a, 'b, R>(
+        kept: Kept, asked: Asked, by: Encoding, call: GeneratedCall<'a>, record: R,
+        identity: CallIdentity<'b>, effect_kind: Option<&'b str>, payloads: (&'b str, &'b str),
+    )
+        requires
+            identity_shows(identity, kept.asked, kept_claims(kept), by),
+            optional_view(effect_kind) == kept.effect_kind,
+            call.action_id@ == asked.action,
+            call.object_type@ == asked.object_type,
+            call.actor@ == asked.actor,
+            trace_view(call.trace) == asked.trace,
+            match call.fixed_object {
+                Some((object_type, object_key)) =>
+                    object_type@ == asked.object_type && object_key@ == asked.object_key,
+                None => true,
+            },
+            payloads.0@ == (by.text)(kept.asked.input),
+            payloads.1@ == (by.text)(asked.input),
+        ensures
+            decide_replay_spec(CallRequest::Generated(call),
+                StoredCall::Present { record, identity, effect_kind, payloads })
+                == if repeats_generated(kept, asked, call.fixed_object.is_some(), by) {
+                    V2ReplayDecision::Replayed(record)
+                } else {
+                    V2ReplayDecision::ReplayMismatch
+                },
+    {
+        equal_views_are_equal_texts(effect_kind, Some("v2"));
+        equal_views_are_equal_traces(identity.trace, call.trace);
+    }
+
+    spec fn kept_now(asked: Asked, effect_kind: Option<Seq<char>>) -> Kept {
+        Kept { asked, declared_claims: false, effect_kind }
+    }
+
+    #[verifier::verify]
+    proof fn repeating_a_named_call_is_an_equivalence(
+        a: Asked, b: Asked, c: Asked, kind: Option<Seq<char>>, by: Encoding,
+    )
+        ensures
+            repeats_named(kept_now(a, kind), a, by),
+            repeats_named(kept_now(a, kind), b, by) ==> repeats_named(kept_now(b, kind), a, by),
+            repeats_named(kept_now(a, kind), b, by) && repeats_named(kept_now(b, kind), c, by)
+                ==> repeats_named(kept_now(a, kind), c, by),
     {}
+
+    #[verifier::verify]
+    proof fn only_the_generated_form_reads_the_effect_kind(
+        kept: Kept, asked: Asked, fixed: bool, other: Option<Seq<char>>, by: Encoding,
+    )
+        ensures
+            repeats_named(kept, asked, by)
+                == repeats_named(Kept { effect_kind: other, ..kept }, asked, by),
+            other != Some("v2"@)
+                ==> !repeats_generated(Kept { effect_kind: other, ..kept }, asked, fixed, by),
+    {
+        assert(kept_claims(kept) == kept_claims(Kept { effect_kind: other, ..kept }));
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -466,25 +782,98 @@ fn same_call_identity(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-    result == decide_replay_spec(*call, computed, delta, stored),
+    result == same_named_spec(*recorded, *call, payloads),
+))]
+fn same_named_call(
+    recorded: &CallIdentity<'_>,
+    call: &NamedCall<'_>,
+    payloads: (&str, &str),
+) -> bool {
+    if same_call_identity(recorded, &call.identity, payloads) {
+        return true;
+    }
+    let Some(earlier) = call.earlier else {
+        return false;
+    };
+    let before = CallIdentity {
+        action_id: call.identity.action_id,
+        object_type: call.identity.object_type,
+        object_key: call.identity.object_key,
+        actor: call.identity.actor,
+        rule_binding: call.identity.rule_binding,
+        trace: call.identity.trace,
+        claim_binding: ClaimDigest::Digest(earlier),
+    };
+    same_call_identity(recorded, &before, payloads)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == same_generated_spec(*recorded, effect_kind, *call, payloads),
+))]
+fn same_generated_call(
+    recorded: &CallIdentity<'_>,
+    effect_kind: Option<&str>,
+    call: &GeneratedCall<'_>,
+    payloads: (&str, &str),
+) -> bool {
+    let fixed_matches = match call.fixed_object {
+        None => true,
+        Some((object_type, object_key)) => {
+            recorded.object_type == object_type && recorded.object_key == object_key
+        }
+    };
+    same_optional_text(effect_kind, Some("v2"))
+        && recorded.action_id == call.action_id
+        && recorded.object_type == call.object_type
+        && fixed_matches
+        && recorded.actor == call.actor
+        && same_trace(recorded.trace, call.trace)
+        && payloads.0 == payloads.1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    replay_slot_matches(version, has_values, result),
+))]
+pub(crate) const fn classify_replay_slot(version: u64, has_values: bool) -> ReplaySlot {
+    match (version, has_values) {
+        (0, false) => ReplaySlot::Empty,
+        (0, true) | (_, false) => ReplaySlot::Unreadable,
+        (_, true) => ReplaySlot::Present,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == decide_replay_spec(*request, stored),
 ))]
 pub(crate) fn decide_v2_replay<R>(
-    call: &CallIdentity<'_>,
-    computed: ComputedDigest<'_>,
-    delta: ClaimDeltaShape,
+    request: &CallRequest<'_>,
     stored: StoredCall<'_, R>,
 ) -> V2ReplayDecision<R> {
-    if !claim_delta_bound(call.claim_binding, computed, delta) {
+    let bound = match request {
+        CallRequest::Named(call) => {
+            claim_delta_bound(call.identity.claim_binding, call.computed, call.delta)
+        }
+        CallRequest::Generated(_) => true,
+    };
+    if !bound {
         return V2ReplayDecision::DeltaDigestUnbound;
     }
     match stored {
         StoredCall::Empty => V2ReplayDecision::Fresh,
+        StoredCall::Unreadable => V2ReplayDecision::ReplayMismatch,
         StoredCall::Present {
             record,
             identity,
+            effect_kind,
             payloads,
         } => {
-            if same_call_identity(&identity, call, payloads) {
+            let same = match request {
+                CallRequest::Named(call) => same_named_call(&identity, call, payloads),
+                CallRequest::Generated(call) => {
+                    same_generated_call(&identity, effect_kind, call, payloads)
+                }
+            };
+            if same {
                 V2ReplayDecision::Replayed(record)
             } else {
                 V2ReplayDecision::ReplayMismatch
