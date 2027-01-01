@@ -1,0 +1,1347 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use norn_core::{CoreEnv, EvalExit, ValidatedInputs, Value as CoreValue, eval as eval_core};
+use norn_ir::access::GenericActionSelector;
+use norn_ir::v2::core::{Block, Op, RulePayloadV3};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, PolicyRoot, SliceKey};
+use serde_json::{Value, json};
+
+use crate::declared_lifecycles;
+use crate::ifc::v2::admission::ProgramFacts;
+
+use super::made_links::made_links;
+use super::{EXT, SLOT, admit_rule_cached, aliases, array, at, decode, extensions, snapshot_env};
+
+pub const ACTION_REPORT_FORMAT: &str = "norn-checker/action-report@1";
+pub const MAX_DEFINITION_REQUEST_BYTES: u64 = 8_388_608;
+const DEFAULT_RULE_BUDGET: u64 = 10_000;
+const TOP_SIZE_LIMIT: usize = 10;
+
+const KNOWN_ACTION_KEYS: [&str; 22] = [
+    "acceptReceipt",
+    "access",
+    "authority",
+    "commands",
+    "confidentialOutcome",
+    "contract",
+    "countBinding",
+    "decisionBasis",
+    "distinctFrom",
+    "inputSchema",
+    "linkWrites",
+    "ownedRows",
+    "preconditions",
+    "refusals",
+    "review",
+    "scope",
+    "slice",
+    "systemParams",
+    "timers",
+    "timezone",
+    "transfers",
+    "writes",
+];
+
+type WriterMap = BTreeMap<String, BTreeMap<(String, String), BTreeSet<&'static str>>>;
+
+#[derive(Default)]
+struct ByteBreakdown {
+    total: u64,
+    actions: u64,
+    entities: u64,
+    policies: u64,
+    labels: u64,
+    other: u64,
+    per_artifact: BTreeMap<String, u64>,
+}
+
+#[derive(Default)]
+struct ReportTotals {
+    caller_pins: usize,
+    link_pins: usize,
+    type_only_link_pins: usize,
+    auto_made_links: usize,
+    untied_pin_warnings: usize,
+    proved_impossible: usize,
+    unknown_enablement: usize,
+    over_budget_rules: usize,
+}
+
+#[derive(Default)]
+struct PinCounts {
+    caller: usize,
+    link: usize,
+    type_only_link: usize,
+    untied_warnings: usize,
+}
+
+struct PolicyGrants {
+    has_policy: bool,
+    grants_all: bool,
+    granted: BTreeSet<String>,
+}
+
+struct ReportContext {
+    links_by_type: BTreeMap<String, Vec<(String, String)>>,
+    grants: PolicyGrants,
+    unreachable_actions: BTreeSet<String>,
+    bytes: ByteBreakdown,
+}
+
+#[must_use]
+pub fn action_report(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Value {
+    let mut combined: Vec<&ArtifactEnvelope> =
+        Vec::with_capacity(artifacts.len().saturating_add(base.len()));
+    combined.extend(artifacts.iter());
+    combined.extend(base.iter());
+
+    let ctx = ReportContext {
+        links_by_type: collect_entity_links(&combined),
+        grants: collect_granted_actions(&combined),
+        unreachable_actions: collect_unreachable_transition_actions(&combined),
+        bytes: measure_artifact_bytes(artifacts),
+    };
+
+    let mut declared = extensions(artifacts);
+    declared.sort_by(|(a, _), (b, _)| a.artifact_id.cmp(&b.artifact_id));
+
+    let mut actions = Vec::new();
+    let mut field_writers: WriterMap = BTreeMap::new();
+    let mut unknown_writer_actions: Vec<Value> = Vec::new();
+    let mut totals = ReportTotals::default();
+
+    for (artifact, payload) in declared {
+        let Some(action) = at(&payload, EXT).get("action") else {
+            continue;
+        };
+        let entry = build_action_entry(
+            artifact,
+            action,
+            &ctx,
+            &mut field_writers,
+            &mut unknown_writer_actions,
+            &mut totals,
+        );
+        actions.push(entry);
+    }
+
+    sort_actions(&mut actions);
+    let top_actions_by_size = top_by_size(&actions);
+    let writers_json = render_writers(&field_writers);
+    let headroom =
+        i128::from(MAX_DEFINITION_REQUEST_BYTES).saturating_sub(i128::from(ctx.bytes.total));
+    let headroom_i64 = i64::try_from(headroom).unwrap_or(i64::MIN);
+
+    json!({
+        "format": ACTION_REPORT_FORMAT,
+        "summary": {
+            "totalBytes": ctx.bytes.total,
+            "maxRequestBytes": MAX_DEFINITION_REQUEST_BYTES,
+            "headroomBytes": headroom_i64,
+            "actionBytes": ctx.bytes.actions,
+            "entityBytes": ctx.bytes.entities,
+            "policyBytes": ctx.bytes.policies,
+            "labelBytes": ctx.bytes.labels,
+            "otherBytes": ctx.bytes.other,
+            "actionCount": actions.len(),
+            "callerPins": totals.caller_pins,
+            "linkPins": totals.link_pins,
+            "typeOnlyLinkPins": totals.type_only_link_pins,
+            "autoMadeLinks": totals.auto_made_links,
+            "untiedPinWarnings": totals.untied_pin_warnings,
+            "provedImpossibleActions": totals.proved_impossible,
+            "unknownEnablementActions": totals.unknown_enablement,
+            "writtenFields": field_writers.len(),
+            "unknownWriterActions": unknown_writer_actions.len(),
+            "overBudgetRules": totals.over_budget_rules,
+        },
+        "topActionsBySize": top_actions_by_size,
+        "actions": actions,
+        "fieldWriters": Value::Object(writers_json),
+        "unknownWriterActions": unknown_writer_actions,
+    })
+}
+
+fn build_action_entry(
+    artifact: &ArtifactEnvelope,
+    action: &Value,
+    ctx: &ReportContext,
+    field_writers: &mut WriterMap,
+    unknown_writer_actions: &mut Vec<Value>,
+    totals: &mut ReportTotals,
+) -> Value {
+    let action_id = at(action, "/contract/actionId")
+        .as_str()
+        .unwrap_or(artifact.artifact_id.as_str())
+        .to_owned();
+    let envelope_size = ctx
+        .bytes
+        .per_artifact
+        .get(artifact.artifact_id.as_str())
+        .copied()
+        .unwrap_or(0);
+
+    let unknown_keys = unknown_action_keys(action);
+    if !unknown_keys.is_empty() {
+        unknown_writer_actions.push(json!({
+            "artifactId": artifact.artifact_id,
+            "actionId": action_id,
+            "unknownKeys": unknown_keys,
+        }));
+    }
+
+    let scope = snapshot_env(aliases(action).into_keys());
+    let (rule_count, max_cost, budget, total_cost_est, over_count, always_refuses) =
+        analyze_action_rules(action, &scope);
+    totals.over_budget_rules = totals.over_budget_rules.saturating_add(over_count);
+
+    let (pin_rows, auto_link_rows, counts) = analyze_pins_and_links(
+        action,
+        &ctx.links_by_type,
+        field_writers,
+        (&action_id, &artifact.artifact_id),
+    );
+    totals.caller_pins = totals.caller_pins.saturating_add(counts.caller);
+    totals.link_pins = totals.link_pins.saturating_add(counts.link);
+    totals.type_only_link_pins = totals
+        .type_only_link_pins
+        .saturating_add(counts.type_only_link);
+    totals.auto_made_links = totals.auto_made_links.saturating_add(auto_link_rows.len());
+    totals.untied_pin_warnings = totals
+        .untied_pin_warnings
+        .saturating_add(counts.untied_warnings);
+
+    collect_action_field_writers(action, &action_id, &artifact.artifact_id, field_writers);
+
+    let reasons = enablement_reasons(
+        &action_id,
+        &ctx.grants,
+        &ctx.unreachable_actions,
+        always_refuses,
+    );
+    let status = if reasons.is_empty() {
+        totals.unknown_enablement = totals.unknown_enablement.saturating_add(1);
+        "unknown"
+    } else {
+        totals.proved_impossible = totals.proved_impossible.saturating_add(1);
+        "proved_impossible"
+    };
+
+    json!({
+        "artifactId": artifact.artifact_id,
+        "actionId": action_id,
+        "bytes": envelope_size,
+        "ruleCount": rule_count,
+        "maxRuleCostBound": max_cost,
+        "ruleBudget": budget,
+        "totalRuleCostBoundEstimate": total_cost_est,
+        "overBudgetRuleCount": over_count,
+        "pins": pin_rows,
+        "autoLinks": auto_link_rows,
+        "enablement": {
+            "status": status,
+            "reasons": reasons,
+        },
+    })
+}
+
+fn enablement_reasons(
+    action_id: &str,
+    grants: &PolicyGrants,
+    unreachable_actions: &BTreeSet<String>,
+    always_refuses: bool,
+) -> Vec<&'static str> {
+    let mut reasons = Vec::new();
+    if grants.has_policy && !grants.grants_all && !grants.granted.contains(action_id) {
+        reasons.push("no_role_grants_action");
+    }
+    if unreachable_actions.contains(action_id) {
+        reasons.push("unreachable_lifecycle_state");
+    }
+    if always_refuses {
+        reasons.push("guard_always_refuses");
+    }
+    reasons
+}
+
+fn measure_artifact_bytes(artifacts: &[ArtifactEnvelope]) -> ByteBreakdown {
+    let mut out = ByteBreakdown::default();
+    for artifact in artifacts {
+        let size = canonical_byte_len(artifact);
+        out.total = out.total.saturating_add(size);
+        out.per_artifact.insert(artifact.artifact_id.clone(), size);
+        match artifact.kind() {
+            ArtifactKind::Action => out.actions = out.actions.saturating_add(size),
+            ArtifactKind::Entity | ArtifactKind::Relation => {
+                out.entities = out.entities.saturating_add(size);
+            }
+            ArtifactKind::Policy | ArtifactKind::Membership => {
+                out.policies = out.policies.saturating_add(size);
+            }
+            ArtifactKind::Labels => out.labels = out.labels.saturating_add(size),
+            ArtifactKind::Rule
+            | ArtifactKind::Connector
+            | ArtifactKind::Widget
+            | ArtifactKind::Customization
+            | ArtifactKind::Setting
+            | ArtifactKind::BusinessPack
+            | ArtifactKind::Derived
+            | ArtifactKind::SourceSchema
+            | ArtifactKind::Mapping
+            | ArtifactKind::Law
+            | ArtifactKind::DefinedConcept
+            | ArtifactKind::Model => out.other = out.other.saturating_add(size),
+        }
+    }
+    out
+}
+
+fn sort_actions(actions: &mut [Value]) {
+    actions.sort_by(|a, b| {
+        let a_key = (
+            a.get("artifactId")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            a.get("actionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
+        let b_key = (
+            b.get("artifactId")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            b.get("actionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
+        a_key.cmp(&b_key)
+    });
+}
+
+fn top_by_size(actions: &[Value]) -> Vec<Value> {
+    let mut by_size: Vec<&Value> = actions.iter().collect();
+    by_size.sort_by(|a, b| {
+        let a_bytes = a.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+        let b_bytes = b.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+        b_bytes.cmp(&a_bytes).then_with(|| {
+            let a_id = a
+                .get("actionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let b_id = b
+                .get("actionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            a_id.cmp(b_id)
+        })
+    });
+    by_size
+        .into_iter()
+        .take(TOP_SIZE_LIMIT)
+        .map(|entry| {
+            json!({
+                "artifactId": entry.get("artifactId").cloned().unwrap_or(Value::Null),
+                "actionId": entry.get("actionId").cloned().unwrap_or(Value::Null),
+                "bytes": entry.get("bytes").cloned().unwrap_or_else(|| json!(0)),
+                "ruleCount": entry.get("ruleCount").cloned().unwrap_or_else(|| json!(0)),
+                "maxRuleCostBound": entry.get("maxRuleCostBound").cloned().unwrap_or_else(|| json!(0)),
+            })
+        })
+        .collect()
+}
+
+fn render_writers(field_writers: &WriterMap) -> serde_json::Map<String, Value> {
+    field_writers
+        .iter()
+        .map(|(field, entries)| {
+            let list: Vec<Value> = entries
+                .iter()
+                .map(|((action_id, artifact_id), kinds)| {
+                    json!({
+                        "actionId": action_id,
+                        "artifactId": artifact_id,
+                        "kinds": kinds.iter().copied().collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            (field.clone(), Value::Array(list))
+        })
+        .collect()
+}
+
+fn canonical_byte_len(artifact: &ArtifactEnvelope) -> u64 {
+    norn_canonical::canonical_json_exact_of(artifact)
+        .ok()
+        .and_then(|bytes| u64::try_from(bytes.len()).ok())
+        .unwrap_or_else(|| {
+            serde_json::to_vec(artifact)
+                .ok()
+                .and_then(|bytes| u64::try_from(bytes.len()).ok())
+                .unwrap_or(0)
+        })
+}
+
+fn unknown_action_keys(action: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = action
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.keys())
+        .filter(|key| !KNOWN_ACTION_KEYS.contains(&key.as_str()))
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+fn collect_entity_links(
+    artifacts: &[&ArtifactEnvelope],
+) -> BTreeMap<String, Vec<(String, String)>> {
+    let mut out: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for artifact in artifacts {
+        if artifact.kind() != ArtifactKind::Entity {
+            continue;
+        }
+        let Ok(root) = artifact.payload.to_json_value().decode::<EntityRoot>() else {
+            continue;
+        };
+        match root {
+            EntityRoot::V2(root) => {
+                let def = root.object_type;
+                let entry = out.entry(def.name.0).or_default();
+                for link in def.links {
+                    let pair = (link.id.0, link.target.0);
+                    if !entry.contains(&pair) {
+                        entry.push(pair);
+                    }
+                }
+            }
+            EntityRoot::V2Extension(root) => {
+                let ext = root.object_type_extension;
+                let entry = out.entry(ext.target.0).or_default();
+                for link in ext.links {
+                    let pair = (link.id.0, link.target.0);
+                    if !entry.contains(&pair) {
+                        entry.push(pair);
+                    }
+                }
+            }
+            EntityRoot::V2Interface(_)
+            | EntityRoot::V2PropertyTypes(_)
+            | EntityRoot::V2Markings(_) => {}
+        }
+    }
+    for links in out.values_mut() {
+        links.sort();
+        links.dedup();
+    }
+    out
+}
+
+fn collect_granted_actions(artifacts: &[&ArtifactEnvelope]) -> PolicyGrants {
+    let mut has_policy = false;
+    let mut grants_all = false;
+    let mut granted = BTreeSet::new();
+    for artifact in artifacts {
+        if artifact.kind() != ArtifactKind::Policy {
+            continue;
+        }
+        let Ok(PolicyRoot::Access(access)) =
+            artifact.payload.to_json_value().decode::<PolicyRoot>()
+        else {
+            continue;
+        };
+        has_policy = true;
+        if access
+            .generic_rules
+            .iter()
+            .any(|rule| matches!(rule.actions, GenericActionSelector::AllAdmittedActions))
+        {
+            grants_all = true;
+        }
+        for rule in access.rules {
+            for action in rule.actions {
+                if action == "*" {
+                    grants_all = true;
+                } else {
+                    granted.insert(action);
+                }
+            }
+        }
+    }
+    PolicyGrants {
+        has_policy,
+        grants_all,
+        granted,
+    }
+}
+
+fn collect_unreachable_transition_actions(artifacts: &[&ArtifactEnvelope]) -> BTreeSet<String> {
+    let owned: Vec<ArtifactEnvelope> = artifacts.iter().map(|&a| a.clone()).collect();
+    let mut action_states: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for declared in declared_lifecycles(&owned) {
+        let mut reachable: BTreeSet<&str> = BTreeSet::new();
+        let mut queue: VecDeque<&str> = VecDeque::new();
+        for state in &declared.lifecycle.initial {
+            if reachable.insert(state.as_str()) {
+                queue.push_back(state.as_str());
+            }
+        }
+        while let Some(state) = queue.pop_front() {
+            for transition in &declared.lifecycle.transitions {
+                if transition.from.iter().any(|from| from == state)
+                    && reachable.insert(transition.to.as_str())
+                {
+                    queue.push_back(transition.to.as_str());
+                }
+            }
+        }
+        for transition in &declared.lifecycle.transitions {
+            let entry = action_states
+                .entry(transition.id.as_str().to_owned())
+                .or_default();
+            entry.0 = entry.0.saturating_add(1);
+            if transition
+                .from
+                .iter()
+                .any(|from| reachable.contains(from.as_str()))
+            {
+                entry.1 = entry.1.saturating_add(1);
+            }
+        }
+    }
+    action_states
+        .into_iter()
+        .filter_map(|(action_id, (total, reachable))| {
+            (total > 0 && reachable == 0).then_some(action_id)
+        })
+        .collect()
+}
+
+fn each_rule<'v>(held: &'v Value, place: &str, found: &mut Vec<(String, &'v Value)>) {
+    if held.get("program").is_some() && held.get("ruleId").is_some() {
+        found.push((place.to_owned(), held));
+        return;
+    }
+    for (name, part) in held.as_object().into_iter().flatten() {
+        each_rule(part, &format!("{place}/{name}"), found);
+    }
+    for (index, part) in array(held).iter().enumerate() {
+        each_rule(part, &format!("{place}/{index}"), found);
+    }
+}
+
+fn block_has_dynamic_op(block: &Block) -> bool {
+    block.lets.iter().any(|entry| match &entry.op {
+        Op::Param { .. }
+        | Op::Read { .. }
+        | Op::Exists { .. }
+        | Op::ReadSetting { .. }
+        | Op::Tally { .. } => true,
+        Op::If {
+            then, otherwise, ..
+        } => block_has_dynamic_op(then) || block_has_dynamic_op(otherwise),
+        Op::Fold { step, .. } => block_has_dynamic_op(step),
+        Op::Const { .. }
+        | Op::Un { .. }
+        | Op::Bin { .. }
+        | Op::Div { .. }
+        | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::ListConcat { .. }
+        | Op::ScaledBinary { .. }
+        | Op::ListQuery { .. }
+        | Op::AgreeBy { .. }
+        | Op::Match { .. }
+        | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
+        | Op::Field { .. }
+        | Op::Declassify { .. }
+        | Op::Endorse { .. } => false,
+    })
+}
+
+fn is_constant_true_facts(rule: &RulePayloadV3, facts: &ProgramFacts) -> bool {
+    if !rule.program.params.is_empty() || block_has_dynamic_op(&rule.program.body) {
+        return false;
+    }
+    let Ok(inputs) = ValidatedInputs::new(facts.admitted(), Vec::new(), BTreeMap::new()) else {
+        return false;
+    };
+    matches!(
+        eval_core(facts.admitted(), &inputs),
+        Ok(report) if matches!(report.exit, EvalExit::Value(CoreValue::Bool(true)))
+    )
+}
+
+fn analyze_action_rules(action: &Value, scope: &CoreEnv) -> (usize, u64, u64, u64, usize, bool) {
+    let mut rules = Vec::new();
+    each_rule(action, &format!("{SLOT}/action"), &mut rules);
+    let pre_prefix = format!("{SLOT}/action/preconditions/");
+    let mut rule_count: usize = 0;
+    let mut max_cost: u64 = 0;
+    let mut budget: u64 = DEFAULT_RULE_BUDGET;
+    let mut total_cost: u64 = 0;
+    let mut over_count: usize = 0;
+    let mut always_refuses = false;
+
+    for (place, raw) in rules {
+        if let Ok((rule, facts)) = admit_rule_cached(raw, scope) {
+            rule_count = rule_count.saturating_add(1);
+            let report = facts.totality_report();
+            let rule_budget = facts.admitted().budget();
+            budget = rule_budget;
+            max_cost = max_cost.max(report.cost_bound);
+            total_cost = total_cost.saturating_add(report.cost_bound);
+            if facts.over_budget() {
+                over_count = over_count.saturating_add(1);
+            }
+            if place.starts_with(&pre_prefix)
+                && place.ends_with("/rule")
+                && is_constant_true_facts(&rule, &facts)
+            {
+                always_refuses = true;
+            }
+        }
+    }
+    (
+        rule_count,
+        max_cost,
+        budget,
+        total_cost,
+        over_count,
+        always_refuses,
+    )
+}
+
+fn block_reads_alias(block: &Block, alias: &str) -> bool {
+    block.lets.iter().any(|entry| match &entry.op {
+        Op::Read { path } | Op::Exists { path } => path.alias == alias,
+        Op::If {
+            then, otherwise, ..
+        } => block_reads_alias(then, alias) || block_reads_alias(otherwise, alias),
+        Op::Fold { step, .. } => block_reads_alias(step, alias),
+        Op::Const { .. }
+        | Op::Param { .. }
+        | Op::Un { .. }
+        | Op::Bin { .. }
+        | Op::Div { .. }
+        | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::ListConcat { .. }
+        | Op::ScaledBinary { .. }
+        | Op::ListQuery { .. }
+        | Op::AgreeBy { .. }
+        | Op::Tally { .. }
+        | Op::Match { .. }
+        | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
+        | Op::Field { .. }
+        | Op::Declassify { .. }
+        | Op::Endorse { .. }
+        | Op::ReadSetting { .. } => false,
+    })
+}
+
+fn rule_reads_alias(raw: &Value, alias: &str) -> bool {
+    let Ok(rule) = decode(raw) else {
+        return false;
+    };
+    block_reads_alias(&rule.program.body, alias)
+}
+
+fn collect_tied_and_written(
+    action: &Value,
+    bound_list: &[(String, String, bool)],
+    tied: &mut BTreeSet<String>,
+) -> BTreeSet<String> {
+    for lw in array(at(action, "/linkWrites")) {
+        if let Some(target) = at(lw, "/targetBinding").as_str() {
+            tied.insert(target.to_owned());
+        }
+    }
+    for guard in array(at(action, "/preconditions")) {
+        let rule = at(guard, "/rule");
+        for (name, _, _) in bound_list {
+            if rule_reads_alias(rule, name) {
+                tied.insert(name.clone());
+            }
+        }
+    }
+
+    let mut write_dependent: BTreeSet<String> = BTreeSet::new();
+    for write in array(at(action, "/writes")) {
+        if let Some(binding) = at(write, "/binding").as_str() {
+            write_dependent.insert(binding.to_owned());
+        }
+        let rule = at(write, "/rule");
+        for (name, _, _) in bound_list {
+            if rule_reads_alias(rule, name) {
+                write_dependent.insert(name.clone());
+            }
+        }
+    }
+    for transfer in array(at(action, "/transfers")) {
+        for key in ["/from", "/to"] {
+            if let Some(binding) = at(transfer, key).as_str() {
+                write_dependent.insert(binding.to_owned());
+            }
+        }
+    }
+    write_dependent
+}
+
+fn analyze_pins_and_links(
+    action: &Value,
+    links_by_type: &BTreeMap<String, Vec<(String, String)>>,
+    field_writers: &mut WriterMap,
+    (action_id, artifact_id): (&str, &str),
+) -> (Vec<Value>, Vec<Value>, PinCounts) {
+    let bindings = array(at(action, "/contract/bindings"));
+    let trigger_name = bindings
+        .iter()
+        .find(|b| at(b, "/mode").as_str() == Some("consume"))
+        .or_else(|| {
+            bindings
+                .iter()
+                .find(|b| at(b, "/mode").as_str() == Some("pin"))
+        })
+        .and_then(|b| at(b, "/name").as_str());
+
+    let mut slice_map: BTreeMap<String, SliceKey> = BTreeMap::new();
+    for entry in array(at(action, "/slice")) {
+        if let Some(name) = at(entry, "/name").as_str()
+            && let Ok(key) = serde_json::from_value::<SliceKey>(at(entry, "/key").clone())
+        {
+            slice_map.insert(name.to_owned(), key);
+        }
+    }
+
+    let bound_list: Vec<(String, String, bool)> = bindings
+        .iter()
+        .filter_map(|b| {
+            let name = at(b, "/name").as_str()?.to_owned();
+            let object_type = at(b, "/objectType").as_str()?.to_owned();
+            let created = at(b, "/mode").as_str() == Some("produce");
+            Some((name, object_type, created))
+        })
+        .collect();
+
+    let created_links = made_links(
+        &bound_list,
+        |item| (item.2, item.1.as_str()),
+        |owner| {
+            links_by_type.get(owner).map_or_default(|pairs| {
+                pairs
+                    .iter()
+                    .map(|(link, target)| (link.as_str(), target.as_str()))
+                    .collect()
+            })
+        },
+    );
+
+    let mut tied: BTreeSet<String> = BTreeSet::new();
+    let mut auto_links_json = Vec::new();
+    for item in &created_links {
+        tied.insert(item.target.0.clone());
+        auto_links_json.push(json!({
+            "source": item.source.0,
+            "sourceType": item.source.1,
+            "link": item.link,
+            "target": item.target.0,
+            "targetType": item.target.1,
+        }));
+        record_writer(
+            field_writers,
+            format!("{}.@link.{}", item.source.1, item.link),
+            action_id,
+            artifact_id,
+            "auto_link",
+        );
+    }
+
+    let write_dependent = collect_tied_and_written(action, &bound_list, &mut tied);
+    let (pin_rows, counts) =
+        classify_pins(bindings, trigger_name, &slice_map, &tied, &write_dependent);
+    (pin_rows, auto_links_json, counts)
+}
+
+fn classify_pins(
+    bindings: &[Value],
+    trigger_name: Option<&str>,
+    slice_map: &BTreeMap<String, SliceKey>,
+    tied: &BTreeSet<String>,
+    write_dependent: &BTreeSet<String>,
+) -> (Vec<Value>, PinCounts) {
+    let mut pin_rows = Vec::new();
+    let mut counts = PinCounts::default();
+
+    for binding in bindings {
+        let Some(name) = at(binding, "/name").as_str() else {
+            continue;
+        };
+        let object_type = at(binding, "/objectType").as_str().unwrap_or_default();
+        let binding_mode = at(binding, "/mode").as_str().unwrap_or_default();
+
+        let (filled_by, from, link, requires_caller_id) = if binding_mode == "produce" {
+            ("created", None, None, false)
+        } else if Some(name) == trigger_name {
+            ("trigger", None, None, true)
+        } else if let Some(SliceKey::Link { from, link }) = slice_map.get(name) {
+            if link == name {
+                counts.link = counts.link.saturating_add(1);
+                ("link", Some(from.as_str()), Some(link.as_str()), false)
+            } else {
+                counts.type_only_link = counts.type_only_link.saturating_add(1);
+                (
+                    "typeOnlyLink",
+                    Some(from.as_str()),
+                    Some(link.as_str()),
+                    false,
+                )
+            }
+        } else {
+            counts.caller = counts.caller.saturating_add(1);
+            ("caller", None, None, true)
+        };
+
+        let untied_warning =
+            filled_by == "caller" && !tied.contains(name) && write_dependent.contains(name);
+        if untied_warning {
+            counts.untied_warnings = counts.untied_warnings.saturating_add(1);
+        }
+
+        let mut row = json!({
+            "name": name,
+            "objectType": object_type,
+            "mode": binding_mode,
+            "filledBy": filled_by,
+            "requiresCallerId": requires_caller_id,
+            "untiedWarning": untied_warning,
+        });
+        if let (Some(map), Some(from_val), Some(link_val)) = (row.as_object_mut(), from, link) {
+            map.insert("from".to_owned(), json!(from_val));
+            map.insert("link".to_owned(), json!(link_val));
+        }
+        pin_rows.push(row);
+    }
+
+    (pin_rows, counts)
+}
+
+fn record_writer(
+    field_writers: &mut WriterMap,
+    field: String,
+    action_id: &str,
+    artifact_id: &str,
+    kind: &'static str,
+) {
+    field_writers
+        .entry(field)
+        .or_default()
+        .entry((action_id.to_owned(), artifact_id.to_owned()))
+        .or_default()
+        .insert(kind);
+}
+
+fn collect_action_field_writers(
+    action: &Value,
+    action_id: &str,
+    artifact_id: &str,
+    field_writers: &mut WriterMap,
+) {
+    let mut binding_types: BTreeMap<&str, &str> = BTreeMap::new();
+    for b in array(at(action, "/contract/bindings")) {
+        if let (Some(name), Some(ty)) = (at(b, "/name").as_str(), at(b, "/objectType").as_str()) {
+            binding_types.insert(name, ty);
+        }
+    }
+
+    for write in array(at(action, "/writes")) {
+        let binding = at(write, "/binding").as_str().unwrap_or_default();
+        let object_type = at(write, "/objectType")
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| binding_types.get(binding).copied())
+            .unwrap_or_default();
+        if let Some(property) = at(write, "/property").as_str()
+            && !object_type.is_empty()
+        {
+            record_writer(
+                field_writers,
+                format!("{object_type}.{property}"),
+                action_id,
+                artifact_id,
+                "write",
+            );
+        }
+    }
+
+    collect_receipt_and_transfer_writers(
+        action,
+        &binding_types,
+        action_id,
+        artifact_id,
+        field_writers,
+    );
+    collect_link_and_row_writers(
+        action,
+        &binding_types,
+        action_id,
+        artifact_id,
+        field_writers,
+    );
+}
+
+fn collect_receipt_and_transfer_writers(
+    action: &Value,
+    binding_types: &BTreeMap<&str, &str>,
+    action_id: &str,
+    artifact_id: &str,
+    field_writers: &mut WriterMap,
+) {
+    let receipt = at(action, "/acceptReceipt");
+    if let Some(binding) = at(receipt, "/binding").as_str()
+        && let Some(object_type) = binding_types.get(binding).copied()
+    {
+        if let Some(digest) = at(receipt, "/digestProperty").as_str() {
+            record_writer(
+                field_writers,
+                format!("{object_type}.{digest}"),
+                action_id,
+                artifact_id,
+                "receipt",
+            );
+        }
+        for (property, _) in at(receipt, "/resultBindings")
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            record_writer(
+                field_writers,
+                format!("{object_type}.{property}"),
+                action_id,
+                artifact_id,
+                "receipt",
+            );
+        }
+    }
+
+    for transfer in array(at(action, "/transfers")) {
+        if let Some(property) = at(transfer, "/property").as_str() {
+            for key in ["/from", "/to"] {
+                if let Some(binding) = at(transfer, key).as_str()
+                    && let Some(object_type) = binding_types.get(binding).copied()
+                {
+                    record_writer(
+                        field_writers,
+                        format!("{object_type}.{property}"),
+                        action_id,
+                        artifact_id,
+                        "transfer",
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn collect_link_and_row_writers(
+    action: &Value,
+    binding_types: &BTreeMap<&str, &str>,
+    action_id: &str,
+    artifact_id: &str,
+    field_writers: &mut WriterMap,
+) {
+    for lw in array(at(action, "/linkWrites")) {
+        let alias = at(lw, "/alias").as_str().unwrap_or_default();
+        let object_type = at(lw, "/objectType")
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| binding_types.get(alias).copied())
+            .unwrap_or_default();
+        if let Some(link) = at(lw, "/link").as_str()
+            && !object_type.is_empty()
+        {
+            record_writer(
+                field_writers,
+                format!("{object_type}.@link.{link}"),
+                action_id,
+                artifact_id,
+                "link",
+            );
+        }
+    }
+
+    for rows in array(at(action, "/ownedRows")) {
+        let binding = at(rows, "/binding").as_str().unwrap_or_default();
+        let object_type = binding_types.get(binding).copied().unwrap_or_default();
+        let collection = at(rows, "/collection")
+            .as_str()
+            .or_else(|| at(rows, "/childType").as_str())
+            .unwrap_or_default();
+        if !object_type.is_empty() && !collection.is_empty() {
+            record_writer(
+                field_writers,
+                format!("{object_type}.@owned.{collection}"),
+                action_id,
+                artifact_id,
+                "owned_rows",
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use norn_ir::v2::closure::LawPolicy;
+    use norn_ir::v2::core::{
+        Block, CoreProgram, Let, Literal, Op, ReadPath, RulePayloadV3, RuleVersionV3,
+    };
+    use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+    use norn_ir::v2::ty::CoreType;
+    use norn_ir::{
+        ArtifactLifecycle, ArtifactPayload, ArtifactProvenance, PropertyId, ProvenanceSource,
+        ScopeRef, SliceDeclaration,
+    };
+
+    fn const_bool_rule(rule_id: &str, flag: bool) -> Value {
+        let result = ValueId::from_raw(0);
+        let payload = RulePayloadV3 {
+            rule_version: RuleVersionV3::V3,
+            rule_id: rule_id.to_owned(),
+            params: BTreeMap::new(),
+            output: CoreType::Bool,
+            slice: Vec::<SliceDeclaration>::new(),
+            program: CoreProgram {
+                params: IdxVec::new(),
+                tables: IdxVec::new(),
+                body: Block {
+                    lets: vec![Let {
+                        id: result,
+                        ty: CoreType::Bool,
+                        op: Op::Const {
+                            value: Literal::Bool(flag),
+                        },
+                    }],
+                    result,
+                },
+            },
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        };
+        serde_json::to_value(payload).unwrap_or(Value::Null)
+    }
+
+    fn read_bool_rule(rule_id: &str, alias: &str, property: &str) -> Value {
+        let result = ValueId::from_raw(0);
+        let payload = RulePayloadV3 {
+            rule_version: RuleVersionV3::V3,
+            rule_id: rule_id.to_owned(),
+            params: BTreeMap::new(),
+            output: CoreType::Bool,
+            slice: Vec::<SliceDeclaration>::new(),
+            program: CoreProgram {
+                params: IdxVec::new(),
+                tables: IdxVec::new(),
+                body: Block {
+                    lets: vec![Let {
+                        id: result,
+                        ty: CoreType::Bool,
+                        op: Op::Read {
+                            path: ReadPath {
+                                alias: alias.to_owned(),
+                                hops: Vec::new(),
+                                property: PropertyId(property.to_owned()),
+                            },
+                        },
+                    }],
+                    result,
+                },
+            },
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        };
+        serde_json::to_value(payload).unwrap_or(Value::Null)
+    }
+
+    fn envelope(
+        kind: &ArtifactKind,
+        artifact_id: &str,
+        name: &str,
+        payload: Value,
+    ) -> ArtifactEnvelope {
+        let json_payload: norn_ir::JsonValue =
+            serde_json::from_value(payload).unwrap_or(norn_ir::JsonValue::Null);
+        let artifact_payload = ArtifactPayload::from_kind_json(kind, json_payload)
+            .unwrap_or_else(|_| ArtifactPayload::from_kind_object(kind, BTreeMap::new()));
+        ArtifactEnvelope {
+            ir_version: norn_ir::SUPPORTED_IR_VERSION.to_owned(),
+            artifact_id: artifact_id.to_owned(),
+            namespace: "acme".to_owned(),
+            name: name.to_owned(),
+            version: "1.0.0".to_owned(),
+            lifecycle: ArtifactLifecycle::Active,
+            scope: ScopeRef::default(),
+            dependencies: Vec::new(),
+            provenance: ArtifactProvenance {
+                source: ProvenanceSource::AuthoringSdk,
+                source_path: None,
+                actor_id: None,
+                created_at: None,
+            },
+            payload: artifact_payload,
+        }
+    }
+
+    fn action_envelope(action_id: &str, action_body: &Value) -> ArtifactEnvelope {
+        let mut extensions = serde_json::Map::new();
+        extensions.insert("norn.v2/1.0.0".to_owned(), json!({ "action": action_body }));
+        envelope(
+            &ArtifactKind::Action,
+            &format!("acme.{action_id}"),
+            action_id,
+            json!({
+                "actionVersion": "0.1.0",
+                "actionId": action_id,
+                "extensions": extensions,
+            }),
+        )
+    }
+
+    #[test]
+    fn reports_pins_writers_size_and_always_refusing_guard() {
+        let always_true = const_bool_rule("acme.dead.guard", true);
+        let write_rule = const_bool_rule("acme.dead.write", false);
+        let action = action_envelope(
+            "dead_action",
+            &json!({
+                "contract": {
+                    "actionId": "dead_action",
+                    "bindings": [
+                        {"name": "invoice", "objectType": "Invoice", "mode": "pin"},
+                        {"name": "buyer", "objectType": "Party", "mode": "pin"},
+                        {"name": "extra", "objectType": "Warehouse", "mode": "pin"}
+                    ]
+                },
+                "slice": [
+                    {"name": "invoice", "objectType": "Invoice", "key": {"kind": "triggerObject"}, "optional": false},
+                    {"name": "buyer", "objectType": "Party", "key": {"kind": "link", "from": "invoice", "link": "customer"}, "optional": false},
+                    {"name": "extra", "objectType": "Warehouse", "key": {"kind": "triggerObject"}, "optional": false}
+                ],
+                "preconditions": [
+                    {"refusal": "always", "rule": always_true}
+                ],
+                "writes": [
+                    {"binding": "extra", "objectType": "Warehouse", "property": "active", "rule": write_rule}
+                ]
+            }),
+        );
+
+        let report = action_report(&[action], &[]);
+        assert_eq!(report["format"], ACTION_REPORT_FORMAT);
+        assert_eq!(report["summary"]["actionCount"], 1);
+        assert_eq!(report["summary"]["typeOnlyLinkPins"], 1);
+        assert_eq!(report["summary"]["callerPins"], 1);
+        assert_eq!(report["summary"]["untiedPinWarnings"], 1);
+        assert_eq!(report["summary"]["provedImpossibleActions"], 1);
+        assert_eq!(
+            report["actions"][0]["enablement"]["status"],
+            "proved_impossible"
+        );
+        assert_eq!(
+            report["actions"][0]["enablement"]["reasons"],
+            json!(["guard_always_refuses"])
+        );
+        assert_eq!(
+            report["fieldWriters"]["Warehouse.active"][0]["actionId"],
+            "dead_action"
+        );
+        assert!(report["actions"][0]["bytes"].as_u64().unwrap_or(0) > 0);
+    }
+
+    #[test]
+    fn tied_caller_pin_suppresses_untied_warning_and_flags_unknown_keys() {
+        let guard_rule = read_bool_rule("acme.ok.guard", "extra", "ready");
+        let write_rule = const_bool_rule("acme.ok.write", true);
+        let action = action_envelope(
+            "tied_action",
+            &json!({
+                "contract": {
+                    "actionId": "tied_action",
+                    "bindings": [
+                        {"name": "invoice", "objectType": "Invoice", "mode": "pin"},
+                        {"name": "customer", "objectType": "Party", "mode": "pin"},
+                        {"name": "extra", "objectType": "Warehouse", "mode": "pin"}
+                    ]
+                },
+                "slice": [
+                    {"name": "invoice", "objectType": "Invoice", "key": {"kind": "triggerObject"}, "optional": false},
+                    {"name": "customer", "objectType": "Party", "key": {"kind": "link", "from": "invoice", "link": "customer"}, "optional": false},
+                    {"name": "extra", "objectType": "Warehouse", "key": {"kind": "triggerObject"}, "optional": false}
+                ],
+                "preconditions": [
+                    {"refusal": "not_ready", "rule": guard_rule}
+                ],
+                "writes": [
+                    {"binding": "extra", "objectType": "Warehouse", "property": "active", "rule": write_rule}
+                ],
+                "futureEffect": []
+            }),
+        );
+
+        let report = action_report(&[action], &[]);
+        assert_eq!(report["summary"]["linkPins"], 1);
+        assert_eq!(report["summary"]["callerPins"], 1);
+        assert_eq!(report["summary"]["untiedPinWarnings"], 0);
+        assert_eq!(report["summary"]["provedImpossibleActions"], 0);
+        assert_eq!(report["summary"]["unknownEnablementActions"], 1);
+        assert_eq!(report["summary"]["unknownWriterActions"], 1);
+        assert_eq!(
+            report["unknownWriterActions"][0]["unknownKeys"],
+            json!(["futureEffect"])
+        );
+    }
+
+    #[test]
+    fn reports_ungranted_policy_and_wildcard_policy() {
+        let write_rule = const_bool_rule("acme.p.write", true);
+        let allowed = action_envelope(
+            "allowed_action",
+            &json!({
+                "contract": {
+                    "actionId": "allowed_action",
+                    "bindings": [{"name": "doc", "objectType": "Doc", "mode": "pin"}]
+                },
+                "slice": [
+                    {"name": "doc", "objectType": "Doc", "key": {"kind": "triggerObject"}, "optional": false}
+                ],
+                "writes": [
+                    {"binding": "doc", "objectType": "Doc", "property": "flag", "rule": write_rule}
+                ]
+            }),
+        );
+        let orphan = action_envelope(
+            "orphan_action",
+            &json!({
+                "contract": {
+                    "actionId": "orphan_action",
+                    "bindings": [{"name": "doc", "objectType": "Doc", "mode": "pin"}]
+                },
+                "slice": [
+                    {"name": "doc", "objectType": "Doc", "key": {"kind": "triggerObject"}, "optional": false}
+                ]
+            }),
+        );
+        let narrow_policy = envelope(
+            &ArtifactKind::Policy,
+            "acme.access.narrow",
+            "narrow",
+            json!({
+                "accessVersion": "0.1",
+                "roles": [
+                    {"id": "clerk", "actions": ["allowed_action"]}
+                ]
+            }),
+        );
+        let report = action_report(&[allowed.clone(), orphan.clone(), narrow_policy], &[]);
+        assert_eq!(report["summary"]["provedImpossibleActions"], 1);
+        let orphan_entry = report["actions"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|a| a["actionId"] == "orphan_action"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert_eq!(orphan_entry["enablement"]["status"], "proved_impossible");
+        assert_eq!(
+            orphan_entry["enablement"]["reasons"],
+            json!(["no_role_grants_action"])
+        );
+
+        let wildcard_policy = envelope(
+            &ArtifactKind::Policy,
+            "acme.access.wide",
+            "wide",
+            json!({
+                "accessVersion": "0.1",
+                "roles": [
+                    {"id": "admin", "actions": ["*"]}
+                ]
+            }),
+        );
+        let wide_report = action_report(&[allowed, orphan, wildcard_policy], &[]);
+        assert_eq!(wide_report["summary"]["provedImpossibleActions"], 0);
+        assert_eq!(wide_report["summary"]["unknownEnablementActions"], 2);
+    }
+
+    #[test]
+    fn reports_receipt_transfer_link_and_owned_row_writers() {
+        let action = action_envelope(
+            "settle",
+            &json!({
+                "contract": {
+                    "actionId": "settle",
+                    "bindings": [
+                        {"name": "src", "objectType": "Wallet", "mode": "pin"},
+                        {"name": "dst", "objectType": "Wallet", "mode": "pin"},
+                        {"name": "doc", "objectType": "Invoice", "mode": "pin"}
+                    ]
+                },
+                "slice": [
+                    {"name": "src", "objectType": "Wallet", "key": {"kind": "triggerObject"}, "optional": false},
+                    {"name": "dst", "objectType": "Wallet", "key": {"kind": "triggerObject"}, "optional": false},
+                    {"name": "doc", "objectType": "Invoice", "key": {"kind": "triggerObject"}, "optional": false}
+                ],
+                "acceptReceipt": {
+                    "binding": "doc",
+                    "digestProperty": "receipt_sha",
+                    "resultBindings": {"settled_amount": "amount"}
+                },
+                "transfers": [
+                    {"from": "src", "to": "dst", "property": "balance"}
+                ],
+                "linkWrites": [
+                    {"alias": "doc", "link": "wallet"}
+                ],
+                "ownedRows": [
+                    {"binding": "doc", "collection": "lines"}
+                ]
+            }),
+        );
+
+        let report = action_report(&[action], &[]);
+        let writers = &report["fieldWriters"];
+        assert_eq!(
+            writers["Invoice.receipt_sha"][0]["kinds"],
+            json!(["receipt"])
+        );
+        assert_eq!(
+            writers["Invoice.settled_amount"][0]["kinds"],
+            json!(["receipt"])
+        );
+        assert_eq!(writers["Wallet.balance"][0]["kinds"], json!(["transfer"]));
+        assert_eq!(writers["Invoice.@link.wallet"][0]["kinds"], json!(["link"]));
+        assert_eq!(
+            writers["Invoice.@owned.lines"][0]["kinds"],
+            json!(["owned_rows"])
+        );
+    }
+}

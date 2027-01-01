@@ -1,3 +1,5 @@
+mod action_report;
+pub use action_report::{ACTION_REPORT_FORMAT, MAX_DEFINITION_REQUEST_BYTES, action_report};
 mod action_timers;
 mod authority;
 mod confidential_outcome;
