@@ -35,6 +35,7 @@ pub const MAX_CHECKED_OBJECTS: usize = 50_000;
 pub mod codes {
     pub const REFUSED: &str = "defs.refused";
     pub const BUSY: &str = "defs.busy";
+    pub const SET_TOO_LARGE: &str = "defs.set_too_large";
     pub const MIGRATION_REFUSED: &str = "defs.migration_refused";
     pub const LIVE_DATA_VIOLATION: &str = "defs.live_data_violation";
     pub const LIVE_DATA_REFUSED: &str = "defs.live_data_refused";
@@ -182,6 +183,20 @@ pub(crate) fn too_large(limit: usize) -> Refusal {
         format!(
             "the installed definitions, the tables they describe and the record of the change are each at most {size}; nothing was changed"
         ),
+    )
+}
+
+pub(crate) fn set_limit(limit: usize) -> String {
+    let size = crate::refusal::byte_size(limit);
+    format!("the installed definitions together are at most {size}")
+}
+
+pub(crate) fn set_too_large(limit: usize) -> Refusal {
+    Refusal::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        codes::SET_TOO_LARGE,
+        "the definitions would be too large to install",
+        format!("{}; nothing was changed", set_limit(limit)),
     )
 }
 
@@ -971,6 +986,7 @@ fn not_admitted(refusal: KernelRefusal, tenant: &[ArtifactEnvelope]) -> Refusal 
     match refusal {
         KernelRefusal::Refused(findings) => refused(crate::provision::placed(&findings, tenant)),
         KernelRefusal::Invalid(detail) => unservable(detail),
+        KernelRefusal::TooLarge(limit) => set_too_large(limit),
     }
 }
 
@@ -1018,11 +1034,12 @@ fn unserved_object_types(served: &Model, model: &Model) -> Vec<String> {
 #[doc = ""]
 #[doc = " # Errors"]
 #[doc = " The opaque 403; 400 for a body that is not a change or names a reserved"]
-#[doc = " or repeated artifact; 413 over the bound; 422 `defs.refused` with the"]
+#[doc = " or repeated artifact; 413 over the bound, or `defs.set_too_large` when the"]
+#[doc = " installed definitions together would be too large; 422 `defs.refused` with the"]
 #[doc = " checker's findings; 409 `defs.live_data_refused`, `defs.migration_refused`,"]
 #[doc = " or `defs.not_installed`; 503 `defs.busy`, retryable, while another change"]
 #[doc = " of definitions is being checked."]
-#[utoipa::path(post, path = "/v1/cell/definitions:plan", operation_id = "plan_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "What applying the submission would change.", body = DefinitionsPlan), (status = 400, description = "The request was refused as invalid, or names an artifact in a reserved namespace.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: stored objects break the candidate laws (`defs.live_data_refused`), the live data cannot be migrated, or the cell has no definitions.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`defs.busy`, retryable): a change of definitions is still being checked; nothing was changed.", body = Refusal)))]
+#[utoipa::path(post, path = "/v1/cell/definitions:plan", operation_id = "plan_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "What applying the submission would change.", body = DefinitionsPlan), (status = 400, description = "The request was refused as invalid, or names an artifact in a reserved namespace.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: stored objects break the candidate laws (`defs.live_data_refused`), the live data cannot be migrated, or the cell has no definitions.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound, or the installed definitions together would be too large (`defs.set_too_large`).", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`defs.busy`, retryable): a change of definitions is still being checked; nothing was changed.", body = Refusal)))]
 pub(crate) fn plan_definitions<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -1077,7 +1094,7 @@ pub(crate) fn check_change<E: SqlEngine>(
 #[doc = " # Errors"]
 #[doc = " As [`plan_definitions`]; 400 without `expectedVersion`; 409 `defs.stale`"]
 #[doc = " when the active version is no longer the planned one."]
-#[utoipa::path(post, path = "/v1/cell/definitions:apply", operation_id = "apply_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "The definitions were installed, or already are the active set.", body = DefinitionsApplied), (status = 400, description = "The request was refused as invalid: no `expectedVersion`, a reserved or repeated artifact.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: the definitions changed since the plan (`defs.stale`), stored objects break the candidate laws (`defs.live_data_refused`), or the live data cannot be migrated.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`defs.busy`, retryable): a change of definitions is still being checked; nothing was changed.", body = Refusal)))]
+#[utoipa::path(post, path = "/v1/cell/definitions:apply", operation_id = "apply_cell_definitions", params(ScopeQuery), request_body = DefinitionsChangeRequest, responses((status = 200, description = "The definitions were installed, or already are the active set.", body = DefinitionsApplied), (status = 400, description = "The request was refused as invalid: no `expectedVersion`, a reserved or repeated artifact.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 409, description = "The request was refused: the definitions changed since the plan (`defs.stale`), stored objects break the candidate laws (`defs.live_data_refused`), or the live data cannot be migrated.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound, or the installed definitions together would be too large (`defs.set_too_large`).", body = Refusal), (status = 422, description = "The request was refused (`defs.refused`): the definitions are not admissible over the active set.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`defs.busy`, retryable): a change of definitions is still being checked; nothing was changed.", body = Refusal)))]
 pub(crate) fn apply_definitions<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,

@@ -121,6 +121,12 @@ export const HEAVY_TEST_SLICE_SPECS: readonly HeavyTestSliceSpec[] = [
     estTotalSec: 2000,
   },
   {
+    id: "norn-api runtime::set_limit::a_store_above_the_limit_opens_starts_and_can_shrink",
+    slices: 2,
+    totalCases: DEFAULT_HEAVY_CASES,
+    estTotalSec: 1915,
+  },
+  {
     id: "norn-cli::bin/norn authoring::base_packs::tests::foundation_shorthand_and_manifest_flag_load_standard_packs",
     slices: 2,
     totalCases: DEFAULT_HEAVY_CASES,
@@ -179,6 +185,7 @@ export const ESTIMATED_TEST_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "norn-api::suites optional_links::sources::a_marking_declared_later_behind_an_empty_link_counts": 251.55,
   "norn-api actions::timers::tests::laws::held_timers_try_one_at_a_time_and_share_the_host_with_allowed_ones": 248.33,
   "norn-cli::bin/norn authoring::tests::typed_local_cancellation_vs_external_settlement_admission": 243.17,
+  "norn-api runtime::set_limit::a_change_is_accepted_when_the_set_fits_or_does_not_grow": 236.84,
   "norn-api routes::tests::any_substituted_revised_duplicated_or_missing_base_artifact_refuses": 235.83,
   "norn-tests-runtime::suites marked_places::the_publish_check_reads_a_marking_the_same_wherever_it_is_stated": 234.6,
   "norn-cell suites::restore::a_restore_stops_at_the_first_link_change_that_used_marked_data": 233.66,

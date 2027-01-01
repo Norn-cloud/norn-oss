@@ -13,7 +13,7 @@ const tagged = (tag: string) => Arbitrary.map(between(100_000_000, 999_999_999),
 const word = tagged("w")
 const law = <A>(name: string, inputs: Arbitrary.Arbitrary<A>, check: (value: A) => void | Promise<void>, runs = 100) =>
   checkProperty(name, inputs, value => Effect.promise(async () => check(value)), { runs, seed: name })
-const named = ["defs.live_data_refused", "defs.migration_refused", "defs.stale", "defs.busy"]
+const named = ["defs.live_data_refused", "defs.migration_refused", "defs.stale", "defs.busy", "defs.set_too_large"]
 const preview = (snapshot: string, version: number): Preview => ({ digest: snapshot, groups: [], details: [], binding: snapshot, impactContext: snapshot, artifacts: "[]",
   plan: { baseVersion: version, nextVersion: version + 1, unchanged: false, added: [], changed: [], newObjectTypes: [], receiptSha256: snapshot, impactSnapshot: snapshot, diagnostics: [] } })
 
@@ -112,17 +112,18 @@ test("a refused definition change says why and only a busy cell keeps the review
       assert.equal(previews.get(actor), replaced ? newer : answer === "same" || answer === "defs.busy" ? held : undefined)
       assert.equal(previews.get(other + "x"), untouched)
     }, 300),
-  law("a failed publication keeps the review and names the reason only for a busy cell",
+  law("a failed publication keeps the review and names the reason only for a busy cell or too large definitions",
     Arbitrary.all({ actor: word, snapshot: word, version: between(1, 1000), code: literals([...named, "offline"]) }),
     ({ actor, snapshot, version, code }) => {
       const held = preview(snapshot, version), untouched = preview(snapshot, version)
       const previews = new Map([[actor, held], [actor + "x", untouched]])
       const error = code === "offline" ? Error(snapshot) : cellRefusal({ code }, true)
       const failure = publicationFailure(previews, actor, error), busy = code === "defs.busy"
+      const named = busy || code === "defs.set_too_large"
       assert.equal(previews.get(actor), busy ? held : undefined)
       assert.equal(previews.get(actor + "x"), untouched)
-      assert.equal(failure === error, busy)
-      assert(busy || !failure.message.includes(error.message))
+      assert.equal(failure === error, named)
+      assert(named || !failure.message.includes(error.message))
       assert.match(failure.message, /draft is (?:saved|still available)/)
     }),
 ])), 30_000 + raisedCases * 1000)
