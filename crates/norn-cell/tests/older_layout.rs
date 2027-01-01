@@ -48,8 +48,10 @@ fn text(value: Option<&SqlValue>) -> Outcome<&str> {
 fn answers(desk: &mut Desk) -> Outcome<Vec<String>> {
     let store = desk.store()?;
     let reader = store.read();
+    let mut dump = reader.dump()?;
+    assert!(dump.remove("_norn_saved_row").is_some());
     let mut told = vec![
-        format!("{:?}", reader.dump()?),
+        format!("{dump:?}"),
         format!("{:?}", store.verified_head()?),
         format!("{:?}", reader.receipts()?),
     ];
@@ -64,8 +66,15 @@ fn answers(desk: &mut Desk) -> Outcome<Vec<String>> {
         let receipt = reader.receipt_for_fact_version(world, object_type, id, version)?;
         told.push(format!("{row:?} {saved:?} {receipt:?}"));
     }
-    let rows = r#"SELECT "subject", "version", "commit_seq", "place", "hash" FROM "_norn_saved_row" ORDER BY "row""#;
-    told.push(format!("{:?}", store.conn.query(rows, &[])?));
+    let rows = r#"SELECT "rest", * FROM "_norn_saved_row" ORDER BY "row""#;
+    for mut row in store.conn.query(rows, &[])? {
+        let rest = match row.first().ok_or("a row")? {
+            SqlValue::Null => None,
+            rest => Some(decode_payload(&store.conn, rest)?),
+        };
+        assert!(row.pop().is_some());
+        told.push(format!("{:?} {rest:?}", row.get(1..)));
+    }
     Ok(told)
 }
 
