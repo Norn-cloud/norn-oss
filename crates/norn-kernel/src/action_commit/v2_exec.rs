@@ -707,9 +707,15 @@ where
     let links = shape(raw, &bound, policy)?;
     let flow = (&action_writes, &links);
     let link_sources = admitted_clauses.link_sources();
+    let row_owners = owned::parents(raw);
     let governed: Vec<_> = bound
         .iter()
-        .filter(|row| writes_fact(row) || BTreeSet::contains(&link_sources, row.name.as_str()))
+        .filter(|row| {
+            let name = row.name.as_str();
+            writes_fact(row)
+                || BTreeSet::contains(&link_sources, name)
+                || BTreeSet::contains(&row_owners, name)
+        })
         .collect();
     let (governing, framed, mut compared) = produced.governing_paths(catalog, &governed, flow)?;
     let mut snapshot = Snapshot::default();
@@ -867,8 +873,14 @@ where
         .collect();
     for path in governing.iter().chain(&owned.through) {
         let from = started.get(path.alias.as_str());
-        let reached = from.and_then(|from| policy.stages(from, &path.hops));
-        gate.consults(reached.iter().flatten().flatten())?;
+        let Some((label, types)) = from.and_then(|from| policy.reachable(labels, from, path))
+        else {
+            continue;
+        };
+        gate.consults(&types)?;
+        let guard = ValueId::from_raw(0);
+        let read = ImplicitRead { guard, label };
+        summaries.main.implicit_reads.push(read);
     }
     let far = policy.far_laws_touched(labels, &touched);
     for (label, types) in listed.into_iter().chain(far) {

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{HostStore, SqliteCell};
+use norn_cell::{FactWriteRow, HostStore, LinkChange, SqliteCell};
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
 use norn_kernel::action_commit::v2_exec::V2Policy;
@@ -124,6 +124,14 @@ fn saving(note: i64, with_crates: bool) -> TestResult<Value> {
 }
 
 fn stocked(definitions: &[Value], held: bool) -> TestResult<Cell> {
+    stocked_with(definitions, held, (Vec::new(), Vec::new()))
+}
+
+fn stocked_with(
+    definitions: &[Value],
+    held: bool,
+    (more, led): (Vec<FactWriteRow>, Vec<LinkChange>),
+) -> TestResult<Cell> {
     let (model, install) = installing(definitions, 1)?;
     let mut store = HostStore::open_in_memory(model.clone())?;
     store.bind("scope", SCOPE)?;
@@ -139,6 +147,8 @@ fn stocked(definitions: &[Value], held: bool) -> TestResult<Cell> {
         links.push(add_link(BIN, "crates", "bin", "crate"));
         links.push(add_link(CRATE, "bin", "crate", "bin"));
     }
+    writes.extend(more);
+    links.extend(led);
     store.commit(&writes_links_batch(SCOPE, 2, writes, links))?;
     let mut cell = SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
     cell.advance_to(LogicalTime::from_millis(NOW_MS));
@@ -600,6 +610,95 @@ fn an_action_that_needs_read_grants_needs_them_for_the_laws_it_touches() -> Test
         } else {
             let told: Vec<_> = answers.iter().map(Result::is_ok).collect();
             assert_eq!(told, [true, false, true], "{unread:?} {answers:?}");
+        }
+        Ok(())
+    })
+}
+
+const SAFE: &str = "stock.Safe";
+
+fn with_items(owner: &str, hidden: bool) -> Vec<Value> {
+    let mut definitions = definitions(BIN);
+    for entity in &mut definitions {
+        let name = entity["payload"]["objectType"]["name"].clone();
+        if name != CRATE && name != BIN {
+            continue;
+        }
+        if let Some(links) = entity["payload"]["objectType"]["links"].as_array_mut() {
+            links.push(json!({"id": "item", "target": PLACE,
+                "cardinality": {"from": "many", "to": "one"}}));
+        }
+        let laws = if name == owner {
+            json!([same_note(owner, &["item"])])
+        } else {
+            json!([])
+        };
+        entity["payload"]["extensions"] = json!({(V2_EXTENSION_SLOT): {"laws": laws}});
+    }
+    let marks = if hidden {
+        json!([RESTRICTED])
+    } else {
+        json!([])
+    };
+    let mut added = documents(vec![
+        object(&json!({"name": SAFE, "extends": PLACE, "properties": [], "markings": marks})),
+        json!({"entityVersion": "2.0", "markings": [{"id": RESTRICTED, "label": "Restricted",
+            "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}}]}),
+    ]);
+    for (at, entity) in added.iter_mut().enumerate() {
+        entity["artifactId"] = json!(format!("stock.more-{at}.entity"));
+        entity["name"] = json!(format!("more-{at}"));
+    }
+    definitions.extend(added);
+    definitions
+}
+
+#[test]
+fn replaced_rows_do_not_tell_what_a_law_reaches_from_them_or_their_owner() -> TestResult {
+    let limits = [(false, None), (true, None), (false, Some(SAFE))];
+    let domain = [CRATE, BIN]
+        .into_iter()
+        .flat_map(|owner| limits.map(|(hidden, unread)| (owner, hidden, unread)));
+    check_oracle(domain, |(owner, hidden, unread)| {
+        let definitions = with_items(owner, hidden);
+        let policy = policy_of(&definitions)?;
+        let mut action = saving(1, true)?;
+        action["sliceReadPolicy"] = json!("explicit_grant");
+        let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
+        stated["writes"] = json!([]);
+        stated["contract"]["bindings"][0]["mode"] = json!("pin");
+        let given = json!({"ids": {"bin": "bin"},
+            "input": {"qty": 1, "crates": [{"note": 1}]}});
+        let caller = Allow {
+            policy: &policy,
+            unread,
+        };
+        let mut answers = Vec::new();
+        for item in [
+            None,
+            Some((PLACE, 1_i64)),
+            Some((PLACE, 2)),
+            Some((SAFE, 1)),
+            Some((SAFE, 2)),
+        ] {
+            let mut more = (Vec::new(), Vec::new());
+            if let Some((kind, note)) = item {
+                let values = BTreeMap::from([("note".to_owned(), RuntimeValue::from(note))]);
+                more.0.push(put_row(kind, "item", values));
+                let holder = if owner == BIN { "bin" } else { "crate" };
+                more.1.push(add_link(owner, "item", holder, "item"));
+            }
+            let mut cell = stocked_with(&definitions, true, more)?;
+            answers.push(commit_as(&mut cell, &caller, &action, &given)?);
+        }
+        let case = format!("{owner} {hidden} {unread:?} {answers:?}");
+        if hidden || unread.is_some() {
+            answers.dedup();
+            assert_eq!(answers.len(), 1, "{case}");
+            assert!(answers.iter().all(Result::is_err), "{case}");
+        } else {
+            let told: Vec<_> = answers.iter().skip(1).map(Result::is_ok).collect();
+            assert_eq!(told, [true, false, true, false], "{case}");
         }
         Ok(())
     })

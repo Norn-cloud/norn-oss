@@ -335,6 +335,11 @@ pub(crate) fn written(action: &Value) -> BTreeSet<(&str, &str)> {
     let sources: BTreeSet<_> = array(at(action, "/linkWrites"))
         .iter()
         .filter_map(|write| at(write, "/alias").as_str())
+        .chain(
+            array(at(action, "/ownedRows"))
+                .iter()
+                .filter_map(|rows| at(rows, "/binding").as_str()),
+        )
         .collect();
     let bindings = array(at(action, "/contract/bindings"))
         .iter()

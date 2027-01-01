@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::codes::LAW_NOT_APPLIED;
 use super::law_flow::{TypesByKind, linked_reads};
-use super::{EXT, SLOT, Site, array, at, payload_json, trigger};
+use super::{EXT, SLOT, Site, array, at, laws, payload_json, trigger};
 use crate::Diagnostic;
 use crate::inherited_rules::RuleContracts;
 
@@ -236,13 +236,12 @@ fn unattached(artifact: &ArtifactEnvelope, payload: &Value) -> Vec<StandingLaw> 
     found
 }
 
-fn through_links(payload: &Value) -> impl Iterator<Item = (usize, &Value, CoreProgram)> {
-    let laws = array(at(at(payload, EXT), "/laws"));
-    laws.iter().enumerate().filter_map(|(index, law)| {
-        let program = serde_json::from_value::<CoreProgram>(at(law, "/program").clone()).ok()?;
+fn through_links(payload: &Value) -> impl Iterator<Item = (String, Value, CoreProgram)> {
+    laws(payload).into_iter().filter_map(|(pointer, law)| {
+        let program = serde_json::from_value::<CoreProgram>(at(&law, "/program").clone()).ok()?;
         let mut paths = program.read_paths().into_iter();
-        let linked = paths.any(|path| !path.hops.is_empty()) && !trigger(law).is_empty();
-        linked.then_some((index, law, program))
+        let linked = paths.any(|path| !path.hops.is_empty()) && !trigger(&law).is_empty();
+        linked.then_some((pointer, law, program))
     })
 }
 
@@ -255,12 +254,12 @@ fn leading_nowhere(
         return Vec::new();
     };
     through_links(payload)
-        .filter_map(|(index, law, program)| {
+        .filter_map(|(pointer, law, program)| {
             let held = without_link(&program, owner, known)?;
             Some(StandingLaw {
                 artifact_id: artifact.artifact_id.clone(),
-                law_id: at(law, "/ruleId").as_str().unwrap_or_default().to_owned(),
-                pointer: format!("{SLOT}/laws/{index}"),
+                law_id: at(&law, "/ruleId").as_str().unwrap_or_default().to_owned(),
+                pointer,
                 reach: LawReach::Nowhere(format!(
                     "it reads through a link that {held} doesn't lead on"
                 )),

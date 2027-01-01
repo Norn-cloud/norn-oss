@@ -167,6 +167,26 @@ impl super::V2Policy {
         reads.any(|read| self.can_be(held).any(|held| read.reaches(held)))
     }
 
+    pub(in crate::action_commit::v2_exec) fn reachable(
+        &self,
+        labels: &LabelCatalog,
+        from: &ObjectTypeName,
+        path: &ReadPath,
+    ) -> Option<(LabelExpr, BTreeSet<ObjectTypeName>)> {
+        let stages = self.stages(from, &path.hops)?;
+        let field = path.property.as_str();
+        let ends = stages.last()?.iter();
+        let ends = ends.map(|held| self.label(labels, held, field));
+        let passed = stages.iter().flatten();
+        let passed = passed.map(|held| self.object_label(labels, held));
+        let parts = ends
+            .chain(passed)
+            .map(|label| LabelExpr::Static { label })
+            .collect();
+        let types = stages.iter().flatten().cloned().collect();
+        Some((LabelExpr::Join { parts }, types))
+    }
+
     pub(in crate::action_commit::v2_exec) fn far_laws_touched(
         &self,
         labels: &LabelCatalog,

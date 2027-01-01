@@ -71,6 +71,16 @@ struct Decl {
     input: String,
 }
 
+pub(super) fn parents(raw: &JsonValue) -> BTreeSet<&str> {
+    let declared = raw
+        .pointer("/action/ownedRows")
+        .and_then(JsonValue::as_array);
+    let declared = declared.into_iter().flatten();
+    declared
+        .filter_map(|rows| rows.get("binding")?.as_str())
+        .collect()
+}
+
 pub(super) struct Owned {
     pub(super) rows: Vec<Bound>,
     replaced: Vec<ObjectTypeName>,

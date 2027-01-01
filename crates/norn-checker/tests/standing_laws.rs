@@ -497,8 +497,8 @@ fn a_law_no_saved_record_starts_is_refused() {
 
 #[test]
 fn a_law_on_a_type_reads_only_through_links_the_type_has() {
-    norn_testkit::finite::check_property(0_usize..4, |at| {
-        let (spelled, on_parent) = (at & 1 != 0, at & 2 != 0);
+    norn_testkit::finite::check_property(0_usize..8, |at| {
+        let (spelled, on_parent, as_rule) = (at & 1 != 0, at & 2 != 0, at & 4 != 0);
         let link = if spelled { "item" } else { "itme" };
         let law = json!({
             "ruleId": "sample.law", "ruleVersion": "3", "params": {}, "output": {"kind": "bool"},
@@ -523,6 +523,13 @@ fn a_law_on_a_type_reads_only_through_links_the_type_has() {
             });
             envelope(id, "entity", &payload)
         };
+        let rule = json!({"id": "sample.law", "message": "the item is not open",
+            "classification": "integrity", "rule": law});
+        let (rules, laws) = if as_rule {
+            (json!([rule]), json!([]))
+        } else {
+            (json!([]), json!([law]))
+        };
         let held = [
             entity(
                 "sample.item",
@@ -536,8 +543,9 @@ fn a_law_on_a_type_reads_only_through_links_the_type_has() {
             ),
             entity(
                 "sample.part",
-                json!({"name": PART, "extends": "sample.Base", "properties": [], "links": own}),
-                json!({(EXTENSION_KEY): {"laws": [law]}}),
+                json!({"name": PART, "extends": "sample.Base", "properties": [], "links": own,
+                    "invariants": rules}),
+                json!({(EXTENSION_KEY): {"laws": laws}}),
             ),
         ];
         assert_eq!(refused(&held, &[]).is_empty(), spelled, "{at}");

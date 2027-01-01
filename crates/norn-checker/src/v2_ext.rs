@@ -1434,6 +1434,22 @@ impl World {
         core: &CoreProgram,
         aliases: &BTreeMap<String, String>,
     ) -> BTreeMap<ReadPath, LabelSet> {
+        self.labels_of(core, |path| self.read(aliases, path))
+    }
+
+    fn law_schema(
+        &self,
+        core: &CoreProgram,
+        aliases: &BTreeMap<String, String>,
+    ) -> BTreeMap<ReadPath, LabelSet> {
+        self.labels_of(core, |path| self.law_read(aliases, path))
+    }
+
+    fn labels_of(
+        &self,
+        core: &CoreProgram,
+        read: impl Fn(&ReadPath) -> Option<LabelSet>,
+    ) -> BTreeMap<ReadPath, LabelSet> {
         let mut paths = BTreeSet::new();
         core.each_op(&mut |op| {
             if let Op::Read { path } | Op::Exists { path } = op {
@@ -1443,9 +1459,7 @@ impl World {
         paths
             .into_iter()
             .map(|path| {
-                let label = self
-                    .read(aliases, &path)
-                    .unwrap_or_else(|| self.every.clone());
+                let label = read(&path).unwrap_or_else(|| self.every.clone());
                 (path, label)
             })
             .collect()

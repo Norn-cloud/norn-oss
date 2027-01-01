@@ -136,6 +136,62 @@ fn a_weighted_goal_names_no_law_over_data_its_access_reveals_to_nobody() -> Test
 }
 
 #[test]
+fn a_weighted_goal_counts_the_markings_of_every_type_its_law_can_reach() -> Test {
+    let choices = [false, true];
+    let domain = choices
+        .into_iter()
+        .flat_map(|marked| choices.map(|revealed| (marked, revealed)));
+    norn_testkit::finite::check_oracle(domain, |(marked, revealed)| {
+        let mut doc = declared()?;
+        let path = format!("{TRIP}/laws/0/program/body/lets/0/op/path");
+        *doc.pointer_mut(&path).ok_or("path")? =
+            json!({"alias": "trip", "hops": ["place"], "property": "floor"});
+        doc.pointer_mut("/1/payload/objectType")
+            .and_then(Value::as_object_mut)
+            .ok_or("type")?
+            .insert(
+                "links".to_owned(),
+                json!([{"id": "place", "target": "ops.Place",
+                    "cardinality": {"from": "many", "to": "one"}}]),
+            );
+        let floor = json!([{"id": "floor", "type": {"kind": "integer"}}]);
+        let marks = if marked {
+            json!(["ops.private"])
+        } else {
+            json!([])
+        };
+        let places = [
+            json!({"name": "ops.Place", "properties": floor}),
+            json!({"name": "ops.Vault", "extends": "ops.Place", "properties": [],
+                "markings": marks}),
+        ];
+        for (at, object) in places.into_iter().enumerate() {
+            let mut held = declared()?[0].clone();
+            held["artifactId"] = json!(format!("ops.place-{at}.entity"));
+            held["name"] = json!(format!("place-{at}"));
+            held["payload"] = json!({"entityVersion": "2.0", "objectType": object});
+            doc.as_array_mut().ok_or("set")?.push(held);
+        }
+        if !revealed {
+            doc.pointer_mut("/2/payload/rules")
+                .and_then(Value::as_array_mut)
+                .ok_or("rules")?
+                .retain(|rule| rule["ruleId"] != "reveal_clerk");
+        }
+        let found = codes(doc)?;
+        let refused = found
+            .iter()
+            .any(|(code, message)| code == "v2.ifc.flow" && message.contains("law ops.some_stops"));
+        assert_eq!(
+            refused,
+            marked && !revealed,
+            "{marked} {revealed} {found:?}"
+        );
+        Ok(())
+    })
+}
+
+#[test]
 fn live_weights_stay_inside_their_bounds_and_score_exactly() -> Test {
     let raw = declared()?.pointer(GOAL).ok_or("no goal")?.clone();
     let goal: GoalIr = serde_json::from_value(raw)?;

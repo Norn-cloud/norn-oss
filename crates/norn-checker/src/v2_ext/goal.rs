@@ -159,7 +159,7 @@ impl Context<'_, '_> {
             .get(&goal.access)
             .map_or_default(|grants| world.revealed(grants));
         let label = world
-            .schema(&law.payload.program, &law.slice_aliases)
+            .law_schema(&law.payload.program, &law.slice_aliases)
             .into_values()
             .fold(
                 world.row(on).unwrap_or_else(|_| world.every.clone()),
