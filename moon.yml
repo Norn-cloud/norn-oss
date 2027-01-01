@@ -137,7 +137,7 @@ tasks:
       - "~:refresh"
       - "authoring:install"
   admission-doctests:
-    command: "cargo test --locked --doc -p norn-authz -p norn-api -p norn-cell"
+    command: "bun scripts/ci/task-env.ts doc-tests cargo test --locked --doc -p norn-authz -p norn-api -p norn-cell"
     inputs:
       - "/crates/norn-cell/src/store/checked.rs"
       - "/crates/norn-cell/Cargo.toml"
@@ -165,7 +165,7 @@ tasks:
       fi
       scope_args=$(bun scripts/ci/affected.ts cargo-args)
       mapfile -t scope <<< "$scope_args"
-      cargo test --locked "${scope[@]}" --doc
+      bun scripts/ci/task-env.ts doc-tests cargo test --locked "${scope[@]}" --doc
     env:
       CARGO_TARGET_DIR: "target/ci-doc"
       CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
