@@ -29,6 +29,7 @@ const PLACE: &str = "stock.Place";
 const BIN: &str = "stock.Bin";
 const CRATE: &str = "stock.Crate";
 const BOX: &str = "stock.Box";
+const TRAY: &str = "stock.Tray";
 const RESTRICTED: &str = "stock.restricted";
 const SCOPE: &str = "org_demo/dev";
 const NOW_MS: u64 = 10_000;
@@ -59,7 +60,18 @@ enum Step {
 enum Stored {
     OnMember,
     Restated,
+    OnTwoTypes,
     OnOwner,
+}
+
+impl Stored {
+    fn kind(self, key: &str) -> &'static str {
+        if self == Self::OnTwoTypes && key == "c1" {
+            TRAY
+        } else {
+            CRATE
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,7 +257,9 @@ impl Stock {
         let links: Vec<LinkChange> = crates
             .iter()
             .map(|(key, (bin, _))| match stored {
-                Stored::OnMember | Stored::Restated => add_link(CRATE, "bin", key, *bin),
+                Stored::OnMember | Stored::Restated | Stored::OnTwoTypes => {
+                    add_link(stored.kind(key), "bin", key, *bin)
+                }
                 Stored::OnOwner => add_link(BIN, "crates", *bin, key),
             })
             .collect();
@@ -254,7 +268,7 @@ impl Stock {
                 ("note".to_owned(), RuntimeValue::from(held.note)),
                 ("held".to_owned(), status(held.open).into()),
             ]);
-            put_row(CRATE, key, values)
+            put_row(stored.kind(key), key, values)
         });
         store.commit(&writes_links_batch(
             SCOPE,
@@ -276,10 +290,15 @@ impl Stock {
             totals.insert(bin, note(&held.values).ok_or("no total")?);
         }
         for key in ["c0", "c1", "n0", "n1"] {
-            let Some(held) = reader.object("main", CRATE, key)? else {
+            let mut found = None;
+            for kind in [CRATE, TRAY] {
+                let held = reader.object("main", kind, key)?;
+                found = found.or(held.map(|held| (kind, held)));
+            }
+            let Some((kind, held)) = found else {
                 continue;
             };
-            let edges = reader.links_touching("main", CRATE, key)?;
+            let edges = reader.links_touching("main", kind, key)?;
             let bin = edges.iter().find_map(|edge| match edge.link.as_str() {
                 "bin" => Some(edge.target.as_str()),
                 "crates" => Some(edge.source.as_str()),
@@ -306,8 +325,13 @@ fn definitions(hidden: bool, stored: Stored) -> Vec<Value> {
     let named = json!({"id": "bin", "target": BIN, "inverse": "crates", "cardinality": up});
     let down = json!({"id": "crates", "target": CRATE,
         "cardinality": {"from": "many", "to": "many"}});
+    let trays = if stored == Stored::OnTwoTypes {
+        json!([named])
+    } else {
+        json!([])
+    };
     let (boxes, crates, bins) = match stored {
-        Stored::OnMember => (json!([]), json!([named]), json!([])),
+        Stored::OnMember | Stored::OnTwoTypes => (json!([]), json!([named]), json!([])),
         Stored::Restated => (json!([plain]), json!([named]), json!([])),
         Stored::OnOwner => (json!([]), json!([]), json!([down])),
     };
@@ -319,6 +343,9 @@ fn definitions(hidden: bool, stored: Stored) -> Vec<Value> {
             "properties": [{"id": "note", "type": whole, "markings": marks},
                 {"id": "held", "type": {"kind": "text"}}],
             "links": crates})),
+        object(&json!({"name": TRAY,
+            "properties": [{"id": "note", "type": whole}, {"id": "held", "type": {"kind": "text"}}],
+            "links": trays})),
         json!({"entityVersion": "2.0", "markings": [{"id": RESTRICTED, "label": "Restricted",
             "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}}]}),
     ])
@@ -504,7 +531,12 @@ fn cases() -> impl Iterator<Item = (Sum, &'static str, i64, &'static [Held], Ste
 
 #[test]
 fn a_save_keeps_the_law_over_every_list_it_changes() -> TestResult {
-    let stored = [Stored::OnMember, Stored::Restated, Stored::OnOwner];
+    let stored = [
+        Stored::OnMember,
+        Stored::Restated,
+        Stored::OnTwoTypes,
+        Stored::OnOwner,
+    ];
     let every = stored.map(|stored| (stored, definitions(false, stored)));
     let domain = every.iter().flat_map(|(stored, definitions)| {
         let changes_lists =

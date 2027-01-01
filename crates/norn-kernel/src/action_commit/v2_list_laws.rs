@@ -17,12 +17,11 @@ use crate::limits::{MAX_LIST_EDGES, MAX_LIST_KEY_BYTES};
 
 type Owners<'p> = BTreeMap<(CanonicalKey, usize), (FactKey, &'p ListLaw)>;
 type Held<'p> = (usize, &'p ObjectTypeName, &'p ListLaw);
-type Members = BTreeMap<CanonicalKey, (FactKey, Option<LinkKey>)>;
+type Members = BTreeMap<CanonicalKey, FactKey>;
 pub(in crate::action_commit::v2_exec) type Judged = (Vec<WriteLaw>, Vec<LinkReadExpectation>);
 
 struct Changed {
     key: FactKey,
-    object_type: ObjectTypeName,
     before: Option<JsonObject>,
     after: Option<JsonObject>,
 }
@@ -43,7 +42,7 @@ pub(in crate::action_commit::v2_exec) struct Lists<'p, X> {
 
 impl<X> Lists<'_, X> {
     pub(in crate::action_commit::v2_exec) const fn is_empty(&self) -> bool {
-        self.counted.is_empty() && self.refused.is_none()
+        self.counted.is_empty() && self.edges.is_empty() && self.refused.is_none()
     }
 
     fn refuse(&mut self, refused: Refused<X>) {
@@ -167,6 +166,10 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         Ok(known.unwrap_or_else(|| key.object_type.clone()))
     }
 
+    fn exact(&self, key: &FactKey) -> Result<FactKey, Refused<H::Error>> {
+        Ok(FactKey::new(self.concrete(key)?, key.key.clone()))
+    }
+
     fn changes(&self, deleted: &BTreeSet<FactKey>) -> Result<Vec<Changed>, Refused<H::Error>> {
         let written = self.pending.iter();
         let written = written
@@ -180,9 +183,8 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                 .load(key)
                 .map_err(super::super::super::host_failure)?;
             out.push(Changed {
-                object_type: self.concrete(key)?,
+                key: self.exact(key)?,
                 before: before.values,
-                key: key.clone(),
                 after,
             });
         }
@@ -232,10 +234,10 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         let mut found: Vec<(FactKey, Held<'p>)> = Vec::new();
         for change in changes {
             for (at, owner, law) in policy.laws_on_lists() {
-                if change.object_type == *owner && differs(change, &law.owner_fields) {
+                if change.key.object_type == *owner && differs(change, &law.owner_fields) {
                     found.push((change.key.clone(), (at, owner, law)));
                 }
-                let member = |held: &&Relation| held.members.contains(&change.object_type);
+                let member = |held: &&Relation| held.members.contains(&change.key.object_type);
                 if change.before.is_none() || !differs(change, &law.member_fields) {
                     continue;
                 }
@@ -264,7 +266,10 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                         HeldBy::Member => (&write.key.target, &write.key.source),
                         HeldBy::Owner => (&write.key.source, &write.key.target),
                     };
-                    if relation.members.contains(&self.concrete(member)?) {
+                    if relation
+                        .members
+                        .contains(&self.concrete(&turn.named(member))?)
+                    {
                         found.push((end.clone(), (at, owner, law)));
                     }
                 }
@@ -272,7 +277,8 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         }
         let mut out = Owners::new();
         for (key, (at, owner, law)) in found {
-            if !turn.deletes(&key) && self.concrete(&key)? == *owner {
+            let key = self.exact(&turn.named(&key))?;
+            if !turn.deletes(&key) && key.object_type == *owner {
                 let id = (turn.model.canonical_key(&key), at);
                 out.entry(id).or_insert_with(|| (turn.named(&key), law));
             }
@@ -306,19 +312,19 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                 .collect();
             for edge in &edges {
                 let (_, member) = ends(&edge.key);
+                let member = self.exact(&turn.named(&member))?;
                 if changed.get(&turn.model.canonical_link(&edge.key)) != Some(&false)
-                    && relation.members.contains(&self.concrete(&member)?)
+                    && relation.members.contains(&member.object_type)
                 {
-                    found.insert(canonical(&member), (member, Some(edge.key.clone())));
+                    found.insert(canonical(&member), member);
                 }
             }
             for (key, _) in changed.iter().filter(|(_, added)| **added) {
                 let (end, member) = ends(key);
-                let listed = relation
-                    .members
-                    .contains(&self.concrete(&turn.named(&member))?);
+                let member = self.exact(&turn.named(&member))?;
+                let listed = relation.members.contains(&member.object_type);
                 if canonical(&end) == canonical(owner) && listed {
-                    found.entry(canonical(&member)).or_insert((member, None));
+                    found.entry(canonical(&member)).or_insert(member);
                 }
             }
             lists.edges.push((owner.clone(), relation.clone(), edges));
@@ -331,7 +337,6 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         &self,
         (alias, key): (&str, &FactKey),
         fields: &BTreeSet<String>,
-        edge: Option<LinkKey>,
         (snapshot, summary): (&mut Snapshot, &mut IfcSummary),
     ) -> Result<Option<JsonObject>, Refused<H::Error>> {
         let state = self
@@ -349,9 +354,6 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
             snapshot
                 .0
                 .extend(paths.iter().map(|path| (path.clone(), held.clone())));
-        }
-        if let Some(edge) = edge {
-            snapshot.1.insert(field(alias, ""), vec![edge]);
         }
         summary
             .implicit_reads
@@ -395,7 +397,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
             }
             let alias = format!("$list.{at}");
             let sink = (&mut *snapshot, &mut *summary);
-            let held = self.record_read((&alias, &owner), &law.owner_fields, None, sink)?;
+            let held = self.record_read((&alias, &owner), &law.owner_fields, sink)?;
             if held.is_none() {
                 lists.refuse(unwired(&format!(
                     "{} is about a record that doesn't exist",
@@ -409,11 +411,11 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
             }
             let any = !members.is_empty();
             let mut records = Ok(Vec::new());
-            for (index, (member, edge)) in members.into_values().enumerate() {
+            for (index, member) in members.into_values().enumerate() {
                 let member = turn.named(&member);
                 let alias = format!("{alias}.{index}");
                 let sink = (&mut *snapshot, &mut *summary);
-                let values = self.record_read((&alias, &member), &law.member_fields, edge, sink)?;
+                let values = self.record_read((&alias, &member), &law.member_fields, sink)?;
                 if let Some(values) = values {
                     if let Ok(records) = &mut records
                         && kept(law, &values)
@@ -432,6 +434,18 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                 law,
                 any,
                 records,
+            });
+        }
+        for (at, (_, _, edges)) in lists.edges.iter().enumerate() {
+            if edges.is_empty() {
+                continue;
+            }
+            let path = field(&format!("$edges.{at}"), "");
+            let keys = edges.iter().map(|edge| edge.key.clone()).collect();
+            snapshot.1.insert(path.clone(), keys);
+            summary.implicit_reads.push(ImplicitRead {
+                guard: ValueId::from_raw(0),
+                label: occurrences(&path, Vec::new(), &snapshot.0, &snapshot.1, &snapshot.2),
             });
         }
         Ok(lists)

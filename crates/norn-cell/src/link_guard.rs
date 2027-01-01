@@ -356,6 +356,9 @@ pub(crate) fn link_sources<S: SqlEngine>(
         ),
         params![MAIN_WORLD, target.key, fetch, table.table],
     )?;
+    if rows.len() > max_sources {
+        return Ok(None);
+    }
     for values in rows {
         let row = SqlRow(values);
         let key: String = row.get(0)?;
@@ -364,7 +367,7 @@ pub(crate) fn link_sources<S: SqlEngine>(
         let (Some(version), Some(kind)) = (version, kind) else {
             return Ok(None);
         };
-        if key_bytes > max_key_bytes || found.len() >= max_sources {
+        if key_bytes > max_key_bytes {
             return Ok(None);
         }
         if reader.canonical_type(&kind) == root {

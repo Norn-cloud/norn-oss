@@ -73,6 +73,7 @@ struct Decl {
 
 pub(super) struct Owned {
     pub(super) rows: Vec<Bound>,
+    replaced: Vec<ObjectTypeName>,
     backlinks: Vec<LinkWrite>,
     posts: Vec<(JsonObject, Option<LinkWrite>)>,
     removed: Vec<(Bound, LinkWrite, bool)>,
@@ -93,6 +94,7 @@ impl Owned {
         let ext: Ext = decode(raw.clone()).map_err(|e| unwired(&e))?;
         let mut owned = Self {
             rows: Vec::new(),
+            replaced: Vec::new(),
             backlinks: Vec::new(),
             posts: Vec::new(),
             removed: Vec::new(),
@@ -117,6 +119,8 @@ impl Owned {
             if !sources.insert((parent.key.clone(), decl.collection.clone())) {
                 return Err(unwired(&format!("{} is replaced twice", decl.collection)));
             }
+            let ends = [&parent.key.object_type, &decl.child_type];
+            owned.replaced.extend(ends.into_iter().cloned());
             let written = owned.collection(
                 (decl, row, parent),
                 (catalog, call),
@@ -549,6 +553,10 @@ impl Owned {
         links.extend(linked.iter().cloned());
         self.staged = (staged, linked);
         Ok(())
+    }
+
+    pub(super) fn replaced(&self) -> impl Iterator<Item = &ObjectTypeName> {
+        self.replaced.iter()
     }
 
     pub(super) fn others(&self) -> Vec<&Bound> {

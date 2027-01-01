@@ -851,6 +851,7 @@ where
     owned.summarize((catalog, policy), &mut summaries.main, &mut sinks, labels)?;
     let touched = governed.iter().copied().chain(owned.others());
     let touched = touched.map(|row| &row.key.object_type);
+    let touched = touched.chain(owned.replaced());
     if let Some(label) = policy.lists_touched(labels, touched)? {
         if outcome_label.is_some() {
             return Err(unwired(
@@ -1206,7 +1207,14 @@ where
     commit.writes = fact_writes;
     commit.links = link_writes;
     lineage::fence(&mut commit, &commit_model, &snapshot, &bound, &log);
-    commit.link_reads.extend(edges);
+    for edge in edges {
+        let known = commit.link_reads.iter().any(|read| {
+            read.source == edge.source && read.link == edge.link && read.held_by == edge.held_by
+        });
+        if !known {
+            commit.link_reads.push(edge);
+        }
+    }
     let mut held: BTreeSet<FactKey> = commit
         .writes
         .iter()

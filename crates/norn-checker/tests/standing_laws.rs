@@ -375,15 +375,12 @@ fn a_law_over_linked_records_is_applied_or_refused() {
         .flat_map(|kept| FORMS.map(|form| (kept, form)));
     norn_testkit::finite::check_property(domain, |(kept, form)| {
         let sound = matches!(form, Form::Plain | Form::UnlessEmpty);
-        let about_fields = matches!(
+        let about_members = matches!(
             form,
-            Form::NoSuchOwnerField
-                | Form::NoSuchMemberField
-                | Form::ProtectedMember
-                | Form::TextMember
+            Form::NoSuchMemberField | Form::ProtectedMember | Form::TextMember
         );
         let refuses = match kept {
-            Kept::Unfilled => !sound && !about_fields,
+            Kept::Unfilled => !sound && !about_members,
             Kept::OneWithInverse | Kept::OnOwner | Kept::DeclaredWithInverse => !sound,
             Kept::Nowhere
             | Kept::OneWithoutInverse
@@ -412,6 +409,13 @@ fn a_law_over_linked_records_is_applied_or_refused() {
         assert_eq!(found, [(refuses, !refuses)], "{case}");
         assert_eq!(never_applied(&every).is_empty(), !refuses, "{case}");
         assert_eq!(!refused(&every, &[]).is_empty(), refuses, "{case}");
+        let (named, types): (Vec<_>, Vec<_>) = every
+            .iter()
+            .cloned()
+            .partition(|held| ["sample.law", "sample.named"].contains(&held.artifact_id.as_str()));
+        if sound && kept.declared() {
+            assert_eq!(!refused(&types, &named).is_empty(), refuses, "{case}");
+        }
     });
 }
 

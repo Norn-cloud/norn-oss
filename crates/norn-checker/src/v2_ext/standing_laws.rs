@@ -263,7 +263,7 @@ pub(crate) fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -
     } else {
         RuleContracts::default()
     };
-    let mut out = Vec::new();
+    let mut out = check_base(artifacts, base);
     for law in of_artifacts(artifacts, &rules) {
         if let LawReach::Nowhere(reason) = law.reach {
             let mut site = Site {
@@ -274,6 +274,44 @@ pub(crate) fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -
                 NOT_APPLIED,
                 &law.pointer,
                 format!("the law {:?} would never be applied: {reason}", law.law_id),
+            );
+        }
+    }
+    out
+}
+
+fn check_base(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    let own: BTreeSet<&str> = artifacts
+        .iter()
+        .map(|artifact| artifact.artifact_id.as_str())
+        .collect();
+    let stated: Vec<&ArtifactEnvelope> = base
+        .iter()
+        .filter(|held| held.kind() == ArtifactKind::Law && !own.contains(held.artifact_id.as_str()))
+        .collect();
+    if stated.is_empty() || artifacts.is_empty() {
+        return Vec::new();
+    }
+    let (before, after) = (
+        RuleContracts::readable(base),
+        RuleContracts::readable(base.iter().chain(artifacts)),
+    );
+    let mut out = Vec::new();
+    for law in stated {
+        let payload = payload_json(law);
+        let reach = |rules: &RuleContracts| super::list_laws::of_document(&payload, rules);
+        if let (Some(Err(reason)), Some(Ok(_))) = (reach(&after), reach(&before)) {
+            let mut site = Site {
+                artifact: &law.artifact_id,
+                out: &mut out,
+            };
+            site.push(
+                NOT_APPLIED,
+                "/payload/response",
+                format!(
+                    "the law {:?} could no longer be applied with these definitions: {reason}",
+                    law.artifact_id
+                ),
             );
         }
     }

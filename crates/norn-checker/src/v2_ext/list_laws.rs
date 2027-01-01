@@ -174,6 +174,9 @@ fn reads_a_list(program: &CoreProgram) -> bool {
 }
 
 fn stated(payload: &Value) -> Option<Result<Stated, String>> {
+    if at(payload, "/response/kind").as_str() != Some("predicate") {
+        return None;
+    }
     let expression = at(payload, "/response/expression");
     let program: CoreProgram = serde_json::from_value(expression.clone()).ok()?;
     reads_a_list(&program).then(|| read(payload, program))
@@ -307,6 +310,18 @@ impl<'a> Known<'a> {
         let target = self.rules.role_target(law.subject.as_str(), role);
         let mut found = Vec::<Relation>::new();
         for (member, roles) in &self.roles {
+            let several = |(_, held): &&(ObjectTypeName, StatedRole)| {
+                held.to_many
+                    && held.inverse.as_deref() == Some(role)
+                    && self.can_be(owner, &held.target)
+            };
+            if let Some((holder, held)) = roles.iter().find(several) {
+                return Err(format!(
+                    "{}.{} names {role} as its inverse and can lead to several records",
+                    holder.as_str(),
+                    held.id
+                ));
+            }
             if child
                 .as_ref()
                 .is_some_and(|child| self.can_be(member, child))
@@ -324,13 +339,6 @@ impl<'a> Known<'a> {
                 single |= !held.to_many;
                 if held.inverse.as_deref() != Some(role) {
                     continue;
-                }
-                if held.to_many {
-                    return Err(format!(
-                        "{}.{} names {role} as its inverse and can lead to several records",
-                        holder.as_str(),
-                        held.id
-                    ));
                 }
                 named = true;
                 let link = LinkId(held.id.clone());
@@ -453,9 +461,6 @@ fn bound(stated: &Stated, known: &Known<'_>) -> Result<Vec<(ObjectTypeName, List
     let mut out = Vec::new();
     for owner in owners {
         let relations = known.relations(owner, stated)?;
-        if relations.is_empty() {
-            continue;
-        }
         let law = ListLaw {
             rule: stated.rule.clone(),
             role: stated.role.clone(),
@@ -466,6 +471,9 @@ fn bound(stated: &Stated, known: &Known<'_>) -> Result<Vec<(ObjectTypeName, List
             member_fields: stated.member_fields.clone(),
         };
         known.fields(owner, &law, &stated.read)?;
+        if law.relations.is_empty() {
+            continue;
+        }
         out.push((owner.clone(), law));
     }
     Ok(out)
