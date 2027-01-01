@@ -77,6 +77,7 @@ struct EffectiveLaw {
 struct LawInventory {
     by_owner: BTreeMap<String, Vec<EffectiveLaw>>,
     subtypes: BTreeMap<String, BTreeSet<String>>,
+    ancestors: BTreeMap<String, BTreeSet<String>>,
     incomplete_types: BTreeSet<String>,
     linked_targets: BTreeMap<String, BTreeSet<String>>,
     has_unresolved_links: bool,
@@ -291,9 +292,68 @@ fn diagnostic_key(diag: &Diagnostic) -> (String, String, String, String) {
 
 struct InventoryAcc {
     by_owner: BTreeMap<String, Vec<EffectiveLaw>>,
+    links: BTreeMap<(String, String), String>,
+    ancestors: BTreeMap<String, BTreeSet<String>>,
     linked_targets: BTreeMap<String, BTreeSet<String>>,
     has_unresolved_links: bool,
     unreadable_standalone: bool,
+}
+
+fn resolve_link_hop(
+    links: &BTreeMap<(String, String), String>,
+    ancestors: &BTreeMap<String, BTreeSet<String>>,
+    owner: &str,
+    hop: &str,
+) -> Option<String> {
+    if let Some(target) = links.get(&(owner.to_owned(), hop.to_owned())) {
+        return Some(target.clone());
+    }
+    let mut matches: BTreeSet<&str> = BTreeSet::new();
+    if let Some(ancs) = ancestors.get(owner) {
+        for anc in ancs {
+            if let Some(target) = links.get(&(anc.clone(), hop.to_owned())) {
+                matches.insert(target.as_str());
+            }
+        }
+    }
+    if matches.len() == 1 {
+        matches.into_iter().next().map(str::to_owned)
+    } else {
+        None
+    }
+}
+
+fn record_rule_linked_reads(rule: &RulePayloadV3, acc: &mut InventoryAcc) {
+    let slice_types: BTreeMap<&str, &str> = rule
+        .slice
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.object_type.0.as_str()))
+        .collect();
+    rule.program.each_op(&mut |op| {
+        let (Op::Read { path } | Op::Exists { path }) = op else {
+            return;
+        };
+        if path.hops.is_empty() {
+            return;
+        }
+        let Some(&start_ty) = slice_types.get(path.alias.as_str()) else {
+            acc.has_unresolved_links = true;
+            return;
+        };
+        let mut current = start_ty.to_owned();
+        for hop in &path.hops {
+            let Some(next) = resolve_link_hop(&acc.links, &acc.ancestors, &current, hop.as_str())
+            else {
+                acc.has_unresolved_links = true;
+                return;
+            };
+            current = next;
+        }
+        acc.linked_targets
+            .entry(current)
+            .or_default()
+            .insert(path.property.0.clone());
+    });
 }
 
 fn build_inventory(
@@ -304,9 +364,13 @@ fn build_inventory(
     solver: &mut LinearSolver,
 ) -> LawInventory {
     let mut incomplete_types: BTreeSet<String> = BTreeSet::new();
-    let (linked_targets, has_unresolved_links) = collect_linked_laws(combined, world);
+    let (subtypes, ancestors) = collect_subtypes(combined);
+    let (links, linked_targets, has_unresolved_links) =
+        collect_linked_laws(combined, world, &ancestors);
     let mut acc = InventoryAcc {
         by_owner: BTreeMap::new(),
+        links,
+        ancestors,
         linked_targets,
         has_unresolved_links,
         unreadable_standalone: false,
@@ -333,11 +397,11 @@ fn build_inventory(
     }
 
     collect_inherited_laws(world, solver, &mut acc, &mut incomplete_types);
-    let subtypes = collect_subtypes(combined);
 
     LawInventory {
         by_owner: acc.by_owner,
         subtypes,
+        ancestors: acc.ancestors,
         incomplete_types,
         linked_targets: acc.linked_targets,
         has_unresolved_links: acc.has_unresolved_links,
@@ -370,6 +434,7 @@ fn add_declaration_law(
     if unresolved_alias {
         acc.has_unresolved_links = true;
     }
+    record_rule_linked_reads(&rule, acc);
     if rule.slice.len() > 1 {
         for (ty, props) in &reads_by_type {
             acc.linked_targets
@@ -415,6 +480,7 @@ fn collect_inherited_laws(
             if unresolved_alias {
                 acc.has_unresolved_links = true;
             }
+            record_rule_linked_reads(&rule, acc);
             if rule.slice.len() > 1 {
                 for (ty, props) in &reads_by_type {
                     acc.linked_targets
@@ -451,29 +517,49 @@ fn rebind_self_slice(rule: &mut RulePayloadV3, owner: &str) {
     }
 }
 
-fn collect_subtypes(combined: &[&ArtifactEnvelope]) -> BTreeMap<String, BTreeSet<String>> {
+type TypeHierarchy = (
+    BTreeMap<String, BTreeSet<String>>,
+    BTreeMap<String, BTreeSet<String>>,
+);
+
+fn collect_subtypes(combined: &[&ArtifactEnvelope]) -> TypeHierarchy {
     let mut parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut all_types: BTreeSet<String> = BTreeSet::new();
     for artifact in combined {
         if artifact.kind() != ArtifactKind::Entity {
             continue;
         }
-        let Ok(EntityRoot::V2(root)) = artifact.payload.to_json_value().decode::<EntityRoot>()
-        else {
+        let Ok(root) = artifact.payload.to_json_value().decode::<EntityRoot>() else {
             continue;
         };
-        let name = root.object_type.name.0;
-        all_types.insert(name.clone());
-        let entry = parents.entry(name).or_default();
-        if let Some(ext) = root.object_type.extends {
-            entry.push(ext.0);
-        }
-        for iface in root.object_type.implements {
-            entry.push(iface.0);
+        match root {
+            EntityRoot::V2(root) => {
+                let name = root.object_type.name.0;
+                all_types.insert(name.clone());
+                let entry = parents.entry(name).or_default();
+                if let Some(ext) = root.object_type.extends {
+                    entry.push(ext.0);
+                }
+                for iface in root.object_type.implements {
+                    entry.push(iface.0);
+                }
+            }
+            EntityRoot::V2Interface(iface) => {
+                let name = iface.interface.name.0;
+                all_types.insert(name.clone());
+                let entry = parents.entry(name).or_default();
+                for ext in iface.interface.extends {
+                    entry.push(ext.0);
+                }
+            }
+            EntityRoot::V2Extension(_)
+            | EntityRoot::V2PropertyTypes(_)
+            | EntityRoot::V2Markings(_) => {}
         }
     }
 
     let mut subtypes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut ancestors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for ty in &all_types {
         let mut stack: Vec<&str> = parents
             .get(ty)
@@ -490,18 +576,29 @@ fn collect_subtypes(combined: &[&ArtifactEnvelope]) -> BTreeMap<String, BTreeSet
                 .entry(anc.to_owned())
                 .or_default()
                 .insert(ty.clone());
+            ancestors
+                .entry(ty.clone())
+                .or_default()
+                .insert(anc.to_owned());
             if let Some(next) = parents.get(anc) {
                 stack.extend(next.iter().map(String::as_str));
             }
         }
     }
-    subtypes
+    (subtypes, ancestors)
 }
+
+type LinkedLawsResult = (
+    BTreeMap<(String, String), String>,
+    BTreeMap<String, BTreeSet<String>>,
+    bool,
+);
 
 fn collect_linked_laws(
     combined: &[&ArtifactEnvelope],
     world: &World,
-) -> (BTreeMap<String, BTreeSet<String>>, bool) {
+    ancestors: &BTreeMap<String, BTreeSet<String>>,
+) -> LinkedLawsResult {
     let mut links: BTreeMap<(String, String), String> = BTreeMap::new();
     for artifact in combined {
         if artifact.kind() != ArtifactKind::Entity {
@@ -524,14 +621,16 @@ fn collect_linked_laws(
                     );
                 }
             }
-            EntityRoot::V2Interface(_)
-            | EntityRoot::V2PropertyTypes(_)
-            | EntityRoot::V2Markings(_) => {}
+            EntityRoot::V2Interface(r) => {
+                for l in r.interface.links {
+                    links.insert((r.interface.name.0.clone(), l.id.0), l.target.0);
+                }
+            }
+            EntityRoot::V2PropertyTypes(_) | EntityRoot::V2Markings(_) => {}
         }
     }
 
-    let target_fn =
-        |owner: &str, hop: &str| links.get(&(owner.to_owned(), hop.to_owned())).cloned();
+    let target_fn = |owner: &str, hop: &str| resolve_link_hop(&links, ancestors, owner, hop);
     let mut linked_targets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut has_unresolved = false;
 
@@ -554,7 +653,7 @@ fn collect_linked_laws(
             }
         }
     }
-    (linked_targets, has_unresolved)
+    (links, linked_targets, has_unresolved)
 }
 
 fn rule_read_properties_by_type(
@@ -1134,13 +1233,6 @@ fn collect_relevant_laws(
         if inventory.incomplete_types.contains(object_type) {
             saw_unknown_reason = saw_unknown_reason.or(Some("incomplete_law_inventory"));
         }
-        if inventory
-            .linked_targets
-            .get(object_type)
-            .is_some_and(|props| props.contains(property))
-        {
-            saw_unknown_reason = saw_unknown_reason.or(Some("linked_law"));
-        }
         let mut target_types = BTreeSet::from([object_type.clone()]);
         if let Some(subs) = inventory.subtypes.get(object_type) {
             for sub in subs {
@@ -1150,6 +1242,18 @@ fn collect_relevant_laws(
                 }
                 target_types.insert(sub.clone());
             }
+        }
+        let linked_hit = target_types
+            .iter()
+            .chain(inventory.ancestors.get(object_type).into_iter().flatten())
+            .any(|ty| {
+                inventory
+                    .linked_targets
+                    .get(ty)
+                    .is_some_and(|props| props.contains(property))
+            });
+        if linked_hit {
+            saw_unknown_reason = saw_unknown_reason.or(Some("linked_law"));
         }
         for ty in target_types {
             for law_item in inventory.by_owner.get(&ty).into_iter().flatten() {
@@ -2446,6 +2550,217 @@ mod tests {
                 );
                 assert_eq!(drop_row["outcome"], "unknown", "{drop_row}");
             }
+        });
+    }
+
+    fn linked_meter_program() -> CoreProgram {
+        CoreProgram {
+            params: IdxVec::new(),
+            tables: IdxVec::new(),
+            body: Block {
+                lets: vec![
+                    Let {
+                        id: ValueId::from_raw(0),
+                        ty: int_ty(-100, 100),
+                        op: Op::Read {
+                            path: ReadPath {
+                                alias: "self".to_owned(),
+                                hops: vec![norn_ir::LinkId("meter".to_owned())],
+                                property: PropertyId("level".to_owned()),
+                            },
+                        },
+                    },
+                    Let {
+                        id: ValueId::from_raw(1),
+                        ty: int_ty(0, 0),
+                        op: Op::Const {
+                            value: Literal::Int(0),
+                        },
+                    },
+                    Let {
+                        id: ValueId::from_raw(2),
+                        ty: CoreType::Bool,
+                        op: Op::Bin {
+                            fun: BinOp::Ge,
+                            lhs: ValueId::from_raw(0),
+                            rhs: ValueId::from_raw(1),
+                        },
+                    },
+                ],
+                result: ValueId::from_raw(2),
+            },
+        }
+    }
+
+    fn watcher_entity(with_inline_law: bool) -> ArtifactEnvelope {
+        let mut obj = json!({
+            "name": "acme.Watcher",
+            "properties": [{"id": "tag", "type": {"kind": "integer"}, "constraints": {"min": "0", "max": "10"}}],
+            "links": [{
+                "id": "meter",
+                "target": "acme.Meter",
+                "cardinality": {"to": "one", "from": "many", "required": true}
+            }]
+        });
+        if with_inline_law {
+            let rule = RulePayloadV3 {
+                rule_id: "acme.watcher.meter_nonneg".to_owned(),
+                rule_version: RuleVersionV3::V3,
+                params: BTreeMap::new(),
+                output: CoreType::Bool,
+                slice: vec![SliceDeclaration {
+                    name: "self".to_owned(),
+                    object_type: ObjectTypeName("acme.Watcher".to_owned()),
+                    key: SliceKey::TriggerObject,
+                    optional: false,
+                }],
+                program: linked_meter_program(),
+                bound: None,
+                on_unknown: LawPolicy::default(),
+            };
+            obj["invariants"] = json!([{
+                "id": "meter_nonneg",
+                "message": "linked meter stays non-negative",
+                "classification": "integrity",
+                "rule": rule
+            }]);
+        }
+        envelope(
+            &ArtifactKind::Entity,
+            "acme.Watcher.entity",
+            "Watcher",
+            json!({
+                "entityVersion": "2.0",
+                "objectType": obj,
+                "extensions": {
+                    "norn.v2/1.0.0": {
+                        "object": {
+                            "name": "acme.Watcher",
+                            "version": "1.0.0",
+                            "scope": ["org", "environment"],
+                            "timezone": "UTC",
+                            "properties": {"tag": {"type": {"kind": "int", "lo": 0, "hi": 10}}}
+                        }
+                    }
+                }
+            }),
+        )
+    }
+
+    fn subtype_linked_model() -> Vec<ArtifactEnvelope> {
+        let special = envelope(
+            &ArtifactKind::Entity,
+            "acme.SpecialMeter.entity",
+            "SpecialMeter",
+            json!({
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": "acme.SpecialMeter",
+                    "extends": "acme.Meter",
+                    "properties": []
+                },
+                "extensions": {
+                    "norn.v2/1.0.0": {
+                        "object": {
+                            "name": "acme.SpecialMeter",
+                            "extends": "acme.Meter",
+                            "version": "1.0.0",
+                            "scope": ["org", "environment"],
+                            "timezone": "UTC",
+                            "properties": {}
+                        }
+                    }
+                }
+            }),
+        );
+        let mut set_special = meter_set_action(true);
+        let mut p = payload_json(&set_special);
+        p["writes"] = json!([{"change": "modified", "entityKind": "acme.SpecialMeter"}]);
+        if let Some(b) = p.pointer_mut(&format!("{EXT}/action/contract/bindings/0")) {
+            b["objectType"] = json!("acme.SpecialMeter");
+        }
+        if let Some(s) = p.pointer_mut(&format!("{EXT}/action/slice/0")) {
+            s["objectType"] = json!("acme.SpecialMeter");
+        }
+        if let Some(w) = p.pointer_mut(&format!("{EXT}/action/writes/0")) {
+            w["objectType"] = json!("acme.SpecialMeter");
+            if let Some(rs) = w.pointer_mut("/rule/slice/0") {
+                rs["objectType"] = json!("acme.SpecialMeter");
+            }
+        }
+        if let Some(gs) = p.pointer_mut(&format!("{EXT}/action/preconditions/0/rule/slice/0")) {
+            gs["objectType"] = json!("acme.SpecialMeter");
+        }
+        let jp: norn_ir::JsonValue =
+            serde_json::from_value(p).unwrap_or(norn_ir::JsonValue::Null);
+        set_special.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, jp)
+            .unwrap_or_else(|_| {
+                ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
+            });
+        let mut policy = access_policy("acme.SpecialMeter", &["acme.set"], true);
+        let mut pp = payload_json(&policy);
+        if let Some(rules) = pp["rules"].as_array_mut() {
+            for ty in ["acme.Meter", "acme.Watcher"] {
+                rules.push(json!({
+                    "ruleId": format!("read_{}", ty.split('.').nth(1).unwrap_or(ty)),
+                    "resourceType": ty,
+                    "actions": ["norn.read"],
+                    "allOf": [{"role": {"anyOf": ["operator"]}}],
+                    "scope": {"dimensions": ["org", "environment"]}
+                }));
+            }
+        }
+        let pjp: norn_ir::JsonValue =
+            serde_json::from_value(pp).unwrap_or(norn_ir::JsonValue::Null);
+        policy.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Policy, pjp)
+            .unwrap_or_else(|_| {
+                ArtifactPayload::from_kind_object(&ArtifactKind::Policy, BTreeMap::new())
+            });
+        vec![
+            meter_entity(false),
+            special,
+            watcher_entity(true),
+            set_special,
+            policy,
+        ]
+    }
+
+    #[test]
+    fn standalone_linked_law_and_subtype_link_target_fail_closed() {
+        norn_testkit::finite::check_property([false, true], |test_subtype| {
+            let artifacts = if test_subtype {
+                subtype_linked_model()
+            } else {
+                let mut artifacts = meter_model(false, true);
+                artifacts.push(watcher_entity(false));
+                artifacts.push(envelope(
+                    &ArtifactKind::Law,
+                    "acme.watcher.linked.law",
+                    "linked",
+                    json!({
+                        "id": "acme.watcher.linked_nonneg",
+                        "lawVersion": "0.1",
+                        "modality": {"kind": "always"},
+                        "owner": "acme",
+                        "provenance": {"source": "authoring_sdk", "sourcePath": "fixture.ts"},
+                        "rationale": "linked meter must stay non-negative",
+                        "response": {"kind": "predicate", "expression": linked_meter_program()},
+                        "scope": {"objectTypes": ["acme.Watcher"], "root": {"id": "acme.Watcher", "kind": "entity"}},
+                        "severity": "error",
+                        "subject": "acme.Watcher"
+                    }),
+                ));
+                artifacts
+            };
+            let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
+            assert_eq!(report["status"], "complete", "{report}");
+            let drop_row = report["mutants"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|r| r["kind"] == "drop_precondition"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            assert_eq!(drop_row["outcome"], "unknown", "{drop_row}");
+            assert_eq!(drop_row["reason"], "linked_law", "{drop_row}");
         });
     }
 }
