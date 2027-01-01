@@ -1315,6 +1315,350 @@ function isStringArray(v: unknown): v is readonly string[] {
   return Array.isArray(v) && v.every((x) => typeof x === "string")
 }
 
+function assertAllowedKeys(raw: Record<string, unknown>, allowed: ReadonlySet<string>, label: string): string | null {
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) {
+      return `unknown key '${key}' on ${label}`
+    }
+  }
+  return null
+}
+
+const VALID_NUMERIC_SIGNS: ReadonlySet<string> = new Set(["any", "non_negative", "positive"])
+const VALID_ADDITIVITIES: ReadonlySet<string> = new Set(["additive", "semi_additive", "non_additive"])
+const VALID_UNARY_OPS: ReadonlySet<string> = new Set(["not", "neg"])
+const VALID_BINARY_OPS: ReadonlySet<string> = new Set(["and", "or", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*"])
+const VALID_AGG_FNS: ReadonlySet<string> = new Set(["count", "sum", "min", "max"])
+
+function validateUnitSpec(raw: unknown): string | null {
+  if (!isPlainRecord(raw)) return "unit must be an object"
+  if (raw["kind"] === "simple") {
+    const keyErr = assertAllowedKeys(raw, new Set(["kind", "name"]), "simple unit")
+    if (keyErr !== null) return keyErr
+    return isNonEmptyString(raw["name"]) ? null : "simple unit requires non-empty string name"
+  }
+  if (raw["kind"] === "qualified") {
+    const keyErr = assertAllowedKeys(raw, new Set(["kind", "system", "code"]), "qualified unit")
+    if (keyErr !== null) return keyErr
+    return isNonEmptyString(raw["system"]) && isNonEmptyString(raw["code"])
+      ? null
+      : "qualified unit requires non-empty system and code"
+  }
+  return `unsupported unit kind '${String(raw["kind"])}'`
+}
+
+function validateTypeNode(raw: unknown, depth = 0): string | null {
+  if (depth > 24) return "TypeNode exceeds maximum nesting depth"
+  if (!isPlainRecord(raw) || typeof raw["kind"] !== "string") return "TypeNode must be an object with string kind"
+  const kind = raw["kind"]
+  switch (kind) {
+    case "bool":
+    case "date":
+    case "instant":
+      return assertAllowedKeys(raw, new Set(["kind", "span"]), `${kind} type`)
+    case "int": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "lo", "hi", "span"]), "int type")
+      if (keyErr !== null) return keyErr
+      return isNonEmptyString(raw["lo"]) && isNonEmptyString(raw["hi"]) ? null : "int type requires string lo and hi"
+    }
+    case "namedInt": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "sign", "span"]), "namedInt type")
+      if (keyErr !== null) return keyErr
+      return typeof raw["sign"] === "string" && VALID_NUMERIC_SIGNS.has(raw["sign"])
+        ? null
+        : "namedInt type requires valid sign"
+    }
+    case "decimal": {
+      const keyErr = assertAllowedKeys(
+        raw,
+        new Set(["kind", "scale", "lo", "hi", "unit", "currencySource", "additivity", "span"]),
+        "decimal type",
+      )
+      if (keyErr !== null) return keyErr
+      if (!isFiniteNumber(raw["scale"]) || !Number.isInteger(raw["scale"]) || raw["scale"] < 0 || raw["scale"] > 18) {
+        return "decimal type requires integer scale between 0 and 18"
+      }
+      if (!isNonEmptyString(raw["lo"]) || !isNonEmptyString(raw["hi"])) {
+        return "decimal type requires string lo and hi"
+      }
+      if (raw["unit"] !== undefined) {
+        const unitErr = validateUnitSpec(raw["unit"])
+        if (unitErr !== null) return unitErr
+      }
+      if (raw["currencySource"] !== undefined && !isNonEmptyString(raw["currencySource"])) {
+        return "decimal currencySource must be a non-empty string"
+      }
+      if (raw["additivity"] !== undefined && (typeof raw["additivity"] !== "string" || !VALID_ADDITIVITIES.has(raw["additivity"]))) {
+        return "decimal additivity must be 'additive', 'semi_additive', or 'non_additive'"
+      }
+      return null
+    }
+    case "namedDecimal": {
+      const keyErr = assertAllowedKeys(
+        raw,
+        new Set(["kind", "sign", "scale", "isMoney", "currencySource", "additivity", "span"]),
+        "namedDecimal type",
+      )
+      if (keyErr !== null) return keyErr
+      if (typeof raw["sign"] !== "string" || !VALID_NUMERIC_SIGNS.has(raw["sign"])) {
+        return "namedDecimal requires valid sign"
+      }
+      if (!isFiniteNumber(raw["scale"]) || !Number.isInteger(raw["scale"]) || raw["scale"] < 0 || raw["scale"] > 18) {
+        return "namedDecimal requires integer scale between 0 and 18"
+      }
+      if (typeof raw["isMoney"] !== "boolean") return "namedDecimal requires boolean isMoney"
+      if (raw["currencySource"] !== undefined && !isNonEmptyString(raw["currencySource"])) {
+        return "namedDecimal currencySource must be a non-empty string"
+      }
+      if (raw["additivity"] !== undefined && (typeof raw["additivity"] !== "string" || !VALID_ADDITIVITIES.has(raw["additivity"]))) {
+        return "namedDecimal additivity must be valid"
+      }
+      return null
+    }
+    case "text": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "maxBytes", "span"]), "text type")
+      if (keyErr !== null) return keyErr
+      return isFiniteNumber(raw["maxBytes"]) && Number.isInteger(raw["maxBytes"]) && raw["maxBytes"] >= 1
+        ? null
+        : "text type requires positive integer maxBytes"
+    }
+    case "enum": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "values", "span"]), "enum type")
+      if (keyErr !== null) return keyErr
+      return isStringArray(raw["values"]) && raw["values"].length > 0 && raw["values"].every((v) => v.length > 0)
+        ? null
+        : "enum type requires non-empty array of non-empty strings"
+    }
+    case "option": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "inner", "span"]), "option type")
+      if (keyErr !== null) return keyErr
+      return validateTypeNode(raw["inner"], depth + 1)
+    }
+    case "link": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "target", "cardinality", "span"]), "link type")
+      if (keyErr !== null) return keyErr
+      if (!isNonEmptyString(raw["target"])) return "link type requires non-empty target"
+      if (typeof raw["cardinality"] !== "string" || !VALID_CARDINALITIES.has(raw["cardinality"])) {
+        return "link type requires valid cardinality"
+      }
+      return null
+    }
+    case "propRef": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "object", "property", "span"]), "propRef type")
+      if (keyErr !== null) return keyErr
+      return isNonEmptyString(raw["object"]) && isNonEmptyString(raw["property"])
+        ? null
+        : "propRef type requires non-empty object and property"
+    }
+    default:
+      return `unsupported TypeNode kind '${kind}'`
+  }
+}
+
+function validateExprNode(raw: unknown, depth = 0): string | null {
+  if (depth > 24) return "ExprNode exceeds maximum nesting depth"
+  if (!isPlainRecord(raw) || typeof raw["kind"] !== "string") return "ExprNode must be an object with string kind"
+  const kind = raw["kind"]
+  switch (kind) {
+    case "bool": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "value", "span"]), "bool expr")
+      if (keyErr !== null) return keyErr
+      return typeof raw["value"] === "boolean" ? null : "bool expr requires boolean value"
+    }
+    case "int":
+    case "decimal": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "value", "span"]), `${kind} expr`)
+      if (keyErr !== null) return keyErr
+      return isNonEmptyString(raw["value"]) ? null : `${kind} expr requires non-empty string value`
+    }
+    case "string": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "value", "span"]), "string expr")
+      if (keyErr !== null) return keyErr
+      return typeof raw["value"] === "string" ? null : "string expr requires string value"
+    }
+    case "ident": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "name", "span"]), "ident expr")
+      if (keyErr !== null) return keyErr
+      return isNonEmptyString(raw["name"]) ? null : "ident expr requires non-empty string name"
+    }
+    case "field": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "object", "property", "span"]), "field expr")
+      if (keyErr !== null) return keyErr
+      const objErr = validateExprNode(raw["object"], depth + 1)
+      if (objErr !== null) return objErr
+      return isNonEmptyString(raw["property"]) ? null : "field expr requires non-empty string property"
+    }
+    case "unary": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "op", "arg", "span"]), "unary expr")
+      if (keyErr !== null) return keyErr
+      if (typeof raw["op"] !== "string" || !VALID_UNARY_OPS.has(raw["op"])) return "unary expr requires valid op"
+      return validateExprNode(raw["arg"], depth + 1)
+    }
+    case "binary": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "op", "left", "right", "span"]), "binary expr")
+      if (keyErr !== null) return keyErr
+      if (typeof raw["op"] !== "string" || !VALID_BINARY_OPS.has(raw["op"])) return "binary expr requires valid op"
+      const leftErr = validateExprNode(raw["left"], depth + 1)
+      if (leftErr !== null) return leftErr
+      return validateExprNode(raw["right"], depth + 1)
+    }
+    case "isVariant": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "target", "variant", "negated", "span"]), "isVariant expr")
+      if (keyErr !== null) return keyErr
+      const targetErr = validateExprNode(raw["target"], depth + 1)
+      if (targetErr !== null) return targetErr
+      if (!isNonEmptyString(raw["variant"])) return "isVariant expr requires non-empty string variant"
+      return typeof raw["negated"] === "boolean" ? null : "isVariant expr requires boolean negated"
+    }
+    case "isPresent": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "target", "present", "span"]), "isPresent expr")
+      if (keyErr !== null) return keyErr
+      const targetErr = validateExprNode(raw["target"], depth + 1)
+      if (targetErr !== null) return targetErr
+      return typeof raw["present"] === "boolean" ? null : "isPresent expr requires boolean present"
+    }
+    case "declassify": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "value", "marking", "reason", "span"]), "declassify expr")
+      if (keyErr !== null) return keyErr
+      const valErr = validateExprNode(raw["value"], depth + 1)
+      if (valErr !== null) return valErr
+      if (!isNonEmptyString(raw["marking"])) return "declassify expr requires non-empty string marking"
+      return typeof raw["reason"] === "string" ? null : "declassify expr requires string reason"
+    }
+    case "call": {
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "name", "args", "span"]), "call expr")
+      if (keyErr !== null) return keyErr
+      if (!isNonEmptyString(raw["name"])) return "call expr requires non-empty string name"
+      if (!Array.isArray(raw["args"])) return "call expr requires args array"
+      for (const arg of raw["args"]) {
+        const argErr = validateExprNode(arg, depth + 1)
+        if (argErr !== null) return argErr
+      }
+      return null
+    }
+    default:
+      return `unsupported ExprNode kind '${kind}'`
+  }
+}
+
+function validateViewSelectExpr(raw: unknown): string | null {
+  if (!isPlainRecord(raw) || typeof raw["kind"] !== "string") return "ViewSelectExpr must be an object with string kind"
+  if (raw["kind"] === "field") {
+    const keyErr = assertAllowedKeys(raw, new Set(["kind", "name", "span"]), "viewSelect field")
+    if (keyErr !== null) return keyErr
+    return isNonEmptyString(raw["name"]) ? null : "viewSelect field requires non-empty string name"
+  }
+  if (raw["kind"] === "agg") {
+    const keyErr = assertAllowedKeys(raw, new Set(["kind", "fn", "field", "span"]), "viewSelect agg")
+    if (keyErr !== null) return keyErr
+    const fn = raw["fn"]
+    if (typeof fn !== "string" || !VALID_AGG_FNS.has(fn)) return "viewSelect agg requires valid fn"
+    if (fn === "count") {
+      return raw["field"] === undefined || isNonEmptyString(raw["field"])
+        ? null
+        : "viewSelect count field must be a non-empty string when present"
+    }
+    return isNonEmptyString(raw["field"]) ? null : `viewSelect agg '${fn}' requires non-empty string field`
+  }
+  return `unsupported ViewSelectExpr kind '${String(raw["kind"])}'`
+}
+
+function attachAstSpansDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((el) => attachAstSpansDeep(el)) as unknown as T
+  }
+  if (isPlainRecord(value)) {
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(value)) {
+      out[key] = attachAstSpansDeep(value[key])
+    }
+    if (typeof out["kind"] === "string" && out["kind"] !== "simple" && out["kind"] !== "qualified" && out["span"] === undefined) {
+      out["span"] = ZERO_SPAN
+    }
+    return out as T
+  }
+  return value
+}
+
+const INSERT_DECL_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["refusals", new Set(["kind", "entries", "nodeId", "span"])],
+  [
+    "object",
+    new Set([
+      "kind",
+      "name",
+      "implements",
+      "extends",
+      "consumption",
+      "markings",
+      "properties",
+      "links",
+      "ownedRows",
+      "unique",
+      "lifecycle",
+      "ledgers",
+      "noOverlaps",
+      "laws",
+      "nodeId",
+      "span",
+    ]),
+  ],
+  [
+    "action",
+    new Set([
+      "kind",
+      "name",
+      "access",
+      "confidentialOutcome",
+      "bindings",
+      "ownedRows",
+      "inputs",
+      "requires",
+      "sets",
+      "transfers",
+      "timers",
+      "commands",
+      "acceptReceipt",
+      "nodeId",
+      "span",
+    ]),
+  ],
+  [
+    "view",
+    new Set(["kind", "name", "from", "access", "only", "groupBy", "show", "sortBy", "limitDefault", "limitMax", "nodeId", "span"]),
+  ],
+  ["goal", new Set(["kind", "id", "constraints", "objectives", "nodeId", "span"])],
+  ["permissions", new Set(["kind", "id", "roles", "nodeId", "span"])],
+  ["labels", new Set(["kind", "id", "layer", "requiredLocales", "entries", "nodeId", "span"])],
+])
+
+const INSERT_CHILD_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["refusalEntry", new Set(["code", "category", "nodeId", "span"])],
+  ["property", new Set(["name", "ty", "markings", "protectedBy", "nodeId", "span"])],
+  ["link", new Set(["name", "target", "cardinality", "nodeId", "span"])],
+  ["ownedRow", new Set(["name", "of", "max", "cascade", "nodeId", "span"])],
+  ["actionOwnedRow", new Set(["binding", "collection", "inputKey", "nodeId", "span"])],
+  ["uniqueKey", new Set(["fields", "nodeId", "span"])],
+  ["lifecycle", new Set(["initial", "states", "transitions", "endings", "nodeId", "span"])],
+  ["transition", new Set(["from", "to", "by", "nodeId", "span"])],
+  ["ledger", new Set(["id", "property", "unit", "negative", "nodeId", "span"])],
+  ["noOverlap", new Set(["id", "start", "end", "groupBy", "nodeId", "span"])],
+  ["objectLaw", new Set(["name", "alias", "condition", "body", "nodeId", "span"])],
+  ["actionBinding", new Set(["mode", "name", "objectType", "nodeId", "span"])],
+  ["actionInput", new Set(["name", "ty", "nodeId", "span"])],
+  ["guard", new Set(["condition", "refusal", "nodeId", "span"])],
+  ["write", new Set(["binding", "property", "value", "nodeId", "span"])],
+  ["transfer", new Set(["ledger", "from", "to", "amount", "nodeId", "span"])],
+  ["timer", new Set(["id", "after", "action", "nodeId", "span"])],
+  ["command", new Set(["connector", "operation", "doctype", "fields", "nodeId", "span"])],
+  ["receipt", new Set(["referenceField", "manifestDigest", "digestProperty", "resultBindings", "nodeId", "span"])],
+  ["viewSelect", new Set(["alias", "expr", "nodeId", "span"])],
+  ["viewOrder", new Set(["column", "direction", "nodeId", "span"])],
+  ["goalObjective", new Set(["name", "view", "column", "unit", "per", "direction", "weight", "minWeight", "maxWeight", "nodeId", "span"])],
+  ["roleGrant", new Set(["role", "run", "reveal", "declassify", "nodeId", "span"])],
+  ["labelEntry", new Set(["targetKind", "target", "translations", "nodeId", "span"])],
+])
+
 function validateInsertNode(
   collection: VisualCollectionName,
   parentKind: string,
@@ -1324,11 +1668,21 @@ function validateInsertNode(
     return { ok: false, error: "inserted node must be a non-null JSON object" }
   }
   if (hasForbiddenKeysDeep(raw)) {
-    return { ok: false, error: "inserted node contains forbidden property name" }
+    return { ok: false, error: "inserted node contains forbidden property name or exceeds nesting depth" }
   }
 
   if (collection === "declarations") {
     const kind = raw["kind"]
+    if (typeof kind !== "string") {
+      return { ok: false, error: `unsupported declaration kind '${String(kind)}'` }
+    }
+    const allowedDeclKeys = INSERT_DECL_KEYS.get(kind)
+    if (allowedDeclKeys === undefined) {
+      return { ok: false, error: `unsupported declaration kind '${kind}'` }
+    }
+    const declKeyErr = assertAllowedKeys(raw, allowedDeclKeys, `${kind} declaration`)
+    if (declKeyErr !== null) return { ok: false, error: declKeyErr }
+
     if (kind === "refusals") {
       if (!Array.isArray(raw["entries"])) return { ok: false, error: "refusals declaration requires entries array" }
       for (const el of raw["entries"]) {
@@ -1338,8 +1692,11 @@ function validateInsertNode(
       return { ok: true }
     }
     if (kind === "object") {
-      if (typeof raw["name"] !== "string" || raw["name"].length === 0) {
+      if (!isNonEmptyString(raw["name"])) {
         return { ok: false, error: "object declaration requires non-empty string name" }
+      }
+      if (raw["extends"] !== undefined && !isNonEmptyString(raw["extends"])) {
+        return { ok: false, error: "object.extends must be a non-empty string when present" }
       }
       if (!isStringArray(raw["implements"]) || !isStringArray(raw["markings"])) {
         return { ok: false, error: "object declaration requires string arrays 'implements' and 'markings'" }
@@ -1355,11 +1712,14 @@ function validateInsertNode(
       }
       if (raw["lifecycle"] !== undefined) {
         const lc = raw["lifecycle"]
+        if (!isPlainRecord(lc)) {
+          return { ok: false, error: "object lifecycle must be an object" }
+        }
+        const lcKeyErr = assertAllowedKeys(lc, INSERT_CHILD_KEYS.get("lifecycle")!, "object lifecycle")
+        if (lcKeyErr !== null) return { ok: false, error: lcKeyErr }
         if (
-          !isPlainRecord(lc) ||
           !isStringArray(lc["states"]) ||
-          typeof lc["initial"] !== "string" ||
-          lc["initial"].length === 0 ||
+          !isNonEmptyString(lc["initial"]) ||
           !Array.isArray(lc["transitions"])
         ) {
           return { ok: false, error: "object lifecycle requires states, initial, and transitions" }
@@ -1379,8 +1739,11 @@ function validateInsertNode(
       return { ok: true }
     }
     if (kind === "action") {
-      if (typeof raw["name"] !== "string" || raw["name"].length === 0) {
+      if (!isNonEmptyString(raw["name"])) {
         return { ok: false, error: "action declaration requires non-empty string name" }
+      }
+      if (raw["access"] !== undefined && !isNonEmptyString(raw["access"])) {
+        return { ok: false, error: "action.access must be a non-empty string when present" }
       }
       if (!isStringArray(raw["confidentialOutcome"])) {
         return { ok: false, error: "action declaration requires string array 'confidentialOutcome'" }
@@ -1396,14 +1759,15 @@ function validateInsertNode(
       }
       if (raw["acceptReceipt"] !== undefined) {
         const rc = raw["acceptReceipt"]
+        if (!isPlainRecord(rc)) {
+          return { ok: false, error: "action acceptReceipt must be an object" }
+        }
+        const rcKeyErr = assertAllowedKeys(rc, INSERT_CHILD_KEYS.get("receipt")!, "action acceptReceipt")
+        if (rcKeyErr !== null) return { ok: false, error: rcKeyErr }
         if (
-          !isPlainRecord(rc) ||
-          typeof rc["referenceField"] !== "string" ||
-          rc["referenceField"].length === 0 ||
-          typeof rc["manifestDigest"] !== "string" ||
-          rc["manifestDigest"].length === 0 ||
-          typeof rc["digestProperty"] !== "string" ||
-          rc["digestProperty"].length === 0 ||
+          !isNonEmptyString(rc["referenceField"]) ||
+          !isNonEmptyString(rc["manifestDigest"]) ||
+          !isNonEmptyString(rc["digestProperty"]) ||
           !isKeyValueArray(rc["resultBindings"])
         ) {
           return {
@@ -1415,8 +1779,21 @@ function validateInsertNode(
       return { ok: true }
     }
     if (kind === "view") {
-      if (typeof raw["name"] !== "string" || typeof raw["from"] !== "string") {
-        return { ok: false, error: "view declaration requires string name and from" }
+      if (!isNonEmptyString(raw["name"]) || !isNonEmptyString(raw["from"])) {
+        return { ok: false, error: "view declaration requires non-empty string name and from" }
+      }
+      if (raw["access"] !== undefined && !isNonEmptyString(raw["access"])) {
+        return { ok: false, error: "view.access must be a non-empty string when present" }
+      }
+      if (raw["only"] !== undefined) {
+        const onlyErr = validateExprNode(raw["only"])
+        if (onlyErr !== null) return { ok: false, error: onlyErr }
+      }
+      if (raw["limitDefault"] !== undefined && (!isFiniteNumber(raw["limitDefault"]) || !Number.isInteger(raw["limitDefault"]) || raw["limitDefault"] < 1)) {
+        return { ok: false, error: "view.limitDefault must be a positive integer" }
+      }
+      if (raw["limitMax"] !== undefined && (!isFiniteNumber(raw["limitMax"]) || !Number.isInteger(raw["limitMax"]) || raw["limitMax"] < 1)) {
+        return { ok: false, error: "view.limitMax must be a positive integer" }
       }
       if (!isStringArray(raw["groupBy"]) || !Array.isArray(raw["show"]) || !Array.isArray(raw["sortBy"])) {
         return { ok: false, error: "view declaration requires groupBy, show, and sortBy arrays" }
@@ -1432,7 +1809,7 @@ function validateInsertNode(
       return { ok: true }
     }
     if (kind === "goal") {
-      if (typeof raw["id"] !== "string" || !isStringArray(raw["constraints"]) || !Array.isArray(raw["objectives"])) {
+      if (!isNonEmptyString(raw["id"]) || !isStringArray(raw["constraints"]) || !Array.isArray(raw["objectives"])) {
         return { ok: false, error: "goal declaration requires id, constraints, and objectives" }
       }
       for (const el of raw["objectives"]) {
@@ -1442,7 +1819,7 @@ function validateInsertNode(
       return { ok: true }
     }
     if (kind === "permissions") {
-      if (typeof raw["id"] !== "string" || !Array.isArray(raw["roles"])) {
+      if (!isNonEmptyString(raw["id"]) || !Array.isArray(raw["roles"])) {
         return { ok: false, error: "permissions declaration requires string id and roles array" }
       }
       for (const el of raw["roles"]) {
@@ -1453,7 +1830,7 @@ function validateInsertNode(
     }
     if (kind === "labels") {
       if (
-        typeof raw["id"] !== "string" ||
+        !isNonEmptyString(raw["id"]) ||
         (raw["layer"] !== "base" && raw["layer"] !== "industry" && raw["layer"] !== "tenant") ||
         !isStringArray(raw["requiredLocales"]) ||
         !Array.isArray(raw["entries"])
@@ -1466,29 +1843,53 @@ function validateInsertNode(
       }
       return { ok: true }
     }
-    return { ok: false, error: `unsupported declaration kind '${String(kind)}'` }
+    return { ok: false, error: `unsupported declaration kind '${kind}'` }
+  }
+
+  const ck = childNodeKind(collection, parentKind)
+  const allowedChildKeys = INSERT_CHILD_KEYS.get(ck)
+  if (allowedChildKeys !== undefined) {
+    const childKeyErr = assertAllowedKeys(raw, allowedChildKeys, ck)
+    if (childKeyErr !== null) return { ok: false, error: childKeyErr }
   }
 
   if (collection === "properties") {
-    if (typeof raw["name"] !== "string" || !isPlainRecord(raw["ty"]) || !isStringArray(raw["markings"])) {
-      return { ok: false, error: "property requires string name, ty object, and markings array" }
+    if (!isNonEmptyString(raw["name"]) || !isStringArray(raw["markings"])) {
+      return { ok: false, error: "property requires non-empty string name and markings array" }
     }
+    if (raw["protectedBy"] !== undefined && !isNonEmptyString(raw["protectedBy"])) {
+      return { ok: false, error: "property.protectedBy must be a non-empty string when present" }
+    }
+    const tyErr = validateTypeNode(raw["ty"])
+    if (tyErr !== null) return { ok: false, error: tyErr }
     return { ok: true }
   }
   if (collection === "links") {
-    if (typeof raw["name"] !== "string" || typeof raw["target"] !== "string" || typeof raw["cardinality"] !== "string") {
-      return { ok: false, error: "link requires name, target, and cardinality" }
+    if (
+      !isNonEmptyString(raw["name"]) ||
+      !isNonEmptyString(raw["target"]) ||
+      typeof raw["cardinality"] !== "string" ||
+      !VALID_CARDINALITIES.has(raw["cardinality"])
+    ) {
+      return { ok: false, error: "link requires name, target, and valid cardinality" }
     }
     return { ok: true }
   }
   if (collection === "ownedRows" && parentKind === "object") {
-    if (typeof raw["name"] !== "string" || typeof raw["of"] !== "string" || typeof raw["max"] !== "number" || typeof raw["cascade"] !== "boolean") {
-      return { ok: false, error: "object ownedRow requires name, of, max, and cascade" }
+    if (
+      !isNonEmptyString(raw["name"]) ||
+      !isNonEmptyString(raw["of"]) ||
+      !isFiniteNumber(raw["max"]) ||
+      !Number.isInteger(raw["max"]) ||
+      raw["max"] < 1 ||
+      typeof raw["cascade"] !== "boolean"
+    ) {
+      return { ok: false, error: "object ownedRow requires name, of, positive integer max, and boolean cascade" }
     }
     return { ok: true }
   }
   if (collection === "ownedRows" && parentKind === "action") {
-    if (typeof raw["binding"] !== "string" || typeof raw["collection"] !== "string" || typeof raw["inputKey"] !== "string") {
+    if (!isNonEmptyString(raw["binding"]) || !isNonEmptyString(raw["collection"]) || !isNonEmptyString(raw["inputKey"])) {
       return { ok: false, error: "action ownedRow requires binding, collection, and inputKey" }
     }
     return { ok: true }
@@ -1500,87 +1901,114 @@ function validateInsertNode(
     return { ok: true }
   }
   if (collection === "transitions") {
-    if (typeof raw["from"] !== "string" || typeof raw["to"] !== "string" || typeof raw["by"] !== "string") {
-      return { ok: false, error: "transition requires string from, to, and by" }
+    if (!isNonEmptyString(raw["from"]) || !isNonEmptyString(raw["to"]) || !isNonEmptyString(raw["by"])) {
+      return { ok: false, error: "transition requires non-empty string from, to, and by" }
     }
     return { ok: true }
   }
   if (collection === "ledgers") {
-    if (typeof raw["id"] !== "string" || typeof raw["property"] !== "string" || typeof raw["negative"] !== "boolean") {
-      return { ok: false, error: "ledger requires id, property, and negative" }
+    if (!isNonEmptyString(raw["id"]) || !isNonEmptyString(raw["property"]) || typeof raw["negative"] !== "boolean") {
+      return { ok: false, error: "ledger requires id, property, and boolean negative" }
+    }
+    if (raw["unit"] !== undefined && !isNonEmptyString(raw["unit"])) {
+      return { ok: false, error: "ledger.unit must be a non-empty string when present" }
     }
     return { ok: true }
   }
   if (collection === "noOverlaps") {
-    if (typeof raw["id"] !== "string" || typeof raw["start"] !== "string" || typeof raw["end"] !== "string" || !isStringArray(raw["groupBy"])) {
+    if (!isNonEmptyString(raw["id"]) || !isNonEmptyString(raw["start"]) || !isNonEmptyString(raw["end"]) || !isStringArray(raw["groupBy"])) {
       return { ok: false, error: "noOverlap requires id, start, end, and groupBy" }
     }
     return { ok: true }
   }
   if (collection === "laws") {
-    if (typeof raw["name"] !== "string" || typeof raw["alias"] !== "string" || !isPlainRecord(raw["body"])) {
-      return { ok: false, error: "object law requires name, alias, and body expression" }
+    if (!isNonEmptyString(raw["name"]) || !isNonEmptyString(raw["alias"])) {
+      return { ok: false, error: "object law requires name and alias" }
     }
+    if (raw["condition"] !== undefined) {
+      const condErr = validateExprNode(raw["condition"])
+      if (condErr !== null) return { ok: false, error: condErr }
+    }
+    const bodyErr = validateExprNode(raw["body"])
+    if (bodyErr !== null) return { ok: false, error: bodyErr }
     return { ok: true }
   }
   if (collection === "entries" && parentKind === "refusals") {
-    if (typeof raw["code"] !== "string" || raw["code"].length === 0) {
+    if (!isNonEmptyString(raw["code"])) {
       return { ok: false, error: "refusal entry requires non-empty code" }
+    }
+    if (raw["category"] !== undefined && (typeof raw["category"] !== "string" || !VALID_REFUSAL_CATEGORIES.has(raw["category"]))) {
+      return { ok: false, error: "refusal entry category must be a valid refusal category" }
     }
     return { ok: true }
   }
   if (collection === "entries" && parentKind === "labels") {
-    if (typeof raw["targetKind"] !== "string" || typeof raw["target"] !== "string" || !isTranslationsArray(raw["translations"])) {
+    if (!isNonEmptyString(raw["targetKind"]) || !isNonEmptyString(raw["target"]) || !isTranslationsArray(raw["translations"])) {
       return { ok: false, error: "label entry requires targetKind, target, and translations array" }
     }
     return { ok: true }
   }
   if (collection === "bindings") {
-    if (typeof raw["mode"] !== "string" || typeof raw["name"] !== "string" || typeof raw["objectType"] !== "string") {
-      return { ok: false, error: "action binding requires mode, name, and objectType" }
+    if (
+      typeof raw["mode"] !== "string" ||
+      !VALID_BINDING_MODES.has(raw["mode"]) ||
+      !isNonEmptyString(raw["name"]) ||
+      !isNonEmptyString(raw["objectType"])
+    ) {
+      return { ok: false, error: "action binding requires valid mode, name, and objectType" }
     }
     return { ok: true }
   }
   if (collection === "inputs") {
-    if (typeof raw["name"] !== "string" || !isPlainRecord(raw["ty"])) {
-      return { ok: false, error: "action input requires name and ty" }
+    if (!isNonEmptyString(raw["name"])) {
+      return { ok: false, error: "action input requires non-empty name" }
     }
+    const tyErr = validateTypeNode(raw["ty"])
+    if (tyErr !== null) return { ok: false, error: tyErr }
     return { ok: true }
   }
   if (collection === "requires") {
-    if (!isPlainRecord(raw["condition"]) || typeof raw["refusal"] !== "string") {
-      return { ok: false, error: "guard requires condition expression and refusal" }
+    if (!isNonEmptyString(raw["refusal"])) {
+      return { ok: false, error: "guard requires non-empty refusal" }
     }
+    const condErr = validateExprNode(raw["condition"])
+    if (condErr !== null) return { ok: false, error: condErr }
     return { ok: true }
   }
   if (collection === "sets") {
-    if (typeof raw["binding"] !== "string" || typeof raw["property"] !== "string" || !isPlainRecord(raw["value"])) {
-      return { ok: false, error: "write requires binding, property, and value expression" }
+    if (!isNonEmptyString(raw["binding"]) || !isNonEmptyString(raw["property"])) {
+      return { ok: false, error: "write requires non-empty binding and property" }
     }
+    const valErr = validateExprNode(raw["value"])
+    if (valErr !== null) return { ok: false, error: valErr }
     return { ok: true }
   }
   if (collection === "transfers") {
-    if (typeof raw["ledger"] !== "string" || typeof raw["from"] !== "string" || typeof raw["to"] !== "string" || !isPlainRecord(raw["amount"])) {
-      return { ok: false, error: "transfer requires ledger, from, to, and amount expression" }
+    if (!isNonEmptyString(raw["ledger"]) || !isNonEmptyString(raw["from"]) || !isNonEmptyString(raw["to"])) {
+      return { ok: false, error: "transfer requires non-empty ledger, from, and to" }
     }
+    const amtErr = validateExprNode(raw["amount"])
+    if (amtErr !== null) return { ok: false, error: amtErr }
     return { ok: true }
   }
   if (collection === "timers") {
-    if (typeof raw["id"] !== "string" || typeof raw["after"] !== "string" || typeof raw["action"] !== "string") {
-      return { ok: false, error: "timer requires id, after, and action" }
+    if (!isNonEmptyString(raw["id"]) || !isNonEmptyString(raw["after"]) || !isNonEmptyString(raw["action"])) {
+      return { ok: false, error: "timer requires non-empty id, after, and action" }
     }
     return { ok: true }
   }
   if (collection === "commands") {
-    if (typeof raw["connector"] !== "string" || typeof raw["operation"] !== "string" || typeof raw["doctype"] !== "string" || !isKeyValueArray(raw["fields"])) {
+    if (!isNonEmptyString(raw["connector"]) || !isNonEmptyString(raw["operation"]) || !isNonEmptyString(raw["doctype"]) || !isKeyValueArray(raw["fields"])) {
       return { ok: false, error: "command requires connector, operation, doctype, and fields array" }
     }
     return { ok: true }
   }
   if (collection === "show") {
-    if (typeof raw["alias"] !== "string" || !isPlainRecord(raw["expr"])) {
-      return { ok: false, error: "view select requires alias and expr" }
+    if (!isNonEmptyString(raw["alias"])) {
+      return { ok: false, error: "view select requires non-empty alias" }
     }
+    const exprErr = validateViewSelectExpr(raw["expr"])
+    if (exprErr !== null) return { ok: false, error: exprErr }
     return { ok: true }
   }
   if (collection === "sortBy") {
@@ -1683,12 +2111,20 @@ function withFreshIds<T extends Record<string, unknown>>(raw: T, gen: OpaqueIdGe
       isPlainRecord(t) ? { ...t, span: t["span"] ?? ZERO_SPAN } : t,
     )
   }
+  for (const astKey of ["ty", "condition", "body", "value", "amount", "only", "expr"] as const) {
+    if (isPlainRecord(base[astKey])) {
+      base[astKey] = attachAstSpansDeep(base[astKey])
+    }
+  }
   return base as T & { readonly nodeId: VisualNodeId }
 }
 
 function parseSnippetExpr(exprSource: string): ExprNode {
   if (/[\r\n]/.test(exprSource)) {
     throw new Error("expression snippet must be single-line")
+  }
+  if (lexWithMeta(exprSource, "<expr>.norn").commentSpans.length > 0) {
+    throw new Error("expression snippet must not contain '#' comments")
   }
   const wrapped = `domain _tmp version 1.0.0\n  access _tmp.d\nobject _O\n  x as Bool\naction _a\n  pins o as _O\n  set\n    | o.x = ${exprSource}\n`
   const ast = parseNorn(wrapped, "<expr>.norn")
@@ -1714,6 +2150,9 @@ function parseSnippetExpr(exprSource: string): ExprNode {
 function parseSnippetType(typeSource: string): TypeNode {
   if (/[\r\n]/.test(typeSource)) {
     throw new Error("type snippet must be single-line")
+  }
+  if (lexWithMeta(typeSource, "<type>.norn").commentSpans.length > 0) {
+    throw new Error("type snippet must not contain '#' comments")
   }
   const wrapped = `domain _tmp version 1.0.0\n  access _tmp.d\nobject _O\n  x as ${typeSource}\n`
   const ast = parseNorn(wrapped, "<type>.norn")
@@ -1932,28 +2371,20 @@ function validateEditableFieldValue(nodeKind: string, fieldPath: string, value: 
 
     case "property.ty":
     case "actionInput.ty":
-      return typeof value === "string" || (isPlainRecord(value) && typeof value["kind"] === "string")
-        ? null
-        : `${nodeKind}.ty must be a type snippet string or typed TypeNode object`
+      return typeof value === "string" ? null : validateTypeNode(value)
 
     case "guard.condition":
     case "write.value":
     case "transfer.amount":
     case "objectLaw.body":
-      return typeof value === "string" || (isPlainRecord(value) && typeof value["kind"] === "string")
-        ? null
-        : `${nodeKind}.${fieldPath} must be an expression snippet string or ExprNode object`
+      return typeof value === "string" ? null : validateExprNode(value)
 
     case "objectLaw.condition":
     case "view.only":
-      return value === undefined || value === null || typeof value === "string" || (isPlainRecord(value) && typeof value["kind"] === "string")
-        ? null
-        : `${nodeKind}.${fieldPath} must be an expression snippet string, ExprNode object, or null`
+      return value === undefined || value === null || typeof value === "string" ? null : validateExprNode(value)
 
     case "viewSelect.expr":
-      return isPlainRecord(value) && (value["kind"] === "field" || value["kind"] === "agg")
-        ? null
-        : "viewSelect.expr must be a valid ViewSelectExpr object"
+      return validateViewSelectExpr(value)
 
     default:
       return `unsupported field '${nodeKind}.${fieldPath}'`
@@ -1996,6 +2427,16 @@ function updateRecordField<T extends Record<string, unknown>>(
     next[fieldPath] = cloneSafe(value).map((f) => ({ ...(f as Record<string, unknown>), span: (f as Record<string, unknown>)["span"] ?? ZERO_SPAN }))
   } else if (fieldPath === "translations" && nodeKind === "labelEntry" && Array.isArray(value)) {
     next[fieldPath] = cloneSafe(value).map((f) => ({ ...(f as Record<string, unknown>), span: (f as Record<string, unknown>)["span"] ?? ZERO_SPAN }))
+  } else if (
+    fieldPath === "ty" ||
+    fieldPath === "value" ||
+    fieldPath === "condition" ||
+    fieldPath === "body" ||
+    fieldPath === "amount" ||
+    fieldPath === "only" ||
+    fieldPath === "expr"
+  ) {
+    next[fieldPath] = attachAstSpansDeep(cloneSafe(value))
   } else {
     next[fieldPath] = cloneSafe(value)
   }
@@ -2169,6 +2610,17 @@ export class VisualBuilderSession {
 
   static fromNorn(source: string, options: RunOptions = {}): VisualBuilderSession {
     const file = options.file ?? "pack.norn"
+    const lexed = lexWithMeta(source, file)
+    if (lexed.commentSpans.length > 0) {
+      throw new NornLangError([
+        {
+          code: "NORN-LANG-FMT-COMMENTS",
+          severity: "error",
+          message: "visual bridge refuses to strip '#' comments; remove comments before opening source",
+          span: lexed.commentSpans[0]!,
+        },
+      ])
+    }
     const ast = parseNorn(source, file)
     const idGen = new OpaqueIdGenerator()
     return new VisualBuilderSession(astToVisualDocument(ast, idGen), idGen, { ...options, file })

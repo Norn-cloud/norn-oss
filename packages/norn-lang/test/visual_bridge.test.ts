@@ -1211,6 +1211,112 @@ permissions desk
               expect(commentReplace.diagnostics.some((d) => d.code === "NORN-LANG-FMT-COMMENTS")).toBe(true)
             }
 
+            let fromNornCommentBlocked = false
+            try {
+              VisualBuilderSession.fromNorn(`# keep me\n${LIVE_WORKFLOW_NORN}`, { file: "comment.norn" })
+            } catch (err) {
+              fromNornCommentBlocked = err instanceof Error && err.message.includes("NORN-LANG-FMT-COMMENTS")
+            }
+            expect(fromNornCommentBlocked).toBe(true)
+
+            const freshSession = VisualBuilderSession.fromNorn(FULL_COVERAGE_NORN, { file: "full_coverage.norn" })
+            const freshSnap = freshSession.getSnapshot()
+            const freshObj = freshSnap.draft.declarations.find((d) => d.kind === "object") as VisualObjectDecl
+            const freshView = freshSnap.draft.declarations.find((d) => d.kind === "view")!
+            const freshSelectId = freshView.kind === "view" ? freshView.show[0]!.nodeId : ""
+
+            const badEnumUpdate = await freshSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "bad-enum-ty",
+              op: {
+                kind: "updateNodeField",
+                nodeId: freshObj.properties[0]!.nodeId,
+                fieldPath: "ty",
+                value: { kind: "enum", values: 5 },
+              },
+            })
+            expect(badEnumUpdate.ok).toBe(false)
+            if (!badEnumUpdate.ok) expect(badEnumUpdate.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+
+            const badBinaryOnly = await freshSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "bad-binary-only",
+              op: {
+                kind: "updateNodeField",
+                nodeId: freshView.nodeId,
+                fieldPath: "only",
+                value: { kind: "binary" },
+              },
+            })
+            expect(badBinaryOnly.ok).toBe(false)
+            if (!badBinaryOnly.ok) expect(badBinaryOnly.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+
+            const badSelectField = await freshSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "bad-select-field",
+              op: {
+                kind: "updateNodeField",
+                nodeId: freshSelectId,
+                fieldPath: "expr",
+                value: { kind: "field" },
+              },
+            })
+            expect(badSelectField.ok).toBe(false)
+            if (!badSelectField.ok) expect(badSelectField.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+
+            const badPropInsert = await freshSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "bad-prop-insert-ty",
+              op: {
+                kind: "insertNode",
+                parentNodeId: freshObj.nodeId,
+                collection: "properties",
+                node: { name: "bad_p", ty: { kind: "enum", values: 5 }, markings: [] },
+              },
+            })
+            expect(badPropInsert.ok).toBe(false)
+            if (!badPropInsert.ok) expect(badPropInsert.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+
+            const unknownKeyDecl = await freshSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "unknown-key-decl",
+              op: {
+                kind: "insertNode",
+                parentNodeId: freshSnap.draft.rootNodeId,
+                collection: "declarations",
+                node: {
+                  kind: "action",
+                  name: "typo_act",
+                  acess: "full_coverage.desk",
+                  confidentialOutcome: [],
+                  bindings: [],
+                  ownedRows: [],
+                  inputs: [],
+                  requires: [],
+                  sets: [],
+                  transfers: [],
+                  timers: [],
+                  commands: [],
+                },
+              },
+            })
+            expect(unknownKeyDecl.ok).toBe(false)
+            if (!unknownKeyDecl.ok) expect(unknownKeyDecl.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+
+            const commentSnippet = await freshSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "comment-snippet",
+              op: {
+                kind: "updateNodeField",
+                nodeId: freshObj.properties[0]!.nodeId,
+                fieldPath: "ty",
+                value: "Bool # , restricted to x.y",
+              },
+            })
+            expect(commentSnippet.ok).toBe(false)
+            if (!commentSnippet.ok) expect(commentSnippet.code).toBe("NORN-BRIDGE-FIELD-VALUE")
+            expect(freshSession.getSnapshot().revision).toBe(1)
+
             const liveSession = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
               file: "leave_visual.norn",
               foundation: true,
