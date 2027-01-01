@@ -234,6 +234,12 @@ def check_match(work, files):
 
 
 SUITES = {
+    "observation_cache": (("-p", "norn-cell", "--lib"), "observation_quality::", "crates/norn-cell/src/observation_quality.rs"),
+    "cached_laws": (("-p", "norn-kernel", "--lib"), "action_commit::v2_exec::rules::", "crates/norn-kernel/src/action_commit/v2_rules.rs"),
+    "tenant_open": (("-p", "norn-api", "--features", "native", "--lib"), "runtime::changes::", "crates/norn-api/src/runtime/changes.rs"),
+    "warm_store": (("-p", "norn-api", "--test", "suites"), "woken_stores::", "crates/norn-api/tests/woken_stores.rs"),
+    "residency": (("-p", "norn-api", "--lib"), "pack_registry::tests::", "crates/norn-api/src/pack_registry/tests.rs"),
+    "entities": (("-p", "norn-authz", "--lib"), "tests::pdp::", "crates/norn-authz/src/tests.rs"),
     "direct": (("-p", "norn-core", "--lib"), "check::tests::", "crates/norn-core/src/check.rs"),
     "grants": (("-p", "norn-authz", "--lib"), "grants::differential_tests::", "crates/norn-authz/src/grants.rs"),
     "labels": (("-p", "norn-checker", "--lib"), "ifc::v2::lattice::tests::", "crates/norn-checker/src/ifc/v2/lattice.rs"),
@@ -273,6 +279,95 @@ EMPTY = ".unwrap_or(FactState { version: FactVersion::ABSENT, values: None });\n
 PACK_LOCK_STORE = "crates/norn-pack-lock/src/store.rs"
 PACK_LOCK_MOD = "crates/norn-pack-lock/src/lib.rs"
 ENGINE_RUNTIME = {
+    "pool-observe-local-cache": (
+        "observation_cache", "observation_entries_belong_to_one_handle", "shared local observations",
+        (("crates/norn-cell/src/model.rs", "OnceLock<Box<crate::observation_quality::ObservationCache>>", "OnceLock<Arc<crate::observation_quality::ObservationCache>>"),
+         ("crates/norn-cell/src/model.rs", "self.observations.get_or_init(Box::default)", "self.observations.get_or_init(Arc::default)"),
+         ("crates/norn-cell/src/model.rs", "inner: Arc::clone(&self.inner),\n            observations: std::sync::OnceLock::new()", "inner: Arc::clone(&self.inner), observations: self.observations.clone()"))),
+    "pool-keep-stale-law": (
+        "cached_laws", "law_preparation_is_lazy_and_bound_to_each_policy_revision", "stale law",
+        (("crates/norn-kernel/src/action_commit/v2_rules.rs", "self.prepared = Arc::default();", ""),)),
+    "pool-accept-stale-selection": (
+        "warm_store", "warm_opens_recheck_receipt_scope_seal_and_selected_version", "accepted stale selection",
+        (("crates/norn-cell/src/store.rs", "selected.is_some() && selected != active.as_ref()", "selected.is_some() && active.is_none()"),)),
+    "pool-accept-oversized-locale": (
+        "residency", "retained_components_prevent_retirement_and_eviction", "oversized locale",
+        (("crates/norn-api/src/pack_registry.rs", "label_reserve(self.world.canonical.as_ref().len()).checked_sub(charge)", "usize::MAX.checked_sub(charge)"),)),
+    "pool-keep-duplicate-on-open": (
+        "tenant_open", "concurrent_tenants_share_unscoped_compilation", "store kept own model",
+        (("crates/norn-api/src/runtime.rs", "store.reuse_compilation(pack.model());", "store.reuse_compilation(&store.model().clone());"),)),
+    "pool-keep-duplicate-on-install": (
+        "tenant_open", "shared_definitions_do_not_share_an_install_or_an_authorization", "store kept own model",
+        (("crates/norn-api/src/runtime.rs", "cell.reuse_compilation(pack.model());", "let own = cell.owner().model().clone(); cell.reuse_compilation(&own);"),)),
+    "pool-split-world": (
+        "residency", "separate_receipts_racing_to_publish_share_only_the_world", "split world",
+        (("crates/norn-api/src/pack_registry.rs", "&& !Arc::ptr_eq(&shared.world, &pack.world)", "&& Arc::ptr_eq(&shared.world, &pack.world)"),)),
+    "pool-refresh-bypassed-projection": (
+        "residency", "exact_sources_select_the_overlay_even_when_the_selector_collides", "bypass reordered residents",
+        (("crates/norn-api/src/pack_registry.rs", "let retired = pool.insert(&pack);", "if let Some(source) = pool.peek(|p| Arc::ptr_eq(&p.world, &pack.world)) { pool.touch(&source); } let retired = pool.insert(&pack);"),)),
+    "pool-discard-pinned-label": (
+        "residency", "retained_components_prevent_retirement_and_eviction", "lost pinned locale",
+        (("crates/norn-api/src/pack_registry.rs", "Arc::get_mut(cached).map(|_| key.clone())", "Some(key.clone()).or_else(|| Arc::get_mut(cached).map(|_| key.clone()))"),)),
+    "pool-evict-live-catalog": (
+        "residency", "retained_components_prevent_retirement_and_eviction", "retired live catalog",
+        (("crates/norn-cell/src/model.rs", "Arc::get_mut(&mut inner.definition_work).is_none()", "Arc::get_mut(&mut inner.definition_work).is_some_and(|_| false)"),)),
+    "pool-evict-live-source": (
+        "residency", "retained_components_prevent_retirement_and_eviction", "retired live source",
+        (("crates/norn-cell/src/model.rs", "Arc::strong_count(&source.0) > local", "Arc::strong_count(&source.0) > local.saturating_add(1)"),)),
+    "pool-accept-old-binding": (
+        "residency", "an_installation_binds_both_source_and_revision", "obsolete binding",
+        (("crates/norn-api/src/pack_registry.rs", "self.version == version && self.pack.receipt_sha256() == receipt", "self.version <= version && self.pack.receipt_sha256() == receipt"),)),
+    "pool-evict-live-policy": (
+        "residency", "retained_components_prevent_retirement_and_eviction", "retired live policy",
+        (("crates/norn-api/src/pack_registry.rs", "Arc::get_mut(&mut pack.policy_snapshot).is_none()", "Arc::get_mut(&mut pack.policy_snapshot).is_some_and(|_| false)"),)),
+    "pool-evict-live-markings": (
+        "residency", "retained_components_prevent_retirement_and_eviction", "retired live markings",
+        (("crates/norn-api/src/pack_registry.rs", "Arc::get_mut(&mut pack.markings).is_none()", "Arc::get_mut(&mut pack.markings).is_some_and(|_| false)"),)),
+    "pool-evict-live-views": (
+        "residency", "retained_components_prevent_retirement_and_eviction", "retired live views",
+        (("crates/norn-api/src/pack_registry.rs", "Arc::get_mut(&mut pack.views).is_none()", "Arc::get_mut(&mut pack.views).is_some_and(|_| false)"),)),
+    "pool-evict-live-labels": (
+        "residency", "retained_components_prevent_retirement_and_eviction", "retired live labels",
+        (("crates/norn-api/src/pack_registry.rs", "Arc::get_mut(label).is_none()", "Arc::get_mut(label).is_some_and(|_| false)"),)),
+    "pool-evict-live-actions": (
+        "residency", "retained_components_prevent_retirement_and_eviction", "retired live actions",
+        (("crates/norn-api/src/pack_registry.rs", "Arc::get_mut(v2).is_none()", "Arc::get_mut(v2).is_some_and(|_| false)"),)),
+    "pool-ignore-cell-scope": (
+        "warm_store", "warm_opens_recheck_receipt_scope_seal_and_selected_version", "wrong scope accepted",
+        (("crates/norn-cell/src/definition_scope.rs", ".is_none_or(|bound| bound == scope)", ".is_none_or(|bound| bound == scope || bound != scope)"),)),
+    "pool-reuse-other-scope": (
+        "entities", "reusing_entities_still_checks_the_current_request_and_grant", "reused scope",
+        (("crates/norn-authz/src/pdp.rs", "&& &entry.scope == scope", ""),)),
+    "pool-reuse-other-entitlements": (
+        "entities", "reusing_entities_still_checks_the_current_request_and_grant", "reused kinds",
+        (("crates/norn-authz/src/pdp.rs", "&& entry.kinds.as_ref() == kinds", ""),)),
+    "pool-forget-model-pin": (
+        "residency", "ownership_survives_pressure_and_releasing_a_handle_does_not_refresh_it", "partial eviction",
+        (("crates/norn-api/src/pack_registry.rs", "usize::from(world.model.has_external_handles(&world.canonical))", "0"),)),
+    "pool-evict-pinned-prefix": (
+        "residency", "ownership_survives_pressure_and_releasing_a_handle_does_not_refresh_it", "interleaved pins",
+        (("crates/norn-api/src/pack_registry.rs", "if row.owners == 0 {", "if row.owners <= 1 {"),)),
+    "pool-ignore-canonical-set": (
+        "residency", "exact_sources_select_the_overlay_even_when_the_selector_collides", "wrong overlay",
+        (("crates/norn-api/src/pack_registry.rs", "&& self.canonical.as_ref() == active.canonical_set", ""),)),
+    "pool-ignore-registry": (
+        "residency", "exact_sources_select_the_overlay_even_when_the_selector_collides", "wrong overlay",
+        (("crates/norn-api/src/pack_registry.rs", "&& self.registry.as_ref() == active.registry.as_slice()", ""),)),
+    "pool-ignore-pinned-weight": (
+        "residency", "the_shortest_eligible_prefix_matches_all_victim_subsets", "assertion `left == right` failed",
+        (("crates/norn-api/src/pack_registry/eviction.rs", "if row.owners != 0 {", "if row.owners > 1 {"),)),
+    "pool-reject-exact-cap": (
+        "residency", "the_shortest_eligible_prefix_matches_all_victim_subsets", "assertion `left == right` failed",
+        (("crates/norn-api/src/pack_registry/eviction.rs", "if incoming > budget {", "if incoming >= budget {"),)),
+    "pool-reuse-other-schema": (
+        "entities", "reusing_entities_still_checks_the_current_request_and_grant", "reused schema",
+        (("crates/norn-authz/src/pdp.rs", "self.access.shares_schema(&entry.access)", "self.access.shares_schema(&self.access)"),)),
+    "pool-reuse-other-principal": (
+        "entities", "reusing_entities_still_checks_the_current_request_and_grant", "intruder",
+        (("crates/norn-authz/src/pdp.rs", "&& entry.principal == request.principal", ""),)),
+    "pool-reuse-other-resource": (
+        "entities", "reusing_entities_still_checks_the_current_request_and_grant", "no total",
+        (("crates/norn-authz/src/pdp.rs", "&& entry.resource == request.resource", ""),)),
     "loop-confuse-left-binding": (
         "direct", "direct_predicates_keep_unused_input_observations", "assertion `left == right` failed",
         (("crates/norn-core/src/predicate_core.rs", "binding.name == lhs",

@@ -1,4 +1,8 @@
 {
+  "crates/norn-api/src/pack_registry/eviction.rs": {
+    "@specification": "67afdf533c8ee0629058d105c44a831b44431a5484c6bf1cd28d8931c9f78811",
+    "plan": "result => ensures\n    optimal(rows@, incoming, budget, result),"
+  },
   "crates/norn-api/src/privacy/projection_core.rs": {
     "@specification": "b2c43437dec2ee4c5fe81561fb89d5209d46d6e9c970eeaed2a8a423ac68ac8b",
     "apply_mask": "result => ensures\n    result == apply_mask_spec(policy, value, value_is_null, has_pseudonym_key),",

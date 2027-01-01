@@ -992,7 +992,7 @@ jobs:
                  def reported: map_values({queries: (.queries | keys), faults: (.rejected_mutants | keys)});
                  (.partial_handoff_checks | reported) == ($written[0].bridges | written) and
                  (.local_compositions | reported) == ($written[0].local_compositions | written) and
-                 (.runtime_mutations.rejected_mutants | length) == 89 and
+                 (.runtime_mutations.rejected_mutants | length) == 118 and
                  (.match_runtime.rejected_mutants | length) == 6 and
                  (.batch_runtime.rejected_mutants | length) == 11 and
                  (.evolution_engine_runtime.rejected_mutants | length) == 8 and
@@ -1517,7 +1517,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/control-reports"
-          jq -e '(.runtime.rejected_mutants | length) == 89' runtime-controls.json
+          jq -e '(.runtime.rejected_mutants | length) == 118' runtime-controls.json
           jq -e '(.match_runtime.rejected_mutants | length) == 6' match-runtime-controls.json
           jq -e '(.batch_runtime.rejected_mutants | length) == 11' batch-runtime-controls.json
           jq -e '(.evolution_engine_runtime.rejected_mutants | length) == 8' evolution-engine-runtime-controls.json
