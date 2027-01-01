@@ -22,6 +22,7 @@ export const Score = Norn.view(desk,{id:"score",from:Ticket,select:{average:Agg.
       { name: "View field labels use selected aliases.", source: 'void Norn.view(desk,{id:"fake",from:Ticket,select:{average:Agg.avg("rating")},fields:{rating:{label:"Label"}}})' },
       { name: "A text column has no average.", source: 'void Norn.view(desk,{id:"fake",from:Ticket,select:{wrong:Agg.avg("label")}})' },
       { name: "Refusal copy is text.", source: 'void Norn.refusal(desk,{code:"invalid",message:42})' },
+      { name: "nonBlank only accepts true; omit it to allow blank text.", source: 'void T.text({maxBytes:48,nonBlank:false})' },
     ],
   },
   {

@@ -173,7 +173,11 @@ fn parse_base_object(
             if let Some(id) = property.get("id").and_then(Value::as_str)
                 && let Some(field) = schema.properties.get_mut(id)
             {
-                let resolved = resolve_property_contract(property.get("type")?, None, catalog)?;
+                let resolved = resolve_property_contract(
+                    property.get("type")?,
+                    property.get("constraints"),
+                    catalog,
+                )?;
                 if let Some(v2_named) = &field.contract.named
                     && resolved.contract.named.as_ref() != Some(v2_named)
                 {
@@ -408,6 +412,7 @@ fn resolve_property_contract<'a>(
     let mut visited = BTreeSet::new();
     let mut has_unit_source = false;
     let mut constraints = constraints.cloned();
+    let mut non_blank = constraints_has_non_blank(constraints.as_ref());
     let mut current = serde_json::from_value::<PropertyType>(terminal.clone()).ok()?;
     loop {
         if !current.additivity().is_undeclared() {
@@ -442,11 +447,16 @@ fn resolve_property_contract<'a>(
                     return None;
                 }
                 contract.currency_source = currency_source;
-            } else if has_unit_source
-                || (!contract.additivity.is_undeclared()
-                    && !matches!(current, PropertyType::Integer { .. }))
-            {
-                return None;
+            } else {
+                if has_unit_source
+                    || (!contract.additivity.is_undeclared()
+                        && !matches!(current, PropertyType::Integer { .. }))
+                {
+                    return None;
+                }
+                if matches!(current, PropertyType::Text { .. }) {
+                    contract.non_blank = non_blank;
+                }
             }
             break;
         };
@@ -462,6 +472,7 @@ fn resolve_property_contract<'a>(
         };
         let definition = serde_json::from_value::<PropertyTypeDef>(entry.clone()).ok()?;
         extend_markings(&mut markings, definition.markings);
+        non_blank |= constraints_has_non_blank(entry.get("constraints"));
         constraints = merge_constraints(entry.get("constraints"), constraints.as_ref());
         terminal = entry.get("type")?;
         current = definition.property_type;
@@ -472,6 +483,13 @@ fn resolve_property_contract<'a>(
         terminal,
         constraints,
     })
+}
+
+fn constraints_has_non_blank(constraints: Option<&Value>) -> bool {
+    constraints
+        .and_then(|c| c.get("pattern"))
+        .and_then(Value::as_str)
+        == Some(super::types::NON_BLANK_TEXT_PATTERN)
 }
 
 fn is_decimal_core(ty: &CoreType) -> bool {

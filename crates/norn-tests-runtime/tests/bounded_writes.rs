@@ -1,0 +1,499 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_cell::{Model, StoreOptions};
+use norn_checker::law_honesty::LawProofStatus;
+use norn_checker::obligations::prove::prove_artifact_set;
+use norn_checker::{EntityArtifactSetContext, check_artifact_set};
+use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject};
+use norn_kernel::action_commit::v2_exec::V2Policy;
+use norn_kernel::{
+    ActionAuthorizer, ActionAuthzRequest, ActionDenial, ActionOutcome, ActionReadAuthzRequest,
+    ActionReadTypeAuthzRequest, CellCommit, CellHost, FactKey, FactMutation, FactVersion,
+    FactWrite, LogicalTime, Refusable, commit_action,
+};
+use norn_testkit::finite::check_property;
+use serde_json::{Value, from_value, json};
+
+use super::review_journey::{Cell, ResultOf, call, documents, installable};
+
+struct OpenPolicy {
+    policy: V2Policy,
+    reveal: BTreeSet<String>,
+}
+
+impl ActionAuthorizer for OpenPolicy {
+    fn v2_policy(&self) -> Option<&V2Policy> {
+        Some(&self.policy)
+    }
+
+    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        Ok(())
+    }
+
+    fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        Ok(())
+    }
+
+    fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        Ok(())
+    }
+
+    fn reveals_marking(&self, _: &str, id: &str) -> bool {
+        self.reveal.contains(id)
+    }
+}
+
+fn compile_and_check(
+    source: &str,
+) -> ResultOf<(
+    Vec<Value>,
+    Vec<ArtifactEnvelope>,
+    Vec<norn_checker::Diagnostic>,
+)> {
+    let docs = documents(source)?;
+    let (_, artifacts, _) = installable(docs.clone())?;
+    let registry = BTreeSet::new();
+    let context = EntityArtifactSetContext {
+        registry: &registry,
+        base: &[],
+        tenant: None,
+    };
+    let diags = check_artifact_set(&artifacts, &context);
+    Ok((docs, artifacts, diags))
+}
+
+fn open_cell(
+    docs: Vec<Value>,
+    reveal: &[&str],
+) -> ResultOf<(
+    tempfile::TempDir,
+    Cell,
+    Model,
+    OpenPolicy,
+    Vec<ArtifactEnvelope>,
+)> {
+    let (model, artifacts, install) = installable(docs)?;
+    let policy = V2Policy::from_artifacts(&artifacts)?;
+    let dir = tempfile::tempdir()?;
+    let mut cell = Cell::open(
+        &dir.path().join("cell.db"),
+        model.clone(),
+        StoreOptions::default(),
+        "example/dev",
+        |_| RuntimeObject::new(),
+    )?;
+    cell.install_definitions(model.clone(), install, Some(0))?;
+    cell.advance_to(LogicalTime::from_millis(100));
+    let auth = OpenPolicy {
+        policy,
+        reveal: reveal.iter().map(|s| (*s).to_owned()).collect(),
+    };
+    Ok((dir, cell, model, auth, artifacts))
+}
+
+fn seed_object(cell: &mut Cell, ty: &str, id: &str, props: Value) -> ResultOf<()> {
+    let values: RuntimeObject = from_value(props)?;
+    cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new(ty, id),
+            expected: FactVersion::ABSENT,
+            mutation: FactMutation::Put { values },
+        }],
+        ..CellCommit::empty()
+    })?;
+    Ok(())
+}
+
+fn read_prop(cell: &Cell, ty: &str, id: &str, prop: &str) -> ResultOf<Option<Value>> {
+    let Some(values) = cell.load(&FactKey::new(ty, id))?.values else {
+        return Ok(None);
+    };
+    let value: Value = serde_json::to_value(values)?;
+    Ok(value.get(prop).cloned())
+}
+
+fn find_action(artifacts: &[ArtifactEnvelope], artifact_id: &str) -> ResultOf<ActionRoot> {
+    let doc = artifacts
+        .iter()
+        .find(|doc| doc.artifact_id == artifact_id)
+        .ok_or("missing action artifact")?;
+    Ok(doc.payload.to_json_value().decode()?)
+}
+
+fn run_action(
+    cell: &mut Cell,
+    model: &Model,
+    artifacts: &[ArtifactEnvelope],
+    auth: &OpenPolicy,
+    artifact_id: &str,
+    key: &str,
+    ids: BTreeMap<String, String>,
+    input: Value,
+) -> ResultOf<Result<ActionOutcome, String>> {
+    let spec = find_action(artifacts, artifact_id)?;
+    let mut request = call(&spec, artifact_id, key);
+    request.actor = "clerk".into();
+    request.input = from_value(json!({ "ids": ids, "input": input }))?;
+    let catalog = model
+        .type_catalog()
+        .with_governing_laws(model.law_artifacts());
+    let result =
+        cell.with_definitions_version(1, |cell| commit_action(cell, &catalog, &request, auth))?;
+    Ok(result.map_err(|error| error.refusal().code.to_owned()))
+}
+
+fn vault_source(marked: bool, confidential_outcome: bool) -> String {
+    let level_ty = if marked {
+        r#"T.protected("vault.private", T.int({ lo: 0, hi: 100 }))"#
+    } else {
+        r#"T.int({ lo: 0, hi: 100 })"#
+    };
+    let outcome_line = if confidential_outcome {
+        r#"confidentialOutcome: ["vault.private"],"#
+    } else {
+        ""
+    };
+    format!(
+        r#"import {{ Norn, T }} from "@norn/authoring/v2"
+export const vault = Norn.domain({{ namespace: "vault", version: "1.0.0", scope: ["org", "environment"], access: "vault.ops" }})
+export const Tank = Norn.object(vault, {{
+  name: "Tank",
+  implements: ["core.Document"],
+  properties: {{ level: {level_ty} }},
+  invariants: {{ nonneg: (t) => t.level >= 0 }},
+}})
+export const create = Norn.action(vault, {{
+  id: "create",
+  produces: {{ tank: Tank }},
+  decide: () => ({{ write: {{ tank: {{ level: 50 }} }} }}),
+}})
+export const drain = Norn.action(vault, {{
+  id: "drain",
+  pins: {{ tank: Tank }},
+  {outcome_line}
+  input: {{ amount: T.int({{ lo: 0, hi: 100 }}) }},
+  decide: (ctx) => ({{ write: {{ tank: {{ level: ctx.tank.level - ctx.input.amount }} }} }}),
+}})
+export const ops = Norn.access(vault, {{
+  id: "ops",
+  grants: {{ clerk: [create, drain] }},
+  reveal: {{ clerk: ["vault.private"] }},
+  declassify: {{ clerk: ["vault.private"] }},
+}})"#
+    )
+}
+
+fn verify_vault_mode(mode: u8) -> ResultOf<()> {
+    let (marked, confidential) = match mode {
+        0 => (false, false),
+        1 => (true, false),
+        _ => (true, true),
+    };
+    let src = vault_source(marked, confidential);
+    let (docs, artifacts, diags) = compile_and_check(&src)?;
+    let has_ifc_err = diags
+        .iter()
+        .any(|d| d.is_error() && d.code.as_str() == "v2.ifc.flow");
+    if marked && !confidential {
+        assert!(has_ifc_err, "expected v2.ifc.flow refusal: {diags:#?}");
+        return Ok(());
+    }
+    let errors: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
+    assert!(errors.is_empty(), "expected admission: {errors:#?}");
+    let proof = prove_artifact_set(&artifacts, &[], &BTreeSet::new(), None);
+    let proved = proof
+        .law_receipts(&artifacts)
+        .iter()
+        .any(|r| r.law_id == "vault.tank.nonneg" && r.proof == LawProofStatus::CheckedProof);
+    assert!(
+        proved,
+        "expected unclamped arithmetic to keep checked-proof"
+    );
+
+    let reveal: &[&str] = if marked { &["vault.private"] } else { &[] };
+    let (_dir, mut cell, model, auth, installed_artifacts) = open_cell(docs, reveal)?;
+    seed_object(&mut cell, "vault.Tank", "t1", json!({ "level": 40 }))?;
+
+    let mut ids = BTreeMap::new();
+    ids.insert("tank".to_owned(), "t1".to_owned());
+    let ok_res = run_action(
+        &mut cell,
+        &model,
+        &installed_artifacts,
+        &auth,
+        "vault.drain.action",
+        "drain-ok",
+        ids.clone(),
+        json!({ "amount": 40 }),
+    )?;
+    assert!(matches!(ok_res, Ok(ActionOutcome::Committed { .. })));
+    assert_eq!(
+        read_prop(&cell, "vault.Tank", "t1", "level")?,
+        Some(json!(0))
+    );
+
+    let before = cell.load(&FactKey::new("vault.Tank", "t1"))?;
+    let bad_res = run_action(
+        &mut cell,
+        &model,
+        &installed_artifacts,
+        &auth,
+        "vault.drain.action",
+        "drain-over",
+        ids.clone(),
+        json!({ "amount": 1 }),
+    )?;
+    let Err(code) = bad_res else {
+        return Err("expected out_of_range refusal".into());
+    };
+    assert!(
+        code == "core.out_of_range" || (confidential && !code.is_empty()),
+        "unexpected refusal code {code}"
+    );
+    assert_eq!(cell.load(&FactKey::new("vault.Tank", "t1"))?, before);
+
+    let replay = run_action(
+        &mut cell,
+        &model,
+        &installed_artifacts,
+        &auth,
+        "vault.drain.action",
+        "drain-ok",
+        ids,
+        json!({ "amount": 40 }),
+    )?;
+    assert!(matches!(replay, Ok(ActionOutcome::Replayed { .. })));
+    Ok(())
+}
+
+#[test]
+fn bounded_arithmetic_refuses_out_of_range_and_preserves_ifc_boundary() {
+    check_property([0_u8, 1, 2], |mode| {
+        let outcome = verify_vault_mode(mode);
+        assert!(outcome.is_ok(), "{outcome:?}");
+    });
+}
+
+fn verify_non_blank_case(
+    docs: &[Value],
+    label: &str,
+    subtitle: Option<&str>,
+    should_commit: bool,
+) -> ResultOf<()> {
+    let (_dir, mut cell, model, auth, artifacts) = open_cell(docs.to_vec(), &[])?;
+    seed_object(&mut cell, "desk.Tag", "t1", json!({ "label": "init" }))?;
+    let mut ids = BTreeMap::new();
+    ids.insert("tag".to_owned(), "t1".to_owned());
+    let outcome = run_action(
+        &mut cell,
+        &model,
+        &artifacts,
+        &auth,
+        "desk.rename.action",
+        "rename-1",
+        ids,
+        json!({ "label": label, "subtitle": subtitle }),
+    )?;
+    if should_commit {
+        assert!(
+            matches!(outcome, Ok(ActionOutcome::Committed { .. })),
+            "expected commit for ({label:?}, {subtitle:?}), got {outcome:?}"
+        );
+        assert_eq!(
+            read_prop(&cell, "desk.Tag", "t1", "label")?,
+            Some(json!(label))
+        );
+    } else {
+        assert_eq!(
+            outcome.err().as_deref(),
+            Some("core.out_of_range"),
+            "expected core.out_of_range for ({label:?}, {subtitle:?})"
+        );
+        assert_eq!(
+            read_prop(&cell, "desk.Tag", "t1", "label")?,
+            Some(json!("init"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn non_blank_text_refuses_all_unicode_whitespace_and_admits_non_blank_saves() {
+    let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const desk = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
+export const Tag = Norn.object(desk, {
+  name: "Tag",
+  implements: ["core.Document"],
+  properties: {
+    label: T.text({ maxBytes: 32, nonBlank: true }),
+    subtitle: T.option(T.text({ maxBytes: 32, nonBlank: true })),
+  },
+})
+export const rename = Norn.action(desk, {
+  id: "rename",
+  pins: { tag: Tag },
+  input: {
+    label: T.text({ maxBytes: 32 }),
+    subtitle: T.option(T.text({ maxBytes: 32 })),
+  },
+  decide: (ctx) => ({
+    write: { tag: { label: ctx.input.label, subtitle: ctx.input.subtitle } },
+  }),
+})
+export const ops = Norn.access(desk, { id: "ops", grants: { clerk: [rename] } })"#;
+
+    let compiled = compile_and_check(src);
+    let Ok((docs, _, diags)) = compiled else {
+        assert!(compiled.is_ok(), "{compiled:?}");
+        return;
+    };
+    let errors: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
+    assert!(errors.is_empty(), "expected admission: {errors:#?}");
+
+    let cases: [(&str, Option<&str>, bool); 15] = [
+        ("", None, false),
+        ("   ", None, false),
+        ("\t\n\r", None, false),
+        ("\u{0085}", None, false),
+        ("\u{00A0}", None, false),
+        ("\u{1680}", None, false),
+        ("\u{2000}", None, false),
+        ("\u{200A}", None, false),
+        ("\u{2028}", None, false),
+        ("\u{2029}", None, false),
+        ("\u{202F}", None, false),
+        ("\u{205F}", None, false),
+        ("\u{3000}", None, false),
+        (" a ", None, true),
+        ("ok", Some("   "), false),
+    ];
+
+    check_property(cases, |(label, subtitle, should_commit)| {
+        let outcome = verify_non_blank_case(&docs, label, subtitle, should_commit);
+        assert!(outcome.is_ok(), "{outcome:?}");
+    });
+}
+
+fn verify_overlap_case(
+    docs: &[Value],
+    a_start: &str,
+    a_end: &str,
+    b_start: &str,
+    b_end: &str,
+    expected: Option<bool>,
+) -> ResultOf<()> {
+    let (_dir, mut cell, model, auth, artifacts) = open_cell(docs.to_vec(), &[])?;
+    seed_object(
+        &mut cell,
+        "sched.Window",
+        "w1",
+        json!({ "start_at": a_start, "end_at": a_end, "overlapped": false }),
+    )?;
+    seed_object(
+        &mut cell,
+        "sched.Window",
+        "w2",
+        json!({ "start_at": b_start, "end_at": b_end, "overlapped": false }),
+    )?;
+    let mut ids = BTreeMap::new();
+    ids.insert("a".to_owned(), "w1".to_owned());
+    ids.insert("b".to_owned(), "w2".to_owned());
+    let outcome = run_action(
+        &mut cell,
+        &model,
+        &artifacts,
+        &auth,
+        "sched.check.action",
+        "overlap-1",
+        ids,
+        json!({}),
+    )?;
+    if let Some(expect_bool) = expected {
+        assert!(
+            matches!(outcome, Ok(ActionOutcome::Committed { .. })),
+            "expected commit, got {outcome:?}"
+        );
+        assert_eq!(
+            read_prop(&cell, "sched.Window", "w1", "overlapped")?,
+            Some(json!(expect_bool))
+        );
+    } else {
+        assert_eq!(
+            outcome.err().as_deref(),
+            Some("core.trap"),
+            "expected core.trap for reversed interval"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn intervals_overlap_evaluates_half_open_instants_and_traps_invalid_intervals() {
+    let src = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const sched = Norn.domain({ namespace: "sched", version: "1.0.0", scope: ["org", "environment"], access: "sched.ops" })
+export const Window = Norn.object(sched, {
+  name: "Window",
+  implements: ["core.Document"],
+  properties: {
+    start_at: T.instant(),
+    end_at: T.instant(),
+    overlapped: T.bool(),
+  },
+})
+export const check = Norn.action(sched, {
+  id: "check",
+  pins: { a: Window, b: Window },
+  decide: (ctx) => ({
+    write: {
+      a: {
+        overlapped: E.intervalsOverlap(ctx.a.start_at, ctx.a.end_at, ctx.b.start_at, ctx.b.end_at),
+      },
+    },
+  }),
+})
+export const ops = Norn.access(sched, { id: "ops", grants: { clerk: [check] } })"#;
+
+    let compiled = compile_and_check(src);
+    let Ok((docs, _, diags)) = compiled else {
+        assert!(compiled.is_ok(), "{compiled:?}");
+        return;
+    };
+    let errors: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
+    assert!(errors.is_empty(), "expected admission: {errors:#?}");
+
+    let cases: [(&str, &str, &str, &str, Option<bool>); 4] = [
+        (
+            "2026-06-01T10:00:00Z",
+            "2026-06-01T12:00:00Z",
+            "2026-06-01T11:00:00Z",
+            "2026-06-01T13:00:00Z",
+            Some(true),
+        ),
+        (
+            "2026-06-01T10:00:00Z",
+            "2026-06-01T12:00:00Z",
+            "2026-06-01T12:00:00Z",
+            "2026-06-01T14:00:00Z",
+            Some(false),
+        ),
+        (
+            "2026-06-01T10:00:00Z",
+            "2026-06-01T11:00:00Z",
+            "2026-06-01T12:00:00Z",
+            "2026-06-01T13:00:00Z",
+            Some(false),
+        ),
+        (
+            "2026-06-01T12:00:00Z",
+            "2026-06-01T10:00:00Z",
+            "2026-06-01T11:00:00Z",
+            "2026-06-01T13:00:00Z",
+            None,
+        ),
+    ];
+
+    check_property(cases, |(a_start, a_end, b_start, b_end, expected)| {
+        let outcome = verify_overlap_case(&docs, a_start, a_end, b_start, b_end, expected);
+        assert!(outcome.is_ok(), "{outcome:?}");
+    });
+}
