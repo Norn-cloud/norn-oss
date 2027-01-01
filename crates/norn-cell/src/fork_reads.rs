@@ -20,6 +20,17 @@ pub const UNCOVERED: &str = "fork.uncovered";
 #[doc = "`pub struct TypeNames(BTreeMap<String, BTreeSet<String>>)`"]
 pub struct TypeNames(BTreeMap<String, BTreeSet<String>>);
 
+impl TypeNames {
+    #[must_use]
+    #[doc = "`pub fn without(mut self, roots: &BTreeSet<&str>) -> Self`"]
+    pub fn without(mut self, roots: &BTreeSet<&str>) -> Self {
+        for found in self.0.values_mut() {
+            found.retain(|root| !roots.contains(root.as_str()));
+        }
+        self
+    }
+}
+
 #[derive(Debug)]
 struct Watch {
     names: Arc<TypeNames>,

@@ -126,7 +126,7 @@ fn hidden(stage: u8, role: &str) -> Vec<&'static str> {
         hidden.extend(["701", "702", "703", "801"]);
     }
     if stage >= 1 {
-        hidden.extend(["first", "701"]);
+        hidden.push("first");
     }
     if stage >= 2 {
         hidden.extend(["second", "702"]);

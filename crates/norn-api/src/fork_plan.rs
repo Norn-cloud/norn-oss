@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use norn_cell::{HostReader, engine::SqlEngine, fork_reads::EVERY_SOURCE};
 use norn_ir::RuntimeObject;
+use norn_kernel::KernelRecordKind;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -278,6 +279,15 @@ fn roots<E: SqlEngine>(
         .collect()
 }
 
+fn own_records(plan: &Plan) -> BTreeSet<&'static str> {
+    let saves = matches!(plan.question.operation, ForkOperation::Act { .. });
+    KernelRecordKind::ALL
+        .iter()
+        .map(|kind| kind.as_str())
+        .filter(|kind| saves && !plan.reading.asked.contains(*kind))
+        .collect()
+}
+
 fn tested<E: SqlEngine>(
     host: &DevHost<E>,
     object_type: &str,
@@ -450,8 +460,9 @@ impl<E: SqlEngine> CellRuntime<E> {
             let reader = cell.owner().read();
             let planned =
                 (question.operation != ForkOperation::Define).then(|| roots(&reader, usable));
+            let names = reader.type_names().map_err(Refusal::host)?;
             (
-                Arc::new(reader.type_names().map_err(Refusal::host)?),
+                Arc::new(names.without(&own_records(&plan))),
                 planned,
             )
         };
