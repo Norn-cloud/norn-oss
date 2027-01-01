@@ -1699,6 +1699,7 @@ fn wasm_non_blank_text_enforced_locally_and_with_catalog() -> Res {
         consumed: &BTreeSet::new(),
         now_ms: 10,
         authz: &policies,
+        withheld: &|_| false,
     };
     let shift: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
         "name": "treasury.CashShift",
@@ -1731,34 +1732,37 @@ fn wasm_non_blank_text_enforced_locally_and_with_catalog() -> Res {
         ]
     }))?;
     let catalog = norn_kernel::TypeCatalog::new([&shift, &drawer, &count]);
-    for (note, ok) in [
-        ("", false),
-        ("   ", false),
-        ("\u{2003}", false),
-        (" ok ", true),
-    ] {
-        let mut request = msg("reconcile_count", "non-blank");
-        request
-            .input
-            .insert("note".into(), RuntimeValue::String(note.into()));
-        let local = wasm::decide(&ctx, &request);
-        let server = wasm::decide_with_catalog(&ctx, &request, Some(&catalog));
-        for result in [local, server] {
-            assert_eq!(
-                result.preflight.can_run, ok,
-                "{note:?}: {:?}",
-                result.preflight.refusal
-            );
-            assert_eq!(result.commit.is_some(), ok);
-            if !ok {
+    norn_testkit::finite::check_oracle(
+        [
+            ("", false),
+            ("   ", false),
+            ("\u{2003}", false),
+            (" ok ", true),
+        ],
+        |(note, ok)| -> Res {
+            let mut request = msg("reconcile_count", "non-blank");
+            request
+                .input
+                .insert("note".into(), RuntimeValue::String(note.into()));
+            let local = wasm::decide(&ctx, &request);
+            let server = wasm::decide_with_catalog(&ctx, &request, Some(&catalog));
+            for result in [local, server] {
                 assert_eq!(
-                    result.preflight.refusal.ok_or("expected refusal")?.code,
-                    "core.out_of_range"
+                    result.preflight.can_run, ok,
+                    "{note:?}: {:?}",
+                    result.preflight.refusal
                 );
+                assert_eq!(result.committable, ok);
+                if !ok {
+                    assert_eq!(
+                        result.preflight.refusal.ok_or("expected refusal")?.code,
+                        "core.out_of_range"
+                    );
+                }
             }
-        }
-    }
-    Ok(())
+            Ok(())
+        },
+    )
 }
 
 #[test]
@@ -1831,70 +1835,74 @@ fn wasm_intervals_overlap_evaluates_and_traps_invalid_intervals() -> Res {
         consumed: &BTreeSet::new(),
         now_ms: 10,
         authz: &policies,
+        withheld: &|_| false,
     };
-    for (a_start, a_end, b_start, b_end, expected) in [
-        (
-            "2026-06-01T10:00:00Z",
-            "2026-06-01T12:00:00Z",
-            "2026-06-01T11:00:00Z",
-            "2026-06-01T13:00:00Z",
-            Some(true),
-        ),
-        (
-            "2026-06-01T10:00:00Z",
-            "2026-06-01T12:00:00Z",
-            "2026-06-01T12:00:00Z",
-            "2026-06-01T14:00:00Z",
-            Some(false),
-        ),
-        (
-            "2026-06-01T12:00:00Z",
-            "2026-06-01T10:00:00Z",
-            "2026-06-01T11:00:00Z",
-            "2026-06-01T13:00:00Z",
-            None,
-        ),
-        (
-            "2026-06-01T10:00:00Z",
-            "2026-06-01T10:00:00Z",
-            "2026-06-01T09:00:00Z",
-            "2026-06-01T11:00:00Z",
-            None,
-        ),
-    ] {
-        let mut request = msg("reconcile_count", "overlap");
-        for (name, raw) in [
-            ("a_start", a_start),
-            ("a_end", a_end),
-            ("b_start", b_start),
-            ("b_end", b_end),
-        ] {
-            request
-                .input
-                .insert(name.into(), RuntimeValue::String(raw.into()));
-        }
-        let decided = wasm::decide(&ctx, &request);
-        if let Some(expect_bool) = expected {
-            assert!(decided.preflight.can_run, "{:?}", decided.preflight.refusal);
-            let preview = decided
-                .preflight
-                .optimistic_preview
-                .ok_or("missing preview")?;
-            let shift_preview = preview
-                .changes
-                .iter()
-                .find(|change| change.property == "overlapped")
-                .map(|change| &change.after);
-            assert_eq!(shift_preview, Some(&RuntimeValue::Bool(expect_bool)));
-        } else {
-            assert!(!decided.preflight.can_run && decided.commit.is_none());
-            assert_eq!(
-                decided.preflight.refusal.ok_or("expected trap")?.code,
-                "core.trap"
-            );
-        }
-    }
-    Ok(())
+    norn_testkit::finite::check_oracle(
+        [
+            (
+                "2026-06-01T10:00:00Z",
+                "2026-06-01T12:00:00Z",
+                "2026-06-01T11:00:00Z",
+                "2026-06-01T13:00:00Z",
+                Some(true),
+            ),
+            (
+                "2026-06-01T10:00:00Z",
+                "2026-06-01T12:00:00Z",
+                "2026-06-01T12:00:00Z",
+                "2026-06-01T14:00:00Z",
+                Some(false),
+            ),
+            (
+                "2026-06-01T12:00:00Z",
+                "2026-06-01T10:00:00Z",
+                "2026-06-01T11:00:00Z",
+                "2026-06-01T13:00:00Z",
+                None,
+            ),
+            (
+                "2026-06-01T10:00:00Z",
+                "2026-06-01T10:00:00Z",
+                "2026-06-01T09:00:00Z",
+                "2026-06-01T11:00:00Z",
+                None,
+            ),
+        ],
+        |(a_start, a_end, b_start, b_end, expected)| -> Res {
+            let mut request = msg("reconcile_count", "overlap");
+            for (name, raw) in [
+                ("a_start", a_start),
+                ("a_end", a_end),
+                ("b_start", b_start),
+                ("b_end", b_end),
+            ] {
+                request
+                    .input
+                    .insert(name.into(), RuntimeValue::String(raw.into()));
+            }
+            let decided = wasm::decide(&ctx, &request);
+            if let Some(expect_bool) = expected {
+                assert!(decided.preflight.can_run, "{:?}", decided.preflight.refusal);
+                let preview = decided
+                    .preflight
+                    .optimistic_preview
+                    .ok_or("missing preview")?;
+                let shift_preview = preview
+                    .changes
+                    .iter()
+                    .find(|change| change.property == "overlapped")
+                    .map(|change| &change.after);
+                assert_eq!(shift_preview, Some(&RuntimeValue::Bool(expect_bool)));
+            } else {
+                assert!(!decided.preflight.can_run && !decided.committable);
+                assert_eq!(
+                    decided.preflight.refusal.ok_or("expected trap")?.code,
+                    "core.trap"
+                );
+            }
+            Ok(())
+        },
+    )
 }
 
 type MarkedField = (RuntimeValue, Option<BTreeSet<String>>);
