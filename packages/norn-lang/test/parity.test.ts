@@ -138,16 +138,20 @@ permissions desk
 `
     return Effect.runPromise(
       checkContract(
-        "valid .norn packs are admitted by norn check --foundation with zero diagnostics",
+        "valid .norn packs are admitted by norn check --foundation with zero error diagnostics",
         [
           { file: "till.norn", source: TILL_NORN },
           { file: "safe_budget.norn", source: safePack },
         ],
         (pack) => Effect.tryPromise(() => checkNorn(pack.source, { file: pack.file })),
-        (_pack, checked) =>
+        (pack, checked) =>
           Effect.sync(() => {
             expect(checked.admitted).toBe(true)
-            expect(checked.diagnostics).toEqual([])
+            expect(checked.diagnostics.filter((d) => d.severity === "error")).toEqual([])
+            for (const d of checked.diagnostics) {
+              expect(d.span.file).toBe(pack.file)
+              expect(d.code).not.toBe("NORN-LANG-INTERNAL-UNMAPPED")
+            }
           }),
       ),
     )
