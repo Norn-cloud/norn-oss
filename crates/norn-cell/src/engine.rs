@@ -509,7 +509,7 @@ mod native {
         definitions: Arc<AtomicBool>,
         target: Arc<Mutex<Option<String>>>,
         journal_mode: Cell<Option<&'static str>>,
-        reading: Cell<bool>,
+        reading: Cell<Option<u64>>,
         checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
         payload_limit: crate::PayloadLimit,
         state: Arc<StoreState>,
@@ -605,7 +605,7 @@ mod native {
                 definitions,
                 target,
                 journal_mode: Cell::new(None),
-                reading: Cell::new(false),
+                reading: Cell::new(None),
                 checkpoint_key: None,
                 payload_limit: crate::PayloadLimit::default(),
                 state,
@@ -652,7 +652,8 @@ mod native {
         }
 
         fn notice_outside_writes(&self) -> Result<(i64, u64), CellError> {
-            self.notice_since(self.state.opened(), 0)
+            let before = self.reading.get().unwrap_or_else(|| self.state.opened());
+            self.notice_since(before, 0)
         }
 
         fn notice_since(&self, before: u64, changes: u64) -> Result<(i64, u64), CellError> {
@@ -937,11 +938,11 @@ mod native {
         }
     }
 
-    struct Reading<'a>(&'a Cell<bool>);
+    struct Reading<'a>(&'a Cell<Option<u64>>);
 
     impl Drop for Reading<'_> {
         fn drop(&mut self) {
-            self.0.set(false);
+            self.0.set(None);
         }
     }
 
@@ -1016,8 +1017,9 @@ mod native {
             if !self.conn.is_autocommit() {
                 return f();
             }
+            let opened = self.state.opened();
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
-            self.reading.set(true);
+            self.reading.set(Some(opened));
             let reading = Reading(&self.reading);
             let out = f();
             drop(reading);
@@ -1052,7 +1054,7 @@ mod native {
             if let Some(held) = self.held.get() {
                 return Ok(Some(held));
             }
-            if !self.conn.is_autocommit() && !self.reading.get() {
+            if !self.conn.is_autocommit() && self.reading.get().is_none() {
                 return Ok(None);
             }
             let (_, opened) = self.notice_outside_writes()?;

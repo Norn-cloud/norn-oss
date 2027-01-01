@@ -7,6 +7,7 @@
 use crate::codec::canonical_json_and_hash;
 use crate::compression::decode_payload;
 use crate::hegel_support::{TestCase, assert_hegel, draw};
+use crate::kept_count::KeptGroups;
 use crate::read::{CurrentRecord, HEADER_COLUMNS, HostReader};
 use crate::record_proof::{Checked, Place, Receipted, older_hashes, older_records, take_turn};
 use crate::system::{
@@ -612,6 +613,38 @@ impl Desk {
         Ok(())
     }
 
+    fn edit_from_outside(&mut self, tc: &TestCase) -> Outcome<()> {
+        self.finish_counting()?;
+        let while_the_writer_reads = draw(tc, 0..2_u8) == 0;
+        let store = self.store.as_ref().ok_or("the store is closed")?;
+        let (source, [reader, _]) = self.beside.as_mut().ok_or("no reads beside the saves")?;
+        let _definitions = source.begin(reader, Duration::from_secs(600))?;
+        assert!(matches!(reader.kept_groups(PAPER)?, KeptGroups::Ready(_)));
+        assert!(reader.end_snapshot());
+        let mut edit = || -> Result<(), CellError> {
+            NativeEngine::open(&self.path, Self::options())?.execute_batch(
+                "INSERT INTO _norn_meta (key, value) VALUES ('outside', 'x');
+                DELETE FROM _norn_meta WHERE key = 'outside'",
+            )?;
+            source.begin(reader, Duration::from_secs(600)).map(drop)
+        };
+        if while_the_writer_reads {
+            store.conn.read_snapshot(|| {
+                let _started = store.read().head_commit_seq()?;
+                edit()?;
+                store.kept_groups(PAPER).map(drop)
+            })?;
+        } else {
+            edit()?;
+        }
+        assert!(
+            matches!(reader.kept_groups(PAPER)?, KeptGroups::Counting),
+            "a total from before the edit is told after it"
+        );
+        assert!(reader.end_snapshot());
+        Ok(())
+    }
+
     fn same_as_full_count(&mut self) -> Outcome<usize> {
         let counted = self.beside_as_full_count(0)?;
         if self.both {
@@ -714,7 +747,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         desk.finish_counting()?;
     }
     for _ in 0..draw(tc, 4..16_usize) {
-        match draw(tc, 0..14_u8) {
+        match draw(tc, 0..16_u8) {
             0 => desk.repeat()?,
             1 => desk.stop_inside_a_write(tc)?,
             2 => desk.reopen()?,
@@ -726,6 +759,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
             5 => desk.count_some(tc)?,
             6 => desk.finish_counting()?,
             7 | 8 => desk.release_code(tc)?,
+            14 | 15 => desk.edit_from_outside(tc)?,
             _ => desk.write(tc)?,
         }
         desk.both = draw(tc, 0..2_u8) == 0;
