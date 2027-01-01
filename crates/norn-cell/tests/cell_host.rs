@@ -12,8 +12,8 @@ use crate::hegel_support::{assert_hegel, draw, gs};
 use norn_cell::cell_identity::CellId;
 use norn_cell::engine::{
     CallbackEngine, CallbackStorage, CallbackStorageEmulator, DefaultEngine, EngineFault,
-    EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine, SqlValue, Thrown, Transact,
-    validate_bindings, validate_value,
+    EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, ReadIsolation, SqlEngine, SqlValue,
+    Thrown, Transact, validate_bindings, validate_value,
 };
 use norn_cell::{CellError, ClaimOutcome, HostStore, Model, SqliteCell, StoreOptions};
 use norn_ir::{DataQualityOutcome, ObjectTypeDef};
@@ -253,7 +253,34 @@ impl<S: LawEngine> LawEngine for Restricted<S> {
     }
 }
 impl<S: SqlEngine> SqlEngine for Restricted<S> {
-    delegate_sql_engine!(0 => platform_table_globs, read_isolation, read_cache_revision, payload_limit, definition_writes, transaction);
+    delegate_sql_engine!(0 => platform_table_globs, read_isolation, read_cache_revision, payload_limit, definition_writes);
+    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
+        let seen = || {
+            let rows = self.0.query("SELECT total_changes()", &[]);
+            (
+                rows.expect("rows"),
+                self.0.read_cache_revision().expect("counter"),
+            )
+        };
+        if self.0.read_isolation() != ReadIsolation::ExclusiveSynchronous {
+            return self.0.transaction(f);
+        }
+        let ((rows, counter), mut refused) = (seen(), false);
+        let ended = self.0.transaction(|| f().inspect_err(|_| refused = true));
+        let (rows_after, counter_after) = seen();
+        if refused {
+            assert_eq!(
+                counter, counter_after,
+                "a refused save raised the write counter"
+            );
+        } else if ended.is_ok() && rows != rows_after {
+            assert_ne!(
+                counter, counter_after,
+                "a save left the write counter alone"
+            );
+        }
+        ended
+    }
     fn execute(&self, s: &str, p: &[SqlValue]) -> Result<(), CellError> {
         validate_bindings(s, p)?;
         self.0.execute(s, p)
