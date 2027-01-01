@@ -70,7 +70,7 @@ fn a_link_with_a_limit_is_saved_only_when_its_stored_links_are_known_to_allow_it
         let note: ObjectTypeDef = from_value(json!({"name": NOTE, "properties": [],
             "links": [{"id": "corrects", "target": NOTE,
                 "cardinality": {"to": side(to_one), "from": side(from_one)}}]}))?;
-        let catalog = TypeCatalog::new([&note].into_iter());
+        let catalog = TypeCatalog::new([&note]);
         let commit: CellCommit<(), (), ()> = CellCommit {
             links: vec![LinkWrite {
                 key: LinkKey::new(FactKey::new(NOTE, "a"), "corrects", FactKey::new(NOTE, "x")),
