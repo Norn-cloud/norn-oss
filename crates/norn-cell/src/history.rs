@@ -346,7 +346,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }
     }
 
-    fn verified_receipt_at(&self, commit: u64) -> Result<Option<Arc<Receipt>>, CellError> {
+    pub(crate) fn verified_receipt_at(
+        &self,
+        commit: u64,
+    ) -> Result<Option<Arc<Receipt>>, CellError> {
         Ok(self.proven_at(commit)?.map(|proven| proven.receipt))
     }
 
@@ -633,7 +636,31 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         (world, root, key): (&str, &str, &str),
         version: u64,
-    ) -> Result<u64, CellError> {
+        budget: &mut crate::reactive::DecodeBudget,
+    ) -> Result<Option<u64>, CellError> {
+        let asked = to_i64(version, "fact version")?;
+        let (commit, bytes) = self
+            .conn
+            .query_optional(
+                &saved_versions::charge_at_version(),
+                params![world, root, key, asked],
+                |row| {
+                    crate::history_selection::decode_high_water(Some(asked), row.get(2)?)
+                        .ok_or_else(unproven_snapshot)?;
+                    Ok((
+                        to_u64(row.get(0)?, "fact commit")?,
+                        to_u64(row.get(1)?, "snapshot bytes")?,
+                    ))
+                },
+            )?
+            .ok_or_else(unproven_snapshot)?;
+        let head = crate::commit_log::head_at(self.conn, commit)?.ok_or_else(unproven_snapshot)?;
+        if !budget.charge_rows(2)
+            || !budget.charge(bytes)
+            || !budget.charge(u64::from(head.charge).saturating_add(64))
+        {
+            return Ok(None);
+        }
         let header = self
             .saved_header((world, root, key), version)?
             .ok_or_else(unproven_snapshot)?;
@@ -644,7 +671,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             (&header.object_type, key, version),
             &header.hash,
         )?;
-        Ok(commit)
+        Ok(Some(commit))
     }
 
     fn proven_snapshot(
@@ -794,23 +821,31 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let frontier = to_i64(cutoff.frontier, "knowledge frontier")?;
         let (sql, args) = Self::fact_evidence_query(world, known_root, key, frontier);
         let rows = self.conn.query(&sql, &args)?;
-        if rows.is_empty() {
+        if known_root.is_none() {
+            self.no_root_is_lost()?;
+        } else if rows.is_empty() {
             self.no_version_is_lost()?;
         }
+        let mut later =
+            crate::reactive::DecodeBudget::new(&crate::reactive::ReactiveLimits::from_profile(
+                &norn_ir::ResourceLimitProfile::norn_limits_v1(),
+            ));
         let mut lowest = BTreeMap::new();
         for raw in rows {
             let r = SqlRow(raw);
             let row_root: String = r.get(0)?;
-            let begins_later = |version| {
+            let mut begins_later = |version| {
                 Ok::<_, CellError>(
-                    self.listed_commit((world, &row_root, key), version)? > cutoff.frontier,
+                    self.listed_commit((world, &row_root, key), version, &mut later)?
+                        .map(|commit| commit > cutoff.frontier),
                 )
             };
             let Some(version) = r.get::<Option<i64>>(1)? else {
-                if !begins_later(1)? {
-                    return Err(unproven_snapshot());
+                match begins_later(1)? {
+                    Some(true) => continue,
+                    Some(false) => return Err(unproven_snapshot()),
+                    None => return Ok(HistoricalEvidence::Exhausted),
                 }
-                continue;
             };
             let (version, commit, bytes) = (
                 to_u64(version, "fact version")?,
@@ -822,11 +857,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
             }
             let next = version.saturating_add(1);
             let none_between = match lowest.insert(row_root.clone(), version) {
-                Some(above) => above == next,
-                None => to_u64(r.get(4)?, "fact version")? == version || begins_later(next)?,
+                Some(above) => Some(above == next),
+                None if to_u64(r.get(4)?, "fact version")? == version => Some(true),
+                None => begins_later(next)?,
             };
-            if !none_between {
-                return Err(unproven_snapshot());
+            match none_between {
+                Some(true) => {}
+                Some(false) => return Err(unproven_snapshot()),
+                None => return Ok(HistoricalEvidence::Exhausted),
             }
             let head =
                 crate::commit_log::head_at(self.conn, commit)?.ok_or_else(unproven_snapshot)?;

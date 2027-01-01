@@ -233,13 +233,36 @@ fn batch_of(kept: CompactBatch, receipt: &Receipt, entries: &[LedgerEntry]) -> C
     }
 }
 
-pub(crate) fn check_entry(engine: &impl SqlEngine, entry: &Entry) -> Result<(), CellError> {
+pub(crate) fn saved_as_written(
+    engine: &impl SqlEngine,
+    entry: &Entry,
+    written: &ExportRecordRef<'_>,
+) -> Result<(), CellError> {
     let env: NormalizedEnvelope = serde_json::from_str(entry.journal())?;
-    if env.definition_install.is_some() || env.initial_model.is_some() {
+    if written.definition_install.is_some() || !written.initial_model.is_none() {
         return record_of_entry(engine, entry, &mut Contexts::new()).map(|_record| ());
     }
+    let context = load_context(
+        engine,
+        env.context_id,
+        entry.commit_seq,
+        &mut Contexts::new(),
+    )?;
+    let same = env.norn_export_journal == NORMALIZED_JOURNAL_VERSION
+        && env.definition_install.is_none()
+        && env.initial_model.is_none()
+        && env.storage_version == written.storage_version
+        && context.store_format == written.store_format
+        && context.ddl_hash == written.ddl_hash
+        && context.model_hash == written.model_hash
+        && context.ddl_sql == written.ddl_sql
+        && context.bindings == *written.bindings
+        && entry.receipt.hash == written.receipt.hash
+        && entry.previous_hashes()?.0 == written.previous
+        && canonical_json(&env.quantity_input)? == canonical_json(&written.quantity_input)?
+        && canonical_json(&env.consumed_input)? == canonical_json(&written.consumed_input)?;
     let batch = batch_of(env.batch, &entry.receipt, &entry.ledger_entries()?);
-    if hash_json(&batch)? != entry.receipt.body.request_hash {
+    if !same || hash_json(&batch)? != entry.receipt.body.request_hash {
         return Err(unverified(entry.commit_seq));
     }
     Ok(())
@@ -340,9 +363,11 @@ pub(crate) fn read_record(
     engine: &impl SqlEngine,
     commit_seq: u64,
 ) -> Result<Option<ExportRecord>, CellError> {
-    crate::commit_log::entry_at(engine, commit_seq)?
-        .map(|entry| record_of_entry(engine, &entry, &mut Contexts::new()))
-        .transpose()
+    let Some(entry) = crate::commit_log::entry_at(engine, commit_seq)? else {
+        crate::commit_log::check_end(engine, commit_seq.saturating_sub(1))?;
+        return Ok(None);
+    };
+    record_of_entry(engine, &entry, &mut Contexts::new()).map(Some)
 }
 
 pub(crate) fn initial_model(
@@ -491,7 +516,7 @@ pub(crate) fn record<E: SqlEngine>(
     storage_version: Option<u32>,
     entries: &[LedgerEntry],
     sight: &Sight,
-) -> Result<String, CellError> {
+) -> Result<(String, Entry), CellError> {
     let commit_seq = receipt.body.commit_seq;
     let previous = crate::commit_log::hashes_before(engine, commit_seq)?.0;
     let bindings = bindings(engine)?;
@@ -517,17 +542,15 @@ pub(crate) fn record<E: SqlEngine>(
     let export_hash = hash_json(&export)?;
     let dictionary = Some(model.journal_dictionary());
     keep(engine, dictionary, &export, (&export_hash, charge, sight))?;
-    Ok(export_hash)
+    let entry =
+        crate::commit_log::entry_at(engine, commit_seq)?.ok_or_else(|| unverified(commit_seq))?;
+    saved_as_written(engine, &entry, &export)?;
+    Ok((export_hash, entry))
 }
 
 #[cfg(feature = "native")]
-pub(crate) fn keep_record(
-    engine: &impl SqlEngine,
-    dictionary: Option<&PackDictionary>,
-    record: &ExportRecord,
-    (export_hash, charge, sight): (&str, u32, &Sight),
-) -> Result<(), CellError> {
-    let export = ExportRecordRef {
+pub(crate) fn written(record: &ExportRecord) -> ExportRecordRef<'_> {
+    ExportRecordRef {
         format: &record.format,
         store_format: &record.store_format,
         ddl_hash: &record.ddl_hash,
@@ -543,8 +566,17 @@ pub(crate) fn keep_record(
         definition_install: record.definition_install.as_ref(),
         initial_model: ExportInitialModelRef::from_option(record.initial_model.as_ref()),
         storage_version: record.storage_version,
-    };
-    keep(engine, dictionary, &export, (export_hash, charge, sight))
+    }
+}
+
+#[cfg(feature = "native")]
+pub(crate) fn keep_record(
+    engine: &impl SqlEngine,
+    dictionary: Option<&PackDictionary>,
+    record: &ExportRecord,
+    kept: (&str, u32, &Sight),
+) -> Result<(), CellError> {
+    keep(engine, dictionary, &written(record), kept)
 }
 
 fn keep<E: SqlEngine>(

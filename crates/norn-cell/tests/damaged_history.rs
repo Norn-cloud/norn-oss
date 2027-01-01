@@ -1,4 +1,5 @@
 use super::*;
+use crate::HistoricalEvidence;
 use crate::compression::encode_payload;
 use crate::engine::params;
 use norn_cell::KnowledgeCutoff;
@@ -186,14 +187,11 @@ fn damaged(engine: &NativeEngine, tc: &TestCase) -> Outcome<Damaged> {
 }
 
 fn finds_the_newest_version(damaged: &Damaged) -> bool {
-    match damaged.table {
-        "_norn_saved_root" => false,
-        VERSIONS => damaged
+    damaged.table != VERSIONS
+        || damaged
             .column
             .as_deref()
-            .is_none_or(|column| !KEY.contains(&column)),
-        _ => true,
-    }
+            .is_none_or(|column| !KEY.contains(&column))
 }
 
 fn a_damaged_row_never_changes_an_answer(tc: &TestCase) -> Outcome<()> {
@@ -289,6 +287,7 @@ fn a_moved_or_missing_version_is_refused(tc: &TestCase) -> Outcome<()> {
         for damage in [
             format!(r#"UPDATE "_norn_saved_row" SET "commit_seq" = "commit_seq" + {by} {row}"#),
             format!(r#"DELETE FROM "_norn_saved_row" {row}"#),
+            r#"UPDATE "_norn_saved_root" SET "name" = "name" || ?1 || ?2"#.to_owned(),
         ] {
             engine.conn.execute_batch("BEGIN")?;
             engine.execute(&damage, &place)?;
@@ -304,6 +303,60 @@ fn a_moved_or_missing_version_is_refused(tc: &TestCase) -> Outcome<()> {
         }
     }
     Ok(())
+}
+
+fn a_later_version_is_read_within_its_own_limit(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
+    desk.install()?;
+    for body in ["seed", "sent"] {
+        let batch = desk.batch(vec![desk.record(0, body)]);
+        let _written = desk.store()?.commit(&batch)?;
+    }
+    drop(desk.store.take());
+    let model = model(desk.edition)?;
+    let engine = NativeEngine::open(&desk.path, Desk::options())?;
+    let versions = asked(&engine)?;
+    let [.., first, second] = versions.as_slice() else {
+        return Err("two versions".into());
+    };
+    let limits = ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1());
+    let read = |frontier| {
+        HostReader::new(&engine, &model).fact_evidence_known_at_with_budget(
+            &first.world,
+            &first.object_type,
+            &first.id,
+            KnowledgeCutoff {
+                recorded_at: LogicalTime::from_millis(1 << 40),
+                frontier,
+            },
+            &mut DecodeBudget::new(&limits),
+        )
+    };
+    assert!(matches!(read(first.commit)?, HistoricalEvidence::Found(_)));
+    let over = i64::try_from(limits.max_candidate_bytes_per_commit)?
+        .saturating_add(draw(tc, 0..1_000_i64));
+    engine.execute(
+        r#"UPDATE "_norn_saved_row" SET "charge" = ?1 WHERE "commit_seq" = ?2"#,
+        params![over, i64::try_from(second.commit)?],
+    )?;
+    for frontier in [first.commit - 1, first.commit, second.commit] {
+        let found = read(frontier)?;
+        let stops = frontier >= first.commit;
+        assert_eq!(
+            matches!(found, HistoricalEvidence::Exhausted),
+            stops,
+            "{found:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_large_later_version_stops_the_read() {
+    assert_hegel(4, |tc| {
+        a_later_version_is_read_within_its_own_limit(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 #[test]

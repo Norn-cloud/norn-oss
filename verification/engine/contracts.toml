@@ -419,6 +419,18 @@ unit = "crates/norn-cell/src/history_selection.rs"
 law = "retention"
 guard = "crate::history_selection::decode_high_water"
 
+[mediation."crates/norn-cell/src/saved_versions.rs::HostReader::no_root_is_lost -> query_optional_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/history.rs::HostReader::listed_commit -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::decode_high_water"
+
 [mediation."crates/norn-cell/src/saved_versions.rs::root_id -> execute_ref"]
 layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
@@ -455,7 +467,7 @@ unit = "crates/norn-cell/src/history_selection.rs"
 law = "retention"
 guard = "crate::history_selection::decode_high_water"
 
-[mediation."crates/norn-cell/src/saved_versions.rs::Writer::check_entry -> query_optional"]
+[mediation."crates/norn-cell/src/saved_versions.rs::Writer::check_versions -> query_optional"]
 layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
 law = "retention"

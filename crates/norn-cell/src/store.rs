@@ -2406,11 +2406,11 @@ impl<E: SqlEngine> HostStore<E> {
                 )?;
                 crate::transparency::persist_leaf_nodes(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
                 let sight = self.record_sight(effective_batch, commit_seq)?;
-                let export_head_hash = export_journal::record(
+                let (export_head_hash, entry) = export_journal::record(
                     &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
                     (&receipt, charge), consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries, &sight,
                 )?;
-                writer.check_entry()?;
+                writer.check_versions(&entry)?;
                 moved_counts.replace(counted.and_then(|before| {
                     let written = writer.counting_reader(commit_model);
                     self.groups_after_write(&written, before)

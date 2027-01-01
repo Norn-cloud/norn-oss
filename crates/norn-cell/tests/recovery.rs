@@ -946,14 +946,74 @@ fn a_page_of_the_ledger_notices_a_missing_event(tc: TestCase) {
     let _kept = saved(&path, 1..4, size);
     let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
     let model = model();
-    let page = || crate::read::HostReader::new(&engine, &model).ledger(1);
-    let events = page().expect("page").len();
-    let missing = draw(&tc, 2..events);
+    let reader = || crate::read::HostReader::new(&engine, &model);
+    let events = reader().ledger(1).expect("ledger").len();
+    let missing = draw(&tc, 1..=events);
+    let (after, limit) = (draw(&tc, 0..=events), draw(&tc, 1..=events + 1));
+    let page = |(after, limit): (usize, usize)| {
+        let after = u64::try_from(after).expect("seq");
+        reader().ledger_page(after, limit)
+    };
+    let places = [(after, limit), (missing - 1, 1), (missing - 1, limit)];
+    let before = places.map(|place| page(place).expect("page"));
     engine
         .execute(
             "DELETE FROM _norn_ledger WHERE seq = ?1",
             &[i64::try_from(missing).expect("seq").into()],
         )
         .expect("delete");
-    assert!(page().is_err(), "{missing} of {events}");
+    for ((after, limit), before) in places.into_iter().zip(before) {
+        let now = page((after, limit));
+        if (after + 1..=after + limit).contains(&missing) {
+            assert!(now.is_err(), "{after} {limit}: {missing} of {events}");
+        } else if let Ok(now) = now {
+            assert_eq!(now, before, "{after} {limit}: {missing} of {events}");
+        }
+    }
+    assert!(reader().ledger(1).is_err(), "{missing} of {events}");
+}
+
+#[hegel::test(cases(8))]
+fn an_entry_is_compared_with_everything_written(tc: TestCase) {
+    let (commits, size) = draw(&tc, (2u64..5, 1u64..4));
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let _kept = saved(&path, 1..commits + 1, size);
+    let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+    let read = |commit| crate::export_journal::read_record(&engine, commit);
+    let commit = draw(&tc, 2..=commits);
+    let record = read(commit).expect("record").expect("kept");
+    let entry = crate::commit_log::entry_at(&engine, commit)
+        .expect("entry")
+        .expect("kept");
+    let compared = |record: &crate::export::ExportRecord| {
+        let written = crate::export_journal::written(record);
+        crate::export_journal::saved_as_written(&engine, &entry, &written)
+    };
+    assert!(compared(&record).is_ok());
+    let changes: [fn(&mut crate::export::ExportRecord); 10] = [
+        |record| record.store_format.push('x'),
+        |record| record.ddl_hash.push('x'),
+        |record| record.model_hash.push('x'),
+        |record| record.ddl_sql.push('x'),
+        |record| record.bindings.clear(),
+        |record| record.previous.push('x'),
+        |record| record.receipt.hash.push('x'),
+        |record| record.quantity_input = Some(rv(json!({"other": 1}))),
+        |record| record.consumed_input = Some(rv(json!({"other": 1}))),
+        |record| record.storage_version = crate::export::ExportStorageVersion::Version(u32::MAX),
+    ];
+    for (kind, change) in changes.into_iter().enumerate() {
+        let mut other = record.clone();
+        change(&mut other);
+        assert!(compared(&other).is_err(), "{commit} {kind}");
+    }
+    assert!(read(commits + 1).expect("record").is_none());
+    engine
+        .execute(
+            "DELETE FROM _norn_commit_log WHERE commit_seq = ?1",
+            &[i64::try_from(commit).expect("seq").into()],
+        )
+        .expect("delete");
+    assert!(read(commit).is_err(), "{commit} of {commits}");
 }

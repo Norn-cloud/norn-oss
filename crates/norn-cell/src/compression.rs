@@ -389,6 +389,15 @@ pub(crate) fn encode_payload_with_conn<E: SqlEngine>(
     with_dictionary(conn, value, dict)
 }
 
+pub(crate) fn encode_wrapped<E: SqlEngine>(
+    conn: &E,
+    text: &str,
+    dict: Option<&PackDictionary>,
+) -> Result<SqlValue, CellError> {
+    let value = encode_payload(text, dict, PayloadLimit::ENTRY)?;
+    with_dictionary(conn, value, dict)
+}
+
 pub(crate) fn stored_bytes(
     text: &str,
     dict: &PackDictionary,

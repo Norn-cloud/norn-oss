@@ -252,12 +252,37 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .collect()
     }
 
+    fn check_last_event(&self, last: u64) -> Result<(), CellError> {
+        let newest = crate::commit_log::newest_commit(self.conn)?;
+        crate::commit_log::check_end(self.conn, newest)?;
+        let Some(receipt) = self.verified_receipt_at(newest)? else {
+            return Ok(());
+        };
+        let (first, count) = (receipt.body.first_event_seq, receipt.body.event_count);
+        let saved = crate::history_selection::receipt_last_sequence(first, count)
+            .ok_or_else(|| corrupt(newest, "the event range does not fit"))?;
+        if saved > last {
+            return Err(corrupt(saved, "ledger sequence gap"));
+        }
+        Ok(())
+    }
+
     fn ledger_range_with(
         &self,
         from: u64,
         limit: Option<usize>,
     ) -> Result<Vec<LedgerEntry>, CellError> {
+        let from = from.max(1);
         let rows = self.ledger_rows(from, limit)?;
+        if rows.first().is_some_and(|row| row.seq != from) {
+            return Err(corrupt(from, "ledger sequence gap"));
+        }
+        if limit.is_none_or(|limit| rows.len() < limit) {
+            let last = rows
+                .last()
+                .map_or_else(|| from.saturating_sub(1), |row| row.seq);
+            self.check_last_event(last)?;
+        }
         for (before, row) in rows.iter().zip(rows.iter().skip(1)) {
             if row.seq != next(before.seq, "seq")? {
                 return Err(corrupt(row.seq, "ledger sequence gap"));

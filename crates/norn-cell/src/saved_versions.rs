@@ -8,7 +8,8 @@ use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{canonical_json, canonical_json_and_hash, hash_json};
-use crate::compression::{PackDictionary, decode_payload, encode_payload_with_conn, stored_bytes};
+use crate::commit_log::Entry;
+use crate::compression::{PackDictionary, decode_entry, encode_wrapped, stored_bytes};
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params, params_ref};
 use crate::error::CellError;
 use crate::history::{FactSnapshot, unproven_snapshot};
@@ -178,7 +179,7 @@ impl Row {
         let rest = match row.get_ref(7)? {
             SqlValue::Null => None,
             stored => Some(
-                serde_json::from_str(&decode_payload(engine, stored)?)
+                serde_json::from_str(&decode_entry(engine, stored)?)
                     .map_err(|_err| unproven_snapshot())?,
             ),
         };
@@ -394,6 +395,18 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }))
     }
 
+    pub(crate) fn no_root_is_lost(&self) -> Result<(), CellError> {
+        let lost =
+            self.conn
+                .query_optional_ref(&roots_without_versions(), params_ref![], |row| {
+                    row.get::<i64>(0)
+                })?;
+        if crate::history_selection::decode_high_water(lost, 0) != Some(0) {
+            return Err(unproven_snapshot());
+        }
+        self.no_version_is_lost()
+    }
+
     pub(crate) fn no_version_is_lost(&self) -> Result<(), CellError> {
         let whole = self
             .conn
@@ -509,17 +522,14 @@ impl<E: SqlEngine> Writer<'_, E> {
     }
 
     fn stored_rest(&self, rest: &Rest) -> Result<SqlValue, CellError> {
-        encode_payload_with_conn(
+        encode_wrapped(
             self.conn,
             &canonical_json(rest)?,
             Some(self.model.journal_dictionary()),
         )
     }
 
-    pub(crate) fn check_entry(&self) -> Result<(), CellError> {
-        let entry = crate::commit_log::entry_at(self.conn, self.commit_seq)?
-            .ok_or_else(unproven_snapshot)?;
-        crate::export_journal::check_entry(self.conn, &entry)?;
+    pub(crate) fn check_versions(&self, entry: &Entry) -> Result<(), CellError> {
         let waiting = self.pending_snapshots();
         if waiting.is_empty() {
             return Ok(());
@@ -569,7 +579,7 @@ fn save_whole(
     let root = crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage)
         .ok_or_else(unproven_snapshot)?;
     let rest = Rest::Whole(Box::new(snapshot.clone()));
-    let rest = encode_payload_with_conn(engine, &canonical_json(&rest)?, dictionary)?;
+    let rest = encode_wrapped(engine, &canonical_json(&rest)?, dictionary)?;
     let version = to_i64(snapshot.version, "snapshot version")?;
     engine.execute_ref(
             &format!(
@@ -694,6 +704,21 @@ fn held_worlds() -> String {
             SELECT MIN(world) FROM "{VERSIONS}"
             UNION ALL SELECT (SELECT MIN(world) FROM "{VERSIONS}" WHERE world > held.world)
             FROM held WHERE held.world IS NOT NULL)"#
+    )
+}
+
+fn roots_without_versions() -> String {
+    let held = held_worlds();
+    format!(
+        r#"{held}
+        SELECT COUNT(*) FROM "{ROOT}" AS o WHERE NOT EXISTS (SELECT 1 FROM held
+            JOIN "{VERSIONS}" AS v ON v.world = held.world AND v.root_type = o."name")"#
+    )
+}
+
+pub(crate) fn charge_at_version() -> String {
+    format!(
+        r#"SELECT r."commit_seq", r."charge"+128, v."version" FROM "{VERSIONS}" AS v JOIN "{TABLE}" AS r ON r."subject"=v."subject" WHERE v."world"=?1 AND v."root_type"=?2 AND v."id"=?3 AND r."version"=?4"#
     )
 }
 
