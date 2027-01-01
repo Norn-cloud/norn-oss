@@ -521,6 +521,7 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       edit(manifest.groups["runtime"]?.faults ?? {}, manifest)
       return checkNames(faultsPath, "runtime-control-regression", label, JSON.stringify(manifest), expected)
     }
+    const suiteText = yield* readFileText(join(cwd, suite.source))
     const faultName = `runtime/${name}`
     yield* checkFaults("unchanged faults", () => {}, [])
     yield* checkFaults("added fault", faults => { faults["added-fault"] = { ...planned, edits: [{ ...site, after: `${site.after} ` }] } }, [])
@@ -529,7 +530,7 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
     yield* checkFaults("changed test", faults => { faults[name] = { ...planned, test: "another" } }, [faultName])
     yield* checkFaults("changed failure", faults => { faults[name] = { ...planned, failure: "another" } }, [faultName])
     yield* checkFaults("weaker fault", faults => { faults[name] = { ...planned, edits: [{ ...site, after: `${site.after} ` }] } }, [faultName])
-    yield* checkFaults("extra edit", faults => { faults[name] = { ...planned, edits: [...planned.edits, { path: suite.source, before: "#[test]", after: "#[test] #[ignore]" }] } }, [faultName])
+    yield* checkFaults("extra edit", faults => { faults[name] = { ...planned, edits: [...planned.edits, { path: suite.source, before: suiteText, after: `${suiteText} ` }] } }, [faultName])
     yield* checkFaults("recorded move", (faults, manifest) => {
       faults[name] = { ...planned, edits: [{ ...site, after: `${site.after} ` }] }
       manifest.moves = { example: { approval: "#1", reason: "Moved", controls: [faultName] } }

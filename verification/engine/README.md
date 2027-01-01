@@ -106,7 +106,7 @@ The guard compares [formal-controls.json](formal-controls.json) with the base by
 The guard compares [runtime-faults.json](runtime-faults.json) with the base by name. Additions need nothing else.
 
 - A fault keeps its name, suite, test and failure text. The last three may change only when the suite's source file is gone.
-- Each of its edits stays until it no longer applies to the source. A new edit may name another file. It has to apply, and the changed source can't repeat another fault of the group. An existing fault can't gain an edit.
+- Each of its edits stays until it no longer applies to the source. A new edit may name another file. It has to apply, and the changed source can't repeat another fault of the group. An existing fault can't gain an edit. If moved code really needs one more, change the guard in a reviewed pull request.
 - A suite keeps its tests and source while the source file exists. Its Cargo arguments may change.
 - A probe keeps its error code, its files and its compiling twin. A file may change only when the old one is gone. The text may follow the code.
 - A documented example keeps its file, its error code and the line that identifies it, until the file or the line is gone.
@@ -124,7 +124,7 @@ When code moves but the old file stays, record the move next to `groups`:
 }
 ```
 
-The record lets the named suites, faults, probes and examples follow the code, only in the change that adds it. Error codes stay, edits have to apply, and nothing can be removed this way. Each named control has to need the record. It can be deleted later but not changed.
+The record lets the named suites, faults, probes and examples follow the code, only in the change that adds it. Error codes stay, edits have to apply, and no control can be removed this way, though a named fault can lose an edit. Naming a suite affects every fault in it. Each named control has to need the record. It can be deleted later but not changed. A new record can name an old approval again, so read each one.
 
 The guard can't tell if a changed edit or probe still tests the same thing. An edit that breaks the test itself also makes it fail. A reviewer has to read changed edits, probes and move records.
 
