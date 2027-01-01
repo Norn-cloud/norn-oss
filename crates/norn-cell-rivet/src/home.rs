@@ -707,8 +707,8 @@ mod laws {
     use tokio::sync::Mutex;
 
     use super::{
-        CertRetry, HomeCertificate, HomeMove, HomeTrust, Kind, Lineage, MainExecution, Paper, Place,
-        SCHEMA, Standing, Stored, accepted, read_home_row, seated,
+        CertRetry, HomeCertificate, HomeMove, HomeTrust, Kind, Lineage, MainExecution, Paper,
+        Place, SCHEMA, Standing, Stored, accepted, read_home_row, seated,
     };
 
     const DEPLOYMENT: &str = "prod";

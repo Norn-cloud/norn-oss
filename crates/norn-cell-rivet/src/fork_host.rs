@@ -687,6 +687,7 @@ impl RivetForkHost {
                 held != wanted
             }
             ("refused", false, true, true, Some(_)) if probe.paper.is_none() => true,
+            ("refused", false, _, false, Some(_)) if probe.paper.is_none() => false,
             ("uncertified", false, _, false, None) | ("main", false, false, false, None) => true,
             (standing, _, _, _, _) => {
                 bail!("the cell stands as {standing} and cannot be certified")
