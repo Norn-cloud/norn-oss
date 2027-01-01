@@ -63,7 +63,7 @@ struct ReportContext {
     links_by_type: EntityLinks,
     series_types: BTreeSet<String>,
     grants: PolicyGrants,
-    unreachable_transitions: BTreeSet<(String, String)>,
+    unreachable_transitions: BTreeSet<(String, String, String)>,
     bytes: ByteBreakdown,
 }
 
@@ -232,7 +232,7 @@ fn enablement_reasons(
     action_id: &str,
     action: &Value,
     grants: &PolicyGrants,
-    unreachable_transitions: &BTreeSet<(String, String)>,
+    unreachable_transitions: &BTreeSet<(String, String, String)>,
     always_refuses: bool,
 ) -> Vec<&'static str> {
     let mut reasons = Vec::new();
@@ -240,17 +240,27 @@ fn enablement_reasons(
         reasons.push("no_role_grants_action");
     }
     let local_id = action_id.rsplit('.').next().unwrap_or(action_id);
-    let hits_unreachable = array(at(action, "/contract/bindings"))
+    let binding_types: BTreeMap<&str, &str> = array(at(action, "/contract/bindings"))
         .iter()
-        .filter_map(|b| at(b, "/objectType").as_str())
-        .chain(
-            array(at(action, "/writes"))
-                .iter()
-                .filter_map(|w| at(w, "/objectType").as_str()),
-        )
-        .any(|object_type| {
-            unreachable_transitions.contains(&(object_type.to_owned(), local_id.to_owned()))
+        .filter_map(|b| Some((at(b, "/name").as_str()?, at(b, "/objectType").as_str()?)))
+        .collect();
+    let hits_unreachable = array(at(action, "/writes")).iter().any(|w| {
+        let Some(property) = at(w, "/property").as_str() else {
+            return false;
+        };
+        let object_type = at(w, "/objectType").as_str().or_else(|| {
+            at(w, "/binding")
+                .as_str()
+                .and_then(|name| binding_types.get(name).copied())
         });
+        object_type.is_some_and(|ty| {
+            unreachable_transitions.contains(&(
+                ty.to_owned(),
+                property.to_owned(),
+                local_id.to_owned(),
+            ))
+        })
+    });
     if hits_unreachable {
         reasons.push("unreachable_lifecycle_state");
     }
@@ -489,9 +499,12 @@ fn collect_granted_actions(artifacts: &[&ArtifactEnvelope]) -> PolicyGrants {
     }
 }
 
-fn collect_unreachable_transitions(artifacts: &[&ArtifactEnvelope]) -> BTreeSet<(String, String)> {
+fn collect_unreachable_transitions(
+    artifacts: &[&ArtifactEnvelope],
+) -> BTreeSet<(String, String, String)> {
     let owned: Vec<ArtifactEnvelope> = artifacts.iter().map(|&a| a.clone()).collect();
-    let mut transition_states: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
+    let mut transition_states: BTreeMap<(String, String, String), (usize, usize)> =
+        BTreeMap::new();
     for declared in declared_lifecycles(&owned) {
         let mut reachable: BTreeSet<&str> = BTreeSet::new();
         let mut queue: VecDeque<&str> = VecDeque::new();
@@ -512,6 +525,7 @@ fn collect_unreachable_transitions(artifacts: &[&ArtifactEnvelope]) -> BTreeSet<
         for transition in &declared.lifecycle.transitions {
             let key = (
                 declared.object_type.0.clone(),
+                declared.lifecycle.property.as_str().to_owned(),
                 transition.id.as_str().to_owned(),
             );
             let entry = transition_states.entry(key).or_default();
@@ -686,7 +700,7 @@ fn collect_tied_and_written(action: &Value, tied: &mut BTreeSet<String>) -> BTre
                 write_dependent.insert(binding.to_owned());
             }
         }
-        let (read_aliases, _) = rule_reads_info(at(transfer, "/rule"), &system_params);
+        let (read_aliases, _) = rule_reads_info(at(transfer, "/amount"), &system_params);
         write_dependent.extend(read_aliases);
     }
     if let Some(binding) = at(action, "/acceptReceipt/binding").as_str() {
@@ -1350,11 +1364,27 @@ mod tests {
                     ]
                 }),
             );
+            let status_write = const_bool_rule("acme.purge.status", true);
             let purge = action_envelope(
                 "acme.purge",
                 &json!({
                     "contract": {
                         "actionId": "acme.purge",
+                        "bindings": [{"name": "doc", "objectType": "acme.Doc", "mode": "pin"}]
+                    },
+                    "slice": [
+                        {"name": "doc", "objectType": "acme.Doc", "key": {"kind": "triggerObject"}, "optional": false}
+                    ],
+                    "writes": [
+                        {"binding": "doc", "objectType": "acme.Doc", "property": "status", "rule": status_write}
+                    ]
+                }),
+            );
+            let read_only_purge = action_envelope(
+                "other.purge",
+                &json!({
+                    "contract": {
+                        "actionId": "other.purge",
                         "bindings": [{"name": "doc", "objectType": "acme.Doc", "mode": "pin"}]
                     },
                     "slice": [
@@ -1373,7 +1403,7 @@ mod tests {
                 }),
             );
 
-            let report = action_report(&[entity, activate, purge, create], &[]);
+            let report = action_report(&[entity, activate, purge, read_only_purge, create], &[]);
             let find = |id: &str| {
                 report["actions"]
                     .as_array()
@@ -1382,6 +1412,7 @@ mod tests {
                     .unwrap_or(Value::Null)
             };
             assert_eq!(find("acme.activate")["enablement"]["status"], "unknown");
+            assert_eq!(find("other.purge")["enablement"]["status"], "unknown");
             assert_eq!(
                 find("acme.purge")["enablement"]["status"],
                 "proved_impossible"
