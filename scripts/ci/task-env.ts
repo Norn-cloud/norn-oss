@@ -51,6 +51,10 @@ export function stripCacheCredentials(env: EnvMap): EnvMap {
   return cleaned
 }
 
+export function nextestBuildOnly(profile: string, selection: readonly string[]): readonly [string, ...string[]] {
+  return ["cargo", "nextest", "--profile", profile, "list", "--list-type", "binaries-only", "--locked", ...selection]
+}
+
 export function testRunEnv(env: EnvMap): EnvMap {
   const cleaned: EnvMap = { ...stripCacheCredentials(env) }
   delete cleaned.MBX_STATS_REPORT

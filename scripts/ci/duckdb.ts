@@ -8,7 +8,7 @@ import {
   runInheritChecked,
   runMain,
 } from "./lib/runtime.ts"
-import { defaultCargoTargetDir, ensureNextest, testRunEnv } from "./task-env.ts"
+import { defaultCargoTargetDir, ensureNextest, nextestBuildOnly, testRunEnv } from "./task-env.ts"
 
 export function runDuckdbChecks(): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
@@ -33,11 +33,14 @@ export function runDuckdbChecks(): Effect.Effect<number, AppError> {
       ["-p", "norn-olap-datafusion", "--lib"],
       ["-p", "norn-cell", "--lib", "--test", "suites"],
     ]) {
-      const nextest = [
-        "cargo", "nextest", "--profile", "ci", "run", "--locked", "--ignore-default-filter", ...selection, "--no-tests", "fail",
-      ] as const
-      yield* runInheritChecked([...nextest, "--no-run"], { cwd, env })
-      yield* runInheritChecked([...nextest, "--no-fail-fast"], { cwd, env: testRunEnv(env) })
+      yield* runInheritChecked(nextestBuildOnly("ci", selection), { cwd, env })
+      yield* runInheritChecked(
+        [
+          "cargo", "nextest", "--profile", "ci", "run", "--locked", "--ignore-default-filter", "--no-fail-fast",
+          ...selection, "--no-tests", "fail",
+        ],
+        { cwd, env: testRunEnv(env) },
+      )
     }
     return 0
   })

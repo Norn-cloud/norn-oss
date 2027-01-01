@@ -48,7 +48,7 @@ tasks:
       cache: false
       runFromWorkspaceRoot: true
   fixtures:
-    command: "bun scripts/ci/fixtures.ts --core-only"
+    command: "bun scripts/ci/task-env.ts without-cache-credentials bun scripts/ci/fixtures.ts --core-only"
     inputs: []
     deps:
       - "~:interop-fixtures"

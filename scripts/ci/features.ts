@@ -11,7 +11,7 @@ import {
   writeErrLine,
   writeLine,
 } from "./lib/runtime.ts"
-import { defaultCargoTargetDir, ensureNextest, prepareInterop, runDocTests, testRunEnv, withNativeCache } from "./task-env.ts"
+import { defaultCargoTargetDir, ensureNextest, nextestBuildOnly, prepareInterop, runDocTests, testRunEnv, withNativeCache } from "./task-env.ts"
 
 const CANONICAL_PKGS = ["norn-canonical", "norn-ir", "norn-checker"] as const
 const DATAFUSION_PKGS = ["norn-olap-datafusion", "norn-api", "norn-cell"] as const
@@ -95,11 +95,11 @@ export function runFeatures(argv: readonly string[]): Effect.Effect<number, AppE
             ["-p", "norn-canonical", "-p", "norn-checker", "--features", "norn-canonical/preserve-order-probe"],
             ["-p", "norn-canonical", "-p", "norn-ir", "-p", "norn-checker", "--features", "serde_json/arbitrary_precision"],
           ]) {
-            const nextest = [
-              "cargo", "nextest", "--profile", "ci", "run", "--locked", "--ignore-default-filter", ...selection,
-            ] as const
-            yield* runInheritChecked([...nextest, "--no-run"], { cwd, env: runEnv })
-            yield* runInheritChecked([...nextest, "--no-fail-fast"], { cwd, env: testRunEnv(runEnv) })
+            yield* runInheritChecked(nextestBuildOnly("ci", selection), { cwd, env: runEnv })
+            yield* runInheritChecked(
+              ["cargo", "nextest", "--profile", "ci", "run", "--locked", "--ignore-default-filter", "--no-fail-fast", ...selection],
+              { cwd, env: testRunEnv(runEnv) },
+            )
           }
           const docCode = yield* runDocTests(
             ["cargo", "test", "--locked", "--doc", "-p", "norn-ir", "--features", "serde_json/arbitrary_precision"],
