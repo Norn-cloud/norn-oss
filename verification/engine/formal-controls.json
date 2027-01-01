@@ -899,6 +899,78 @@
       "after": "if hops != 0 {\n            return true;\n        }"
     },
     {
+      "name": "skip-owned-parent-delete-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_fact",
+      "before": "|| (matches!(write.mutation, FactMutationKind::Delete) && touches_parent)",
+      "after": "|| false"
+    },
+    {
+      "name": "skip-owned-child-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_fact",
+      "before": "touches_meta\n        || touches_child",
+      "after": "touches_meta\n        || false"
+    },
+    {
+      "name": "skip-owned-meta-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_fact",
+      "before": "touches_meta\n        || touches_child",
+      "after": "false\n        || touches_child"
+    },
+    {
+      "name": "exempt-naming-counter-delete",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_fact",
+      "before": "if matches!(write.mutation, FactMutationKind::Put)\n        && write.declared_type == catalog.naming_counter_type",
+      "after": "if write.declared_type == catalog.naming_counter_type"
+    },
+    {
+      "name": "skip-owning-link-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_endpoint",
+      "before": "is_child || is_owning",
+      "after": "is_child"
+    },
+    {
+      "name": "skip-child-endpoint-link-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_endpoint",
+      "before": "is_child || is_owning",
+      "after": "is_owning"
+    },
+    {
+      "name": "admit-unapproved-owned-fact-write",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "check_fact_writes_ownership",
+      "before": "if protected && !approved {\n                return Some(i);\n            }",
+      "after": "if protected && !approved {\n                return None;\n            }"
+    },
+    {
+      "name": "admit-unapproved-owned-link-write",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "check_link_writes_ownership",
+      "before": "if protected && !approved {\n                    return Some(ep.link_index);\n                }",
+      "after": "if protected && !approved {\n                    return None;\n                }"
+    },
+    {
+      "name": "admit-omitted-staged-write",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "check_all_staged_present",
+      "before": "Some(&staged_id) if staged_id == 0_u64 || !contains_u64(present_ids, staged_id) => {\n                return Some(i);\n            }",
+      "after": "Some(&staged_id) if staged_id == 0_u64 || !contains_u64(present_ids, staged_id) => {\n                return None;\n            }"
+    },
+    {
       "name": "approve-ungranted-name",
       "law": "information-flow",
       "module": "crates/norn-cell/src/review_subjects.rs",

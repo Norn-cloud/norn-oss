@@ -1368,8 +1368,8 @@ jobs:
                  (.handoffs.evolution_source.rejected_mutants | length) == 9 and
                  (.handoffs.evolution_execution.queries | length) == 9 and
                  (.handoffs.evolution_execution.rejected_mutants | length) == 14 and
-                 (.controls | length) == 270 and
-                 (.modules | length) == 27' "$RUNNER_TEMP/controls.json"
+                 (.controls | length) == 279 and
+                 (.modules | length) == 28' "$RUNNER_TEMP/controls.json"
       - id: digests
         run: |
           set -euo pipefail
