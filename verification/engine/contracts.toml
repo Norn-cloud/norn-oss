@@ -1285,7 +1285,7 @@ success = "Search only eligible documents with results and ordering constrained 
 forbid = "Hidden documents or fields affecting rank, counts, pagination, or subsequent public reads"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "authority"]
-entries = ["POST /v2/search/index CellAuthz Commits", "POST /v2/search/query CellAuthz Reads", "POST /v2/search/compact CellAuthz Commits", "GET /v2/search/manifest CellAuthz Reads"]
+entries = ["POST /v2/search/query CellAuthz Reads", "POST /v2/search/compact CellAuthz Commits", "GET /v2/search/manifest CellAuthz Reads"]
 
 [features.browser-check]
 role = "Browser pack author or reviewer"

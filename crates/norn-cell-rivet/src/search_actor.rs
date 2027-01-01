@@ -553,22 +553,6 @@ impl SearchActorService {
         let path = request.uri().path();
         let body = request.body();
         match (request.method().as_str(), path) {
-            ("POST", "/v2/search/index") => {
-                let req = match serde_json::from_slice::<SearchIndexRequest>(body) {
-                    Ok(parsed) => parsed,
-                    Err(err) => {
-                        return json_refusal_rivet_response(
-                            400,
-                            "search.invalid_request",
-                            &format!("invalid search index payload: {err}"),
-                        );
-                    }
-                };
-                match self.index_segment(&req).await {
-                    Ok(resp) => json_ok(&resp),
-                    Err(err) => search_error_response(&err),
-                }
-            }
             ("POST", "/v2/search/query") => {
                 let req = match serde_json::from_slice::<SearchQueryRequest>(body) {
                     Ok(parsed) => parsed,

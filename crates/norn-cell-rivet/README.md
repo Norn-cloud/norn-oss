@@ -41,9 +41,20 @@ a configured store. The router and the selected actor both check current
 authority. Legacy static keys cannot authorize storage requests.
 
 Search and analytics require explicit `orgId` and `environmentId`. Raw analytics,
-indexing, raw manifests and compaction require admin or owner. Search checks
+raw manifests and compaction require admin or owner. Search checks
 each live document against the main world's cell projection before scoring.
-A stale, masked, withheld or mismatched row contributes no hits.
+A stale, withheld or mismatched row contributes no hits. A record with a masked
+or withheld field is still found by its open text. If the index holds that
+field, only a substring search finds the record.
+
+The search index follows its workspace. Each `POST /v2/search/query` first
+fetches what was saved since the last one. It waits at most two seconds for
+that, and answers `"complete": false` while the index is still behind. Text and
+choice fields are indexed. Marked fields, and records that only some people may
+know about, stay out of the index. New definitions, or an index from an older
+version of the word rules, lead to a full rebuild. `POST /v2/search/index` is
+gone, because nothing else writes to the index. Words match in any letter case
+and with or without Latin accents and Arabic vowel marks.
 
 Agent requests require explicit `orgId` and `environmentId` and the rooms
 model. Members can register personal agents under their own JWT subject.
