@@ -103,11 +103,7 @@ async fn main() -> Result<()> {
     )
     .map_err(anyhow::Error::msg)?;
     install_live_updates(live_updates);
-    if let Ok(raw) = std::env::var("NORN_LIVE_CACHE_MIB") {
-        let mib = raw.trim().parse().context("invalid NORN_LIVE_CACHE_MIB")?;
-        HeldBudget::limit_process(mib).map_err(anyhow::Error::msg)?;
-    }
-    let live_cache_bytes = HeldBudget::process_use().byte_limit;
+    let live_cache_bytes = live_cache()?;
     let shutdown = CancellationToken::new();
     let (probe, status) = tokio::sync::watch::channel(None);
     let router = Arc::new(
@@ -160,6 +156,14 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn live_cache() -> Result<usize> {
+    if let Ok(raw) = std::env::var("NORN_LIVE_CACHE_MIB") {
+        let mib = raw.trim().parse().context("invalid NORN_LIVE_CACHE_MIB")?;
+        HeldBudget::limit_process(mib).map_err(anyhow::Error::msg)?;
+    }
+    Ok(HeldBudget::process_use().byte_limit)
 }
 
 fn configured_router(client: Client, services: StorageServices) -> Result<Router> {
