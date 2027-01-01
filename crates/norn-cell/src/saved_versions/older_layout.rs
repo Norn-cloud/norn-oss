@@ -1068,6 +1068,17 @@ fn insert(
     super::keep_name(to, (&old.world, root, &old.snapshot.key), version)
 }
 
+fn as_saved(kind: &Kind) -> Result<String, CellError> {
+    let Kind {
+        object_type,
+        lineage,
+        model,
+        scope,
+        fields,
+    } = kind;
+    canonical_json(&(object_type, lineage, model, scope, fields))
+}
+
 fn saved_again(
     to: &NativeEngine,
     [world, root, key]: [&str; 3],
@@ -1081,12 +1092,13 @@ fn saved_again(
     let Some(row) = row else { return Ok(None) };
     let snapshot = super::rebuilt(to, &row, |commit| super::SavedWrites::at(to, commit))?;
     let named = crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage);
+    let listed = row.kind.as_ref().map(as_saved).transpose()?;
     if snapshot.hash() != row.hash
         || named != Some(root)
         || (snapshot.world.as_str(), snapshot.root_type.as_str()) != (world, root)
         || nfc(&snapshot.key) != nfc(key)
         || to_i64(snapshot.version, "fact version")? != version
-        || row.kind.as_ref() != Some(&Kind::of(&snapshot))
+        || listed != Some(as_saved(&Kind::of(&snapshot))?)
     {
         return Err(unproven_snapshot());
     }

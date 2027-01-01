@@ -1165,11 +1165,12 @@ fn reported(error: CellError) -> Outcome<usize> {
     else {
         return Err(error.into());
     };
-    Ok(detail
-        .split(' ')
-        .next()
-        .ok_or("reported records")?
-        .parse()?)
+    let (records, rest) = detail.split_once(" records of ").ok_or("a count")?;
+    assert!(
+        rest.contains(" do not match their receipts, the first at commit "),
+        "{detail}"
+    );
+    Ok(records.parse()?)
 }
 
 fn last_snapshot(desk: &mut Desk, record: usize) -> Outcome<Json> {
@@ -1925,7 +1926,8 @@ fn a_portion_stops_after_slow_reads_and_moves_on_exactly_as_far_as_it_checked() 
     });
 }
 
-const WRONG_HASH: u8 = 1;
+const DAMAGE_KINDS: u8 = 5;
+const FIRST_WRONG_HASH: u8 = 2;
 
 struct Damage {
     set: String,
@@ -1943,10 +1945,13 @@ impl Damage {
                 format!(r#"(SELECT id FROM "{VERSIONS}" WHERE subject = "{FACT_VALUES}".{key})"#),
             ]
         };
-        let [table, column, key] = match kind {
-            0 => paper_body(desk)?,
-            WRONG_HASH => facts("hash"),
-            _ => facts("commit_seq"),
+        let unreadable = SqlValue::Blob(vec![255]);
+        let ([table, column, key], given) = match kind {
+            0 => (paper_body(desk)?, unreadable),
+            1 => (facts("commit_seq"), unreadable),
+            FIRST_WRONG_HASH => (facts("hash"), unreadable),
+            3 => (facts("hash"), SqlValue::from("f".repeat(64))),
+            _ => (facts("hash"), SqlValue::Blob(vec![255; 32])),
         };
         let id = SqlValue::from(desk.id(record));
         let store = desk.store()?;
@@ -1960,9 +1965,7 @@ impl Damage {
             .and_then(|mut row| row.pop())
             .ok_or("a stored value")?;
         let set = format!("UPDATE {table} SET {column} = ?2 WHERE {key} = ?1");
-        store
-            .conn
-            .execute(&set, &[id.clone(), SqlValue::Blob(vec![255])])?;
+        store.conn.execute(&set, &[id.clone(), given])?;
         Ok(Self { set, id, was })
     }
 
@@ -1996,7 +1999,7 @@ impl Unchecked {
             ..Self::default()
         };
         if draw(tc, 0..4_u8) == 0 {
-            let kind = draw(tc, 0..3_u8);
+            let kind = draw(tc, 0..DAMAGE_KINDS);
             left.waiting.clear();
             for record in older {
                 left.damage(desk, *record, kind)?;
@@ -2014,7 +2017,7 @@ impl Unchecked {
             if let Some(record) = older.get(at)
                 && chosen.insert(*record)
             {
-                left.damage(desk, *record, draw(tc, 0..3_u8))?;
+                left.damage(desk, *record, draw(tc, 0..DAMAGE_KINDS))?;
             }
         }
         Ok(left)
@@ -2022,7 +2025,7 @@ impl Unchecked {
 
     fn damage(&mut self, desk: &mut Desk, record: usize, kind: u8) -> Outcome<()> {
         let damage = Damage::done(desk, record, kind)?;
-        if kind == WRONG_HASH {
+        if kind >= FIRST_WRONG_HASH {
             self.waiting.insert(record);
             self.passed.push(damage);
         } else {

@@ -405,9 +405,15 @@ fn only_the_store_may_be_shared(path: &Path, step: ConversionStep, rights: u32) 
     Ok(())
 }
 
+fn a_scope(tc: &TestCase) -> Outcome<&'static str> {
+    let scope = READER_SCOPES.get(draw(tc, 0..READER_SCOPES.len()));
+    Ok(scope.ok_or("a scope")?)
+}
+
 fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
+    desk.scope = a_scope(tc)?;
     desk.install()?;
     let fields = ["first", "second"].map(|name| (name.to_owned(), RuntimeValue::from("x")));
     let source = put_row(SOURCE, "source".to_owned(), BTreeMap::from(fields));
@@ -641,6 +647,7 @@ fn a_damaged_older_store_is_refused(tc: &TestCase) -> Outcome<()> {
 fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
+    desk.scope = a_scope(tc)?;
     desk.install()?;
     let rows = (0..many)
         .map(|record| desk.record(record, "seed"))
