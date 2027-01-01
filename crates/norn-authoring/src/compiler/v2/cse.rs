@@ -508,135 +508,141 @@ mod tests {
         }
     }
 
+    fn check_basic_dedup_and_idempotence() {
+        let mut prog = CoreProgram {
+            params: IdxVec::new(),
+            tables: IdxVec::new(),
+            body: Block {
+                lets: vec![
+                    read_x(0),
+                    read_x(1),
+                    Let {
+                        id: ValueId::from_raw(2),
+                        ty: CoreType::Bool,
+                        op: Op::Bin {
+                            fun: BinOp::Eq,
+                            lhs: ValueId::from_raw(0),
+                            rhs: ValueId::from_raw(1),
+                        },
+                    },
+                ],
+                result: ValueId::from_raw(2),
+            },
+        };
+        deduplicate(&mut prog);
+        assert_eq!(prog.body.lets.len(), 2);
+        assert_eq!(prog.body.result, ValueId::from_raw(1));
+        let once = prog.clone();
+        deduplicate(&mut prog);
+        assert_eq!(prog, once);
+    }
+
+    fn check_audit_multiplicity_preserved() {
+        let mut prog = CoreProgram {
+            params: IdxVec::new(),
+            tables: IdxVec::new(),
+            body: Block {
+                lets: vec![
+                    read_x(0),
+                    Let {
+                        id: ValueId::from_raw(1),
+                        ty: int_ty(-10, 10),
+                        op: Op::Declassify {
+                            value: ValueId::from_raw(0),
+                            rule: "m/p".to_owned(),
+                        },
+                    },
+                    Let {
+                        id: ValueId::from_raw(2),
+                        ty: int_ty(-10, 10),
+                        op: Op::Declassify {
+                            value: ValueId::from_raw(0),
+                            rule: "m/p".to_owned(),
+                        },
+                    },
+                    Let {
+                        id: ValueId::from_raw(3),
+                        ty: CoreType::Bool,
+                        op: Op::Bin {
+                            fun: BinOp::Eq,
+                            lhs: ValueId::from_raw(1),
+                            rhs: ValueId::from_raw(2),
+                        },
+                    },
+                ],
+                result: ValueId::from_raw(3),
+            },
+        };
+        deduplicate(&mut prog);
+        let decl_count = prog
+            .body
+            .lets
+            .iter()
+            .filter(|l| matches!(l.op, Op::Declassify { .. }))
+            .count();
+        assert_eq!(decl_count, 2);
+    }
+
+    fn check_sibling_branches_isolated() {
+        let mut prog = CoreProgram {
+            params: IdxVec::new(),
+            tables: IdxVec::new(),
+            body: Block {
+                lets: vec![
+                    Let {
+                        id: ValueId::from_raw(0),
+                        ty: CoreType::Bool,
+                        op: Op::Const {
+                            value: Literal::Bool(true),
+                        },
+                    },
+                    Let {
+                        id: ValueId::from_raw(1),
+                        ty: int_ty(-10, 10),
+                        op: Op::If {
+                            cond: ValueId::from_raw(0),
+                            then: Block {
+                                lets: vec![read_x(2)],
+                                result: ValueId::from_raw(2),
+                            },
+                            otherwise: Block {
+                                lets: vec![read_x(3)],
+                                result: ValueId::from_raw(3),
+                            },
+                        },
+                    },
+                ],
+                result: ValueId::from_raw(1),
+            },
+        };
+        deduplicate(&mut prog);
+        let if_binding = prog.body.lets.get(1);
+        assert!(matches!(
+            if_binding,
+            Some(Let {
+                op: Op::If { .. },
+                ..
+            })
+        ));
+        if let Some(Let {
+            op: Op::If {
+                then, otherwise, ..
+            },
+            ..
+        }) = if_binding
+        {
+            assert_eq!(then.lets.len(), 1);
+            assert_eq!(otherwise.lets.len(), 1);
+            assert_ne!(then.result, otherwise.result);
+        }
+    }
+
     #[test]
     fn deduplicates_identical_bindings_is_idempotent_and_preserves_audit_and_siblings() {
         norn_testkit::finite::check_property([0_u8, 1, 2], |case| match case {
-            0 => {
-                let mut prog = CoreProgram {
-                    params: IdxVec::new(),
-                    tables: IdxVec::new(),
-                    body: Block {
-                        lets: vec![
-                            read_x(0),
-                            read_x(1),
-                            Let {
-                                id: ValueId::from_raw(2),
-                                ty: CoreType::Bool,
-                                op: Op::Bin {
-                                    fun: BinOp::Eq,
-                                    lhs: ValueId::from_raw(0),
-                                    rhs: ValueId::from_raw(1),
-                                },
-                            },
-                        ],
-                        result: ValueId::from_raw(2),
-                    },
-                };
-                deduplicate(&mut prog);
-                assert_eq!(prog.body.lets.len(), 2);
-                assert_eq!(prog.body.result, ValueId::from_raw(1));
-                let once = prog.clone();
-                deduplicate(&mut prog);
-                assert_eq!(prog, once);
-            }
-            1 => {
-                let mut prog = CoreProgram {
-                    params: IdxVec::new(),
-                    tables: IdxVec::new(),
-                    body: Block {
-                        lets: vec![
-                            read_x(0),
-                            Let {
-                                id: ValueId::from_raw(1),
-                                ty: int_ty(-10, 10),
-                                op: Op::Declassify {
-                                    value: ValueId::from_raw(0),
-                                    rule: "m/p".to_owned(),
-                                },
-                            },
-                            Let {
-                                id: ValueId::from_raw(2),
-                                ty: int_ty(-10, 10),
-                                op: Op::Declassify {
-                                    value: ValueId::from_raw(0),
-                                    rule: "m/p".to_owned(),
-                                },
-                            },
-                            Let {
-                                id: ValueId::from_raw(3),
-                                ty: CoreType::Bool,
-                                op: Op::Bin {
-                                    fun: BinOp::Eq,
-                                    lhs: ValueId::from_raw(1),
-                                    rhs: ValueId::from_raw(2),
-                                },
-                            },
-                        ],
-                        result: ValueId::from_raw(3),
-                    },
-                };
-                deduplicate(&mut prog);
-                let decl_count = prog
-                    .body
-                    .lets
-                    .iter()
-                    .filter(|l| matches!(l.op, Op::Declassify { .. }))
-                    .count();
-                assert_eq!(decl_count, 2);
-            }
-            _ => {
-                let mut prog = CoreProgram {
-                    params: IdxVec::new(),
-                    tables: IdxVec::new(),
-                    body: Block {
-                        lets: vec![
-                            Let {
-                                id: ValueId::from_raw(0),
-                                ty: CoreType::Bool,
-                                op: Op::Const {
-                                    value: Literal::Bool(true),
-                                },
-                            },
-                            Let {
-                                id: ValueId::from_raw(1),
-                                ty: int_ty(-10, 10),
-                                op: Op::If {
-                                    cond: ValueId::from_raw(0),
-                                    then: Block {
-                                        lets: vec![read_x(2)],
-                                        result: ValueId::from_raw(2),
-                                    },
-                                    otherwise: Block {
-                                        lets: vec![read_x(3)],
-                                        result: ValueId::from_raw(3),
-                                    },
-                                },
-                            },
-                        ],
-                        result: ValueId::from_raw(1),
-                    },
-                };
-                deduplicate(&mut prog);
-                let if_binding = prog.body.lets.get(1);
-                assert!(matches!(
-                    if_binding,
-                    Some(Let {
-                        op: Op::If { .. },
-                        ..
-                    })
-                ));
-                if let Some(Let {
-                    op: Op::If {
-                        then, otherwise, ..
-                    },
-                    ..
-                }) = if_binding
-                {
-                    assert_eq!(then.lets.len(), 1);
-                    assert_eq!(otherwise.lets.len(), 1);
-                    assert_ne!(then.result, otherwise.result);
-                }
-            }
+            0 => check_basic_dedup_and_idempotence(),
+            1 => check_audit_multiplicity_preserved(),
+            _ => check_sibling_branches_isolated(),
         });
     }
 }
