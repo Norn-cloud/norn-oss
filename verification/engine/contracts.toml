@@ -362,7 +362,7 @@ unit = "crates/norn-cell-rivet/src/live_delivery.rs"
 law = "diagnostic-redaction"
 guard = "crate::live_delivery::failure"
 
-[mediation."crates/norn-cell-rivet/src/live.rs::serve -> subscribe"]
+[mediation."crates/norn-cell-rivet/src/live.rs::open -> sit"]
 layer = "delivery"
 unit = "crates/norn-cell-rivet/src/live_delivery.rs"
 law = "reconnect"
