@@ -34,7 +34,6 @@ mod read_token_check;
 pub mod receipt_binding;
 mod receipt_decision;
 pub mod refusal;
-mod replay_decision;
 pub mod result_reconciliation;
 pub mod system_types;
 pub mod timer_schedule;
